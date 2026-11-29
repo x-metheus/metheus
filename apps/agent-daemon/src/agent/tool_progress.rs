@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::conversation::{BotAgent, ConversationTools, TurnDelivery, UserMessageSource};
 use crate::api::ConversationCommand;
-use crate::desktop_tools::{Target, is_desktop_tool};
+use crate::desktop_tools::{DesktopApproval, Target, is_desktop_tool};
 use crate::host_tools::WorkspaceRoot;
 use crate::store::{ToolDestination, ToolInput, ToolOffer, ToolProgress, ToolRetry, ToolStatus};
 
@@ -22,6 +22,7 @@ struct Attempt {
     bot: Uuid,
     event: ToolProgress,
     offer: Option<ToolOffer>,
+    desktop_approval: Option<DesktopApproval>,
     retry: Option<ActiveRetry>,
 }
 
@@ -164,6 +165,7 @@ fn journal(
             bot,
             event: event.clone(),
             offer: Some(input.offer(true)),
+            desktop_approval: target.map(|target| target.approval.clone()),
             retry: None,
         };
         let (committed, result) = sync::sync_channel(1);
@@ -218,6 +220,7 @@ fn started(
             bot,
             event,
             offer: None,
+            desktop_approval: None,
             retry: None,
         },
     );
@@ -282,6 +285,7 @@ pub(super) fn dispatch(world: &mut World, retry: ToolRetry, root: Option<Entity>
         ForAgent(agent),
         super::host_approval::RetryBot(bot),
     ));
+    let desktop_approval = desktop.as_ref().map(|target| target.approval.clone());
     if let Some(target) = desktop {
         call.insert(target);
     }
@@ -305,6 +309,7 @@ pub(super) fn dispatch(world: &mut World, retry: ToolRetry, root: Option<Entity>
             bot,
             event,
             offer: Some(offer),
+            desktop_approval,
             retry: Some(retry),
         },
     );
@@ -333,6 +338,7 @@ pub(super) fn settled(
             bot,
             mut event,
             offer,
+            desktop_approval,
             retry,
         }) = progress.active.remove(&record.id)
         else {
@@ -349,6 +355,17 @@ pub(super) fn settled(
             Disposition::Cancelled | Disposition::Superseded | Disposition::AnsweredWhileRunning
         ) {
             event.status = ToolStatus::Cancelled;
+            if desktop_approval.is_some_and(|approval| approval.cancel())
+                && let Some(offer) = offer.filter(|offer| offer.outcome_unknown)
+            {
+                event.status = ToolStatus::Interrupted;
+                event.reason = Some(
+                    "The desktop call was interrupted after approval. The result is unknown. \
+                     Confirm Retry in Conversation activity and approve again on the original target."
+                        .to_owned(),
+                );
+                event.retry = Some(offer);
+            }
         } else {
             let failure = match outcome {
                 Ok(Answered::ToolResult { result }) if result.is_skipped() => {

@@ -11,7 +11,7 @@ use rig_basics::subagents::{MESSAGE, TASK};
 use rig_core::completion::prompt::Section;
 use rig_core::effect::{Answered, EffectKind, HandlerDescriptor, family};
 use rig_core::error::{ErrorKind, ErrorReport};
-use rig_core::message::{ToolName, ToolResultContent};
+use rig_core::message::{ToolFunction, ToolName, ToolResultContent};
 use rig_core::serve::{Dispatch, ErasedHandler, Reply, Serve};
 use rig_core::tool::{Scope, Tool, ToolExecutionError, ToolOutput, ToolResult, tool_definition};
 use rig_ecs::effects::Handler;
@@ -44,7 +44,9 @@ const GUIDANCE: &str = "For each requested file or shell operation, determine it
     including after denial, disconnect, or failure. For an interrupted call, direct the user to \
     confirm Retry in Conversation activity from any paired desktop once the original target \
     reconnects. Only the original target can approve and execute the new attempt. Unrelated work \
-    uses the Agent Daemon workspace when host tools are enabled.";
+    uses the Agent Daemon workspace when host tools are enabled. In a mixed request, use the file \
+    path or shell command the user gave for the separate Workspace operation. If the scope is \
+    shared or unclear, ask in Chat before using a Workspace tool.";
 
 pub(crate) fn is_desktop_tool(name: &str) -> bool {
     native_tool(name).is_some()
@@ -67,6 +69,39 @@ pub(crate) struct Target {
     pub(crate) device: Uuid,
     pub(crate) name: String,
     session: Option<Uuid>,
+    pub(crate) approval: DesktopApproval,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DesktopApproval(Arc<Mutex<ApprovalState>>);
+
+#[derive(Debug, Default, PartialEq, Eq)]
+enum ApprovalState {
+    #[default]
+    Pending,
+    Approved,
+    Cancelled,
+}
+
+impl DesktopApproval {
+    fn authorize(&self) -> bool {
+        let mut state = self.0.lock().expect("desktop approval poisoned");
+        if *state != ApprovalState::Pending {
+            return false;
+        }
+        *state = ApprovalState::Approved;
+        true
+    }
+
+    fn approved(&self) -> bool {
+        *self.0.lock().expect("desktop approval poisoned") == ApprovalState::Approved
+    }
+
+    /// Close the approval gate and report whether the desktop could have executed.
+    pub(crate) fn cancel(&self) -> bool {
+        let mut state = self.0.lock().expect("desktop approval poisoned");
+        std::mem::replace(&mut *state, ApprovalState::Cancelled) == ApprovalState::Approved
+    }
 }
 
 #[derive(Clone, Resource)]
@@ -93,7 +128,7 @@ struct Session {
 impl Drop for Session {
     fn drop(&mut self) {
         for (_, pending) in self.pending.drain() {
-            let failure = if pending.authorized {
+            let failure = if pending.approval.approved() {
                 DispatchFailure::OutcomeUnknown
             } else {
                 DispatchFailure::Interrupted
@@ -105,7 +140,7 @@ impl Drop for Session {
 
 struct Pending {
     result: oneshot::Sender<Result<Execution, DispatchFailure>>,
-    authorized: bool,
+    approval: DesktopApproval,
 }
 
 #[derive(Debug, Deserialize)]
@@ -189,6 +224,7 @@ impl Desktops {
             device,
             name,
             session: Some(session),
+            approval: DesktopApproval::default(),
         })
     }
 
@@ -206,19 +242,15 @@ impl Desktops {
     }
 
     pub(crate) fn authorize(&self, device: Uuid, session: Uuid, id: Uuid) -> bool {
-        let mut sessions = self.sessions.lock().expect("desktop registry poisoned");
+        let sessions = self.sessions.lock().expect("desktop registry poisoned");
         let Some(pending) = sessions
-            .get_mut(&device)
+            .get(&device)
             .filter(|connected| connected.id == session)
-            .and_then(|connected| connected.pending.get_mut(&id))
+            .and_then(|connected| connected.pending.get(&id))
         else {
             return false;
         };
-        if pending.authorized || pending.result.is_closed() {
-            return false;
-        }
-        pending.authorized = true;
-        true
+        !pending.result.is_closed() && pending.approval.authorize()
     }
 
     pub(crate) fn result(&self, device: Uuid, session: Uuid, id: Uuid, outcome: Execution) -> bool {
@@ -232,7 +264,7 @@ impl Desktops {
         ) && !connected
             .pending
             .get(&id)
-            .is_some_and(|pending| pending.authorized)
+            .is_some_and(|pending| pending.approval.approved())
         {
             return false;
         }
@@ -276,7 +308,7 @@ impl Desktops {
                 id,
                 Pending {
                     result,
-                    authorized: false,
+                    approval: target.approval.clone(),
                 },
             );
         }
@@ -412,15 +444,16 @@ fn guide(
             .history
             .as_ref()
             .and_then(|history| input?.text(history))
-            .is_some_and(|text| desktop_only(text, &devices));
-        let desktop_only = desktop_request || matches!(source, Some(DesktopSource::Legacy));
-        let host_blocked = host.is_none() || desktop_only;
+            .is_some_and(|text| names_desktop(&text.to_lowercase(), &devices));
+        let legacy = matches!(source, Some(DesktopSource::Legacy));
+        let host_blocked = host.is_none() || legacy;
+        let delegation_blocked = desktop_request || legacy;
         let tools = &mut request.request_mut().tools;
         tools.retain(|tool| {
             let name = tool.name.as_str();
             (!is_desktop_tool(name) || matches!(source, Some(DesktopSource::Paired(_))))
                 && (!host_blocked || !NAMES.contains(&name))
-                && (!desktop_only || !matches!(name, TASK | MESSAGE))
+                && (!delegation_blocked || !matches!(name, TASK | MESSAGE))
         });
         let Some(prompt) = &mut request.prompt else {
             continue;
@@ -487,18 +520,7 @@ fn resolve_device(
         .ok_or("That paired desktop is unknown or revoked. Ask in Chat which device to use.")
 }
 
-fn desktop_only(text: &str, devices: &[Device]) -> bool {
-    let text = text.to_lowercase();
-    if [
-        "on the daemon",
-        "on the agent daemon",
-        "in the agent workspace",
-    ]
-    .iter()
-    .any(|phrase| text.contains(phrase))
-    {
-        return false;
-    }
+fn names_desktop(text: &str, devices: &[Device]) -> bool {
     ["this computer", "this desktop"]
         .iter()
         .any(|phrase| text.contains(phrase))
@@ -507,7 +529,15 @@ fn desktop_only(text: &str, devices: &[Device]) -> bool {
             let first_word = name.split_whitespace().next().unwrap_or(&name);
             ["on ", "from "].iter().any(|prefix| {
                 text.match_indices(prefix).any(|(index, prefix)| {
-                    let scope = text[index + prefix.len()..].trim_start_matches(['\'', '"', '`']);
+                    if text[..index].ends_with(char::is_alphanumeric) {
+                        return false;
+                    }
+                    let scope = &text[index + prefix.len()..];
+                    let scope = scope
+                        .strip_prefix("the ")
+                        .or_else(|| scope.strip_prefix("my "))
+                        .unwrap_or(scope);
+                    let scope = scope.trim_start_matches(['\'', '"', '`']);
                     [name.as_str(), first_word].iter().any(|name| {
                         scope
                             .strip_prefix(name)
@@ -516,6 +546,114 @@ fn desktop_only(text: &str, devices: &[Device]) -> bool {
                 })
             })
         })
+}
+
+fn operation_tool(text: &str) -> Option<&'static str> {
+    let text = text.trim_start();
+    let text = text
+        .strip_prefix("could you ")
+        .or_else(|| text.strip_prefix("can you "))
+        .unwrap_or(text);
+    let text = text.strip_prefix("please ").unwrap_or(text);
+    match text.split_whitespace().next()? {
+        "read" | "list" | "find" | "search" | "open" | "show" | "check" | "inspect" | "print"
+        | "count" => Some(Read::NAME),
+        "edit" | "update" | "append" => Some(Edit::NAME),
+        "write" | "create" | "save" => Some(Write::NAME),
+        "run" | "delete" | "copy" | "move" | "remove" => Some(Shell::NAME),
+        _ => None,
+    }
+}
+
+fn operations(mut text: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        if text.is_empty() {
+            return None;
+        }
+        let mut quote = None;
+        for (index, separator) in text.char_indices() {
+            let before = &text[..index];
+            if quote == Some(separator) {
+                quote = None;
+            } else if quote.is_none()
+                && (matches!(separator, '"' | '`')
+                    || separator == '\'' && !before.ends_with(char::is_alphanumeric))
+            {
+                quote = Some(separator);
+            }
+            if quote.is_some() || !matches!(separator, ' ' | ',' | '.' | ';' | '\n' | '!' | '?') {
+                continue;
+            }
+            let tail = &text[index + separator.len_utf8()..];
+            if matches!(separator, ',' | '.' | '!' | '?') && !tail.starts_with(char::is_whitespace) {
+                continue;
+            }
+            let tail = tail.trim_start();
+            let next = tail.strip_prefix("and ").unwrap_or(tail);
+            let next = next.strip_prefix("then ").unwrap_or(next);
+            if separator == ' ' && next.len() == tail.len() {
+                continue;
+            }
+            if operation_tool(next).is_some() {
+                let operation = before;
+                text = next;
+                return Some(operation);
+            }
+        }
+        Some(std::mem::take(&mut text))
+    })
+}
+
+fn mentions_scope(text: &str, scope: &str) -> bool {
+    let path_char = |ch: char| ch.is_alphanumeric() || matches!(ch, '/' | '_' | '-');
+    text.match_indices(scope).any(|(start, _)| {
+        let after = &text[start + scope.len()..];
+        !text[..start].trim_end_matches("./").ends_with(|ch| path_char(ch) || ch == '.')
+            && !after.strip_prefix('.').unwrap_or(after).starts_with(path_char)
+    })
+}
+
+fn workspace_allowed(text: &str, devices: &[Device], function: &ToolFunction) -> bool {
+    let text = text.to_lowercase().replace('\\', "/");
+    if !names_desktop(&text, devices) {
+        return true;
+    }
+    let tool = function.name.as_str();
+    let argument = match tool {
+        Shell::NAME => "command",
+        Read::NAME | Edit::NAME | Write::NAME => "path",
+        _ => return false,
+    };
+    let Some(scope) = function.arguments.get(argument).and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    let scope = scope
+        .trim()
+        .trim_start_matches("./")
+        .to_lowercase()
+        .replace('\\', "/");
+    if scope.is_empty() {
+        return false;
+    }
+    let mut inherited_desktop = false;
+    let basename = scope.rsplit('/').next().unwrap_or(&scope);
+    let mut workspace = false;
+    for operation in operations(&text) {
+        let operation_tool = operation_tool(operation);
+        if names_desktop(operation, devices) {
+            if mentions_scope(operation, &scope) || mentions_scope(operation, basename) {
+                return false;
+            }
+            // A desktop qualifier before the first action can scope the clauses that follow.
+            inherited_desktop = operation_tool.is_none();
+        } else if operation_tool == Some(tool) && mentions_scope(operation, &scope) {
+            workspace |= !inherited_desktop
+                || ["on the daemon", "on the agent daemon", "in the agent workspace"]
+                    .iter()
+                    .any(|phrase| operation.contains(phrase));
+        }
+    }
+    workspace
 }
 
 type AdmittedToolCalls<'world, 'state> = Query<
@@ -618,6 +756,7 @@ fn route(
                     session: desktops.presence(device.id).map(|(session, _)| session),
                     device: device.id,
                     name: device.name,
+                    approval: DesktopApproval::default(),
                 }
             };
             let Some(handler) = handler else {
@@ -639,7 +778,7 @@ fn route(
                     desktops
                         .store
                         .desktop_devices()
-                        .is_ok_and(|devices| desktop_only(text, &devices))
+                        .map_or(true, |devices| !workspace_allowed(text, &devices, function))
                 })
         {
             call.insert(Outcome::refused("Use the requested desktop directly. Ask in Chat if its device or path is ambiguous."));

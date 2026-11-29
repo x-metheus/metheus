@@ -121,6 +121,15 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     );
     let call = provider.next().await;
     assert!(latest_result(&call).contains("denied"));
+    tool(
+        call,
+        10,
+        "write",
+        json!({"path":"denied.txt", "content":"must not fall back"}),
+    )
+    .await;
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("requested desktop"));
     assert!(!work.join("denied.txt").exists());
     assert!(!mac_files.join("denied.txt").exists());
     assert!(!windows_files.join("denied.txt").exists());
@@ -465,7 +474,12 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     assert!(latest_result(&call).contains("Mac mini disconnected before approval"));
     chat_reply(call, &mut reply, "The Mac mini operation was interrupted.").await;
     next_tool(&mut events, "desktop_write", "running").await;
-    let revoked_call = next_tool(&mut events, "desktop_write", "interrupted").await;
+    let revoked_call = next_tool_event(&mut events).await;
+    assert_eq!(revoked_call["status"], "interrupted");
+    assert_eq!(
+        revoked_call["retry"],
+        json!({"desktop": true, "outcomeUnknown": false})
+    );
     let replacement = pair(&daemon, &client, "Mac mini").await;
     let mut replacement_desktop = ReplyStream::new(connect(&replacement).await.unwrap());
     let replacement_ready = replacement_desktop.expect("ready").await;
@@ -473,7 +487,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     let retry_revoked = format!(
         "{}/bots/{bot}/tools/{}/retry",
         daemon.url,
-        revoked_call.as_str().unwrap()
+        revoked_call["id"].as_str().unwrap()
     );
     let confirm_revoked = |token: &str| client.post(&retry_revoked).bearer_auth(token).send();
     assert_eq!(
@@ -560,6 +574,9 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
     .await;
     let call = provider.next().await;
     assert!(latest_result(&call).contains("device name is ambiguous"));
+    tool(call, 10, "read", json!({"path":"Documents/report.txt"})).await;
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("requested desktop"));
     chat_reply(call, &mut reply, "Which Mac should I use?").await;
 
     let mut reply = ReplyStream::new(send("Read the file on Mac mini.").await.unwrap());
@@ -632,5 +649,86 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
                 && message["content"].as_str().unwrap().contains("Windows"))
     );
     chat_reply(call, &mut reply, "Both desktops denied their own read.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn mixed_requests_keep_desktop_and_workspace_operations_separate() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, work) = start(directory.path(), &provider).await;
+    std::fs::write(work.join("report.txt"), "desktop operation must not read this").unwrap();
+    std::fs::write(work.join("shared.txt"), "shared workspace fixture").unwrap();
+    let client = http_client();
+    let sender = pair(&daemon, &client, "Windows").await;
+    pair(&daemon, &client, "Mac mini").await;
+    let bot = daemon.create(&client).await;
+    let bot = bot_id(&bot);
+
+    for text in [
+        "Read report.txt on Mac mini and read shared.txt.",
+        "Read shared.txt and read report.txt on Mac mini.",
+        "Read shared.txt in the Agent Workspace, then read report.txt on Mac mini.",
+    ] {
+        let mut reply = ReplyStream::new(
+            client
+                .post(format!("{}/bots/{bot}/messages", daemon.url))
+                .bearer_auth(&sender)
+                .json(&json!({"text": text}))
+                .send()
+                .await
+                .unwrap(),
+        );
+        let call = provider.next().await;
+        let tools = call.body["tools"].as_array().unwrap();
+        for name in ["read", "desktop_read"] {
+            assert!(
+                tools.iter().any(|tool| tool["function"]["name"] == name),
+                "{text}: {name} is missing"
+            );
+        }
+        tool(
+            call,
+            20,
+            "desktop_read",
+            json!({"device":"Mac mini", "path":"Documents/report.txt"}),
+        )
+        .await;
+        let call = provider.next().await;
+        assert!(latest_result(&call).contains("Mac mini is offline"));
+        tool(call, 21, "read", json!({"path":"report.txt"})).await;
+        let call = provider.next().await;
+        assert!(
+            latest_result(&call).contains("requested desktop"),
+            "{text}: {}",
+            latest_result(&call)
+        );
+        tool(
+            call,
+            23,
+            "write",
+            json!({"path":"shared.txt", "content":"a read does not authorize a write"}),
+        )
+        .await;
+        let call = provider.next().await;
+        assert!(
+            latest_result(&call).contains("requested desktop"),
+            "{text}: {}",
+            latest_result(&call)
+        );
+        tool(call, 22, "read", json!({"path":"shared.txt"})).await;
+        let call = provider.next().await;
+        assert!(
+            latest_result(&call).contains("shared workspace fixture"),
+            "{text}: {}",
+            latest_result(&call)
+        );
+        chat_reply(
+            call,
+            &mut reply,
+            "Mac mini is offline. I read shared.txt in the Workspace.",
+        )
+        .await;
+    }
     daemon.stop().await;
 }

@@ -410,6 +410,15 @@ impl Store {
         let confirmation = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
+                if let Some(caller) = caller
+                    && !tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM paired_devices WHERE id = ?1 AND revoked_at IS NULL)",
+                        [caller.as_bytes()],
+                        |row| row.get::<_, bool>(0),
+                    )?
+                {
+                    return Ok(ToolConfirmation::Unavailable);
+                }
                 let Some((input, offer)) = tx
                     .query_row(
                         "SELECT retry.input, e.data FROM tool_retry_inputs AS retry
@@ -432,14 +441,13 @@ impl Store {
                     if !is_desktop_tool(function.name.as_str()) {
                         return Ok(ToolConfirmation::Unavailable);
                     }
-                    let Some(caller) = caller else {
+                    if caller.is_none() {
                         return Ok(ToolConfirmation::DesktopRequired);
-                    };
+                    }
                     let name = tx
                         .query_row(
-                            "SELECT name FROM paired_devices WHERE id = ?1 AND revoked_at IS NULL
-                             AND EXISTS (SELECT 1 FROM paired_devices WHERE id = ?2 AND revoked_at IS NULL)",
-                            params![original.as_bytes(), caller.as_bytes()],
+                            "SELECT name FROM paired_devices WHERE id = ?1 AND revoked_at IS NULL",
+                            [original.as_bytes()],
                             |row| row.get(0),
                         )
                         .optional()?;

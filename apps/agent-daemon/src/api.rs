@@ -5,6 +5,8 @@ mod mcp;
 mod pairing;
 mod providers;
 mod scheduled_tasks;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashSet;
 use std::convert::Infallible;
