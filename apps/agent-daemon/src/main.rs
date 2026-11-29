@@ -158,7 +158,7 @@ fn serve(root: Root) -> Result<AppExit> {
         instance.id,
         address.port(),
         recall.clone(),
-        desktops,
+        desktops.clone(),
     );
     let conversation_loop = runtime.spawn(api::run_conversations(
         store,
@@ -166,6 +166,7 @@ fn serve(root: Root) -> Result<AppExit> {
         app.world().resource::<Wake>().clone(),
         commands,
         recall,
+        desktops,
     ));
     tracing::info!(port = address.port(), "Agent Daemon ready");
     let http = runtime.spawn(async move {

@@ -214,9 +214,9 @@ function ToolActivity({ tool, disabled, retry }: {
             <AlertDialogDescription>
               {tool.subagent
                 ? "This starts a fresh Subagent using the instructions in effect when the previous attempt failed."
-                : "This runs the selected call again with its original inputs."}
+                : "This requests another attempt with the original inputs."}
               {tool.retry.outcomeUnknown && " The previous attempt may have already changed something outside the Conversation. Retrying may repeat those changes."}
-              {tool.retry.desktop && ` Confirm this retry on ${tool.device ?? "the original paired desktop"}. That desktop will ask for approval again.`}
+              {tool.retry.desktop && ` You can confirm here. ${tool.device ?? "The original paired desktop"} must be connected and will ask for approval before running the call.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

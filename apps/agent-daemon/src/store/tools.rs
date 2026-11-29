@@ -12,7 +12,7 @@ use super::{
     History, ReplyOrigin, RestoredConversation, Store, events, insert_reply, restore_conversation,
 };
 use crate::agent::conversation::UserMessageSource;
-use crate::desktop_tools::{Target, is_desktop_tool};
+use crate::desktop_tools::{Desktops, Target, is_desktop_tool};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -402,7 +402,8 @@ impl Store {
         &self,
         bot: Uuid,
         call: Uuid,
-        desktop: Option<Target>,
+        caller: Option<Uuid>,
+        desktops: Desktops,
         history: History,
     ) -> Result<ToolConfirmation> {
         let confirmation = self
@@ -421,6 +422,34 @@ impl Store {
                     return Ok(ToolConfirmation::Unavailable);
                 };
                 let input: RetryInput = serde_json::from_str(&input)?;
+                let desktop = if let RetryInput::Tool(ToolInput {
+                    destination: ToolDestination::Desktop(original),
+                    function,
+                    ..
+                }) = &input
+                {
+                    if !is_desktop_tool(function.name.as_str()) {
+                        return Ok(ToolConfirmation::Unavailable);
+                    }
+                    let Some(caller) = caller else {
+                        return Ok(ToolConfirmation::DesktopRequired);
+                    };
+                    let name = tx
+                        .query_row(
+                            "SELECT name FROM paired_devices WHERE id = ?1 AND revoked_at IS NULL
+                             AND EXISTS (SELECT 1 FROM paired_devices WHERE id = ?2 AND revoked_at IS NULL)",
+                            params![original.as_bytes(), caller.as_bytes()],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    let Some(target) = name.and_then(|name| desktops.retry_target(*original, name))
+                    else {
+                        return Ok(ToolConfirmation::DesktopRequired);
+                    };
+                    Some(target)
+                } else {
+                    None
+                };
                 let mut offer: ToolProgress = serde_json::from_str(&offer)?;
                 let event = ToolProgress {
                     id: Uuid::new_v4(),
@@ -438,21 +467,12 @@ impl Store {
                 // reports interruption on startup without replaying the attempt.
                 append_running(&tx, bot, &event, Some(&input))?;
                 let accepted = match input {
-                    RetryInput::Tool(input) => {
-                        let desktop = match (&input.destination, desktop) {
-                            (ToolDestination::Daemon, _) => None,
-                            (ToolDestination::Desktop(_), _) if !is_desktop_tool(input.function.name.as_str()) =>
-                                return Ok(ToolConfirmation::Unavailable),
-                            (ToolDestination::Desktop(original), Some(target)) if *original == target.device => Some(target),
-                            _ => return Ok(ToolConfirmation::DesktopRequired),
-                        };
-                        ToolConfirmation::Accepted(Box::new(ToolRetry {
-                            bot,
-                            event,
-                            input,
-                            desktop,
-                        }))
-                    }
+                    RetryInput::Tool(input) => ToolConfirmation::Accepted(Box::new(ToolRetry {
+                        bot,
+                        event,
+                        input,
+                        desktop,
+                    })),
                     RetryInput::Subagent(input) => {
                         let Some(model) = db.settings.connection() else {
                             return Ok(ToolConfirmation::Unconfigured);

@@ -42,8 +42,9 @@ const GUIDANCE: &str = "For each requested file or shell operation, determine it
     specified folder with desktop_shell, using PowerShell on Windows and POSIX shell on macOS \
     and Linux. Report the result's device. Keep each operation on its requested destination, \
     including after denial, disconnect, or failure. For an interrupted call, direct the user to \
-    confirm Retry in Conversation activity on that device. Unrelated work uses the Agent Daemon \
-    workspace when host tools are enabled.";
+    confirm Retry in Conversation activity from any paired desktop once the original target \
+    reconnects. Only the original target can approve and execute the new attempt. Unrelated work \
+    uses the Agent Daemon workspace when host tools are enabled.";
 
 pub(crate) fn is_desktop_tool(name: &str) -> bool {
     native_tool(name).is_some()
@@ -183,20 +184,12 @@ impl Desktops {
             .map(|peer| (peer.id, peer.platform))
     }
 
-    pub(crate) fn retry_target(&self, id: Uuid) -> anyhow::Result<Option<Target>> {
-        let Some((session, _)) = self.presence(id) else {
-            return Ok(None);
-        };
-        Ok(self
-            .store
-            .desktop_devices()?
-            .into_iter()
-            .find(|device| device.id == id && device.revoked_at.is_none())
-            .map(|device| Target {
-                device: id,
-                name: device.name,
-                session: Some(session),
-            }))
+    pub(crate) fn retry_target(&self, device: Uuid, name: String) -> Option<Target> {
+        self.presence(device).map(|(session, _)| Target {
+            device,
+            name,
+            session: Some(session),
+        })
     }
 
     pub(crate) fn disconnect(&self, device: Uuid, session: Uuid) -> bool {
@@ -611,7 +604,7 @@ fn route(
                 {
                     Ok(false) => {}
                     Ok(true) => {
-                        call.insert(Outcome::refused(format!("Confirm Retry in Conversation activity on {} before repeating this interrupted call.", device.name)));
+                        call.insert(Outcome::refused(format!("Confirm Retry in Conversation activity from any paired desktop. {0} must be connected and must approve this call again.", device.name)));
                         continue;
                     }
                     Err(_) => {
@@ -716,8 +709,8 @@ impl Serve for DesktopCall {
             Ok(Execution::Failed { message }) => ToolResult::failed(ToolExecutionError::other(format!("{name}: {message}"))),
             Err(DispatchFailure::Offline) => ToolResult::failed(ToolExecutionError::refused(format!("{name} is offline or unavailable."))),
             Err(DispatchFailure::Busy) => ToolResult::failed(ToolExecutionError::refused(format!("{name} cannot receive more tool requests."))),
-            Err(DispatchFailure::Interrupted) => ToolResult::failed(ToolExecutionError::cancelled(format!("{name} disconnected before approval. The operation was interrupted. Retry explicitly on {name}."))),
-            Err(DispatchFailure::OutcomeUnknown) => ToolResult::failed(ToolExecutionError::network(format!("{name} disconnected after approval. The result is unknown. Retry explicitly on {name}.")).with_retryable(false)),
+            Err(DispatchFailure::Interrupted) => ToolResult::failed(ToolExecutionError::cancelled(format!("{name} disconnected before approval. Confirm Retry in Conversation activity once {name} reconnects, then approve the call on {name}."))),
+            Err(DispatchFailure::OutcomeUnknown) => ToolResult::failed(ToolExecutionError::network(format!("{name} disconnected after approval. The result is unknown. Confirm Retry in Conversation activity once {name} reconnects, then approve the call on {name}.")).with_retryable(false)),
         };
         Reply::Outcome(Ok(Answered::ToolResult { result }))
     }

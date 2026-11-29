@@ -27,7 +27,7 @@ use uuid::Uuid;
 use crate::agent::conversation::UserMessageSource;
 use crate::agent::{AgentCommand, ReplySink, TurnRequest};
 use crate::attachments::{Input as AttachmentInput, MAX_ATTACHMENTS, Submission};
-use crate::desktop_tools::{DesktopSource, Desktops, Target};
+use crate::desktop_tools::{DesktopSource, Desktops};
 use crate::duties;
 use crate::recall::{Availability, Recall};
 use crate::settings::providers::{Error as ProviderError, Mutation, Status as ProviderStatus};
@@ -363,19 +363,14 @@ async fn retry_tool(
     Path((bot, call)): Path<(Uuid, Uuid)>,
     device: Option<Extension<PairedDevice>>,
 ) -> Result<StatusCode, ApiError> {
-    let desktop = match device {
-        Some(Extension(PairedDevice(id))) => {
-            daemon.desktops.retry_target(id).map_err(store_error)?
-        }
-        None => None,
-    };
+    let caller = device.map(|Extension(PairedDevice(id))| id);
     let (reply, result) = oneshot::channel();
     daemon
         .conversations
         .send(ConversationCommand::RetryTool {
             bot,
             call,
-            desktop,
+            caller,
             reply,
         })
         .map_err(|_| UNAVAILABLE)?;
@@ -476,7 +471,7 @@ pub(crate) enum ConversationCommand {
     RetryTool {
         bot: Uuid,
         call: Uuid,
-        desktop: Option<Target>,
+        caller: Option<Uuid>,
         reply: oneshot::Sender<Result<StatusCode, ApiError>>,
     },
     Event {
@@ -515,6 +510,7 @@ pub(crate) async fn run_conversations(
     wake: Wake,
     mut commands: mpsc::UnboundedReceiver<ConversationCommand>,
     recall: Recall,
+    desktops: Desktops,
 ) {
     let mut live = HashSet::new();
     let queued = match store.recovery_queue().await {
@@ -730,7 +726,7 @@ pub(crate) async fn run_conversations(
                         StatusCode::CONFLICT,
                         Problem::new(
                             "retry_desktop_required",
-                            "Confirm Retry for the interrupted operation in Conversation activity on its original paired desktop.",
+                            "Confirm Retry in Conversation activity from a paired desktop. The original target must be connected and approve the operation again.",
                         ),
                     )),
                     Err(error) => Err(store_error(error)),
@@ -822,7 +818,7 @@ pub(crate) async fn run_conversations(
             ConversationCommand::RetryTool {
                 bot,
                 call,
-                desktop,
+                caller,
                 reply,
             } => {
                 let history = if live.contains(&bot) {
@@ -830,7 +826,10 @@ pub(crate) async fn run_conversations(
                 } else {
                     History::Restore
                 };
-                let result = match store.confirm_tool_retry(bot, call, desktop, history).await {
+                let result = match store
+                    .confirm_tool_retry(bot, call, caller, desktops.clone(), history)
+                    .await
+                {
                     Ok(ToolConfirmation::Accepted(retry)) => turns
                         .send(AgentCommand::RetryTool(retry))
                         .map_err(|_| UNAVAILABLE)
@@ -851,7 +850,7 @@ pub(crate) async fn run_conversations(
                         StatusCode::CONFLICT,
                         Problem::new(
                             "retry_desktop_required",
-                            "Open this Conversation on the original paired desktop and reconnect it before retrying.",
+                            "A paired desktop must confirm this retry while the original target is connected. Approval happens on the original target.",
                         ),
                     )),
                     Ok(ToolConfirmation::Unavailable) => Err(ApiError(
