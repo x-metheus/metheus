@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use super::host_tools::{latest_result, next_tool_event, start, tool};
 use super::{
     Daemon, Provider, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply, http_client, settings_json,
+    unauthenticated_client,
 };
 
 async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String {
@@ -319,7 +320,12 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     let new_session = ready["session"].as_str().unwrap();
     assert_ne!(new_session, session);
     assert_eq!(
-        client.post(&retry_url).send().await.unwrap().status(),
+        unauthenticated_client()
+            .post(&retry_url)
+            .send()
+            .await
+            .unwrap()
+            .status(),
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(

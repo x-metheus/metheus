@@ -55,7 +55,7 @@ fn a_listener_reporting_the_expected_id_with_invalid_or_stale_proof_receives_no_
     )
     .unwrap();
     let server = std::thread::spawn(move || {
-        for proof in ["wrong", stale.as_str()] {
+        for proof in ["wrong", stale.as_str(), "wrong"] {
             let (stream, _) = listener.accept().unwrap();
             stream.set_read_timeout(Some(REQUEST_TIMEOUT)).unwrap();
             let mut reader = BufReader::new(stream);
@@ -89,6 +89,13 @@ fn a_listener_reporting_the_expected_id_with_invalid_or_stale_proof_receives_no_
     tauri::async_runtime::block_on(async {
         assert_eq!(
             daemon.wait_for_daemon(address).await.unwrap_err(),
+            UNVERIFIED
+        );
+        assert_eq!(
+            daemon
+                .verify_saved_listener(id, &format!("http://{address}"))
+                .await
+                .unwrap_err(),
             UNVERIFIED
         );
         assert_eq!(
@@ -194,6 +201,12 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
         assert_eq!(attached.start_if_needed(true).unwrap(), Some(address));
         assert_eq!(attached.wait_for_daemon(address).await.unwrap(), Some(id));
         assert!(attached.child.lock().unwrap().is_none());
+        let origin = format!("http://{address}");
+        attached.verify_saved_listener(id, &origin).await.unwrap();
+        assert!(attached
+            .verify_saved_listener(Uuid::nil(), &origin)
+            .await
+            .is_err());
 
         let pairing = attached.pairing_code("Metheus").await.unwrap();
         assert_eq!(pairing.local_instance_id, Some(id));

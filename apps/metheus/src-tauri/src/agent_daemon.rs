@@ -196,14 +196,26 @@ impl LocalDaemon {
         Err("The local Agent Daemon did not become ready.".into())
     }
 
-    async fn pairing_code(&self, app_name: &str) -> Result<super::PairingRequest, String> {
+    pub(super) async fn verify_saved_listener(&self, id: Uuid, origin: &str) -> Result<(), String> {
+        let (session, instance) = self.connect_verified().await?;
+        if instance.id != id || origin != format!("http://{}", session.address) {
+            return Err(UNVERIFIED.into());
+        }
+        Ok(())
+    }
+
+    async fn connect_verified(&self) -> Result<(Session, Instance), String> {
         let root = self.root()?;
         let address = configured_address(root)?;
         let stream = tokio::time::timeout(REQUEST_TIMEOUT, TcpStream::connect(address))
             .await
             .map_err(|_| UNVERIFIED)?
             .map_err(|_| UNVERIFIED)?;
-        let (mut session, instance) = verified_connection(stream, address, root).await?;
+        verified_connection(stream, address, root).await
+    }
+
+    async fn pairing_code(&self, app_name: &str) -> Result<super::PairingRequest, String> {
+        let (mut session, instance) = self.connect_verified().await?;
         let input = serde_json::json!({"name": format!("{app_name} ({})", std::env::consts::OS)});
         #[derive(Deserialize)]
         struct Code {
@@ -220,7 +232,7 @@ impl LocalDaemon {
         let result: Code = session.request(request, input.to_string().into()).await?;
         Ok(super::PairingRequest {
             code: result.code,
-            service_url: format!("http://{address}"),
+            service_url: format!("http://{}", session.address),
             local_instance_id: Some(instance.id),
         })
     }

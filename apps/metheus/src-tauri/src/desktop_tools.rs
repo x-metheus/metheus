@@ -21,6 +21,7 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use self::executor::Name;
+use crate::agent_daemon::LocalDaemon;
 use crate::Connection;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -51,7 +52,15 @@ impl DesktopTools {
                 let connected = tokio::select! {
                     biased;
                     _ = stopped.changed() => break,
-                    result = Peer::connect(&client, &connection, &approval) => result,
+                    result = async {
+                        if let Some(id) = connection.local_instance_id {
+                            app.state::<LocalDaemon>()
+                                .verify_saved_listener(id, &connection.base_url)
+                                .await
+                                .map_err(|_| ConnectError::Unavailable)?;
+                        }
+                        Peer::connect(&client, &connection, &approval).await
+                    } => result,
                 };
                 match connected {
                     Ok((peer, events)) => peer.run(events, app.clone(), stopped.clone()).await,
