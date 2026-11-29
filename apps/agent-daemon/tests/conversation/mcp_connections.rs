@@ -842,6 +842,40 @@ async fn isolated_pair(pair: Pair) {
         .await;
         assert_eq!(restart.status(), StatusCode::SERVICE_UNAVAILABLE);
         daemon.stop().await;
+
+        // Emulate metadata from an earlier staging authorization without contacting Linear.
+        let configured_broker = "https://previous-broker.invalid/";
+        let sqlite = rusqlite::Connection::open(&db).unwrap();
+        let connection = uuid::Uuid::parse_str(b.as_str().unwrap()).unwrap();
+        assert_eq!(
+            sqlite.execute(
+                "UPDATE mcp_connections SET
+                    configuration = json_set(configuration, '$.endpoint', 'https://mcp.linear.app/mcp'),
+                    metadata = json_set(metadata, '$.oauth_broker', ?2)
+                 WHERE id = ?1",
+                rusqlite::params![connection.as_bytes(), configured_broker],
+            ).unwrap(),
+            1,
+        );
+        drop(sqlite);
+        for (origin, status) in [
+            (configured_broker, "connected"),
+            (
+                "https://replacement-broker.invalid/",
+                "authorization_required",
+            ),
+        ] {
+            std::fs::write(
+                instance_root(&db).join("config.toml"),
+                format!("listen_port = 0\nlinear_staging_broker_origin = {origin:?}\n"),
+            )
+            .unwrap();
+            let daemon = Daemon::start(&db, &provider).await;
+            let configured = app(&daemon, Method::GET, &route, None).await;
+            assert_eq!(configured["connections"][0]["status"], status);
+            assert!(!configured.to_string().contains(configured_broker));
+            daemon.stop().await;
+        }
     }
     fixture.abort();
 }

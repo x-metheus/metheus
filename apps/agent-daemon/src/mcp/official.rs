@@ -380,7 +380,14 @@ impl Linear {
         }
     }
 
-    pub(super) fn matches_endpoint(&self, endpoint: &str, app: &CatalogEntry) -> bool {
+    pub(super) fn matches_connection(&self, entry: &Entry, app: &CatalogEntry) -> bool {
+        entry.has_credential
+            && self.matches_endpoint(&entry.configuration.endpoint, app)
+            && (self.fixture()
+                || entry.metadata.oauth_broker.as_deref() == Some(self.broker.as_str()))
+    }
+
+    fn matches_endpoint(&self, endpoint: &str, app: &CatalogEntry) -> bool {
         app.service.id == LINEAR
             && if self.fixture() {
                 endpoint.strip_prefix(&self.broker) == Some("mcp")
@@ -741,6 +748,7 @@ impl Registry {
             status: Status::Connected,
             tools,
             retry_scope_start: None,
+            oauth_broker: (!linear.fixture()).then(|| linear.broker.clone()),
         };
         prepared.has_credential = true;
         if !self

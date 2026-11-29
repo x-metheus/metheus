@@ -114,6 +114,8 @@ pub(crate) struct Metadata {
     pub(crate) tools: Vec<Definition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) retry_scope_start: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) oauth_broker: Option<String>,
 }
 
 impl Metadata {
@@ -127,6 +129,7 @@ impl Metadata {
             status,
             tools: Vec::new(),
             retry_scope_start: None,
+            oauth_broker: None,
         }
     }
 }
@@ -522,9 +525,7 @@ impl Registry {
             entry.official_app().and_then(|id| official.app(id)),
             &official.linear,
         ) {
-            (Some(app), Some(linear))
-                if linear.matches_endpoint(&entry.configuration.endpoint, app) =>
-            {
+            (Some(app), Some(linear)) if linear.matches_connection(entry, app) => {
                 entry.metadata.status
             }
             _ => Status::AuthorizationRequired,

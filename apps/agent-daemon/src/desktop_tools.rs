@@ -46,9 +46,9 @@ const GUIDANCE: &str = "For each requested file or shell operation, determine it
     confirm Retry in Conversation activity from any paired desktop once the original target \
     reconnects. Only the original target can approve and execute the new attempt. Unrelated work \
     uses the Agent Daemon workspace when host tools are enabled. In a mixed request, use the file \
-    path or shell command the user gave for the separate Workspace operation. If the scope is \
-    shared or unclear, ask in Chat before using a Workspace tool. For a request with a Chinese \
-    desktop qualifier, ask for any Agent Workspace operation separately.";
+    path or shell command the user gave for the separate Workspace operation. In Chinese, separate \
+    the operations with punctuation and name the Agent Workspace explicitly. If the scope is \
+    shared or unclear, ask in Chat before dispatch.";
 
 pub(crate) fn is_desktop_tool(name: &str) -> bool {
     native_tool(name).is_some()
@@ -530,41 +530,117 @@ fn chinese_desktop_selectors<'a>(
     text: &'a str,
     devices: &'a [Device],
 ) -> impl Iterator<Item = &'a str> {
-    text.split(['，', '。', '；', '！', '？', '\n'])
-        .flat_map(move |clause| {
-            clause
-                .match_indices(['去', '在'])
-                .filter_map(move |(start, prefix)| {
-                    let rest = &clause[start + prefix.len()..];
-                    let suffix = if prefix == "在" { '上' } else { '的' };
-                    rest.rmatch_indices(suffix).find_map(|(end, _)| {
-                        let raw = &rest[..end];
-                        let selector = raw.trim();
-                        if selector.is_empty() {
-                            return None;
-                        }
-                        if prefix == "在" && selector == "这台电脑" {
-                            return Some(selector);
-                        }
-                        if raw.starts_with(char::is_whitespace)
-                            && raw.ends_with(char::is_whitespace)
-                        {
-                            return (!selector.eq_ignore_ascii_case("agent workspace")
-                                && selector != "工作区")
-                                .then_some(selector);
-                        }
-                        // Compact Chinese qualifiers need a known device or alias to distinguish them from ordinary text.
-                        let selector_lower = selector.to_lowercase();
-                        devices
-                            .iter()
-                            .any(|device| {
-                                let name = device.name.to_lowercase();
-                                name == selector_lower || device_alias(&name, &selector_lower)
-                            })
-                            .then_some(selector)
-                    })
-                })
-        })
+    chinese_clauses(text).flat_map(move |clause| {
+        clause
+            .match_indices(['去', '在'])
+            .filter_map(move |(start, prefix)| {
+                let rest = &clause[start + prefix.len()..];
+                let suffix = if prefix == "在" { '上' } else { '的' };
+                let trimmed = rest.trim_start();
+                let selector = if let Some(close) = trimmed.chars().next().and_then(closing_quote) {
+                    let (name, tail) =
+                        trimmed[trimmed.chars().next()?.len_utf8()..].split_once(close)?;
+                    tail.trim_start()
+                        .starts_with(suffix)
+                        .then_some(name.trim())?
+                } else {
+                    rest.rmatch_indices(suffix)
+                        .filter_map(|(end, _)| {
+                            let raw = &rest[..end];
+                            let name = raw.trim();
+                            if name.is_empty() {
+                                return None;
+                            }
+                            let padded = raw.starts_with(char::is_whitespace)
+                                && raw.ends_with(char::is_whitespace);
+                            if name == "这台电脑" || is_workspace_selector(name) {
+                                return Some((name, (padded, 3)));
+                            }
+                            // A paired name can contain the qualifier's suffix.
+                            let lower = name.to_lowercase();
+                            let rank = devices
+                                .iter()
+                                .map(|device| {
+                                    let paired = device.name.to_lowercase();
+                                    if paired == lower {
+                                        3
+                                    } else if device_alias(&paired, &lower) {
+                                        2
+                                    } else {
+                                        0
+                                    }
+                                })
+                                .max()
+                                .unwrap_or_default();
+                            (rank > 0 || name.is_ascii() || padded)
+                                .then_some((name, (padded, rank)))
+                        })
+                        .max_by_key(|&(_, rank)| rank)?
+                        .0
+                };
+                (!selector.is_empty() && !is_workspace_selector(selector)).then_some(selector)
+            })
+    })
+}
+
+fn closing_quote(open: char) -> Option<char> {
+    match open {
+        '“' => Some('”'),
+        '「' => Some('」'),
+        '『' => Some('』'),
+        '"' | '\'' | '`' => Some(open),
+        _ => None,
+    }
+}
+
+fn chinese_clauses(mut text: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        if text.is_empty() {
+            return None;
+        }
+        let mut quote = None;
+        for (index, ch) in text.char_indices() {
+            if quote == Some(ch) {
+                quote = None;
+            } else if quote.is_none() {
+                if matches!(ch, '，' | '。' | '；' | '！' | '？' | ',' | ';' | '\n') {
+                    let clause = &text[..index];
+                    text = &text[index + ch.len_utf8()..];
+                    return Some(clause);
+                }
+                if ch != '\'' || !text[..index].ends_with(char::is_alphanumeric) {
+                    quote = closing_quote(ch);
+                }
+            }
+        }
+        Some(std::mem::take(&mut text))
+    })
+}
+
+fn is_workspace_selector(selector: &str) -> bool {
+    selector.eq_ignore_ascii_case("agent workspace") || selector == "工作区"
+}
+
+fn chinese_workspace_clause(text: &str) -> Option<&str> {
+    let text = text.trim_start();
+    let text = text.strip_prefix("然后").unwrap_or(text).trim_start();
+    let text = text.strip_prefix('在')?.trim_start();
+    let end = text.find(['上', '里', '中'])?;
+    is_workspace_selector(text[..end].trim()).then(|| text[end + '上'.len_utf8()..].trim_start())
+}
+
+fn chinese_workspace_tool(text: &str) -> Option<&'static str> {
+    for (commands, tool) in [
+        (["读取", "查看"], Read::NAME),
+        (["编辑", "修改"], Edit::NAME),
+        (["写入", "创建"], Write::NAME),
+        (["运行", "执行"], Shell::NAME),
+    ] {
+        if commands.iter().any(|command| text.starts_with(command)) {
+            return Some(tool);
+        }
+    }
+    None
 }
 
 fn names_desktop(text: &str, devices: &[Device]) -> bool {
@@ -660,32 +736,96 @@ fn mentions_scope(text: &str, scope: &str) -> bool {
     })
 }
 
-fn workspace_allowed(text: &str, devices: &[Device], function: &ToolFunction) -> bool {
-    // shortcut: Chinese qualifiers establish the target only, require separate requests until clause scope is supported.
-    if chinese_desktop_selectors(text, devices).next().is_some() {
-        return false;
-    }
-    let text = text.to_lowercase().replace('\\', "/");
-    if !names_desktop(&text, devices) {
-        return true;
-    }
-    let tool = function.name.as_str();
-    let argument = match tool {
+fn source_scope(function: &ToolFunction, name: &str) -> Option<String> {
+    let argument = match name {
         Shell::NAME => "command",
         Read::NAME | Edit::NAME | Write::NAME => "path",
-        _ => return false,
+        _ => return None,
     };
-    let Some(scope) = function.arguments.get(argument).and_then(serde_json::Value::as_str) else {
-        return false;
-    };
-    let scope = scope
+    let scope = function
+        .arguments
+        .get(argument)?
+        .as_str()?
         .trim()
         .trim_start_matches("./")
         .to_lowercase()
         .replace('\\', "/");
-    if scope.is_empty() {
-        return false;
+    (!scope.is_empty()).then_some(scope)
+}
+
+fn chinese_target_allowed(
+    text: &str,
+    devices: &[Device],
+    sender: Uuid,
+    target: usize,
+    function: &ToolFunction,
+    name: &str,
+) -> bool {
+    let mut names = chinese_desktop_selectors(text, devices);
+    let Some(first) = names.next() else {
+        return true;
+    };
+    if !chinese_clauses(text).any(|clause| chinese_workspace_clause(clause).is_some())
+        && resolve_device(devices, first, sender) == Ok(target)
+        && names.all(|named| resolve_device(devices, named, sender) == Ok(target))
+    {
+        return true;
     }
+    let Some(scope) = source_scope(function, name) else {
+        return false;
+    };
+    let basename = scope.rsplit('/').next().unwrap_or(&scope);
+    let mut matched = false;
+    for clause in chinese_clauses(text) {
+        let lower = clause.to_lowercase().replace('\\', "/");
+        if !mentions_scope(&lower, &scope) && !mentions_scope(&lower, basename) {
+            continue;
+        }
+        let mut names = chinese_desktop_selectors(clause, devices).peekable();
+        if chinese_workspace_clause(clause).is_some()
+            || names.peek().is_none()
+            || !names.all(|named| resolve_device(devices, named, sender) == Ok(target))
+        {
+            return false;
+        }
+        matched |= mentions_scope(&lower, &scope);
+    }
+    matched
+}
+
+fn workspace_allowed(text: &str, devices: &[Device], function: &ToolFunction) -> bool {
+    let text = text.to_lowercase().replace('\\', "/");
+    let tool = function.name.as_str();
+    if chinese_desktop_selectors(&text, devices).next().is_some() {
+        // shortcut: require explicit Workspace scope until other mixed Chinese clauses can be resolved.
+        let Some(scope) = source_scope(function, tool) else {
+            return false;
+        };
+        let basename = scope.rsplit('/').next().unwrap_or(&scope);
+        let mut workspace = false;
+        for clause in chinese_clauses(&text) {
+            if !mentions_scope(clause, &scope) && !mentions_scope(clause, basename) {
+                continue;
+            }
+            let Some(operation) = chinese_workspace_clause(clause) else {
+                return false;
+            };
+            if chinese_desktop_selectors(clause, devices).next().is_some()
+                || names_desktop(clause, devices)
+            {
+                return false;
+            }
+            workspace |= chinese_workspace_tool(operation) == Some(tool)
+                && mentions_scope(operation, &scope);
+        }
+        return workspace;
+    }
+    if !names_desktop(&text, devices) {
+        return true;
+    }
+    let Some(scope) = source_scope(function, tool) else {
+        return false;
+    };
     let mut inherited_desktop = false;
     let basename = scope.rsplit('/').next().unwrap_or(&scope);
     let mut workspace = false;
@@ -784,10 +924,7 @@ fn route(
                 if input
                     .and_then(|input| input.text(conversations.get(agent).ok()?))
                     .is_some_and(|text| {
-                        chinese_desktop_selectors(text, &devices).any(|named| {
-                            !named.eq_ignore_ascii_case(selector)
-                                && resolve_device(&devices, named, *sender) != Ok(index)
-                        })
+                        !chinese_target_allowed(text, &devices, *sender, index, function, tool)
                     })
                 {
                     call.insert(Outcome::refused("Ask in Chat which paired desktop to use."));
