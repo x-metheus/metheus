@@ -36,7 +36,8 @@ const DESKTOP_TOOLS: [(&str, &str); 4] = [
 const GUIDANCE: &str = "For each requested file or shell operation, determine its location from the \
     user's message and relevant Conversation context. Use desktop_read, desktop_edit, desktop_write \
     or desktop_shell directly when the user names a paired desktop. Set device to the requested \
-    name or alias, or 'this computer' for the sending desktop. If the device or path is ambiguous, \
+    name or alias, or 'this computer' ('这台电脑') for the sending desktop. For example, \
+    '在 Mac mini 上读取合同' requests a desktop read on Mac mini. If the device or path is ambiguous, \
     ask in Chat. Each desktop call needs an explicit file path or shell cwd. Use the target's \
     absolute path, ~/..., or a named folder such as Documents, Desktop or Downloads. Search a \
     specified folder with desktop_shell, using PowerShell on Windows and POSIX shell on macOS \
@@ -46,7 +47,8 @@ const GUIDANCE: &str = "For each requested file or shell operation, determine it
     reconnects. Only the original target can approve and execute the new attempt. Unrelated work \
     uses the Agent Daemon workspace when host tools are enabled. In a mixed request, use the file \
     path or shell command the user gave for the separate Workspace operation. If the scope is \
-    shared or unclear, ask in Chat before using a Workspace tool.";
+    shared or unclear, ask in Chat before using a Workspace tool. For a request with a Chinese \
+    desktop qualifier, ask for any Agent Workspace operation separately.";
 
 pub(crate) fn is_desktop_tool(name: &str) -> bool {
     native_tool(name).is_some()
@@ -444,7 +446,10 @@ fn guide(
             .history
             .as_ref()
             .and_then(|history| input?.text(history))
-            .is_some_and(|text| names_desktop(&text.to_lowercase(), &devices));
+            .is_some_and(|text| {
+                chinese_desktop_selectors(text).next().is_some()
+                    || names_desktop(&text.to_lowercase(), &devices)
+            });
         let legacy = matches!(source, Some(DesktopSource::Legacy));
         let host_blocked = host.is_none() || legacy;
         let delegation_blocked = desktop_request || legacy;
@@ -480,18 +485,18 @@ fn device_alias(name: &str, alias: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(char::is_whitespace))
 }
 
-fn resolve_device(
-    devices: Vec<Device>,
-    selector: &str,
-    sender: Uuid,
-) -> Result<Device, &'static str> {
+fn resolve_device(devices: &[Device], selector: &str, sender: Uuid) -> Result<usize, &'static str> {
     let selector = selector.trim().to_lowercase();
     let mut eligible = devices
-        .into_iter()
-        .filter(|device| device.revoked_at.is_none());
-    if matches!(selector.as_str(), "this computer" | "this desktop") {
+        .iter()
+        .enumerate()
+        .filter(|(_, device)| device.revoked_at.is_none());
+    if matches!(
+        selector.as_str(),
+        "this computer" | "this desktop" | "这台电脑"
+    ) {
         return eligible
-            .find(|device| device.id == sender)
+            .find_map(|(index, device)| (device.id == sender).then_some(index))
             .ok_or("The sending desktop was revoked.");
     }
     if selector.is_empty() {
@@ -502,14 +507,14 @@ fn resolve_device(
     let mut exact = None;
     let mut alias = None;
     let mut ambiguous_alias = false;
-    for device in eligible {
+    for (index, device) in eligible {
         let name = device.name.to_lowercase();
         if name == selector {
-            if exact.replace(device).is_some() {
+            if exact.replace(index).is_some() {
                 return Err(AMBIGUOUS);
             }
         } else if device_alias(&name, &selector) {
-            ambiguous_alias |= alias.replace(device).is_some();
+            ambiguous_alias |= alias.replace(index).is_some();
         }
     }
     if exact.is_none() && ambiguous_alias {
@@ -518,6 +523,31 @@ fn resolve_device(
     exact
         .or(alias)
         .ok_or("That paired desktop is unknown or revoked. Ask in Chat which device to use.")
+}
+
+fn chinese_desktop_selectors(text: &str) -> impl Iterator<Item = &str> {
+    text.split(['，', '。', '；', '！', '？', '\n'])
+        .flat_map(|clause| {
+            let location = clause.rfind(" 上");
+            let possessive = clause.rfind(" 的");
+            clause
+                .match_indices(['去', '在'])
+                .filter_map(move |(start, prefix)| {
+                    let start = start + prefix.len();
+                    if prefix == "在" && clause[start..].starts_with("这台电脑上") {
+                        return Some("这台电脑");
+                    }
+                    let end = if prefix == "在" {
+                        location
+                    } else {
+                        possessive
+                    }?;
+                    // Space-delimited qualifiers keep the whole name, including internal spaces.
+                    let selector = clause.get(start..end)?.strip_prefix(char::is_whitespace)?;
+                    let selector = selector.trim();
+                    (!selector.is_empty()).then_some(selector)
+                })
+        })
 }
 
 fn names_desktop(text: &str, devices: &[Device]) -> bool {
@@ -614,6 +644,10 @@ fn mentions_scope(text: &str, scope: &str) -> bool {
 }
 
 fn workspace_allowed(text: &str, devices: &[Device], function: &ToolFunction) -> bool {
+    // shortcut: Chinese qualifiers establish the target only, require separate requests until clause scope is supported.
+    if chinese_desktop_selectors(text).next().is_some() {
+        return false;
+    }
     let text = text.to_lowercase().replace('\\', "/");
     if !names_desktop(&text, devices) {
         return true;
@@ -719,17 +753,30 @@ fn route(
                     call.insert(Outcome::refused("Ask in Chat which paired desktop to use."));
                     continue;
                 };
-                let Ok(devices) = desktops.store.desktop_devices() else {
+                let Ok(mut devices) = desktops.store.desktop_devices() else {
                     call.insert(Outcome::refused("The paired devices are unavailable."));
                     continue;
                 };
-                let device = match resolve_device(devices, selector, *sender) {
-                    Ok(device) => device,
+                let index = match resolve_device(&devices, selector, *sender) {
+                    Ok(index) => index,
                     Err(message) => {
                         call.insert(Outcome::refused(message));
                         continue;
                     }
                 };
+                if input
+                    .and_then(|input| input.text(conversations.get(agent).ok()?))
+                    .is_some_and(|text| {
+                        chinese_desktop_selectors(text).any(|named| {
+                            !named.eq_ignore_ascii_case(selector)
+                                && resolve_device(&devices, named, *sender) != Ok(index)
+                        })
+                    })
+                {
+                    call.insert(Outcome::refused("Ask in Chat which paired desktop to use."));
+                    continue;
+                }
+                let device = devices.swap_remove(index);
                 let Some(origin) = origin else {
                     call.insert(Outcome::refused(
                         "A paired user message is required for a desktop operation.",
