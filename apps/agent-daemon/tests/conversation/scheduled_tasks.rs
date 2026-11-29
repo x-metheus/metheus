@@ -620,6 +620,60 @@ async fn scheduled_tasks_expire_offline_and_running_work_is_interrupted_on_resta
 }
 
 #[tokio::test]
+async fn recurring_retry_keeps_failed_brief_after_the_plan_is_edited() {
+    use super::subagent_retry::{confirm, offer};
+
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let daemon = Daemon::start(&directory.path().join("recurring-retry.sqlite3"), &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let request = "Check the parcel every five seconds.";
+    let (mut stream, call, output) = chat_tool(
+        &daemon,
+        &client,
+        id,
+        &mut provider,
+        request,
+        interval(request, 5),
+    )
+    .await;
+    chat_reply(call, &mut stream, "Scheduled.").await;
+    let plan = &output["plan"]["id"];
+    provider.next().await.finish().await;
+    let mut events = daemon.events(&client, id, 0).await;
+    let failed = offer(&mut events).await;
+
+    let correction = "For future checks, read only the replacement records and repeat hourly.";
+    let (mut stream, call, _) = chat_tool(
+        &daemon,
+        &client,
+        id,
+        &mut provider,
+        correction,
+        json!({"action": "edit", "id": plan, "evidence": correction,
+            "instructions": "Read only the replacement records.",
+            "recurrence": {"kind": "interval", "seconds": 3600}}),
+    )
+    .await;
+    chat_reply(call, &mut stream, "Future checks updated.").await;
+    assert_eq!(
+        confirm(&daemon, &client, id, &failed).await,
+        StatusCode::ACCEPTED
+    );
+    let attempt = provider.next().await;
+    let brief = attempt.last_message().to_string();
+    assert!(brief.contains("Look up the parcel status."), "{brief}");
+    assert!(!brief.contains("replacement records"), "{brief}");
+    reply(attempt, "The parcel arrived.").await;
+    let plans = plans(&daemon, &client, id).await;
+    assert_eq!(&plans[0]["id"], plan);
+    assert_eq!(plans[0]["recurrence"]["seconds"], 3600);
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn recurring_scheduled_task_can_edit_calendar_rules_and_keeps_its_zone() {
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
