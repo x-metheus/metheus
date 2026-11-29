@@ -12,6 +12,18 @@ A named personal assistant with an ongoing job and one continuous **Conversation
 
 The executor for a **Bot** that handles its messages and coordinates its ongoing work.
 
+**Subagent**
+
+An **Agent** that another **Agent** starts to carry out delegated work and report back.
+
+**Scheduled Task**
+
+Saved instructions for a **Bot** to carry out at a specified time or on a recurring schedule.
+
+**Run**
+
+One execution of a **Scheduled Task** for a particular scheduled occurrence.
+
 **Agent Daemon**
 
 The service that runs **Agents** and connects them to desktop clients. It can run on the same computer as a client or on a remote host.
