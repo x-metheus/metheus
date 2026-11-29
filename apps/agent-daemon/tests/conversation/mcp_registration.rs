@@ -71,7 +71,7 @@ async fn mcp_registration_from_chat_uses_settings_and_existing_app_permissions()
 
     let apps = custom_apps(&daemon).await;
     let [registered] = apps.as_slice() else {
-        panic!("expected one Chat registration, got {apps}");
+        panic!("expected one Chat registration, got {apps:?}");
     };
     assert_eq!(registered["name"], NAME);
     assert_eq!(registered["endpoint"], server.endpoint);
