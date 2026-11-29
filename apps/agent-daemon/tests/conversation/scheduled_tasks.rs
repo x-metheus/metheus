@@ -1,3 +1,7 @@
+#[cfg(unix)]
+#[path = "backup_restore.rs"]
+mod backup_restore;
+
 use chrono::{DateTime, Datelike, Duration as Span, Utc};
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
