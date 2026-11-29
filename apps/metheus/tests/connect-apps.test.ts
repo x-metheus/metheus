@@ -17,6 +17,12 @@ test("Connect Apps searches app metadata and filters by connection status", () =
   expect(filterMcpApps([app, unavailable], " editorial ", false)).toEqual([app]);
   expect(filterMcpApps([app, unavailable], "team documents", false)).toEqual([app, unavailable]);
   expect(filterMcpApps([app, unavailable], "team documents", true)).toEqual([app]);
+  const official = { ...unavailable, name: "Linear", official: {
+    serviceId: "linear", documentationUrl: "https://linear.app/docs/mcp", category: "Project management",
+  } };
+  expect(filterMcpApps([app, official], "official", false)).toEqual([official]);
+  expect(filterMcpApps([app, official], "", false, "Project management")).toEqual([official]);
+  expect(filterMcpApps([app, official], "", true, "Project management")).toEqual([]);
 });
 
 test("the editor sends only a bearer token entered for the current endpoint and account", () => {
@@ -42,11 +48,15 @@ test("MCP Settings CRUD uses the selected daemon and its device pairing", async 
   } as Shell;
   const fetcher = spyOn(globalThis, "fetch");
   const unavailable: McpApp = { ...app, status: "unavailable" };
+  const oauth = { id: "flow/fixture", url: "https://linear.app/oauth/authorize" };
   fetcher.mockResolvedValueOnce(Response.json([app]))
     .mockResolvedValueOnce(Response.json(app, { status: 201 }))
     .mockResolvedValueOnce(Response.json(unavailable))
     .mockResolvedValueOnce(Response.json(app))
-    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json(oauth))
+    .mockResolvedValueOnce(Response.json({ status: "connected" }))
+    .mockResolvedValueOnce(Response.json(app));
 
   try {
     expect(await agentDaemon.mcpApps(daemon, signal)).toEqual([app]);
@@ -54,6 +64,10 @@ test("MCP Settings CRUD uses the selected daemon and its device pairing", async 
     expect(await agentDaemon.mcpApp(daemon, app.id, signal)).toEqual(unavailable);
     expect(await agentDaemon.saveMcpApp(daemon, app.id, mcpAppUpdate({ ...draft, credential: "explicit-token" }))).toEqual(app);
     await agentDaemon.removeMcpApp(daemon, app.id);
+    expect(await agentDaemon.startMcpOAuth(daemon, app.id)).toEqual(oauth);
+    expect(await agentDaemon.mcpOAuthStatus(daemon, app.id, oauth.id, signal)).toEqual({ status: "connected" });
+    const permissions = { readPermission: "blocked", writePermission: "automatic_review" } as const;
+    expect(await agentDaemon.saveMcpPermissions(daemon, app.id, permissions)).toEqual(app);
 
     selectedDaemon = "https://another-daemon.example";
     await expect(agentDaemon.removeMcpApp(daemon, app.id)).rejects.toThrow("The daemon connection changed");
@@ -66,12 +80,16 @@ test("MCP Settings CRUD uses the selected daemon and its device pairing", async 
     }));
     expect(calls.map(({ url, method }) => [url, method])).toEqual([
       [settingsPath, "GET"], [settingsPath, "POST"], [appPath, "GET"], [appPath, "PUT"], [appPath, "DELETE"],
+      [`${appPath}/oauth`, "POST"], [`${appPath}/oauth/flow%2Ffixture`, "GET"], [appPath, "PATCH"],
     ]);
     expect(calls.every(call => call.authorization === "Bearer fixture-pairing")).toBe(true);
     expect(calls[0]?.signal).toBe(signal);
     expect(calls[2]?.signal).toBe(signal);
     expect(JSON.parse(String(calls[1]?.body))).not.toHaveProperty("credential");
     expect(JSON.parse(String(calls[3]?.body))).toHaveProperty("credential", "explicit-token");
+    expect(JSON.parse(String(calls[5]?.body))).toEqual({ callbackUrl: `${daemon}/api/plugins/oauth/callback` });
+    expect(calls[6]?.signal).toBe(signal);
+    expect(JSON.parse(String(calls[7]?.body))).toEqual(permissions);
   } finally {
     fetcher.mockRestore();
     globalThis.__METHEUS_SHELL__ = originalShell;

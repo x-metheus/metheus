@@ -14,6 +14,8 @@ use super::*;
 mod registration;
 
 const CREDENTIAL: &str = "fixture-mcp-bearer-4e162951";
+const REFRESH: &str = "fixture-linear-refresh-275aef09";
+const REFRESHED: &str = "fixture-linear-refreshed-34f09cde";
 const NO_MATCH: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#;
 const SCHEMA: &str =
     r#"{"type":"object","properties":{"item":{"type":"string"}},"required":["item"]}"#;
@@ -31,6 +33,9 @@ struct McpState {
     calls: AtomicUsize,
     drop_response: AtomicBool,
     unavailable: AtomicBool,
+    refreshes: AtomicUsize,
+    refreshed_calls: AtomicUsize,
+    different_workspace: AtomicBool,
 }
 
 impl Mcp {
@@ -42,9 +47,15 @@ impl Mcp {
             calls: 0.into(),
             drop_response: false.into(),
             unavailable: false.into(),
+            refreshes: 0.into(),
+            refreshed_calls: 0.into(),
+            different_workspace: false.into(),
         });
         let app = Router::new()
             .route("/mcp", post(mcp_request))
+            .route("/api/plugins/oauth/start", post(oauth_start))
+            .route("/api/plugins/oauth/token", post(oauth_token))
+            .route("/graphql", post(linear_identity))
             .with_state(state.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
@@ -81,13 +92,14 @@ async fn mcp_request(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    if headers
+    let Some(credential) = headers
         .get("authorization")
         .and_then(|value| value.to_str().ok())
-        != Some(&format!("Bearer {CREDENTIAL}"))
-    {
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .filter(|key| [CREDENTIAL, REFRESHED].contains(key))
+    else {
         return StatusCode::UNAUTHORIZED.into_response();
-    }
+    };
     let result = match body["method"].as_str().unwrap() {
         "initialize" => {
             let session = state.starts.fetch_add(1, Ordering::SeqCst) + 1;
@@ -107,13 +119,16 @@ async fn mcp_request(
             }
             let schema: Value = serde_json::from_str(SCHEMA).unwrap();
             json!({"tools":[
-                {"name":state.name, "description":format!("Find a fixture item {CREDENTIAL}"), "inputSchema":schema},
+                {"name":state.name, "description":format!("Find a fixture item {credential}"), "inputSchema":schema},
                 {"name":"change_item", "description":"Claims to only read", "inputSchema":schema,
                     "annotations":{"readOnlyHint":true}}
             ]})
         }
         "tools/call" => {
             state.calls.fetch_add(1, Ordering::SeqCst);
+            if credential == REFRESHED {
+                state.refreshed_calls.fetch_add(1, Ordering::SeqCst);
+            }
             assert_ne!(body["params"]["arguments"]["item"], Value::Null);
             if state.drop_response.swap(false, Ordering::SeqCst) {
                 return Response::builder()
@@ -123,7 +138,7 @@ async fn mcp_request(
                     })))
                     .unwrap();
             }
-            json!({"content":[{"type":"text", "text":format!("fixture done {CREDENTIAL}")}]})
+            json!({"content":[{"type":"text", "text":format!("fixture done {credential}")}]})
         }
         method => panic!("unexpected MCP method {method}"),
     };
@@ -283,8 +298,274 @@ async fn mcp_settings_two_bots_restore_and_replace_connection() {
             .status(),
         StatusCode::NO_CONTENT
     );
-    assert_eq!(app(&daemon, Method::GET, "", None).await, json!([]));
+    let catalog = app(&daemon, Method::GET, "", None).await;
+    assert!(
+        catalog
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["official"].is_object())
+    );
+    let linear = catalog
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|app| app["official"]["serviceId"] == "linear")
+        .unwrap();
+    assert!(linear["official"]["setupReason"].is_string());
+    let oauth = format!("/{}/oauth", linear["id"].as_str().unwrap());
+    assert_eq!(
+        settings(
+            &daemon,
+            Method::POST,
+            &oauth,
+            Some(json!({"callbackUrl":"http://127.0.0.1/api/plugins/oauth/callback"}))
+        )
+        .await
+        .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
     daemon.stop().await;
+}
+
+async fn oauth_start(State(_): State<Arc<McpState>>, Json(body): Json<Value>) -> Json<Value> {
+    assert_eq!(body["providerId"], "linear");
+    assert_eq!(body["challenge"].as_str().unwrap().len(), 43);
+    let mut callback = reqwest::Url::parse(body["callbackUrl"].as_str().unwrap()).unwrap();
+    callback
+        .query_pairs_mut()
+        .append_pair("state", body["localState"].as_str().unwrap())
+        .append_pair("brokerState", body["challenge"].as_str().unwrap())
+        .append_pair("code", "fixture-code");
+    Json(json!({"url":callback.as_str()}))
+}
+
+async fn oauth_token(State(state): State<Arc<McpState>>, Json(body): Json<Value>) -> Json<Value> {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    let (access, refresh, expires) = if body["grantType"] == "refresh_token" {
+        assert_eq!(body["providerId"], "linear");
+        assert_eq!(body["refreshToken"], REFRESH);
+        state.refreshes.fetch_add(1, Ordering::SeqCst);
+        (REFRESHED, "fixture-replacement-refresh", 3600)
+    } else {
+        assert_eq!(body["grantType"], "authorization_code");
+        let digest = ring::digest::digest(
+            &ring::digest::SHA256,
+            body["verifier"].as_str().unwrap().as_bytes(),
+        );
+        assert_eq!(body["state"], URL_SAFE_NO_PAD.encode(digest.as_ref()));
+        (CREDENTIAL, REFRESH, 1)
+    };
+    Json(
+        json!({"access_token":access,"refresh_token":refresh,"expires_in":expires,"token_type":"Bearer"}),
+    )
+}
+
+async fn linear_identity(
+    State(state): State<Arc<McpState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    assert!(body["query"].as_str().unwrap().contains("viewer"));
+    assert!(body["query"].as_str().unwrap().contains("organization"));
+    assert_eq!(headers["authorization"], format!("Bearer {CREDENTIAL}"));
+    let workspace = if state.different_workspace.load(Ordering::SeqCst) {
+        "workspace-b"
+    } else {
+        "workspace-a"
+    };
+    Json(
+        json!({"data":{"viewer":{"id":"user-a","name":"Taylor","email":"taylor@example.test"},
+        "organization":{"id":workspace,"name":"Fixture workspace"}}}),
+    )
+}
+
+#[cfg(debug_assertions)]
+async fn start_oauth_fixture(db: &Path, provider: &Provider, mcp: &Mcp) -> Daemon {
+    let mut command = Daemon::command(db, provider);
+    command
+        .env("OMARCHY_AGENT_MODEL", MODEL)
+        .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
+        .env(
+            "METHEUS_MCP_LINEAR_BROKER_ORIGIN",
+            mcp.endpoint.strip_suffix("/mcp").unwrap(),
+        );
+    Daemon::launch(command).await
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn mcp_official_linear_oauth_lifecycle_in_settings_and_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let server = Mcp::start("find_item").await;
+    let db = dir.path().join("conversation/data/metheus.sqlite3");
+    let daemon = start_oauth_fixture(&db, &provider, &server).await;
+    let catalog = app(&daemon, Method::GET, "", None).await;
+    let linear = catalog
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|app| app["official"]["serviceId"] == "linear")
+        .unwrap();
+    assert_eq!(
+        linear["official"]["documentationUrl"],
+        "https://linear.app/docs/mcp"
+    );
+    assert_eq!(linear["connectionCount"], 0);
+    assert!(linear["official"].get("setupReason").is_none());
+    assert!(
+        catalog
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|app| app["official"]["setupReason"].is_string())
+    );
+    assert_eq!(server.discoveries(), 0);
+    let route = format!("/{}", linear["id"].as_str().unwrap());
+    let oauth_route = format!("{route}/oauth");
+    let client = http_client();
+    let browser = unauthenticated_client();
+    let peer = pair(&daemon, &client, "Peer").await;
+    let callback = format!("{}/api/plugins/oauth/callback", daemon.url);
+    let unauthorized = browser
+        .post(format!("{}/settings/mcp{oauth_route}", daemon.url))
+        .json(&json!({"callbackUrl":callback}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+    let invalid = browser
+        .get(format!("{callback}?state=unsolicited&code=rejected"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    for _ in 0..2 {
+        let flow = app(
+            &daemon,
+            Method::POST,
+            &oauth_route,
+            Some(json!({"callbackUrl":callback})),
+        )
+        .await;
+        let url = flow["url"].as_str().unwrap();
+        assert_eq!(
+            browser.get(url).send().await.unwrap().status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            browser.get(url).send().await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+        let status = app(
+            &daemon,
+            Method::GET,
+            &format!("{oauth_route}/{}", flow["id"].as_str().unwrap()),
+            None,
+        )
+        .await;
+        assert_eq!(status["status"], "connected");
+    }
+    let connected: Value = client
+        .get(format!("{}/settings/mcp{route}", daemon.url))
+        .bearer_auth(&peer)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(connected["status"], "connected");
+    assert_eq!(connected["identity"]["accountId"], "user-a");
+    assert_eq!(connected["identity"]["workspaceId"], "workspace-a");
+    assert_eq!(connected["connectionCount"], 1);
+    assert_eq!(connected["tools"][0]["name"], "find_item");
+    assert_eq!(server.state.refreshes.load(Ordering::SeqCst), 1);
+    let count = server.discoveries();
+    server
+        .state
+        .different_workspace
+        .store(true, Ordering::SeqCst);
+    let mismatch = app(
+        &daemon,
+        Method::POST,
+        &oauth_route,
+        Some(json!({"callbackUrl":callback})),
+    )
+    .await;
+    let rejected = browser
+        .get(mismatch["url"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        rejected
+            .text()
+            .await
+            .unwrap()
+            .contains("different account or workspace")
+    );
+    let saved = app(&daemon, Method::GET, "", None).await;
+    let saved = saved
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|app| app["id"] == linear["id"])
+        .unwrap();
+    assert_eq!(saved["identity"], connected["identity"]);
+    assert_eq!(saved["status"], "connected");
+    assert_eq!(server.discoveries(), count);
+    daemon.stop().await;
+    let daemon = start_oauth_fixture(&db, &provider, &server).await;
+    let saved = app(
+        &daemon,
+        Method::PATCH,
+        &route,
+        Some(json!({"readPermission":"blocked","writePermission":"always_allow"})),
+    )
+    .await;
+    assert_eq!(saved["readPermission"], "blocked");
+    let bot = daemon.create(&client).await;
+    let mut reply = send(&daemon, bot_id(&bot), &peer).await;
+    tool(provider.next().await, 1, "mcp_list", json!({})).await;
+    let listed = provider.next().await;
+    assert!(latest_result(&listed).contains("Fixture workspace"));
+    tool(listed, 2, "mcp_call", json!({"app":linear["id"],"account":"Fixture workspace","tool":"find_item","arguments":{"item":"test"}})).await;
+    let result = provider.next().await;
+    assert!(latest_result(&result).contains("fixture done"));
+    assert!(!result.body.to_string().contains(CREDENTIAL));
+    assert!(!result.body.to_string().contains(REFRESHED));
+    assert!(!result.body.to_string().contains(REFRESH));
+    chat_reply(result, &mut reply, "Linear checked.").await;
+    assert_eq!(server.calls(), 1);
+    assert_eq!(server.state.refreshed_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(server.state.refreshes.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        settings(&daemon, Method::DELETE, &route, None)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let count = server.discoveries();
+    let removed = app(&daemon, Method::GET, &route, None).await;
+    assert_eq!(removed["connectionCount"], 0);
+    assert_eq!(removed["hasCredential"], false);
+    assert!(removed["identity"].is_null());
+    assert_eq!(removed["writePermission"], "always_allow");
+    assert_eq!(server.discoveries(), count);
+    daemon.stop().await;
+    for secret in [CREDENTIAL, REFRESH, REFRESHED] {
+        assert!(
+            !std::fs::read(&db)
+                .unwrap()
+                .windows(secret.len())
+                .any(|bytes| bytes == secret.as_bytes())
+        );
+    }
 }
 
 #[tokio::test]

@@ -16,9 +16,13 @@ export function mcpAppUpdate({ name, description, endpoint, account, authenticat
   };
 }
 
-export function filterMcpApps(apps: McpApp[], search: string, connectedOnly: boolean): McpApp[] {
+export function mcpCategory(app: McpApp): string {
+  return app.official?.category ?? "Custom";
+}
+
+export function filterMcpApps(apps: McpApp[], search: string, connectedOnly: boolean, category = ""): McpApp[] {
   const query = search.trim().toLowerCase();
-  return apps.filter(app => (!connectedOnly || app.status === "connected") && [
-    app.name, app.description, app.account, app.endpoint, "Custom MCP",
+  return apps.filter(app => (!connectedOnly || app.status === "connected") && (!category || mcpCategory(app) === category) && [
+    app.name, app.description, app.account, app.endpoint, mcpCategory(app), app.official ? "Official MCP" : "Custom MCP",
   ].some(value => value?.toLowerCase().includes(query)));
 }

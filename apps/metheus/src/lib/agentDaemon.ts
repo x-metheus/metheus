@@ -45,16 +45,22 @@ export interface McpApp {
   description: string;
   endpoint: string;
   account: string | null;
-  authentication: "none" | "bearer";
+  authentication: "none" | "bearer" | "oauth";
   hasCredential: boolean;
   readPermission: McpPermission;
   writePermission: McpPermission;
   status: "not_connected" | "connected" | "unavailable" | "authorization_required";
   tools: { name: string; description?: string; readOnly: boolean }[];
+  connectionCount?: number;
+  official?: { serviceId: string; category: string; documentationUrl: string; setupReason?: string };
+  identity?: { accountId: string; accountName: string; accountEmail: string; workspaceId: string; workspaceName: string };
 }
-export type McpAppUpdate = Pick<McpApp,
-  "name" | "description" | "endpoint" | "account" | "authentication" | "readPermission" | "writePermission"
-> & { credential?: string };
+export type McpPermissions = Pick<McpApp, "readPermission" | "writePermission">;
+export type McpAppUpdate = McpPermissions & Pick<McpApp, "name" | "description" | "endpoint" | "account"> & {
+  authentication: Exclude<McpApp["authentication"], "oauth">;
+  credential?: string;
+};
+type McpOAuthStatus = { status: "pending" | "connected" } | { status: "failed"; message: string };
 export type ApprovalDecision = "approve" | "deny";
 export interface BotApproval {
   id: string;
@@ -184,6 +190,14 @@ export const agentDaemon = {
     json<McpApp>(mcpAppsPath, { method: "POST", body: JSON.stringify(app) }, daemon),
   saveMcpApp: (daemon: string, id: string, app: McpAppUpdate) =>
     json<McpApp>(mcpAppPath(id), { method: "PUT", body: JSON.stringify(app) }, daemon),
+  saveMcpPermissions: (daemon: string, id: string, permissions: McpPermissions) =>
+    json<McpApp>(mcpAppPath(id), { method: "PATCH", body: JSON.stringify(permissions) }, daemon),
+  startMcpOAuth: (daemon: string, id: string) =>
+    json<{ id: string; url: string }>(`${mcpAppPath(id)}/oauth`, {
+      method: "POST", body: JSON.stringify({ callbackUrl: new URL("/api/plugins/oauth/callback", daemon).href }),
+    }, daemon),
+  mcpOAuthStatus: (daemon: string, id: string, flow: string, signal: AbortSignal) =>
+    json<McpOAuthStatus>(`${mcpAppPath(id)}/oauth/${encodeURIComponent(flow)}`, { signal }, daemon),
   async removeMcpApp(daemon: string, id: string) {
     await request(mcpAppPath(id), { method: "DELETE" }, daemon);
   },

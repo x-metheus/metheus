@@ -1,4 +1,4 @@
-//! Instance-wide Custom MCP configuration, capability metadata and dispatch bindings.
+//! Instance-wide MCP configuration, capability metadata and dispatch bindings.
 
 use anyhow::Result;
 use rig_core::wire::Secret;
@@ -8,7 +8,9 @@ use uuid::Uuid;
 
 use super::{Database, Store, ToolDestination, ToolInput, ToolProgress, approvals, tools};
 use crate::approvals::Check;
-use crate::mcp::{Binding, Configuration, Definition, Entry, Metadata, Status};
+use crate::mcp::{
+    Binding, Configuration, Definition, Entry, Identity, Metadata, Permission, Status,
+};
 
 const COLUMNS: &str =
     "id, revision, connection_revision, configuration, metadata, sealed IS NOT NULL";
@@ -90,6 +92,44 @@ fn commit_scopes(
         db.pending_approvals.remove(&id);
     }
     Ok(changed)
+}
+
+fn persist(db: &mut Database, entry: &Entry, credential: Option<Secret>) -> Result<bool> {
+    let binding = entry.binding;
+    let sealed = credential
+        .map(|key| {
+            db.settings
+                .seal_credential(&credential_identity(binding, &entry.configuration), &key)
+        })
+        .transpose()?;
+    commit_scopes(db, |tx| {
+        tx.execute(
+            "INSERT INTO mcp_connections (id, revision, connection_revision, configuration, metadata, sealed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET revision = excluded.revision,
+                connection_revision = excluded.connection_revision, configuration = excluded.configuration,
+                metadata = excluded.metadata,
+                sealed = CASE WHEN connection_revision = excluded.connection_revision
+                              THEN mcp_connections.sealed ELSE excluded.sealed END",
+            params![binding.app.as_bytes(), entry.revision, binding.connection_revision,
+                serde_json::to_string(&entry.configuration)?, serde_json::to_string(&entry.metadata)?, sealed],
+        )?;
+        Ok(())
+    })
+}
+
+pub(crate) enum OfficialChange {
+    Permissions {
+        read: Permission,
+        write: Permission,
+    },
+    Connect {
+        endpoint: String,
+        identity: Identity,
+        credential: Secret,
+        tools: Vec<Definition>,
+    },
+    Disconnect,
 }
 
 pub(crate) fn current_scope(
@@ -182,6 +222,92 @@ impl Store {
         .await
     }
 
+    pub(crate) async fn mcp_entry(&self, id: Uuid) -> Result<Option<Entry>> {
+        self.run(move |db| find(&db.connection, id)).await
+    }
+
+    pub(crate) async fn change_official_mcp(
+        &self,
+        default: Entry,
+        change: OfficialChange,
+    ) -> Result<(Entry, Option<Binding>)> {
+        let ((saved, old), notify) = self
+            .run(move |db| {
+                let mut entry = find(&db.connection, default.binding.app)?.unwrap_or(default);
+                let (credential, old) = match change {
+                    OfficialChange::Permissions { read, write } => {
+                        if entry.configuration.read_permission == read
+                            && entry.configuration.write_permission == write
+                        {
+                            return Ok(((entry, None), false));
+                        }
+                        entry.configuration.read_permission = read;
+                        entry.configuration.write_permission = write;
+                        (None, None)
+                    }
+                    OfficialChange::Connect {
+                        endpoint,
+                        identity,
+                        credential,
+                        tools,
+                    } => {
+                        entry.configuration.endpoint = endpoint;
+                        entry.configuration.account = Some(identity.label());
+                        entry.configuration.identity = Some(identity);
+                        entry.metadata = Metadata {
+                            status: Status::Connected,
+                            tools,
+                        };
+                        entry.has_credential = true;
+                        (Some(credential), Some(entry.binding))
+                    }
+                    OfficialChange::Disconnect => {
+                        if !entry.has_credential {
+                            return Ok(((entry, None), false));
+                        }
+                        entry.configuration.account = None;
+                        entry.configuration.identity = None;
+                        entry.metadata = Metadata::new(entry.configuration.authentication, false);
+                        entry.has_credential = false;
+                        (None, Some(entry.binding))
+                    }
+                };
+                entry.revision += 1;
+                entry.binding.connection_revision += i64::from(old.is_some());
+                let notify = persist(db, &entry, credential)?;
+                Ok(((entry, old), notify))
+            })
+            .await?;
+        if notify {
+            self.events_changed();
+        }
+        Ok((saved, old))
+    }
+
+    pub(crate) async fn rotate_mcp_credential(
+        &self,
+        binding: Binding,
+        credential: Secret,
+    ) -> Result<()> {
+        self.run(move |db| {
+            let entry = find(&db.connection, binding.app)?
+                .filter(|entry| entry.binding == binding)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("MCP connection changed while refreshing its authorization")
+                })?;
+            let sealed = db.settings.seal_credential(
+                &credential_identity(binding, &entry.configuration),
+                &credential,
+            )?;
+            db.connection.execute(
+                "UPDATE mcp_connections SET sealed = ?2 WHERE id = ?1",
+                params![binding.app.as_bytes(), sealed],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     pub(crate) async fn mcp_snapshot(&self, id: Uuid) -> Result<Option<(Entry, Option<Secret>)>> {
         self.run(move |db| {
             let Some(entry) = find(&db.connection, id)? else {
@@ -211,48 +337,60 @@ impl Store {
         configuration: Configuration,
         credential: Option<Secret>,
     ) -> Result<Option<(Entry, Option<Binding>)>> {
-        let (saved, notify) = self.run(move |db| {
-            let previous = if let Some(id) = id {
-                let Some(entry) = find(&db.connection, id)? else { return Ok((None, false)) };
-                Some(entry)
-            } else {
-                None
-            };
-            let app = id.unwrap_or_else(Uuid::new_v4);
-            let reconnect = previous.as_ref().is_none_or(|entry|
-                configuration.endpoint != entry.configuration.endpoint
-                    || configuration.account != entry.configuration.account
-                    || configuration.authentication != entry.configuration.authentication
-                    || credential.is_some());
-            if !reconnect && previous.as_ref().is_some_and(|entry| configuration == entry.configuration) {
-                return Ok((previous.map(|entry| (entry, None)), false));
-            }
-            let revision = previous.as_ref().map_or(1, |entry| entry.revision + 1);
-            let binding = Binding {
-                app,
-                connection_revision: previous.as_ref().map_or(1, |entry| entry.binding.connection_revision + i64::from(reconnect)),
-            };
-            let old_transport = previous.as_ref().filter(|_| reconnect).map(|entry| entry.binding);
-            let sealed = credential.map(|key| db.settings.seal_credential(&credential_identity(binding, &configuration), &key)).transpose()?;
-            let (metadata, has_credential) = match previous.filter(|_| !reconnect) {
-                Some(entry) => (entry.metadata, entry.has_credential),
-                None => (Metadata::new(configuration.authentication, sealed.is_some()), sealed.is_some()),
-            };
-            let notify = commit_scopes(db, |tx| {
-                tx.execute(
-                    "INSERT INTO mcp_connections (id, revision, connection_revision, configuration, metadata, sealed)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                     ON CONFLICT(id) DO UPDATE SET revision = excluded.revision,
-                        connection_revision = excluded.connection_revision, configuration = excluded.configuration,
-                        metadata = excluded.metadata,
-                        sealed = CASE WHEN connection_revision = excluded.connection_revision
-                                      THEN mcp_connections.sealed ELSE excluded.sealed END",
-                    params![app.as_bytes(), revision, binding.connection_revision, serde_json::to_string(&configuration)?, serde_json::to_string(&metadata)?, sealed],
-                )?;
-                Ok(())
-            })?;
-            Ok((Some((Entry { binding, revision, configuration, metadata, has_credential }, old_transport)), notify))
-        }).await?;
+        let (saved, notify) = self
+            .run(move |db| {
+                let previous = if let Some(id) = id {
+                    let Some(entry) = find(&db.connection, id)? else {
+                        return Ok((None, false));
+                    };
+                    Some(entry)
+                } else {
+                    None
+                };
+                let app = id.unwrap_or_else(Uuid::new_v4);
+                let reconnect = previous.as_ref().is_none_or(|entry| {
+                    configuration.endpoint != entry.configuration.endpoint
+                        || configuration.account != entry.configuration.account
+                        || configuration.authentication != entry.configuration.authentication
+                        || credential.is_some()
+                });
+                if !reconnect
+                    && previous
+                        .as_ref()
+                        .is_some_and(|entry| configuration == entry.configuration)
+                {
+                    return Ok((previous.map(|entry| (entry, None)), false));
+                }
+                let revision = previous.as_ref().map_or(1, |entry| entry.revision + 1);
+                let binding = Binding {
+                    app,
+                    connection_revision: previous.as_ref().map_or(1, |entry| {
+                        entry.binding.connection_revision + i64::from(reconnect)
+                    }),
+                };
+                let old_transport = previous
+                    .as_ref()
+                    .filter(|_| reconnect)
+                    .map(|entry| entry.binding);
+                let replacement = credential.is_some();
+                let (metadata, has_credential) = match previous.filter(|_| !reconnect) {
+                    Some(entry) => (entry.metadata, entry.has_credential),
+                    None => (
+                        Metadata::new(configuration.authentication, replacement),
+                        replacement,
+                    ),
+                };
+                let entry = Entry {
+                    binding,
+                    revision,
+                    configuration,
+                    metadata,
+                    has_credential,
+                };
+                let notify = persist(db, &entry, credential)?;
+                Ok((Some((entry, old_transport)), notify))
+            })
+            .await?;
         if notify {
             self.events_changed();
         }

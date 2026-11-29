@@ -137,6 +137,19 @@ impl Sessions {
             .remove(&(id, revision));
         drop(removed);
     }
+
+    pub(super) fn discard_current(&self, id: Uuid, revision: i64, session: &Arc<Session>) -> bool {
+        let mut entries = self.entries.lock().expect("MCP session cache poisoned");
+        let key = (id, revision);
+        if matches!(entries.get(&key).and_then(|entry| entry.get()), Some(Ok(current)) if Arc::ptr_eq(current, session))
+        {
+            let removed = entries.remove(&key);
+            drop(entries);
+            drop(removed);
+            return true;
+        }
+        false
+    }
 }
 
 fn idle_remaining(entry: &Arc<Entry>, idle_timeout: Duration) -> Duration {
@@ -218,6 +231,15 @@ struct ToolPage {
 }
 
 impl Session {
+    pub(super) async fn inspect(endpoint: &str, credential: &str) -> Result<Self, Error> {
+        timeout(
+            REQUEST_TIMEOUT,
+            Self::connect(endpoint, Some(credential), REQUEST_TIMEOUT),
+        )
+        .await
+        .unwrap_or(Err(Error::Unavailable))
+    }
+
     async fn connect(
         endpoint: &str,
         credential: Option<&str>,

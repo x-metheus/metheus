@@ -12,12 +12,14 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { agentDaemon, DaemonError, type McpApp, type McpAppUpdate, type McpPermission } from "../../lib/agentDaemon.ts";
-import { changeMcpConnection, filterMcpApps, mcpAppUpdate, type McpAppDraft } from "../../lib/mcpApps.ts";
+import { changeMcpConnection, filterMcpApps, mcpAppUpdate, mcpCategory, type McpAppDraft } from "../../lib/mcpApps.ts";
+import { getShell } from "../../lib/shell.ts";
 
 const statusLabels = {
   not_connected: "Not connected", connected: "Connected", unavailable: "Unavailable", authorization_required: "Authorization required",
@@ -41,9 +43,12 @@ export function ConnectApps({ baseUrl }: { baseUrl: string }) {
   });
   const [search, setSearch] = useState("");
   const [connectedOnly, setConnectedOnly] = useState(false);
+  const [category, setCategory] = useState("");
   const [selection, setSelection] = useState<{ id?: string }>();
   const apps = appsQuery.data ?? [];
-  const filtered = filterMcpApps(apps, search, connectedOnly);
+  const categories = [...new Set(apps.map(mcpCategory))].sort();
+  const categoryOptions = [{ value: "", label: "All categories" }, ...categories.map(value => ({ value, label: value }))];
+  const filtered = filterMcpApps(apps, search, connectedOnly, category);
   const connected = apps.filter(app => app.status === "connected").length;
 
   return <section aria-labelledby="settings-connect-apps" className="flex flex-col gap-4">
@@ -54,7 +59,7 @@ export function ConnectApps({ baseUrl }: { baseUrl: string }) {
       </Button>
     </div>
     {appsQuery.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-      <Spinner /> Loading connected apps…
+      <Spinner /> Loading apps…
     </p>}
     {appsQuery.isError && <>
       <McpError message="Could not load apps from the Agent Daemon." />
@@ -68,6 +73,17 @@ export function ConnectApps({ baseUrl }: { baseUrl: string }) {
           <FieldLabel htmlFor="mcp-app-search" className="sr-only">Search apps</FieldLabel>
           <Input id="mcp-app-search" type="search" placeholder="Search apps" value={search} onChange={event => setSearch(event.target.value)} />
         </Field>
+        <Field className="w-auto">
+          <FieldLabel htmlFor="mcp-category" className="sr-only">Category</FieldLabel>
+          <Select items={categoryOptions} value={category} onValueChange={value => setCategory(value ?? "")}>
+            <SelectTrigger id="mcp-category"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {categoryOptions.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        </Field>
         <Field orientation="horizontal" className="w-auto self-center">
           <Switch id="mcp-connected-only" checked={connectedOnly} onCheckedChange={setConnectedOnly} />
           <FieldLabel htmlFor="mcp-connected-only">Connected only</FieldLabel>
@@ -79,8 +95,9 @@ export function ConnectApps({ baseUrl }: { baseUrl: string }) {
           <div className="min-w-0 flex-[1_1_14rem]">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="min-w-0 text-sm font-medium wrap-anywhere">{app.name}</span>
-              <Badge variant="outline">Custom MCP</Badge>
+              <Badge variant="outline">{app.official ? "Official MCP" : "Custom MCP"}</Badge>
               <McpStatus app={app} />
+              {app.official && <span className="text-sm text-muted-foreground">{app.official.category}</span>}
             </div>
             {app.account && <p className="text-sm text-muted-foreground wrap-anywhere">{app.account}</p>}
             {app.description && <p className="line-clamp-2 text-sm text-muted-foreground wrap-anywhere">{app.description}</p>}
@@ -102,7 +119,8 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
   const [id, setId] = useState(initialId);
   const [editing, setEditing] = useState(id === undefined);
   const [confirmRemoval, setConfirmRemoval] = useState(false);
-  const [pending, setPending] = useState<"save" | "remove">();
+  const [pending, setPending] = useState<"save" | "remove" | "oauth">();
+  const [flow, setFlow] = useState<string>();
   const [error, setError] = useState("");
   const detail = useQuery<McpApp>({
     queryKey: [...listKey, id],
@@ -121,13 +139,44 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
     refetchOnReconnect: false,
   });
   const app = detail.data;
+  const oauth = useQuery({
+    queryKey: [...listKey, id, "oauth", flow],
+    queryFn: id === undefined || flow === undefined ? skipToken : async ({ signal }) => {
+      const status = await agentDaemon.mcpOAuthStatus(baseUrl, id, flow, signal);
+      if (status.status === "connected") await client.invalidateQueries({ queryKey: [...listKey, id], exact: true });
+      return status;
+    },
+    staleTime: Infinity,
+    retry: false,
+    refetchInterval: query => !query.state.error && (query.state.data?.status ?? "pending") === "pending" ? 1500 : false,
+    refetchIntervalInBackground: true,
+  });
+  const awaitingOAuth = !!flow && !oauth.isError && (oauth.data?.status ?? "pending") === "pending";
+
+  async function authorize() {
+    if (id === undefined || pending) return;
+    setPending("oauth");
+    setError("");
+    setFlow(undefined);
+    try {
+      const started = await agentDaemon.startMcpOAuth(baseUrl, id);
+      await getShell().browser.open(started.url);
+      setFlow(started.id);
+    } catch (error) {
+      setError(error instanceof DaemonError ? error.message : "Could not open the Linear authorization page.");
+    } finally {
+      setPending(undefined);
+    }
+  }
 
   async function save(update: McpAppUpdate) {
     if (pending) return;
     setPending("save");
     setError("");
     try {
-      const saved = id === undefined ? await agentDaemon.createMcpApp(baseUrl, update) : await agentDaemon.saveMcpApp(baseUrl, id, update);
+      const saved = id === undefined ? await agentDaemon.createMcpApp(baseUrl, update) : app?.official
+        ? await agentDaemon.saveMcpPermissions(baseUrl, id, { readPermission: update.readPermission, writePermission: update.writePermission })
+        : await agentDaemon.saveMcpApp(baseUrl, id, update);
       await client.cancelQueries({ queryKey: listKey, exact: true });
       client.setQueryData<McpApp[]>(listKey, apps => apps && (apps.some(app => app.id === saved.id)
         ? apps.map(app => app.id === saved.id ? saved : app) : [...apps, saved]));
@@ -148,7 +197,11 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
     try {
       await agentDaemon.removeMcpApp(baseUrl, id);
       await client.cancelQueries({ queryKey: listKey, exact: true });
-      client.setQueryData<McpApp[]>(listKey, apps => apps?.filter(app => app.id !== id));
+      if (app?.official) {
+        await client.invalidateQueries({ queryKey: listKey, exact: true });
+      } else {
+        client.setQueryData<McpApp[]>(listKey, apps => apps?.filter(app => app.id !== id));
+      }
       client.removeQueries({ queryKey: [...listKey, id], exact: true });
       close();
     } catch (error) {
@@ -161,7 +214,7 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
   return <Dialog open onOpenChange={open => { if (!open && !pending) close(); }}>
     <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl" showCloseButton={!pending}>
       <DialogHeader className="pr-7">
-        <DialogTitle className="wrap-anywhere">{id === undefined ? "Add Custom MCP" : editing ? `Edit ${app?.name ?? "Custom MCP"}` : app?.name ?? "Custom MCP details"}</DialogTitle>
+        <DialogTitle className="wrap-anywhere">{id === undefined ? "Add Custom MCP" : editing ? `Edit ${app?.name ?? "app"}` : app?.name ?? "App details"}</DialogTitle>
       </DialogHeader>
       {editing ? <McpAppForm app={app} saving={pending === "save"} error={error} save={update => void save(update)} cancel={() => {
         setError("");
@@ -172,19 +225,36 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
           <Spinner /> Checking connection and loading tools…
         </p>}
         {detail.isError && <McpError message="Could not load app details from the Agent Daemon." />}
-        {app && <McpAppDetails app={app} />}
+        {app && <McpAppDetails app={app} openSource={async () => {
+          if (!app.official) return;
+          setError("");
+          try {
+            await getShell().browser.open(app.official.documentationUrl);
+          } catch {
+            setError("Could not open the official MCP documentation.");
+          }
+        }} />}
+        {awaitingOAuth && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Spinner /> Complete authorization in your browser.
+        </p>}
+        {!confirmRemoval && (error || oauth.data?.status === "failed" || oauth.isError) && <McpError message={error || (oauth.data?.status === "failed" ? oauth.data.message
+          : oauth.error instanceof DaemonError ? oauth.error.message : "Could not check authorization status. Refresh the connection.")} />}
         <DialogFooter>
-          <Button variant="outline" size="sm" disabled={detail.isFetching || !!pending} onClick={() => void detail.refetch()}>
+          {(!app?.official || app.hasCredential) && <Button variant="outline" size="sm" disabled={detail.isFetching || !!pending} onClick={() => void detail.refetch()}>
             <RefreshCwIcon data-icon="inline-start" /> Refresh connection
-          </Button>
+          </Button>}
           {app && <>
-            <Button size="sm" disabled={detail.isFetching || !!pending} onClick={() => setEditing(true)}>Edit</Button>
-            <AlertDialog open={confirmRemoval} onOpenChange={open => {
+            <Button variant={app.official ? "outline" : "default"} size="sm" disabled={detail.isFetching || !!pending} onClick={() => setEditing(true)}>{app.official ? "Edit permissions" : "Edit"}</Button>
+            {app.official && !app.official.setupReason && <Button size="sm" disabled={detail.isFetching || !!pending} onClick={() => void authorize()}>
+              {pending === "oauth" && <Spinner data-icon="inline-start" />}
+              {awaitingOAuth ? "Restart authorization" : app.hasCredential ? "Reconnect" : "Connect"}
+            </Button>}
+            {(!app.official || app.hasCredential) && <AlertDialog open={confirmRemoval} onOpenChange={open => {
               if (pending) return;
               setError("");
               setConfirmRemoval(open);
             }}>
-              <AlertDialogTrigger render={<Button variant="destructive" size="sm" disabled={detail.isFetching || !!pending} />}>Remove</AlertDialogTrigger>
+              <AlertDialogTrigger render={<Button variant="destructive" size="sm" disabled={detail.isFetching || !!pending} />}>{app.official ? "Disconnect" : "Remove"}</AlertDialogTrigger>
               <AlertDialogContent>
                 <AlertDialogHeader>
                   <AlertDialogTitle className="wrap-anywhere">Remove {app.name}{app.account ? ` (${app.account})` : ""}?</AlertDialogTitle>
@@ -194,11 +264,11 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
                 <AlertDialogFooter>
                   <AlertDialogCancel disabled={!!pending}>Cancel</AlertDialogCancel>
                   <AlertDialogAction variant="destructive" disabled={!!pending} onClick={() => void remove()}>
-                    {pending === "remove" && <Spinner data-icon="inline-start" />} Remove app
+                    {pending === "remove" && <Spinner data-icon="inline-start" />} {app.official ? "Disconnect" : "Remove app"}
                   </AlertDialogAction>
                 </AlertDialogFooter>
               </AlertDialogContent>
-            </AlertDialog>
+            </AlertDialog>}
           </>}
         </DialogFooter>
       </>}
@@ -207,24 +277,29 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
 }
 
 function McpStatus({ app }: { app: McpApp }) {
-  return <Badge variant={app.status === "connected" ? "secondary" : "outline"}>{statusLabels[app.status]}</Badge>;
+  const label = app.official?.setupReason && app.status === "not_connected" ? "Setup required" : statusLabels[app.status];
+  return <Badge variant={app.status === "connected" ? "secondary" : "outline"}>{label}</Badge>;
 }
 
 function McpError({ message }: { message: string }) {
   return <Alert variant="destructive" role="alert"><CircleAlertIcon /><AlertDescription>{message}</AlertDescription></Alert>;
 }
 
-function McpAppDetails({ app }: { app: McpApp }) {
+function McpAppDetails({ app, openSource }: { app: McpApp; openSource: () => Promise<void> }) {
   return <div className="flex min-w-0 flex-col gap-4">
     {app.description && <p className="wrap-anywhere">{app.description}</p>}
+    {app.official && <a href={app.official.documentationUrl} className="self-start underline underline-offset-4"
+      onAuxClick={event => event.preventDefault()} onClick={event => { event.preventDefault(); void openSource(); }}>Official MCP documentation</a>}
     <dl className="grid grid-cols-[max-content_minmax(0,1fr)] items-start gap-x-4 gap-y-2">
       <dt className="text-muted-foreground">Status</dt><dd><McpStatus app={app} /></dd>
       <dt className="text-muted-foreground">Endpoint</dt><dd className="wrap-anywhere">{app.endpoint}</dd>
       <dt className="text-muted-foreground">Account</dt><dd className="wrap-anywhere">{app.account ?? "None specified"}</dd>
-      <dt className="text-muted-foreground">Authentication</dt><dd>{app.authentication === "none" ? "None" : app.hasCredential ? "Bearer token saved" : "Bearer token missing"}</dd>
+      {app.official && <><dt className="text-muted-foreground">Connections</dt><dd>{app.connectionCount ?? 0}</dd></>}
+      <dt className="text-muted-foreground">Authentication</dt><dd>{app.authentication === "oauth" ? "OAuth" : app.authentication === "none" ? "None" : app.hasCredential ? "Bearer token saved" : "Bearer token missing"}</dd>
     </dl>
-    {app.status === "authorization_required" && <Alert><CircleAlertIcon /><AlertDescription>
-      Edit this connection to supply a bearer token for this endpoint and account.
+    {app.official?.setupReason && <Alert><CircleAlertIcon /><AlertDescription>{app.official.setupReason}</AlertDescription></Alert>}
+    {app.status === "authorization_required" && !app.official?.setupReason && <Alert><CircleAlertIcon /><AlertDescription>
+      {app.official ? "Reconnect this account to restore access for Bots." : "Edit this connection to supply a bearer token for this endpoint and account."}
     </AlertDescription></Alert>}
     <section aria-labelledby="mcp-tools-and-permissions" className="flex flex-col gap-3">
       <h3 id="mcp-tools-and-permissions" className="font-medium">Tools and permissions</h3>
@@ -256,11 +331,11 @@ function McpAppForm({ app, saving, error, save, cancel }: {
 }) {
   const [draft, setDraft] = useState<McpAppDraft>(() => ({
     name: app?.name ?? "", description: app?.description ?? "", endpoint: app?.endpoint ?? "", account: app?.account ?? "",
-    authentication: app?.authentication ?? "none", credential: "",
+    authentication: app?.authentication === "bearer" ? "bearer" : "none", credential: "",
     readPermission: app?.readPermission ?? "automatic_review", writePermission: app?.writePermission ?? "automatic_review",
   }));
   const update = mcpAppUpdate(draft);
-  const canSave = !saving && !!update.name && !!update.endpoint;
+  const canSave = !saving && (app?.official || !!update.name && !!update.endpoint);
   const canKeepCredential = app?.hasCredential && app.endpoint === update.endpoint && app.account === update.account;
 
   return <form onSubmit={event => {
@@ -268,6 +343,7 @@ function McpAppForm({ app, saving, error, save, cancel }: {
     if (canSave) save(update);
   }}>
     <FieldGroup className="gap-4">
+      {!app?.official && <>
       <Field data-disabled={saving}>
         <FieldLabel htmlFor="mcp-name">Name</FieldLabel>
         <Input id="mcp-name" required disabled={saving} value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} />
@@ -306,6 +382,7 @@ function McpAppForm({ app, saving, error, save, cancel }: {
         <FieldDescription id="mcp-credential-help">{canKeepCredential ? "Leave blank to keep the saved token for this endpoint and account."
           : "Enter a token for this endpoint and account to connect. You can also save and add a token later."}</FieldDescription>
       </Field>}
+      </>}
       <FieldSet>
         <FieldLegend>Tool permissions</FieldLegend>
         {permissionGroups.map(group => <Field key={group.field} data-disabled={saving}>

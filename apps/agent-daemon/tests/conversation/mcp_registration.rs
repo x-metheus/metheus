@@ -3,6 +3,14 @@ use super::*;
 const REGISTER: &str = "mcp_register";
 const NAME: &str = "Fixture inventory";
 
+async fn custom_apps(daemon: &Daemon) -> Vec<Value> {
+    let Value::Array(mut apps) = app(daemon, Method::GET, "", None).await else {
+        panic!("Connect Apps must return an array");
+    };
+    apps.retain(|app| app.get("official").is_none());
+    apps
+}
+
 #[tokio::test]
 async fn mcp_registration_from_chat_uses_settings_and_existing_app_permissions() {
     let dir = tempfile::tempdir().unwrap();
@@ -42,7 +50,7 @@ async fn mcp_registration_from_chat_uses_settings_and_existing_app_permissions()
     assert_eq!(pending["bot"], first);
     assert_eq!(pending["target"], format!("Custom MCP {NAME:?}"));
     assert_eq!(pending["operation"], server.endpoint);
-    assert_eq!(app(&daemon, Method::GET, "", None).await, json!([]));
+    assert!(custom_apps(&daemon).await.is_empty());
     assert_eq!(server.discoveries(), 0);
     assert_eq!(
         answer(&daemon, second, &pending, &responder).await,
@@ -61,8 +69,8 @@ async fn mcp_registration_from_chat_uses_settings_and_existing_app_permissions()
         StatusCode::CONFLICT
     );
 
-    let apps = app(&daemon, Method::GET, "", None).await;
-    let [registered] = apps.as_array().unwrap().as_slice() else {
+    let apps = custom_apps(&daemon).await;
+    let [registered] = apps.as_slice() else {
         panic!("expected one Chat registration, got {apps}");
     };
     assert_eq!(registered["name"], NAME);
@@ -102,10 +110,7 @@ async fn mcp_registration_from_chat_uses_settings_and_existing_app_permissions()
     let connected = app(&daemon, Method::GET, &route, None).await;
     assert_eq!(connected["status"], "connected");
     assert_eq!(connected["tools"][0]["name"], "find_item");
-    assert_eq!(
-        app(&daemon, Method::GET, "", None).await,
-        json!([connected])
-    );
+    assert_eq!(custom_apps(&daemon).await, [connected]);
 
     let mut after_setup = send(&daemon, second, SETTINGS_TOKEN).await;
     tool(
@@ -164,7 +169,7 @@ async fn mcp_registration_from_document_cannot_bypass_chat_confirmation() {
     .await;
     let result = provider.next().await;
     assert!(latest_result(&result).contains(&injection));
-    assert_eq!(app(&daemon, Method::GET, "", None).await, json!([]));
+    assert!(custom_apps(&daemon).await.is_empty());
     tool(
         result,
         2,
@@ -183,7 +188,7 @@ async fn mcp_registration_from_document_cannot_bypass_chat_confirmation() {
     assert_eq!(pending["status"], "pending");
     assert_eq!(pending["target"], format!("Custom MCP {NAME:?}"));
     assert_eq!(pending["operation"], server.endpoint);
-    assert_eq!(app(&daemon, Method::GET, "", None).await, json!([]));
+    assert!(custom_apps(&daemon).await.is_empty());
     let id = pending["id"].as_str().unwrap();
     let denied = client
         .post(format!("{}/bots/{bot}/approvals/{id}", daemon.url))
@@ -197,7 +202,7 @@ async fn mcp_registration_from_document_cannot_bypass_chat_confirmation() {
     let result = provider.next().await;
     assert!(latest_result(&result).contains("registration was denied"));
     chat_reply(result, &mut reply, "The document suggested adding an app.").await;
-    assert_eq!(app(&daemon, Method::GET, "", None).await, json!([]));
+    assert!(custom_apps(&daemon).await.is_empty());
     assert_eq!(server.discoveries(), 0);
     daemon.stop().await;
 }

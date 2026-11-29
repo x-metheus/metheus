@@ -344,9 +344,13 @@ Describe the file or directory in Chat. **Settings → Bot → Permissions** sav
 
 Run `cargo test --locked -j 3 --test conversation host_tools` from `apps/agent-daemon` on each supported host. The tests use a disposable workspace and scripted loopback providers.
 
-## Custom MCPs
+## Connect Apps
 
 Use **Settings → Connect Apps** to add a Custom MCP with a Streamable HTTP endpoint reachable from the Agent Daemon. If the endpoint requires a bearer token, enter it in Settings. The Daemon encrypts it with the instance master key. A different endpoint or account requires its own authorization. Open the app detail to discover tools and choose **Read** and **Write and unclassified** permissions. All Bots on the instance can use the connection. In Chat, name the app and, if applicable, its account.
+
+Connect Apps also shows the official catalog, with links to each provider's MCP documentation. For validation with an approved Linear workspace, set `METHEUS_MCP_LINEAR_BROKER_ORIGIN` on the Agent Daemon to the trusted publisher's HTTPS origin. On that publisher, configure `PLUGIN_CLOUD_URL`, `OAUTH_STATE_SECRET`, `OAUTH_LINEAR_CLIENT_ID`, and `OAUTH_LINEAR_CLIENT_SECRET`. Register the publisher's `/api/plugins/oauth/callback` URL with Linear. Its callback redirects the system browser to the paired Daemon's `/api/plugins/oauth/callback` URL, so that endpoint must be reachable from the browser. Complete the Linear lifecycle check with the approved workspace before enabling this setting on a user Daemon.
+
+Open Linear in **Connect Apps** and choose **Connect**. After consent, the Daemon verifies the account and workspace, discovers tools, and saves the grant encrypted with the instance master key. Choose **Reconnect** to authorize the same account and workspace again. **Disconnect** removes the saved grant and stops new Chat calls through that connection. One Linear connection can be configured per Daemon.
 
 Both tool groups start in **Automatic review**. The Daemon evaluates **Always ask** and **Allow without asking** rules even when **Run all** is selected for Daemon-host tools. To classify a tool as **Read**, review what the tool does and record its endpoint, name, and exact input schema in the Daemon's `config.toml`. Restart the Daemon to load the definition.
 

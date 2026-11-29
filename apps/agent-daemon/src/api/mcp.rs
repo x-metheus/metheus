@@ -1,17 +1,94 @@
-use axum::extract::Path;
 use axum::extract::rejection::JsonRejection;
-use axum::http::StatusCode;
-use axum::routing::get;
+use axum::extract::{Path, Query};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
+use serde::Deserialize;
 use uuid::Uuid;
 
 use super::{ApiError, Daemon, Problem, SETTINGS_STORAGE_FAILED};
-use crate::mcp::{AppDetail, Registry, SaveInput, SettingsError};
+use crate::mcp::{
+    AppDetail, CALLBACK, Callback, FlowStatus, Permission, Registry, SaveInput, SettingsError,
+    Start,
+};
 
 pub(super) fn routes() -> Router<Daemon> {
     Router::new()
         .route("/settings/mcp", get(list).post(create))
-        .route("/settings/mcp/{id}", get(detail).put(update).delete(remove))
+        .route(
+            "/settings/mcp/{id}",
+            get(detail).put(update).patch(permissions).delete(remove),
+        )
+        .route("/settings/mcp/{id}/oauth", post(begin_oauth))
+        .route("/settings/mcp/{id}/oauth/{flow}", get(oauth_status))
+}
+
+pub(super) fn callback_route() -> Router<Daemon> {
+    Router::new().route(CALLBACK, get(oauth_callback))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Permissions {
+    read_permission: Permission,
+    write_permission: Permission,
+}
+
+async fn permissions(
+    Extension(registry): Extension<Registry>,
+    Path(id): Path<Uuid>,
+    input: Result<Json<Permissions>, JsonRejection>,
+) -> Result<Json<AppDetail>, ApiError> {
+    let Json(input) = input.map_err(|_| SettingsError::Invalid("Invalid MCP tool permissions."))?;
+    Ok(Json(
+        registry
+            .official_permissions(id, input.read_permission, input.write_permission)
+            .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OAuthStart {
+    callback_url: String,
+}
+
+async fn begin_oauth(
+    Extension(registry): Extension<Registry>,
+    Path(id): Path<Uuid>,
+    input: Result<Json<OAuthStart>, JsonRejection>,
+) -> Result<Json<Start>, ApiError> {
+    let Json(input) =
+        input.map_err(|_| SettingsError::Invalid("Invalid MCP authorization request."))?;
+    Ok(Json(registry.start_oauth(id, &input.callback_url).await?))
+}
+
+async fn oauth_status(
+    Extension(registry): Extension<Registry>,
+    Path((app, flow)): Path<(Uuid, Uuid)>,
+) -> Result<Json<FlowStatus>, ApiError> {
+    Ok(Json(registry.oauth_status(app, flow).await?))
+}
+
+async fn oauth_callback(
+    Extension(registry): Extension<Registry>,
+    query: Result<Query<Callback>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let status = match query {
+        Ok(Query(callback)) => registry.oauth_callback(callback).await,
+        Err(_) => FlowStatus::Pending,
+    };
+    let (code, message) = status.response();
+    (
+        code,
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        message,
+    )
+        .into_response()
 }
 
 async fn list(Extension(registry): Extension<Registry>) -> Result<Json<Vec<AppDetail>>, ApiError> {
@@ -59,7 +136,11 @@ impl From<SettingsError> for ApiError {
             ),
             SettingsError::Missing => Self(
                 StatusCode::NOT_FOUND,
-                Problem::new("mcp_not_found", "Custom MCP not found"),
+                Problem::new("mcp_not_found", "MCP app not found"),
+            ),
+            SettingsError::Unavailable(message) => Self(
+                StatusCode::SERVICE_UNAVAILABLE,
+                Problem::new("mcp_authorization_unavailable", message),
             ),
             SettingsError::Storage => SETTINGS_STORAGE_FAILED,
         }
