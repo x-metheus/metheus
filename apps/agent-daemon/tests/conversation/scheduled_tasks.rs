@@ -4,13 +4,15 @@ use serde_json::{Value, json};
 use tokio::time::{Duration, sleep, timeout};
 
 use super::{
-    DEADLINE, Daemon, Provider, ProviderCall, ReplyStream, bot_id, chat_reply, http_client,
-    transcript,
+    DEADLINE, Daemon, MODEL, OPENAI_KEY, Provider, ProviderCall, ReplyStream, SETTINGS_TOKEN,
+    bot_id, chat_reply, http_client, provision_settings, put_settings, settings, settings_command,
+    settings_json, transcript,
 };
 
 async fn plans(daemon: &Daemon, client: &Client, bot: &str) -> Vec<Value> {
     client
         .get(format!("{}/bots/{bot}/scheduled-tasks", daemon.url))
+        .bearer_auth(SETTINGS_TOKEN)
         .send()
         .await
         .unwrap()
@@ -73,15 +75,44 @@ async fn reply(call: ProviderCall, text: &str) {
     call.finish().await;
 }
 
+async fn switch_model_while_busy(daemon: &Daemon, client: &Client, model: &str) {
+    let switch = |suffix| {
+        client
+            .put(format!("{}/settings{suffix}", daemon.url))
+            .bearer_auth(SETTINGS_TOKEN)
+            .json(&json!({"provider": "openai", "model": model, "apiKey": OPENAI_KEY}))
+    };
+    let denied = switch("").send().await.unwrap();
+    assert_eq!(
+        settings_json(denied, StatusCode::CONFLICT).await["code"],
+        "provider_switch_confirmation_required"
+    );
+    assert_eq!(settings(client, daemon).await["active"]["model"], MODEL);
+    let confirmed = switch("?confirmSwitch=true").send().await.unwrap();
+    assert_eq!(
+        settings_json(confirmed, StatusCode::OK).await["active"]["model"],
+        model
+    );
+}
+
 #[tokio::test]
 async fn scheduled_task_restores_at_deadline_and_publishes_one_final_report_during_chat() {
     const REQUEST: &str = "Schedule a parcel check in eight seconds in Etc/UTC.";
     const FINAL: &str = "The parcel arrived at the north depot.";
+    const NEW_MODEL: &str = "new-model";
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("scheduled.sqlite3");
+    provision_settings(&db);
     let client = http_client();
     let mut provider = Provider::start().await;
-    let daemon = Daemon::start(&db, &provider).await;
+    let daemon = Daemon::launch(settings_command(&db, &provider)).await;
+    put_settings(
+        &client,
+        &daemon,
+        json!({"provider": "openai", "model": MODEL, "apiKey": OPENAI_KEY}),
+        StatusCode::OK,
+    )
+    .await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let (mut stream, call, output) = chat_tool(
@@ -107,7 +138,7 @@ async fn scheduled_task_restores_at_deadline_and_publishes_one_final_report_duri
     chat_reply(call, &mut stream, "Parcel check scheduled in Etc/UTC.").await;
     daemon.stop().await;
 
-    let daemon = Daemon::start(&db, &provider).await;
+    let daemon = Daemon::launch(settings_command(&db, &provider)).await;
     // Reach the provider before opening the Conversation or sending another message.
     let scheduled = provider.next().await;
     assert!(
@@ -154,6 +185,8 @@ async fn scheduled_task_restores_at_deadline_and_publishes_one_final_report_duri
             .all(|(_, text)| !text.contains("delegated the manifest"))
     );
 
+    switch_model_while_busy(&daemon, &client, NEW_MODEL).await;
+
     let mut detached = daemon.events(&client, id, 0).await;
     detached.expect("work").await;
     let checkpoint = detached.cursor.unwrap();
@@ -162,10 +195,12 @@ async fn scheduled_task_restores_at_deadline_and_publishes_one_final_report_duri
     let mut events = daemon.events(&client, id, 0).await;
     let mut unrelated = ReplyStream::new(daemon.send(&client, id, "Tell me a short joke.").await);
     let root = provider.next().await;
+    assert_eq!(root.body["model"], NEW_MODEL);
     root.text("A short joke").await;
     assert_eq!(unrelated.expect("delta").await, "A short joke");
     reply(lookup, "Manifest lists the arrival.").await;
     let continuation = provider.next().await;
+    assert_eq!(continuation.body["model"], MODEL);
     assert!(
         continuation
             .last_message()
@@ -191,6 +226,65 @@ async fn scheduled_task_restores_at_deadline_and_publishes_one_final_report_duri
             .filter(|(_, text)| text.contains(FINAL))
             .count(),
         1
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_run_admitted_after_a_switch_uses_the_new_model_even_during_older_chat() {
+    const REQUEST: &str = "Schedule a parcel check in four seconds in Etc/UTC.";
+    const NEW_MODEL: &str = "new-run-model";
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("scheduled.sqlite3");
+    provision_settings(&db);
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let daemon = Daemon::launch(settings_command(&db, &provider)).await;
+    put_settings(
+        &client,
+        &daemon,
+        json!({"provider": "openai", "model": MODEL, "apiKey": OPENAI_KEY}),
+        StatusCode::OK,
+    )
+    .await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let (mut stream, call, _) = chat_tool(
+        &daemon,
+        &client,
+        id,
+        &mut provider,
+        REQUEST,
+        create(REQUEST, 4),
+    )
+    .await;
+    chat_reply(call, &mut stream, "Scheduled.").await;
+
+    let mut held = ReplyStream::new(daemon.send(&client, id, "Hold this chat Turn.").await);
+    let chat = provider.next().await;
+    assert_eq!(chat.body["model"], MODEL);
+    switch_model_while_busy(&daemon, &client, NEW_MODEL).await;
+
+    let mut events = daemon.events(&client, id, 0).await;
+    let run = provider.next().await;
+    assert_eq!(run.body["model"], NEW_MODEL);
+    assert!(
+        run.last_message()["content"]
+            .as_str()
+            .unwrap()
+            .ends_with("Look up the parcel status.")
+    );
+    reply(run, "Parcel delivered.").await;
+    assert_eq!(
+        scheduled_result(&mut events).await["text"],
+        "Scheduled task **Parcel check**\n\nParcel delivered."
+    );
+    chat.finish().await;
+    assert_eq!(held.expect("error").await["code"], "turn_failed");
+    assert!(
+        timeout(Duration::from_millis(250), provider.next())
+            .await
+            .is_err()
     );
     daemon.stop().await;
 }

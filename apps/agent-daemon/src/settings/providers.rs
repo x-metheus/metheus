@@ -154,6 +154,7 @@ pub(crate) enum Error {
     ReadOnly,
     NotFound,
     Changed,
+    ConfirmationRequired,
     InvalidRevision,
     InvalidName,
     InvalidBaseUrl,
@@ -428,9 +429,11 @@ impl Settings {
         &mut self,
         db: &mut Connection,
         mutation: Mutation,
+        confirmation: super::SwitchConfirmation,
     ) -> Result<Status, Error> {
         let master_key = self.master_key.as_ref().ok_or(Error::ReadOnly)?;
         let transaction = db.transaction()?;
+        let previous_id = current_id(&transaction)?;
         let active = match mutation {
             Mutation::Save(save) => {
                 let ValidatedSave(PreparedSave {
@@ -494,6 +497,16 @@ impl Settings {
                 Some(active)
             }
         };
+        if let Some(next) = &active {
+            let changes_selection = previous_id != current_id(&transaction)?
+                || self
+                    .active
+                    .as_ref()
+                    .is_none_or(|active| active.selection.model != next.selection.model);
+            if changes_selection && confirmation.required(&transaction, self.active.is_some())? {
+                return Err(Error::ConfirmationRequired);
+            }
+        }
         let status = status(&transaction)?;
         transaction.commit()?;
         if let Some(active) = active {

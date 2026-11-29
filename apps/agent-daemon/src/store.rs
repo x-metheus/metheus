@@ -219,8 +219,12 @@ impl Store {
         self.run(|db| Ok(db.settings.status())).await
     }
 
-    pub(crate) async fn update_settings(&self, update: SettingsUpdate) -> Result<Update> {
-        self.run(move |db| db.settings.update(&mut db.connection, update))
+    pub(crate) async fn update_settings(
+        &self,
+        update: SettingsUpdate,
+        confirmation: crate::settings::SwitchConfirmation,
+    ) -> Result<Update> {
+        self.run(move |db| db.settings.update(&mut db.connection, update, confirmation))
             .await
     }
 
@@ -250,9 +254,14 @@ impl Store {
     pub(crate) async fn mutate_provider(
         &self,
         mutation: Mutation,
+        confirmation: crate::settings::SwitchConfirmation,
     ) -> Result<ProviderStatus, ProviderError> {
-        self.run(move |db| Ok(db.settings.mutate_provider(&mut db.connection, mutation)))
-            .await?
+        self.run(move |db| {
+            Ok(db
+                .settings
+                .mutate_provider(&mut db.connection, mutation, confirmation))
+        })
+        .await?
     }
 
     pub(crate) async fn create_bot(&self, name: String) -> Result<Bot> {

@@ -60,6 +60,8 @@ All Settings routes require an operator or paired-device `Authorization: Bearer 
 
 Send `PUT /settings` as JSON with `provider` (`openai` or `anthropic`), `model`, and optional `apiKey`. Supply `apiKey` on first setup and to rotate that provider's credential. Omit it to reuse that provider's stored key. Model IDs must be nonempty and free of surrounding whitespace and control characters. API keys must be nonempty printable ASCII without whitespace. Unknown fields and explicit `null` keys are rejected. The provider validates account credentials and model availability on the next Turn. A syntactically valid key can save successfully and later fail upstream, yielding a sanitized `turn_failed` event.
 
+Settings writes that switch the active provider or model while any Bot is working return `409 provider_switch_confirmation_required` and leave Settings unchanged. This also applies to custom provider saves and activations that change the active selection. Prompt the user and repeat the write with `?confirmSwitch=true` if they confirm. Admitted work keeps its connection, and new executions use the committed selection.
+
 Both methods return the same status shape. `active` is `null` until configured. Its `source` is `saved` or `environment`. When a custom configuration is current, `active.provider` is `custom`, `active.model` is its selected model, and `active.source` is `saved`. `storedCredentials` reports encrypted credentials for the built-in providers.
 
 ```json

@@ -334,16 +334,22 @@ async fn saves_and_switches_custom_providers_across_restart_and_turns() {
     assert_ne!(first_id, second_id);
     assert_eq!(second_saved["currentId"], first_id);
 
-    let response = request(
-        &client,
-        &daemon,
-        Method::POST,
-        &format!("/{second_id}/activate"),
-    )
-    .bearer_auth(SETTINGS_TOKEN)
-    .send()
-    .await
-    .unwrap();
+    let activate = |suffix| {
+        request(
+            &client,
+            &daemon,
+            Method::POST,
+            &format!("/{second_id}/activate{suffix}"),
+        )
+        .bearer_auth(SETTINGS_TOKEN)
+    };
+    let response = activate("").send().await.unwrap();
+    assert_eq!(
+        settings_json(response, StatusCode::CONFLICT).await["code"],
+        "provider_switch_confirmation_required"
+    );
+    assert_eq!(status(&client, &daemon, SETTINGS_TOKEN).await, second_saved);
+    let response = activate("?confirmSwitch=true").send().await.unwrap();
     let activated = settings_json(response, StatusCode::OK).await;
     assert_eq!(activated["currentId"], second_id);
     let second_bot = daemon.create(&client).await;
@@ -622,12 +628,34 @@ async fn validates_edits_against_the_exact_connection_and_preserves_committed_se
     lost["name"] = json!("Updated");
     lost["model"] = json!("updated-model");
     lost["apiKey"] = json!(REPLACEMENT_KEY);
-    let (response, ()) = tokio::join!(edit.json(&lost).send(), async {
+    let (response, ()) = tokio::join!(edit.try_clone().unwrap().json(&lost).send(), async {
         upstream
             .list("first", Some(REPLACEMENT_KEY))
             .await
             .reply(&["updated-model"]);
     });
+    assert_eq!(
+        settings_json(response.unwrap(), StatusCode::CONFLICT).await["code"],
+        "provider_switch_confirmation_required"
+    );
+    assert_eq!(status(&client, &daemon, SETTINGS_TOKEN).await, saved);
+    let (response, ()) = tokio::join!(
+        request(
+            &client,
+            &daemon,
+            Method::PUT,
+            &format!("/{id}?confirmSwitch=true")
+        )
+        .bearer_auth(device_token)
+        .json(&lost)
+        .send(),
+        async {
+            upstream
+                .list("first", Some(REPLACEMENT_KEY))
+                .await
+                .reply(&["updated-model"]);
+        }
+    );
     let updated = settings_json(response.unwrap(), StatusCode::OK).await;
     assert_eq!(updated["currentId"], id);
     assert_eq!(updated["configurations"][0]["id"], id);

@@ -1,7 +1,7 @@
 //! Settings routes for custom Responses provider configurations.
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -9,10 +9,12 @@ use serde::Serialize;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+use crate::settings::SwitchConfirmation;
 use crate::settings::providers::{DiscoveryInput, Error, Mutation, SaveInput, Status, discover};
 
 use super::{
-    ApiError, ConversationCommand, Daemon, Problem, SETTINGS_STORAGE_FAILED, settings_storage_error,
+    ApiError, ConversationCommand, Daemon, Problem, SETTINGS_STORAGE_FAILED,
+    SWITCH_CONFIRMATION_REQUIRED, settings_storage_error,
 };
 
 pub(super) fn routes() -> Router<Daemon> {
@@ -29,22 +31,25 @@ async fn read(State(daemon): State<Daemon>) -> Result<Json<Status>, ApiError> {
 
 async fn create(
     State(daemon): State<Daemon>,
+    Query(confirmation): Query<SwitchConfirmation>,
     input: Result<Json<SaveInput>, JsonRejection>,
 ) -> Result<Json<Status>, ApiError> {
-    save(daemon, None, input).await
+    save(daemon, None, confirmation, input).await
 }
 
 async fn edit(
     State(daemon): State<Daemon>,
     Path(id): Path<Uuid>,
+    Query(confirmation): Query<SwitchConfirmation>,
     input: Result<Json<SaveInput>, JsonRejection>,
 ) -> Result<Json<Status>, ApiError> {
-    save(daemon, Some(id), input).await
+    save(daemon, Some(id), confirmation, input).await
 }
 
 async fn save(
     daemon: Daemon,
     id: Option<Uuid>,
+    confirmation: SwitchConfirmation,
     input: Result<Json<SaveInput>, JsonRejection>,
 ) -> Result<Json<Status>, ApiError> {
     let prepared = daemon
@@ -52,21 +57,30 @@ async fn save(
         .prepare_provider_save(id, settings_input(input)?)
         .await?;
     let mutation = prepared.validate().await?;
-    mutate(&daemon, mutation).await
+    mutate(&daemon, mutation, confirmation).await
 }
 
 async fn activate(
     State(daemon): State<Daemon>,
     Path(id): Path<Uuid>,
+    Query(confirmation): Query<SwitchConfirmation>,
 ) -> Result<Json<Status>, ApiError> {
-    mutate(&daemon, Mutation::Activate(id)).await
+    mutate(&daemon, Mutation::Activate(id), confirmation).await
 }
 
-async fn mutate(daemon: &Daemon, mutation: Mutation) -> Result<Json<Status>, ApiError> {
+async fn mutate(
+    daemon: &Daemon,
+    mutation: Mutation,
+    confirmation: SwitchConfirmation,
+) -> Result<Json<Status>, ApiError> {
     let (reply, result) = oneshot::channel();
     daemon
         .conversations
-        .send(ConversationCommand::ProviderSettings { mutation, reply })
+        .send(ConversationCommand::ProviderSettings {
+            mutation,
+            confirmation,
+            reply,
+        })
         .map_err(|_| SETTINGS_STORAGE_FAILED)?;
     Ok(Json(result.await.map_err(|_| SETTINGS_STORAGE_FAILED)??))
 }
@@ -102,6 +116,7 @@ impl From<Error> for ApiError {
     fn from(error: Error) -> Self {
         let (status, code, message) = match error {
             Error::Storage(error) => return settings_storage_error(&error),
+            Error::ConfirmationRequired => return SWITCH_CONFIRMATION_REQUIRED,
             Error::ReadOnly => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "settings_read_only",

@@ -65,6 +65,7 @@ pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<Conversatio
             ToolOptions::default(),
             manage,
         )
+        .add_observer(connect_spawned_run)
         .add_observer(on_spawn_settled)
         .add_observer(on_model_failure)
         .add_observer(on_report)
@@ -196,10 +197,23 @@ pub(super) fn admit(
     result.recv().map_err(|_| UNAVAILABLE)?
 }
 
-pub(super) fn spawn(world: &mut World, root: Entity, plan: Plan) {
+pub(super) fn spawn(world: &mut World, root: Entity, plan: Plan, model: Connection) {
     let mut request = SpawnSubagent::task(plan.name, plan.instructions);
     request.id = Some(agent_id(plan.id));
-    world.spawn((request, ForAgent(root), ScheduledSpawn(plan.id)));
+    world.spawn((request, ForAgent(root), ScheduledSpawn(plan.id), model));
+}
+
+fn connect_spawned_run(
+    spawned: On<Add<SpawnedAgent>>,
+    runs: Query<(&SpawnedAgent, &Connection), With<ScheduledSpawn>>,
+    mut commands: Commands,
+) {
+    if let Ok((&SpawnedAgent(agent), model)) = runs.get(spawned.entity) {
+        // The parent may still be using the connection of an older chat Turn.
+        commands
+            .entity(agent)
+            .insert((model.clone(), ModelChoice(model.spec.reference())));
+    }
 }
 
 fn agent_id(id: Uuid) -> AgentId {

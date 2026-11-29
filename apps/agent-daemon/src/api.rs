@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::convert::Infallible;
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::middleware;
 use axum::response::sse::Event;
@@ -31,7 +31,7 @@ use crate::desktop_tools::{Desktops, Target};
 use crate::duties;
 use crate::recall::{Availability, Recall};
 use crate::settings::providers::{Error as ProviderError, Mutation, Status as ProviderStatus};
-use crate::settings::{SettingsStatus, SettingsUpdate, Update};
+use crate::settings::{SettingsStatus, SettingsUpdate, SwitchConfirmation, Update};
 use crate::store::scheduled_tasks::{Arguments, Change, Run};
 use crate::store::work::{Report, Retry, Settlement};
 use crate::store::{
@@ -102,6 +102,7 @@ async fn read_settings(State(daemon): State<Daemon>) -> Result<Json<SettingsStat
 
 async fn write_settings(
     State(daemon): State<Daemon>,
+    Query(confirmation): Query<SwitchConfirmation>,
     input: Result<Json<SettingsUpdate>, JsonRejection>,
 ) -> Result<Json<SettingsStatus>, ApiError> {
     // JSON rejection details can contain submitted values.
@@ -117,7 +118,11 @@ async fn write_settings(
     let (reply, result) = oneshot::channel();
     daemon
         .conversations
-        .send(ConversationCommand::Settings { input, reply })
+        .send(ConversationCommand::Settings {
+            input,
+            confirmation,
+            reply,
+        })
         .map_err(|_| SETTINGS_STORAGE_FAILED)?;
     match result
         .await
@@ -125,6 +130,7 @@ async fn write_settings(
         .map_err(|error| settings_storage_error(&error))?
     {
         Update::Saved(status) => Ok(Json(status)),
+        Update::ConfirmationRequired => Err(SWITCH_CONFIRMATION_REQUIRED),
         Update::InvalidModel => Err(ApiError(
             StatusCode::BAD_REQUEST,
             Problem::new(
@@ -437,10 +443,12 @@ pub(crate) enum ConversationCommand {
     },
     Settings {
         input: SettingsUpdate,
+        confirmation: SwitchConfirmation,
         reply: oneshot::Sender<anyhow::Result<Update>>,
     },
     ProviderSettings {
         mutation: Mutation,
+        confirmation: SwitchConfirmation,
         reply: oneshot::Sender<Result<ProviderStatus, ProviderError>>,
     },
     Retry {
@@ -602,15 +610,23 @@ pub(crate) async fn run_conversations(
                 }
                 let _ = committed.send(result);
             }
-            ConversationCommand::Settings { input, reply } => {
-                let update = store.update_settings(input).await;
+            ConversationCommand::Settings {
+                input,
+                confirmation,
+                reply,
+            } => {
+                let update = store.update_settings(input, confirmation).await;
                 if matches!(update, Ok(Update::Saved(_))) {
                     wake.wake();
                 }
                 let _ = reply.send(update);
             }
-            ConversationCommand::ProviderSettings { mutation, reply } => {
-                let update = store.mutate_provider(mutation).await;
+            ConversationCommand::ProviderSettings {
+                mutation,
+                confirmation,
+                reply,
+            } => {
+                let update = store.mutate_provider(mutation, confirmation).await;
                 if update.is_ok() {
                     wake.wake();
                 }
@@ -864,6 +880,13 @@ const UNCONFIGURED: ApiError = ApiError(
     Problem::new(
         "provider_unconfigured",
         "configure a provider credential and model in daemon Settings before sending messages",
+    ),
+);
+const SWITCH_CONFIRMATION_REQUIRED: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    Problem::new(
+        "provider_switch_confirmation_required",
+        "Switching the active provider or model can interrupt work on this Agent Daemon.",
     ),
 );
 const SETTINGS_STORAGE_FAILED: ApiError = ApiError(

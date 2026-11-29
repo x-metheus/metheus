@@ -965,7 +965,16 @@ async fn independent_subagents_report_to_the_same_conversation_after_a_new_reque
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let daemon = Daemon::start(&directory.path().join("conversation.sqlite3"), &provider).await;
+    let db = directory.path().join("conversation.sqlite3");
+    provision_settings(&db);
+    let daemon = Daemon::launch(settings_command(&db, &provider)).await;
+    put_settings(
+        &client,
+        &daemon,
+        json!({"provider": "openai", "model": MODEL, "apiKey": OPENAI_KEY}),
+        StatusCode::OK,
+    )
+    .await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let other_bot = daemon.create(&client).await;
@@ -1032,6 +1041,15 @@ async fn independent_subagents_report_to_the_same_conversation_after_a_new_reque
     assert_eq!(call.last_message()["content"], "What is 3 times 4?");
     chat_reply(call, &mut unrelated, "12").await;
     assert!(unrelated.next().await.is_none());
+    let denied = put_settings(
+        &client,
+        &daemon,
+        json!({"provider": "openai", "model": "new-model"}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(denied["code"], "provider_switch_confirmation_required");
+    assert_eq!(settings(&client, &daemon).await["active"]["model"], MODEL);
 
     for (reader, (result, report, reply)) in readers.into_iter().zip([
         (

@@ -2,6 +2,10 @@ import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon, CircleAlertIcon, KeyRoundIcon, PlusIcon, RefreshCwIcon, SaveIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from "@/components/ui/combobox";
@@ -20,6 +24,7 @@ const builtInProviders = { openai: "OpenAI", anthropic: "Anthropic" } satisfies 
 const builtInProviderIds = Object.keys(builtInProviders) as Provider[];
 
 type Feedback = { status: "success" | "error"; message: string };
+type ProviderUpdate = (confirmed: boolean) => Promise<void>;
 type ProviderEditor = { kind: "built-in"; provider: Provider } | { kind: "custom"; configuration?: ProviderConfiguration };
 
 export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
@@ -36,6 +41,7 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
   const [editor, setEditor] = useState<ProviderEditor>();
   const [feedback, setFeedback] = useState<Feedback>();
   const [busy, setBusy] = useState(false);
+  const [pendingSwitch, setPendingSwitch] = useState<{ action: ProviderUpdate; message: string }>();
 
   const active = settings?.active;
   const configurations = providers.data?.configurations ?? [];
@@ -65,16 +71,18 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
     await queryClient.invalidateQueries({ queryKey: settingsKey });
   }
 
-  async function update(action: () => Promise<void>, message: string) {
+  async function update(action: ProviderUpdate, message: string, confirmed = false) {
     if (disabled) return;
     setBusy(true);
     setFeedback(undefined);
     try {
-      await action();
+      await action(confirmed);
       setEditor(undefined);
       setFeedback({ status: "success", message });
     } catch (error) {
-      if (error instanceof DaemonError && error.status === 409) {
+      if (!confirmed && error instanceof DaemonError && error.code === "provider_switch_confirmation_required") {
+        setPendingSwitch({ action, message });
+      } else if (error instanceof DaemonError && error.status === 409) {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: providersKey }),
           queryClient.invalidateQueries({ queryKey: settingsKey }),
@@ -87,6 +95,24 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
       setBusy(false);
     }
   }
+
+  const confirmation = pendingSwitch && <AlertDialog open onOpenChange={open => { if (!open) setPendingSwitch(undefined); }}>
+    <AlertDialogContent>
+      <AlertDialogHeader>
+        <AlertDialogTitle>Switch the active provider or model?</AlertDialogTitle>
+        <AlertDialogDescription>
+          Bots are working on this Agent Daemon. Switching can interrupt their work.
+        </AlertDialogDescription>
+      </AlertDialogHeader>
+      <AlertDialogFooter>
+        <AlertDialogCancel>Cancel</AlertDialogCancel>
+        <AlertDialogAction onClick={() => {
+          setPendingSwitch(undefined);
+          void update(pendingSwitch.action, pendingSwitch.message, true);
+        }}>Switch</AlertDialogAction>
+      </AlertDialogFooter>
+    </AlertDialogContent>
+  </AlertDialog>;
 
   const notice = feedback && <Alert variant={feedback.status === "error" ? "destructive" : "default"} role={feedback.status === "error" ? "alert" : "status"}>
     {feedback.status === "error" ? <CircleAlertIcon /> : <CheckIcon />}<AlertDescription>{feedback.message}</AlertDescription>
@@ -136,8 +162,8 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
             <Button variant="ghost" size="sm" disabled={busy} aria-label={`${writable ? "Edit" : "Details for"} ${configuration.name}`}
               onClick={() => openEditor({ kind: "custom", configuration })}>{writable ? "Edit" : "Details"}</Button>
             {!current && writable && <Button variant="outline" size="sm" disabled={busy} aria-label={`Set as current (${configuration.name})`}
-              onClick={() => void update(async () => {
-                await applyConfigurations(await agentDaemon.activateProviderConfiguration(configuration.id));
+              onClick={() => void update(async confirmed => {
+                await applyConfigurations(await agentDaemon.activateProviderConfiguration(configuration.id, confirmed));
               }, "Current Provider Configuration updated.")}>Set as current</Button>}
           </ProviderRow>;
         })}
@@ -166,8 +192,8 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
           {editor.kind === "built-in" ? <ModelForm
             modelId={active?.provider === editor.provider ? active.model : ""}
             keyStored={settings.storedCredentials[editor.provider]} disabled={disabled} saving={busy} close={closeEditor}
-            save={(model, apiKey) => void update(async () => {
-              const saved = await agentDaemon.saveSettings({ provider: editor.provider, model, ...(apiKey ? { apiKey } : {}) });
+            save={(model, apiKey) => void update(async confirmed => {
+              const saved = await agentDaemon.saveSettings({ provider: editor.provider, model, ...(apiKey ? { apiKey } : {}) }, confirmed);
               await Promise.all([
                 queryClient.cancelQueries({ queryKey: settingsKey }),
                 queryClient.cancelQueries({ queryKey: providersKey }),
@@ -177,15 +203,17 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
               void queryClient.invalidateQueries({ queryKey: providersKey });
             }, "Daemon Settings saved.")} /> : writable ? <ProviderForm
             configuration={editor.configuration} disabled={disabled} saving={busy} close={closeEditor}
-            save={(connection, name, model) => void update(async () => {
-              const saved = await agentDaemon.saveProviderConfiguration({ ...connection, name, model }, editor.configuration);
+            save={(connection, name, model) => void update(async confirmed => {
+              const saved = await agentDaemon.saveProviderConfiguration({ ...connection, name, model }, editor.configuration, confirmed);
               await applyConfigurations(saved);
             }, "Provider Configuration saved.")} /> : editor.configuration && <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-2">
               <dt className="text-muted-foreground">Base URL</dt><dd className="wrap-anywhere">{editor.configuration.baseUrl}</dd>
               <dt className="text-muted-foreground">API key</dt><dd>{editor.configuration.hasApiKey ? "Configured" : "None"}</dd>
             </dl>}
+          {confirmation}
         </DialogContent>
       </Dialog>}
+      {!editor && confirmation}
     </>}
   </section>;
 }

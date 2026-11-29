@@ -84,10 +84,36 @@ fn deserialize_key<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<
 
 pub(crate) enum Update {
     Saved(SettingsStatus),
+    ConfirmationRequired,
     InvalidModel,
     InvalidKey,
     CredentialRequired,
     MasterKeyRequired,
+}
+
+/// The caller's decision about switching the active selection during work.
+#[derive(Debug, Deserialize, Default, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SwitchConfirmation {
+    #[serde(default)]
+    confirm_switch: bool,
+}
+
+impl SwitchConfirmation {
+    fn required(self, db: &Connection, configured: bool) -> rusqlite::Result<bool> {
+        if self.confirm_switch {
+            return Ok(false);
+        }
+        // Queued messages can already have a connection before Rig records the Turn start.
+        db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM conversation_work
+                            WHERE status IN ('running', 'waiting') OR (?1 AND status = 'queued'))
+                    OR EXISTS (SELECT 1 FROM scheduled_tasks WHERE running = 1)
+                    OR EXISTS (SELECT 1 FROM running_tools)",
+            [configured],
+            |row| row.get(0),
+        )
+    }
 }
 
 struct ConfiguredModel {
@@ -247,7 +273,12 @@ impl Settings {
         self.active.as_ref().map(|active| active.connection.clone())
     }
 
-    pub(crate) fn update(&mut self, db: &mut Connection, update: SettingsUpdate) -> Result<Update> {
+    pub(crate) fn update(
+        &mut self,
+        db: &mut Connection,
+        update: SettingsUpdate,
+        confirmation: SwitchConfirmation,
+    ) -> Result<Update> {
         let SettingsUpdate {
             provider,
             model,
@@ -277,6 +308,12 @@ impl Settings {
             };
             key
         };
+        let changes_selection = self.active.as_ref().is_none_or(|active| {
+            active.selection.provider != provider.name() || active.selection.model != model
+        });
+        if changes_selection && confirmation.required(&transaction, self.active.is_some())? {
+            return Ok(Update::ConfirmationRequired);
+        }
         let active = self.endpoints.connect(provider, model, Source::Saved, key);
         transaction.execute(
             "INSERT INTO model_settings (id, provider, model) VALUES (1, ?1, ?2)

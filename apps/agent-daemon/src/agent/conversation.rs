@@ -482,8 +482,8 @@ impl Conversations {
             match scheduled_tasks::admit(&self.outgoing, &alarm, history) {
                 Ok(Some(run)) => {
                     if let Some(model) = run.model {
-                        let root = self.root(world, alarm.bot, run.history, model, first);
-                        scheduled_tasks::spawn(world, root, run.plan);
+                        let root = self.root(world, alarm.bot, run.history, model.clone(), first);
+                        scheduled_tasks::spawn(world, root, run.plan, model);
                     } else {
                         scheduled_tasks::failed(
                             world,
