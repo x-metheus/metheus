@@ -1,9 +1,10 @@
 //! Keep native Responses history scoped to the connection that produced it.
 
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Instant;
 
-use futures::StreamExt;
+use futures::stream;
 use rig_core::completion::{CompletionResponse, UnsupportedOption};
 use rig_core::effect::{Answered, EffectKind, HandlerDescriptor};
 use rig_core::message::Message;
@@ -66,18 +67,21 @@ impl Serve for ResponsesHandler {
                 }
                 Reply::Outcome(outcome)
             }
-            Reply::Stream(stream) => {
+            Reply::Stream(mut events) => {
                 let scope = self.scope.clone();
-                Reply::Stream(Box::pin(stream.map(move |mut item| {
-                    match &mut item {
-                        Ok(Relayed::Origin(origin)) => {
-                            scope.as_ref().clone_into(&mut origin.provider)
+                Reply::Stream(Box::pin(stream::poll_fn(move |cx| {
+                    let mut next = events.as_mut().poll_next(cx);
+                    if let Poll::Ready(Some(item)) = &mut next {
+                        match item {
+                            Ok(Relayed::Origin(origin)) => {
+                                scope.as_ref().clone_into(&mut origin.provider);
+                            }
+                            Ok(Relayed::Done(response)) => finish(response, &scope, started),
+                            Err(error) => log_failure(error.http_status, started),
+                            _ => {}
                         }
-                        Ok(Relayed::Done(response)) => finish(response, &scope, started),
-                        Err(error) => log_failure(error.http_status, started),
-                        _ => {}
                     }
-                    item
+                    next
                 })))
             }
         }

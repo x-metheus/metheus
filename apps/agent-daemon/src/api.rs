@@ -806,7 +806,7 @@ pub(crate) async fn run_conversations(
                         turns
                             .send(AgentCommand::Message(TurnRequest {
                                 bot,
-                                history,
+                                history: history.map(|history| *history),
                                 message_id,
                                 text,
                                 attachments,

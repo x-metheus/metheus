@@ -179,9 +179,9 @@ impl Store {
             return Ok(None);
         };
         let history = match history {
-            super::History::Restore => {
-                Some(restore_conversation(&db.connection, source.bot)?.context("load queued Bot")?)
-            }
+            super::History::Restore => Some(Box::new(
+                restore_conversation(&db.connection, source.bot)?.context("load queued Bot")?,
+            )),
             super::History::Live => None,
         };
         let (text, desktop): (String, bool) = db.connection.query_row(

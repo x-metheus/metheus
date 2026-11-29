@@ -93,7 +93,7 @@ pub(crate) enum Admission {
     AttachmentNotFound,
     Unconfigured,
     Accepted {
-        history: Option<RestoredConversation>,
+        history: Option<Box<RestoredConversation>>,
         message_id: i64,
         text: String,
         attachments: Vec<Stored>,
@@ -356,7 +356,7 @@ impl Store {
                         let Some(history) = restore_conversation(&transaction, bot)? else {
                             return Ok(Admission::BotNotFound);
                         };
-                        Some(history)
+                        Some(Box::new(history))
                     }
                     History::Live => None,
                 };

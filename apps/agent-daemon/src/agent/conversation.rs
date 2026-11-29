@@ -325,7 +325,7 @@ fn deliver(world: &mut World) {
                             model,
                         })) => TurnRequest {
                             bot: source.bot,
-                            history,
+                            history: history.map(|history| *history),
                             message_id,
                             text,
                             attachments,
