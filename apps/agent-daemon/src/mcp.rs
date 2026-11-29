@@ -1372,7 +1372,10 @@ struct ListArgs {
 }
 
 pub(crate) fn register(app: &mut App, registry: Registry) {
-    app.insert_resource(registry);
+    app.insert_resource(registry).add_systems(
+        AgentPass,
+        omit_unconfigured_tools.in_set(PrepareSystems::Edit),
+    );
     registration::register(app);
     app.world_mut()
         .resource_mut::<ConversationTools>()
@@ -1384,6 +1387,21 @@ pub(crate) fn register(app: &mut App, registry: Registry) {
     app.add_open_tool(CALL,
         "Run a tool from one MCP connection. Discover its exact tool name and input schema using mcp_list. Pass the account or workspace exactly as the user named it in their message. A connection ID cannot resolve ambiguity. Ask the user which account or workspace to use in the Conversation. If the requested connection is unavailable, ask to reconnect it and never substitute another. If an outcome is unknown, wait for the user's explicit retry in Conversation activity.",
         ToolOptions::default(), call_called);
+}
+
+fn omit_unconfigured_tools(
+    mut requests: Query<&mut ModelRequest, (With<TurnCall>, Added<ModelRequest>)>,
+    registry: Res<Registry>,
+) {
+    if requests.is_empty() || registry.0.store.has_mcp_connections().unwrap_or(true) {
+        return;
+    }
+    for mut request in &mut requests {
+        request
+            .request_mut()
+            .tools
+            .retain(|tool| !matches!(tool.name.as_str(), LIST | CALL));
+    }
 }
 
 fn list_called(

@@ -38,6 +38,12 @@ async fn mcp_registration_from_chat_uses_settings_and_existing_app_permissions()
             .any(|tool| tool["function"]["name"] == REGISTER),
         "the Bot can offer Custom MCP registration in Chat"
     );
+    assert!(call.body["tools"].as_array().unwrap().iter().all(|tool| {
+        !matches!(
+            tool["function"]["name"].as_str(),
+            Some("mcp_list" | "mcp_call")
+        )
+    }));
     tool(
         call,
         1,
@@ -83,13 +89,12 @@ async fn mcp_registration_from_chat_uses_settings_and_existing_app_permissions()
     assert_eq!(app(&daemon, Method::GET, &route, None).await, *registered);
 
     let mut before_setup = send(&daemon, second, SETTINGS_TOKEN).await;
-    tool(
-        provider.next().await,
-        1,
-        "mcp_list",
-        json!({"app":registered["id"]}),
-    )
-    .await;
+    let call = provider.next().await;
+    let tools = call.body["tools"].as_array().unwrap();
+    for name in ["mcp_list", "mcp_call"] {
+        assert!(tools.iter().any(|tool| tool["function"]["name"] == name));
+    }
+    tool(call, 1, "mcp_list", json!({"app":registered["id"]})).await;
     let result = provider.next().await;
     let listed: Value = serde_json::from_str(latest_result(&result)).unwrap();
     assert_eq!(listed[0]["status"], "authorization_required");
