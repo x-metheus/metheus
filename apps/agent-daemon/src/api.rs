@@ -435,6 +435,11 @@ pub(crate) enum ConversationCommand {
         history: History,
         reply: std::sync::mpsc::SyncSender<Result<Option<Run>, ApiError>>,
     },
+    StopScheduledRun {
+        bot: Uuid,
+        run: Uuid,
+        reply: std::sync::mpsc::SyncSender<Result<bool, ApiError>>,
+    },
     FinishScheduled {
         id: Uuid,
         text: String,
@@ -649,6 +654,13 @@ pub(crate) async fn run_conversations(
                     live.insert(bot);
                 }
                 let _ = reply.send(run);
+            }
+            ConversationCommand::StopScheduledRun { bot, run, reply } => {
+                let result = store
+                    .stop_scheduled_run(bot, run)
+                    .await
+                    .map_err(store_error);
+                let _ = reply.send(result);
             }
             ConversationCommand::FinishScheduled {
                 id,

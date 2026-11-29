@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::conversation::{BotAgent, ConversationTools, ModelUserInput};
-use super::work_control::{Tasks, authored_evidence};
+use super::work_control::{Tasks, activity, authored_evidence};
 
 pub(super) const REDIRECT_WORK: &str = "redirect_work";
 const SUPERSEDED: &str = "Result superseded by the user's correction.";
@@ -23,7 +23,9 @@ pub(super) fn install(app: &mut App) {
         REDIRECT_WORK,
         "Send a correction to one of your Subagents. Use only when the latest user message \
          clearly identifies the operation to change. Earlier results for the affected work \
-         are superseded. Use message for ordinary communication without a correction.",
+         are superseded. For a scheduled Run, use the active agent ID from work_status. \
+         The correction applies to this Run only. Use message for ordinary communication \
+         without a correction.",
         ToolOptions::default(),
         redirect,
     )
@@ -79,11 +81,10 @@ fn redirect(
             .iter()
             .filter_map(|child| tasks.get(child).ok())
             .filter(|(_, id, ..)| id.0 == wanted || id.short() == wanted);
-        let (entity, id, title, _, busy) = matches.next()?;
-        matches
-            .next()
-            .is_none()
-            .then_some((entity, id, title, busy, place.at()))
+        let (entity, id, title, lifecycle, busy, scheduled) = matches.next()?;
+        (matches.next().is_none()
+            && (scheduled.is_none() || activity(lifecycle, busy, scheduled).is_some()))
+        .then_some((entity, id, title, busy, place.at()))
     };
     let result = if let Some((target, id, title, busy, at)) = target() {
         // Use the same request identity and report contract as SubagentsPlugin::message.

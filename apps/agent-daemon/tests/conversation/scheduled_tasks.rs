@@ -920,6 +920,229 @@ async fn recurring_scheduled_task_edits_future_runs_and_toggles_from_chat_and_dr
 }
 
 #[tokio::test]
+async fn chat_controls_target_one_scheduled_run_and_leave_the_next_occurrence_enabled() {
+    const PRIMARY: &str = "Check the Alder parcel in the north depot.";
+    const INDEPENDENT: &str = "Count the Birch parcels.";
+    const CORRECTION: &str = "Check Alder in the south depot for this Run.";
+    const OBSOLETE: &str = "Alder north result GRN-807.";
+    const CORRECTED: &str = "Alder south result BLU-159.";
+    const STOPPED: &str = "Stopped Alder result RED-316.";
+    const BIRCH: &str = "There are twelve Birch parcels.";
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let daemon = Daemon::start(&directory.path().join("run-controls.sqlite3"), &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let request = "Schedule an Alder check every eight seconds in Etc/UTC.";
+    let mut args = interval(request, 8);
+    args["name"] = json!("Alder check");
+    args["instructions"] = json!(PRIMARY);
+    let (mut stream, call, primary) =
+        chat_tool(&daemon, &client, id, &mut provider, request, args).await;
+    let task = &primary["plan"]["id"];
+    chat_reply(call, &mut stream, "Alder check scheduled.").await;
+
+    let request = "Schedule the Birch count every nine seconds in Etc/UTC.";
+    let mut args = interval(request, 9);
+    args["name"] = json!("Birch count");
+    args["instructions"] = json!(INDEPENDENT);
+    let (mut stream, call, independent) =
+        chat_tool(&daemon, &client, id, &mut provider, request, args).await;
+    chat_reply(call, &mut stream, "Birch count scheduled.").await;
+    let alder = provider.next().await;
+    assert!(alder.last_message().to_string().contains(PRIMARY));
+    let birch = provider.next().await;
+    assert!(birch.last_message().to_string().contains(INDEPENDENT));
+
+    for (prompt, response) in [
+        (
+            "How is the Alder check going?",
+            "The Alder check is running.",
+        ),
+        (
+            "How is that scheduled work going?",
+            "Do you mean the Alder check or the Birch count?",
+        ),
+    ] {
+        let mut stream = ReplyStream::new(daemon.send(&client, id, prompt).await);
+        let call = provider.next().await;
+        assert_eq!(call.last_message()["content"], prompt);
+        call.tools(&[("status", "work_status", json!({}))]).await;
+        let call = provider.next().await;
+        let work: Vec<Value> =
+            serde_json::from_str(call.last_message()["content"].as_str().unwrap()).unwrap();
+        assert_eq!(work.len(), 2);
+        assert!(
+            work.iter()
+                .any(|run| run["title"] == "Alder check" && run["state"] == "running")
+        );
+        assert!(work.iter().any(|run| run["title"] == "Birch count"
+            && run["state"] == "running"
+            && run["scheduledTask"]["id"] == independent["plan"]["id"]));
+        chat_reply(call, &mut stream, response).await;
+        assert!(!alder.frames.is_closed());
+        assert!(!birch.frames.is_closed());
+    }
+
+    let mut stream = ReplyStream::new(daemon.send(&client, id, CORRECTION).await);
+    let root = provider.next().await;
+    root.tools(&[("status", "work_status", json!({}))]).await;
+    let root = provider.next().await;
+    let work: Vec<Value> =
+        serde_json::from_str(root.last_message()["content"].as_str().unwrap()).unwrap();
+    let run = work
+        .iter()
+        .find(|run| run["scheduledTask"]["id"] == *task)
+        .unwrap();
+    assert_eq!(run["scheduledTask"]["recurring"], true);
+    let alder_id = run["agent"].as_str().unwrap();
+    root.tools(&[(
+        "correct",
+        "redirect_work",
+        json!({"agent": alder_id, "text": CORRECTION, "evidence": CORRECTION}),
+    )])
+    .await;
+    let root = provider.next().await;
+    assert!(
+        root.last_message()
+            .to_string()
+            .contains("Correction sent to Alder check")
+    );
+    chat_reply(
+        root,
+        &mut stream,
+        "I sent the correction to the active Alder Run.",
+    )
+    .await;
+    assert_eq!(
+        plans(&daemon, &client, id)
+            .await
+            .iter()
+            .find(|plan| plan["id"] == *task)
+            .unwrap()["instructions"],
+        PRIMARY
+    );
+
+    let mut events = daemon.events(&client, id, 0).await;
+    reply(alder, OBSOLETE).await;
+    let revised = provider.next().await;
+    assert!(revised.last_message().to_string().contains(CORRECTION));
+    assert!(!birch.frames.is_closed());
+    reply(revised, CORRECTED).await;
+    assert!(
+        scheduled_result(&mut events).await["text"]
+            .as_str()
+            .unwrap()
+            .contains(CORRECTED)
+    );
+
+    let alder = provider.next().await;
+    assert!(alder.last_message().to_string().contains(PRIMARY));
+    assert!(!alder.body["messages"].to_string().contains(CORRECTION));
+    let next = occurrence(
+        plans(&daemon, &client, id)
+            .await
+            .iter()
+            .find(|plan| plan["id"] == *task)
+            .unwrap(),
+    );
+    // A partial answer already received from the provider must never become a final result.
+    alder.text(STOPPED).await;
+    let stop = "Stop only the current Alder check.";
+    let mut stream = ReplyStream::new(daemon.send(&client, id, stop).await);
+    provider
+        .next()
+        .await
+        .tools(&[("status", "work_status", json!({}))])
+        .await;
+    let root = provider.next().await;
+    let work: Vec<Value> =
+        serde_json::from_str(root.last_message()["content"].as_str().unwrap()).unwrap();
+    let new_run = work
+        .iter()
+        .find(|run| run["scheduledTask"]["id"] == *task)
+        .unwrap()["agent"]
+        .as_str()
+        .unwrap();
+    assert_ne!(new_run, alder_id);
+    root.tools(&[(
+        "old",
+        "stop_work",
+        json!({"agent": alder_id, "evidence": stop}),
+    )])
+    .await;
+    let root = provider.next().await;
+    assert!(
+        !alder.frames.is_closed(),
+        "a stale Run ID cannot stop the current occurrence"
+    );
+    root.tools(&[(
+        "stop",
+        "stop_work",
+        json!({"agent": new_run, "evidence": stop}),
+    )])
+    .await;
+    let root = provider.next().await;
+    assert!(
+        root.last_message()
+            .to_string()
+            .contains("Future occurrences remain enabled")
+    );
+    timeout(DEADLINE, alder.frames.closed())
+        .await
+        .expect("Alder's in-flight model call stops");
+    chat_reply(
+        root,
+        &mut stream,
+        "The current Alder Run stopped. Its schedule is still enabled.",
+    )
+    .await;
+    let current = plans(&daemon, &client, id).await;
+    let plan = current.iter().find(|plan| plan["id"] == *task).unwrap();
+    assert_eq!(plan["enabled"], true);
+    assert_eq!(plan["running"], false);
+    assert_eq!(occurrence(plan), next);
+    assert!(!birch.frames.is_closed());
+    reply(birch, BIRCH).await;
+    assert!(
+        scheduled_result(&mut events).await["text"]
+            .as_str()
+            .unwrap()
+            .contains(BIRCH)
+    );
+
+    let mut events = daemon.events(&client, id, events.cursor.unwrap()).await;
+    let birch = provider.next().await;
+    assert!(birch.last_message().to_string().contains(INDEPENDENT));
+    let alder = provider.next().await;
+    assert!(alder.last_message().to_string().contains(PRIMARY));
+    assert!(!birch.frames.is_closed());
+    reply(alder, "Alder ran again on schedule.").await;
+    assert!(
+        scheduled_result(&mut events).await["text"]
+            .as_str()
+            .unwrap()
+            .contains("Alder ran again on schedule.")
+    );
+    let history = daemon.read(&client, id).await;
+    let replies = transcript(&history);
+    assert!(
+        replies
+            .iter()
+            .all(|(_, text)| !text.contains(OBSOLETE) && !text.contains(STOPPED))
+    );
+    assert_eq!(
+        replies
+            .iter()
+            .filter(|(_, text)| text.contains("Scheduled task **Alder check**"))
+            .count(),
+        2
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn recurring_scheduled_task_skips_overlap_and_downtime_then_runs_once_after_restart() {
     const STEP: i64 = 3000;
     let directory = tempfile::tempdir().unwrap();

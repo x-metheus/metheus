@@ -22,7 +22,7 @@ const TOOL: &str = "scheduled_tasks";
 const AGENT_SUFFIX: &str = "-scheduled";
 
 #[derive(Resource)]
-struct Writer(mpsc::UnboundedSender<ConversationCommand>);
+pub(super) struct Writer(mpsc::UnboundedSender<ConversationCommand>);
 
 #[derive(Component)]
 pub(super) struct Alarm {
@@ -32,7 +32,15 @@ pub(super) struct Alarm {
 }
 
 #[derive(Component)]
-struct ScheduledSpawn(Uuid);
+struct ScheduledSpawn(ScheduledRun);
+
+#[derive(Component, Clone, Copy)]
+pub(super) struct ScheduledRun {
+    pub(super) id: Uuid,
+    pub(super) task: Uuid,
+    pub(super) recurring: bool,
+    pub(super) stopped: bool,
+}
 
 pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<ConversationCommand>) {
     app.world_mut()
@@ -52,8 +60,9 @@ pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<Conversatio
              After saving, confirm the name, saved zone and nextLocalOccurrence if enabled. \
              Identify the plan from list and ask when the target is ambiguous. Use cancel for \
              one-time plans and enable or disable for recurring plans. Cancelling or disabling also \
-             stops the active Run. Edits affect future Runs. To correct an active Run, use \
-             work_status and redirect_work. Results are delivered into this Conversation.",
+             stops the active Run. Edits affect future Runs. Use work_status for active Run \
+             progress, redirect_work to correct a Run, and stop_work to stop just the current \
+             Run of a recurring task. Results are delivered into this Conversation.",
             ToolOptions::default(),
             manage,
         )
@@ -157,11 +166,14 @@ pub(super) fn stop(world: &mut World, run: Uuid) {
     let wanted = agent_id(run);
     let mut agents = world.query::<(Entity, &AgentId)>();
     if let Some((agent, _)) = agents.iter(world).find(|(_, agent)| **agent == wanted) {
+        if let Some(mut run) = world.get_mut::<ScheduledRun>(agent) {
+            run.stopped = true;
+        }
         world.trigger(StopTurn::new(agent));
         return;
     }
     let mut spawns = world.query::<(Entity, &ScheduledSpawn)>();
-    if let Some((request, _)) = spawns.iter(world).find(|(_, request)| request.0 == run) {
+    if let Some((request, _)) = spawns.iter(world).find(|(_, request)| request.0.id == run) {
         world.despawn(request);
     }
 }
@@ -185,21 +197,27 @@ pub(super) fn admit(
 }
 
 pub(super) fn spawn(world: &mut World, root: Entity, run: Uuid, plan: Plan, model: Connection) {
+    let run = ScheduledRun {
+        id: run,
+        task: plan.id,
+        recurring: plan.is_recurring(),
+        stopped: false,
+    };
     let mut request = SpawnSubagent::task(plan.name, plan.instructions);
-    request.id = Some(agent_id(run));
+    request.id = Some(agent_id(run.id));
     world.spawn((request, ForAgent(root), ScheduledSpawn(run), model));
 }
 
 fn connect_spawned_run(
     spawned: On<Add<SpawnedAgent>>,
-    runs: Query<(&SpawnedAgent, &Connection), With<ScheduledSpawn>>,
+    runs: Query<(&SpawnedAgent, &Connection, &ScheduledSpawn)>,
     mut commands: Commands,
 ) {
-    if let Ok((&SpawnedAgent(agent), model)) = runs.get(spawned.entity) {
+    if let Ok((&SpawnedAgent(agent), model, run)) = runs.get(spawned.entity) {
         // The parent may still be using the connection of an older chat Turn.
         commands
             .entity(agent)
-            .insert((model.clone(), ModelChoice(model.spec.reference())));
+            .insert((model.clone(), ModelChoice(model.spec.reference()), run.0));
     }
 }
 
@@ -223,6 +241,14 @@ pub(super) fn failed(world: &mut World, run: Uuid, plan: Plan, reason: &str) {
 }
 
 impl Writer {
+    pub(super) fn stop_run(&self, bot: Uuid, run: Uuid) -> Result<bool, ApiError> {
+        let (reply, result) = sync::sync_channel(1);
+        self.0
+            .send(ConversationCommand::StopScheduledRun { bot, run, reply })
+            .map_err(|_| UNAVAILABLE)?;
+        result.recv().map_err(|_| UNAVAILABLE)?
+    }
+
     fn finish(
         &self,
         id: Uuid,
@@ -258,7 +284,7 @@ fn on_spawn_settled(
         .map_or("Rig did not start a Subagent.", |err| &err.message);
     let failure = SubagentFailure::new(spawn.clone(), reason.to_owned(), false);
     if writer
-        .finish(scheduled.0, format!("Failed: {reason}"), Some(failure))
+        .finish(scheduled.0.id, format!("Failed: {reason}"), Some(failure))
         .is_err()
     {
         commands.write_message(rig_harness::AppExit::error());

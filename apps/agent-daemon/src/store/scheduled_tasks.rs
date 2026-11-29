@@ -194,6 +194,10 @@ fn find(db: &Connection, bot: Uuid, id: Uuid) -> Result<Option<Plan>> {
 }
 
 impl Plan {
+    pub(crate) fn is_recurring(&self) -> bool {
+        self.recurrence.is_some()
+    }
+
     fn next_after(&self, now: DateTime<Utc>) -> Result<DateTime<Utc>> {
         self.recurrence
             .as_ref()
@@ -526,6 +530,30 @@ impl Store {
             self.events_changed();
         }
         Ok(trigger)
+    }
+
+    pub(crate) async fn stop_scheduled_run(&self, bot: Uuid, run: Uuid) -> Result<bool> {
+        let stopped = self
+            .run(move |db| {
+                let tx = db.connection.transaction()?;
+                // Clearing this exact Run makes a later Report ineligible for publication.
+                let updated = tx.execute(
+                    "UPDATE scheduled_tasks SET running = 0, active_run = NULL
+                     WHERE bot_id = ?1 AND active_run = ?2 AND recurrence IS NOT NULL AND enabled = 1",
+                    params![bot.as_bytes(), run.as_bytes()],
+                )?;
+                if updated == 0 {
+                    return Ok(false);
+                }
+                changed(&tx, bot)?;
+                tx.commit()?;
+                Ok(true)
+            })
+            .await?;
+        if stopped {
+            self.events_changed();
+        }
+        Ok(stopped)
     }
 
     pub(crate) async fn finish_scheduled(
