@@ -102,7 +102,7 @@ pub(crate) async fn authorize(
     proposal: Proposal,
     policy: Policy,
     check: Check,
-) -> Result<bool> {
+) -> Result<Option<i64>> {
     let (revision, settings, bot_name, model, request) = store
         .approval_context(proposal.bot, proposal.source)
         .await?;
@@ -163,15 +163,21 @@ pub(crate) async fn authorize(
         reason: reason.to_owned(),
     };
     if manual {
-        ask(store, event, revision, check).await
+        ask(store, event, Some(revision), check).await
     } else {
         store
             .record_automatic_approval(event, revision, check)
             .await
     }
+    .map(|allowed| allowed.then_some(revision))
 }
 
-pub(crate) async fn ask(store: &Store, event: Event, revision: i64, check: Check) -> Result<bool> {
+pub(crate) async fn ask(
+    store: &Store,
+    event: Event,
+    revision: Option<i64>,
+    check: Check,
+) -> Result<bool> {
     let (send, receive) = oneshot::channel();
     let mut pending = Pending {
         id: Some(event.id),

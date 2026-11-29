@@ -29,6 +29,8 @@ mod deletion;
 mod desktop_tools;
 #[path = "conversation/host_tools.rs"]
 mod host_tools;
+#[path = "conversation/mcp.rs"]
+mod mcp;
 #[path = "conversation/observational_memory.rs"]
 mod observational_memory;
 #[path = "conversation/pairing.rs"]

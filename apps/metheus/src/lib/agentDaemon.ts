@@ -38,6 +38,23 @@ export interface BotPermissionSettings {
   alwaysAsk: string[];
   allowWithoutAsking: string[];
 }
+export type McpPermission = "always_allow" | "automatic_review" | "requires_approval" | "blocked";
+export interface McpApp {
+  id: string;
+  name: string;
+  description: string;
+  endpoint: string;
+  account: string | null;
+  authentication: "none" | "bearer";
+  hasCredential: boolean;
+  readPermission: McpPermission;
+  writePermission: McpPermission;
+  status: "not_connected" | "connected" | "unavailable" | "authorization_required";
+  tools: { name: string; description?: string; readOnly: boolean }[];
+}
+export type McpAppUpdate = Pick<McpApp,
+  "name" | "description" | "endpoint" | "account" | "authentication" | "readPermission" | "writePermission"
+> & { credential?: string };
 export type ApprovalDecision = "approve" | "deny";
 export interface BotApproval {
   id: string;
@@ -82,27 +99,33 @@ export class DaemonError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
 }
 
-async function request(path: string, options: RequestInit = {}): Promise<Response> {
+async function request(path: string, options: RequestInit = {}, daemon?: string): Promise<Response> {
   const service = getShell().service;
+  const baseUrl = service.baseUrl();
+  if (daemon !== undefined && baseUrl !== daemon) throw new Error("The daemon connection changed. Reopen Settings.");
   const token = service.deviceToken();
   const headers = new Headers(options.headers);
   if (token) headers.set("Authorization", `Bearer ${token}`);
   if (options.body) headers.set("Content-Type", "application/json");
-  const response = await fetch(`${service.baseUrl()}${path}`, { ...options, headers, redirect: "error", cache: "no-store" });
+  const response = await fetch(`${baseUrl}${path}`, { ...options, headers, redirect: "error", cache: "no-store" });
   if (response.ok) return response;
-  if (response.status === 401) deviceRevoked();
+  if (response.status === 401 && (daemon === undefined || (service.baseUrl() === baseUrl && service.deviceToken() === token))) {
+    deviceRevoked();
+  }
   const problem: { code?: string; message?: string } | undefined = await response.json().catch(() => undefined);
   throw new DaemonError(response.status, problem?.message ?? `Agent Daemon request failed (${response.status}).`, problem?.code);
 }
 
-async function json<T>(path: string, options?: RequestInit): Promise<T> {
-  return (await request(path, options)).json();
+async function json<T>(path: string, options?: RequestInit, daemon?: string): Promise<T> {
+  return (await request(path, options, daemon)).json();
 }
 
 const botPath = (id: string) => `/bots/${encodeURIComponent(id)}`;
 const attachmentPath = (botId: string, id: string) => `${botPath(botId)}/attachments/${encodeURIComponent(id)}`;
 const providersPath = "/settings/providers";
 const providerPath = (id: string) => `${providersPath}/${encodeURIComponent(id)}`;
+const mcpAppsPath = "/settings/mcp";
+const mcpAppPath = (id: string) => `${mcpAppsPath}/${encodeURIComponent(id)}`;
 const switchPath = (path: string, confirmed: boolean) => confirmed ? `${path}?confirmSwitch=true` : path;
 
 export const agentDaemon = {
@@ -155,6 +178,15 @@ export const agentDaemon = {
   saveBotPermissions: (permissions: BotPermissionSettings) => json<BotPermissionSettings>("/settings/bot-permissions", {
     method: "PUT", body: JSON.stringify(permissions),
   }),
+  mcpApps: (daemon: string, signal: AbortSignal) => json<McpApp[]>(mcpAppsPath, { signal }, daemon),
+  mcpApp: (daemon: string, id: string, signal: AbortSignal) => json<McpApp>(mcpAppPath(id), { signal }, daemon),
+  createMcpApp: (daemon: string, app: McpAppUpdate) =>
+    json<McpApp>(mcpAppsPath, { method: "POST", body: JSON.stringify(app) }, daemon),
+  saveMcpApp: (daemon: string, id: string, app: McpAppUpdate) =>
+    json<McpApp>(mcpAppPath(id), { method: "PUT", body: JSON.stringify(app) }, daemon),
+  async removeMcpApp(daemon: string, id: string) {
+    await request(mcpAppPath(id), { method: "DELETE" }, daemon);
+  },
   async respondApproval(id: string, approval: string, decision: ApprovalDecision) {
     await request(`${botPath(id)}/approvals/${encodeURIComponent(approval)}`, {
       method: "POST", body: JSON.stringify({ decision }),

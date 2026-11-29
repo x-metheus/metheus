@@ -344,6 +344,21 @@ Describe the file or directory in Chat. **Settings → Bot → Permissions** sav
 
 Run `cargo test --locked -j 3 --test conversation host_tools` from `apps/agent-daemon` on each supported host. The tests use a disposable workspace and scripted loopback providers.
 
+## Custom MCPs
+
+Use **Settings → Connect Apps** to add a Custom MCP with a Streamable HTTP endpoint reachable from the Agent Daemon. If the endpoint requires a bearer token, enter it in Settings. The Daemon encrypts it with the instance master key. A different endpoint or account requires its own authorization. Open the app detail to discover tools and choose **Read** and **Write and unclassified** permissions. All Bots on the instance can use the connection. In Chat, name the app and, if applicable, its account.
+
+Both tool groups start in **Automatic review**. The Daemon evaluates **Always ask** and **Allow without asking** rules even when **Run all** is selected for Daemon-host tools. To classify a tool as **Read**, review what the tool does and record its endpoint, name, and exact input schema in the Daemon's `config.toml`. Restart the Daemon to load the definition.
+
+```toml
+[[mcp_read_tools]]
+endpoint = "http://127.0.0.1:9000/mcp"
+name = "find_item"
+input_schema = '{"type":"object","properties":{"item":{"type":"string"}},"required":["item"]}'
+```
+
+Tools without a matching local definition use **Write and unclassified**. A call that requires approval appears in the originating Conversation. Any paired device can respond once. If a write or unclassified call loses its response, check the reported outcome in Conversation activity before confirming a retry. The retry uses the original connection and its current permissions.
+
 ## Desktop tools
 
 Keep Metheus open on the paired desktops. In Chat, say “Find the contract in Documents on Mac mini” or “Read `Downloads/report.txt` on this computer.” Use the paired device’s name or an unambiguous short form. “This computer” refers to the desktop that sent the message. The Bot asks for clarification when it needs a more specific device or path.

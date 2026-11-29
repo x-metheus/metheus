@@ -2,6 +2,7 @@ mod approvals;
 mod deletion;
 mod devices;
 mod events;
+pub(crate) mod mcp;
 mod observations;
 mod recall_index;
 pub(crate) mod scheduled_tasks;
@@ -196,6 +197,7 @@ impl Store {
         tools::initialize(connection).context("recover Conversation tool progress")?;
         work::initialize(connection).context("initialize Conversation work storage")?;
         providers::initialize(connection).context("initialize provider configurations")?;
+        mcp::initialize(connection).context("initialize Custom MCP settings")?;
         scheduled_tasks::initialize(connection).context("initialize Scheduled Tasks")?;
         connection
             .execute_batch("COMMIT")

@@ -6,6 +6,7 @@ mod desktop_tools;
 mod duties;
 mod host_tools;
 mod logging;
+mod mcp;
 mod recall;
 mod recall_assets;
 mod settings;
@@ -145,6 +146,8 @@ fn serve(root: Root) -> Result<AppExit> {
     );
     app.insert_resource(recall.clone());
     recall::register(&mut app);
+    let mcp = mcp::Registry::new(store.clone(), instance.config.mcp_read_tools)?;
+    mcp::register(&mut app, mcp.clone());
     let desktops = desktop_tools::Desktops::new(store.clone());
     let workspace = instance
         .config
@@ -161,7 +164,8 @@ fn serve(root: Root) -> Result<AppExit> {
         address.port(),
         recall.clone(),
         desktops.clone(),
-    );
+    )
+    .layer(axum::Extension(mcp));
     let conversation_loop = runtime.spawn(api::run_conversations(
         store,
         turns,

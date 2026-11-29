@@ -186,7 +186,7 @@ impl Intercept for HostCall {
             .map_err(anyhow::Error::from)
             .and_then(std::convert::identity)
         {
-            Ok(true) => {
+            Ok(Some(_)) => {
                 // The binding must still name the same scope after the reviewer or user responds.
                 match resolve(&self.place, &path) {
                     Ok(current) if current == canonical => BeforeServe::Proceed,
@@ -195,7 +195,7 @@ impl Intercept for HostCall {
                     }
                 }
             }
-            Ok(false) => {
+            Ok(None) => {
                 BeforeServe::deny("The Daemon-host operation was denied or its approval expired.")
             }
             Err(error) => {

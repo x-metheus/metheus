@@ -46,7 +46,7 @@ async fn start_automatic(directory: &Path, provider: &Provider) -> (Daemon, Path
     (Daemon::launch(command).await, work)
 }
 
-async fn set_permissions(daemon: &Daemon, settings: Value) {
+pub(super) async fn set_permissions(daemon: &Daemon, settings: Value) {
     let response = http_client()
         .put(format!("{}/settings/bot-permissions", daemon.url))
         .bearer_auth(SETTINGS_TOKEN)
@@ -81,7 +81,7 @@ async fn host_tools_default_to_automatic_review() {
     daemon.stop().await;
 }
 
-async fn approval(events: &mut ReplyStream) -> Value {
+pub(super) async fn approval(events: &mut ReplyStream) -> Value {
     tokio::time::timeout(super::DEADLINE, async {
         loop {
             let (name, value) = events.next().await.expect("Conversation stream stays open");
@@ -94,7 +94,7 @@ async fn approval(events: &mut ReplyStream) -> Value {
     .expect("Conversation publishes the approval")
 }
 
-async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String {
+pub(super) async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String {
     let code: Value = client
         .post(format!("{}/api/pairing/codes", daemon.url))
         .bearer_auth(SETTINGS_TOKEN)
@@ -123,7 +123,7 @@ async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String {
 
 const NO_MATCH: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#;
 
-async fn review(provider: &mut Provider, response: &str) -> Value {
+pub(super) async fn review(provider: &mut Provider, response: &str) -> Value {
     let reviewer = provider.next().await;
     let system = reviewer.body["messages"][0]["content"].to_string();
     assert!(system.contains("Bot approval reviewer"), "{system}");

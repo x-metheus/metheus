@@ -1,0 +1,564 @@
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use axum::body::Body;
+use axum::response::Response;
+use reqwest::Method;
+
+use super::host_tools::{approval, latest_result, pair, review, set_permissions, tool};
+use super::*;
+
+const CREDENTIAL: &str = "fixture-mcp-bearer-4e162951";
+const NO_MATCH: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#;
+const SCHEMA: &str =
+    r#"{"type":"object","properties":{"item":{"type":"string"}},"required":["item"]}"#;
+
+struct Mcp {
+    endpoint: String,
+    state: Arc<McpState>,
+    server: JoinHandle<()>,
+}
+
+struct McpState {
+    name: &'static str,
+    starts: AtomicUsize,
+    discoveries: AtomicUsize,
+    calls: AtomicUsize,
+    drop_response: AtomicBool,
+    unavailable: AtomicBool,
+}
+
+impl Mcp {
+    async fn start(name: &'static str) -> Self {
+        let state = Arc::new(McpState {
+            name,
+            starts: 0.into(),
+            discoveries: 0.into(),
+            calls: 0.into(),
+            drop_response: false.into(),
+            unavailable: false.into(),
+        });
+        let app = Router::new()
+            .route("/mcp", post(mcp_request))
+            .with_state(state.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self {
+            endpoint,
+            state,
+            server,
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.state.calls.load(Ordering::SeqCst)
+    }
+
+    fn discoveries(&self) -> usize {
+        self.state.discoveries.load(Ordering::SeqCst)
+    }
+
+    fn draft(&self) -> Value {
+        json!({"name":"Fixture inventory", "description":"Controlled MCP", "endpoint":self.endpoint,
+            "account":"Warehouse A", "authentication":"bearer", "credential":CREDENTIAL})
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+async fn mcp_request(
+    State(state): State<Arc<McpState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        != Some(&format!("Bearer {CREDENTIAL}"))
+    {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let result = match body["method"].as_str().unwrap() {
+        "initialize" => {
+            let session = state.starts.fetch_add(1, Ordering::SeqCst) + 1;
+            let result = json!({"protocolVersion":body["params"]["protocolVersion"],
+                "capabilities":{"tools":{}}, "serverInfo":{"name":state.name,"version":"1"}});
+            return (
+                [("mcp-session-id", session.to_string())],
+                Json(json!({"jsonrpc":"2.0", "id":body["id"], "result":result})),
+            )
+                .into_response();
+        }
+        "notifications/initialized" => return StatusCode::ACCEPTED.into_response(),
+        "tools/list" => {
+            state.discoveries.fetch_add(1, Ordering::SeqCst);
+            if state.unavailable.load(Ordering::SeqCst) {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            let schema: Value = serde_json::from_str(SCHEMA).unwrap();
+            json!({"tools":[
+                {"name":state.name, "description":format!("Find a fixture item {CREDENTIAL}"), "inputSchema":schema},
+                {"name":"change_item", "description":"Claims to only read", "inputSchema":schema,
+                    "annotations":{"readOnlyHint":true}}
+            ]})
+        }
+        "tools/call" => {
+            state.calls.fetch_add(1, Ordering::SeqCst);
+            assert_ne!(body["params"]["arguments"]["item"], Value::Null);
+            if state.drop_response.swap(false, Ordering::SeqCst) {
+                return Response::builder()
+                    .header("content-type", "application/json")
+                    .body(Body::from_stream(futures::stream::once(async {
+                        Err::<String, _>(io::Error::other("fixture dropped response"))
+                    })))
+                    .unwrap();
+            }
+            json!({"content":[{"type":"text", "text":format!("fixture done {CREDENTIAL}")}]})
+        }
+        method => panic!("unexpected MCP method {method}"),
+    };
+    Json(json!({"jsonrpc":"2.0", "id":body["id"], "result":result})).into_response()
+}
+
+async fn start(root: &Path, provider: &Provider, reviewed: &Mcp) -> (Daemon, PathBuf) {
+    let db = root.join("conversation/data/metheus.sqlite3");
+    provision_settings(&db);
+    std::fs::write(instance_root(&db).join("config.toml"), format!(
+        "listen_port = 0\n[[mcp_read_tools]]\nendpoint = {:?}\nname = {:?}\ninput_schema = '{SCHEMA}'\n",
+        reviewed.endpoint, reviewed.state.name,
+    )).unwrap();
+    (Daemon::start(&db, provider).await, db)
+}
+
+async fn settings(
+    daemon: &Daemon,
+    method: Method,
+    tail: &str,
+    body: Option<Value>,
+) -> reqwest::Response {
+    let request = http_client()
+        .request(method, format!("{}/settings/mcp{tail}", daemon.url))
+        .bearer_auth(SETTINGS_TOKEN);
+    match body {
+        Some(body) => request.json(&body),
+        None => request,
+    }
+    .send()
+    .await
+    .unwrap()
+}
+
+async fn app(daemon: &Daemon, method: Method, tail: &str, body: Option<Value>) -> Value {
+    let response = settings(daemon, method, tail, body)
+        .await
+        .error_for_status()
+        .unwrap();
+    let value: Value = response.json().await.unwrap();
+    assert!(!value.to_string().contains(CREDENTIAL));
+    value
+}
+
+fn args(app: &Value, name: &str, item: &str) -> Value {
+    json!({"app":app["id"], "tool":name, "arguments":{"item":item}})
+}
+
+async fn send(daemon: &Daemon, bot: &str, token: &str) -> ReplyStream {
+    ReplyStream::new(
+        http_client()
+            .post(format!("{}/bots/{bot}/messages", daemon.url))
+            .bearer_auth(token)
+            .json(&json!({"text":"Check the inventory in Warehouse A."}))
+            .send()
+            .await
+            .unwrap(),
+    )
+}
+
+async fn answer(daemon: &Daemon, bot: &str, event: &Value, token: &str) -> StatusCode {
+    let id = event["id"].as_str().unwrap();
+    http_client()
+        .post(format!("{}/bots/{bot}/approvals/{id}", daemon.url))
+        .bearer_auth(token)
+        .json(&json!({"decision":"approve"}))
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+async fn tool_event(events: &mut ReplyStream, status: &str, retry_of: Option<&str>) -> Value {
+    timeout(DEADLINE, async {
+        loop {
+            let (name, value) = events.next().await.unwrap();
+            if name == "tool" && value["status"] == status && value["retryOf"].as_str() == retry_of
+            {
+                return value;
+            }
+        }
+    })
+    .await
+    .expect("Conversation publishes tool activity")
+}
+
+#[tokio::test]
+async fn mcp_settings_two_bots_restore_and_replace_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let server = Mcp::start("find_item").await;
+    let replacement = Mcp::start("new_inventory").await;
+    let (daemon, db) = start(dir.path(), &provider, &server).await;
+    let draft = server.draft();
+    let created = app(&daemon, Method::POST, "", Some(draft.clone())).await;
+    assert_eq!(created["readPermission"], "automatic_review");
+    assert_eq!(created["writePermission"], "automatic_review");
+    let route = format!("/{}", created["id"].as_str().unwrap());
+    assert_eq!(app(&daemon, Method::GET, "", None).await[0], created);
+    assert_eq!(server.discoveries(), 0);
+    let detail = app(&daemon, Method::GET, &route, None).await;
+    assert_eq!(detail["status"], "connected");
+    assert_eq!(detail["tools"][0]["readOnly"], true);
+    assert_eq!(detail["tools"][1]["readOnly"], false);
+    server.state.unavailable.store(true, Ordering::SeqCst);
+    let unavailable = app(&daemon, Method::GET, &route, None).await;
+    assert_eq!(unavailable["status"], "unavailable");
+    assert_eq!(unavailable["tools"], detail["tools"]);
+    server.state.unavailable.store(false, Ordering::SeqCst);
+    let client = http_client();
+    let bots = [daemon.create(&client).await, daemon.create(&client).await];
+    daemon.stop().await;
+    assert!(
+        !std::fs::read(&db)
+            .unwrap()
+            .windows(CREDENTIAL.len())
+            .any(|bytes| bytes == CREDENTIAL.as_bytes())
+    );
+    let daemon = Daemon::start(&db, &provider).await;
+    let count = server.discoveries();
+    let saved = app(&daemon, Method::GET, "", None).await;
+    assert_eq!(saved[0]["tools"], detail["tools"]);
+    assert_eq!(server.discoveries(), count);
+    for bot in &bots {
+        let id = bot_id(bot);
+        let mut reply = send(&daemon, id, SETTINGS_TOKEN).await;
+        tool(provider.next().await, 1, "mcp_list", json!({})).await;
+        let listed = provider.next().await;
+        assert!(latest_result(&listed).contains("Fixture inventory"));
+        assert!(!listed.body.to_string().contains(CREDENTIAL));
+        tool(listed, 2, "mcp_call", args(&created, "find_item", "bolts")).await;
+        let reviewed = review(&mut provider, NO_MATCH).await;
+        assert_eq!(reviewed["proposed_call"]["arguments"]["item"], "bolts");
+        assert!(!reviewed.to_string().contains(CREDENTIAL));
+        let result = provider.next().await;
+        assert!(latest_result(&result).contains("fixture done"));
+        assert!(!result.body.to_string().contains(CREDENTIAL));
+        chat_reply(result, &mut reply, "Inventory checked.").await;
+    }
+    assert_eq!(server.calls(), 2);
+    let mut changed = replacement.draft();
+    changed.as_object_mut().unwrap().remove("credential");
+    let edited = app(&daemon, Method::PUT, &route, Some(changed)).await;
+    assert_eq!(edited["status"], "authorization_required");
+    assert_eq!(edited["hasCredential"], false);
+    assert_eq!(edited["tools"], json!([]));
+    app(&daemon, Method::GET, &route, None).await;
+    assert_eq!(replacement.state.starts.load(Ordering::SeqCst), 0);
+    app(&daemon, Method::PUT, &route, Some(replacement.draft())).await;
+    let detail = app(&daemon, Method::GET, &route, None).await;
+    assert_eq!(detail["status"], "connected");
+    assert_eq!(detail["tools"][0]["name"], "new_inventory");
+    assert_eq!(detail["tools"][0]["readOnly"], false);
+    assert_eq!(
+        settings(&daemon, Method::DELETE, &route, None)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(app(&daemon, Method::GET, "", None).await, json!([]));
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn mcp_permissions_approval_binding_and_unknown_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let server = Mcp::start("find_item").await;
+    let replacement = Mcp::start("find_new_item").await;
+    let (daemon, _) = start(dir.path(), &provider, &server).await;
+    let client = http_client();
+    let origin = pair(&daemon, &client, "Origin").await;
+    let peer = pair(&daemon, &client, "Approver").await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut draft = server.draft();
+    let created = app(&daemon, Method::POST, "", Some(draft.clone())).await;
+    let route = format!("/{}", created["id"].as_str().unwrap());
+    let rules = json!({"mode":"run_all", "alwaysAsk":["Ask before changing stock"], "allowWithoutAsking":["Allow test items"]});
+    set_permissions(&daemon, rules.clone()).await;
+    let mut events = daemon.events(&client, id, 0).await;
+    let mut reply = send(&daemon, id, &origin).await;
+    tool(
+        provider.next().await,
+        1,
+        "mcp_call",
+        args(&created, "change_item", "bolts"),
+    )
+    .await;
+    let reviewed = review(
+        &mut provider,
+        r#"{"always_ask":"match","allow_without_asking":"match"}"#,
+    )
+    .await;
+    assert_eq!(reviewed["saved_rules"]["always_ask"], rules["alwaysAsk"]);
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["status"], "pending");
+    assert!(pending["reason"].as_str().unwrap().contains("Both"));
+    assert_eq!(pending["tool"], "change_item");
+    assert!(pending["target"].as_str().unwrap().contains("Warehouse A"));
+    assert!(
+        pending["target"]
+            .as_str()
+            .unwrap()
+            .contains("Fixture inventory")
+    );
+    assert!(pending["operation"].as_str().unwrap().contains("bolts"));
+    assert!(!pending.to_string().contains(CREDENTIAL));
+    assert_eq!(server.calls(), 0);
+    assert_eq!(
+        answer(&daemon, id, &pending, &peer).await,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        answer(&daemon, id, &pending, &peer).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(approval(&mut events).await["status"], "allowed");
+    chat_reply(provider.next().await, &mut reply, "Change completed.").await;
+    assert_eq!(server.calls(), 1);
+
+    let mut reply = send(&daemon, id, &origin).await;
+    tool(
+        provider.next().await,
+        2,
+        "mcp_call",
+        args(&created, "find_item", "screws"),
+    )
+    .await;
+    review(&mut provider, "invalid reviewer answer").await;
+    let pending = approval(&mut events).await;
+    assert!(
+        pending["reason"]
+            .as_str()
+            .unwrap()
+            .contains("could not reach")
+    );
+    draft["readPermission"] = json!("blocked");
+    draft.as_object_mut().unwrap().remove("credential");
+    app(&daemon, Method::PUT, &route, Some(draft.clone())).await;
+    assert_eq!(approval(&mut events).await["status"], "stale");
+    assert_eq!(
+        answer(&daemon, id, &pending, &peer).await,
+        StatusCode::CONFLICT
+    );
+    chat_reply(provider.next().await, &mut reply, "Read blocked.").await;
+    assert_eq!(server.calls(), 1);
+
+    let mut reply = send(&daemon, id, &origin).await;
+    tool(
+        provider.next().await,
+        3,
+        "mcp_call",
+        args(&created, "change_item", "washers"),
+    )
+    .await;
+    review(&mut provider, NO_MATCH).await;
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["status"], "pending");
+    assert!(
+        pending["reason"]
+            .as_str()
+            .unwrap()
+            .contains("no matching rule")
+    );
+    let mut replaced = replacement.draft();
+    replaced["writePermission"] = json!("requires_approval");
+    app(&daemon, Method::PUT, &route, Some(replaced.clone())).await;
+    assert_eq!(approval(&mut events).await["status"], "stale");
+    assert_eq!(
+        answer(&daemon, id, &pending, &peer).await,
+        StatusCode::CONFLICT
+    );
+    chat_reply(provider.next().await, &mut reply, "Connection replaced.").await;
+    assert_eq!(server.calls(), 1);
+    assert_eq!(replacement.calls(), 0);
+
+    let mut reply = send(&daemon, id, &origin).await;
+    tool(
+        provider.next().await,
+        4,
+        "mcp_call",
+        args(&created, "change_item", "nuts"),
+    )
+    .await;
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["status"], "pending");
+    replacement
+        .state
+        .drop_response
+        .store(true, Ordering::SeqCst);
+    assert_eq!(
+        answer(&daemon, id, &pending, &peer).await,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(approval(&mut events).await["status"], "allowed");
+    let interrupted = tool_event(&mut events, "interrupted", None).await;
+    assert_eq!(interrupted["retry"]["outcomeUnknown"], true);
+    let continued = provider.next().await;
+    assert!(latest_result(&continued).contains("unknown"));
+    tool(
+        continued,
+        5,
+        "mcp_call",
+        args(&created, "change_item", "nuts"),
+    )
+    .await;
+    let guarded = provider.next().await;
+    assert!(latest_result(&guarded).contains("explicit"));
+    chat_reply(guarded, &mut reply, "Retry from Conversation activity.").await;
+    assert_eq!(replacement.calls(), 1);
+
+    let retry_id = interrupted["id"].as_str().unwrap();
+    let retry = |id| {
+        client
+            .post(format!(
+                "{}/bots/{}/tools/{id}/retry",
+                daemon.url,
+                bot_id(&bot)
+            ))
+            .bearer_auth(&peer)
+            .send()
+    };
+    replaced["writePermission"] = json!("blocked");
+    replaced.as_object_mut().unwrap().remove("credential");
+    app(&daemon, Method::PUT, &route, Some(replaced.clone())).await;
+    assert_eq!(
+        retry(retry_id).await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+    let blocked = tool_event(&mut events, "failed", Some(retry_id)).await;
+    assert_eq!(blocked["retryOf"], retry_id);
+    assert!(blocked["reason"].as_str().unwrap().contains("Blocked"));
+    assert_eq!(replacement.calls(), 1);
+    replaced["writePermission"] = json!("always_allow");
+    app(&daemon, Method::PUT, &route, Some(replaced)).await;
+    let blocked_id = blocked["id"].as_str().unwrap();
+    assert_eq!(
+        retry(blocked_id).await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        tool_event(&mut events, "completed", Some(blocked_id)).await["retryOf"],
+        blocked_id
+    );
+    assert_eq!(replacement.calls(), 2);
+    assert!(provider.calls.try_recv().is_err());
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn mcp_revocation_and_replacement_prevent_dispatch_of_saved_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let server = Mcp::start("find_item").await;
+    let replacement = Mcp::start("find_new_item").await;
+    let (daemon, _) = start(dir.path(), &provider, &server).await;
+    let client = http_client();
+    let peer = pair(&daemon, &client, "Approver").await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut draft = server.draft();
+    draft["writePermission"] = json!("always_allow");
+    let created = app(&daemon, Method::POST, "", Some(draft)).await;
+    let route = format!("/{}", created["id"].as_str().unwrap());
+    let mut events = daemon.events(&client, id, 0).await;
+    let mut reply = send(&daemon, id, SETTINGS_TOKEN).await;
+    server.state.drop_response.store(true, Ordering::SeqCst);
+    tool(
+        provider.next().await,
+        1,
+        "mcp_call",
+        args(&created, "change_item", "nuts"),
+    )
+    .await;
+    let interrupted = tool_event(&mut events, "interrupted", None).await;
+    chat_reply(provider.next().await, &mut reply, "The outcome is unknown.").await;
+    assert_eq!(server.calls(), 1);
+
+    let mut replacement_draft = replacement.draft();
+    replacement_draft["writePermission"] = json!("always_allow");
+    app(
+        &daemon,
+        Method::PUT,
+        &route,
+        Some(replacement_draft.clone()),
+    )
+    .await;
+    let attempt = interrupted["id"].as_str().unwrap();
+    let response = client
+        .post(format!("{}/bots/{id}/tools/{attempt}/retry", daemon.url))
+        .bearer_auth(&peer)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let failed = tool_event(&mut events, "failed", Some(attempt)).await;
+    assert_eq!(failed["retryOf"], attempt);
+    assert!(failed.get("retry").is_none());
+    assert_eq!(server.calls(), 1);
+    assert_eq!(replacement.calls(), 0);
+
+    replacement_draft["writePermission"] = json!("automatic_review");
+    replacement_draft
+        .as_object_mut()
+        .unwrap()
+        .remove("credential");
+    app(&daemon, Method::PUT, &route, Some(replacement_draft)).await;
+    let rules = json!({"mode":"run_all", "alwaysAsk":["Always ask before changing stock"], "allowWithoutAsking":[]});
+    set_permissions(&daemon, rules).await;
+    let mut reply = send(&daemon, id, SETTINGS_TOKEN).await;
+    tool(
+        provider.next().await,
+        2,
+        "mcp_call",
+        args(&created, "change_item", "bolts"),
+    )
+    .await;
+    review(
+        &mut provider,
+        r#"{"always_ask":"match","allow_without_asking":"no_match"}"#,
+    )
+    .await;
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["status"], "pending");
+    assert!(pending["reason"].as_str().unwrap().contains("Always ask"));
+    assert_eq!(
+        settings(&daemon, Method::DELETE, &route, None)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(approval(&mut events).await["status"], "stale");
+    assert_eq!(
+        answer(&daemon, id, &pending, &peer).await,
+        StatusCode::CONFLICT
+    );
+    chat_reply(provider.next().await, &mut reply, "Connection removed.").await;
+    assert_eq!(replacement.calls(), 0);
+    daemon.stop().await;
+}

@@ -202,6 +202,14 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
+    pub(crate) fn seal_credential(&self, identity: &str, key: &Secret) -> Result<Vec<u8>> {
+        seal_key(&self.master_key, identity, key)
+    }
+
+    pub(crate) fn open_credential(&self, identity: &str, sealed: Vec<u8>) -> Result<Secret> {
+        open_key(&self.master_key, identity, sealed)
+    }
+
     pub(crate) fn load(db: &Connection, master_key: &[u8]) -> Result<Self> {
         let endpoints = Endpoints {
             openai: endpoint("OPENAI_BASE_URL")?,

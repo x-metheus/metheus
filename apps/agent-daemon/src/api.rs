@@ -1,6 +1,7 @@
 mod approvals;
 mod desktop;
 mod events;
+mod mcp;
 mod pairing;
 mod providers;
 mod scheduled_tasks;
@@ -76,6 +77,7 @@ pub(crate) fn router(
         .route("/recall/status", get(recall_status))
         .merge(scheduled_tasks::routes());
     let settings_router = providers::routes()
+        .merge(mcp::routes())
         .route("/settings", get(read_settings).put(write_settings))
         .route(
             "/settings/bot-permissions",

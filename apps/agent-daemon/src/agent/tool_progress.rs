@@ -67,7 +67,7 @@ pub(super) fn add(app: &mut App, outgoing: mpsc::UnboundedSender<ConversationCom
     .add_systems(AgentPass, journal.in_set(GateSystems::After));
 }
 
-pub(super) fn owning_bot(
+pub(crate) fn owning_bot(
     mut agent: Entity,
     agents: &Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
 ) -> Option<Uuid> {
@@ -130,6 +130,7 @@ fn journal(
                     | crate::duties::SET_DUTIES
                     | "stop_work"
                     | "work_status"
+                    | crate::mcp::CALL
             )
             || !tools.shared.contains(&name) && !tools.root_only.contains(&name)
             || request.call.function.invalid_arguments.is_some()
@@ -196,7 +197,9 @@ fn started(
     let Ok((effect, &ForAgent(agent), request)) = calls.get(started.entity) else {
         return;
     };
-    if progress.active.contains_key(&effect.id()) {
+    if progress.active.contains_key(&effect.id())
+        || request.call.function.name.as_str() == crate::mcp::CALL
+    {
         return;
     }
     let Some(bot) = owning_bot(agent, &agents) else {
@@ -221,6 +224,14 @@ fn started(
 }
 
 pub(super) fn dispatch(world: &mut World, retry: ToolRetry, root: Option<Entity>) {
+    if let ToolDestination::Mcp(binding) = retry.input.destination {
+        let registry = world.resource::<crate::mcp::Registry>().clone();
+        world
+            .resource::<TokioRuntime>()
+            .0
+            .spawn(async move { registry.retry(retry, binding).await });
+        return;
+    }
     let ToolRetry {
         bot,
         mut event,

@@ -1,5 +1,7 @@
 //! Durable Bot permissions and Conversation approval activity.
 
+use std::collections::HashMap;
+
 use anyhow::{Context, Result};
 use rig_ecs::model::Connection as Model;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -14,17 +16,19 @@ const SETTINGS_CHANGED: &str = "Bot permissions changed. Request this operation 
 const SCOPE_CHANGED: &str = "The operation scope changed. Request this operation again.";
 
 pub(super) struct Pending {
-    revision: i64,
+    revision: Option<i64>,
     check: Check,
     response: oneshot::Sender<Decision>,
 }
 
-fn stale_reason(
+pub(super) fn stale_reason(
     db: &Connection,
-    reviewed_revision: i64,
+    reviewed_revision: Option<i64>,
     check: &Check,
 ) -> Result<Option<&'static str>> {
-    if revision(db)? != reviewed_revision {
+    if let Some(reviewed) = reviewed_revision
+        && revision(db)? != reviewed
+    {
         Ok(Some(SETTINGS_CHANGED))
     } else if !check(db)? {
         Ok(Some(SCOPE_CHANGED))
@@ -107,6 +111,24 @@ fn record(db: &Connection, event: &Event) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn expire_stale(
+    db: &Connection,
+    requests: &HashMap<Uuid, Pending>,
+) -> Result<Vec<Uuid>> {
+    let mut expired = Vec::new();
+    for (&id, live) in requests {
+        if let Some(reason) = stale_reason(db, live.revision, &live.check)?
+            && let Some(mut event) = pending(db, id)?
+        {
+            mark_stale(&mut event, reason);
+            db.execute("DELETE FROM pending_bot_approvals WHERE id = ?1", [id.as_bytes()])?;
+            record(db, &event)?;
+            expired.push(id);
+        }
+    }
+    Ok(expired)
+}
+
 impl Store {
     pub(crate) async fn bot_permissions(&self) -> Result<Settings> {
         self.run(|db| Ok(settings(&db.connection)?.1)).await
@@ -124,9 +146,11 @@ impl Store {
                  ON CONFLICT(singleton) DO UPDATE SET revision = excluded.revision, settings = excluded.settings",
                 params![previous_revision + 1, serde_json::to_string(&update)?],
             )?;
-            expire_pending(&tx, SETTINGS_CHANGED)?;
+            let expired = expire_stale(&tx, &db.pending_approvals)?;
             tx.commit()?;
-            db.pending_approvals.clear();
+            for id in expired {
+                db.pending_approvals.remove(&id);
+            }
             Ok((update, true))
         }).await?;
         if changed {
@@ -175,7 +199,7 @@ impl Store {
 
     pub(crate) async fn approval_is_current(
         &self,
-        reviewed_revision: i64,
+        reviewed_revision: Option<i64>,
         check: Check,
     ) -> Result<bool> {
         self.run(move |db| Ok(stale_reason(&db.connection, reviewed_revision, &check)?.is_none()))
@@ -190,7 +214,7 @@ impl Store {
     ) -> Result<bool> {
         let allowed = self
             .run(move |db| {
-                let stale = stale_reason(&db.connection, reviewed_revision, &check)?;
+                let stale = stale_reason(&db.connection, Some(reviewed_revision), &check)?;
                 if let Some(reason) = stale {
                     mark_stale(&mut event, reason);
                 }
@@ -205,7 +229,7 @@ impl Store {
     pub(crate) async fn record_pending_approval(
         &self,
         mut event: Event,
-        reviewed_revision: i64,
+        reviewed_revision: Option<i64>,
         check: Check,
         response: oneshot::Sender<Decision>,
     ) -> Result<bool> {

@@ -63,6 +63,7 @@ pub(crate) struct ToolInput {
 pub(crate) enum ToolDestination {
     Daemon,
     Desktop(Uuid),
+    Mcp(crate::mcp::Binding),
 }
 
 impl ToolInput {
@@ -89,7 +90,7 @@ pub(crate) struct SubagentInput {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(untagged)]
-enum RetryInput {
+pub(super) enum RetryInput {
     Tool(ToolInput),
     Subagent(SubagentInput),
 }
@@ -195,7 +196,7 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn append_running(
+pub(super) fn append_running(
     tx: &Transaction<'_>,
     bot: Uuid,
     event: &ToolProgress,

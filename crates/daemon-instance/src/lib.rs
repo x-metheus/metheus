@@ -34,6 +34,8 @@ pub struct Config {
     pub listen_port: u16,
     pub workspace: PathBuf,
     pub host_tools_enabled: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mcp_read_tools: Vec<McpReadTool>,
 }
 
 impl Default for Config {
@@ -43,8 +45,18 @@ impl Default for Config {
             listen_port: 8765,
             workspace: WORKSPACE.into(),
             host_tools_enabled: false,
+            mcp_read_tools: Vec::new(),
         }
     }
+}
+
+/// An MCP tool definition reviewed locally by the Daemon operator.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpReadTool {
+    pub endpoint: String,
+    pub name: String,
+    pub input_schema: String,
 }
 
 #[derive(Debug)]
