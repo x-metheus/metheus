@@ -192,7 +192,7 @@ function ConversationMessage({ role, text, children }: Pick<AgentMessage, "role"
 
   return <Message align={align} role="group" aria-label={fromUser ? "User message" : "Bot message"}>
     <MessageContent>
-      <Bubble align={align} variant={fromUser ? "secondary" : "outline"} className="group-data-[align=start]/message:max-w-full">
+      <Bubble align={align} variant={fromUser ? "secondary" : "outline"}>
         <BubbleContent>{fromUser ? <p className="whitespace-pre-wrap">{text}</p> : <AssistantMarkdown text={text} />}</BubbleContent>
       </Bubble>
       {children}

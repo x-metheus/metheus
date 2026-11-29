@@ -2,6 +2,7 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
+@import "./typeset.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -135,36 +136,22 @@
 }
 
 @layer components {
-  .assistant-markdown {
-    @apply flex flex-col gap-3;
+  .typeset.typeset-chat {
+    --typeset-size: 1em;
+    --typeset-leading: 1.6;
+    --typeset-flow: 1em;
+
+    font-size: var(--typeset-size);
   }
 
-  .assistant-markdown :where(a) {
-    @apply underline underline-offset-4;
+  .typeset-chat :where(.typeset-code-block:not(:first-child)) {
+    margin-block-start: var(--typeset-flow);
   }
 
-  .assistant-markdown :where(h1, h2, h3, h4, h5, h6) {
-    @apply font-semibold;
+  .typeset-chat :where(
+    li > :is(.typeset-code-block, .typeset-scroll):not(:first-child),
+    li[data-leading-text] > :is(.typeset-code-block, .typeset-scroll)
+  ) {
+    margin-block-start: 0.5em;
   }
-
-  .assistant-markdown :where(ul, ol) {
-    @apply ps-5;
-  }
-
-  .assistant-markdown :where(ul) { @apply list-disc; }
-  .assistant-markdown :where(ol) { @apply list-decimal; }
-
-  .assistant-markdown :where(blockquote) {
-    @apply border-s-2 ps-3 text-muted-foreground;
-  }
-
-  .assistant-markdown :where(code:not(pre code)) {
-    @apply rounded-sm bg-muted px-1 py-0.5 text-xs;
-  }
-
-  .assistant-markdown :where(th, td) {
-    @apply border px-3 py-1.5;
-  }
-
-  .assistant-markdown :where(th) { @apply bg-muted; }
 }
