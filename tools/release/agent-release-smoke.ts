@@ -36,10 +36,16 @@ const provider = Bun.serve({ hostname: "127.0.0.1", port: app ? 18443 : 0, async
         assert.match(last.content, /The fixture swatch is cobalt/);
         reply = "Recalled cobalt from QN-731.";
       } else tool = { name: "recall", arguments: JSON.stringify({ query: "QN-731" }) };
-    } else if (input.includes("Read selected fixture")) {
+    } else if (input.includes("Read the fixture on this computer")) {
+      if (last.role === "tool") {
+        assert.match(last.content, /Executed on .+\./);
+        assert.match(last.content, /Fixture file contains cobalt/);
+        reply = "The desktop file contains cobalt.";
+      } else tool = { name: "desktop_read", arguments: JSON.stringify({ device: "this computer", path: looseFile }) };
+    } else if (input.includes("Read the host fixture")) {
       if (last.role === "tool") {
         assert.match(last.content, /Fixture file contains cobalt/);
-        reply = "The selected file contains cobalt.";
+        reply = "The host file contains cobalt.";
       } else tool = { name: "read", arguments: JSON.stringify({ path: "sample.txt" }) };
     } else if (input.includes("Read the attachment")) assert.ok(input.includes(readMarker), "provider received the attached text");
     const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: `smoke_${tool.name}`, type: "function", function: tool }] }
@@ -205,7 +211,7 @@ try {
   const turn = async (text: string, attachments?: object[]) => (await request(origin, `/bots/${id}/messages`, token, { text, attachments })).text();
   assert.match(await turn(marker), /event: committed/);
   assert.match(await turn("Read the attachment", [{ type: "inline", name: "sample.txt", mediaType: "text/plain", content: readMarker }]), /event: committed/);
-  assert.match(await turn("Read selected fixture"), /The selected file contains cobalt/);
+  assert.match(await turn("Read the host fixture"), /The host file contains cobalt/);
   assert.match(await turn("Recall QN-731"), /Recalled cobalt from QN-731/);
   const history = await (await request(origin, `/bots/${id}`, token)).json();
   assert.equal(history.messages[0].text, marker);
@@ -288,33 +294,26 @@ try {
     await visible("Recalled cobalt from QN-731.");
     pass("Packaged WebView configures its provider in Settings, preserves a draft and attachment when returning to its Bot, and invokes offline Recall");
     if (process.platform === "linux") {
-      await click("Daemon host");
-      await click("Choose desktop file");
-      const picker = await nativeWindow("Choose a desktop file");
-      command(["xdotool", "windowfocus", "--sync", picker]);
-      await Bun.sleep(300);
-      command(["xdotool", "key", "--clearmodifiers", "ctrl+l"]);
-      await Bun.sleep(250);
-      command(["xdotool", "type", "--clearmodifiers", "--delay", "25", looseFile]);
-      await Bun.sleep(300);
-      if (evidence) command(["python3", path.join(import.meta.dirname, "linux-app/capture.py"), path.join(evidence, "native-file-picker.png")]);
-      command(["xdotool", "key", "--clearmodifiers", "Return"]);
-      await visible("Desktop file");
-      await visible("sample.txt");
-      await send("Read selected fixture");
+      assert.ok(await script(`
+        const composer = document.querySelector('form[aria-label="Message composer"]');
+        return !!composer?.querySelector('button[aria-label="Attach files"]') &&
+          composer.querySelectorAll('button').length === 2 &&
+          !composer.querySelector('input[webkitdirectory]');
+      `), "the Chat composer has only attachment and send controls");
+      await send(`Read the fixture on this computer at ${looseFile}`);
       const prompt = await nativeWindow("Approve desktop tool");
       const geometry = command(["xdotool", "getwindowgeometry", "--shell", prompt]);
       const width = Number(geometry.match(/^WIDTH=(\d+)$/m)?.[1]);
       const height = Number(geometry.match(/^HEIGHT=(\d+)$/m)?.[1]);
       assert.ok(width > 0 && height > 30);
       command(["xdotool", "mousemove", "--window", prompt, String(Math.floor(width / 4)), String(height - 15), "click", "1"]);
-      await visible("The selected file contains cobalt.");
+      await visible("The desktop file contains cobalt.");
       await until("completed read tool", () => script(`
         return [...document.querySelectorAll('[data-slot="trace-line"]')].some(row =>
           row.querySelector('[data-slot="trace-title"]')?.textContent === 'read' &&
-          row.querySelector('[data-slot="trace-description"]')?.textContent === 'Completed');
+          row.querySelector('[data-slot="trace-description"]')?.textContent?.startsWith('Completed · '));
       `));
-      pass("Packaged WebKitGTK drives the native file picker and desktop tool approval through the Conversation");
+      pass("Packaged WebKitGTK routes a Chat-described file to the paired desktop and obtains native approval");
     }
   }
   assert.deepEqual(failures, []);

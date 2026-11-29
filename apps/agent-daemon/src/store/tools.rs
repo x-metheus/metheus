@@ -11,7 +11,8 @@ use uuid::Uuid;
 use super::{
     History, ReplyOrigin, RestoredConversation, Store, events, insert_reply, restore_conversation,
 };
-use crate::desktop_tools::Target;
+use crate::agent::conversation::UserMessageSource;
+use crate::desktop_tools::{Target, is_desktop_tool};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,6 +20,8 @@ pub(crate) struct ToolProgress {
     pub(crate) id: Uuid,
     pub(crate) name: String,
     pub(crate) status: ToolStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) device: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -242,6 +245,7 @@ pub(super) fn offer_subagent(
         id: Uuid::new_v4(),
         name: failure.input.spawn.title.clone(),
         status: ToolStatus::Failed,
+        device: None,
         reason: None,
         retry: None,
         retry_of: None,
@@ -261,7 +265,48 @@ pub(super) fn offer_subagent(
     Ok(())
 }
 
+pub(super) fn has_interrupted_desktop_tool(
+    db: &Connection,
+    bot: Uuid,
+    matches: impl Fn(&ToolInput, Uuid) -> bool,
+) -> Result<bool> {
+    let mut query = db.prepare_cached(
+        "SELECT retry.input FROM tool_retry_inputs AS retry
+         JOIN conversation_events AS e ON e.id = retry.offer_event_id
+         WHERE retry.bot_id = ?1 AND json_extract(e.data, '$.status') = 'interrupted'
+           AND json_type(retry.input, '$.destination.Desktop') IS NOT NULL",
+    )?;
+    let mut rows = query.query([bot.as_bytes()])?;
+    while let Some(row) = rows.next()? {
+        let input: String = row.get(0)?;
+        if let RetryInput::Tool(input) = serde_json::from_str(&input)?
+            && let ToolDestination::Desktop(device) = input.destination
+            && is_desktop_tool(input.function.name.as_str())
+            && matches(&input, device)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Store {
+    pub(crate) fn desktop_retry_required(
+        &self,
+        source: UserMessageSource,
+        device: Uuid,
+        function: &ToolFunction,
+    ) -> Result<bool> {
+        let db = self.0.lock().expect("SQLite connection lock poisoned");
+        has_interrupted_desktop_tool(&db.connection, source.bot, |input, original| {
+            device == original
+                && (input.source == Some(source.message_id)
+                    || (input.function.name == function.name
+                        && input.function.arguments.iter().filter(|(key, _)| key.as_str() != "device")
+                            .eq(function.arguments.iter().filter(|(key, _)| key.as_str() != "device"))))
+        })
+    }
+
     pub(crate) async fn finish_subagent(
         &self,
         bot: Uuid,
@@ -381,6 +426,7 @@ impl Store {
                     id: Uuid::new_v4(),
                     name: offer.name.clone(),
                     status: ToolStatus::Running,
+                    device: offer.device.clone(),
                     reason: None,
                     retry: None,
                     retry_of: Some(call),
@@ -395,10 +441,9 @@ impl Store {
                     RetryInput::Tool(input) => {
                         let desktop = match (&input.destination, desktop) {
                             (ToolDestination::Daemon, _) => None,
-                            (
-                                ToolDestination::Desktop(original),
-                                Some(target @ Target::Connected { device, .. }),
-                            ) if *original == device => Some(target),
+                            (ToolDestination::Desktop(_), _) if !is_desktop_tool(input.function.name.as_str()) =>
+                                return Ok(ToolConfirmation::Unavailable),
+                            (ToolDestination::Desktop(original), Some(target)) if *original == target.device => Some(target),
                             _ => return Ok(ToolConfirmation::DesktopRequired),
                         };
                         ToolConfirmation::Accepted(Box::new(ToolRetry {

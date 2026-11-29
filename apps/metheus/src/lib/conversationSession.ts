@@ -14,10 +14,8 @@ import {
   type ConversationFrame,
   type ToolProgress,
 } from "./agentDaemon.ts";
-import { getShell, type DesktopSelection, type DesktopSelectionKind } from "./shell.ts";
 
 export type ConversationConnection = "connecting" | "connected" | "offline";
-export type DesktopContext = DesktopSelection & { kind: DesktopSelectionKind };
 export type TraceStatus = "running" | "error" | "pending" | undefined;
 
 export interface ConversationFeed {
@@ -30,7 +28,6 @@ export interface ConversationFeed {
   error: string;
   draft: string;
   attachments: DraftAttachment[];
-  desktop?: DesktopContext;
   failure: string;
   submitting: boolean;
   version: number;
@@ -50,11 +47,9 @@ export interface ConversationTransport {
     botId: string,
     text: string,
     selected: readonly DraftAttachment[],
-    desktopSession?: string,
   ) => Promise<void>;
   retry: (botId: string, messageId: number) => Promise<void>;
-  retryTool?: (botId: string, call: string, desktopSession?: string) => Promise<void>;
-  chooseDesktopPath?: (kind: DesktopSelectionKind) => Promise<DesktopSelection | null>;
+  retryTool?: (botId: string, call: string) => Promise<void>;
 }
 
 export function createConversationFeed(): ConversationFeed {
@@ -165,15 +160,12 @@ export function appendDraftAttachments(
 }
 
 function createDaemonConversationTransport(): ConversationTransport {
-  const desktopTools = getShell().desktopTools;
   return {
     conversation: (botId, signal) => agentDaemon.conversation(botId, signal),
     follow: followConversation,
-    send: (botId, text, selected, desktopSession) =>
-      agentDaemon.send(botId, text, selected, desktopSession),
+    send: (botId, text, selected) => agentDaemon.send(botId, text, selected),
     retry: (botId, messageId) => agentDaemon.retry(botId, messageId),
-    retryTool: (botId, call, desktopSession) => agentDaemon.retryTool(botId, call, desktopSession),
-    ...(desktopTools ? { chooseDesktopPath: kind => desktopTools.choose(kind) } : {}),
+    retryTool: (botId, call) => agentDaemon.retryTool(botId, call),
   };
 }
 
@@ -195,7 +187,6 @@ export function useConversationSession(
   const [connection, setConnection] = useState<ConversationConnection>("connecting");
   const [defaultTransport] = useState(() => transport ?? createDaemonConversationTransport());
   const activeTransport = transport ?? defaultTransport;
-  const hasDesktopTools = Boolean(activeTransport.chooseDesktopPath);
 
   const subscribe = useCallback((listener: () => void) => {
     feed.listeners.add(listener);
@@ -301,37 +292,15 @@ export function useConversationSession(
     notify();
   }, [feed, notify]);
 
-  const chooseDesktopPath = useCallback(async (kind: DesktopSelectionKind) => {
-    feed.failure = "";
-    notify();
-    try {
-      const selected = await activeTransport.chooseDesktopPath?.(kind);
-      if (selected && !feed.submitting) {
-        feed.desktop = { ...selected, kind };
-        notify();
-      }
-    } catch (error) {
-      feed.failure = typeof error === "string" ? error : "Could not connect the desktop tools.";
-      notify();
-    }
-  }, [activeTransport, feed, notify]);
-
-  const clearDesktopPath = useCallback(() => {
-    delete feed.desktop;
-    notify();
-  }, [feed, notify]);
-
   const send = useCallback(async (text = feed.draft) => {
     if (!text.trim() || feed.submitting || connection !== "connected") return;
     const selectedAttachments = [...feed.attachments];
-    const selectedDesktop = feed.desktop;
     feed.submitting = true;
     feed.draft = "";
     feed.failure = "";
     notify();
     try {
-      await activeTransport.send(botId, text, selectedAttachments, selectedDesktop?.session);
-      delete feed.desktop;
+      await activeTransport.send(botId, text, selectedAttachments);
       feed.attachments = [];
     } catch (error) {
       if (error instanceof DaemonError || error instanceof AttachmentSelectionError) {
@@ -364,7 +333,7 @@ export function useConversationSession(
     feed.failure = "";
     notify();
     try {
-      await activeTransport.retryTool(botId, tool.id, tool.retry.desktop ? feed.desktop?.session : undefined);
+      await activeTransport.retryTool(botId, tool.id);
     } catch (error) {
       feed.failure = error instanceof DaemonError ? error.message : "Could not confirm retry. Check Conversation activity.";
       notify();
@@ -381,16 +350,12 @@ export function useConversationSession(
     submitting: feed.submitting,
     hasHistory: feed.conversation !== undefined,
     composerDisabled,
-    hasDesktopTools,
     draft: feed.draft,
     attachments: feed.attachments,
-    desktop: feed.desktop,
     error: feed.failure || feed.error,
     setDraft,
     attach,
     removeAttachment,
-    chooseDesktopPath,
-    clearDesktopPath,
     send,
     retry,
     retryTool,

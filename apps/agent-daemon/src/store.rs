@@ -37,7 +37,7 @@ use crate::user_memory::{self, CurrentMemory, MemoryWrite, Proposal};
 
 pub(crate) use observations::{OBSERVATION_MESSAGE_OVERHEAD, Observation};
 
-use crate::desktop_tools::Target;
+use crate::desktop_tools::DesktopSource;
 
 #[derive(Serialize)]
 pub(crate) struct Bot {
@@ -97,7 +97,7 @@ pub(crate) enum Admission {
         message_id: i64,
         text: String,
         attachments: Vec<Stored>,
-        desktop: Option<Target>,
+        desktop: Option<DesktopSource>,
         model: RigConnection,
     },
 }
@@ -348,7 +348,7 @@ impl Store {
         bot: Uuid,
         text: String,
         submissions: Vec<Submission>,
-        desktop: Option<Target>,
+        desktop: Option<DesktopSource>,
         history: History,
     ) -> Result<Admission> {
         let admission = self
@@ -395,10 +395,10 @@ impl Store {
                     )?;
                 }
                 work::admit(&transaction, UserMessageSource { bot, message_id })?;
-                if desktop.is_some() {
+                if let Some(DesktopSource::Paired(sender)) = desktop {
                     transaction.execute(
-                        "INSERT INTO desktop_work (message_id) VALUES (?1)",
-                        [message_id],
+                        "INSERT INTO desktop_work (message_id, sender) VALUES (?1, ?2)",
+                        params![message_id, sender.as_bytes()],
                     )?;
                 }
                 transaction.commit()?;

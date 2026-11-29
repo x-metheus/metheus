@@ -1,11 +1,10 @@
 import { useRef, useState, type ReactNode } from "react";
-import { ArrowUpIcon, BotIcon, CheckIcon, CircleAlertIcon, ClockIcon, FileIcon, FileTextIcon, FolderOpenIcon, ImageIcon, PaperclipIcon, RefreshCwIcon, ServerIcon, WrenchIcon, XIcon } from "@/components/icons";
+import { ArrowUpIcon, BotIcon, CheckIcon, CircleAlertIcon, ClockIcon, FileIcon, FileTextIcon, ImageIcon, PaperclipIcon, RefreshCwIcon, WrenchIcon, XIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
@@ -45,12 +44,11 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
   const session = useConversationSession(bot.id, feed, { onMissing, onScheduledTasksChanged });
   const [viewing, setViewing] = useState<AgentAttachment>();
   const picker = useRef<HTMLInputElement>(null);
-  const { messages, delta, visibleTools, connection, composerDisabled, attachments, desktop } = session;
+  const { messages, delta, visibleTools, connection, composerDisabled, attachments } = session;
   const working = [...session.work.values()].some(work => work.status === "running");
   const retryCount = visibleTools.filter(tool => tool.retry).length;
   const readyForMessage = !composerDisabled && session.draft.trim().length > 0;
   const duties = session.bot ? session.bot.duties : bot.duties;
-  const DesktopIcon = desktop?.kind === "directory" ? FolderOpenIcon : FileIcon;
 
   return <section aria-label={`Conversation with ${bot.name}`} className="flex h-full min-h-0 flex-col">
     {connection === "offline" && <div className="mx-auto w-full max-w-3xl px-4 pt-3 sm:px-8">
@@ -100,7 +98,7 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
             {visibleTools.length > 0 && <MessageScrollerItem messageId="tool-activity">
               <Trace aria-label="Conversation activity">
                 {retryCount > 1 && <p className="text-sm text-muted-foreground">Which operation would you like to retry?</p>}
-                {visibleTools.map(tool => <ToolActivity key={tool.id} tool={tool} desktopName={desktop?.name}
+                {visibleTools.map(tool => <ToolActivity key={tool.id} tool={tool}
                   disabled={connection !== "connected"} retry={() => session.retryTool(tool)} />)}
               </Trace>
             </MessageScrollerItem>}
@@ -134,23 +132,14 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
       }} />
       {session.error && <Alert variant="destructive" role="alert"><CircleAlertIcon /><AlertDescription>{session.error}</AlertDescription></Alert>}
       <InputGroup className="overflow-hidden">
-        {(attachments.length > 0 || desktop) && <InputGroupAddon align="block-start" className="min-w-0">
-          <AttachmentGroup className="w-full" aria-label="Draft context">
+        {attachments.length > 0 && <InputGroupAddon align="block-start" className="min-w-0">
+          <AttachmentGroup className="w-full" aria-label="Draft attachments">
             {attachments.map((attachment, index) => <Attachment key={index} size="xs">
               <AttachmentMedia variant="icon"><PaperclipIcon /></AttachmentMedia>
               <AttachmentContent className="max-w-44"><AttachmentTitle title={attachment.name}>{attachment.name}</AttachmentTitle></AttachmentContent>
               <AttachmentActions><AttachmentAction aria-label={`Remove ${attachment.name}`} title={`Remove ${attachment.name}`} disabled={composerDisabled}
                 onClick={() => session.removeAttachment(index)}><XIcon /></AttachmentAction></AttachmentActions>
             </Attachment>)}
-            {desktop && <Attachment size="xs">
-              <AttachmentMedia variant="icon"><DesktopIcon /></AttachmentMedia>
-              <AttachmentContent className="max-w-44">
-                <AttachmentTitle title={desktop.name}>{desktop.name}</AttachmentTitle>
-                <AttachmentDescription>Desktop {desktop.kind}</AttachmentDescription>
-              </AttachmentContent>
-              <AttachmentActions><AttachmentAction aria-label="Use daemon host" title="Use daemon host" disabled={composerDisabled}
-                onClick={session.clearDesktopPath}><XIcon /></AttachmentAction></AttachmentActions>
-            </Attachment>}
           </AttachmentGroup>
         </InputGroupAddon>}
         <InputGroupTextarea aria-label="Message" placeholder={`Message ${bot.name}…`} className="max-h-40 min-h-14 px-3" rows={2}
@@ -161,21 +150,7 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
             if (!event.repeat && readyForMessage) void session.send();
           }} />
         <InputGroupAddon align="block-end" className="flex-wrap justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-1">
-            <InputGroupButton size="icon-sm" aria-label="Attach files" title="Attach files" disabled={composerDisabled} onClick={() => picker.current?.click()}><PaperclipIcon /></InputGroupButton>
-            {session.hasDesktopTools && <DropdownMenu>
-              <DropdownMenuTrigger render={<InputGroupButton size="sm" disabled={composerDisabled} />}>
-                <ServerIcon data-icon="inline-start" /> {desktop ? "Desktop" : "Daemon host"}
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" side="top">
-                <DropdownMenuGroup>
-                  <DropdownMenuItem onClick={() => void session.chooseDesktopPath("directory")}><FolderOpenIcon /> Choose desktop directory</DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => void session.chooseDesktopPath("file")}><FileIcon /> Choose desktop file</DropdownMenuItem>
-                  {desktop && <DropdownMenuItem onClick={session.clearDesktopPath}><ServerIcon /> Use daemon host</DropdownMenuItem>}
-                </DropdownMenuGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>}
-          </div>
+          <InputGroupButton size="icon-sm" aria-label="Attach files" title="Attach files" disabled={composerDisabled} onClick={() => picker.current?.click()}><PaperclipIcon /></InputGroupButton>
           <InputGroupButton type="submit" variant="default" size="icon-sm" aria-label="Send message" title="Send message" disabled={!readyForMessage}>
             {session.submitting ? <Spinner /> : <ArrowUpIcon />}
           </InputGroupButton>
@@ -210,9 +185,8 @@ function WorkNotice({ work, retry }: { work: AgentWork; retry: () => void }) {
   </Marker>;
 }
 
-function ToolActivity({ tool, desktopName, disabled, retry }: {
+function ToolActivity({ tool, disabled, retry }: {
   tool: ToolProgress;
-  desktopName: string | undefined;
   disabled: boolean;
   retry: () => Promise<void>;
 }) {
@@ -222,14 +196,14 @@ function ToolActivity({ tool, desktopName, disabled, retry }: {
   const status = mapToolStatusToTrace(tool.status);
   const activityIcon = tool.subagent ? BotIcon : WrenchIcon;
   const Icon = tool.status === "completed" ? CheckIcon : status === "error" ? CircleAlertIcon : activityIcon;
-  const name = tool.subagent ? `Subagent “${tool.name}”` : tool.name;
+  const name = tool.subagent ? `Subagent “${tool.name}”` : tool.name.replace(/^desktop_/, "");
   const label = `${name} (${tool.id.slice(0, 8)})`;
   return <div className="flex max-w-full flex-col gap-1">
     <div className="flex flex-wrap items-center gap-2">
       <TraceLine {...(status ? { status } : {})}>
         <TraceIcon>{status === "running" ? <Spinner /> : <Icon />}</TraceIcon>
         <TraceTitle title={name}>{tool.retryOf ? `Retry of ${name}` : name}</TraceTitle>
-        <TraceDescription>{toolLabel[tool.status]}{tool.retry ? ` · ${tool.id.slice(0, 8)}` : ""}</TraceDescription>
+        <TraceDescription>{toolLabel[tool.status]}{tool.device ? ` · ${tool.device}` : ""}{tool.retry ? ` · ${tool.id.slice(0, 8)}` : ""}</TraceDescription>
       </TraceLine>
       {tool.retry && <AlertDialog open={open} onOpenChange={setOpen}>
         <AlertDialogTrigger render={<Button size="xs" variant="outline" disabled={disabled || sending} />}
@@ -242,14 +216,12 @@ function ToolActivity({ tool, desktopName, disabled, retry }: {
                 ? "This starts a fresh Subagent using the instructions in effect when the previous attempt failed."
                 : "This runs the selected call again with its original inputs."}
               {tool.retry.outcomeUnknown && " The previous attempt may have already changed something outside the Conversation. Retrying may repeat those changes."}
-              {tool.retry.desktop && (desktopName
-                ? ` Confirm that ${desktopName} is the original workspace. The paired desktop will ask for approval again.`
-                : " Select the original workspace from the composer on the same paired desktop to retry this call.")}
+              {tool.retry.desktop && ` Confirm this retry on ${tool.device ?? "the original paired desktop"}. That desktop will ask for approval again.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <Button ref={cancel} variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
-            <Button disabled={disabled || sending || (tool.retry.desktop && !desktopName)} onClick={async () => {
+            <Button disabled={disabled || sending} onClick={async () => {
               setOpen(false);
               setSending(true);
               try { await retry(); } finally { setSending(false); }

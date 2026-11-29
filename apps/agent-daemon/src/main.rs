@@ -144,7 +144,7 @@ fn serve(root: Root) -> Result<AppExit> {
     );
     app.insert_resource(recall.clone());
     recall::register(&mut app);
-    let desktops = desktop_tools::Desktops::default();
+    let desktops = desktop_tools::Desktops::new(store.clone());
     let workspace = instance
         .config
         .host_tools_enabled

@@ -40,7 +40,6 @@ struct PairingRequest {
 
 struct ShellState {
     origin: Option<String>,
-    connection: Option<Connection>,
     keychain: Mutex<()>,
     pending_pairing: Mutex<Option<PairingRequest>>,
     restart_link: Mutex<Option<String>>,
@@ -387,8 +386,8 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .manage(desktop_tools::DesktopTools::default())
-        .manage(ShellState { origin, connection: connection.clone(), keychain: Mutex::new(()), pending_pairing: Mutex::new(None), restart_link: Mutex::new(None) })
-        .invoke_handler(tauri::generate_handler![store_connection, clear_connection, open_browser, certificate_untrusted, restart_app, take_pairing_request, save_attachment, check_update, install_update, agent_daemon::ensure_local_daemon, agent_daemon::set_daemon_autostart, agent_daemon::local_daemon_pairing_code, desktop_tools::choose_desktop_path])
+        .manage(ShellState { origin, keychain: Mutex::new(()), pending_pairing: Mutex::new(None), restart_link: Mutex::new(None) })
+        .invoke_handler(tauri::generate_handler![store_connection, clear_connection, open_browser, certificate_untrusted, restart_app, take_pairing_request, save_attachment, check_update, install_update, agent_daemon::ensure_local_daemon, agent_daemon::set_daemon_autostart, agent_daemon::local_daemon_pairing_code])
         .setup(move |app| {
             let daemon = LocalDaemon::new(
                 app.path().app_local_data_dir()?.join("agent-daemon"),
@@ -410,6 +409,9 @@ fn main() {
                 .initialization_script(script)
                 .on_navigation(|url| allows_app_navigation(url, cfg!(dev)))
                 .build()?;
+            if let Some(connection) = connection {
+                app.state::<desktop_tools::DesktopTools>().start(app.handle().clone(), connection);
+            }
             Ok(())
         })
         .on_window_event(|_, event| match event {

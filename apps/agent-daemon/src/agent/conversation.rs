@@ -14,7 +14,7 @@ use super::recovery::{DeliveredReports, Journal};
 use super::scheduled_tasks::{self, Alarm};
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
 use crate::attachments::Stored as StoredAttachment;
-use crate::desktop_tools::Target;
+use crate::desktop_tools::DesktopSource;
 use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
 use crate::store::{
@@ -81,7 +81,7 @@ pub(crate) struct TurnRequest {
     pub(crate) message_id: i64,
     pub(crate) text: String,
     pub(crate) attachments: Vec<StoredAttachment>,
-    pub(crate) desktop: Option<Target>,
+    pub(crate) desktop: Option<DesktopSource>,
     pub(crate) model: Connection,
     pub(crate) stream: Option<ReplySink>,
 }
@@ -146,7 +146,7 @@ struct DeliveredUser {
     source: UserMessageSource,
     original: Entry,
     had_attachments: bool,
-    desktop: Option<Target>,
+    desktop: Option<DesktopSource>,
 }
 
 #[derive(Component, Default)]
@@ -154,7 +154,7 @@ pub(crate) struct TurnDelivery {
     streams: Vec<ReplySink>,
     messages: Vec<DeliveredUser>,
     started: usize,
-    source: Option<(EffectId, UserMessageSource, ModelUserInput, Option<Target>)>,
+    source: Option<(EffectId, UserMessageSource, ModelUserInput, Option<DesktopSource>)>,
 }
 
 impl TurnDelivery {
@@ -575,7 +575,7 @@ fn on_delivery(
     let entity = delivered.entity;
     commands.queue(move |world: &mut World| {
         let stream = world.entity_mut(entity).take::<ReplySink>();
-        let desktop = world.get::<Target>(entity).copied();
+        let desktop = world.get::<DesktopSource>(entity).copied();
         if let Some(mut observation) = world.get_mut::<ObservationalHistory>(agent) {
             observation.committed(entry, source.message_id);
         }

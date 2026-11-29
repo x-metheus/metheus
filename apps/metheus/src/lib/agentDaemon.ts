@@ -27,6 +27,7 @@ export interface ToolProgress {
   id: string;
   name: string;
   status: "running" | "completed" | "failed" | "cancelled" | "interrupted";
+  device?: string;
   reason?: string;
   retry?: { desktop: boolean; outcomeUnknown: boolean };
   retryOf?: string;
@@ -94,7 +95,7 @@ export const agentDaemon = {
   conversation: (id: string, signal?: AbortSignal) => json<AgentConversation>(botPath(id), signal ? { signal } : {}),
   rename: (id: string, name: string) => json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify({ name }) }),
   async remove(id: string) { await request(botPath(id), { method: "DELETE" }); },
-  async send(id: string, text: string, selected: readonly DraftAttachment[], desktopSession?: string) {
+  async send(id: string, text: string, selected: readonly DraftAttachment[]) {
     let body: string;
     if (selected.length) {
       const service = getShell().service;
@@ -104,12 +105,12 @@ export const agentDaemon = {
       if (service.baseUrl() !== origin || service.deviceToken() !== token) {
         throw new AttachmentSelectionError("The daemon connection changed. Reopen the Conversation before sending.");
       }
-      body = JSON.stringify({ text, attachments, desktopSession });
+      body = JSON.stringify({ text, attachments });
       if (new TextEncoder().encode(body).length > maxMessageBytes) {
         throw new AttachmentSelectionError("The message and attachments exceed 2 MiB. Remove an attachment and try again.");
       }
     } else {
-      body = JSON.stringify({ text, desktopSession });
+      body = JSON.stringify({ text });
     }
     const response = await request(`${botPath(id)}/messages`, { method: "POST", body });
     // The per-Bot feed already carries these replies and stays open across submissions.
@@ -131,10 +132,8 @@ export const agentDaemon = {
     return shell.attachments.save(`${shell.service.baseUrl()}${attachmentPath(botId, id)}`, filename);
   },
   async retry(id: string, messageId: number) { await request(`${botPath(id)}/work/${messageId}/retry`, { method: "POST" }); },
-  async retryTool(id: string, call: string, desktopSession?: string) {
-    await request(`${botPath(id)}/tools/${encodeURIComponent(call)}/retry`, {
-      method: "POST", body: JSON.stringify({ desktopSession }),
-    });
+  async retryTool(id: string, call: string) {
+    await request(`${botPath(id)}/tools/${encodeURIComponent(call)}/retry`, { method: "POST" });
   },
   settings: () => json<AgentSettings>("/settings"),
   saveSettings: (settings: { provider: Provider; model: string; apiKey?: string }, confirmed = false) =>

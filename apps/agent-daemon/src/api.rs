@@ -27,7 +27,7 @@ use uuid::Uuid;
 use crate::agent::conversation::UserMessageSource;
 use crate::agent::{AgentCommand, ReplySink, TurnRequest};
 use crate::attachments::{Input as AttachmentInput, MAX_ATTACHMENTS, Submission};
-use crate::desktop_tools::{Desktops, Target};
+use crate::desktop_tools::{DesktopSource, Desktops, Target};
 use crate::duties;
 use crate::recall::{Availability, Recall};
 use crate::settings::providers::{Error as ProviderError, Mutation, Status as ProviderStatus};
@@ -273,8 +273,6 @@ struct SendMessage {
     text: String,
     #[serde(default)]
     attachments: Vec<AttachmentInput>,
-    #[serde(rename = "desktopSession")]
-    desktop_session: Option<Uuid>,
 }
 
 async fn send_message(
@@ -312,20 +310,8 @@ async fn send_message(
             ),
         ));
     }
-    let SendMessage {
-        text,
-        attachments,
-        desktop_session,
-    } = input;
-    let desktop = if let Some(session) = desktop_session {
-        Some(
-            device
-                .and_then(|Extension(device)| daemon.desktops.target(device.0, session))
-                .ok_or(desktop::UNAVAILABLE)?,
-        )
-    } else {
-        None
-    };
+    let SendMessage { text, attachments } = input;
+    let desktop = device.map(|Extension(PairedDevice(id))| DesktopSource::Paired(id));
     let submissions = if attachments.is_empty() {
         Vec::new()
     } else {
@@ -372,26 +358,16 @@ async fn retry_work(
     result.await.map_err(|_| UNAVAILABLE)?
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ConfirmToolRetry {
-    desktop_session: Option<Uuid>,
-}
-
 async fn retry_tool(
     State(daemon): State<Daemon>,
     Path((bot, call)): Path<(Uuid, Uuid)>,
     device: Option<Extension<PairedDevice>>,
-    input: Option<Json<ConfirmToolRetry>>,
 ) -> Result<StatusCode, ApiError> {
-    let desktop = if let Some(session) = input.and_then(|Json(input)| input.desktop_session) {
-        Some(
-            device
-                .and_then(|Extension(device)| daemon.desktops.target(device.0, session))
-                .ok_or(desktop::UNAVAILABLE)?,
-        )
-    } else {
-        None
+    let desktop = match device {
+        Some(Extension(PairedDevice(id))) => {
+            daemon.desktops.retry_target(id).map_err(store_error)?
+        }
+        None => None,
     };
     let (reply, result) = oneshot::channel();
     daemon
@@ -487,7 +463,7 @@ pub(crate) enum ConversationCommand {
         bot: Uuid,
         text: String,
         submissions: Vec<Submission>,
-        desktop: Option<Target>,
+        desktop: Option<DesktopSource>,
         stream: ReplySink,
         accepted: oneshot::Sender<Result<(), ApiError>>,
     },
@@ -750,6 +726,13 @@ pub(crate) async fn run_conversations(
                             "only interrupted work can be retried",
                         ),
                     )),
+                    Ok(Retry::DesktopConfirmation) => Err(ApiError(
+                        StatusCode::CONFLICT,
+                        Problem::new(
+                            "retry_desktop_required",
+                            "Confirm Retry for the interrupted operation in Conversation activity on its original paired desktop.",
+                        ),
+                    )),
                     Err(error) => Err(store_error(error)),
                 };
                 let _ = reply.send(result);
@@ -868,7 +851,7 @@ pub(crate) async fn run_conversations(
                         StatusCode::CONFLICT,
                         Problem::new(
                             "retry_desktop_required",
-                            "Select the original workspace on the same paired desktop before retrying.",
+                            "Open this Conversation on the original paired desktop and reconnect it before retrying.",
                         ),
                     )),
                     Ok(ToolConfirmation::Unavailable) => Err(ApiError(

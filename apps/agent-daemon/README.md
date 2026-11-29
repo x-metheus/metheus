@@ -223,11 +223,13 @@ Run `cargo test --locked -j 3 --test conversation host_tools` from `apps/agent-d
 
 ## Desktop tools
 
-In the paired native app, choose **Choose desktop directory** or **Choose desktop file** in the Conversation composer before sending a request. A directory selection enables `read`, `edit`, `write`, and `shell` on that device for the next message. A file selection enables file tools for that file. Attachments submit a separate copy to the Conversation. Use **Use daemon host** to clear the desktop selection before sending.
+Keep Metheus open on the paired desktops. In Chat, say “Find the contract in Documents on Mac mini” or “Read `Downloads/report.txt` on this computer.” Use the paired device’s name or an unambiguous short form. “This computer” refers to the desktop that sent the message. The Bot asks for clarification when it needs a more specific device or path.
 
-The native app displays the paired device, requested operation, arguments, and local working directory before each tool runs. Choose **Allow once** or **Deny**. The app keeps the working directory local and sends the approved result to the originating Rig call. File tools use paths relative to the working directory and refuse symbolic links. The selected working directory is where `shell` starts, with the desktop account’s permissions.
+The target desktop resolves an absolute path, a `~/` path, or a named folder such as `Documents`, `Desktop`, or `Downloads`. Each native prompt shows the operation and its resolved local scope. Choose **Allow once** or **Deny** for each call. File tools refuse symbolic links within the scope. Shell tools start in the specified folder and run with the desktop account’s permissions.
 
-Closing the app, changing the selection, revoking a device, or losing the paired connection ends the desktop session. When a session ends, in-flight calls report the desktop unavailable and the app stops running tools where supported. An already-started file operation can finish. A later message without a desktop selection can use the daemon-host workspace when configured. Recovered work that previously targeted a desktop needs a new desktop selection and message.
+Results and permission errors appear in the originating Conversation and identify the execution device. If the target is offline or revoked, the operation ends there. After a disconnect, the Conversation reports the interruption or an unknown result if execution may have started. Reconnect to the same Daemon, open the Conversation on the original paired desktop, and confirm **Retry** in Conversation activity. The desktop prompts for approval again.
+
+One message can name different devices for different operations, and each operation gets its own approval. Unrelated requests use the daemon-host workspace when host tools are enabled. The attachment button adds a copy of the selected files to the Conversation.
 
 The native app uses Rig `0.47.1` for these operations and requires Rust `1.97.1` or newer.
 

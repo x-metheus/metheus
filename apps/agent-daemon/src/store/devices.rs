@@ -98,14 +98,12 @@ impl Store {
     }
 
     pub(crate) async fn paired_devices(&self) -> Result<Vec<Device>> {
-        self.run(move |db| {
-            let mut statement = db.connection.prepare_cached(
-                "SELECT id, name, created_at, revoked_at FROM paired_devices ORDER BY created_at DESC, id"
-            )?;
-            Ok(statement.query_map([], |row| Ok(Device {
-                id: device_id(row)?, name: row.get(1)?, created_at: row.get(2)?, revoked_at: row.get(3)?,
-            }))?.collect::<rusqlite::Result<_>>()?)
-        }).await
+        self.run(|db| paired_devices(&db.connection)).await
+    }
+
+    pub(crate) fn desktop_devices(&self) -> Result<Vec<Device>> {
+        let db = self.0.lock().expect("SQLite connection lock poisoned");
+        paired_devices(&db.connection)
     }
 
     pub(crate) async fn revoke_device(&self, device: Uuid, now: u64) -> Result<bool> {
@@ -117,4 +115,20 @@ impl Store {
         })
         .await
     }
+}
+
+fn paired_devices(db: &Connection) -> Result<Vec<Device>> {
+    let mut statement = db.prepare_cached(
+        "SELECT id, name, created_at, revoked_at FROM paired_devices ORDER BY created_at DESC, id",
+    )?;
+    Ok(statement
+        .query_map([], |row| {
+            Ok(Device {
+                id: device_id(row)?,
+                name: row.get(1)?,
+                created_at: row.get(2)?,
+                revoked_at: row.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
 }

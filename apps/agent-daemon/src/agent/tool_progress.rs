@@ -14,8 +14,8 @@ use uuid::Uuid;
 
 use super::conversation::{BotAgent, ConversationTools, TurnDelivery, UserMessageSource};
 use crate::api::ConversationCommand;
-use crate::desktop_tools::Target;
-use crate::host_tools::{NAMES, WorkspaceRoot};
+use crate::desktop_tools::{Target, is_desktop_tool};
+use crate::host_tools::WorkspaceRoot;
 use crate::store::{ToolDestination, ToolInput, ToolOffer, ToolProgress, ToolRetry, ToolStatus};
 
 struct Attempt {
@@ -85,6 +85,7 @@ fn running(request: &ToolRequest) -> ToolProgress {
         id: Uuid::new_v4(),
         name: request.call.function.name.to_string(),
         status: ToolStatus::Running,
+        device: None,
         reason: None,
         retry: None,
         retry_of: None,
@@ -105,7 +106,7 @@ type JournalCalls<'w, 's> = Query<
         Option<&'static UserMessageSource>,
         Option<&'static CallOf>,
     ),
-    (With<Admitted>, Without<Started>, Without<Settled>),
+    (With<Admitted>, Without<Started>, Without<Settled>, Without<Outcome>),
 >;
 
 fn journal(
@@ -139,10 +140,10 @@ fn journal(
         let Some(bot) = owning_bot(agent, &agents) else {
             continue;
         };
-        let destination = match (target, NAMES.contains(&name)) {
-            (Some(Target::Connected { device, .. }), true) => ToolDestination::Desktop(*device),
-            (Some(Target::Unavailable), true) => continue,
-            _ => ToolDestination::Daemon,
+        let destination = match target {
+            Some(target) => ToolDestination::Desktop(target.device),
+            None if is_desktop_tool(name) => continue,
+            None => ToolDestination::Daemon,
         };
         let recall_through = (name == crate::recall::TOOL_NAME).then(|| {
             turn.and_then(|turn| deliveries.get(turn.0).ok())
@@ -156,7 +157,8 @@ fn journal(
             recall_through,
             may_change_external_state: footprint.is_none_or(|footprint| !footprint.0.reads_only()),
         };
-        let event = running(request);
+        let mut event = running(request);
+        event.device = target.map(|target| target.name.clone());
         let attempt = Attempt {
             bot,
             event: event.clone(),
@@ -343,7 +345,7 @@ pub(super) fn settled(
                 }
                 Ok(Answered::ToolResult { result }) if result.is_success() => {
                     event.status = ToolStatus::Completed;
-                    if event.name == "shell" {
+                    if matches!(event.name.as_str(), "shell" | "desktop_shell") {
                         result
                             .output()
                             .as_text()
@@ -372,11 +374,23 @@ pub(super) fn settled(
                 }
                 _ => Some(("The tool returned an unexpected result.".to_owned(), true)),
             };
+            let desktop_error = |kind| {
+                event.device.is_some()
+                    && matches!(outcome, Ok(Answered::ToolResult { result }) if result.is_error_kind(kind))
+            };
+            let interrupted_before_approval = desktop_error(ToolErrorKind::Cancelled);
+            let interrupted = interrupted_before_approval || desktop_error(ToolErrorKind::Network);
             if let Some((reason, dispatched)) = failure {
-                event.status = ToolStatus::Failed;
+                event.status = if interrupted {
+                    ToolStatus::Interrupted
+                } else {
+                    ToolStatus::Failed
+                };
                 event.reason = Some(reason);
                 event.retry = offer.map(|mut offer| {
-                    offer.outcome_unknown &= dispatched && record.disposition == Disposition::Ran;
+                    offer.outcome_unknown &= dispatched
+                        && record.disposition == Disposition::Ran
+                        && !interrupted_before_approval;
                     offer
                 });
             }
