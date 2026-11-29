@@ -34,7 +34,11 @@ const permissionGroups = [
 const mcpListKey = (baseUrl: string) => ["mcp-apps", baseUrl];
 
 export function ConnectApps({ baseUrl }: { baseUrl: string }) {
-  const appsQuery = useQuery({ queryKey: mcpListKey(baseUrl), queryFn: ({ signal }) => agentDaemon.mcpApps(baseUrl, signal) });
+  const appsQuery = useQuery({
+    queryKey: mcpListKey(baseUrl),
+    queryFn: ({ signal }) => agentDaemon.mcpApps(baseUrl, signal),
+    refetchOnMount: "always",
+  });
   const [search, setSearch] = useState("");
   const [connectedOnly, setConnectedOnly] = useState(false);
   const [selection, setSelection] = useState<{ id?: string }>();
