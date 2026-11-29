@@ -264,11 +264,15 @@ pub(crate) fn install(app: &mut App, desktops: Desktops) {
         .add_systems(AgentPass, (guide, route).in_set(PrepareSystems::Edit));
 }
 
+type NewModelRequests<'world, 'state> = Query<
+    'world,
+    'state,
+    (&'static mut ModelRequest, Option<&'static Target>),
+    (With<TurnCall>, Added<ModelRequest>),
+>;
+
 fn guide(
-    mut requests: Query<
-        (&mut ModelRequest, Option<&Target>),
-        (With<TurnCall>, Added<ModelRequest>),
-    >,
+    mut requests: NewModelRequests,
     host: Option<Res<WorkspaceRoot>>,
     desktops: Res<Desktops>,
 ) {
@@ -313,11 +317,21 @@ fn guide(
         }
     }
 }
+
+type AdmittedToolCalls<'world, 'state> = Query<
+    'world,
+    'state,
+    (
+        Entity,
+        &'static ToolRequest,
+        Option<&'static Target>,
+        Option<&'static CallHandler>,
+    ),
+    (ToolCalls, Added<Admitted>),
+>;
+
 fn route(
-    calls: Query<
-        (Entity, &ToolRequest, Option<&Target>, Option<&CallHandler>),
-        (ToolCalls, Added<Admitted>),
-    >,
+    calls: AdmittedToolCalls,
     desktops: Res<Desktops>,
     host: Option<Res<WorkspaceRoot>>,
     mut commands: Commands,

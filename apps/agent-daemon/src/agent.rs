@@ -2,7 +2,9 @@ pub(crate) mod conversation;
 mod observational_memory;
 mod recovery;
 mod redirect;
-mod tool_progress;
+mod scheduled_tasks;
+mod subagent_retry;
+pub(crate) mod tool_progress;
 mod work_control;
 
 pub(crate) use conversation::{AgentCommand, ReplySink, TurnRequest};
@@ -53,7 +55,9 @@ pub(crate) fn headless_app(
     rig_harness::load::<SubagentsPlugin>(&mut app, "rig-basics", "");
     recovery::register(&mut app, store, conversations.clone());
     tool_progress::add(&mut app, conversations.clone());
-    conversation::add(&mut app, pending, conversations);
+    conversation::add(&mut app, pending, conversations.clone());
+    scheduled_tasks::install(&mut app, conversations.clone());
+    subagent_retry::install(&mut app, conversations);
     work_control::install(&mut app);
     redirect::install(&mut app);
     user_memory::install(&mut app, store);

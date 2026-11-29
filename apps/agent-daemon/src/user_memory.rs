@@ -81,6 +81,15 @@ impl CurrentMemory {
         Ok(Self(Arc::new(RwLock::new(Snapshot { values, forgotten }))))
     }
 
+    pub(crate) fn time_zone(&self) -> Option<String> {
+        self.0
+            .read()
+            .expect("UserMemory read lock poisoned")
+            .values
+            .get(TIME_ZONE)
+            .cloned()
+    }
+
     fn context(&self, prompt: &str) -> Option<String> {
         let memory = self.0.read().expect("UserMemory read lock poisoned");
         if memory.values.is_empty() && memory.forgotten.is_empty() {

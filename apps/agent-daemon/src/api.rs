@@ -2,12 +2,13 @@ mod desktop;
 mod events;
 mod pairing;
 mod providers;
+mod scheduled_tasks;
 
 use std::collections::HashSet;
 use std::convert::Infallible;
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::middleware;
 use axum::response::sse::Event;
@@ -30,9 +31,13 @@ use crate::desktop_tools::{Desktops, Target};
 use crate::duties;
 use crate::recall::{Availability, Recall};
 use crate::settings::providers::{Error as ProviderError, Mutation, Status as ProviderStatus};
-use crate::settings::{SettingsStatus, SettingsUpdate, Update};
+use crate::settings::{SettingsStatus, SettingsUpdate, SwitchConfirmation, Update};
+use crate::store::scheduled_tasks::{Arguments, Change, Run};
 use crate::store::work::{Report, Retry, Settlement};
-use crate::store::{Admission, Bot, Conversation, History, Store, ToolProgress};
+use crate::store::{
+    Admission, Bot, Conversation, History, Store, SubagentFailure, ToolConfirmation, ToolInput,
+    ToolProgress,
+};
 
 use pairing::{Access, PairedDevice, Pairing};
 
@@ -61,9 +66,11 @@ pub(crate) fn router(
         )
         .route("/bots/{bot}/messages", post(send_message))
         .route("/bots/{bot}/work/{message}/retry", post(retry_work))
+        .route("/bots/{bot}/tools/{call}/retry", post(retry_tool))
         .route("/bots/{bot}/events", get(events::read))
         .route("/bots/{bot}/attachments/{id}", get(read_attachment))
-        .route("/recall/status", get(recall_status));
+        .route("/recall/status", get(recall_status))
+        .merge(scheduled_tasks::routes());
     let settings_router =
         providers::routes().route("/settings", get(read_settings).put(write_settings));
     pairing
@@ -96,6 +103,7 @@ async fn read_settings(State(daemon): State<Daemon>) -> Result<Json<SettingsStat
 
 async fn write_settings(
     State(daemon): State<Daemon>,
+    Query(confirmation): Query<SwitchConfirmation>,
     input: Result<Json<SettingsUpdate>, JsonRejection>,
 ) -> Result<Json<SettingsStatus>, ApiError> {
     // JSON rejection details can contain submitted values.
@@ -111,7 +119,11 @@ async fn write_settings(
     let (reply, result) = oneshot::channel();
     daemon
         .conversations
-        .send(ConversationCommand::Settings { input, reply })
+        .send(ConversationCommand::Settings {
+            input,
+            confirmation,
+            reply,
+        })
         .map_err(|_| SETTINGS_STORAGE_FAILED)?;
     match result
         .await
@@ -119,6 +131,7 @@ async fn write_settings(
         .map_err(|error| settings_storage_error(&error))?
     {
         Update::Saved(status) => Ok(Json(status)),
+        Update::ConfirmationRequired => Err(SWITCH_CONFIRMATION_REQUIRED),
         Update::InvalidModel => Err(ApiError(
             StatusCode::BAD_REQUEST,
             Problem::new(
@@ -364,7 +377,82 @@ async fn retry_work(
     result.await.map_err(|_| UNAVAILABLE)?
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConfirmToolRetry {
+    desktop_session: Option<Uuid>,
+}
+
+async fn retry_tool(
+    State(daemon): State<Daemon>,
+    Path((bot, call)): Path<(Uuid, Uuid)>,
+    device: Option<Extension<PairedDevice>>,
+    input: Option<Json<ConfirmToolRetry>>,
+) -> Result<StatusCode, ApiError> {
+    let desktop = if let Some(session) = input.and_then(|Json(input)| input.desktop_session) {
+        Some(
+            device
+                .and_then(|Extension(device)| daemon.desktops.target(device.0, session))
+                .ok_or(desktop::UNAVAILABLE)?,
+        )
+    } else {
+        None
+    };
+    let (reply, result) = oneshot::channel();
+    daemon
+        .conversations
+        .send(ConversationCommand::RetryTool {
+            bot,
+            call,
+            desktop,
+            reply,
+        })
+        .map_err(|_| UNAVAILABLE)?;
+    result.await.map_err(|_| UNAVAILABLE)?
+}
+
 pub(crate) enum ConversationCommand {
+    ManageScheduled {
+        bot: Uuid,
+        args: Arguments,
+        reply: oneshot::Sender<Result<serde_json::Value, ApiError>>,
+    },
+    CancelScheduled {
+        bot: Uuid,
+        id: Uuid,
+        reply: oneshot::Sender<Result<bool, ApiError>>,
+    },
+    ToggleScheduled {
+        bot: Uuid,
+        id: Uuid,
+        enabled: bool,
+        reply: oneshot::Sender<Result<bool, ApiError>>,
+    },
+    StartScheduled {
+        bot: Uuid,
+        id: Uuid,
+        deadline: chrono::DateTime<chrono::Utc>,
+        history: History,
+        reply: std::sync::mpsc::SyncSender<Result<Option<Run>, ApiError>>,
+    },
+    StopScheduledRun {
+        bot: Uuid,
+        run: Uuid,
+        reply: std::sync::mpsc::SyncSender<Result<bool, ApiError>>,
+    },
+    FinishScheduled {
+        id: Uuid,
+        text: String,
+        failure: Option<Box<SubagentFailure>>,
+        reply: std::sync::mpsc::SyncSender<Result<Option<i64>, ApiError>>,
+    },
+    FinishSubagent {
+        bot: Uuid,
+        attempt: Option<ToolProgress>,
+        text: String,
+        failure: Option<Box<SubagentFailure>>,
+        reply: std::sync::mpsc::SyncSender<Result<Option<i64>, ApiError>>,
+    },
     DeleteBot {
         bot: Uuid,
         reply: oneshot::Sender<Result<bool, ApiError>>,
@@ -375,10 +463,12 @@ pub(crate) enum ConversationCommand {
     },
     Settings {
         input: SettingsUpdate,
+        confirmation: SwitchConfirmation,
         reply: oneshot::Sender<anyhow::Result<Update>>,
     },
     ProviderSettings {
         mutation: Mutation,
+        confirmation: SwitchConfirmation,
         reply: oneshot::Sender<Result<ProviderStatus, ProviderError>>,
     },
     Retry {
@@ -409,6 +499,14 @@ pub(crate) enum ConversationCommand {
     Tool {
         bot: Uuid,
         event: ToolProgress,
+        input: Option<ToolInput>,
+        committed: Option<std::sync::mpsc::SyncSender<bool>>,
+    },
+    RetryTool {
+        bot: Uuid,
+        call: Uuid,
+        desktop: Option<Target>,
+        reply: oneshot::Sender<Result<StatusCode, ApiError>>,
     },
     Event {
         bot: Uuid,
@@ -424,6 +522,20 @@ pub(crate) enum ConversationCommand {
         work: Settlement,
         streams: Vec<ReplySink>,
     },
+}
+
+fn send_schedule_change(
+    turns: &mpsc::UnboundedSender<AgentCommand>,
+    wake: &Wake,
+    change: Change,
+) -> Result<(), ApiError> {
+    let command = match change {
+        Change::Arm(plan) => AgentCommand::arm_scheduled(plan),
+        Change::Disarm { task, run } => AgentCommand::DisarmScheduled { task, run },
+    };
+    turns.send(command).map_err(|_| UNAVAILABLE)?;
+    wake.wake();
+    Ok(())
 }
 
 pub(crate) async fn run_conversations(
@@ -447,10 +559,147 @@ pub(crate) async fn run_conversations(
             return;
         }
     }
+    match store.scheduled_plans(None).await {
+        Ok(plans) => {
+            for plan in plans {
+                if turns.send(AgentCommand::arm_scheduled(plan)).is_err() {
+                    return;
+                }
+            }
+        }
+        Err(error) => {
+            store_error(error);
+            return;
+        }
+    }
     wake.wake();
     // Keep SQLite admission and reply commits in order with their runtime handoff.
     while let Some(command) = commands.recv().await {
         match command {
+            ConversationCommand::ManageScheduled { bot, args, reply } => {
+                let result = store
+                    .manage_scheduled(bot, args)
+                    .await
+                    .map_err(store_error)
+                    .and_then(|(value, change)| {
+                        if let Some(change) = change {
+                            send_schedule_change(&turns, &wake, change)?;
+                        }
+                        Ok(value)
+                    });
+                let _ = reply.send(result);
+            }
+            ConversationCommand::CancelScheduled { bot, id, reply } => {
+                let result = store
+                    .cancel_scheduled(bot, id)
+                    .await
+                    .map_err(store_error)
+                    .and_then(|change| {
+                        let Some(change) = change else {
+                            return Ok(false);
+                        };
+                        send_schedule_change(&turns, &wake, change)?;
+                        Ok(true)
+                    });
+                let _ = reply.send(result);
+            }
+            ConversationCommand::ToggleScheduled {
+                bot,
+                id,
+                enabled,
+                reply,
+            } => {
+                let result = store
+                    .toggle_scheduled(bot, id, enabled)
+                    .await
+                    .map_err(store_error)
+                    .and_then(|result| {
+                        let Some((_, change)) = result else {
+                            return Ok(false);
+                        };
+                        if let Some(change) = change {
+                            send_schedule_change(&turns, &wake, change)?;
+                        }
+                        Ok(true)
+                    });
+                let _ = reply.send(result);
+            }
+            ConversationCommand::StartScheduled {
+                bot,
+                id,
+                deadline,
+                history,
+                reply,
+            } => {
+                let run = store
+                    .start_scheduled(bot, id, deadline, history)
+                    .await
+                    .map_err(store_error)
+                    .and_then(|trigger| {
+                        if trigger.next.is_some() {
+                            // Hand off in writer order so a pending edit cannot replace this alarm
+                            // with the occurrence we just consumed.
+                            turns
+                                .send(AgentCommand::ArmScheduled {
+                                    task: id,
+                                    bot,
+                                    deadline: trigger.next,
+                                })
+                                .map_err(|_| UNAVAILABLE)?;
+                            wake.wake();
+                        }
+                        Ok(trigger.run)
+                    });
+                if matches!(&run, Ok(Some(Run { model: Some(_), .. }))) {
+                    live.insert(bot);
+                }
+                let _ = reply.send(run);
+            }
+            ConversationCommand::StopScheduledRun { bot, run, reply } => {
+                let result = store
+                    .stop_scheduled_run(bot, run)
+                    .await
+                    .map_err(store_error);
+                let _ = reply.send(result);
+            }
+            ConversationCommand::FinishScheduled {
+                id,
+                text,
+                failure,
+                reply,
+            } => {
+                let message = store
+                    .finish_scheduled(id, text, failure.map(|failure| *failure))
+                    .await
+                    .map_err(store_error)
+                    .and_then(|finished| {
+                        let Some(finished) = finished else {
+                            return Ok(None);
+                        };
+                        recall.history_changed();
+                        if let Some(change) = finished.change {
+                            send_schedule_change(&turns, &wake, change)?;
+                        }
+                        Ok(Some(finished.message))
+                    });
+                let _ = reply.send(message);
+            }
+            ConversationCommand::FinishSubagent {
+                bot,
+                attempt,
+                text,
+                failure,
+                reply,
+            } => {
+                let message = store
+                    .finish_subagent(bot, attempt, text, failure.map(|failure| *failure))
+                    .await
+                    .map_err(store_error);
+                if matches!(message, Ok(Some(_))) {
+                    recall.history_changed();
+                }
+                let _ = reply.send(message);
+            }
             ConversationCommand::DeleteBot { bot, reply } => {
                 if turns.send(AgentCommand::DeleteBot { bot, reply }).is_ok() {
                     wake.wake();
@@ -463,15 +712,23 @@ pub(crate) async fn run_conversations(
                 }
                 let _ = committed.send(result);
             }
-            ConversationCommand::Settings { input, reply } => {
-                let update = store.update_settings(input).await;
+            ConversationCommand::Settings {
+                input,
+                confirmation,
+                reply,
+            } => {
+                let update = store.update_settings(input, confirmation).await;
                 if matches!(update, Ok(Update::Saved(_))) {
                     wake.wake();
                 }
                 let _ = reply.send(update);
             }
-            ConversationCommand::ProviderSettings { mutation, reply } => {
-                let update = store.mutate_provider(mutation).await;
+            ConversationCommand::ProviderSettings {
+                mutation,
+                confirmation,
+                reply,
+            } => {
+                let update = store.mutate_provider(mutation, confirmation).await;
                 if update.is_ok() {
                     wake.wake();
                 }
@@ -549,7 +806,7 @@ pub(crate) async fn run_conversations(
                         turns
                             .send(AgentCommand::Message(TurnRequest {
                                 bot,
-                                history,
+                                history: history.map(|history| *history),
                                 message_id,
                                 text,
                                 attachments,
@@ -570,8 +827,65 @@ pub(crate) async fn run_conversations(
                 };
                 let _ = accepted.send(admission);
             }
-            ConversationCommand::Tool { bot, event } => {
-                let _ = store.record_tool(bot, event).await.map_err(store_error);
+            ConversationCommand::Tool {
+                bot,
+                event,
+                input,
+                committed,
+            } => {
+                let stored = store
+                    .record_tool(bot, event, input)
+                    .await
+                    .map_err(store_error);
+                if let Some(committed) = committed {
+                    let _ = committed.send(matches!(stored, Ok(true)));
+                }
+            }
+            ConversationCommand::RetryTool {
+                bot,
+                call,
+                desktop,
+                reply,
+            } => {
+                let history = if live.contains(&bot) {
+                    History::Live
+                } else {
+                    History::Restore
+                };
+                let result = match store.confirm_tool_retry(bot, call, desktop, history).await {
+                    Ok(ToolConfirmation::Accepted(retry)) => turns
+                        .send(AgentCommand::RetryTool(retry))
+                        .map_err(|_| UNAVAILABLE)
+                        .map(|()| {
+                            wake.wake();
+                            StatusCode::ACCEPTED
+                        }),
+                    Ok(ToolConfirmation::Subagent(retry)) => turns
+                        .send(AgentCommand::RetrySubagent(retry))
+                        .map_err(|_| UNAVAILABLE)
+                        .map(|()| {
+                            live.insert(bot);
+                            wake.wake();
+                            StatusCode::ACCEPTED
+                        }),
+                    Ok(ToolConfirmation::Unconfigured) => Err(UNCONFIGURED),
+                    Ok(ToolConfirmation::DesktopRequired) => Err(ApiError(
+                        StatusCode::CONFLICT,
+                        Problem::new(
+                            "retry_desktop_required",
+                            "Select the original workspace on the same paired desktop before retrying.",
+                        ),
+                    )),
+                    Ok(ToolConfirmation::Unavailable) => Err(ApiError(
+                        StatusCode::CONFLICT,
+                        Problem::new(
+                            "tool_retry_unavailable",
+                            "This operation has no available retry confirmation.",
+                        ),
+                    )),
+                    Err(error) => Err(store_error(error)),
+                };
+                let _ = reply.send(result);
             }
             ConversationCommand::Event {
                 bot,
@@ -684,6 +998,13 @@ const UNCONFIGURED: ApiError = ApiError(
         "configure a provider credential and model in daemon Settings before sending messages",
     ),
 );
+const SWITCH_CONFIRMATION_REQUIRED: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    Problem::new(
+        "provider_switch_confirmation_required",
+        "Switching the active provider or model can interrupt work on this Agent Daemon.",
+    ),
+);
 const SETTINGS_STORAGE_FAILED: ApiError = ApiError(
     StatusCode::INTERNAL_SERVER_ERROR,
     Problem::new(
@@ -702,7 +1023,10 @@ fn settings_storage_error(error: &anyhow::Error) -> ApiError {
 }
 
 fn store_error(_: anyhow::Error) -> ApiError {
-    tracing::error!(code = "storage_failed", "Conversation storage operation failed");
+    tracing::error!(
+        code = "storage_failed",
+        "Conversation storage operation failed"
+    );
     ApiError(
         StatusCode::INTERNAL_SERVER_ERROR,
         Problem::new(

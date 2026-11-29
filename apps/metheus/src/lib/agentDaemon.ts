@@ -3,11 +3,35 @@ import { deviceRevoked } from "./pairing.ts";
 import { getShell } from "./shell.ts";
 
 export interface AgentBot { id: string; name: string; duties: string | null }
-export interface AgentMessage { id: number; role: "user" | "assistant"; text: string; attachments?: AgentAttachment[] }
+export interface AgentMessage { id: number; role: "user" | "assistant"; text: string; attachments?: AgentAttachment[]; background?: true }
 export interface AgentConversation { bot: AgentBot; messages: AgentMessage[] }
+export type ScheduleRecurrence =
+  | { kind: "daily"; time: string }
+  | { kind: "weekdays"; days: number[]; time: string }
+  | { kind: "monthly"; day: number; time: string }
+  | { kind: "interval"; seconds: number };
+
+export interface ScheduledTask {
+  id: string;
+  name: string;
+  instructions: string;
+  timeZone: string;
+  nextOccurrence: number | null;
+  recurrence?: ScheduleRecurrence | null;
+  enabled?: boolean;
+  running: boolean;
+}
 export type WorkStatus = "queued" | "running" | "waiting" | "completed" | "failed" | "interrupted";
 export interface AgentWork { messageId: number; status: WorkStatus; reason?: string }
-export interface ToolProgress { id: string; name: string; status: "running" | "completed" | "failed" | "cancelled" | "interrupted" }
+export interface ToolProgress {
+  id: string;
+  name: string;
+  status: "running" | "completed" | "failed" | "cancelled" | "interrupted";
+  reason?: string;
+  retry?: { desktop: boolean; outcomeUnknown: boolean };
+  retryOf?: string;
+  subagent?: true;
+}
 export type Provider = "openai" | "anthropic";
 export interface AgentSettings {
   active: { provider: Provider | "custom"; name?: string; model: string; source: "saved" | "environment" } | null;
@@ -38,7 +62,7 @@ export interface ProviderConnection {
 type ProviderConfigurationUpdate = ProviderConnection & Pick<ProviderConfiguration, "name" | "model">;
 
 export class DaemonError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
 }
 
 async function request(path: string, options: RequestInit = {}): Promise<Response> {
@@ -50,8 +74,8 @@ async function request(path: string, options: RequestInit = {}): Promise<Respons
   const response = await fetch(`${service.baseUrl()}${path}`, { ...options, headers, redirect: "error", cache: "no-store" });
   if (response.ok) return response;
   if (response.status === 401) deviceRevoked();
-  const problem: { message?: string } | undefined = await response.json().catch(() => undefined);
-  throw new DaemonError(response.status, problem?.message ?? `Agent Daemon request failed (${response.status}).`);
+  const problem: { code?: string; message?: string } | undefined = await response.json().catch(() => undefined);
+  throw new DaemonError(response.status, problem?.message ?? `Agent Daemon request failed (${response.status}).`, problem?.code);
 }
 
 async function json<T>(path: string, options?: RequestInit): Promise<T> {
@@ -62,6 +86,7 @@ const botPath = (id: string) => `/bots/${encodeURIComponent(id)}`;
 const attachmentPath = (botId: string, id: string) => `${botPath(botId)}/attachments/${encodeURIComponent(id)}`;
 const providersPath = "/settings/providers";
 const providerPath = (id: string) => `${providersPath}/${encodeURIComponent(id)}`;
+const switchPath = (path: string, confirmed: boolean) => confirmed ? `${path}?confirmSwitch=true` : path;
 
 export const agentDaemon = {
   bots: (signal?: AbortSignal) => json<AgentBot[]>("/bots", signal ? { signal } : {}),
@@ -90,25 +115,40 @@ export const agentDaemon = {
     // The per-Bot feed already carries these replies and stays open across submissions.
     void response.body?.cancel().catch(() => undefined);
   },
+  scheduledTasks: (id: string, signal: AbortSignal) =>
+    json<ScheduledTask[]>(`${botPath(id)}/scheduled-tasks`, { signal }),
+  async cancelScheduledTask(botId: string, taskId: string) {
+    await request(`${botPath(botId)}/scheduled-tasks/${encodeURIComponent(taskId)}`, { method: "DELETE" });
+  },
+  async toggleScheduledTask(botId: string, taskId: string, enabled: boolean) {
+    await request(`${botPath(botId)}/scheduled-tasks/${encodeURIComponent(taskId)}`, {
+      method: "PATCH", body: JSON.stringify({ enabled }),
+    });
+  },
   attachment: (botId: string, id: string, signal: AbortSignal) => request(attachmentPath(botId, id), { signal }),
   saveAttachment(botId: string, id: string, filename: string) {
     const shell = getShell();
     return shell.attachments.save(`${shell.service.baseUrl()}${attachmentPath(botId, id)}`, filename);
   },
   async retry(id: string, messageId: number) { await request(`${botPath(id)}/work/${messageId}/retry`, { method: "POST" }); },
+  async retryTool(id: string, call: string, desktopSession?: string) {
+    await request(`${botPath(id)}/tools/${encodeURIComponent(call)}/retry`, {
+      method: "POST", body: JSON.stringify({ desktopSession }),
+    });
+  },
   settings: () => json<AgentSettings>("/settings"),
-  saveSettings: (settings: { provider: Provider; model: string; apiKey?: string }) =>
-    json<AgentSettings>("/settings", { method: "PUT", body: JSON.stringify(settings) }),
+  saveSettings: (settings: { provider: Provider; model: string; apiKey?: string }, confirmed = false) =>
+    json<AgentSettings>(switchPath("/settings", confirmed), { method: "PUT", body: JSON.stringify(settings) }),
   providerConfigurations: (signal: AbortSignal) => json<ProviderConfigurations>(providersPath, { signal }),
   providerModels: (connection: ProviderConnection & { id?: string }, signal: AbortSignal) =>
     json<{ models: string[] }>(`${providersPath}/models`, { method: "POST", body: JSON.stringify(connection), signal }),
-  saveProviderConfiguration: (configuration: ProviderConfigurationUpdate, edit?: Pick<ProviderConfiguration, "id" | "revision">) =>
-    json<ProviderConfigurations>(edit ? providerPath(edit.id) : providersPath, {
+  saveProviderConfiguration: (configuration: ProviderConfigurationUpdate, edit?: Pick<ProviderConfiguration, "id" | "revision">, confirmed = false) =>
+    json<ProviderConfigurations>(switchPath(edit ? providerPath(edit.id) : providersPath, confirmed), {
       method: edit ? "PUT" : "POST",
       body: JSON.stringify(edit ? { ...configuration, revision: edit.revision } : configuration),
     }),
-  activateProviderConfiguration: (id: string) =>
-    json<ProviderConfigurations>(`${providerPath(id)}/activate`, { method: "POST" }),
+  activateProviderConfiguration: (id: string, confirmed = false) =>
+    json<ProviderConfigurations>(switchPath(`${providerPath(id)}/activate`, confirmed), { method: "POST" }),
 };
 
 export interface ConversationFrame { id: string; event: string; data: unknown }

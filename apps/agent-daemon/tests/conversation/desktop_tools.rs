@@ -1,11 +1,8 @@
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
-use tokio::time::timeout;
 
-use super::host_tools::{latest_result, start, tool};
-use super::{
-    DEADLINE, Daemon, Provider, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply, http_client,
-};
+use super::host_tools::{latest_result, next_tool_event, start, tool};
+use super::{Daemon, Provider, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply, http_client};
 
 async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String {
     let code: Value = client
@@ -35,16 +32,7 @@ async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String {
 }
 
 async fn next_tool(events: &mut ReplyStream, operation: &str, status: &str) -> Value {
-    let payload = timeout(DEADLINE, async {
-        loop {
-            let (event, payload) = events.next().await.expect("Conversation stream stays open");
-            if event == "tool" {
-                return payload;
-            }
-        }
-    })
-    .await
-    .expect("Conversation reports tool progress");
+    let payload = next_tool_event(events).await;
     assert_eq!(payload["name"], operation, "{payload}");
     assert_eq!(payload["status"], status, "{operation}: {payload}");
     payload["id"].clone()
@@ -184,8 +172,74 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     assert!(latest_result(&call).contains("desktop disconnected"));
     assert!(!work.join("sample.txt").exists());
     chat_reply(call, &mut reply, "The desktop disconnected.").await;
-    assert_eq!(disconnect, next_tool(&mut events, "write", "failed").await);
+    let failed = next_tool_event(&mut events).await;
+    assert_eq!(failed["id"], disconnect);
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(
+        failed["retry"],
+        json!({"desktop": true, "outcomeUnknown": true})
+    );
     assert_eq!(send(&token).await.unwrap().status(), StatusCode::CONFLICT);
+
+    let retry_url = format!(
+        "{}/bots/{bot}/tools/{}/retry",
+        daemon.url,
+        disconnect.as_str().unwrap()
+    );
+    let confirm = |token: &str, session: &str| {
+        client
+            .post(&retry_url)
+            .bearer_auth(token)
+            .json(&json!({"desktopSession": session}))
+            .send()
+    };
+    let mut wrong_desktop = ReplyStream::new(connect(&other).await.unwrap());
+    let wrong = wrong_desktop.expect("ready").await;
+    assert_eq!(
+        confirm(&other, wrong["session"].as_str().unwrap())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let mut reconnected = ReplyStream::new(connect(&token).await.unwrap());
+    let ready = reconnected.expect("ready").await;
+    let new_session = ready["session"].as_str().unwrap();
+    assert_eq!(
+        confirm(&token, new_session).await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+    let retried = reconnected.expect("request").await;
+    assert_eq!(
+        retried["arguments"],
+        json!({"path":"sample.txt", "content":"must stay on desktop"})
+    );
+    let new_id = retried["id"].as_str().unwrap();
+    let result_url = format!("{url}/{new_session}/{new_id}");
+    let complete = || {
+        client.post(&result_url).bearer_auth(&token)
+        .json(&json!({"status":"completed", "output":[{"type":"text", "text":"desktop write fixture"}]})).send()
+    };
+    assert_eq!(complete().await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        client
+            .post(format!("{result_url}/authorize"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(complete().await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert_eq!(next_tool_event(&mut events).await["id"], disconnect);
+    let retried = next_tool_event(&mut events).await;
+    assert_eq!(retried["retryOf"], disconnect);
+    assert_eq!(
+        retried["id"],
+        next_tool(&mut events, "write", "completed").await
+    );
+    assert!(!work.join("sample.txt").exists());
 
     let mut reply = ReplyStream::new(daemon.send(&client, bot, "Write the host sample.").await);
     tool(

@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BotIcon, CircleAlertIcon, EllipsisIcon, MessageSquareIcon, PencilIcon, PlusIcon, RefreshCwIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
+import { BotIcon, CircleAlertIcon, ClockIcon, EllipsisIcon, MessageSquareIcon, PencilIcon, PlusIcon, RefreshCwIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,7 @@ import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.t
 import type { LocalAgentDaemon } from "../lib/shell.ts";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
+import { ScheduledTasks, scheduledTasksKey } from "./ScheduledTasks.tsx";
 import { AgentDaemonSettings } from "./settings/AgentDaemonSettings.tsx";
 
 export function AgentDesktop({ daemon, paired, baseUrl }: {
@@ -38,6 +39,11 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
     try { return localStorage.getItem(selectedKey) ?? ""; } catch { return ""; }
   });
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [tasksOpen, setTasksOpen] = useState(false);
+  const tasksButton = useRef<HTMLButtonElement>(null);
+  const refreshTasks = useCallback((botId: string) => {
+    void queryClient.invalidateQueries({ queryKey: scheduledTasksKey(baseUrl, botId) });
+  }, [baseUrl, queryClient]);
   const [action, setAction] = useState<BotAction>();
   const feeds = useRef(new Map<string, ConversationFeed>());
   const bot = bots.data?.find(candidate => candidate.id === selected) ?? bots.data?.[0];
@@ -69,6 +75,9 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
         <SidebarTrigger />
         {settingsOpen ? <h1 className="text-base font-semibold">Settings</h1> : bot ? <>
           <h1 className="min-w-0 flex-1 truncate text-base font-semibold" title={bot.name}>{bot.name}</h1>
+          <Button ref={tasksButton} variant="ghost" size="icon" aria-label="Scheduled Tasks" title="Scheduled Tasks"
+            aria-expanded={tasksOpen} aria-controls={tasksOpen ? "scheduled-tasks" : undefined}
+            onClick={() => setTasksOpen(open => !open)}><ClockIcon /></Button>
           <DropdownMenu>
             <DropdownMenuTrigger render={<Button variant="ghost" size="icon" aria-label="Bot actions" title="Bot actions" />}>
               <EllipsisIcon />
@@ -86,8 +95,9 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
         </> : <h1 className="text-base font-semibold">Bots</h1>}
       </header>
       {/* Settings shares the main area with the mounted Conversation and its live event stream. */}
-      <div hidden={settingsOpen} className="min-h-0 flex-1">
-        {bot && feed ? <AgentConversationView key={bot.id} bot={bot} feed={feed} onMissing={forget} /> :
+      <div hidden={settingsOpen} className="min-h-0 flex-1 not-[hidden]:flex">
+        <div className="min-w-0 flex-1">
+        {bot && feed ? <AgentConversationView key={bot.id} bot={bot} feed={feed} onMissing={forget} onScheduledTasksChanged={refreshTasks} /> :
           <div className="grid h-full place-items-center overflow-auto p-4">
             {bots.isPending ? <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> Loading Bots…</p> :
               <Empty>
@@ -101,6 +111,11 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
                 </Button> : <Button onClick={create}><PlusIcon data-icon="inline-start" /> New Bot</Button>}</EmptyContent>
               </Empty>}
           </div>}
+        </div>
+        {bot && tasksOpen && !settingsOpen && <ScheduledTasks key={bot.id} baseUrl={baseUrl} botId={bot.id} close={() => {
+          setTasksOpen(false);
+          tasksButton.current?.focus();
+        }} />}
       </div>
       {settingsOpen && <AgentDaemonSettings baseUrl={baseUrl} local={local} />}
     </SidebarInset>

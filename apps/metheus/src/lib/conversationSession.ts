@@ -53,6 +53,7 @@ export interface ConversationTransport {
     desktopSession?: string,
   ) => Promise<void>;
   retry: (botId: string, messageId: number) => Promise<void>;
+  retryTool?: (botId: string, call: string, desktopSession?: string) => Promise<void>;
   chooseDesktopPath?: (kind: DesktopSelectionKind) => Promise<DesktopSelection | null>;
 }
 
@@ -96,8 +97,10 @@ export function applyConversationFrame(feed: ConversationFeed, frame: Conversati
       if (!feed.conversation?.messages.some(message => message.id === reply.id)) {
         feed.replies.set(reply.id, reply);
       }
-      feed.delta = "";
-      feed.error = "";
+      if (!reply.background) {
+        feed.delta = "";
+        feed.error = "";
+      }
       return { needsRefresh: true, changed: true };
     }
     case "error":
@@ -131,7 +134,7 @@ export function selectOrderedMessages(feed: ConversationFeed): AgentMessage[] {
 
 export function selectVisibleTools(feed: ConversationFeed, maxCompleted = 5): ToolProgress[] {
   const tools = [...feed.tools.values()];
-  return tools.filter((tool, index) => tool.status === "running" || index >= tools.length - maxCompleted);
+  return tools.filter((tool, index) => tool.retry || tool.status === "running" || index >= tools.length - maxCompleted);
 }
 
 export function mapToolStatusToTrace(status: ToolProgress["status"]): TraceStatus {
@@ -169,6 +172,7 @@ function createDaemonConversationTransport(): ConversationTransport {
     send: (botId, text, selected, desktopSession) =>
       agentDaemon.send(botId, text, selected, desktopSession),
     retry: (botId, messageId) => agentDaemon.retry(botId, messageId),
+    retryTool: (botId, call, desktopSession) => agentDaemon.retryTool(botId, call, desktopSession),
     ...(desktopTools ? { chooseDesktopPath: kind => desktopTools.choose(kind) } : {}),
   };
 }
@@ -178,10 +182,12 @@ export function useConversationSession(
   feed: ConversationFeed,
   {
     onMissing,
+    onScheduledTasksChanged,
     transport,
     reconnectDelayMs = 1000,
   }: {
     onMissing: (botId: string) => void;
+    onScheduledTasksChanged?: (botId: string) => void;
     transport?: ConversationTransport;
     reconnectDelayMs?: number;
   },
@@ -239,10 +245,12 @@ export function useConversationSession(
             () => {
               if (signal.aborted) return;
               setConnection("connected");
+              onScheduledTasksChanged?.(botId);
               void refresh();
             },
             frame => {
               if (signal.aborted) return;
+              if (frame.event === "scheduled_tasks") onScheduledTasksChanged?.(botId);
               const effect = applyConversationFrame(feed, frame);
               if (effect.needsRefresh) void refresh();
               if (effect.changed) notify();
@@ -270,7 +278,7 @@ export function useConversationSession(
     void refresh();
     void connect();
     return () => controller.abort();
-  }, [activeTransport, botId, feed, notify, onMissing, reconnectDelayMs]);
+  }, [activeTransport, botId, feed, notify, onMissing, onScheduledTasksChanged, reconnectDelayMs]);
 
   const composerDisabled = connection !== "connected" || feed.submitting;
 
@@ -351,6 +359,18 @@ export function useConversationSession(
     }
   }, [activeTransport, botId, feed, notify]);
 
+  const retryTool = useCallback(async (tool: ToolProgress) => {
+    if (connection !== "connected" || !tool.retry || !activeTransport.retryTool) return;
+    feed.failure = "";
+    notify();
+    try {
+      await activeTransport.retryTool(botId, tool.id, tool.retry.desktop ? feed.desktop?.session : undefined);
+    } catch (error) {
+      feed.failure = error instanceof DaemonError ? error.message : "Could not confirm retry. Check Conversation activity.";
+      notify();
+    }
+  }, [activeTransport, botId, connection, feed, notify]);
+
   return {
     bot: feed.conversation?.bot,
     messages: selectOrderedMessages(feed),
@@ -373,5 +393,6 @@ export function useConversationSession(
     clearDesktopPath,
     send,
     retry,
+    retryTool,
   };
 }

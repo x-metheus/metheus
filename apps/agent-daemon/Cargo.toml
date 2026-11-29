@@ -12,6 +12,8 @@ base64 = "0.23"
 bevy_ecs = { version = "=0.20.1", default-features = false }
 bevy_log = "=0.20.1"
 bevy_tasks = { version = "=0.20.1", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+chrono-tz = "0.10"
 fastembed = { version = "=4.9.1", default-features = false }
 futures = "0.3"
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }

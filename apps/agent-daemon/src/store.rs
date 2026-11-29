@@ -3,12 +3,16 @@ mod devices;
 mod events;
 mod observations;
 mod recall_index;
+pub(crate) mod scheduled_tasks;
 mod tools;
 pub(crate) mod work;
 
 pub(crate) use devices::Device;
 pub(crate) use events::ConversationEvent;
-pub(crate) use tools::{ToolProgress, ToolStatus};
+pub(crate) use tools::{
+    SubagentFailure, SubagentInput, SubagentRetry, ToolConfirmation, ToolDestination, ToolInput,
+    ToolOffer, ToolProgress, ToolRetry, ToolStatus,
+};
 
 use std::path::{self, Path};
 use std::sync::{Arc, Mutex};
@@ -89,7 +93,7 @@ pub(crate) enum Admission {
     AttachmentNotFound,
     Unconfigured,
     Accepted {
-        history: Option<RestoredConversation>,
+        history: Option<Box<RestoredConversation>>,
         message_id: i64,
         text: String,
         attachments: Vec<Stored>,
@@ -192,12 +196,15 @@ impl Store {
         tools::initialize(&connection).context("recover Conversation tool progress")?;
         work::initialize(&connection).context("initialize Conversation work storage")?;
         providers::initialize(&connection).context("initialize provider configurations")?;
+        scheduled_tasks::initialize(&connection).context("initialize Scheduled Tasks")?;
         connection
             .execute_batch("COMMIT")
             .context("commit SQLite schema")?;
         let settings = Settings::load(&connection)?;
         work::restart(&mut connection, settings.connection().is_some())
             .context("recover Conversation work")?;
+        scheduled_tasks::restart(&mut connection, chrono::Utc::now())
+            .context("recover Scheduled Tasks")?;
         let user_memory = CurrentMemory::load(&connection)?;
         Ok(Self(
             Arc::new(Mutex::new(Database {
@@ -213,8 +220,12 @@ impl Store {
         self.run(|db| Ok(db.settings.status())).await
     }
 
-    pub(crate) async fn update_settings(&self, update: SettingsUpdate) -> Result<Update> {
-        self.run(move |db| db.settings.update(&mut db.connection, update))
+    pub(crate) async fn update_settings(
+        &self,
+        update: SettingsUpdate,
+        confirmation: crate::settings::SwitchConfirmation,
+    ) -> Result<Update> {
+        self.run(move |db| db.settings.update(&mut db.connection, update, confirmation))
             .await
     }
 
@@ -244,9 +255,14 @@ impl Store {
     pub(crate) async fn mutate_provider(
         &self,
         mutation: Mutation,
+        confirmation: crate::settings::SwitchConfirmation,
     ) -> Result<ProviderStatus, ProviderError> {
-        self.run(move |db| Ok(db.settings.mutate_provider(&mut db.connection, mutation)))
-            .await?
+        self.run(move |db| {
+            Ok(db
+                .settings
+                .mutate_provider(&mut db.connection, mutation, confirmation))
+        })
+        .await?
     }
 
     pub(crate) async fn create_bot(&self, name: String) -> Result<Bot> {
@@ -340,7 +356,7 @@ impl Store {
                         let Some(history) = restore_conversation(&transaction, bot)? else {
                             return Ok(Admission::BotNotFound);
                         };
-                        Some(history)
+                        Some(Box::new(history))
                     }
                     History::Live => None,
                 };
@@ -408,27 +424,14 @@ impl Store {
     ) -> Result<(ConversationEvent, i64)> {
         let committed = self
             .run(move |db| {
-                let role = Role::Assistant;
                 let transaction = db.connection.transaction()?;
-                let id = insert_message(&transaction, bot, role, &text)?;
+                let (event, id) = insert_reply(&transaction, bot, text, ReplyOrigin::Chat)?;
                 if let Some(duties) = duties {
                     transaction.execute(
                         "UPDATE bots SET duties = ?2 WHERE id = ?1",
                         params![bot.as_bytes().as_slice(), duties],
                     )?;
                 }
-                let message = Message {
-                    id,
-                    role,
-                    text,
-                    attachments: Vec::new(),
-                };
-                let event = events::append(
-                    &transaction,
-                    bot,
-                    "committed",
-                    serde_json::to_string(&message)?,
-                )?;
                 work::settle(&transaction, bot, work, "completed")?;
                 transaction.commit()?;
                 Ok((event, id))
@@ -533,6 +536,45 @@ fn load_conversation(
         bot: Bot { id, name, duties },
         messages,
     }))
+}
+
+enum ReplyOrigin {
+    Chat,
+    ScheduledTask,
+    SubagentRetry,
+}
+
+fn insert_reply(
+    db: &Connection,
+    bot: Uuid,
+    text: String,
+    origin: ReplyOrigin,
+) -> Result<(ConversationEvent, i64)> {
+    let role = Role::Assistant;
+    let id = insert_message(db, bot, role, &text)?;
+    let message = Message {
+        id,
+        role,
+        text,
+        attachments: Vec::new(),
+    };
+    #[derive(Serialize)]
+    struct BackgroundReply<'a> {
+        #[serde(flatten)]
+        message: &'a Message,
+        background: bool,
+    }
+    let data = match origin {
+        ReplyOrigin::Chat => serde_json::to_string(&message)?,
+        ReplyOrigin::ScheduledTask | ReplyOrigin::SubagentRetry => {
+            serde_json::to_string(&BackgroundReply {
+                message: &message,
+                background: true,
+            })?
+        }
+    };
+    let event = events::append(db, bot, "committed", data)?;
+    Ok((event, id))
 }
 
 fn insert_message(
