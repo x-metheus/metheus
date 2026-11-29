@@ -5,12 +5,20 @@ import { getShell } from "./shell.ts";
 export interface AgentBot { id: string; name: string; duties: string | null }
 export interface AgentMessage { id: number; role: "user" | "assistant"; text: string; attachments?: AgentAttachment[]; background?: true }
 export interface AgentConversation { bot: AgentBot; messages: AgentMessage[] }
+export type ScheduleRecurrence =
+  | { kind: "daily"; time: string }
+  | { kind: "weekdays"; days: number[]; time: string }
+  | { kind: "monthly"; day: number; time: string }
+  | { kind: "interval"; seconds: number };
+
 export interface ScheduledTask {
   id: string;
   name: string;
   instructions: string;
   timeZone: string;
-  nextOccurrence: number;
+  nextOccurrence: number | null;
+  recurrence?: ScheduleRecurrence | null;
+  enabled?: boolean;
   running: boolean;
 }
 export type WorkStatus = "queued" | "running" | "waiting" | "completed" | "failed" | "interrupted";
@@ -110,6 +118,11 @@ export const agentDaemon = {
     json<ScheduledTask[]>(`${botPath(id)}/scheduled-tasks`, { signal }),
   async cancelScheduledTask(botId: string, taskId: string) {
     await request(`${botPath(botId)}/scheduled-tasks/${encodeURIComponent(taskId)}`, { method: "DELETE" });
+  },
+  async toggleScheduledTask(botId: string, taskId: string, enabled: boolean) {
+    await request(`${botPath(botId)}/scheduled-tasks/${encodeURIComponent(taskId)}`, {
+      method: "PATCH", body: JSON.stringify({ enabled }),
+    });
   },
   attachment: (botId: string, id: string, signal: AbortSignal) => request(attachmentPath(botId, id), { signal }),
   saveAttachment(botId: string, id: string, filename: string) {

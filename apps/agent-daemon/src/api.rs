@@ -421,6 +421,12 @@ pub(crate) enum ConversationCommand {
         id: Uuid,
         reply: oneshot::Sender<Result<bool, ApiError>>,
     },
+    ToggleScheduled {
+        bot: Uuid,
+        id: Uuid,
+        enabled: bool,
+        reply: oneshot::Sender<Result<bool, ApiError>>,
+    },
     StartScheduled {
         bot: Uuid,
         id: Uuid,
@@ -504,6 +510,20 @@ pub(crate) enum ConversationCommand {
     },
 }
 
+fn send_schedule_change(
+    turns: &mpsc::UnboundedSender<AgentCommand>,
+    wake: &Wake,
+    change: Change,
+) -> Result<(), ApiError> {
+    let command = match change {
+        Change::Arm(plan) => AgentCommand::arm_scheduled(plan),
+        Change::Disarm { task, run } => AgentCommand::DisarmScheduled { task, run },
+    };
+    turns.send(command).map_err(|_| UNAVAILABLE)?;
+    wake.wake();
+    Ok(())
+}
+
 pub(crate) async fn run_conversations(
     store: Store,
     turns: mpsc::UnboundedSender<AgentCommand>,
@@ -528,7 +548,7 @@ pub(crate) async fn run_conversations(
     match store.scheduled_plans(None).await {
         Ok(plans) => {
             for plan in plans {
-                if turns.send(AgentCommand::ArmScheduled(plan)).is_err() {
+                if turns.send(AgentCommand::arm_scheduled(plan)).is_err() {
                     return;
                 }
             }
@@ -548,13 +568,9 @@ pub(crate) async fn run_conversations(
                     .await
                     .map_err(store_error)
                     .and_then(|(value, change)| {
-                        let command = match change {
-                            Some(Change::Arm(plan)) => AgentCommand::ArmScheduled(plan),
-                            Some(Change::Cancel(id)) => AgentCommand::CancelScheduled(id),
-                            None => return Ok(value),
-                        };
-                        turns.send(command).map_err(|_| UNAVAILABLE)?;
-                        wake.wake();
+                        if let Some(change) = change {
+                            send_schedule_change(&turns, &wake, change)?;
+                        }
                         Ok(value)
                     });
                 let _ = reply.send(result);
@@ -564,14 +580,33 @@ pub(crate) async fn run_conversations(
                     .cancel_scheduled(bot, id)
                     .await
                     .map_err(store_error)
-                    .and_then(|deleted| {
-                        if deleted {
-                            turns
-                                .send(AgentCommand::CancelScheduled(id))
-                                .map_err(|_| UNAVAILABLE)?;
-                            wake.wake();
+                    .and_then(|change| {
+                        let Some(change) = change else {
+                            return Ok(false);
+                        };
+                        send_schedule_change(&turns, &wake, change)?;
+                        Ok(true)
+                    });
+                let _ = reply.send(result);
+            }
+            ConversationCommand::ToggleScheduled {
+                bot,
+                id,
+                enabled,
+                reply,
+            } => {
+                let result = store
+                    .toggle_scheduled(bot, id, enabled)
+                    .await
+                    .map_err(store_error)
+                    .and_then(|result| {
+                        let Some((_, change)) = result else {
+                            return Ok(false);
+                        };
+                        if let Some(change) = change {
+                            send_schedule_change(&turns, &wake, change)?;
                         }
-                        Ok(deleted)
+                        Ok(true)
                     });
                 let _ = reply.send(result);
             }
@@ -583,19 +618,44 @@ pub(crate) async fn run_conversations(
                 reply,
             } => {
                 let run = store
-                    .start_scheduled(id, deadline, history)
+                    .start_scheduled(bot, id, deadline, history)
                     .await
-                    .map_err(store_error);
+                    .map_err(store_error)
+                    .and_then(|trigger| {
+                        if trigger.next.is_some() {
+                            // Hand off in writer order so a pending edit cannot replace this alarm
+                            // with the occurrence we just consumed.
+                            turns
+                                .send(AgentCommand::ArmScheduled {
+                                    task: id,
+                                    bot,
+                                    deadline: trigger.next,
+                                })
+                                .map_err(|_| UNAVAILABLE)?;
+                            wake.wake();
+                        }
+                        Ok(trigger.run)
+                    });
                 if matches!(&run, Ok(Some(Run { model: Some(_), .. }))) {
                     live.insert(bot);
                 }
                 let _ = reply.send(run);
             }
             ConversationCommand::FinishScheduled { id, text, reply } => {
-                let message = store.finish_scheduled(id, text).await.map_err(store_error);
-                if matches!(message, Ok(Some(_))) {
-                    recall.history_changed();
-                }
+                let message = store
+                    .finish_scheduled(id, text)
+                    .await
+                    .map_err(store_error)
+                    .and_then(|finished| {
+                        let Some(finished) = finished else {
+                            return Ok(None);
+                        };
+                        recall.history_changed();
+                        if let Some(change) = finished.change {
+                            send_schedule_change(&turns, &wake, change)?;
+                        }
+                        Ok(Some(finished.message))
+                    });
                 let _ = reply.send(message);
             }
             ConversationCommand::DeleteBot { bot, reply } => {

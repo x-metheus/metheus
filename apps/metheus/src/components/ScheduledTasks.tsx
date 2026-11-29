@@ -3,7 +3,8 @@ import { CircleAlertIcon, XIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { agentDaemon, DaemonError, type ScheduledTask } from "../lib/agentDaemon.ts";
+import { Switch } from "@/components/ui/switch";
+import { agentDaemon, DaemonError, type ScheduledTask, type ScheduleRecurrence } from "../lib/agentDaemon.ts";
 
 export const scheduledTasksKey = (baseUrl: string, botId: string) => ["scheduled-tasks", baseUrl, botId];
 
@@ -15,8 +16,12 @@ export function ScheduledTasks({ baseUrl, botId, close }: {
   const queryClient = useQueryClient();
   const queryKey = scheduledTasksKey(baseUrl, botId);
   const plans = useQuery({ queryKey, queryFn: ({ signal }) => agentDaemon.scheduledTasks(botId, signal) });
-  const cancellation = useMutation({
-    mutationFn: async (id: string) => {
+  const update = useMutation({
+    mutationFn: async ({ id, enabled }: { id: string; enabled?: boolean }) => {
+      if (enabled !== undefined) {
+        await agentDaemon.toggleScheduledTask(botId, id, enabled);
+        return;
+      }
       try {
         await agentDaemon.cancelScheduledTask(botId, id);
       } catch (cause) {
@@ -35,40 +40,64 @@ export function ScheduledTasks({ baseUrl, botId, close }: {
     </div>
     <div className="min-h-0 flex-1 overflow-auto p-3 sm:p-4">
       {plans.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> Loading tasks…</p>}
-      {(plans.isError || cancellation.isError) && <Alert variant="destructive" className="mb-3">
+      {(plans.isError || update.isError) && <Alert variant="destructive" className="mb-3">
         <CircleAlertIcon />
-        <AlertDescription>{plans.isError ? "Could not load Scheduled Tasks." : "Could not cancel the Scheduled Task."}</AlertDescription>
+        <AlertDescription>{plans.isError ? "Could not load Scheduled Tasks." : "Could not update the Scheduled Task."}</AlertDescription>
       </Alert>}
       {plans.isError && <Button size="sm" variant="outline" onClick={() => void plans.refetch()}>Try again</Button>}
       {plans.data?.length === 0 && <p className="text-sm text-muted-foreground">No scheduled tasks. Ask this Bot in chat to run a task later.</p>}
       {!!plans.data?.length && <ul className="flex flex-col gap-3">
         {plans.data.map(plan => <li key={plan.id} className="flex flex-col items-start gap-1 rounded-md border p-3">
           <h3 className="w-full wrap-break-word text-sm font-medium">{plan.name}</h3>
-          <p className="text-xs text-muted-foreground">{plan.running ? "Running" : "Next occurrence"}</p>
-          <TaskTime plan={plan} />
-          <Button size="sm" variant="outline" className="mt-2" aria-label={`Cancel ${plan.name}`}
-            disabled={cancellation.isPending} onClick={() => cancellation.mutate(plan.id)}>
-            {cancellation.isPending && cancellation.variables === plan.id && <Spinner data-icon="inline-start" />}
+          {plan.recurrence && <p className="text-xs text-muted-foreground">{formatRecurrence(plan.recurrence)}</p>}
+          {plan.running && <p className="text-xs text-muted-foreground">Running</p>}
+          {plan.nextOccurrence === null ? <p className="text-xs text-muted-foreground">{plan.timeZone}</p> : <>
+            {(!plan.running || plan.recurrence) && <p className="text-xs text-muted-foreground">Next occurrence</p>}
+            <TaskTime occurrence={plan.nextOccurrence} zone={plan.timeZone} />
+          </>}
+          {plan.recurrence ? <div className="mt-2 flex w-full items-center justify-between gap-2">
+            <label className="text-xs" htmlFor={`schedule-${plan.id}`}>{plan.enabled ? "Enabled" : "Disabled"}</label>
+            <Switch size="sm" id={`schedule-${plan.id}`} aria-label={`Enable ${plan.name}`}
+              checked={plan.enabled === true} disabled={update.isPending}
+              onCheckedChange={enabled => update.mutate({ id: plan.id, enabled })} />
+          </div> : <Button size="sm" variant="outline" className="mt-2" aria-label={`Cancel ${plan.name}`}
+            disabled={update.isPending} onClick={() => update.mutate({ id: plan.id })}>
+            {update.isPending && update.variables.id === plan.id && <Spinner data-icon="inline-start" />}
             Cancel
-          </Button>
+          </Button>}
         </li>)}
       </ul>}
     </div>
   </aside>;
 }
 
-function TaskTime({ plan }: { plan: ScheduledTask }) {
-  const date = new Date(plan.nextOccurrence * 1000);
+const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+function formatRecurrence(rule: ScheduleRecurrence) {
+  switch (rule.kind) {
+    case "daily": return `Daily at ${rule.time}`;
+    case "weekdays": return `${weekdays.filter((_, index) => rule.days.includes(index + 1)).join(", ")} at ${rule.time}`;
+    case "monthly": return `Day ${rule.day} of the month at ${rule.time}`;
+    case "interval": {
+      const [value, unit] = rule.seconds % 3600 === 0 ? [rule.seconds / 3600, "hour"]
+        : rule.seconds % 60 === 0 ? [rule.seconds / 60, "minute"] : [rule.seconds, "second"];
+      return `Every ${new Intl.NumberFormat(undefined, { style: "unit", unit, unitDisplay: "long" }).format(value)}`;
+    }
+  }
+}
+
+function TaskTime({ occurrence, zone }: { occurrence: number; zone: string }) {
+  const date = new Date(occurrence * 1000);
   let local: string;
   try {
     local = new Intl.DateTimeFormat(undefined, {
-      dateStyle: "medium", timeStyle: "long", timeZone: plan.timeZone,
+      dateStyle: "medium", timeStyle: "long", timeZone: zone,
     }).format(date);
   } catch {
     // Older desktop WebViews can have an older IANA database than the daemon.
     local = date.toUTCString();
   }
   return <time dateTime={date.toISOString()} className="wrap-break-word text-xs">
-    {local}<br /><span className="text-muted-foreground">{plan.timeZone}</span>
+    {local}<br /><span className="text-muted-foreground">{zone}</span>
   </time>;
 }

@@ -1,4 +1,4 @@
-use chrono::{Duration as Span, Utc};
+use chrono::{DateTime, Datelike, Duration as Span, Utc};
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use tokio::time::{Duration, sleep, timeout};
@@ -52,6 +52,21 @@ fn create(evidence: &str, seconds: i64) -> Value {
         "instructions": "Look up the parcel status.", "timeZone": "Etc/UTC",
         "localTime": (Utc::now() + Span::seconds(seconds)).format("%Y-%m-%dT%H:%M:%S").to_string()
     })
+}
+
+fn interval(evidence: &str, seconds: u32) -> Value {
+    json!({"action": "create", "name": "Parcel check", "evidence": evidence,
+        "instructions": "Look up the parcel status.", "timeZone": "Etc/UTC",
+        "recurrence": {"kind": "interval", "seconds": seconds}})
+}
+
+fn occurrence(plan: &Value) -> i64 {
+    (plan["nextOccurrence"].as_f64().unwrap() * 1000.0).round() as i64
+}
+
+async fn wait_for_occurrence(deadline: i64) {
+    let wait = DateTime::from_timestamp_millis(deadline).unwrap() - Utc::now();
+    sleep(wait.to_std().unwrap_or_default()).await;
 }
 
 async fn scheduled_result(stream: &mut ReplyStream) -> Value {
@@ -515,5 +530,333 @@ async fn scheduled_tasks_expire_offline_and_running_work_is_interrupted_on_resta
             .await
             .is_err()
     );
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn recurring_scheduled_task_can_edit_calendar_rules_and_keeps_its_zone() {
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let daemon = Daemon::start(&directory.path().join("calendar.sqlite3"), &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let request = "Check parcels daily at noon in America/New_York.";
+    let (mut stream, call, created) = chat_tool(
+        &daemon,
+        &client,
+        id,
+        &mut provider,
+        request,
+        json!({
+            "action": "create", "name": "Parcel check", "instructions": "Look up parcels.",
+            "timeZone": "America/New_York", "evidence": request,
+            "recurrence": {"kind": "daily", "time": "12:00:00"},
+        }),
+    )
+    .await;
+    let task = &created["plan"]["id"];
+    assert_eq!(created["plan"]["enabled"], true);
+    assert_eq!(created["plan"]["recurrence"]["kind"], "daily");
+    assert!(
+        created["nextLocalOccurrence"]
+            .as_str()
+            .unwrap()
+            .contains("T12:00:00")
+    );
+    chat_reply(call, &mut stream, "Scheduled daily in America/New_York.").await;
+
+    let zone = "Remember Europe/Paris as my default time zone.";
+    let mut stream = ReplyStream::new(daemon.send(&client, id, zone).await);
+    provider
+        .next()
+        .await
+        .tools(&[(
+            "remember-zone",
+            "remember_user_memory",
+            json!({
+                "key": "profile.time_zone", "value": "Europe/Paris", "evidence": zone,
+            }),
+        )])
+        .await;
+    chat_reply(provider.next().await, &mut stream, "Saved Europe/Paris.").await;
+
+    for (request, rule) in [
+        (
+            "Move the parcel check to Mondays and Thursdays at 9:30.",
+            json!({"kind": "weekdays", "days": [1, 4], "time": "09:30:00"}),
+        ),
+        (
+            "Move the parcel check to the 31st of each month at 9:30.",
+            json!({"kind": "monthly", "day": 31, "time": "09:30:00"}),
+        ),
+    ] {
+        let (mut stream, call, edited) = chat_tool(
+            &daemon,
+            &client,
+            id,
+            &mut provider,
+            request,
+            json!({
+                "action": "edit", "id": task, "evidence": request, "recurrence": rule,
+            }),
+        )
+        .await;
+        let plan = &edited["plan"];
+        assert_eq!(plan["recurrence"], rule);
+        assert_eq!(plan["timeZone"], "America/New_York");
+        let local = edited["nextLocalOccurrence"].as_str().unwrap();
+        assert!(local.contains("T09:30:00"));
+        let date = DateTime::parse_from_rfc3339(local).unwrap();
+        if rule["kind"] == "monthly" {
+            assert_eq!(date.day(), 31);
+        } else {
+            assert!([1, 4].contains(&date.weekday().number_from_monday()));
+        }
+        assert_eq!(plans(&daemon, &client, id).await, vec![plan.clone()]);
+        chat_reply(
+            call,
+            &mut stream,
+            "Updated the schedule in America/New_York.",
+        )
+        .await;
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn recurring_scheduled_task_edits_future_runs_and_toggles_from_chat_and_drawer() {
+    const STEP: i64 = 4000;
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let daemon = Daemon::start(&directory.path().join("toggle.sqlite3"), &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut events = daemon.events(&client, id, 0).await;
+    let request = "Check parcels every four seconds in Etc/UTC.";
+    let before = Utc::now().timestamp_millis();
+    let (mut stream, call, created) = chat_tool(
+        &daemon,
+        &client,
+        id,
+        &mut provider,
+        request,
+        interval(request, 4),
+    )
+    .await;
+    let first = occurrence(&created["plan"]);
+    assert!((before..=Utc::now().timestamp_millis()).contains(&(first - STEP)));
+    let task = created["plan"]["id"].as_str().unwrap();
+    chat_reply(call, &mut stream, "Scheduled every four seconds.").await;
+    let active = provider.next().await;
+    assert!(
+        active
+            .last_message()
+            .to_string()
+            .contains("Look up the parcel status.")
+    );
+
+    let edit = "On future parcel checks, inspect the sender.";
+    let (mut stream, call, edited) = chat_tool(
+        &daemon,
+        &client,
+        id,
+        &mut provider,
+        edit,
+        json!({
+            "action": "edit", "id": task, "evidence": edit, "instructions": "Inspect the sender.",
+        }),
+    )
+    .await;
+    assert_eq!(edited["plan"]["running"], true);
+    assert_eq!(occurrence(&edited["plan"]), first + STEP);
+    chat_reply(
+        call,
+        &mut stream,
+        "Updated the instructions for future Runs.",
+    )
+    .await;
+    reply(active, "Original parcel lookup finished.").await;
+    assert!(
+        scheduled_result(&mut events).await["text"]
+            .as_str()
+            .unwrap()
+            .contains("Original parcel lookup finished.")
+    );
+
+    let active = provider.next().await;
+    assert!(
+        active
+            .last_message()
+            .to_string()
+            .contains("Inspect the sender.")
+    );
+    let toggle = |bot: &str, enabled| {
+        client
+            .patch(format!("{}/bots/{bot}/scheduled-tasks/{task}", daemon.url))
+            .json(&json!({"enabled": enabled}))
+    };
+    let other = daemon.create(&client).await;
+    assert_eq!(
+        toggle(bot_id(&other), false).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        toggle(id, false).send().await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    timeout(DEADLINE, active.frames.closed())
+        .await
+        .expect("the active Run stops");
+    let disabled = &plans(&daemon, &client, id).await[0];
+    assert_eq!(disabled["enabled"], false);
+    assert_eq!(disabled["running"], false);
+    assert_eq!(disabled["nextOccurrence"], Value::Null);
+    wait_for_occurrence(first + 2 * STEP + 100).await;
+    assert!(
+        provider.calls.try_recv().is_err(),
+        "disabled occurrence started"
+    );
+
+    let enable = "Enable the parcel check again.";
+    let (mut stream, call, enabled) = chat_tool(
+        &daemon,
+        &client,
+        id,
+        &mut provider,
+        enable,
+        json!({
+            "action": "enable", "id": task, "evidence": enable,
+        }),
+    )
+    .await;
+    let resumed = occurrence(&enabled["plan"]);
+    assert_eq!(resumed, first + 3 * STEP);
+    chat_reply(call, &mut stream, "Enabled the parcel check.").await;
+    let active = provider.next().await;
+    assert!(
+        active
+            .last_message()
+            .to_string()
+            .contains("Inspect the sender.")
+    );
+
+    let disable = "Disable the parcel check.";
+    let (mut stream, call, output) = chat_tool(
+        &daemon,
+        &client,
+        id,
+        &mut provider,
+        disable,
+        json!({
+            "action": "disable", "id": task, "evidence": disable,
+        }),
+    )
+    .await;
+    assert_eq!(output["plan"]["enabled"], false);
+    assert_eq!(output["nextLocalOccurrence"], Value::Null);
+    chat_reply(call, &mut stream, "Disabled the parcel check.").await;
+    timeout(DEADLINE, active.frames.closed())
+        .await
+        .expect("chat also stops the Run");
+    assert_eq!(
+        toggle(id, true).send().await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        occurrence(&plans(&daemon, &client, id).await[0]),
+        resumed + STEP
+    );
+    let history = daemon.read(&client, id).await;
+    assert_eq!(
+        transcript(&history)
+            .iter()
+            .filter(|(_, text)| text.contains("Scheduled task **Parcel check**"))
+            .count(),
+        1
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn recurring_scheduled_task_skips_overlap_and_downtime_then_runs_once_after_restart() {
+    const STEP: i64 = 3000;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("recurring-restart.sqlite3");
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let request = "Check parcels every three seconds in Etc/UTC.";
+    let (mut stream, call, created) = chat_tool(
+        &daemon,
+        &client,
+        id,
+        &mut provider,
+        request,
+        interval(request, 3),
+    )
+    .await;
+    let first = occurrence(&created["plan"]);
+    chat_reply(call, &mut stream, "Scheduled every three seconds.").await;
+    let active = provider.next().await;
+    timeout(DEADLINE, async {
+        loop {
+            let plan = &plans(&daemon, &client, id).await[0];
+            assert_eq!(plan["running"], true);
+            if occurrence(plan) == first + 2 * STEP {
+                break;
+            }
+            sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("the overlapping occurrence advances the schedule");
+    assert!(
+        provider.calls.try_recv().is_err(),
+        "overlapping Run started"
+    );
+    daemon.stop().await;
+    drop(active);
+
+    wait_for_occurrence(first + 2 * STEP + 100).await;
+    let daemon = Daemon::start(&db, &provider).await;
+    // Do not open the Conversation or send another message before the next Run.
+    let restored = &plans(&daemon, &client, id).await[0];
+    assert_eq!(occurrence(restored), first + 3 * STEP);
+    assert_eq!(restored["running"], false);
+    assert!(
+        timeout(Duration::from_millis(250), provider.calls.recv())
+            .await
+            .is_err()
+    );
+    let scheduled = provider.next().await;
+    assert!(Utc::now().timestamp_millis() >= first + 3 * STEP);
+    assert!(
+        scheduled
+            .last_message()
+            .to_string()
+            .contains("Look up the parcel status.")
+    );
+    let mut events = daemon.events(&client, id, 0).await;
+    assert!(
+        scheduled_result(&mut events).await["text"]
+            .as_str()
+            .unwrap()
+            .contains("interrupted")
+    );
+    reply(scheduled, "Parcel found after restart.").await;
+    assert!(
+        scheduled_result(&mut events).await["text"]
+            .as_str()
+            .unwrap()
+            .contains("Parcel found after restart.")
+    );
+    let plan = &plans(&daemon, &client, id).await[0];
+    assert_eq!(occurrence(plan), first + 4 * STEP);
+    assert_eq!(plan["running"], false);
+    assert!(provider.calls.try_recv().is_err());
     daemon.stop().await;
 }

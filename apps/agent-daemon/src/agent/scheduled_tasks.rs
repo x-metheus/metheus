@@ -53,15 +53,18 @@ pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<Conversatio
     app.insert_resource(Writer(outgoing))
         .add_open_tool(
             TOOL,
-            "List this Bot's one-time Scheduled Tasks or create, edit, or cancel one. Create only \
-             for a direct user request to execute work in the future. For relative times call list \
-             first to read localNow in the requested or saved IANA zone. Use the zone the user \
-             explicitly requested, or omit timeZone to use their saved default. If a usable zone \
-             is missing, ask the user. After saving, confirm the name, saved zone and \
-             nextLocalOccurrence. For edit or cancel, list the current plans and ask which one \
-             when the target is ambiguous. Cancelling a plan also stops its active Run. To correct \
-             an active Run, use work_status and redirect_work. Scheduled results are delivered \
-             directly into this Conversation.",
+            "List this Bot's Scheduled Tasks or create, edit, cancel, enable, or disable one. \
+             Create only for a direct user request to execute work in the future. Supply localTime \
+             for a one-time task, or recurrence for a daily, weekdays, monthly, or elapsed interval \
+             schedule. Intervals are measured from creation and first run one interval later. For \
+             relative dates call list first to read localNow in the requested or saved IANA zone. \
+             Use the zone the user explicitly requested, or omit timeZone to keep the plan's zone \
+             or use the saved default for a new task. If a usable zone is missing, ask the user. \
+             After saving, confirm the name, saved zone and nextLocalOccurrence if enabled. \
+             Identify the plan from list and ask when the target is ambiguous. Use cancel for \
+             one-time plans and enable or disable for recurring plans. Cancelling or disabling also \
+             stops the active Run. Edits affect future Runs. To correct an active Run, use \
+             work_status and redirect_work. Results are delivered into this Conversation.",
             ToolOptions::default(),
             manage,
         )
@@ -134,19 +137,17 @@ fn manage(
     ));
 }
 
-pub(super) fn arm(world: &mut World, plan: Plan) {
-    remove_alarm(world, plan.id);
-    world.spawn((
-        WakeAt(SystemTime::from(plan.next_occurrence)),
-        Alarm {
-            id: plan.id,
-            bot: plan.bot,
-            deadline: plan.next_occurrence,
-        },
-    ));
+pub(super) fn arm(world: &mut World, id: Uuid, bot: Uuid, deadline: Option<DateTime<Utc>>) {
+    remove_alarm(world, id);
+    if let Some(deadline) = deadline {
+        world.spawn((
+            WakeAt(SystemTime::from(deadline)),
+            Alarm { id, bot, deadline },
+        ));
+    }
 }
 
-fn remove_alarm(world: &mut World, id: Uuid) {
+pub(super) fn remove_alarm(world: &mut World, id: Uuid) {
     let mut alarms = world.query::<(Entity, &Alarm)>();
     if let Some((entity, _)) = alarms.iter(world).find(|(_, alarm)| alarm.id == id) {
         world.despawn(entity);
@@ -165,16 +166,15 @@ pub(super) fn discard_alarms(world: &mut World, bot: Uuid) {
     }
 }
 
-pub(super) fn stop(world: &mut World, id: Uuid) {
-    remove_alarm(world, id);
-    let wanted = agent_id(id);
+pub(super) fn stop(world: &mut World, run: Uuid) {
+    let wanted = agent_id(run);
     let mut agents = world.query::<(Entity, &AgentId)>();
     if let Some((agent, _)) = agents.iter(world).find(|(_, agent)| **agent == wanted) {
         world.trigger(StopTurn::new(agent));
         return;
     }
     let mut spawns = world.query::<(Entity, &ScheduledSpawn)>();
-    if let Some((request, _)) = spawns.iter(world).find(|(_, request)| request.0 == id) {
+    if let Some((request, _)) = spawns.iter(world).find(|(_, request)| request.0 == run) {
         world.despawn(request);
     }
 }
@@ -197,10 +197,10 @@ pub(super) fn admit(
     result.recv().map_err(|_| UNAVAILABLE)?
 }
 
-pub(super) fn spawn(world: &mut World, root: Entity, plan: Plan, model: Connection) {
+pub(super) fn spawn(world: &mut World, root: Entity, run: Uuid, plan: Plan, model: Connection) {
     let mut request = SpawnSubagent::task(plan.name, plan.instructions);
-    request.id = Some(agent_id(plan.id));
-    world.spawn((request, ForAgent(root), ScheduledSpawn(plan.id), model));
+    request.id = Some(agent_id(run));
+    world.spawn((request, ForAgent(root), ScheduledSpawn(run), model));
 }
 
 fn connect_spawned_run(

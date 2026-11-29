@@ -33,8 +33,15 @@ pub(crate) enum AgentCommand {
     },
     Message(TurnRequest),
     Recover(UserMessageSource),
-    ArmScheduled(Plan),
-    CancelScheduled(Uuid),
+    ArmScheduled {
+        task: Uuid,
+        bot: Uuid,
+        deadline: Option<chrono::DateTime<chrono::Utc>>,
+    },
+    DisarmScheduled {
+        task: Uuid,
+        run: Option<Uuid>,
+    },
     RetryTool(Box<ToolRetry>),
     ReplyCommitted {
         bot: Uuid,
@@ -45,12 +52,20 @@ pub(crate) enum AgentCommand {
 }
 
 impl AgentCommand {
+    pub(crate) fn arm_scheduled(plan: Plan) -> Self {
+        Self::ArmScheduled {
+            task: plan.id,
+            bot: plan.bot,
+            deadline: plan.next_occurrence,
+        }
+    }
+
     fn bot(&self) -> Uuid {
         match self {
             Self::DeleteBot { bot, .. } | Self::ReplyCommitted { bot, .. } => *bot,
             Self::Message(request) => request.bot,
             Self::Recover(source) => source.bot,
-            Self::ArmScheduled(_) | Self::CancelScheduled(_) => {
+            Self::ArmScheduled { .. } | Self::DisarmScheduled { .. } => {
                 unreachable!("schedule controls are applied immediately")
             }
             Self::RetryTool(retry) => retry.bot,
@@ -223,7 +238,8 @@ fn delete_bot(
 }
 
 fn deliver(world: &mut World) {
-    let mut cancelled = Vec::new();
+    let mut stopped = Vec::new();
+    let mut first = HashSet::new();
     world.resource_scope(|world, mut conversations: Mut<Conversations>| {
         let mut deleted = HashSet::new();
         while let Ok(command) = conversations.pending.try_recv() {
@@ -235,11 +251,18 @@ fn deliver(world: &mut World) {
                     }
                     let _ = reply.send(result);
                 }
-                AgentCommand::ArmScheduled(plan) if !deleted.contains(&plan.bot) => {
-                    scheduled_tasks::arm(world, plan)
+                AgentCommand::ArmScheduled {
+                    task,
+                    bot,
+                    deadline,
+                } if !deleted.contains(&bot) => {
+                    scheduled_tasks::arm(world, task, bot, deadline);
                 }
-                AgentCommand::ArmScheduled(_) => {}
-                AgentCommand::CancelScheduled(id) => cancelled.push(id),
+                AgentCommand::ArmScheduled { .. } => {}
+                AgentCommand::DisarmScheduled { task, run } => {
+                    scheduled_tasks::remove_alarm(world, task);
+                    stopped.extend(run);
+                }
                 command => conversations.deferred.push_back(command),
             }
         }
@@ -250,7 +273,6 @@ fn deliver(world: &mut World) {
                 .retain(|command| !deleted.contains(&command.bot()));
         }
         let mut blocked = HashSet::new();
-        let mut first = HashSet::new();
         for _ in 0..conversations.deferred.len() {
             let command = conversations
                 .deferred
@@ -258,8 +280,8 @@ fn deliver(world: &mut World) {
                 .expect("deferred command");
             let request = match command {
                 AgentCommand::DeleteBot { .. }
-                | AgentCommand::ArmScheduled(_)
-                | AgentCommand::CancelScheduled(_) => {
+                | AgentCommand::ArmScheduled { .. }
+                | AgentCommand::DisarmScheduled { .. } => {
                     unreachable!("applied before Inbox delivery")
                 }
                 AgentCommand::Message(request) => {
@@ -392,11 +414,17 @@ fn deliver(world: &mut World) {
                 delivery.insert(stream);
             }
         }
+    });
+    if !stopped.is_empty() {
+        for run in stopped {
+            scheduled_tasks::stop(world, run);
+        }
+        // Rig settles stops through deferred commands. Settlement observers need Conversations.
+        world.flush();
+    }
+    world.resource_scope(|world, mut conversations: Mut<Conversations>| {
         conversations.start_due(world, &mut first);
     });
-    for id in cancelled {
-        scheduled_tasks::stop(world, id);
-    }
 }
 
 impl Conversations {
@@ -483,11 +511,11 @@ impl Conversations {
                 Ok(Some(run)) => {
                     if let Some(model) = run.model {
                         let root = self.root(world, alarm.bot, run.history, model.clone(), first);
-                        scheduled_tasks::spawn(world, root, run.plan, model);
+                        scheduled_tasks::spawn(world, root, run.id, run.plan, model);
                     } else {
                         scheduled_tasks::failed(
                             world,
-                            alarm.id,
+                            run.id,
                             "No model provider is configured on the Agent Daemon.",
                         );
                     }

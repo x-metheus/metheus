@@ -2,7 +2,8 @@ use axum::Json;
 use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{delete, get};
+use serde::Deserialize;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -16,7 +17,7 @@ pub(super) fn routes() -> Router<Daemon> {
         .route("/bots/{bot}/scheduled-tasks", get(list))
         .route(
             "/bots/{bot}/scheduled-tasks/{id}",
-            axum::routing::delete(cancel),
+            delete(cancel).patch(toggle),
         )
 }
 
@@ -44,7 +45,35 @@ async fn cancel(
         .conversations
         .send(ConversationCommand::CancelScheduled { bot, id, reply })
         .map_err(|_| UNAVAILABLE)?;
-    if result.await.map_err(|_| UNAVAILABLE)?? {
+    status(result.await.map_err(|_| UNAVAILABLE)??)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Toggle {
+    enabled: bool,
+}
+
+async fn toggle(
+    State(daemon): State<Daemon>,
+    Path((bot, id)): Path<(Uuid, Uuid)>,
+    Json(Toggle { enabled }): Json<Toggle>,
+) -> Result<StatusCode, ApiError> {
+    let (reply, result) = oneshot::channel();
+    daemon
+        .conversations
+        .send(ConversationCommand::ToggleScheduled {
+            bot,
+            id,
+            enabled,
+            reply,
+        })
+        .map_err(|_| UNAVAILABLE)?;
+    status(result.await.map_err(|_| UNAVAILABLE)??)
+}
+
+fn status(found: bool) -> Result<StatusCode, ApiError> {
+    if found {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError(
