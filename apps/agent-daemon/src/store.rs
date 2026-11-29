@@ -9,7 +9,9 @@ pub(crate) mod work;
 
 pub(crate) use devices::Device;
 pub(crate) use events::ConversationEvent;
-pub(crate) use tools::{ToolProgress, ToolStatus};
+pub(crate) use tools::{
+    ToolConfirmation, ToolDestination, ToolInput, ToolOffer, ToolProgress, ToolRetry, ToolStatus,
+};
 
 use std::path::{self, Path};
 use std::sync::{Arc, Mutex};

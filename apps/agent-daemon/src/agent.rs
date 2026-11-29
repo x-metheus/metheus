@@ -3,7 +3,7 @@ mod observational_memory;
 mod recovery;
 mod redirect;
 mod scheduled_tasks;
-mod tool_progress;
+pub(crate) mod tool_progress;
 mod work_control;
 
 pub(crate) use conversation::{AgentCommand, ReplySink, TurnRequest};

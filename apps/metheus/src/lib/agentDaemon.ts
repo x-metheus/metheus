@@ -15,7 +15,14 @@ export interface ScheduledTask {
 }
 export type WorkStatus = "queued" | "running" | "waiting" | "completed" | "failed" | "interrupted";
 export interface AgentWork { messageId: number; status: WorkStatus; reason?: string }
-export interface ToolProgress { id: string; name: string; status: "running" | "completed" | "failed" | "cancelled" | "interrupted" }
+export interface ToolProgress {
+  id: string;
+  name: string;
+  status: "running" | "completed" | "failed" | "cancelled" | "interrupted";
+  reason?: string;
+  retry?: { desktop: boolean; outcomeUnknown: boolean };
+  retryOf?: string;
+}
 export type Provider = "openai" | "anthropic";
 export interface AgentSettings {
   active: { provider: Provider | "custom"; name?: string; model: string; source: "saved" | "environment" } | null;
@@ -109,6 +116,11 @@ export const agentDaemon = {
     return shell.attachments.save(`${shell.service.baseUrl()}${attachmentPath(botId, id)}`, filename);
   },
   async retry(id: string, messageId: number) { await request(`${botPath(id)}/work/${messageId}/retry`, { method: "POST" }); },
+  async retryTool(id: string, call: string, desktopSession?: string) {
+    await request(`${botPath(id)}/tools/${encodeURIComponent(call)}/retry`, {
+      method: "POST", body: JSON.stringify({ desktopSession }),
+    });
+  },
   settings: () => json<AgentSettings>("/settings"),
   saveSettings: (settings: { provider: Provider; model: string; apiKey?: string }) =>
     json<AgentSettings>("/settings", { method: "PUT", body: JSON.stringify(settings) }),

@@ -34,7 +34,9 @@ use crate::settings::providers::{Error as ProviderError, Mutation, Status as Pro
 use crate::settings::{SettingsStatus, SettingsUpdate, Update};
 use crate::store::scheduled_tasks::{Arguments, Change, Run};
 use crate::store::work::{Report, Retry, Settlement};
-use crate::store::{Admission, Bot, Conversation, History, Store, ToolProgress};
+use crate::store::{
+    Admission, Bot, Conversation, History, Store, ToolConfirmation, ToolInput, ToolProgress,
+};
 
 use pairing::{Access, PairedDevice, Pairing};
 
@@ -63,6 +65,7 @@ pub(crate) fn router(
         )
         .route("/bots/{bot}/messages", post(send_message))
         .route("/bots/{bot}/work/{message}/retry", post(retry_work))
+        .route("/bots/{bot}/tools/{call}/retry", post(retry_tool))
         .route("/bots/{bot}/events", get(events::read))
         .route("/bots/{bot}/attachments/{id}", get(read_attachment))
         .route("/recall/status", get(recall_status))
@@ -367,6 +370,40 @@ async fn retry_work(
     result.await.map_err(|_| UNAVAILABLE)?
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConfirmToolRetry {
+    desktop_session: Option<Uuid>,
+}
+
+async fn retry_tool(
+    State(daemon): State<Daemon>,
+    Path((bot, call)): Path<(Uuid, Uuid)>,
+    device: Option<Extension<PairedDevice>>,
+    input: Option<Json<ConfirmToolRetry>>,
+) -> Result<StatusCode, ApiError> {
+    let desktop = if let Some(session) = input.and_then(|Json(input)| input.desktop_session) {
+        Some(
+            device
+                .and_then(|Extension(device)| daemon.desktops.target(device.0, session))
+                .ok_or(desktop::UNAVAILABLE)?,
+        )
+    } else {
+        None
+    };
+    let (reply, result) = oneshot::channel();
+    daemon
+        .conversations
+        .send(ConversationCommand::RetryTool {
+            bot,
+            call,
+            desktop,
+            reply,
+        })
+        .map_err(|_| UNAVAILABLE)?;
+    result.await.map_err(|_| UNAVAILABLE)?
+}
+
 pub(crate) enum ConversationCommand {
     ManageScheduled {
         bot: Uuid,
@@ -434,6 +471,14 @@ pub(crate) enum ConversationCommand {
     Tool {
         bot: Uuid,
         event: ToolProgress,
+        input: Option<ToolInput>,
+        committed: Option<std::sync::mpsc::SyncSender<bool>>,
+    },
+    RetryTool {
+        bot: Uuid,
+        call: Uuid,
+        desktop: Option<Target>,
+        reply: oneshot::Sender<Result<StatusCode, ApiError>>,
     },
     Event {
         bot: Uuid,
@@ -664,8 +709,51 @@ pub(crate) async fn run_conversations(
                 };
                 let _ = accepted.send(admission);
             }
-            ConversationCommand::Tool { bot, event } => {
-                let _ = store.record_tool(bot, event).await.map_err(store_error);
+            ConversationCommand::Tool {
+                bot,
+                event,
+                input,
+                committed,
+            } => {
+                let stored = store
+                    .record_tool(bot, event, input)
+                    .await
+                    .map_err(store_error);
+                if let Some(committed) = committed {
+                    let _ = committed.send(matches!(stored, Ok(true)));
+                }
+            }
+            ConversationCommand::RetryTool {
+                bot,
+                call,
+                desktop,
+                reply,
+            } => {
+                let result = match store.confirm_tool_retry(bot, call, desktop).await {
+                    Ok(ToolConfirmation::Accepted(retry)) => turns
+                        .send(AgentCommand::RetryTool(retry))
+                        .map_err(|_| UNAVAILABLE)
+                        .map(|()| {
+                            wake.wake();
+                            StatusCode::ACCEPTED
+                        }),
+                    Ok(ToolConfirmation::DesktopRequired) => Err(ApiError(
+                        StatusCode::CONFLICT,
+                        Problem::new(
+                            "retry_desktop_required",
+                            "Select the original workspace on the same paired desktop before retrying.",
+                        ),
+                    )),
+                    Ok(ToolConfirmation::Unavailable) => Err(ApiError(
+                        StatusCode::CONFLICT,
+                        Problem::new(
+                            "tool_retry_unavailable",
+                            "This tool call has no available retry confirmation.",
+                        ),
+                    )),
+                    Err(error) => Err(store_error(error)),
+                };
+                let _ = reply.send(result);
             }
             ConversationCommand::Event {
                 bot,

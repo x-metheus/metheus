@@ -1,28 +1,186 @@
-//! Forward the owning Bot's Rig tool lifecycle without tool request or result data.
+//! Journal tool attempts and dispatch user-confirmed retries through Rig.
 
 use std::collections::HashMap;
+use std::sync::mpsc as sync;
 
+use rig_basics::subagents::{MESSAGE, TASK, WAIT};
 use rig_core::effect::{Answered, Disposition, EffectId};
+use rig_core::error::ErrorKind;
+use rig_core::message::ToolCall;
+use rig_core::tool::ToolErrorKind;
 use rig_harness::prelude::*;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use super::conversation::BotAgent;
+use super::conversation::{BotAgent, ConversationTools, TurnDelivery, UserMessageSource};
 use crate::api::ConversationCommand;
-use crate::store::{ToolProgress, ToolStatus};
+use crate::desktop_tools::Target;
+use crate::host_tools::{NAMES, WorkspaceRoot};
+use crate::store::{ToolDestination, ToolInput, ToolOffer, ToolProgress, ToolRetry, ToolStatus};
+
+struct Attempt {
+    bot: Uuid,
+    event: ToolProgress,
+    offer: Option<ToolOffer>,
+    retry: Option<ActiveRetry>,
+}
+
+struct ActiveRetry {
+    call: Entity,
+    temporary_agent: Option<Entity>,
+}
 
 #[derive(Resource)]
 pub(super) struct Progress {
     outgoing: mpsc::UnboundedSender<ConversationCommand>,
-    active: HashMap<EffectId, (Uuid, ToolProgress)>,
+    active: HashMap<EffectId, Attempt>,
 }
+
+/// Recall retains the original upper bound on the searchable message history.
+#[derive(Component)]
+pub(crate) struct RetryRecall {
+    pub(crate) bot: Uuid,
+    pub(crate) through: i64,
+}
+
+const RETRY_GUIDANCE: &str = "If the user asks to retry a failed tool call, ask them to select and \
+    confirm that call in Tool activity. If their request could refer to multiple calls, ask which \
+    call they mean. Wait for explicit confirmation through Tool activity before repeating the call.";
 
 pub(super) fn add(app: &mut App, outgoing: mpsc::UnboundedSender<ConversationCommand>) {
     app.insert_resource(Progress {
         outgoing,
         active: HashMap::new(),
     })
-    .add_observer(started);
+    .add_observer(started)
+    .add_observer(|added: On<Add<BotAgent>>, mut commands: Commands| {
+        commands.spawn((
+            PromptSection::new(
+                PromptSection::ORDER_ROLE + 3,
+                "tool_retries",
+                RETRY_GUIDANCE,
+            ),
+            SectionOf(added.entity),
+        ));
+    })
+    .add_systems(AgentPass, journal.in_set(GateSystems::After));
+}
+
+fn owning_bot(
+    mut agent: Entity,
+    agents: &Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
+) -> Option<Uuid> {
+    loop {
+        match agents.get(agent).ok()? {
+            (Some(bot), _) => return Some(bot.0),
+            (None, Some(parent)) => agent = parent.parent(),
+            _ => return None,
+        }
+    }
+}
+
+fn running(request: &ToolRequest) -> ToolProgress {
+    ToolProgress {
+        id: Uuid::new_v4(),
+        name: request.call.function.name.to_string(),
+        status: ToolStatus::Running,
+        reason: None,
+        retry: None,
+        retry_of: None,
+    }
+}
+
+type JournalCalls<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static Effect,
+        &'static ForAgent,
+        &'static ToolRequest,
+        Option<&'static Footprint>,
+        Option<&'static Target>,
+        Option<&'static UserMessageSource>,
+        Option<&'static CallOf>,
+    ),
+    (With<Admitted>, Without<Started>, Without<Settled>),
+>;
+
+fn journal(
+    calls: JournalCalls,
+    agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
+    deliveries: Query<&TurnDelivery>,
+    access: Query<&ToolAccess>,
+    tools: Res<ConversationTools>,
+    mut progress: ResMut<Progress>,
+    mut commands: Commands,
+) {
+    for (entity, effect, &ForAgent(agent), request, footprint, target, source, turn) in &calls {
+        let name = request.call.function.name.as_str();
+        // Delegation and turn-scoped controls keep their own lifecycle and authorization.
+        if progress.active.contains_key(&effect.id())
+            || matches!(
+                name,
+                TASK | MESSAGE
+                    | WAIT
+                    | super::redirect::REDIRECT_WORK
+                    | crate::duties::SET_DUTIES
+                    | "stop_work"
+                    | "work_status"
+            )
+            || !tools.shared.contains(&name) && !tools.root_only.contains(&name)
+            || request.call.function.invalid_arguments.is_some()
+            || !access.get(agent).is_ok_and(|access| access.allows(name))
+        {
+            continue;
+        }
+        let Some(bot) = owning_bot(agent, &agents) else {
+            continue;
+        };
+        let destination = match (target, NAMES.contains(&name)) {
+            (Some(Target::Connected { device, .. }), true) => ToolDestination::Desktop(*device),
+            (Some(Target::Unavailable), true) => continue,
+            _ => ToolDestination::Daemon,
+        };
+        let recall_through = (name == crate::recall::TOOL_NAME).then(|| {
+            turn.and_then(|turn| deliveries.get(turn.0).ok())
+                .and_then(TurnDelivery::first_user)
+                .map_or(i64::MAX, |user| user.message_id - 1)
+        });
+        let input = ToolInput {
+            function: request.call.function.clone(),
+            destination,
+            source: source.map(|source| source.message_id),
+            recall_through,
+            may_change_external_state: footprint.is_none_or(|footprint| !footprint.0.reads_only()),
+        };
+        let event = running(request);
+        let attempt = Attempt {
+            bot,
+            event: event.clone(),
+            offer: Some(input.offer(true)),
+            retry: None,
+        };
+        let (committed, result) = sync::sync_channel(1);
+        if progress
+            .outgoing
+            .send(ConversationCommand::Tool {
+                bot,
+                event,
+                input: Some(input),
+                committed: Some(committed),
+            })
+            .is_err()
+            || !result.recv().unwrap_or(false)
+        {
+            commands
+                .entity(entity)
+                .try_insert_if_new(Outcome::refused("tool call could not be stored"));
+            commands.write_message(rig_harness::AppExit::error());
+            return;
+        }
+        progress.active.insert(effect.id(), attempt);
+    }
 }
 
 fn started(
@@ -31,45 +189,201 @@ fn started(
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     mut progress: ResMut<Progress>,
 ) {
-    let Ok((effect, &ForAgent(mut agent), request)) = calls.get(started.entity) else {
+    let Ok((effect, &ForAgent(agent), request)) = calls.get(started.entity) else {
         return;
     };
-    let bot = loop {
-        match agents.get(agent) {
-            Ok((Some(bot), _)) => break bot.0,
-            Ok((None, Some(parent))) => agent = parent.parent(),
-            _ => return,
-        }
+    if progress.active.contains_key(&effect.id()) {
+        return;
+    }
+    let Some(bot) = owning_bot(agent, &agents) else {
+        return;
     };
-    let event = ToolProgress {
-        id: Uuid::new_v4(),
-        name: request.call.function.name.to_string(),
-        status: ToolStatus::Running,
-    };
+    let event = running(request);
     let _ = progress.outgoing.send(ConversationCommand::Tool {
         bot,
         event: event.clone(),
+        input: None,
+        committed: None,
     });
-    progress.active.insert(effect.id(), (bot, event));
+    progress.active.insert(
+        effect.id(),
+        Attempt {
+            bot,
+            event,
+            offer: None,
+            retry: None,
+        },
+    );
 }
 
-pub(super) fn settled(mut records: MessageReader<EffectRecorded>, mut progress: ResMut<Progress>) {
+pub(super) fn dispatch(world: &mut World, retry: ToolRetry, root: Option<Entity>) {
+    let ToolRetry {
+        bot,
+        mut event,
+        input,
+        desktop,
+    } = retry;
+    let name = input.function.name.as_str();
+    let tools = world.resource::<ConversationTools>();
+    let allowed = (tools.shared.contains(&name) || tools.root_only.contains(&name))
+        && root.is_none_or(|root| {
+            world
+                .get::<ToolAccess>(root)
+                .is_some_and(|access| access.allows(name))
+        });
+    if !allowed {
+        event.status = ToolStatus::Failed;
+        event.reason = Some("This Bot no longer has access to the tool.".to_owned());
+        let _ = world
+            .resource::<Progress>()
+            .outgoing
+            .send(ConversationCommand::Tool {
+                bot,
+                event,
+                input: None,
+                committed: None,
+            });
+        return;
+    }
+    let offer = input.offer(true);
+    // A tool without a CallOf runs through normal Prepare and Gate without continuing a model turn.
+    let agent = root.unwrap_or_else(|| {
+        let work_dir = world
+            .get_resource::<WorkspaceRoot>()
+            .map(|workspace| WorkDir(workspace.0.clone()));
+        let mut agent = world.spawn((
+            AgentId(format!("tool-retry:{}", event.id)),
+            ToolAccess::only([name]),
+        ));
+        if let Some(dir) = work_dir {
+            agent.insert(dir);
+        }
+        agent.id()
+    });
+    let mut call = world.spawn((
+        ToolRequest {
+            call: ToolCall::from_wire("", input.function),
+        },
+        ForAgent(agent),
+    ));
+    if let Some(target) = desktop {
+        call.insert(target);
+    }
+    if let Some(message_id) = input.source {
+        call.insert(UserMessageSource { bot, message_id });
+    }
+    if let Some(through) = input.recall_through {
+        call.insert(RetryRecall { bot, through });
+    }
+    let effect = call
+        .get::<Effect>()
+        .expect("ToolRequest requires Effect")
+        .id();
+    let retry = ActiveRetry {
+        call: call.id(),
+        temporary_agent: root.is_none().then_some(agent),
+    };
+    world.resource_mut::<Progress>().active.insert(
+        effect,
+        Attempt {
+            bot,
+            event,
+            offer: Some(offer),
+            retry: Some(retry),
+        },
+    );
+}
+
+pub(super) fn discard_bot(world: &mut World, bot: Uuid) {
+    let agents: Vec<_> = world
+        .resource::<Progress>()
+        .active
+        .values()
+        .filter(|attempt| attempt.bot == bot)
+        .filter_map(|attempt| attempt.retry.as_ref()?.temporary_agent)
+        .collect();
+    for agent in agents {
+        world.despawn(agent);
+    }
+}
+
+pub(super) fn settled(
+    mut records: MessageReader<EffectRecorded>,
+    mut progress: ResMut<Progress>,
+    mut commands: Commands,
+) {
     for EffectRecorded(record) in records.read() {
-        let Some((bot, mut event)) = progress.active.remove(&record.id) else {
+        let Some(Attempt {
+            bot,
+            mut event,
+            offer,
+            retry,
+        }) = progress.active.remove(&record.id)
+        else {
             continue;
         };
-        event.status = match record.disposition {
-            Disposition::Cancelled
-            | Disposition::Superseded
-            | Disposition::AnsweredWhileRunning => ToolStatus::Cancelled,
-            _ => match record.reviewed.as_ref().unwrap_or(&record.outcome) {
-                Ok(Answered::ToolResult { result }) if result.is_skipped() => ToolStatus::Cancelled,
-                Ok(Answered::ToolResult { result }) if result.is_success() => ToolStatus::Completed,
-                _ => ToolStatus::Failed,
-            },
-        };
-        let _ = progress
-            .outgoing
-            .send(ConversationCommand::Tool { bot, event });
+        if let Some(retry) = retry {
+            commands
+                .entity(retry.temporary_agent.unwrap_or(retry.call))
+                .try_despawn();
+        }
+        let outcome = record.reviewed.as_ref().unwrap_or(&record.outcome);
+        if matches!(
+            record.disposition,
+            Disposition::Cancelled | Disposition::Superseded | Disposition::AnsweredWhileRunning
+        ) {
+            event.status = ToolStatus::Cancelled;
+        } else {
+            let failure = match outcome {
+                Ok(Answered::ToolResult { result }) if result.is_skipped() => {
+                    event.status = ToolStatus::Cancelled;
+                    None
+                }
+                Ok(Answered::ToolResult { result }) if result.is_success() => {
+                    event.status = ToolStatus::Completed;
+                    if event.name == "shell" {
+                        result
+                            .output()
+                            .as_text()
+                            .and_then(|text| rig_harness::rig_tools::split_status(text).1)
+                            .filter(|status| *status != "[exit code 0]")
+                            .map(|status| (status.to_owned(), true))
+                    } else {
+                        None
+                    }
+                }
+                Ok(Answered::ToolResult { result }) => {
+                    let reason = result
+                        .output()
+                        .as_text()
+                        .unwrap_or("The tool returned an error.");
+                    let dispatched =
+                        !result.is_refused() && !result.is_error_kind(ToolErrorKind::InvalidArgs);
+                    Some((reason.chars().take(300).collect(), dispatched))
+                }
+                Err(report) => {
+                    let reason = match report.kind {
+                        ErrorKind::Tool(kind) => kind.as_str(),
+                        other => other.code(),
+                    };
+                    Some((format!("The tool failed ({reason})."), true))
+                }
+                _ => Some(("The tool returned an unexpected result.".to_owned(), true)),
+            };
+            if let Some((reason, dispatched)) = failure {
+                event.status = ToolStatus::Failed;
+                event.reason = Some(reason);
+                event.retry = offer.map(|mut offer| {
+                    offer.outcome_unknown &= dispatched && record.disposition == Disposition::Ran;
+                    offer
+                });
+            }
+        }
+        let _ = progress.outgoing.send(ConversationCommand::Tool {
+            bot,
+            event,
+            input: None,
+            committed: None,
+        });
     }
 }

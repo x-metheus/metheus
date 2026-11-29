@@ -22,6 +22,7 @@ use tokio::sync::{Mutex, Notify};
 use uuid::Uuid;
 
 use crate::agent::conversation::{BotAgent, ConversationTools, TurnDelivery};
+use crate::agent::tool_progress::RetryRecall;
 use crate::recall_assets::{self, ModelLocation};
 use crate::store::{Role, Store};
 
@@ -259,23 +260,31 @@ pub(crate) fn register(app: &mut App) {
 fn recall_called(
     called: On<ToolCalled<RecallArgs>>,
     bots: Query<&BotAgent>,
-    calls: Query<&CallOf>,
+    (calls, retries): (Query<&CallOf>, Query<&RetryRecall>),
     deliveries: Query<&TurnDelivery>,
     recall: Res<Recall>,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
-    let scope = bots.get(called.agent).map(|&BotAgent(bot_id)| {
-        let from = calls
-            .get(called.call)
-            .ok()
-            .and_then(|&CallOf(turn)| deliveries.get(turn).ok())
-            .and_then(TurnDelivery::first_user);
-        RecallScope {
-            bot_id,
-            through: from.map_or(i64::MAX, |user| user.message_id - 1),
-        }
-    });
+    let scope = retries
+        .get(called.call)
+        .map(|retry| RecallScope {
+            bot_id: retry.bot,
+            through: retry.through,
+        })
+        .or_else(|_| {
+            bots.get(called.agent).map(|&BotAgent(bot_id)| {
+                let from = calls
+                    .get(called.call)
+                    .ok()
+                    .and_then(|&CallOf(turn)| deliveries.get(turn).ok())
+                    .and_then(TurnDelivery::first_user);
+                RecallScope {
+                    bot_id,
+                    through: from.map_or(i64::MAX, |user| user.message_id - 1),
+                }
+            })
+        });
     let recall = recall.clone();
     let query = called.args.query.clone();
     let lookup = called.args.scope;

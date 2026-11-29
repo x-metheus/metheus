@@ -29,6 +29,145 @@ pub(super) async fn start(directory: &Path, provider: &Provider) -> (Daemon, Pat
     (Daemon::launch(command).await, work)
 }
 
+pub(super) async fn next_tool_event(events: &mut ReplyStream) -> Value {
+    tokio::time::timeout(super::DEADLINE, async {
+        loop {
+            let (name, value) = events.next().await.expect("Conversation stream stays open");
+            if name == "tool" {
+                return value;
+            }
+        }
+    })
+    .await
+    .expect("Conversation publishes tool activity")
+}
+
+#[tokio::test]
+async fn tool_retry_replays_only_the_confirmed_call_after_daemon_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, work) = start(directory.path(), &provider).await;
+    let client = http_client();
+    let bot = create_bot(&daemon, &client).await;
+    let id = bot_id(&bot);
+    let other = create_bot(&daemon, &client).await;
+    let mut reply = send(&daemon, &client, &bot, "Update the calibration files.").await;
+    let first = provider.next().await;
+    let guidance = first.body["messages"][0]["content"][0]["text"]
+        .as_str()
+        .expect("provider receives Bot guidance");
+    assert!(guidance.contains("ask which call they mean"), "{guidance}");
+    first
+        .tools(&[
+            (
+                "write_sibling",
+                "write",
+                json!({"path": "sibling.txt", "content": "original write"}),
+            ),
+            (
+                "edit_selected",
+                "edit",
+                json!({"path": "selected.txt", "edits": [{"old_text": "old", "new_text": "new"}]}),
+            ),
+            (
+                "edit_other",
+                "edit",
+                json!({"path": "other.txt", "edits": [{"old_text": "old", "new_text": "new"}]}),
+            ),
+        ])
+        .await;
+    let continued = provider.next().await;
+    chat_reply(
+        continued,
+        &mut reply,
+        "Some calibration files were unavailable.",
+    )
+    .await;
+    assert_eq!(
+        fs::read_to_string(work.join("sibling.txt")).unwrap(),
+        "original write"
+    );
+    daemon.stop().await;
+
+    for name in ["selected.txt", "other.txt"] {
+        fs::write(work.join(name), "old").unwrap();
+    }
+    fs::write(work.join("sibling.txt"), "keep me").unwrap();
+    let db = directory.path().join("conversation.sqlite3");
+    let mut command = settings_command(&db, &provider);
+    command.env("OMARCHY_AGENT_WORK_DIR", &work);
+    // A direct retry is independent of the provider configuration and never starts a chat Turn.
+    let daemon = Daemon::launch(command).await;
+    let mut events = daemon.events(&client, id, 0).await;
+    let mut failures = Vec::new();
+    let mut successful = None;
+    while failures.len() < 2 || successful.is_none() {
+        let event = next_tool_event(&mut events).await;
+        match event["status"].as_str().unwrap() {
+            "failed" => failures.push(event),
+            "completed" => successful = Some(event),
+            _ => {}
+        }
+    }
+    let selected = failures
+        .iter()
+        .find(|event| {
+            event["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("selected.txt"))
+        })
+        .expect("the replayed failure identifies the selected file");
+    assert_eq!(selected["retry"]["outcomeUnknown"], true);
+    assert!(
+        !selected.to_string().contains("old_text"),
+        "tool inputs stay out of Conversation events"
+    );
+    assert!(failures.iter().all(|event| event["retry"].is_object()));
+    let call = selected["id"].as_str().unwrap();
+    let confirm = |bot: &str, call: &str| {
+        client
+            .post(format!("{}/bots/{bot}/tools/{call}/retry", daemon.url))
+            .bearer_auth(SETTINGS_TOKEN)
+            .send()
+    };
+    assert_eq!(
+        confirm(bot_id(&other), call).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    let completed = successful.unwrap();
+    assert_eq!(
+        confirm(id, completed["id"].as_str().unwrap())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let (first, duplicate) = tokio::join!(confirm(id, call), confirm(id, call));
+    let mut statuses = [first.unwrap().status(), duplicate.unwrap().status()];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::ACCEPTED, StatusCode::CONFLICT]);
+    let consumed = next_tool_event(&mut events).await;
+    assert_eq!(consumed["id"], call);
+    assert!(consumed.get("retry").is_none());
+    let running = next_tool_event(&mut events).await;
+    assert_eq!(running["retryOf"], call);
+    assert_eq!(running["status"], "running");
+    let completed = next_tool_event(&mut events).await;
+    assert_eq!(completed["id"], running["id"]);
+    assert_eq!(completed["status"], "completed", "{completed}");
+    assert_eq!(
+        fs::read_to_string(work.join("selected.txt")).unwrap(),
+        "new"
+    );
+    assert_eq!(fs::read_to_string(work.join("other.txt")).unwrap(), "old");
+    assert_eq!(
+        fs::read_to_string(work.join("sibling.txt")).unwrap(),
+        "keep me"
+    );
+    assert!(provider.calls.try_recv().is_err());
+    daemon.stop().await;
+}
+
 async fn create_bot(daemon: &Daemon, client: &Client) -> Value {
     let created = client
         .post(format!("{}/bots", daemon.url))

@@ -18,7 +18,7 @@ use crate::desktop_tools::Target;
 use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
 use crate::store::{
-    Admission, History, RestoredConversation, Role, scheduled_tasks::Plan, work::Settlement,
+    Admission, History, RestoredConversation, Role, ToolRetry, scheduled_tasks::Plan, work::Settlement,
 };
 
 const DELEGATION_GUIDANCE: &str = "\n\nWhen you delegate independent work, acknowledge what is \
@@ -34,6 +34,7 @@ pub(crate) enum AgentCommand {
     Recover(UserMessageSource),
     ArmScheduled(Plan),
     CancelScheduled(Uuid),
+    RetryTool(Box<ToolRetry>),
     ReplyCommitted {
         bot: Uuid,
         entry: Option<MessageId>,
@@ -51,6 +52,7 @@ impl AgentCommand {
             Self::ArmScheduled(_) | Self::CancelScheduled(_) => {
                 unreachable!("schedule controls are applied immediately")
             }
+            Self::RetryTool(retry) => retry.bot,
         }
     }
 }
@@ -214,6 +216,7 @@ fn delete_bot(
         world.despawn(root);
     }
     scheduled_tasks::discard_alarms(world, bot);
+    super::tool_progress::discard_bot(world, bot);
     world.resource_mut::<Journal>().discard_bot(bot);
     Ok(true)
 }
@@ -321,6 +324,11 @@ fn deliver(world: &mut World) {
                             return;
                         }
                     }
+                }
+                AgentCommand::RetryTool(retry) => {
+                    let root = conversations.roots.get(&retry.bot).copied();
+                    super::tool_progress::dispatch(world, *retry, root);
+                    continue;
                 }
                 AgentCommand::ReplyCommitted {
                     bot,

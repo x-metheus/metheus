@@ -1,6 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
 import { ArrowUpIcon, BotIcon, CheckIcon, CircleAlertIcon, ClockIcon, FileIcon, FileTextIcon, FolderOpenIcon, ImageIcon, PaperclipIcon, RefreshCwIcon, ServerIcon, WrenchIcon, XIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
@@ -46,6 +47,7 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
   const picker = useRef<HTMLInputElement>(null);
   const { messages, delta, visibleTools, connection, composerDisabled, attachments, desktop } = session;
   const working = [...session.work.values()].some(work => work.status === "running");
+  const retryCount = visibleTools.filter(tool => tool.retry).length;
   const readyForMessage = !composerDisabled && session.draft.trim().length > 0;
   const duties = session.bot ? session.bot.duties : bot.duties;
   const DesktopIcon = desktop?.kind === "directory" ? FolderOpenIcon : FileIcon;
@@ -96,7 +98,11 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
               </MessageScrollerItem>;
             })}
             {visibleTools.length > 0 && <MessageScrollerItem messageId="tool-activity">
-              <Trace aria-label="Tool activity">{visibleTools.map(tool => <ToolActivity key={tool.id} tool={tool} />)}</Trace>
+              <Trace aria-label="Tool activity">
+                {retryCount > 1 && <p className="text-sm text-muted-foreground">Which tool call would you like to retry?</p>}
+                {visibleTools.map(tool => <ToolActivity key={tool.id} tool={tool} desktopName={desktop?.name}
+                  disabled={connection !== "connected"} retry={() => session.retryTool(tool)} />)}
+              </Trace>
             </MessageScrollerItem>}
             {(delta || working) && <MessageScrollerItem messageId="streaming-reply" className="flex flex-col gap-2">
               {delta && <ConversationMessage role="assistant" text={delta} />}
@@ -204,12 +210,50 @@ function WorkNotice({ work, retry }: { work: AgentWork; retry: () => void }) {
   </Marker>;
 }
 
-function ToolActivity({ tool }: { tool: ToolProgress }) {
+function ToolActivity({ tool, desktopName, disabled, retry }: {
+  tool: ToolProgress;
+  desktopName: string | undefined;
+  disabled: boolean;
+  retry: () => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [sending, setSending] = useState(false);
+  const cancel = useRef<HTMLButtonElement>(null);
   const status = mapToolStatusToTrace(tool.status);
   const Icon = tool.status === "completed" ? CheckIcon : status === "error" ? CircleAlertIcon : WrenchIcon;
-  return <TraceLine {...(status ? { status } : {})}>
-    <TraceIcon>{status === "running" ? <Spinner /> : <Icon />}</TraceIcon>
-    <TraceTitle title={tool.name}>{tool.name}</TraceTitle>
-    <TraceDescription>{toolLabel[tool.status]}</TraceDescription>
-  </TraceLine>;
+  const label = `${tool.name} (${tool.id.slice(0, 8)})`;
+  return <div className="flex max-w-full flex-col gap-1">
+    <div className="flex flex-wrap items-center gap-2">
+      <TraceLine {...(status ? { status } : {})}>
+        <TraceIcon>{status === "running" ? <Spinner /> : <Icon />}</TraceIcon>
+        <TraceTitle title={tool.name}>{tool.retryOf ? `Retry of ${tool.name}` : tool.name}</TraceTitle>
+        <TraceDescription>{toolLabel[tool.status]}{tool.retry ? ` · ${tool.id.slice(0, 8)}` : ""}</TraceDescription>
+      </TraceLine>
+      {tool.retry && <AlertDialog open={open} onOpenChange={setOpen}>
+        <AlertDialogTrigger render={<Button size="xs" variant="outline" disabled={disabled || sending} />}
+          aria-label={`Retry ${label}`}>Retry</AlertDialogTrigger>
+        <AlertDialogContent initialFocus={cancel}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Retry {label}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This runs the selected call again with its original inputs.
+              {tool.retry.outcomeUnknown && " The previous call may have already changed something outside the Conversation. Retrying may repeat those changes."}
+              {tool.retry.desktop && (desktopName
+                ? ` Confirm that ${desktopName} is the original workspace. The paired desktop will ask for approval again.`
+                : " Select the original workspace from the composer on the same paired desktop to retry this call.")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <Button ref={cancel} variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button disabled={disabled || sending || (tool.retry.desktop && !desktopName)} onClick={async () => {
+              setOpen(false);
+              setSending(true);
+              try { await retry(); } finally { setSending(false); }
+            }}>Confirm retry</Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>}
+    </div>
+    {tool.reason && <p className="wrap-break-word pl-6 text-sm text-muted-foreground">{tool.reason}</p>}
+  </div>;
 }
