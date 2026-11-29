@@ -794,10 +794,36 @@ impl Registry {
             return Err(RECONNECT);
         }
         let multiple = entries.len() > 1;
+        let request = match source.filter(|_| multiple) {
+            Some(source) => self.0.store.user_message_text(source).await?,
+            None => None,
+        };
+        let request = request.map(|text| text.to_lowercase());
+        let named_in_request = |entry: &Entry| {
+            request.as_deref().is_some_and(|text| {
+                entry
+                    .configuration
+                    .account
+                    .as_deref()
+                    .is_some_and(|account| names_account(text, account))
+                    || entry
+                        .configuration
+                        .identity
+                        .as_ref()
+                        .is_some_and(|identity| {
+                            identity
+                                .selectors()
+                                .into_iter()
+                                .any(|name| names_account(text, name))
+                        })
+            })
+        };
+        let use_named = account.is_none() && entries.iter().any(named_in_request);
         let mut candidates = entries.into_iter().filter(|entry| {
             entry.belongs_to(app)
                 && match account {
                     Some(account) => entry.matches_account(account),
+                    None if use_named => named_in_request(entry),
                     None => self.official_status(entry) == Status::Connected,
                 }
         });
@@ -814,14 +840,13 @@ impl Registry {
                 RECONNECT
             });
         }
-        if multiple && let Some(account) = account {
-            let Some(source) = source else {
-                return Err(AMBIGUOUS);
-            };
-            let request = self.0.store.user_message_text(source).await?;
-            if !request.is_some_and(|text| names_account(&text, account)) {
-                return Err(AMBIGUOUS);
-            }
+        if multiple
+            && let Some(account) = account
+            && !request
+                .as_deref()
+                .is_some_and(|text| names_account(text, account))
+        {
+            return Err(AMBIGUOUS);
         }
         Ok(entry)
     }
@@ -1293,7 +1318,6 @@ impl From<anyhow::Error> for Failure {
 }
 
 fn names_account(request: &str, account: &str) -> bool {
-    let request = request.to_lowercase();
     let account = account.trim().to_lowercase();
     !account.is_empty()
         && request.match_indices(&account).any(|(start, name)| {

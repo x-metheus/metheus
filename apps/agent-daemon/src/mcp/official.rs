@@ -135,6 +135,12 @@ impl Identity {
     }
 
     pub(super) fn matches(&self, requested: &str) -> bool {
+        self.selectors()
+            .into_iter()
+            .any(|value| value.eq_ignore_ascii_case(requested))
+    }
+
+    pub(super) fn selectors(&self) -> [&str; 5] {
         [
             &self.account_id,
             &self.account_name,
@@ -142,8 +148,6 @@ impl Identity {
             &self.workspace_id,
             &self.workspace_name,
         ]
-        .iter()
-        .any(|value| value.eq_ignore_ascii_case(requested))
     }
 }
 

@@ -650,6 +650,17 @@ async fn isolated_pair(pair: Pair) {
         result.contains("authorization") || result.contains("reconnect"),
         "{result}"
     );
+    let omitted_selector = converse(
+        &daemon,
+        &mut provider,
+        bot,
+        &format!("Find the item in {}.", pair.name(1)),
+        "mcp_call",
+        call(None, None, "find_item", "named but revoked"),
+        "Reconnect the requested account.",
+    )
+    .await;
+    assert!(omitted_selector.contains("reconnect"), "{omitted_selector}");
     assert_eq!(ledger.lock().unwrap().calls.len(), 8);
     let unknown_args = call(None, None, "find_item", "unknown");
     ledger.lock().unwrap().lose_write = true;
