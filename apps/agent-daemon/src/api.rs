@@ -2,6 +2,7 @@ mod desktop;
 mod events;
 mod pairing;
 mod providers;
+mod scheduled_tasks;
 
 use std::collections::HashSet;
 use std::convert::Infallible;
@@ -31,6 +32,7 @@ use crate::duties;
 use crate::recall::{Availability, Recall};
 use crate::settings::providers::{Error as ProviderError, Mutation, Status as ProviderStatus};
 use crate::settings::{SettingsStatus, SettingsUpdate, Update};
+use crate::store::scheduled_tasks::{Arguments, Change, Run};
 use crate::store::work::{Report, Retry, Settlement};
 use crate::store::{Admission, Bot, Conversation, History, Store, ToolProgress};
 
@@ -63,7 +65,8 @@ pub(crate) fn router(
         .route("/bots/{bot}/work/{message}/retry", post(retry_work))
         .route("/bots/{bot}/events", get(events::read))
         .route("/bots/{bot}/attachments/{id}", get(read_attachment))
-        .route("/recall/status", get(recall_status));
+        .route("/recall/status", get(recall_status))
+        .merge(scheduled_tasks::routes());
     let settings_router =
         providers::routes().route("/settings", get(read_settings).put(write_settings));
     pairing
@@ -365,6 +368,28 @@ async fn retry_work(
 }
 
 pub(crate) enum ConversationCommand {
+    ManageScheduled {
+        bot: Uuid,
+        args: Arguments,
+        reply: oneshot::Sender<Result<serde_json::Value, ApiError>>,
+    },
+    CancelScheduled {
+        bot: Uuid,
+        id: Uuid,
+        reply: oneshot::Sender<Result<bool, ApiError>>,
+    },
+    StartScheduled {
+        bot: Uuid,
+        id: Uuid,
+        deadline: chrono::DateTime<chrono::Utc>,
+        history: History,
+        reply: std::sync::mpsc::SyncSender<Result<Option<Run>, ApiError>>,
+    },
+    FinishScheduled {
+        id: Uuid,
+        text: String,
+        reply: std::sync::mpsc::SyncSender<Result<Option<i64>, ApiError>>,
+    },
     DeleteBot {
         bot: Uuid,
         reply: oneshot::Sender<Result<bool, ApiError>>,
@@ -447,10 +472,79 @@ pub(crate) async fn run_conversations(
             return;
         }
     }
+    match store.scheduled_plans(None).await {
+        Ok(plans) => {
+            for plan in plans {
+                if turns.send(AgentCommand::ArmScheduled(plan)).is_err() {
+                    return;
+                }
+            }
+        }
+        Err(error) => {
+            store_error(error);
+            return;
+        }
+    }
     wake.wake();
     // Keep SQLite admission and reply commits in order with their runtime handoff.
     while let Some(command) = commands.recv().await {
         match command {
+            ConversationCommand::ManageScheduled { bot, args, reply } => {
+                let result = store
+                    .manage_scheduled(bot, args)
+                    .await
+                    .map_err(store_error)
+                    .and_then(|(value, change)| {
+                        let command = match change {
+                            Some(Change::Arm(plan)) => AgentCommand::ArmScheduled(plan),
+                            Some(Change::Cancel(id)) => AgentCommand::CancelScheduled(id),
+                            None => return Ok(value),
+                        };
+                        turns.send(command).map_err(|_| UNAVAILABLE)?;
+                        wake.wake();
+                        Ok(value)
+                    });
+                let _ = reply.send(result);
+            }
+            ConversationCommand::CancelScheduled { bot, id, reply } => {
+                let result = store
+                    .cancel_scheduled(bot, id)
+                    .await
+                    .map_err(store_error)
+                    .and_then(|deleted| {
+                        if deleted {
+                            turns
+                                .send(AgentCommand::CancelScheduled(id))
+                                .map_err(|_| UNAVAILABLE)?;
+                            wake.wake();
+                        }
+                        Ok(deleted)
+                    });
+                let _ = reply.send(result);
+            }
+            ConversationCommand::StartScheduled {
+                bot,
+                id,
+                deadline,
+                history,
+                reply,
+            } => {
+                let run = store
+                    .start_scheduled(id, deadline, history)
+                    .await
+                    .map_err(store_error);
+                if matches!(&run, Ok(Some(Run { model: Some(_), .. }))) {
+                    live.insert(bot);
+                }
+                let _ = reply.send(run);
+            }
+            ConversationCommand::FinishScheduled { id, text, reply } => {
+                let message = store.finish_scheduled(id, text).await.map_err(store_error);
+                if matches!(message, Ok(Some(_))) {
+                    recall.history_changed();
+                }
+                let _ = reply.send(message);
+            }
             ConversationCommand::DeleteBot { bot, reply } => {
                 if turns.send(AgentCommand::DeleteBot { bot, reply }).is_ok() {
                     wake.wake();

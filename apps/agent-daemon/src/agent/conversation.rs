@@ -11,12 +11,15 @@ use uuid::Uuid;
 
 use super::observational_memory::ObservationalHistory;
 use super::recovery::{DeliveredReports, Journal};
+use super::scheduled_tasks::{self, Alarm};
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
 use crate::attachments::Stored as StoredAttachment;
 use crate::desktop_tools::Target;
 use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
-use crate::store::{Admission, History, RestoredConversation, Role, work::Settlement};
+use crate::store::{
+    Admission, History, RestoredConversation, Role, scheduled_tasks::Plan, work::Settlement,
+};
 
 const DELEGATION_GUIDANCE: &str = "\n\nWhen you delegate independent work, acknowledge what is \
     underway and end your turn so you can respond to new messages. Share relevant results as \
@@ -29,6 +32,8 @@ pub(crate) enum AgentCommand {
     },
     Message(TurnRequest),
     Recover(UserMessageSource),
+    ArmScheduled(Plan),
+    CancelScheduled(Uuid),
     ReplyCommitted {
         bot: Uuid,
         entry: Option<MessageId>,
@@ -43,6 +48,9 @@ impl AgentCommand {
             Self::DeleteBot { bot, .. } | Self::ReplyCommitted { bot, .. } => *bot,
             Self::Message(request) => request.bot,
             Self::Recover(source) => source.bot,
+            Self::ArmScheduled(_) | Self::CancelScheduled(_) => {
+                unreachable!("schedule controls are applied immediately")
+            }
         }
     }
 }
@@ -205,11 +213,13 @@ fn delete_bot(
         // Rig's linked entities own Subagents, Inbox entries, and cancellable calls.
         world.despawn(root);
     }
+    scheduled_tasks::discard_alarms(world, bot);
     world.resource_mut::<Journal>().discard_bot(bot);
     Ok(true)
 }
 
 fn deliver(world: &mut World) {
+    let mut cancelled = Vec::new();
     world.resource_scope(|world, mut conversations: Mut<Conversations>| {
         let mut deleted = HashSet::new();
         while let Ok(command) = conversations.pending.try_recv() {
@@ -221,6 +231,11 @@ fn deliver(world: &mut World) {
                     }
                     let _ = reply.send(result);
                 }
+                AgentCommand::ArmScheduled(plan) if !deleted.contains(&plan.bot) => {
+                    scheduled_tasks::arm(world, plan)
+                }
+                AgentCommand::ArmScheduled(_) => {}
+                AgentCommand::CancelScheduled(id) => cancelled.push(id),
                 command => conversations.deferred.push_back(command),
             }
         }
@@ -238,7 +253,11 @@ fn deliver(world: &mut World) {
                 .pop_front()
                 .expect("deferred command");
             let request = match command {
-                AgentCommand::DeleteBot { .. } => unreachable!("dropped before Inbox delivery"),
+                AgentCommand::DeleteBot { .. }
+                | AgentCommand::ArmScheduled(_)
+                | AgentCommand::CancelScheduled(_) => {
+                    unreachable!("applied before Inbox delivery")
+                }
                 AgentCommand::Message(request) => {
                     if blocked.contains(&request.bot) {
                         conversations
@@ -333,62 +352,7 @@ fn deliver(world: &mut World) {
                 model,
                 stream,
             } = request;
-            let agent = if let Some(restored) = history {
-                let mut history = restored.conversation;
-                let mut observation =
-                    ObservationalHistory::new(restored.observation.map(|observation| *observation));
-                let mut conversation = Conversation::default();
-                conversation.extend(history.messages.iter_mut().map(|message| {
-                    let text = std::mem::take(&mut message.text);
-                    match message.role {
-                        Role::User => Message::user(text),
-                        Role::Assistant => Message::assistant(text),
-                    }
-                }));
-                for (entry, original) in conversation.entries().zip(history.messages) {
-                    observation.committed(entry.id, original.id);
-                }
-                let tools = world.resource::<ConversationTools>();
-                let tools = ToolAccess::only(tools.shared.iter().chain(&tools.root_only).copied());
-                let choice = ModelChoice(model.spec.reference());
-                let work_dir = world
-                    .get_resource::<WorkspaceRoot>()
-                    .map(|workspace| WorkDir(workspace.0.clone()));
-                let mut agent = spawn_root(
-                    world,
-                    (
-                        AgentId(bot.to_string()),
-                        Name::new(history.bot.name),
-                        duties::system_prompt(history.bot.duties.as_deref()),
-                        BotAgent(bot),
-                        conversation,
-                        observation,
-                        model,
-                        choice,
-                        tools,
-                    ),
-                );
-                if let Some(dir) = work_dir {
-                    agent.insert(dir);
-                }
-                let agent = agent.id();
-                conversations.roots.insert(bot, agent);
-                first.insert(bot);
-                agent
-            } else {
-                let agent = conversations.roots[&bot];
-                // Rig can accept several messages into one new Turn in the same frame.
-                if world.get::<ActiveTurn>(agent).is_none()
-                    && first.insert(bot)
-                    && world
-                        .get::<Connection>(agent)
-                        .is_none_or(|old| !Arc::ptr_eq(&old.spec, &model.spec))
-                {
-                    let choice = ModelChoice(model.spec.reference());
-                    world.entity_mut(agent).insert((model, choice));
-                }
-                agent
-            };
+            let agent = conversations.root(world, bot, history, model, &mut first);
             let mut incoming = Incoming::new(text, DeliveryMode::Steer).literal();
             let connection = world
                 .get::<Connection>(agent)
@@ -419,7 +383,114 @@ fn deliver(world: &mut World) {
                 delivery.insert(stream);
             }
         }
+        conversations.start_due(world, &mut first);
     });
+    for id in cancelled {
+        scheduled_tasks::stop(world, id);
+    }
+}
+
+impl Conversations {
+    fn root(
+        &mut self,
+        world: &mut World,
+        bot: Uuid,
+        history: Option<RestoredConversation>,
+        model: Connection,
+        first: &mut HashSet<Uuid>,
+    ) -> Entity {
+        if let Some(&agent) = self.roots.get(&bot) {
+            // Rig can accept several messages into one new Turn in the same frame.
+            if world.get::<ActiveTurn>(agent).is_none()
+                && first.insert(bot)
+                && world
+                    .get::<Connection>(agent)
+                    .is_none_or(|old| !Arc::ptr_eq(&old.spec, &model.spec))
+            {
+                let choice = ModelChoice(model.spec.reference());
+                world.entity_mut(agent).insert((model, choice));
+            }
+            return agent;
+        }
+        let restored = history.expect("admission restores the Conversation for a new root");
+        let mut history = restored.conversation;
+        let mut observation =
+            ObservationalHistory::new(restored.observation.map(|observation| *observation));
+        let mut conversation = Conversation::default();
+        conversation.extend(history.messages.iter_mut().map(|message| {
+            let text = std::mem::take(&mut message.text);
+            match message.role {
+                Role::User => Message::user(text),
+                Role::Assistant => Message::assistant(text),
+            }
+        }));
+        for (entry, original) in conversation.entries().zip(history.messages) {
+            observation.committed(entry.id, original.id);
+        }
+        let tools = world.resource::<ConversationTools>();
+        let tools = ToolAccess::only(tools.shared.iter().chain(&tools.root_only).copied());
+        let choice = ModelChoice(model.spec.reference());
+        let work_dir = world
+            .get_resource::<WorkspaceRoot>()
+            .map(|workspace| WorkDir(workspace.0.clone()));
+        let mut agent = spawn_root(
+            world,
+            (
+                AgentId(bot.to_string()),
+                Name::new(history.bot.name),
+                duties::system_prompt(history.bot.duties.as_deref()),
+                BotAgent(bot),
+                conversation,
+                observation,
+                model,
+                choice,
+                tools,
+            ),
+        );
+        if let Some(dir) = work_dir {
+            agent.insert(dir);
+        }
+        let agent = agent.id();
+        self.roots.insert(bot, agent);
+        first.insert(bot);
+        agent
+    }
+
+    fn start_due(&mut self, world: &mut World, first: &mut HashSet<Uuid>) {
+        let mut alarms = world.query_filtered::<Entity, (With<Alarm>, With<Due>)>();
+        let due: Vec<_> = alarms.iter(world).collect();
+        for entity in due {
+            let alarm = world
+                .entity_mut(entity)
+                .take::<Alarm>()
+                .expect("due alarm is present");
+            world.despawn(entity);
+            let history = if self.roots.contains_key(&alarm.bot) {
+                History::Live
+            } else {
+                History::Restore
+            };
+            match scheduled_tasks::admit(&self.outgoing, &alarm, history) {
+                Ok(Some(run)) => {
+                    if let Some(model) = run.model {
+                        let root = self.root(world, alarm.bot, run.history, model, first);
+                        scheduled_tasks::spawn(world, root, run.plan);
+                    } else {
+                        scheduled_tasks::failed(
+                            world,
+                            alarm.id,
+                            "No model provider is configured on the Agent Daemon.",
+                        );
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    world.write_message(rig_harness::AppExit::error());
+                    return;
+                }
+            }
+        }
+    }
 }
 
 fn limit_subagent_tools(

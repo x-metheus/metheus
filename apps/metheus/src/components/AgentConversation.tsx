@@ -35,12 +35,13 @@ const toolLabel = {
   interrupted: "Interrupted",
 };
 
-export function AgentConversationView({ bot, feed, onMissing }: {
+export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksChanged }: {
   bot: AgentBot;
   feed: ConversationFeed;
   onMissing: (botId: string) => void;
+  onScheduledTasksChanged: (botId: string) => void;
 }) {
-  const session = useConversationSession(bot.id, feed, { onMissing });
+  const session = useConversationSession(bot.id, feed, { onMissing, onScheduledTasksChanged });
   const [viewing, setViewing] = useState<AgentAttachment>();
   const picker = useRef<HTMLInputElement>(null);
   const { messages, delta, visibleTools, connection, composerDisabled, attachments, desktop } = session;

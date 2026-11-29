@@ -37,6 +37,8 @@ mod pairing;
 mod provider_settings;
 #[path = "conversation/recovery.rs"]
 mod recovery;
+#[path = "conversation/scheduled_tasks.rs"]
+mod scheduled_tasks;
 #[path = "conversation/source_recall.rs"]
 mod source_recall;
 #[path = "conversation/user_memory.rs"]

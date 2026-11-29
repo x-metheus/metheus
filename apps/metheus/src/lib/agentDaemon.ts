@@ -3,8 +3,16 @@ import { deviceRevoked } from "./pairing.ts";
 import { getShell } from "./shell.ts";
 
 export interface AgentBot { id: string; name: string; duties: string | null }
-export interface AgentMessage { id: number; role: "user" | "assistant"; text: string; attachments?: AgentAttachment[] }
+export interface AgentMessage { id: number; role: "user" | "assistant"; text: string; attachments?: AgentAttachment[]; background?: true }
 export interface AgentConversation { bot: AgentBot; messages: AgentMessage[] }
+export interface ScheduledTask {
+  id: string;
+  name: string;
+  instructions: string;
+  timeZone: string;
+  nextOccurrence: number;
+  running: boolean;
+}
 export type WorkStatus = "queued" | "running" | "waiting" | "completed" | "failed" | "interrupted";
 export interface AgentWork { messageId: number; status: WorkStatus; reason?: string }
 export interface ToolProgress { id: string; name: string; status: "running" | "completed" | "failed" | "cancelled" | "interrupted" }
@@ -89,6 +97,11 @@ export const agentDaemon = {
     const response = await request(`${botPath(id)}/messages`, { method: "POST", body });
     // The per-Bot feed already carries these replies and stays open across submissions.
     void response.body?.cancel().catch(() => undefined);
+  },
+  scheduledTasks: (id: string, signal: AbortSignal) =>
+    json<ScheduledTask[]>(`${botPath(id)}/scheduled-tasks`, { signal }),
+  async cancelScheduledTask(botId: string, taskId: string) {
+    await request(`${botPath(botId)}/scheduled-tasks/${encodeURIComponent(taskId)}`, { method: "DELETE" });
   },
   attachment: (botId: string, id: string, signal: AbortSignal) => request(attachmentPath(botId, id), { signal }),
   saveAttachment(botId: string, id: string, filename: string) {

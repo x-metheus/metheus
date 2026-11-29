@@ -96,8 +96,10 @@ export function applyConversationFrame(feed: ConversationFeed, frame: Conversati
       if (!feed.conversation?.messages.some(message => message.id === reply.id)) {
         feed.replies.set(reply.id, reply);
       }
-      feed.delta = "";
-      feed.error = "";
+      if (!reply.background) {
+        feed.delta = "";
+        feed.error = "";
+      }
       return { needsRefresh: true, changed: true };
     }
     case "error":
@@ -178,10 +180,12 @@ export function useConversationSession(
   feed: ConversationFeed,
   {
     onMissing,
+    onScheduledTasksChanged,
     transport,
     reconnectDelayMs = 1000,
   }: {
     onMissing: (botId: string) => void;
+    onScheduledTasksChanged?: (botId: string) => void;
     transport?: ConversationTransport;
     reconnectDelayMs?: number;
   },
@@ -239,10 +243,12 @@ export function useConversationSession(
             () => {
               if (signal.aborted) return;
               setConnection("connected");
+              onScheduledTasksChanged?.(botId);
               void refresh();
             },
             frame => {
               if (signal.aborted) return;
+              if (frame.event === "scheduled_tasks") onScheduledTasksChanged?.(botId);
               const effect = applyConversationFrame(feed, frame);
               if (effect.needsRefresh) void refresh();
               if (effect.changed) notify();
@@ -270,7 +276,7 @@ export function useConversationSession(
     void refresh();
     void connect();
     return () => controller.abort();
-  }, [activeTransport, botId, feed, notify, onMissing, reconnectDelayMs]);
+  }, [activeTransport, botId, feed, notify, onMissing, onScheduledTasksChanged, reconnectDelayMs]);
 
   const composerDisabled = connection !== "connected" || feed.submitting;
 
