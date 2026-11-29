@@ -447,7 +447,8 @@ fn guide(
             .as_ref()
             .and_then(|history| input?.text(history))
             .is_some_and(|text| {
-                chinese_desktop_selectors(text).next().is_some()
+                (matches!(source, Some(DesktopSource::Paired(_)))
+                    && chinese_desktop_selectors(text, &devices).next().is_some())
                     || names_desktop(&text.to_lowercase(), &devices)
             });
         let legacy = matches!(source, Some(DesktopSource::Legacy));
@@ -525,27 +526,43 @@ fn resolve_device(devices: &[Device], selector: &str, sender: Uuid) -> Result<us
         .ok_or("That paired desktop is unknown or revoked. Ask in Chat which device to use.")
 }
 
-fn chinese_desktop_selectors(text: &str) -> impl Iterator<Item = &str> {
+fn chinese_desktop_selectors<'a>(
+    text: &'a str,
+    devices: &'a [Device],
+) -> impl Iterator<Item = &'a str> {
     text.split(['，', '。', '；', '！', '？', '\n'])
-        .flat_map(|clause| {
-            let location = clause.rfind(" 上");
-            let possessive = clause.rfind(" 的");
+        .flat_map(move |clause| {
             clause
                 .match_indices(['去', '在'])
                 .filter_map(move |(start, prefix)| {
-                    let start = start + prefix.len();
-                    if prefix == "在" && clause[start..].starts_with("这台电脑上") {
-                        return Some("这台电脑");
-                    }
-                    let end = if prefix == "在" {
-                        location
-                    } else {
-                        possessive
-                    }?;
-                    // Space-delimited qualifiers keep the whole name, including internal spaces.
-                    let selector = clause.get(start..end)?.strip_prefix(char::is_whitespace)?;
-                    let selector = selector.trim();
-                    (!selector.is_empty()).then_some(selector)
+                    let rest = &clause[start + prefix.len()..];
+                    let suffix = if prefix == "在" { '上' } else { '的' };
+                    rest.rmatch_indices(suffix).find_map(|(end, _)| {
+                        let raw = &rest[..end];
+                        let selector = raw.trim();
+                        if selector.is_empty() {
+                            return None;
+                        }
+                        if prefix == "在" && selector == "这台电脑" {
+                            return Some(selector);
+                        }
+                        if raw.starts_with(char::is_whitespace)
+                            && raw.ends_with(char::is_whitespace)
+                        {
+                            return (!selector.eq_ignore_ascii_case("agent workspace")
+                                && selector != "工作区")
+                                .then_some(selector);
+                        }
+                        // Compact Chinese qualifiers need a known device or alias to distinguish them from ordinary text.
+                        let selector_lower = selector.to_lowercase();
+                        devices
+                            .iter()
+                            .any(|device| {
+                                let name = device.name.to_lowercase();
+                                name == selector_lower || device_alias(&name, &selector_lower)
+                            })
+                            .then_some(selector)
+                    })
                 })
         })
 }
@@ -645,7 +662,7 @@ fn mentions_scope(text: &str, scope: &str) -> bool {
 
 fn workspace_allowed(text: &str, devices: &[Device], function: &ToolFunction) -> bool {
     // shortcut: Chinese qualifiers establish the target only, require separate requests until clause scope is supported.
-    if chinese_desktop_selectors(text).next().is_some() {
+    if chinese_desktop_selectors(text, devices).next().is_some() {
         return false;
     }
     let text = text.to_lowercase().replace('\\', "/");
@@ -767,7 +784,7 @@ fn route(
                 if input
                     .and_then(|input| input.text(conversations.get(agent).ok()?))
                     .is_some_and(|text| {
-                        chinese_desktop_selectors(text).any(|named| {
+                        chinese_desktop_selectors(text, &devices).any(|named| {
                             !named.eq_ignore_ascii_case(selector)
                                 && resolve_device(&devices, named, *sender) != Ok(index)
                         })

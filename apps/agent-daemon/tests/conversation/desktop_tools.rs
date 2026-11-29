@@ -762,6 +762,8 @@ async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
         find,
         read,
         here,
+        "去Mac mini的Documents找合同",
+        "在Mac mini上读取合同",
         "在 Mac mini 上读取合同 and read Documents/contract.txt.",
     ] {
         let mut reply = ReplyStream::new(send(text).await.unwrap());
@@ -922,10 +924,15 @@ async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
         chat_reply(call, &mut reply, "请确认目标设备。").await;
     }
 
-    let mut reply = ReplyStream::new(send("读取工作区里的 Documents/contract.txt").await.unwrap());
-    tool(provider.next().await, 4, "read", json!({"path": CONTRACT})).await;
-    let call = provider.next().await;
-    assert_eq!(latest_result(&call).trim_end(), WORKSPACE_FIXTURE);
-    chat_reply(call, &mut reply, WORKSPACE_FIXTURE).await;
+    for text in [
+        "读取工作区里的 Documents/contract.txt",
+        "在 Agent Workspace 上读取 Documents/contract.txt",
+    ] {
+        let mut reply = ReplyStream::new(send(text).await.unwrap());
+        tool(provider.next().await, 4, "read", json!({"path": CONTRACT})).await;
+        let call = provider.next().await;
+        assert_eq!(latest_result(&call).trim_end(), WORKSPACE_FIXTURE, "{text}");
+        chat_reply(call, &mut reply, WORKSPACE_FIXTURE).await;
+    }
     daemon.stop().await;
 }
