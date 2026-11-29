@@ -1,6 +1,7 @@
 //! The retained official catalog and Linear's publisher-mediated OAuth grant.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -10,19 +11,18 @@ use ring::digest::{SHA256, digest};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq as _;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use zeroize::Zeroizing;
 
 use super::{
-    AppDetail, Authentication, Binding, Configuration, Entry, Metadata, Registry, Result, Secret,
+    Authentication, Binding, Configuration, Entry, Metadata, Registry, Result, Secret,
     SettingsError, Status, Url, Uuid, Value, json,
 };
-use crate::store::mcp::OfficialChange;
 
 const LINEAR: &str = "linear";
 pub(crate) const CALLBACK: &str = "/api/plugins/oauth/callback";
 const FLOW_LIFETIME: Duration = Duration::from_secs(15 * 60);
-const BROWSER_SETUP: &str = "Configure a trusted Linear OAuth publisher on the Agent Daemon after validating an opted-in Linear workspace.";
+const BROWSER_SETUP: &str = "Linear authorization is unavailable pending verification of independent workspace and account grants.";
 const NO_ROUTE: &str = "Authorization for this service is unavailable in Metheus.";
 const DENIED: &str = "Linear authorization was cancelled or denied.";
 const WRONG_ACCOUNT: &str =
@@ -65,6 +65,9 @@ pub(super) struct CatalogInfo {
 }
 
 impl CatalogEntry {
+    pub(super) fn name(&self) -> &str {
+        &self.service.name
+    }
     pub(super) fn default_entry(&self) -> Entry {
         let mut metadata = Metadata::new(Authentication::OAuth, false);
         if self.service.id != LINEAR {
@@ -72,7 +75,7 @@ impl CatalogEntry {
         }
         Entry {
             binding: Binding {
-                app: self.id,
+                connection: self.id,
                 connection_revision: 0,
             },
             revision: 0,
@@ -82,6 +85,7 @@ impl CatalogEntry {
                 endpoint: self.service.mcp_url.clone(),
                 account: None,
                 identity: None,
+                official_app: None,
                 authentication: Authentication::OAuth,
                 read_permission: Default::default(),
                 write_permission: Default::default(),
@@ -119,7 +123,7 @@ pub(crate) struct Identity {
 }
 
 impl Identity {
-    fn same_as(&self, other: &Self) -> bool {
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
         self.account_id == other.account_id && self.workspace_id == other.workspace_id
     }
 
@@ -146,8 +150,8 @@ impl Identity {
 pub(super) struct Official {
     pub(super) catalog: Vec<CatalogEntry>,
     pub(super) linear: Option<Linear>,
-    pub(super) operation: Mutex<()>,
-    flow: Mutex<Option<Flow>>,
+    operations: Mutex<BTreeMap<Uuid, Weak<Mutex<()>>>>,
+    flows: Mutex<BTreeMap<Uuid, Flow>>,
 }
 
 impl Official {
@@ -172,21 +176,47 @@ impl Official {
                 });
             }
         }
-        let linear = match std::env::var("METHEUS_MCP_LINEAR_BROKER_ORIGIN") {
-            Ok(origin) => Some(Linear::new(&origin)?),
-            Err(std::env::VarError::NotPresent) => None,
-            Err(error) => return Err(error.into()),
+        let linear = if cfg!(debug_assertions) {
+            match std::env::var("METHEUS_MCP_LINEAR_FIXTURE_ORIGIN") {
+                Ok(origin) => {
+                    let fixture = Linear::new(&origin)?;
+                    anyhow::ensure!(
+                        fixture.fixture(),
+                        "Linear fixtures require an HTTP loopback origin"
+                    );
+                    Some(fixture)
+                }
+                Err(std::env::VarError::NotPresent) => None,
+                Err(error) => return Err(error.into()),
+            }
+        } else {
+            None
         };
         Ok(Self {
             catalog,
             linear,
-            operation: Mutex::default(),
-            flow: Mutex::default(),
+            operations: Mutex::default(),
+            flows: Mutex::default(),
         })
     }
 
     pub(super) fn app(&self, id: Uuid) -> Option<&CatalogEntry> {
         self.catalog.iter().find(|app| app.id == id)
+    }
+
+    pub(super) async fn lock_connection(&self, id: Uuid) -> OwnedMutexGuard<()> {
+        let lock = {
+            let mut operations = self.operations.lock().await;
+            if let Some(lock) = operations.get(&id).and_then(Weak::upgrade) {
+                lock
+            } else {
+                operations.retain(|_, lock| lock.strong_count() != 0);
+                let lock = Arc::new(Mutex::new(()));
+                operations.insert(id, Arc::downgrade(&lock));
+                lock
+            }
+        };
+        lock.lock_owned().await
     }
 
     fn linear_app(&self) -> Option<&CatalogEntry> {
@@ -209,7 +239,6 @@ pub(crate) struct Callback {
 }
 
 struct Flow {
-    id: Uuid,
     app: Uuid,
     started: Instant,
     pending: Option<Pending>,
@@ -219,7 +248,7 @@ struct Flow {
 struct Pending {
     state: String,
     verifier: Secret,
-    binding: Binding,
+    target: Option<Binding>,
 }
 
 #[derive(Debug, Serialize)]
@@ -304,8 +333,7 @@ impl Grant {
 
 impl Linear {
     fn new(input: &str) -> Result<Self> {
-        let origin =
-            || anyhow::anyhow!("METHEUS_MCP_LINEAR_BROKER_ORIGIN must be a trusted HTTPS origin");
+        let origin = || anyhow::anyhow!("Linear authorization requires a trusted broker origin");
         let broker = Url::parse(input).map_err(|_| origin())?;
         anyhow::ensure!(
             broker.has_host()
@@ -435,6 +463,12 @@ impl Linear {
         self.token(json!({"grantType":"refresh_token", "providerId":LINEAR, "refreshToken":grant.refresh_token.as_str()})).await
     }
 
+    pub(super) async fn verify_refresh(&self, grant: &Grant, identity: &Identity) -> bool {
+        self.identity(grant)
+            .await
+            .is_ok_and(|returned| returned.same_as(identity))
+    }
+
     async fn identity(&self, grant: &Grant) -> Result<Identity, &'static str> {
         #[derive(Deserialize)]
         struct IdentityResponse {
@@ -523,10 +557,11 @@ impl Registry {
     pub(crate) async fn start_oauth(
         &self,
         id: Uuid,
+        connection: Option<Uuid>,
         callback: &str,
     ) -> Result<Start, SettingsError> {
         let official = &self.0.official;
-        let service = official
+        official
             .linear_app()
             .filter(|app| app.id == id)
             .ok_or(SettingsError::Unavailable(NO_ROUTE))?;
@@ -548,30 +583,34 @@ impl Registry {
             .ok_or(SettingsError::Invalid(
                 "Enter the browser-accessible Agent Daemon URL.",
             ))?;
-        let _operation = official.operation.lock().await;
-        let binding = self
-            .0
-            .store
-            .mcp_entry(id)
-            .await?
-            .map_or_else(|| service.default_entry().binding, |entry| entry.binding);
+        let target = if let Some(connection) = connection {
+            Some(self.official_connection(id, connection).await?.binding)
+        } else {
+            None
+        };
         let state = nonce()?;
         let verifier = Secret::from(nonce()?);
         let url = linear.start(&callback, &state, &verifier).await?;
+        let flow_id = Uuid::new_v4();
         let flow = Flow {
-            id: Uuid::new_v4(),
             app: id,
             started: Instant::now(),
             pending: Some(Pending {
                 state,
                 verifier,
-                binding,
+                target,
             }),
             status: FlowStatus::Pending,
         };
-        let result = Start { id: flow.id, url };
-        *official.flow.lock().await = Some(flow);
-        Ok(result)
+        let mut flows = official.flows.lock().await;
+        flows.retain(|_, flow| flow.started.elapsed() < FLOW_LIFETIME);
+        if flows.len() >= 64 {
+            return Err(SettingsError::Unavailable(
+                "Too many recent authorization requests. Try again later.",
+            ));
+        }
+        flows.insert(flow_id, flow);
+        Ok(Start { id: flow_id, url })
     }
 
     pub(crate) async fn oauth_status(
@@ -579,68 +618,39 @@ impl Registry {
         app: Uuid,
         id: Uuid,
     ) -> Result<FlowStatus, SettingsError> {
-        let mut flow = self.0.official.flow.lock().await;
-        if flow
-            .as_ref()
-            .is_some_and(|flow| flow.started.elapsed() >= FLOW_LIFETIME)
-        {
-            *flow = None;
-        }
-        flow.as_ref()
-            .filter(|flow| flow.app == app && flow.id == id)
+        let mut flows = self.0.official.flows.lock().await;
+        flows.retain(|_, flow| flow.started.elapsed() < FLOW_LIFETIME);
+        flows
+            .get(&id)
+            .filter(|flow| flow.app == app)
             .map(|flow| flow.status)
             .ok_or(SettingsError::Invalid(
-                "This authorization expired or was replaced. Start again in Connect Apps.",
+                "This authorization expired. Start again in Connect Apps.",
             ))
     }
 
     pub(crate) async fn oauth_callback(&self, callback: Callback) -> FlowStatus {
         let official = &self.0.official;
-        let (id, pending) = {
-            let mut flow = official.flow.lock().await;
-            if flow
-                .as_ref()
-                .is_some_and(|flow| flow.started.elapsed() >= FLOW_LIFETIME)
-            {
-                *flow = None;
-            }
-            let Some(flow) = flow.as_mut() else {
+        let (id, app, pending) = {
+            let mut flows = official.flows.lock().await;
+            flows.retain(|_, flow| flow.started.elapsed() < FLOW_LIFETIME);
+            let Some((&id, flow)) = flows.iter_mut().find(|(_, flow)| {
+                flow.pending.as_ref().is_some_and(|pending| {
+                    bool::from(pending.state.as_bytes().ct_eq(callback.state.as_bytes()))
+                })
+            }) else {
                 return FlowStatus::Pending;
             };
-            if !flow.pending.as_ref().is_some_and(|pending| {
-                bool::from(pending.state.as_bytes().ct_eq(callback.state.as_bytes()))
-            }) {
-                return FlowStatus::Pending;
-            }
-            let Some(pending) = flow.pending.take() else {
-                return FlowStatus::Pending;
-            };
-            (flow.id, pending)
+            let pending = flow.pending.take().expect("matched pending authorization");
+            (id, flow.app, pending)
         };
         let registry = self.clone();
         tokio::spawn(async move {
-            let official = &registry.0.official;
-            let _operation = official.operation.lock().await;
-            if !official
-                .flow
-                .lock()
-                .await
-                .as_ref()
-                .is_some_and(|flow| flow.id == id)
-            {
-                return FlowStatus::Pending;
-            }
-            let status = match registry.finish_oauth(pending, callback).await {
+            let status = match registry.finish_oauth(app, pending, callback).await {
                 Ok(()) => FlowStatus::Connected,
                 Err(message) => FlowStatus::Failed { message },
             };
-            if let Some(flow) = official
-                .flow
-                .lock()
-                .await
-                .as_mut()
-                .filter(|flow| flow.id == id)
-            {
+            if let Some(flow) = registry.0.official.flows.lock().await.get_mut(&id) {
                 flow.status = status;
             }
             status
@@ -651,12 +661,15 @@ impl Registry {
         })
     }
 
-    async fn finish_oauth(&self, pending: Pending, callback: Callback) -> Result<(), &'static str> {
+    async fn finish_oauth(
+        &self,
+        app: Uuid,
+        pending: Pending,
+        callback: Callback,
+    ) -> Result<(), &'static str> {
         let current_unavailable = "The Daemon could not save the Linear connection.";
         let official = &self.0.official;
-        let service = official
-            .app(pending.binding.app)
-            .ok_or(current_unavailable)?;
+        let service = official.app(app).ok_or(current_unavailable)?;
         let linear = official.linear.as_ref().ok_or(BROWSER_SETUP)?;
         let (Some(code), Some(state)) = (callback.code, callback.broker_state) else {
             return Err(DENIED);
@@ -664,18 +677,17 @@ impl Registry {
         if callback.error.is_some() {
             return Err(DENIED);
         }
-        let current = self
-            .0
-            .store
-            .mcp_entry(service.id)
-            .await
-            .map_err(|_| current_unavailable)?
-            .unwrap_or_else(|| service.default_entry());
-        if current.binding != pending.binding {
-            return Err(
-                "The Linear connection changed while authorizing. Open Connect Apps and try again.",
-            );
-        }
+        let _operation = match pending.target {
+            Some(target) => Some(official.lock_connection(target.connection).await),
+            None => None,
+        };
+        let current = if let Some(target) = pending.target {
+            Some(self.official_connection(app, target.connection).await
+                .ok().filter(|entry| entry.binding == target)
+                .ok_or("The Linear connection changed while authorizing. Open Connect Apps and try again.")?)
+        } else {
+            None
+        };
         let grant = linear
             .token(json!({"grantType":"authorization_code", "code":code,
             "state":state, "verifier":pending.verifier.expose()}))
@@ -683,9 +695,8 @@ impl Registry {
             .map_err(|_| TOKEN_FAILED)?;
         let identity = linear.identity(&grant).await?;
         if current
-            .configuration
-            .identity
             .as_ref()
+            .and_then(|entry| entry.configuration.identity.as_ref())
             .is_some_and(|saved| !identity.same_as(saved))
         {
             return Err(WRONG_ACCOUNT);
@@ -697,49 +708,41 @@ impl Registry {
         let mut tools = session.tools().await.map_err(|_| MCP_FAILED)?;
         super::redact_tools(&mut tools, grant.access());
         let credential = grant.seal().map_err(|_| current_unavailable)?;
-        self.update_official(
-            service,
-            OfficialChange::Connect {
-                endpoint,
-                identity,
-                credential,
-                tools,
-            },
-        )
-        .await
-        .map_err(|_| current_unavailable)?;
-        Ok(())
-    }
-
-    pub(super) async fn update_official(
-        &self,
-        service: &CatalogEntry,
-        change: OfficialChange,
-    ) -> Result<AppDetail, SettingsError> {
-        let (entry, old) = self
+        let mut prepared = service.default_entry();
+        prepared.binding = Binding {
+            connection: pending
+                .target
+                .map_or_else(Uuid::new_v4, |target| target.connection),
+            connection_revision: 1,
+        };
+        prepared.revision = 1;
+        prepared.configuration.official_app = Some(app);
+        prepared.configuration.endpoint = endpoint;
+        prepared.configuration.account = Some(identity.label());
+        prepared.configuration.identity = Some(identity);
+        prepared.metadata = Metadata {
+            status: Status::Connected,
+            tools,
+        };
+        prepared.has_credential = true;
+        if !self
             .0
             .store
-            .change_official_mcp(service.default_entry(), change)
-            .await?;
-        if let Some(old) = old {
-            self.0.sessions.discard(old.app, old.connection_revision);
+            .save_official_mcp_connection(app, prepared, pending.target, credential)
+            .await
+            .map_err(|_| current_unavailable)?
+        {
+            return Err(if pending.target.is_some() {
+                current_unavailable
+            } else {
+                "This Linear account and workspace are already connected. Use Reconnect to replace their authorization."
+            });
         }
-        Ok(self.summary(entry))
-    }
-
-    pub(super) async fn disconnect_official(
-        &self,
-        service: &CatalogEntry,
-    ) -> Result<(), SettingsError> {
-        let official = &self.0.official;
-        let _operation = official.operation.lock().await;
-        let mut flow = official.flow.lock().await;
-        if flow.as_ref().is_some_and(|flow| flow.app == service.id) {
-            *flow = None;
+        if let Some(old) = pending.target {
+            self.0
+                .sessions
+                .discard(old.connection, old.connection_revision);
         }
-        drop(flow);
-        self.update_official(service, OfficialChange::Disconnect)
-            .await?;
         Ok(())
     }
 }

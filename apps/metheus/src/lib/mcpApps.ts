@@ -24,5 +24,6 @@ export function filterMcpApps(apps: McpApp[], search: string, connectedOnly: boo
   const query = search.trim().toLowerCase();
   return apps.filter(app => (!connectedOnly || app.status === "connected") && (!category || mcpCategory(app) === category) && [
     app.name, app.description, app.account, app.endpoint, mcpCategory(app), app.official ? "Official MCP" : "Custom MCP",
+    ...(app.connections ?? []).map(connection => connection.account),
   ].some(value => value?.toLowerCase().includes(query)));
 }

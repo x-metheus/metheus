@@ -210,6 +210,8 @@ impl Store {
             .context("open SQLite database")?;
         Self::initialize(&connection)?;
         let settings = Settings::load(&connection, master_key)?;
+        mcp::migrate_official_connections(&mut connection, &settings)
+            .context("separate official MCP applications and connections")?;
         work::restart(&mut connection, settings.connection().is_some())
             .context("recover Conversation work")?;
         scheduled_tasks::restart(&mut connection, chrono::Utc::now())

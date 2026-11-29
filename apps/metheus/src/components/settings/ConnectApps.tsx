@@ -98,6 +98,9 @@ export function ConnectApps({ baseUrl }: { baseUrl: string }) {
               <Badge variant="outline">{app.official ? "Official MCP" : "Custom MCP"}</Badge>
               <McpStatus app={app} />
               {app.official && <span className="text-sm text-muted-foreground">{app.official.category}</span>}
+              {app.official && !!app.connectionCount && <span className="text-sm text-muted-foreground">
+                {app.connectionCount} {app.connectionCount === 1 ? "connection" : "connections"}
+              </span>}
             </div>
             {app.account && <p className="text-sm text-muted-foreground wrap-anywhere">{app.account}</p>}
             {app.description && <p className="line-clamp-2 text-sm text-muted-foreground wrap-anywhere">{app.description}</p>}
@@ -118,8 +121,8 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
   const listKey = mcpListKey(baseUrl);
   const [id, setId] = useState(initialId);
   const [editing, setEditing] = useState(id === undefined);
-  const [confirmRemoval, setConfirmRemoval] = useState(false);
-  const [pending, setPending] = useState<"save" | "remove" | "oauth">();
+  const [removal, setRemoval] = useState<string>();
+  const [pending, setPending] = useState<"save" | "remove" | "oauth" | "refresh">();
   const [flow, setFlow] = useState<string>();
   const [error, setError] = useState("");
   const detail = useQuery<McpApp>({
@@ -153,13 +156,13 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
   });
   const awaitingOAuth = !!flow && !oauth.isError && (oauth.data?.status ?? "pending") === "pending";
 
-  async function authorize() {
+  async function authorize(connection?: string) {
     if (id === undefined || pending) return;
     setPending("oauth");
     setError("");
     setFlow(undefined);
     try {
-      const started = await agentDaemon.startMcpOAuth(baseUrl, id);
+      const started = await agentDaemon.startMcpOAuth(baseUrl, id, connection);
       await getShell().browser.open(started.url);
       setFlow(started.id);
     } catch (error) {
@@ -190,25 +193,69 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
     }
   }
 
-  async function remove() {
+  async function refresh(connection: string) {
+    if (pending || id === undefined) return;
+    setPending("refresh");
+    setError("");
+    try {
+      const loaded = await agentDaemon.refreshMcpConnection(baseUrl, id, connection);
+      await client.cancelQueries({ queryKey: listKey });
+      client.setQueryData<McpApp[]>(listKey, apps => apps?.map(app => app.id === id ? loaded : app));
+      client.setQueryData([...listKey, id], loaded);
+    } catch (error) {
+      setError(error instanceof DaemonError ? error.message : "Could not refresh this connection.");
+    } finally {
+      setPending(undefined);
+    }
+  }
+
+  async function remove(connection: string | undefined) {
     if (pending || id === undefined) return;
     setPending("remove");
     setError("");
     try {
+      if (connection) {
+        await agentDaemon.removeMcpConnection(baseUrl, id, connection);
+        setRemoval(undefined);
+        await client.invalidateQueries({ queryKey: listKey });
+        return;
+      }
       await agentDaemon.removeMcpApp(baseUrl, id);
       await client.cancelQueries({ queryKey: listKey, exact: true });
-      if (app?.official) {
-        await client.invalidateQueries({ queryKey: listKey, exact: true });
-      } else {
-        client.setQueryData<McpApp[]>(listKey, apps => apps?.filter(app => app.id !== id));
-      }
+      client.setQueryData<McpApp[]>(listKey, apps => apps?.filter(app => app.id !== id));
       client.removeQueries({ queryKey: [...listKey, id], exact: true });
       close();
     } catch (error) {
-      setError(error instanceof DaemonError ? error.message : "Could not remove the app.");
+      setError(error instanceof DaemonError ? error.message : "Could not remove this connection.");
     } finally {
       setPending(undefined);
     }
+  }
+
+  function removalDialog(target: Pick<McpApp, "id" | "account">, connection?: string) {
+    const label = target.account || app?.name;
+    const verb = connection ? "Disconnect" : "Remove";
+    return <AlertDialog open={removal === target.id} onOpenChange={open => {
+      if (pending) return;
+      setError("");
+      setRemoval(open ? target.id : undefined);
+    }}>
+      <AlertDialogTrigger render={<Button variant="destructive" size="sm" disabled={detail.isFetching || !!pending} />}
+        aria-label={`${verb} ${label}`}>{verb}</AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle className="wrap-anywhere">{verb} {label}?</AlertDialogTitle>
+          <AlertDialogDescription>This removes the connection and its saved credential for all Bots on this Agent Daemon.</AlertDialogDescription>
+        </AlertDialogHeader>
+        {error && <McpError message={error} />}
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={!!pending}>Cancel</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" disabled={!!pending} onClick={() => void remove(connection)}>
+            {pending === "remove" && <Spinner data-icon="inline-start" />} {verb}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>;
   }
 
   return <Dialog open onOpenChange={open => { if (!open && !pending) close(); }}>
@@ -222,7 +269,7 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
         else setEditing(false);
       }} /> : <>
         {detail.isFetching && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Spinner /> Checking connection and loading tools…
+          <Spinner /> {app?.official ? "Loading app details…" : "Checking connection and loading tools…"}
         </p>}
         {detail.isError && <McpError message="Could not load app details from the Agent Daemon." />}
         {app && <McpAppDetails app={app} openSource={async () => {
@@ -234,41 +281,45 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
             setError("Could not open the official MCP documentation.");
           }
         }} />}
+        {app?.official && <section aria-labelledby="mcp-connections" className="flex flex-col gap-2">
+          <h3 id="mcp-connections" className="font-medium">Connections</h3>
+          {app.connections?.length ? <ul role="list" className="divide-y divide-border rounded-xl border">
+            {app.connections.map(connection => <li key={connection.id} className="flex min-w-0 flex-col gap-3 p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <h4 className="font-medium wrap-anywhere">{connection.account}</h4>
+                <McpStatus app={connection} />
+              </div>
+              <div className="flex flex-wrap gap-2" aria-label={`Manage ${connection.account}`} role="group">
+                {!app.official?.setupReason && <>
+                  <Button variant="outline" size="sm" disabled={detail.isFetching || !!pending} onClick={() => void refresh(connection.id)}>
+                    <RefreshCwIcon data-icon="inline-start" /> Refresh
+                  </Button>
+                  <Button variant="outline" size="sm" disabled={detail.isFetching || !!pending || awaitingOAuth} onClick={() => void authorize(connection.id)}>Reconnect</Button>
+                </>}
+                {removalDialog(connection, connection.id)}
+              </div>
+              <McpTools tools={connection.tools} />
+            </li>)}
+          </ul> : <p className="text-sm text-muted-foreground">No connections yet.</p>}
+        </section>}
+        {pending === "refresh" && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Spinner /> Refreshing connection…
+        </p>}
         {awaitingOAuth && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
           <Spinner /> Complete authorization in your browser.
         </p>}
-        {!confirmRemoval && (error || oauth.data?.status === "failed" || oauth.isError) && <McpError message={error || (oauth.data?.status === "failed" ? oauth.data.message
+        {!removal && (error || oauth.data?.status === "failed" || oauth.isError) && <McpError message={error || (oauth.data?.status === "failed" ? oauth.data.message
           : oauth.error instanceof DaemonError ? oauth.error.message : "Could not check authorization status. Refresh the connection.")} />}
         <DialogFooter>
-          {(!app?.official || app.hasCredential) && <Button variant="outline" size="sm" disabled={detail.isFetching || !!pending} onClick={() => void detail.refetch()}>
+          {app && !app.official && <Button variant="outline" size="sm" disabled={detail.isFetching || !!pending} onClick={() => void detail.refetch()}>
             <RefreshCwIcon data-icon="inline-start" /> Refresh connection
           </Button>}
           {app && <>
             <Button variant={app.official ? "outline" : "default"} size="sm" disabled={detail.isFetching || !!pending} onClick={() => setEditing(true)}>{app.official ? "Edit permissions" : "Edit"}</Button>
-            {app.official && !app.official.setupReason && <Button size="sm" disabled={detail.isFetching || !!pending} onClick={() => void authorize()}>
-              {pending === "oauth" && <Spinner data-icon="inline-start" />}
-              {awaitingOAuth ? "Restart authorization" : app.hasCredential ? "Reconnect" : "Connect"}
+            {app.official && !app.official.setupReason && <Button size="sm" disabled={detail.isFetching || !!pending || awaitingOAuth} onClick={() => void authorize()}>
+              {pending === "oauth" ? <Spinner data-icon="inline-start" /> : <PlusIcon data-icon="inline-start" />} Add connection
             </Button>}
-            {(!app.official || app.hasCredential) && <AlertDialog open={confirmRemoval} onOpenChange={open => {
-              if (pending) return;
-              setError("");
-              setConfirmRemoval(open);
-            }}>
-              <AlertDialogTrigger render={<Button variant="destructive" size="sm" disabled={detail.isFetching || !!pending} />}>{app.official ? "Disconnect" : "Remove"}</AlertDialogTrigger>
-              <AlertDialogContent>
-                <AlertDialogHeader>
-                  <AlertDialogTitle className="wrap-anywhere">Remove {app.name}{app.account ? ` (${app.account})` : ""}?</AlertDialogTitle>
-                  <AlertDialogDescription>This removes the connection and its saved credential for all Bots on this Agent Daemon.</AlertDialogDescription>
-                </AlertDialogHeader>
-                {error && <McpError message={error} />}
-                <AlertDialogFooter>
-                  <AlertDialogCancel disabled={!!pending}>Cancel</AlertDialogCancel>
-                  <AlertDialogAction variant="destructive" disabled={!!pending} onClick={() => void remove()}>
-                    {pending === "remove" && <Spinner data-icon="inline-start" />} {app.official ? "Disconnect" : "Remove app"}
-                  </AlertDialogAction>
-                </AlertDialogFooter>
-              </AlertDialogContent>
-            </AlertDialog>}
+            {!app.official && removalDialog(app)}
           </>}
         </DialogFooter>
       </>}
@@ -276,8 +327,8 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
   </Dialog>;
 }
 
-function McpStatus({ app }: { app: McpApp }) {
-  const label = app.official?.setupReason && app.status === "not_connected" ? "Setup required" : statusLabels[app.status];
+function McpStatus({ app }: { app: Pick<McpApp, "status" | "official"> }) {
+  const label = app.official?.setupReason && app.status === "not_connected" ? "Authorization unavailable" : statusLabels[app.status];
   return <Badge variant={app.status === "connected" ? "secondary" : "outline"}>{label}</Badge>;
 }
 
@@ -293,16 +344,15 @@ function McpAppDetails({ app, openSource }: { app: McpApp; openSource: () => Pro
     <dl className="grid grid-cols-[max-content_minmax(0,1fr)] items-start gap-x-4 gap-y-2">
       <dt className="text-muted-foreground">Status</dt><dd><McpStatus app={app} /></dd>
       <dt className="text-muted-foreground">Endpoint</dt><dd className="wrap-anywhere">{app.endpoint}</dd>
-      <dt className="text-muted-foreground">Account</dt><dd className="wrap-anywhere">{app.account ?? "None specified"}</dd>
-      {app.official && <><dt className="text-muted-foreground">Connections</dt><dd>{app.connectionCount ?? 0}</dd></>}
+      {!app.official && <><dt className="text-muted-foreground">Account</dt><dd className="wrap-anywhere">{app.account ?? "None specified"}</dd></>}
       <dt className="text-muted-foreground">Authentication</dt><dd>{app.authentication === "oauth" ? "OAuth" : app.authentication === "none" ? "None" : app.hasCredential ? "Bearer token saved" : "Bearer token missing"}</dd>
     </dl>
     {app.official?.setupReason && <Alert><CircleAlertIcon /><AlertDescription>{app.official.setupReason}</AlertDescription></Alert>}
-    {app.status === "authorization_required" && !app.official?.setupReason && <Alert><CircleAlertIcon /><AlertDescription>
-      {app.official ? "Reconnect this account to restore access for Bots." : "Edit this connection to supply a bearer token for this endpoint and account."}
+    {!app.official && app.status === "authorization_required" && <Alert><CircleAlertIcon /><AlertDescription>
+      Edit this connection to supply a bearer token for this endpoint and account.
     </AlertDescription></Alert>}
     <section aria-labelledby="mcp-tools-and-permissions" className="flex flex-col gap-3">
-      <h3 id="mcp-tools-and-permissions" className="font-medium">Tools and permissions</h3>
+      <h3 id="mcp-tools-and-permissions" className="font-medium">{app.official ? "Tool permissions" : "Tools and permissions"}</h3>
       {permissionGroups.map(group => {
         const tools = app.tools.filter(tool => tool.readOnly === group.readOnly);
         return <div key={group.field} className="flex flex-col gap-2">
@@ -310,16 +360,20 @@ function McpAppDetails({ app, openSource }: { app: McpApp; openSource: () => Pro
             <h4 className="font-medium">{group.label}</h4>
             <Badge variant="secondary">{permissionLabels[app[group.field]]}</Badge>
           </div>
-          {tools.length ? <ul role="list" className="divide-y divide-border rounded-xl border">
-            {tools.map(tool => <li key={tool.name} className="flex flex-col gap-1 px-3 py-2 wrap-anywhere">
-              <span className="font-medium">{tool.name}</span>
-              {tool.description && <p className="text-muted-foreground">{tool.description}</p>}
-            </li>)}
-          </ul> : <p className="text-muted-foreground">No tools discovered in this group.</p>}
+          {!app.official && <McpTools tools={tools} />}
         </div>;
       })}
     </section>
   </div>;
+}
+
+function McpTools({ tools }: { tools: McpApp["tools"] }) {
+  return tools.length ? <ul role="list" className="divide-y divide-border rounded-xl border">
+    {tools.map(tool => <li key={tool.name} className="flex flex-col gap-1 px-3 py-2 wrap-anywhere">
+      <span className="font-medium">{tool.name}</span>
+      {tool.description && <p className="text-muted-foreground">{tool.description}</p>}
+    </li>)}
+  </ul> : <p className="text-sm text-muted-foreground">No tools discovered.</p>;
 }
 
 function McpAppForm({ app, saving, error, save, cancel }: {

@@ -13,6 +13,10 @@ use super::*;
 #[path = "mcp_registration.rs"]
 mod registration;
 
+#[cfg(debug_assertions)]
+#[path = "mcp_connections.rs"]
+mod connections;
+
 const CREDENTIAL: &str = "fixture-mcp-bearer-4e162951";
 const REFRESH: &str = "fixture-linear-refresh-275aef09";
 const REFRESHED: &str = "fixture-linear-refreshed-34f09cde";
@@ -368,7 +372,14 @@ async fn linear_identity(
 ) -> Json<Value> {
     assert!(body["query"].as_str().unwrap().contains("viewer"));
     assert!(body["query"].as_str().unwrap().contains("organization"));
-    assert_eq!(headers["authorization"], format!("Bearer {CREDENTIAL}"));
+    assert!(
+        [
+            format!("Bearer {CREDENTIAL}"),
+            format!("Bearer {REFRESHED}")
+        ]
+        .iter()
+        .any(|header| headers["authorization"] == header)
+    );
     let workspace = if state.different_workspace.load(Ordering::SeqCst) {
         "workspace-b"
     } else {
@@ -381,14 +392,14 @@ async fn linear_identity(
 }
 
 #[cfg(debug_assertions)]
-async fn start_oauth_fixture(db: &Path, provider: &Provider, mcp: &Mcp) -> Daemon {
+async fn start_oauth_fixture(db: &Path, provider: &Provider, endpoint: &str) -> Daemon {
     let mut command = Daemon::command(db, provider);
     command
         .env("OMARCHY_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
         .env(
-            "METHEUS_MCP_LINEAR_BROKER_ORIGIN",
-            mcp.endpoint.strip_suffix("/mcp").unwrap(),
+            "METHEUS_MCP_LINEAR_FIXTURE_ORIGIN",
+            endpoint.strip_suffix("/mcp").unwrap(),
         );
     Daemon::launch(command).await
 }
@@ -400,7 +411,7 @@ async fn mcp_official_linear_oauth_lifecycle_in_settings_and_chat() {
     let mut provider = Provider::start().await;
     let server = Mcp::start("find_item").await;
     let db = dir.path().join("conversation/data/metheus.sqlite3");
-    let daemon = start_oauth_fixture(&db, &provider, &server).await;
+    let daemon = start_oauth_fixture(&db, &provider, &server.endpoint).await;
     let catalog = app(&daemon, Method::GET, "", None).await;
     let linear = catalog
         .as_array()
@@ -412,6 +423,7 @@ async fn mcp_official_linear_oauth_lifecycle_in_settings_and_chat() {
         linear["official"]["documentationUrl"],
         "https://linear.app/docs/mcp"
     );
+    assert_eq!(linear["authentication"], "oauth");
     assert_eq!(linear["connectionCount"], 0);
     assert!(linear["official"].get("setupReason").is_none());
     assert!(
@@ -441,12 +453,13 @@ async fn mcp_official_linear_oauth_lifecycle_in_settings_and_chat() {
         .await
         .unwrap();
     assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    let mut connection = Value::Null;
     for _ in 0..2 {
         let flow = app(
             &daemon,
             Method::POST,
             &oauth_route,
-            Some(json!({"callbackUrl":callback})),
+            Some(json!({"callbackUrl":callback,"connectionId":connection})),
         )
         .await;
         let url = flow["url"].as_str().unwrap();
@@ -466,6 +479,14 @@ async fn mcp_official_linear_oauth_lifecycle_in_settings_and_chat() {
         )
         .await;
         assert_eq!(status["status"], "connected");
+        let discovered = app(&daemon, Method::GET, &route, None).await;
+        let id = &discovered["connections"][0]["id"];
+        assert!(id.is_string());
+        assert_ne!(id, &linear["id"]);
+        if connection.is_string() {
+            assert_eq!(id, &connection);
+        }
+        connection = id.clone();
     }
     let connected: Value = client
         .get(format!("{}/settings/mcp{route}", daemon.url))
@@ -479,10 +500,25 @@ async fn mcp_official_linear_oauth_lifecycle_in_settings_and_chat() {
         .await
         .unwrap();
     assert_eq!(connected["status"], "connected");
-    assert_eq!(connected["identity"]["accountId"], "user-a");
-    assert_eq!(connected["identity"]["workspaceId"], "workspace-a");
+    assert_eq!(
+        connected["connections"][0]["identity"]["accountId"],
+        "user-a"
+    );
+    assert_eq!(
+        connected["connections"][0]["identity"]["workspaceId"],
+        "workspace-a"
+    );
     assert_eq!(connected["connectionCount"], 1);
-    assert_eq!(connected["tools"][0]["name"], "find_item");
+    assert_eq!(connected["connections"][0]["tools"][0]["name"], "find_item");
+    let connection_route = format!("{route}/connections/{}", connection.as_str().unwrap());
+    let refreshed = app(
+        &daemon,
+        Method::POST,
+        &format!("{connection_route}/refresh"),
+        None,
+    )
+    .await;
+    assert_eq!(refreshed["connections"][0]["id"], connection);
     assert_eq!(server.state.refreshes.load(Ordering::SeqCst), 1);
     let count = server.discoveries();
     server
@@ -493,7 +529,7 @@ async fn mcp_official_linear_oauth_lifecycle_in_settings_and_chat() {
         &daemon,
         Method::POST,
         &oauth_route,
-        Some(json!({"callbackUrl":callback})),
+        Some(json!({"callbackUrl":callback,"connectionId":connection})),
     )
     .await;
     let rejected = browser
@@ -516,11 +552,14 @@ async fn mcp_official_linear_oauth_lifecycle_in_settings_and_chat() {
         .iter()
         .find(|app| app["id"] == linear["id"])
         .unwrap();
-    assert_eq!(saved["identity"], connected["identity"]);
+    assert_eq!(
+        saved["connections"][0]["identity"],
+        connected["connections"][0]["identity"]
+    );
     assert_eq!(saved["status"], "connected");
     assert_eq!(server.discoveries(), count);
     daemon.stop().await;
-    let daemon = start_oauth_fixture(&db, &provider, &server).await;
+    let daemon = start_oauth_fixture(&db, &provider, &server.endpoint).await;
     let saved = app(
         &daemon,
         Method::PATCH,
@@ -545,7 +584,7 @@ async fn mcp_official_linear_oauth_lifecycle_in_settings_and_chat() {
     assert_eq!(server.state.refreshed_calls.load(Ordering::SeqCst), 1);
     assert_eq!(server.state.refreshes.load(Ordering::SeqCst), 1);
     assert_eq!(
-        settings(&daemon, Method::DELETE, &route, None)
+        settings(&daemon, Method::DELETE, &connection_route, None)
             .await
             .status(),
         StatusCode::NO_CONTENT
@@ -554,7 +593,7 @@ async fn mcp_official_linear_oauth_lifecycle_in_settings_and_chat() {
     let removed = app(&daemon, Method::GET, &route, None).await;
     assert_eq!(removed["connectionCount"], 0);
     assert_eq!(removed["hasCredential"], false);
-    assert!(removed["identity"].is_null());
+    assert_eq!(removed["connections"], json!([]));
     assert_eq!(removed["writePermission"], "always_allow");
     assert_eq!(server.discoveries(), count);
     daemon.stop().await;

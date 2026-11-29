@@ -9,8 +9,9 @@ use uuid::Uuid;
 use super::{Database, Store, ToolDestination, ToolInput, ToolProgress, approvals, tools};
 use crate::approvals::Check;
 use crate::mcp::{
-    Binding, Configuration, Definition, Entry, Identity, Metadata, Permission, Status,
+    Authentication, Binding, Configuration, Definition, Entry, Metadata, Permission, Status,
 };
+use crate::settings::Settings;
 
 const COLUMNS: &str =
     "id, revision, connection_revision, configuration, metadata, sealed IS NOT NULL";
@@ -51,7 +52,7 @@ fn entry(
 ) -> Result<Entry> {
     Ok(Entry {
         binding: Binding {
-            app: Uuid::from_slice(&id)?,
+            connection: Uuid::from_slice(&id)?,
             connection_revision,
         },
         revision,
@@ -72,10 +73,78 @@ fn find(db: &Connection, id: Uuid) -> Result<Option<Entry>> {
     .transpose()
 }
 
+fn official_connections(db: &Connection, app: Uuid) -> Result<Vec<Entry>> {
+    let mut query = db.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM mcp_connections
+         WHERE json_extract(configuration, '$.officialApp') = ?1
+         ORDER BY rowid"
+    ))?;
+    query
+        .query_map([app.to_string()], row)?
+        .map(|row| entry(row?))
+        .collect()
+}
+
+pub(super) fn migrate_official_connections(db: &mut Connection, settings: &Settings) -> Result<()> {
+    let tx = db.transaction()?;
+    let previous = {
+        let mut query = tx.prepare(&format!(
+            "SELECT {COLUMNS} FROM mcp_connections
+             WHERE json_extract(configuration, '$.authentication') = 'o_auth'
+               AND json_type(configuration, '$.identity') = 'object'
+               AND json_extract(configuration, '$.officialApp') IS NULL"
+        ))?;
+        query
+            .query_map([], row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for raw in previous {
+        let mut connection = entry(raw)?;
+        let old = connection.binding;
+        let sealed: Option<Vec<u8>> = tx.query_row(
+            "SELECT sealed FROM mcp_connections WHERE id = ?1",
+            [old.connection.as_bytes()],
+            |row| row.get(0),
+        )?;
+        connection.binding.connection = Uuid::new_v4();
+        connection.configuration.official_app = Some(old.connection);
+        let credential = sealed
+            .map(|sealed| {
+                let key = settings.open_credential(
+                    &credential_identity(old, &connection.configuration),
+                    sealed,
+                )?;
+                settings.seal_credential(
+                    &credential_identity(connection.binding, &connection.configuration),
+                    &key,
+                )
+            })
+            .transpose()?;
+        write_entry(&tx, &connection, credential)?;
+        tx.execute(
+            "UPDATE mcp_connections SET sealed = NULL, metadata = ?2,
+                configuration = json_remove(configuration, '$.account', '$.identity') WHERE id = ?1",
+            params![old.connection.as_bytes(), serde_json::to_string(&Metadata::new(Authentication::OAuth, false))?],
+        )?;
+        tx.execute(
+            "UPDATE tool_retry_inputs SET input = json_set(input, '$.destination.Mcp.app', ?3)
+             WHERE json_extract(input, '$.destination.Mcp.app') = ?1
+               AND json_extract(input, '$.destination.Mcp.connection_revision') = ?2",
+            params![
+                old.connection.to_string(),
+                old.connection_revision,
+                connection.binding.connection.to_string()
+            ],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 fn credential_identity(binding: Binding, config: &Configuration) -> String {
     format!(
         "mcp:{}:{}:{}",
-        binding.app, binding.connection_revision, config.endpoint
+        binding.connection, binding.connection_revision, config.endpoint
     )
 }
 
@@ -102,43 +171,32 @@ fn persist(db: &mut Database, entry: &Entry, credential: Option<Secret>) -> Resu
                 .seal_credential(&credential_identity(binding, &entry.configuration), &key)
         })
         .transpose()?;
-    commit_scopes(db, |tx| {
-        tx.execute(
-            "INSERT INTO mcp_connections (id, revision, connection_revision, configuration, metadata, sealed)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(id) DO UPDATE SET revision = excluded.revision,
-                connection_revision = excluded.connection_revision, configuration = excluded.configuration,
-                metadata = excluded.metadata,
-                sealed = CASE WHEN connection_revision = excluded.connection_revision
-                              THEN mcp_connections.sealed ELSE excluded.sealed END",
-            params![binding.app.as_bytes(), entry.revision, binding.connection_revision,
-                serde_json::to_string(&entry.configuration)?, serde_json::to_string(&entry.metadata)?, sealed],
-        )?;
-        Ok(())
-    })
+    commit_scopes(db, |tx| write_entry(tx, entry, sealed))
 }
 
-pub(crate) enum OfficialChange {
-    Permissions {
-        read: Permission,
-        write: Permission,
-    },
-    Connect {
-        endpoint: String,
-        identity: Identity,
-        credential: Secret,
-        tools: Vec<Definition>,
-    },
-    Disconnect,
+fn write_entry(tx: &Transaction<'_>, entry: &Entry, sealed: Option<Vec<u8>>) -> Result<()> {
+    let binding = entry.binding;
+    tx.execute(
+        "INSERT INTO mcp_connections (id, revision, connection_revision, configuration, metadata, sealed)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(id) DO UPDATE SET revision = excluded.revision,
+            connection_revision = excluded.connection_revision, configuration = excluded.configuration,
+            metadata = excluded.metadata,
+                sealed = CASE WHEN connection_revision = excluded.connection_revision
+                              THEN mcp_connections.sealed ELSE excluded.sealed END",
+            params![binding.connection.as_bytes(), entry.revision, binding.connection_revision,
+                serde_json::to_string(&entry.configuration)?, serde_json::to_string(&entry.metadata)?, sealed],
+        )?;
+    Ok(())
 }
 
 pub(crate) fn current_scope(
     db: &Connection,
-    app: Uuid,
+    connection: Uuid,
     revision: i64,
     tool: &Definition,
 ) -> Result<bool> {
-    Ok(find(db, app)?.is_some_and(|entry| {
+    Ok(find(db, connection)?.is_some_and(|entry| {
         entry.revision == revision
             && entry.metadata.status != Status::AuthorizationRequired
             && entry.metadata.tools.contains(tool)
@@ -152,16 +210,20 @@ fn retry_required(
     arguments: &Map<String, Value>,
     excluding: Option<Uuid>,
 ) -> Result<bool> {
+    // Reconnecting an official account preserves its verified identity and unknown outcomes.
     let mut query = db.prepare_cached(
         "SELECT input FROM tool_retry_inputs
          WHERE json_extract(input, '$.destination.Mcp.app') = ?1
-           AND json_extract(input, '$.destination.Mcp.connection_revision') = ?2
+           AND (json_extract(input, '$.destination.Mcp.connection_revision') = ?2 OR EXISTS (
+                SELECT 1 FROM mcp_connections WHERE id = ?4 AND json_type(configuration, '$.officialApp') = 'text'
+           ))
            AND (?3 IS NULL OR id != ?3)",
     )?;
     let mut rows = query.query(params![
-        binding.app.to_string(),
+        binding.connection.to_string(),
         binding.connection_revision,
-        excluding.as_ref().map(Uuid::as_bytes)
+        excluding.as_ref().map(Uuid::as_bytes),
+        binding.connection.as_bytes(),
     ])?;
     while let Some(row) = rows.next()? {
         let input: String = row.get(0)?;
@@ -226,62 +288,106 @@ impl Store {
         self.run(move |db| find(&db.connection, id)).await
     }
 
-    pub(crate) async fn change_official_mcp(
+    pub(crate) async fn official_mcp_connections(&self, app: Uuid) -> Result<Vec<Entry>> {
+        self.run(move |db| official_connections(&db.connection, app))
+            .await
+    }
+
+    pub(crate) async fn official_mcp_app(
+        &self,
+        app: Uuid,
+    ) -> Result<(Option<(Permission, Permission)>, Vec<Entry>)> {
+        self.run(move |db| {
+            let permissions = find(&db.connection, app)?.map(|entry| {
+                (
+                    entry.configuration.read_permission,
+                    entry.configuration.write_permission,
+                )
+            });
+            Ok((permissions, official_connections(&db.connection, app)?))
+        })
+        .await
+    }
+
+    pub(crate) async fn save_mcp_app_permissions(
         &self,
         default: Entry,
-        change: OfficialChange,
-    ) -> Result<(Entry, Option<Binding>)> {
-        let ((saved, old), notify) = self
+        read: Permission,
+        write: Permission,
+    ) -> Result<()> {
+        let notify = self.run(move |db| {
+            let mut entry = find(&db.connection, default.binding.connection)?.unwrap_or(default);
+            if entry.configuration.read_permission == read && entry.configuration.write_permission == write {
+                return Ok(false);
+            }
+            entry.configuration.read_permission = read;
+            entry.configuration.write_permission = write;
+            entry.revision += 1;
+            commit_scopes(db, |tx| {
+                write_entry(tx, &entry, None)?;
+                tx.execute(
+                    "UPDATE mcp_connections SET revision = revision + 1,
+                        configuration = json_set(configuration, '$.readPermission', json(?2), '$.writePermission', json(?3))
+                     WHERE json_extract(configuration, '$.officialApp') = ?1",
+                    params![entry.binding.connection.to_string(), serde_json::to_string(&read)?, serde_json::to_string(&write)?],
+                )?;
+                Ok(())
+            })
+        }).await?;
+        if notify {
+            self.events_changed();
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn save_official_mcp_connection(
+        &self,
+        app: Uuid,
+        mut prepared: Entry,
+        target: Option<Binding>,
+        credential: Secret,
+    ) -> Result<bool> {
+        let (saved, notify) = self
             .run(move |db| {
-                let mut entry = find(&db.connection, default.binding.app)?.unwrap_or(default);
-                let (credential, old) = match change {
-                    OfficialChange::Permissions { read, write } => {
-                        if entry.configuration.read_permission == read
-                            && entry.configuration.write_permission == write
-                        {
-                            return Ok(((entry, None), false));
-                        }
-                        entry.configuration.read_permission = read;
-                        entry.configuration.write_permission = write;
-                        (None, None)
-                    }
-                    OfficialChange::Connect {
-                        endpoint,
-                        identity,
-                        credential,
-                        tools,
-                    } => {
-                        entry.configuration.endpoint = endpoint;
-                        entry.configuration.account = Some(identity.label());
-                        entry.configuration.identity = Some(identity);
-                        entry.metadata = Metadata {
-                            status: Status::Connected,
-                            tools,
-                        };
-                        entry.has_credential = true;
-                        (Some(credential), Some(entry.binding))
-                    }
-                    OfficialChange::Disconnect => {
-                        if !entry.has_credential {
-                            return Ok(((entry, None), false));
-                        }
-                        entry.configuration.account = None;
-                        entry.configuration.identity = None;
-                        entry.metadata = Metadata::new(entry.configuration.authentication, false);
-                        entry.has_credential = false;
-                        (None, Some(entry.binding))
-                    }
-                };
-                entry.revision += 1;
-                entry.binding.connection_revision += i64::from(old.is_some());
-                let notify = persist(db, &entry, credential)?;
-                Ok(((entry, old), notify))
+                let identity = prepared
+                    .configuration
+                    .identity
+                    .as_ref()
+                    .expect("verified connection identity");
+                let connections = official_connections(&db.connection, app)?;
+                if let Some(target) = target {
+                    let Some(previous) = connections.iter().find(|entry| {
+                        entry.binding == target
+                            && entry
+                                .configuration
+                                .identity
+                                .as_ref()
+                                .is_some_and(|saved| saved.same_as(identity))
+                    }) else {
+                        return Ok((false, false));
+                    };
+                    prepared.binding.connection_revision = previous.binding.connection_revision + 1;
+                    prepared.revision = previous.revision + 1;
+                } else if connections.iter().any(|entry| {
+                    entry
+                        .configuration
+                        .identity
+                        .as_ref()
+                        .is_some_and(|saved| saved.same_as(identity))
+                }) {
+                    return Ok((false, false));
+                }
+                if let Some(parent) = find(&db.connection, app)? {
+                    prepared.configuration.read_permission = parent.configuration.read_permission;
+                    prepared.configuration.write_permission = parent.configuration.write_permission;
+                }
+                Ok((true, persist(db, &prepared, Some(credential))?))
             })
             .await?;
         if notify {
             self.events_changed();
         }
-        Ok((saved, old))
+        Ok(saved)
     }
 
     pub(crate) async fn rotate_mcp_credential(
@@ -290,7 +396,7 @@ impl Store {
         credential: Secret,
     ) -> Result<()> {
         self.run(move |db| {
-            let entry = find(&db.connection, binding.app)?
+            let entry = find(&db.connection, binding.connection)?
                 .filter(|entry| entry.binding == binding)
                 .ok_or_else(|| {
                     anyhow::anyhow!("MCP connection changed while refreshing its authorization")
@@ -301,7 +407,7 @@ impl Store {
             )?;
             db.connection.execute(
                 "UPDATE mcp_connections SET sealed = ?2 WHERE id = ?1",
-                params![binding.app.as_bytes(), sealed],
+                params![binding.connection.as_bytes(), sealed],
             )?;
             Ok(())
         })
@@ -340,14 +446,16 @@ impl Store {
         let (saved, notify) = self
             .run(move |db| {
                 let previous = if let Some(id) = id {
-                    let Some(entry) = find(&db.connection, id)? else {
+                    let Some(entry) = find(&db.connection, id)?.filter(|entry| {
+                        entry.configuration.authentication != Authentication::OAuth
+                    }) else {
                         return Ok((None, false));
                     };
                     Some(entry)
                 } else {
                     None
                 };
-                let app = id.unwrap_or_else(Uuid::new_v4);
+                let connection = id.unwrap_or_else(Uuid::new_v4);
                 let reconnect = previous.as_ref().is_none_or(|entry| {
                     configuration.endpoint != entry.configuration.endpoint
                         || configuration.account != entry.configuration.account
@@ -363,7 +471,7 @@ impl Store {
                 }
                 let revision = previous.as_ref().map_or(1, |entry| entry.revision + 1);
                 let binding = Binding {
-                    app,
+                    connection,
                     connection_revision: previous.as_ref().map_or(1, |entry| {
                         entry.binding.connection_revision + i64::from(reconnect)
                     }),
@@ -397,10 +505,13 @@ impl Store {
         Ok(saved)
     }
 
-    pub(crate) async fn delete_mcp(&self, id: Uuid) -> Result<Option<Binding>> {
+    pub(crate) async fn delete_mcp(&self, id: Uuid, app: Option<Uuid>) -> Result<Option<Binding>> {
         let (deleted, notify) = self
             .run(move |db| {
-                let Some(previous) = find(&db.connection, id)? else {
+                let Some(previous) = find(&db.connection, id)?.filter(|entry| match app {
+                    Some(app) => entry.belongs_to(app),
+                    None => entry.configuration.authentication != Authentication::OAuth,
+                }) else {
                     return Ok((None, false));
                 };
                 let notify = commit_scopes(db, |tx| {
@@ -424,8 +535,8 @@ impl Store {
     ) -> Result<Option<Entry>> {
         let (refreshed, notify) = self
             .run(move |db| {
-                let Some(mut entry) =
-                    find(&db.connection, binding.app)?.filter(|entry| entry.binding == binding)
+                let Some(mut entry) = find(&db.connection, binding.connection)?
+                    .filter(|entry| entry.binding == binding)
                 else {
                     return Ok((None, false));
                 };
@@ -444,7 +555,7 @@ impl Store {
                     tx.execute(
                         "UPDATE mcp_connections SET metadata = ?2 WHERE id = ?1",
                         params![
-                            binding.app.as_bytes(),
+                            binding.connection.as_bytes(),
                             serde_json::to_string(&entry.metadata)?
                         ],
                     )?;
@@ -515,5 +626,105 @@ impl Store {
             self.events_changed();
         }
         Ok(outcome)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn legacy_official_connection_keeps_grant_permissions_and_retry_on_migration() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        Store::initialize(&db)?;
+        let settings = Settings::load(&db, &[7; 32])?;
+        let app = Uuid::new_v4();
+        let bot = Uuid::new_v4();
+        let retry = Uuid::new_v4();
+        let stale_retry = Uuid::new_v4();
+        let config = json!({"name":"Linear","description":"Fixture", "endpoint":"http://127.0.0.1/mcp", "account":"Saved fixture account",
+            "identity":{"accountId":"fixture-user","accountName":"Fixture User","accountEmail":"fixture@example.test","workspaceId":"fixture-workspace","workspaceName":"Fixture Workspace"},
+            "authentication":"o_auth", "readPermission":"always_allow", "writePermission":"blocked"});
+        let grant = Secret::from("legacy-fixture-grant");
+        let sealed =
+            settings.seal_credential(&format!("mcp:{app}:2:http://127.0.0.1/mcp"), &grant)?;
+        db.execute(
+            "INSERT INTO mcp_connections VALUES (?1, 3, 2, ?2, ?3, ?4)",
+            params![
+                app.as_bytes(),
+                config.to_string(),
+                r#"{"status":"connected","tools":[]}"#,
+                sealed
+            ],
+        )?;
+        db.execute(
+            "INSERT INTO bots (id, name) VALUES (?1, 'Fixture Bot')",
+            [bot.as_bytes()],
+        )?;
+        for (retry, revision) in [(retry, 2), (stale_retry, 1)] {
+            let input = json!({"destination":{"Mcp":{"app":app,"connection_revision":revision}},"function":{"arguments":{"app":app}}});
+            db.execute(
+                "INSERT INTO tool_retry_inputs (id, bot_id, input) VALUES (?1, ?2, ?3)",
+                params![retry.as_bytes(), bot.as_bytes(), input.to_string()],
+            )?;
+        }
+
+        migrate_official_connections(&mut db, &settings)?;
+        migrate_official_connections(&mut db, &settings)?;
+
+        let parent = find(&db, app)?.expect("catalog application settings were retained");
+        assert!(!parent.has_credential && parent.configuration.identity.is_none());
+        assert_eq!(
+            parent.configuration.read_permission,
+            Permission::AlwaysAllow
+        );
+        let connections = official_connections(&db, app)?;
+        assert_eq!(connections.len(), 1);
+        let connection = &connections[0];
+        let id = connection.binding.connection;
+        assert_ne!(id, app);
+        assert_eq!(
+            connection.configuration.account.as_deref(),
+            Some("Saved fixture account")
+        );
+        assert_eq!(
+            connection.configuration.write_permission,
+            Permission::Blocked
+        );
+        assert_eq!(connection.metadata.status, Status::Connected);
+        let sealed = db.query_row(
+            "SELECT sealed FROM mcp_connections WHERE id = ?1",
+            [id.as_bytes()],
+            |row| row.get(0),
+        )?;
+        assert_eq!(
+            settings
+                .open_credential(&format!("mcp:{id}:2:http://127.0.0.1/mcp"), sealed)?
+                .expose(),
+            grant.expose()
+        );
+        let saved: String = db.query_row(
+            "SELECT input FROM tool_retry_inputs WHERE id = ?1",
+            [retry.as_bytes()],
+            |row| row.get(0),
+        )?;
+        let saved: Value = serde_json::from_str(&saved)?;
+        assert_eq!(
+            saved["destination"]["Mcp"],
+            json!({"app":id,"connection_revision":2})
+        );
+        assert_eq!(saved["function"]["arguments"]["app"], json!(app));
+        let stale: String = db.query_row(
+            "SELECT input FROM tool_retry_inputs WHERE id = ?1",
+            [stale_retry.as_bytes()],
+            |row| row.get(0),
+        )?;
+        let stale: Value = serde_json::from_str(&stale)?;
+        assert_eq!(
+            stale["destination"]["Mcp"],
+            json!({"app":app,"connection_revision":1})
+        );
+        Ok(())
     }
 }

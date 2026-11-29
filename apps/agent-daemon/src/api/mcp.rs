@@ -22,6 +22,14 @@ pub(super) fn routes() -> Router<Daemon> {
         )
         .route("/settings/mcp/{id}/oauth", post(begin_oauth))
         .route("/settings/mcp/{id}/oauth/{flow}", get(oauth_status))
+        .route(
+            "/settings/mcp/{id}/connections/{connection}",
+            axum::routing::delete(remove_connection),
+        )
+        .route(
+            "/settings/mcp/{id}/connections/{connection}/refresh",
+            post(refresh_connection),
+        )
 }
 
 pub(super) fn callback_route() -> Router<Daemon> {
@@ -52,6 +60,7 @@ async fn permissions(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OAuthStart {
     callback_url: String,
+    connection_id: Option<Uuid>,
 }
 
 async fn begin_oauth(
@@ -61,7 +70,30 @@ async fn begin_oauth(
 ) -> Result<Json<Start>, ApiError> {
     let Json(input) =
         input.map_err(|_| SettingsError::Invalid("Invalid MCP authorization request."))?;
-    Ok(Json(registry.start_oauth(id, &input.callback_url).await?))
+    Ok(Json(
+        registry
+            .start_oauth(id, input.connection_id, &input.callback_url)
+            .await?,
+    ))
+}
+
+async fn remove_connection(
+    Extension(registry): Extension<Registry>,
+    Path((app, connection)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    registry.remove_official_connection(app, connection).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn refresh_connection(
+    Extension(registry): Extension<Registry>,
+    Path((app, connection)): Path<(Uuid, Uuid)>,
+) -> Result<Json<AppDetail>, ApiError> {
+    Ok(Json(
+        registry
+            .refresh_official_connection(app, connection)
+            .await?,
+    ))
 }
 
 async fn oauth_status(

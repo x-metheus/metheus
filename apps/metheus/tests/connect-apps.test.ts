@@ -17,12 +17,13 @@ test("Connect Apps searches app metadata and filters by connection status", () =
   expect(filterMcpApps([app, unavailable], " editorial ", false)).toEqual([app]);
   expect(filterMcpApps([app, unavailable], "team documents", false)).toEqual([app, unavailable]);
   expect(filterMcpApps([app, unavailable], "team documents", true)).toEqual([app]);
-  const official = { ...unavailable, name: "Linear", official: {
+  const official = { ...unavailable, name: "Linear", account: null, official: {
     serviceId: "linear", documentationUrl: "https://linear.app/docs/mcp", category: "Project management",
-  } };
+  }, connections: [{ id: "design", account: "Design", status: unavailable.status, tools: [] }] };
   expect(filterMcpApps([app, official], "official", false)).toEqual([official]);
   expect(filterMcpApps([app, official], "", false, "Project management")).toEqual([official]);
   expect(filterMcpApps([app, official], "", true, "Project management")).toEqual([]);
+  expect(filterMcpApps([app, official], "Design", false)).toEqual([official]);
 });
 
 test("the editor sends only a bearer token entered for the current endpoint and account", () => {
@@ -57,6 +58,9 @@ test("MCP Settings CRUD uses the selected daemon and its device pairing", async 
     .mockResolvedValueOnce(Response.json(oauth))
     .mockResolvedValueOnce(Response.json({ status: "connected" }))
     .mockResolvedValueOnce(Response.json(app));
+  fetcher.mockResolvedValueOnce(Response.json(oauth))
+    .mockResolvedValueOnce(Response.json(app))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
 
   try {
     expect(await agentDaemon.mcpApps(daemon, signal)).toEqual([app]);
@@ -68,12 +72,17 @@ test("MCP Settings CRUD uses the selected daemon and its device pairing", async 
     expect(await agentDaemon.mcpOAuthStatus(daemon, app.id, oauth.id, signal)).toEqual({ status: "connected" });
     const permissions = { readPermission: "blocked", writePermission: "automatic_review" } as const;
     expect(await agentDaemon.saveMcpPermissions(daemon, app.id, permissions)).toEqual(app);
+    const connection = "account/fixture";
+    expect(await agentDaemon.startMcpOAuth(daemon, app.id, connection)).toEqual(oauth);
+    expect(await agentDaemon.refreshMcpConnection(daemon, app.id, connection)).toEqual(app);
+    await agentDaemon.removeMcpConnection(daemon, app.id, connection);
 
     selectedDaemon = "https://another-daemon.example";
     await expect(agentDaemon.removeMcpApp(daemon, app.id)).rejects.toThrow("The daemon connection changed");
 
     const settingsPath = `${daemon}/settings/mcp`;
     const appPath = `${settingsPath}/docs%2Ffixture`;
+    const connectionPath = `${appPath}/connections/account%2Ffixture`;
     const calls = fetcher.mock.calls.map(([url, options]) => ({
       url, method: options?.method ?? "GET", body: options?.body,
       authorization: new Headers(options?.headers).get("authorization"), signal: options?.signal,
@@ -81,6 +90,7 @@ test("MCP Settings CRUD uses the selected daemon and its device pairing", async 
     expect(calls.map(({ url, method }) => [url, method])).toEqual([
       [settingsPath, "GET"], [settingsPath, "POST"], [appPath, "GET"], [appPath, "PUT"], [appPath, "DELETE"],
       [`${appPath}/oauth`, "POST"], [`${appPath}/oauth/flow%2Ffixture`, "GET"], [appPath, "PATCH"],
+      [`${appPath}/oauth`, "POST"], [`${connectionPath}/refresh`, "POST"], [connectionPath, "DELETE"],
     ]);
     expect(calls.every(call => call.authorization === "Bearer fixture-pairing")).toBe(true);
     expect(calls[0]?.signal).toBe(signal);
@@ -90,6 +100,7 @@ test("MCP Settings CRUD uses the selected daemon and its device pairing", async 
     expect(JSON.parse(String(calls[5]?.body))).toEqual({ callbackUrl: `${daemon}/api/plugins/oauth/callback` });
     expect(calls[6]?.signal).toBe(signal);
     expect(JSON.parse(String(calls[7]?.body))).toEqual(permissions);
+    expect(JSON.parse(String(calls[8]?.body))).toEqual({ callbackUrl: `${daemon}/api/plugins/oauth/callback`, connectionId: connection });
   } finally {
     fetcher.mockRestore();
     globalThis.__METHEUS_SHELL__ = originalShell;

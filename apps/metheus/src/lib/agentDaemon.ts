@@ -39,6 +39,16 @@ export interface BotPermissionSettings {
   allowWithoutAsking: string[];
 }
 export type McpPermission = "always_allow" | "automatic_review" | "requires_approval" | "blocked";
+type McpStatus = "not_connected" | "connected" | "unavailable" | "authorization_required";
+type McpIdentity = { accountId: string; accountName: string; accountEmail: string; workspaceId: string; workspaceName: string };
+type McpTool = { name: string; description?: string; readOnly: boolean };
+export interface McpConnection {
+  id: string;
+  account: string | null;
+  identity?: McpIdentity;
+  status: McpStatus;
+  tools: McpTool[];
+}
 export interface McpApp {
   id: string;
   name: string;
@@ -49,11 +59,12 @@ export interface McpApp {
   hasCredential: boolean;
   readPermission: McpPermission;
   writePermission: McpPermission;
-  status: "not_connected" | "connected" | "unavailable" | "authorization_required";
-  tools: { name: string; description?: string; readOnly: boolean }[];
+  status: McpStatus;
+  tools: McpTool[];
   connectionCount?: number;
   official?: { serviceId: string; category: string; documentationUrl: string; setupReason?: string };
-  identity?: { accountId: string; accountName: string; accountEmail: string; workspaceId: string; workspaceName: string };
+  identity?: McpIdentity;
+  connections?: McpConnection[];
 }
 export type McpPermissions = Pick<McpApp, "readPermission" | "writePermission">;
 export type McpAppUpdate = McpPermissions & Pick<McpApp, "name" | "description" | "endpoint" | "account"> & {
@@ -132,6 +143,7 @@ const providersPath = "/settings/providers";
 const providerPath = (id: string) => `${providersPath}/${encodeURIComponent(id)}`;
 const mcpAppsPath = "/settings/mcp";
 const mcpAppPath = (id: string) => `${mcpAppsPath}/${encodeURIComponent(id)}`;
+const mcpConnectionPath = (app: string, connection: string) => `${mcpAppPath(app)}/connections/${encodeURIComponent(connection)}`;
 const switchPath = (path: string, confirmed: boolean) => confirmed ? `${path}?confirmSwitch=true` : path;
 
 export const agentDaemon = {
@@ -192,14 +204,19 @@ export const agentDaemon = {
     json<McpApp>(mcpAppPath(id), { method: "PUT", body: JSON.stringify(app) }, daemon),
   saveMcpPermissions: (daemon: string, id: string, permissions: McpPermissions) =>
     json<McpApp>(mcpAppPath(id), { method: "PATCH", body: JSON.stringify(permissions) }, daemon),
-  startMcpOAuth: (daemon: string, id: string) =>
+  startMcpOAuth: (daemon: string, id: string, connectionId?: string) =>
     json<{ id: string; url: string }>(`${mcpAppPath(id)}/oauth`, {
-      method: "POST", body: JSON.stringify({ callbackUrl: new URL("/api/plugins/oauth/callback", daemon).href }),
+      method: "POST", body: JSON.stringify({ callbackUrl: new URL("/api/plugins/oauth/callback", daemon).href, connectionId }),
     }, daemon),
   mcpOAuthStatus: (daemon: string, id: string, flow: string, signal: AbortSignal) =>
     json<McpOAuthStatus>(`${mcpAppPath(id)}/oauth/${encodeURIComponent(flow)}`, { signal }, daemon),
   async removeMcpApp(daemon: string, id: string) {
     await request(mcpAppPath(id), { method: "DELETE" }, daemon);
+  },
+  refreshMcpConnection: (daemon: string, app: string, connection: string) =>
+    json<McpApp>(`${mcpConnectionPath(app, connection)}/refresh`, { method: "POST" }, daemon),
+  async removeMcpConnection(daemon: string, app: string, connection: string) {
+    await request(mcpConnectionPath(app, connection), { method: "DELETE" }, daemon);
   },
   async respondApproval(id: string, approval: string, decision: ApprovalDecision) {
     await request(`${botPath(id)}/approvals/${encodeURIComponent(approval)}`, {

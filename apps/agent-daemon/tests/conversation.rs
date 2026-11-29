@@ -76,7 +76,7 @@ impl Daemon {
             .env_remove("OMARCHY_AGENT_RECALL_BUNDLE_DIR")
             .env_remove("OMARCHY_AGENT_RECALL_DOWNLOAD")
             .env_remove("OMARCHY_AGENT_RECALL_MODEL_SOURCE")
-            .env_remove("METHEUS_MCP_LINEAR_BROKER_ORIGIN")
+            .env_remove("METHEUS_MCP_LINEAR_FIXTURE_ORIGIN")
             .env("OPENAI_BASE_URL", format!("{}/v1", provider.url))
             .env("ANTHROPIC_BASE_URL", &provider.url)
             .env("NO_PROXY", "127.0.0.1")
