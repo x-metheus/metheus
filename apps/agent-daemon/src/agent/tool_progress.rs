@@ -269,6 +269,7 @@ pub(super) fn dispatch(world: &mut World, retry: ToolRetry, root: Option<Entity>
             call: ToolCall::from_wire("", input.function),
         },
         ForAgent(agent),
+        super::host_approval::RetryBot(bot),
     ));
     if let Some(target) = desktop {
         call.insert(target);
@@ -370,7 +371,10 @@ pub(super) fn settled(
                         ErrorKind::Tool(kind) => kind.as_str(),
                         other => other.code(),
                     };
-                    Some((format!("The tool failed ({reason})."), true))
+                    Some((
+                        format!("The tool failed ({reason})."),
+                        report.kind != ErrorKind::Denied,
+                    ))
                 }
                 _ => Some(("The tool returned an unexpected result.".to_owned(), true)),
             };

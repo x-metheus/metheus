@@ -1,5 +1,6 @@
 mod agent;
 mod api;
+mod approvals;
 mod attachments;
 mod desktop_tools;
 mod duties;
@@ -150,6 +151,7 @@ fn serve(root: Root) -> Result<AppExit> {
         .host_tools_enabled
         .then_some(host_tools::WorkspaceRoot(instance.workspace));
     host_tools::register(&mut app, workspace);
+    agent::host_approval::install(&mut app, instance.id);
     desktop_tools::install(&mut app, desktops.clone());
     let router = api::router(
         store.clone(),

@@ -7,13 +7,14 @@ import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
+import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { Message, MessageContent } from "@/components/ui/message";
 import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from "@/components/ui/message-scroller";
 import { Spinner } from "@/components/ui/spinner";
 import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { attachmentAccept, isAttachmentImage, type AgentAttachment } from "../lib/agentAttachments.ts";
-import type { AgentBot, AgentMessage, AgentWork, ToolProgress } from "../lib/agentDaemon.ts";
+import type { AgentBot, AgentMessage, AgentWork, ApprovalDecision, BotApproval, ToolProgress } from "../lib/agentDaemon.ts";
 import { mapToolStatusToTrace, useConversationSession, type ConversationFeed } from "../lib/conversationSession.ts";
 import { AgentAttachmentPreview } from "./AgentAttachmentPreview.tsx";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
@@ -35,6 +36,8 @@ const toolLabel = {
   interrupted: "Interrupted",
 };
 
+const approvalLabel = { pending: "Approval requested", allowed: "Allowed", denied: "Denied", stale: "Approval expired" };
+
 export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksChanged }: {
   bot: AgentBot;
   feed: ConversationFeed;
@@ -49,6 +52,8 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
   const retryCount = visibleTools.filter(tool => tool.retry).length;
   const readyForMessage = !composerDisabled && session.draft.trim().length > 0;
   const duties = session.bot ? session.bot.duties : bot.duties;
+  const pendingApprovals = session.approvals.filter(approval => approval.status === "pending");
+  const pastApprovals = session.approvals.filter(approval => approval.status !== "pending");
 
   return <section aria-label={`Conversation with ${bot.name}`} className="flex h-full min-h-0 flex-col">
     {connection === "offline" && <div className="mx-auto w-full max-w-3xl px-4 pt-3 sm:px-8">
@@ -95,20 +100,31 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
                 </ConversationMessage>
               </MessageScrollerItem>;
             })}
-            {visibleTools.length > 0 && <MessageScrollerItem messageId="tool-activity">
+            {(visibleTools.length > 0 || pastApprovals.length > 0) && <MessageScrollerItem messageId="tool-activity">
               <Trace aria-label="Conversation activity">
                 {retryCount > 1 && <p className="text-sm text-muted-foreground">Which operation would you like to retry?</p>}
                 {visibleTools.map(tool => <ToolActivity key={tool.id} tool={tool}
                   disabled={connection !== "connected"} retry={() => session.retryTool(tool)} />)}
+                {pastApprovals.map(approval => <div key={approval.id} className="flex min-w-0 flex-col gap-1">
+                  <TraceLine>
+                    <TraceIcon>{approval.status === "allowed" ? <CheckIcon /> : <CircleAlertIcon />}</TraceIcon>
+                    <TraceTitle>{`${approvalLabel[approval.status]} · ${approval.tool}`}</TraceTitle>
+                    <TraceDescription>{approval.target}</TraceDescription>
+                  </TraceLine>
+                  <p className="wrap-break-word pl-6 text-sm whitespace-pre-wrap text-muted-foreground">{approval.operation}{"\n"}{approval.reason}</p>
+                </div>)}
               </Trace>
             </MessageScrollerItem>}
-            {(delta || working) && <MessageScrollerItem messageId="streaming-reply" className="flex flex-col gap-2">
+            {(delta || (working && pendingApprovals.length === 0)) && <MessageScrollerItem messageId="streaming-reply" className="flex flex-col gap-2">
               {delta && <ConversationMessage role="assistant" text={delta} />}
-              {working && <Marker role="status">
+              {working && pendingApprovals.length === 0 && <Marker role="status">
                 <MarkerIcon><Spinner /></MarkerIcon>
                 <MarkerContent>{workLabel.running}</MarkerContent>
               </Marker>}
             </MessageScrollerItem>}
+            {pendingApprovals.map(approval => <MessageScrollerItem key={approval.id} messageId={`approval-${approval.id}`}>
+              <ApprovalPrompt approval={approval} disabled={connection !== "connected"} respond={session.respondApproval} />
+            </MessageScrollerItem>)}
           </MessageScrollerContent>
         </MessageScrollerViewport>
         <MessageScrollerButton />
@@ -183,6 +199,32 @@ function WorkNotice({ work, retry }: { work: AgentWork; retry: () => void }) {
       <RefreshCwIcon data-icon="inline-start" /> Retry interrupted work
     </Button>}
   </Marker>;
+}
+
+function ApprovalPrompt({ approval, disabled, respond }: {
+  approval: BotApproval;
+  disabled: boolean;
+  respond: (id: string, decision: ApprovalDecision) => Promise<boolean>;
+}) {
+  const [sending, setSending] = useState(false);
+
+  async function decide(decision: ApprovalDecision) {
+    setSending(true);
+    if (!await respond(approval.id, decision)) setSending(false);
+  }
+
+  return <Item variant="outline" size="sm" aria-label={`Approval requested for ${approval.tool}`}>
+    <ItemContent className="min-w-0 basis-52">
+      <ItemTitle>{approval.botName} requests {approval.tool}</ItemTitle>
+      <ItemDescription className="line-clamp-none wrap-break-word whitespace-pre-wrap">
+        {approval.target}{"\n"}{approval.operation}{"\n"}{approval.reason}
+      </ItemDescription>
+    </ItemContent>
+    <ItemActions>
+      <Button size="sm" variant="outline" disabled={disabled || sending} onClick={() => void decide("deny")}>Deny</Button>
+      <Button size="sm" disabled={disabled || sending} onClick={() => void decide("approve")}>Approve once</Button>
+    </ItemActions>
+  </Item>;
 }
 
 function ToolActivity({ tool, disabled, retry }: {

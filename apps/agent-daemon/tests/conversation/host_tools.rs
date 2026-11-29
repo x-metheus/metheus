@@ -18,6 +18,18 @@ fn workspace(directory: &Path) -> PathBuf {
 }
 
 pub(super) async fn start(directory: &Path, provider: &Provider) -> (Daemon, PathBuf) {
+    let (daemon, work) = start_automatic(directory, provider).await;
+    set_permissions(
+        &daemon,
+        json!({
+            "mode": "run_all", "alwaysAsk": [], "allowWithoutAsking": []
+        }),
+    )
+    .await;
+    (daemon, work)
+}
+
+async fn start_automatic(directory: &Path, provider: &Provider) -> (Daemon, PathBuf) {
     let work = workspace(directory);
     let db = directory.join("conversation/data/metheus.sqlite3");
     provision_settings(&db);
@@ -32,6 +44,483 @@ pub(super) async fn start(directory: &Path, provider: &Provider) -> (Daemon, Pat
         .env("OMARCHY_AGENT_MODEL", super::MODEL)
         .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY);
     (Daemon::launch(command).await, work)
+}
+
+async fn set_permissions(daemon: &Daemon, settings: Value) {
+    let response = http_client()
+        .put(format!("{}/settings/bot-permissions", daemon.url))
+        .bearer_auth(SETTINGS_TOKEN)
+        .json(&settings)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.json::<Value>().await.unwrap(), settings);
+}
+
+#[tokio::test]
+async fn host_tools_default_to_automatic_review() {
+    let directory = tempfile::tempdir().unwrap();
+    let provider = Provider::start().await;
+    let (daemon, _) = start_automatic(directory.path(), &provider).await;
+    let client = http_client();
+    let url = format!("{}/settings/bot-permissions", daemon.url);
+    let response = client
+        .get(&url)
+        .bearer_auth(SETTINGS_TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.json::<Value>().await.unwrap(),
+        json!({
+            "mode": "automatic_review", "alwaysAsk": [], "allowWithoutAsking": []
+        })
+    );
+    daemon.stop().await;
+}
+
+async fn approval(events: &mut ReplyStream) -> Value {
+    tokio::time::timeout(super::DEADLINE, async {
+        loop {
+            let (name, value) = events.next().await.expect("Conversation stream stays open");
+            if name == "approval" {
+                return value;
+            }
+        }
+    })
+    .await
+    .expect("Conversation publishes the approval")
+}
+
+async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String {
+    let code: Value = client
+        .post(format!("{}/api/pairing/codes", daemon.url))
+        .bearer_auth(SETTINGS_TOKEN)
+        .json(&json!({"name": name}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let device: Value = client
+        .post(format!("{}/api/pairing/exchange", daemon.url))
+        .json(&json!({"code": code["code"]}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    device["token"].as_str().unwrap().to_owned()
+}
+
+const NO_MATCH: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#;
+
+async fn review(provider: &mut Provider, response: &str) -> Value {
+    let reviewer = provider.next().await;
+    let system = reviewer.body["messages"][0]["content"].to_string();
+    assert!(system.contains("Bot approval reviewer"), "{system}");
+    assert!(reviewer.body["tools"].is_null() || reviewer.body["tools"] == json!([]));
+    let content = &reviewer.last_message()["content"];
+    let input: Value = serde_json::from_str(
+        content
+            .as_str()
+            .or_else(|| content[0]["text"].as_str())
+            .unwrap(),
+    )
+    .unwrap();
+    reviewer.text(response).await;
+    reviewer.finish().await;
+    input
+}
+
+#[tokio::test]
+async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_response() {
+    const REQUEST: &str = "Read shared.txt, then write the checked result.";
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, work) = start_automatic(directory.path(), &provider).await;
+    fs::write(work.join("shared.txt"), "shared by both Bots").unwrap();
+    let client = super::unauthenticated_client();
+    let sender = pair(&daemon, &client, "Originating desktop").await;
+    let responder = pair(&daemon, &client, "Responding desktop").await;
+    let first = create_bot(&daemon, &client).await;
+    let second = create_bot(&daemon, &client).await;
+    for bot in [&first, &second] {
+        let id = bot_id(bot);
+        let url = format!("{}/bots/{id}", daemon.url);
+        let follow = |token: &str| {
+            client
+                .get(format!("{url}/events"))
+                .bearer_auth(token)
+                .send()
+        };
+        let mut events = ReplyStream::new(follow(&sender).await.unwrap());
+        let mut reply = ReplyStream::new(
+            client
+                .post(format!("{url}/messages"))
+                .bearer_auth(&sender)
+                .json(&json!({"text": REQUEST}))
+                .send()
+                .await
+                .unwrap(),
+        );
+        tool(
+            provider.next().await,
+            1,
+            "read",
+            json!({"path": "shared.txt"}),
+        )
+        .await;
+        let input = review(&mut provider, NO_MATCH).await;
+        assert_eq!(input["request"], REQUEST);
+        assert_eq!(input["proposed_call"]["arguments"]["path"], "shared.txt");
+        let continued = provider.next().await;
+        assert!(latest_result(&continued).contains("shared by both Bots"));
+        let read = approval(&mut events).await;
+        assert_eq!(read["status"], "allowed");
+        assert_eq!(read["bot"], id);
+        assert!(
+            read["reason"]
+                .as_str()
+                .unwrap()
+                .contains("no matching rule")
+        );
+
+        if bot == &first {
+            let mut peer_events = ReplyStream::new(follow(&responder).await.unwrap());
+            assert_eq!(approval(&mut peer_events).await, read);
+            tool(
+                continued,
+                2,
+                "write",
+                json!({"path": "verified.txt", "content": "verified"}),
+            )
+            .await;
+            let input = review(&mut provider, NO_MATCH).await;
+            assert!(input["proposed_call"]["arguments"].get("content").is_none());
+            let pending = approval(&mut events).await;
+            assert_eq!(approval(&mut peer_events).await, pending);
+            assert_eq!(pending["status"], "pending");
+            assert_eq!(pending["botName"], first["name"]);
+            assert_eq!(pending["tool"], "write");
+            assert!(
+                pending["target"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Agent Daemon host")
+            );
+            assert!(
+                pending["operation"]
+                    .as_str()
+                    .unwrap()
+                    .contains("verified.txt")
+            );
+            assert!(!work.join("verified.txt").exists());
+            let approval_id = pending["id"].as_str().unwrap();
+            let respond = |bot, token: Option<&str>| {
+                let request = client
+                    .post(format!("{}/bots/{bot}/approvals/{approval_id}", daemon.url))
+                    .json(&json!({"decision": "approve"}));
+                match token {
+                    Some(token) => request.bearer_auth(token),
+                    None => request,
+                }
+                .send()
+            };
+            assert_eq!(
+                respond(id, None).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                respond(bot_id(&second), Some(&responder))
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::CONFLICT
+            );
+            let (one, two) =
+                tokio::join!(respond(id, Some(&responder)), respond(id, Some(&responder)));
+            let mut statuses = [one.unwrap().status(), two.unwrap().status()];
+            statuses.sort();
+            assert_eq!(statuses, [StatusCode::ACCEPTED, StatusCode::CONFLICT]);
+            let resolved = approval(&mut events).await;
+            assert_eq!(approval(&mut peer_events).await, resolved);
+            assert_eq!(resolved["id"], pending["id"]);
+            assert_eq!(resolved["status"], "allowed");
+            assert!(
+                resolved["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Approved in Chat")
+            );
+            let continued = provider.next().await;
+            assert_eq!(
+                fs::read_to_string(work.join("verified.txt")).unwrap(),
+                "verified"
+            );
+            chat_reply(continued, &mut reply, "Work completed.").await;
+        } else {
+            chat_reply(continued, &mut reply, "Shared file read.").await;
+        }
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, work) = start_automatic(directory.path(), &provider).await;
+    let rules = json!({
+        "mode": "automatic_review",
+        "alwaysAsk": ["Always ask before changing a sensitive file."],
+        "allowWithoutAsking": ["Allow writes of verification results."]
+    });
+    set_permissions(&daemon, rules.clone()).await;
+    let client = http_client();
+    let bot = create_bot(&daemon, &client).await;
+    let id = bot_id(&bot);
+    let url = format!("{}/bots/{id}", daemon.url);
+    let mut events = daemon.events(&client, id, 0).await;
+    let mut reply = send(&daemon, &client, &bot, "Write the verification results.").await;
+    let main = provider.next().await;
+    tool(
+        main,
+        1,
+        "write",
+        json!({"path": "results.txt", "content": "verified"}),
+    )
+    .await;
+    let input = review(
+        &mut provider,
+        r#"{"always_ask":"no_match","allow_without_asking":"match"}"#,
+    )
+    .await;
+    assert_eq!(
+        input["saved_rules"],
+        json!({
+            "always_ask": rules["alwaysAsk"], "allow_without_asking": rules["allowWithoutAsking"]
+        })
+    );
+    let allowed = approval(&mut events).await;
+    assert_eq!(allowed["status"], "allowed");
+    assert!(
+        allowed["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Allow without asking")
+    );
+    let mut next = provider.next().await;
+    assert_eq!(
+        fs::read_to_string(work.join("results.txt")).unwrap(),
+        "verified"
+    );
+
+    for (index, response, reason) in [
+        (
+            2,
+            r#"{"always_ask":"match","allow_without_asking":"no_match"}"#,
+            "An Always ask rule",
+        ),
+        (
+            3,
+            r#"{"always_ask":"match","allow_without_asking":"match"}"#,
+            "Both kinds",
+        ),
+        (
+            4,
+            r#"{"always_ask":"uncertain","allow_without_asking":"no_match"}"#,
+            "uncertain",
+        ),
+        (
+            5,
+            "the reviewer output was malformed",
+            "could not reach a decision",
+        ),
+    ] {
+        tool(next, index, "read", json!({"path": "results.txt"})).await;
+        review(&mut provider, response).await;
+        let pending = approval(&mut events).await;
+        assert_eq!(pending["status"], "pending", "{pending}");
+        assert!(
+            pending["reason"].as_str().unwrap().contains(reason),
+            "{pending}"
+        );
+        let call = pending["id"].as_str().unwrap();
+        let deny = || {
+            client
+                .post(format!("{url}/approvals/{call}"))
+                .bearer_auth(SETTINGS_TOKEN)
+                .json(&json!({"decision": "deny"}))
+                .send()
+        };
+        if index == 5 {
+            set_permissions(
+                &daemon,
+                json!({
+                    "mode": "run_all", "alwaysAsk": rules["alwaysAsk"],
+                    "allowWithoutAsking": rules["allowWithoutAsking"]
+                }),
+            )
+            .await;
+            assert_eq!(deny().await.unwrap().status(), StatusCode::CONFLICT);
+            let stale = approval(&mut events).await;
+            assert_eq!(stale["id"], pending["id"]);
+            assert_eq!(stale["status"], "stale");
+            assert!(
+                stale["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("permissions changed")
+            );
+        } else {
+            assert_eq!(deny().await.unwrap().status(), StatusCode::ACCEPTED);
+            let denied = approval(&mut events).await;
+            assert_eq!(denied["id"], pending["id"]);
+            assert_eq!(denied["status"], "denied");
+            assert!(
+                denied["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Denied in Chat")
+            );
+        }
+        next = provider.next().await;
+        assert!(latest_result(&next).contains("denied or its approval expired"));
+    }
+    chat_reply(next, &mut reply, "The verification write completed.").await;
+    daemon.stop().await;
+
+    let daemon = Daemon::launch(settings_command(
+        &directory.path().join("conversation/data/metheus.sqlite3"),
+        &provider,
+    ))
+    .await;
+    let saved: Value = client
+        .get(format!("{}/settings/bot-permissions", daemon.url))
+        .bearer_auth(SETTINGS_TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(saved["mode"], "run_all");
+    assert_eq!(saved["alwaysAsk"], rules["alwaysAsk"]);
+    assert_eq!(saved["allowWithoutAsking"], rules["allowWithoutAsking"]);
+    daemon.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_approval_cannot_dispatch_after_the_workspace_path_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, work) = start_automatic(directory.path(), &provider).await;
+    let first = work.join("first.txt");
+    let second = work.join("second.txt");
+    fs::write(&first, "fixture").unwrap();
+    fs::write(&second, "fixture").unwrap();
+    let alias = work.join("alias.txt");
+    std::os::unix::fs::symlink(&first, &alias).unwrap();
+    let client = http_client();
+    let bot = create_bot(&daemon, &client).await;
+    let mut events = daemon.events(&client, bot_id(&bot), 0).await;
+    let mut reply = send(&daemon, &client, &bot, "Edit the first fixture.").await;
+    tool(
+        provider.next().await,
+        1,
+        "edit",
+        json!({"path": "alias.txt", "edits": [
+            {"old_text": "fixture", "new_text": "changed"}
+        ]}),
+    )
+    .await;
+    review(&mut provider, NO_MATCH).await;
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["status"], "pending");
+    assert!(pending["operation"].as_str().unwrap().contains("first.txt"));
+    fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&second, &alias).unwrap();
+    let response = client
+        .post(format!(
+            "{}/bots/{}/approvals/{}",
+            daemon.url,
+            bot_id(&bot),
+            pending["id"].as_str().unwrap()
+        ))
+        .bearer_auth(SETTINGS_TOKEN)
+        .json(&json!({"decision": "approve"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let stale = approval(&mut events).await;
+    assert_eq!(stale["id"], pending["id"]);
+    assert_eq!(stale["status"], "stale");
+    let continued = provider.next().await;
+    assert_eq!(fs::read_to_string(first).unwrap(), "fixture");
+    assert_eq!(fs::read_to_string(second).unwrap(), "fixture");
+    chat_reply(continued, &mut reply, "The file selection changed.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn pending_approval_expires_after_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, work) = start_automatic(directory.path(), &provider).await;
+    let client = http_client();
+    let bot = create_bot(&daemon, &client).await;
+    let id = bot_id(&bot);
+    let mut events = daemon.events(&client, id, 0).await;
+    let _reply = send(&daemon, &client, &bot, "Write a fixture note.").await;
+    tool(
+        provider.next().await,
+        1,
+        "write",
+        json!({"path": "note.txt", "content": "fixture"}),
+    )
+    .await;
+    review(&mut provider, NO_MATCH).await;
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["status"], "pending");
+    let cursor = events.cursor.unwrap();
+    daemon.stop().await;
+
+    let db = directory.path().join("conversation/data/metheus.sqlite3");
+    let daemon = Daemon::launch(settings_command(&db, &provider)).await;
+    let mut events = daemon.events(&client, id, cursor).await;
+    let stale = approval(&mut events).await;
+    assert_eq!(stale["id"], pending["id"]);
+    assert_eq!(stale["status"], "stale");
+    assert!(
+        stale["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Daemon restarted")
+    );
+    let call = pending["id"].as_str().unwrap();
+    let response = client
+        .post(format!("{}/bots/{id}/approvals/{call}", daemon.url))
+        .bearer_auth(SETTINGS_TOKEN)
+        .json(&json!({"decision": "approve"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert!(!work.join("note.txt").exists());
+    daemon.stop().await;
 }
 
 pub(super) async fn next_tool_event(events: &mut ReplyStream) -> Value {
@@ -267,7 +756,11 @@ async fn host_tools_refuse_startup_without_a_provisioned_bearer() {
     let provider = Provider::start().await;
     let mut command = Daemon::command(&db, &provider);
     let root = instance_root(&db);
-    fs::write(root.join("config.toml"), "listen_port = 0\nhost_tools_enabled = true\n").unwrap();
+    fs::write(
+        root.join("config.toml"),
+        "listen_port = 0\nhost_tools_enabled = true\n",
+    )
+    .unwrap();
     fs::remove_file(root.join("secrets/settings-token")).unwrap();
     let output = tokio::time::timeout(super::DEADLINE, command.output())
         .await
@@ -377,9 +870,32 @@ async fn host_tools_complete_a_confined_file_and_shell_workflow() {
     let outside_write = provider.next().await;
     assert!(latest_result(&outside_write).contains("is outside"));
     assert!(!outside.exists());
+    fs::write(&outside, "outside Workspace").unwrap();
+    #[cfg(unix)]
+    let outside_path = {
+        std::os::unix::fs::symlink(&outside, work.join("outside-link.txt")).unwrap();
+        "outside-link.txt"
+    };
+    #[cfg(not(unix))]
+    let outside_path = "../outside.txt";
+    tool(outside_write, 10, "read", json!({"path": outside_path})).await;
+    let outside_read = provider.next().await;
+    assert!(latest_result(&outside_read).contains("is outside"));
+    tool(
+        outside_read,
+        11,
+        "edit",
+        json!({"path": outside_path, "edits": [
+            {"old_text": "outside Workspace", "new_text": "updated"}
+        ]}),
+    )
+    .await;
+    let outside_edit = provider.next().await;
+    assert!(latest_result(&outside_edit).contains("is outside"));
+    assert_eq!(fs::read_to_string(outside).unwrap(), "outside Workspace");
 
     tool(
-        outside_write,
+        outside_edit,
         7,
         "shell",
         json!({"command": SHELL_COMMAND, "cwd": "sub"}),
@@ -424,7 +940,7 @@ async fn host_tools_read_forwards_the_image_as_a_multimodal_result() {
 
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let (daemon, work) = start(directory.path(), &provider).await;
+    let (daemon, work) = start_automatic(directory.path(), &provider).await;
     fs::write(work.join("pixel.png"), STANDARD.decode(PNG).unwrap()).unwrap();
     let client = http_client();
     put_settings(
@@ -469,6 +985,19 @@ async fn host_tools_read_forwards_the_image_as_a_multimodal_result() {
     }
     drop(call);
 
+    let reviewer = provider.next().await;
+    reviewer.assert_request(
+        super::MESSAGES_PATH,
+        "claude-haiku-4-5",
+        super::ANTHROPIC_KEY,
+    );
+    assert!(
+        reviewer.body["system"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Bot approval reviewer")
+    );
+    reviewer.messages_reply(NO_MATCH).await;
     let continued = provider.next().await;
     let result = continued.body["messages"]
         .as_array()

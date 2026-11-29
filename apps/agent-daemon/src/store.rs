@@ -1,3 +1,4 @@
+mod approvals;
 mod deletion;
 mod devices;
 mod events;
@@ -14,6 +15,7 @@ pub(crate) use tools::{
     ToolOffer, ToolProgress, ToolRetry, ToolStatus,
 };
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -105,6 +107,7 @@ pub(crate) enum Admission {
 struct Database {
     connection: Connection,
     settings: Settings,
+    pending_approvals: HashMap<Uuid, approvals::Pending>,
 }
 
 #[derive(Clone)]
@@ -188,6 +191,7 @@ impl Store {
         }
         deletion::initialize(connection).context("initialize Conversation deletion")?;
         events::initialize(connection).context("initialize Conversation event storage")?;
+        approvals::initialize(connection).context("recover Bot approval requests")?;
         devices::initialize(connection).context("initialize device pairing storage")?;
         tools::initialize(connection).context("recover Conversation tool progress")?;
         work::initialize(connection).context("initialize Conversation work storage")?;
@@ -213,6 +217,7 @@ impl Store {
             Arc::new(Mutex::new(Database {
                 connection,
                 settings,
+                pending_approvals: HashMap::new(),
             })),
             user_memory,
             watch::Sender::new(0),

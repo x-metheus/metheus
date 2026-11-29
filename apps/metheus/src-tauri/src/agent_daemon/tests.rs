@@ -187,7 +187,16 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
         .local_addr()
         .unwrap()
         .port();
-    configure(&directory, port);
+    let workspace = fixture.path().join("shared-workspace");
+    fs::create_dir(&workspace).unwrap();
+    fs::write(
+        directory.join("config.toml"),
+        format!(
+            "listen_port = {port}\nworkspace = {}\nhost_tools_enabled = true\n",
+            serde_json::to_string(&workspace).unwrap()
+        ),
+    )
+    .unwrap();
     tauri::async_runtime::block_on(async {
         let address = owner.0.start_if_needed(true).unwrap().unwrap();
         let id = owner.0.wait_for_daemon(address).await.unwrap().unwrap();
@@ -236,5 +245,17 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
             paired["device"]["name"],
             format!("Metheus ({})", std::env::consts::OS)
         );
+        let permissions: serde_json::Value = client
+            .get(format!("{}/settings/bot-permissions", pairing.service_url))
+            .bearer_auth(paired["token"].as_str().unwrap())
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(permissions["mode"], "automatic_review");
     });
 }

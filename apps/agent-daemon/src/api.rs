@@ -1,3 +1,4 @@
+mod approvals;
 mod desktop;
 mod events;
 mod pairing;
@@ -69,12 +70,17 @@ pub(crate) fn router(
         .route("/bots/{bot}/messages", post(send_message))
         .route("/bots/{bot}/work/{message}/retry", post(retry_work))
         .route("/bots/{bot}/tools/{call}/retry", post(retry_tool))
+        .route("/bots/{bot}/approvals/{id}", post(approvals::respond))
         .route("/bots/{bot}/events", get(events::read))
         .route("/bots/{bot}/attachments/{id}", get(read_attachment))
         .route("/recall/status", get(recall_status))
         .merge(scheduled_tasks::routes());
-    let settings_router =
-        providers::routes().route("/settings", get(read_settings).put(write_settings));
+    let settings_router = providers::routes()
+        .route("/settings", get(read_settings).put(write_settings))
+        .route(
+            "/settings/bot-permissions",
+            get(approvals::read).put(approvals::write),
+        );
     pairing
         .protect(conversations_router, Access::Conversation)
         .merge(pairing.protect(settings_router, Access::Settings))

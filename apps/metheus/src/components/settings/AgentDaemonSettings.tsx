@@ -7,6 +7,7 @@ import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { isColorMode, useAppearance } from "../../lib/appearance.tsx";
 import type { LocalDaemonController } from "../../lib/localDaemon.ts";
+import { BotPermissions } from "./BotPermissions.tsx";
 import { ProviderSettings } from "./ProviderSettings.tsx";
 
 export function AgentDaemonSettings({ baseUrl, local }: { baseUrl: string; local: LocalDaemonController }) {
@@ -46,6 +47,8 @@ export function AgentDaemonSettings({ baseUrl, local }: { baseUrl: string; local
       </section>
       <Separator />
       <ProviderSettings baseUrl={baseUrl} />
+      <Separator />
+      <BotPermissions key={baseUrl} baseUrl={baseUrl} />
     </div>
   </div>;
 }

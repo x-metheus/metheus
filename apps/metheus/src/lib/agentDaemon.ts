@@ -33,6 +33,22 @@ export interface ToolProgress {
   retryOf?: string;
   subagent?: true;
 }
+export interface BotPermissionSettings {
+  mode: "automatic_review" | "run_all";
+  alwaysAsk: string[];
+  allowWithoutAsking: string[];
+}
+export type ApprovalDecision = "approve" | "deny";
+export interface BotApproval {
+  id: string;
+  bot: string;
+  botName: string;
+  target: string;
+  tool: string;
+  operation: string;
+  status: "pending" | "allowed" | "denied" | "stale";
+  reason: string;
+}
 export type Provider = "openai" | "anthropic";
 export interface AgentSettings {
   active: { provider: Provider | "custom"; name?: string; model: string; source: "saved" | "environment" } | null;
@@ -134,6 +150,15 @@ export const agentDaemon = {
   async retry(id: string, messageId: number) { await request(`${botPath(id)}/work/${messageId}/retry`, { method: "POST" }); },
   async retryTool(id: string, call: string) {
     await request(`${botPath(id)}/tools/${encodeURIComponent(call)}/retry`, { method: "POST" });
+  },
+  botPermissions: (signal: AbortSignal) => json<BotPermissionSettings>("/settings/bot-permissions", { signal }),
+  saveBotPermissions: (permissions: BotPermissionSettings) => json<BotPermissionSettings>("/settings/bot-permissions", {
+    method: "PUT", body: JSON.stringify(permissions),
+  }),
+  async respondApproval(id: string, approval: string, decision: ApprovalDecision) {
+    await request(`${botPath(id)}/approvals/${encodeURIComponent(approval)}`, {
+      method: "POST", body: JSON.stringify({ decision }),
+    });
   },
   settings: () => json<AgentSettings>("/settings"),
   saveSettings: (settings: { provider: Provider; model: string; apiKey?: string }, confirmed = false) =>

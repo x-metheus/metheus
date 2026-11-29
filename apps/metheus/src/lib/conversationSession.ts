@@ -11,6 +11,8 @@ import {
   type AgentConversation,
   type AgentMessage,
   type AgentWork,
+  type ApprovalDecision,
+  type BotApproval,
   type ConversationFrame,
   type ToolProgress,
 } from "./agentDaemon.ts";
@@ -24,6 +26,7 @@ export interface ConversationFeed {
   replies: Map<number, AgentMessage>;
   work: Map<number, AgentWork>;
   tools: Map<string, ToolProgress>;
+  approvals: Map<string, BotApproval>;
   delta: string;
   error: string;
   draft: string;
@@ -50,6 +53,7 @@ export interface ConversationTransport {
   ) => Promise<void>;
   retry: (botId: string, messageId: number) => Promise<void>;
   retryTool?: (botId: string, call: string) => Promise<void>;
+  respondApproval?: (botId: string, approval: string, decision: ApprovalDecision) => Promise<void>;
 }
 
 export function createConversationFeed(): ConversationFeed {
@@ -58,6 +62,7 @@ export function createConversationFeed(): ConversationFeed {
     replies: new Map(),
     work: new Map(),
     tools: new Map(),
+    approvals: new Map(),
     delta: "",
     error: "",
     draft: "",
@@ -113,6 +118,11 @@ export function applyConversationFrame(feed: ConversationFeed, frame: Conversati
       feed.tools.set(tool.id, tool);
       return { needsRefresh: false, changed: true };
     }
+    case "approval": {
+      const approval = frame.data as BotApproval;
+      feed.approvals.set(approval.id, approval);
+      return { needsRefresh: false, changed: true };
+    }
     default:
       return { needsRefresh: false, changed: false };
   }
@@ -166,6 +176,7 @@ function createDaemonConversationTransport(): ConversationTransport {
     send: (botId, text, selected) => agentDaemon.send(botId, text, selected),
     retry: (botId, messageId) => agentDaemon.retry(botId, messageId),
     retryTool: (botId, call) => agentDaemon.retryTool(botId, call),
+    respondApproval: agentDaemon.respondApproval,
   };
 }
 
@@ -340,12 +351,27 @@ export function useConversationSession(
     }
   }, [activeTransport, botId, connection, feed, notify]);
 
+  const respondApproval = useCallback(async (id: string, decision: ApprovalDecision) => {
+    if (connection !== "connected" || feed.approvals.get(id)?.status !== "pending" || !activeTransport.respondApproval) return false;
+    feed.failure = "";
+    notify();
+    try {
+      await activeTransport.respondApproval(botId, id, decision);
+      return true;
+    } catch (error) {
+      feed.failure = error instanceof DaemonError ? error.message : "Could not confirm the decision. Check Conversation activity.";
+      notify();
+      return false;
+    }
+  }, [activeTransport, botId, connection, feed, notify]);
+
   return {
     bot: feed.conversation?.bot,
     messages: selectOrderedMessages(feed),
     work: feed.work,
     delta: feed.delta,
     visibleTools: selectVisibleTools(feed),
+    approvals: [...feed.approvals.values()],
     connection,
     submitting: feed.submitting,
     hasHistory: feed.conversation !== undefined,
@@ -359,5 +385,6 @@ export function useConversationSession(
     send,
     retry,
     retryTool,
+    respondApproval,
   };
 }
