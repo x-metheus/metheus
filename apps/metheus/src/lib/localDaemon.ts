@@ -3,9 +3,9 @@ import { pairService } from "./pairing.ts";
 import type { LocalAgentDaemon } from "./shell.ts";
 
 export interface LocalDaemonController {
-  baseUrl: string;
   autostart: boolean;
   ready: boolean;
+  attached: boolean;
   checking: boolean;
   pairing: boolean;
   error: string;
@@ -16,21 +16,25 @@ export interface LocalDaemonController {
 
 export function useLocalDaemon(
   daemon: LocalAgentDaemon,
-  { paired, baseUrl }: { paired: boolean; baseUrl: string },
+  paired: boolean,
 ): LocalDaemonController {
   const [autostart, setAutostartState] = useState(daemon.autostart);
   const [ready, setReady] = useState(false);
+  const [attached, setAttached] = useState(false);
   const [error, setError] = useState("");
   const [checking, setChecking] = useState(false);
   const [pairing, setPairing] = useState(false);
 
-  const check = useCallback(async () => {
+  const check = useCallback(async (initialize = true) => {
     setError("");
     setChecking(true);
     try {
-      setReady(await daemon.ensure());
+      const readiness = await daemon.ensure(initialize);
+      setReady(readiness !== null);
+      setAttached(readiness?.attached === true);
     } catch (cause) {
       setReady(false);
+      setAttached(false);
       setError(typeof cause === "string" ? cause : "Could not reach the local Agent Daemon.");
     } finally {
       setChecking(false);
@@ -38,8 +42,8 @@ export function useLocalDaemon(
   }, [daemon]);
 
   useEffect(() => {
-    if (!paired || baseUrl === daemon.baseUrl) void check();
-  }, [baseUrl, check, daemon.baseUrl, paired]);
+    if (paired && daemon.paired) void check(false);
+  }, [check, daemon.paired, paired]);
 
   const setAutostart = useCallback(async (enabled: boolean) => {
     await daemon.setAutostart(enabled);
@@ -50,8 +54,7 @@ export function useLocalDaemon(
     setPairing(true);
     setError("");
     try {
-      const code = await daemon.pairingCode();
-      if (code) await pairService({ serviceUrl: daemon.baseUrl, code });
+      await pairService(await daemon.pairingCode());
     } catch (cause) {
       setError(typeof cause === "string" ? cause : "Could not pair the local Agent Daemon.");
     } finally {
@@ -60,9 +63,9 @@ export function useLocalDaemon(
   }, [daemon]);
 
   return {
-    baseUrl: daemon.baseUrl,
     autostart,
     ready,
+    attached,
     checking,
     pairing,
     error,

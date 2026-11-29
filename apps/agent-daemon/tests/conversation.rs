@@ -61,23 +61,19 @@ struct Daemon {
 
 impl Daemon {
     fn command(db: &Path, provider: &Provider) -> Command {
-        let directory = db
-            .parent()
-            .expect("test database has a temporary directory");
+        let root = instance_root(db);
+        provision_settings(db);
+        let directory = root.parent().expect("test instance has a temporary parent");
         let mut command = Command::new(env!("CARGO_BIN_EXE_metheus-agent-daemon"));
         command
-            .env("OMARCHY_AGENT_DB", db)
-            .env("OMARCHY_AGENT_PORT", "0")
+            .arg("--instance-root")
+            .arg(root)
             .env_remove("OMARCHY_AGENT_MODEL")
             .env_remove("OPENAI_API_KEY")
-            .env_remove("OMARCHY_AGENT_MASTER_KEY_FILE")
-            .env_remove("OMARCHY_AGENT_SETTINGS_TOKEN_FILE")
             .env_remove("OMARCHY_AGENT_RECALL_MODEL_DIR")
             .env_remove("OMARCHY_AGENT_RECALL_BUNDLE_DIR")
             .env_remove("OMARCHY_AGENT_RECALL_DOWNLOAD")
             .env_remove("OMARCHY_AGENT_RECALL_MODEL_SOURCE")
-            .env_remove("OMARCHY_AGENT_WORK_DIR")
-            .env_remove("OMARCHY_AGENT_LOG_DIR")
             .env("OPENAI_BASE_URL", format!("{}/v1", provider.url))
             .env("ANTHROPIC_BASE_URL", &provider.url)
             .env("NO_PROXY", "127.0.0.1")
@@ -491,11 +487,21 @@ impl ReplyStream {
 }
 
 fn http_client() -> Client {
-    Client::builder()
-        .no_proxy()
-        .timeout(DEADLINE)
+    let mut token =
+        reqwest::header::HeaderValue::from_str(&format!("Bearer {SETTINGS_TOKEN}")).unwrap();
+    token.set_sensitive(true);
+    http_client_builder()
+        .default_headers([(reqwest::header::AUTHORIZATION, token)].into_iter().collect())
         .build()
         .unwrap()
+}
+
+fn unauthenticated_client() -> Client {
+    http_client_builder().build().unwrap()
+}
+
+fn http_client_builder() -> reqwest::ClientBuilder {
+    Client::builder().no_proxy().timeout(DEADLINE)
 }
 
 fn bot_id(bot: &Value) -> &str {
@@ -520,7 +526,7 @@ fn transcript(conversation: &Value) -> Vec<(&str, &str)> {
 async fn recall_is_unavailable_without_model_artifacts_and_chat_still_commits() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let mut command = Daemon::command(&directory.path().join("daemon.sqlite3"), &provider);
+    let mut command = Daemon::command(&directory.path().join("daemon/data/metheus.sqlite3"), &provider);
     command
         .env("OMARCHY_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
@@ -565,7 +571,7 @@ async fn recall_rejects_a_corrupt_background_download_while_chat_commits() {
     let server = tokio::spawn(async move { axum::serve(listener, fixture).await });
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().expect("disposable daemon profile");
-    let db = directory.path().join("daemon.sqlite3");
+    let db = directory.path().join("daemon/data/metheus.sqlite3");
     let mut command = Daemon::command(&db, &provider);
     command
         .env("OMARCHY_AGENT_MODEL", MODEL)
@@ -584,7 +590,8 @@ async fn recall_rejects_a_corrupt_background_download_while_chat_commits() {
 
     let status = recall_status(&client, &daemon, "unavailable").await;
     assert_eq!(status["reason"], "verification_failed");
-    assert!(!directory.path().join("recall-model").exists());
+    assert!(instance_root(&db).join("cache").is_dir());
+    assert!(!instance_root(&db).join("cache/recall-model").exists());
     daemon.stop().await;
     server.abort();
 }
@@ -626,7 +633,7 @@ async fn recall_retries_preparation_after_restart_and_reuses_verified_cache_offl
     let server = tokio::spawn(async move { axum::serve(listener, fixture).await });
     let provider = Provider::start().await;
     let directory = tempfile::tempdir().expect("disposable daemon profile");
-    let db = directory.path().join("daemon.sqlite3");
+    let db = directory.path().join("daemon/data/metheus.sqlite3");
     let command = || {
         let mut command = Daemon::command(&db, &provider);
         command
@@ -684,7 +691,7 @@ async fn recall_returns_original_messages_from_the_calling_bot_after_restart() {
         .expect("provide the pinned Recall model directory");
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon.sqlite3");
+    let db = directory.path().join("daemon/data/metheus.sqlite3");
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
     let bot = daemon.create(&client).await;
@@ -808,13 +815,12 @@ async fn recall_returns_original_messages_from_the_calling_bot_after_restart() {
 async fn a_bot_streams_replies_and_keeps_one_conversation_across_restart() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("conversation.sqlite3");
+    let db = directory.path().join("conversation/data/metheus.sqlite3");
     let client = http_client();
     provision_settings(&db);
     let daemon = Daemon::launch({
         let mut command = settings_command(&db, &provider);
         command
-            .env_remove("OMARCHY_AGENT_MASTER_KEY_FILE")
             .env("OMARCHY_AGENT_MODEL", MODEL)
             .env("OPENAI_API_KEY", BOOTSTRAP_KEY);
         command
@@ -823,17 +829,8 @@ async fn a_bot_streams_replies_and_keeps_one_conversation_across_restart() {
     let bootstrap = json!({
         "active": {"provider": "openai", "model": MODEL, "source": "environment"},
         "storedCredentials": {"openai": false, "anthropic": false},
-        "writable": false
+        "writable": true
     });
-    assert_eq!(settings(&client, &daemon).await, bootstrap);
-    let failed = put_settings(
-        &client,
-        &daemon,
-        json!({"provider": "openai", "model": "other-model", "apiKey": OPENAI_KEY}),
-        StatusCode::SERVICE_UNAVAILABLE,
-    )
-    .await;
-    assert_eq!(failed["code"], "settings_read_only");
     assert_eq!(settings(&client, &daemon).await, bootstrap);
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
@@ -910,7 +907,7 @@ async fn a_disconnected_stream_keeps_its_turn_and_accepts_an_overlap() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let daemon = Daemon::start(&directory.path().join("conversation.sqlite3"), &provider).await;
+    let daemon = Daemon::start(&directory.path().join("conversation/data/metheus.sqlite3"), &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Keep working.").await);
@@ -967,7 +964,7 @@ async fn independent_subagents_report_to_the_same_conversation_after_a_new_reque
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let db = directory.path().join("conversation.sqlite3");
+    let db = directory.path().join("conversation/data/metheus.sqlite3");
     provision_settings(&db);
     let daemon = Daemon::launch(settings_command(&db, &provider)).await;
     put_settings(
@@ -1118,7 +1115,7 @@ async fn an_incomplete_provider_reply_never_commits() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let daemon = Daemon::start(&directory.path().join("conversation.sqlite3"), &provider).await;
+    let daemon = Daemon::start(&directory.path().join("conversation/data/metheus.sqlite3"), &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Say hello.").await);
@@ -1172,20 +1169,30 @@ fn assert_secret_free(bytes: &[u8]) {
     }
 }
 
+fn instance_root(db: &Path) -> &Path {
+    db.parent()
+        .and_then(Path::parent)
+        .expect("database belongs to a test instance")
+}
+
 fn provision_settings(db: &Path) {
-    std::fs::write(db.with_extension("key"), [17_u8; 32]).unwrap();
-    std::fs::write(db.with_extension("token"), format!("{SETTINGS_TOKEN}\n")).unwrap();
+    let root = instance_root(db);
+    if root.join("config.toml").exists() {
+        return;
+    }
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_metheus-agent-daemon"))
+        .args(["--init", "--instance-root"])
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    std::fs::write(root.join("config.toml"), "listen_port = 0\n").unwrap();
+    std::fs::write(root.join("secrets/settings-token"), format!("{SETTINGS_TOKEN}\n")).unwrap();
 }
 
 fn settings_command(db: &Path, provider: &Provider) -> Command {
     let mut command = Daemon::command(db, provider);
-    command
-        .env("OMARCHY_AGENT_MASTER_KEY_FILE", db.with_extension("key"))
-        .env(
-            "OMARCHY_AGENT_SETTINGS_TOKEN_FILE",
-            db.with_extension("token"),
-        )
-        .env("RUST_LOG", "trace");
+    command.env("RUST_LOG", "trace");
     command
 }
 
@@ -1230,7 +1237,7 @@ async fn chat_reply(call: ProviderCall, stream: &mut ReplyStream, reply: &str) {
 async fn settings_select_rotate_switch_and_restore_provider_credentials() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("settings.sqlite3");
+    let db = directory.path().join("settings/data/metheus.sqlite3");
     provision_settings(&db);
     let client = http_client();
     let daemon = Daemon::launch(settings_command(&db, &provider)).await;
@@ -1246,7 +1253,7 @@ async fn settings_select_rotate_switch_and_restore_provider_credentials() {
         settings_json(unauthorized_read, StatusCode::UNAUTHORIZED).await["code"],
         "settings_unauthorized"
     );
-    let unauthorized_write = client
+    let unauthorized_write = unauthenticated_client()
         .put(&url)
         .header("content-type", "application/json")
         .body(format!("{{\"apiKey\":\"{OPENAI_KEY}\","))
@@ -1431,29 +1438,23 @@ async fn settings_select_rotate_switch_and_restore_provider_credentials() {
 }
 
 #[tokio::test]
-async fn settings_migrate_an_existing_conversation_and_roll_back_storage_failure() {
+async fn settings_preserve_existing_conversations_and_roll_back_storage_failure() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("legacy.sqlite3");
+    let db = directory.path().join("legacy/data/metheus.sqlite3");
+    provision_settings(&db);
     let bot = uuid::Uuid::new_v4();
     let id = bot.to_string();
     {
         let legacy = rusqlite::Connection::open(&db).unwrap();
-        legacy.execute_batch(
-            "CREATE TABLE bots (id BLOB PRIMARY KEY NOT NULL, name TEXT NOT NULL);
-             CREATE TABLE messages (id INTEGER PRIMARY KEY, bot_id BLOB NOT NULL REFERENCES bots(id),
-                 role INTEGER NOT NULL CHECK (role IN (0, 1)), text TEXT NOT NULL);
-             CREATE INDEX messages_by_bot ON messages(bot_id, id);"
-        ).unwrap();
         legacy
             .execute(
-                "INSERT INTO bots VALUES (?1, 'Legacy Bot')",
+                "INSERT INTO bots (id, name) VALUES (?1, 'Legacy Bot')",
                 [bot.as_bytes().as_slice()],
             )
             .unwrap();
         legacy.execute("INSERT INTO messages VALUES (1, ?1, 0, 'Remember saffron.'), (2, ?1, 1, 'Saffron remembered.')", [bot.as_bytes().as_slice()]).unwrap();
     }
-    provision_settings(&db);
     let client = http_client();
     let daemon = Daemon::launch(settings_command(&db, &provider)).await;
     let saved = put_settings(
@@ -1472,22 +1473,6 @@ async fn settings_migrate_an_existing_conversation_and_roll_back_storage_failure
         ]
     );
     daemon.stop().await;
-
-    let wrong_key = db.with_extension("wrong-key");
-    std::fs::write(&wrong_key, [21_u8; 32]).unwrap();
-    let output = timeout(
-        DEADLINE,
-        settings_command(&db, &provider)
-            .env("OMARCHY_AGENT_MASTER_KEY_FILE", wrong_key)
-            .output(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    assert_secret_free(&output.stderr);
-    assert!(String::from_utf8_lossy(&output.stderr).contains("database_open_failed"));
 
     {
         let connection = rusqlite::Connection::open(&db).unwrap();

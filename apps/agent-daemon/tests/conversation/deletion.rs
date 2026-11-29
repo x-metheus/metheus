@@ -9,7 +9,7 @@ use super::{
 #[tokio::test]
 async fn deleting_an_active_bot_closes_its_streams_and_stops_its_subagent() {
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("conversation.sqlite3");
+    let db = directory.path().join("conversation/data/metheus.sqlite3");
     let mut provider = Provider::start().await;
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
@@ -105,7 +105,7 @@ async fn deleted_originals_disappear_from_cross_bot_recall_and_stay_gone_after_r
     let model = std::env::var_os("OMARCHY_AGENT_RECALL_TEST_MODEL_DIR")
         .expect("provide the pinned Recall model directory");
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("conversation.sqlite3");
+    let db = directory.path().join("conversation/data/metheus.sqlite3");
     let mut provider = Provider::start().await;
     let client = http_client();
     let command = |provider: &Provider| {

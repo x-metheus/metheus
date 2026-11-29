@@ -16,18 +16,19 @@ tauri-plugin-opener = "=2.7.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
-getrandom = "0.3"
-sha2 = "0.10"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 dirs = "7"
 base64 = "0.23"
-hmac = "0.12"
+metheus-daemon-instance.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 rig-core = { version = "=0.47.1", default-features = false }
 rig-tools = "=0.47.1"
 metheus-logging.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rustls-native-certs = "0.8"
-tokio = { version = "1", features = ["macros", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "net", "sync", "time"] }
 tracing.workspace = true
 uuid = { version = "1", features = ["serde"] }
 

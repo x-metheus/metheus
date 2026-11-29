@@ -1,50 +1,52 @@
 # Agent Daemon
 
-The standalone daemon hosts one Rig 0.47.1 root Agent per Bot Conversation. The Bot ID also identifies its single Conversation. The HTTP listener binds to IPv4 loopback. Run one daemon per SQLite file.
+The standalone Metheus Daemon hosts one Rig 0.47.1 root Agent per Bot Conversation. The Bot ID also identifies its single Conversation. The HTTP listener binds to IPv4 loopback. Use one daemon per instance root and a distinct listener port for each running instance.
 
 ## Headless startup
 
-Use Rust 1.97.1. In a POSIX shell, create a private state directory and provision two separate random secrets. Run this block once for a new instance.
+Extract the standalone archive and keep the `recall-model` directory beside the executable. Run `metheus-agent-daemon --init` once to create a fresh instance for the process account. Then run `metheus-agent-daemon` to start it. The executable is `metheus-agent-daemon.exe` on Windows. From a source checkout with Rust 1.97.1, run `cargo run --locked -p metheus-agent-daemon -- --init` and `cargo run --locked -p metheus-agent-daemon` from the repository root.
+
+| Platform | Default instance root |
+| --- | --- |
+| Linux | `$XDG_DATA_HOME/metheus/daemon/default`, with `$HOME/.local/share` as the fallback data base |
+| macOS | `~/Library/Application Support/Metheus/Daemon/default` |
+| Windows | `Metheus\Daemon\default` under the Local AppData Known Folder |
+
+For a service account or a second instance, pass the same absolute `--instance-root` to initialization and every start. For example, provision `/var/lib/metheus/research` for the service account and run these commands as that account.
 
 ```sh
-state="$HOME/.local/state/metheus-agent-daemon"
-install -d -m 700 "$state"
-(
-  umask 077
-  set -C
-  openssl rand 32 > "$state/master.key" &&
-    openssl rand -hex 32 > "$state/settings-token"
-)
+metheus-agent-daemon --init --instance-root /var/lib/metheus/research
+metheus-agent-daemon --instance-root /var/lib/metheus/research
 ```
 
-From the repository root, start the daemon. These paths work on restart too. The daemon reads both files at startup.
+Initialization requires an empty root. It creates `config.toml`, `data/metheus.sqlite3`, `secrets/master.key`, `secrets/settings-token`, and `workspace/`. Keep the database and its matching master key protected. SQLite stores provider keys as AES-256-GCM ciphertext. Rotate the operator token independently by replacing its file and restarting. Startup requires a complete instance with its matching master key.
 
-Extract `metheus-agent-daemon_<version>_<target>.tar.gz` on a release host and keep the `recall-model` directory beside the executable. After setting the environment below, run the extracted `metheus-agent-daemon` (`metheus-agent-daemon.exe` on Windows). A source checkout can use `cargo run --locked` instead.
+Edit `config.toml` while the daemon is stopped. Changes apply on restart. The default configuration is shown below.
 
-```sh
-state="$HOME/.local/state/metheus-agent-daemon"
-export OMARCHY_AGENT_DB="$state/agent-daemon.sqlite3"
-export OMARCHY_AGENT_MASTER_KEY_FILE="$state/master.key"
-export OMARCHY_AGENT_SETTINGS_TOKEN_FILE="$state/settings-token"
-cd apps/agent-daemon
-cargo run --locked
+```toml
+layout_version = 1
+listen_port = 8765
+workspace = "workspace"
+host_tools_enabled = false
 ```
 
-Use your existing state directory when upgrading an earlier standalone build.
+The daemon prints its loopback address when ready. Use `listen_port = 0` to get an available port for standalone tests. Desktop launch and attach require a fixed port. Use `--file-logs` to write optional logs to `logs/agent-daemon.log`. Rebuildable Recall downloads use `cache/`. With an empty provider configuration, an authenticated desktop can create Bots and read Conversations. Sending a message requires an active provider.
 
-The daemon prints its bound address. `OMARCHY_AGENT_PORT` defaults to `8765`. Set it to `0` for an available port and use the printed address. `OMARCHY_AGENT_DB` defaults to `agent-daemon.sqlite3` in the current directory. On startup with no provider credential, the daemon can create Bots and read Conversations. A message POST receives `503 provider_unconfigured` before the user message is committed.
+### Replace a stopped instance
 
-The master key file must contain exactly 32 raw bytes. SQLite stores provider keys as AES-256-GCM ciphertext with a fresh OS-random nonce per write. Keep the database and its matching master key in separate protected backups. Restore both to resume saved Settings. A missing or incorrect master key for a key-protected current selection prevents startup. If the key is permanently lost, stop the daemon and back up SQLite before clearing Settings in a transaction. Run `BEGIN IMMEDIATE; DELETE FROM current_provider_configuration; DELETE FROM provider_configurations; DELETE FROM model_settings; DELETE FROM provider_credentials; COMMIT;` against that database, then provision a new master key and re-enter provider credentials. Conversation history remains available. An independently replaced Settings bearer token takes effect on restart.
+Stop the old daemon and disable any service restart before moving its root aside or removing it. Initialize an empty root and start the daemon with that root. The replacement starts with a fresh instance ID, master key, operator token, and empty application state. Configure Providers and pair the desktop again. Keep any retained old state and credentials protected. Existing data, config, and pairing are outside this release's migration scope. An external Workspace remains under the operator's control.
 
 ## Desktop connection
 
-Desktop release packages include `metheus-agent-daemon` and the verified Recall model. For source builds, place the executable beside the Tauri executable, add it to the desktop process's `PATH`, or set `METHEUS_AGENT_DAEMON_BIN` to its absolute path. The desktop checks `http://127.0.0.1:8765` when it opens for local use and attaches to an existing daemon. If the port is free and startup is enabled, it starts one using a private application data directory. In Metheus, disable **Start the local daemon on launch** on the connection screen or in Settings. A launched daemon can keep working when the desktop disconnects or closes.
+Desktop release packages include the daemon executable and verified Recall model. For source builds, place the executable beside the desktop binary, add it to the desktop process's `PATH`, or set `METHEUS_AGENT_DAEMON_BIN` to its absolute path. Both launch modes use the same instance root and `config.toml`. To use another root, start the desktop executable with `--instance-root <absolute-path>`.
 
-Choose **Pair local daemon** for a daemon started by this desktop profile. To attach to a standalone daemon, obtain a code from its operator, then enter the daemon address and code in the desktop. With the token file from the setup above, the operator can mint a code on the daemon host:
+Choose **Start or check local daemon** to initialize and start a fresh instance. Choose **Pair local daemon** after the desktop verifies the running daemon. A standalone daemon under the same selected root can be paired this way too. The desktop verifies a fresh challenge bound to that instance ID before attaching or requesting a pairing code. A previously paired local instance can start when Metheus opens. Use **Start the local daemon on launch** to control this preference. A launched daemon can keep working after the desktop closes.
+
+For a remote instance, enter its address and the operator's pairing code. The remote pairing flow uses the daemon on that host. On the daemon host, mint a code using the operator token from the selected root.
 
 ```sh
 base=http://127.0.0.1:8765
-token_file="$HOME/.local/state/metheus-agent-daemon/settings-token"
+token_file="${XDG_DATA_HOME:-$HOME/.local/share}/metheus/daemon/default/secrets/settings-token"
 printf 'Authorization: Bearer %s\n' "$(cat "$token_file")" |
   curl -fsS "$base/api/pairing/codes" -H @- -H 'Content-Type: application/json' \
     -d '{"name":"Work desktop"}' | jq -r .code
@@ -52,11 +54,9 @@ printf 'Authorization: Bearer %s\n' "$(cat "$token_file")" |
 
 Pairing codes expire after ten minutes and can be used once. The desktop keeps its device credential in the OS keychain. The operator bearer can list devices at `GET /api/devices/paired` and revoke a device with `POST /api/devices/paired/{id}/revoke`. Revocation closes both of that device's live streams and denies subsequent requests while accepted work keeps running. A paired device can read and write Settings and use the daemon's Bot and Conversation routes.
 
-For standalone use without a token file, Conversation routes remain available on loopback and device pairing and Settings are disabled. Provision a token before exposing the daemon through a reverse proxy.
-
 ## Settings API
 
-All Settings routes require an operator or paired-device `Authorization: Bearer <token>` header. The daemon checks authorization before reading a Settings request body or contacting a provider. Without the operator token file, Settings requests are denied. Without the master key, `GET /settings` reports `writable: false` and writes return `503 settings_read_only`.
+All Settings routes require an operator or paired-device `Authorization: Bearer <token>` header. The daemon checks authorization before reading a Settings request body or contacting a provider.
 
 Send `PUT /settings` as JSON with `provider` (`openai` or `anthropic`), `model`, and optional `apiKey`. Supply `apiKey` on first setup and to rotate that provider's credential. Omit it to reuse that provider's stored key. Model IDs must be nonempty and free of surrounding whitespace and control characters. API keys must be nonempty printable ASCII without whitespace. Unknown fields and explicit `null` keys are rejected. The provider validates account credentials and model availability on the next Turn. A syntactically valid key can save successfully and later fail upstream, yielding a sanitized `turn_failed` event.
 
@@ -107,7 +107,7 @@ Start the daemon as above with the official endpoints or authorized gateway over
 
 ```sh
 base=http://127.0.0.1:8765
-token_file="$HOME/.local/state/metheus-agent-daemon/settings-token"
+token_file="${XDG_DATA_HOME:-$HOME/.local/share}/metheus/daemon/default/secrets/settings-token"
 
 select_provider() {
   python3 - "$base" "$token_file" "$1" "$2" "${3:-}" <<'PY'
@@ -213,7 +213,7 @@ The daemon uses the pinned Rig catalog's input limits and Rig's token estimate f
 
 ## Daemon-host tools
 
-Set `OMARCHY_AGENT_WORK_DIR` to an existing absolute directory to enable `read`, `edit`, `write`, and `shell` on the daemon host. Provision `OMARCHY_AGENT_SETTINGS_TOKEN_FILE` before starting in this mode. Every Bot, Conversation, attachment, and message request requires an operator or paired-device `Authorization: Bearer <token>` header. The daemon returns `401 conversation_unauthorized` before admitting unauthorized work. Leave `OMARCHY_AGENT_WORK_DIR` unset for ordinary chat without host tools.
+Set `host_tools_enabled = true` in `config.toml` and restart to enable `read`, `edit`, `write`, and `shell` on the daemon host. All Bots share the instance's Workspace. Use `workspace = "workspace"` for the default directory, or specify an existing absolute directory disjoint from the instance root. Every Bot, Conversation, attachment, and message request requires an operator or paired-device `Authorization: Bearer <token>` header. The daemon returns `401 conversation_unauthorized` before admitting unauthorized work.
 
 `read` returns UTF-8 text or a supported PNG, JPEG, GIF, or WebP image. Images are sent to the selected model when its provider and model support image input. `edit` applies the requested replacements together. `write` creates a file or replaces a text version observed by the calling Agent during the current daemon run. If the file changes after observation, read it again before replacing it. File tools resolve paths within the configured workspace.
 
@@ -315,7 +315,7 @@ recall_manifest="$PWD/recall-model.sha256"
 (cd "$recall_dir" && sha256sum -c "$recall_manifest")
 ```
 
-The daemon first uses `OMARCHY_AGENT_RECALL_MODEL_DIR`, when set, then the model included with the desktop or standalone executable. For a deployment without bundled assets, set `OMARCHY_AGENT_RECALL_DOWNLOAD=1` to download in the background to `recall-model` beside `OMARCHY_AGENT_DB`. Desktop-managed startup enables this fallback by default. The daemon verifies the five files against [recall-model.sha256](recall-model.sha256), loads them through Rig FastEmbed, and runs a CPU inference check. It publishes a new cache after the checks pass. Use `--verify-recall-model /path/to/recall-model` for an offline check without starting the daemon.
+The daemon first uses `OMARCHY_AGENT_RECALL_MODEL_DIR`, when set, then the model included with the desktop or standalone executable. For a deployment without bundled assets, set `OMARCHY_AGENT_RECALL_DOWNLOAD=1` to download in the background to `cache/recall-model` under the instance root. Desktop-managed startup enables this fallback by default. The daemon verifies the five files against [recall-model.sha256](recall-model.sha256), loads them through Rig FastEmbed, and runs a CPU inference check. It publishes a new cache after the checks pass. Use `--verify-recall-model /path/to/recall-model` for an offline check without starting the daemon.
 
 `GET /recall/status` reports `loading`, `ready`, or `unavailable` with a reason. Chat remains available during preparation and failure. Reasons include `not_configured`, `model_missing`, `model_unreadable`, `download_failed`, `verification_failed`, and `initialization_failed`. To retry a failed download, restore access and restart the daemon. For a rejected existing directory, replace the files with verified copies before restarting. A failed download never publishes an incomplete model directory.
 

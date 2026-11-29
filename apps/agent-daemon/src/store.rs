@@ -14,14 +14,14 @@ pub(crate) use tools::{
     ToolOffer, ToolProgress, ToolRetry, ToolStatus,
 };
 
-use std::path::{self, Path};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use rig_core::providers::openai::OpenAI;
 use rig_ecs::model::Connection as RigConnection;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Serialize;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -111,16 +111,12 @@ struct Database {
 pub(crate) struct Store(Arc<Mutex<Database>>, CurrentMemory, watch::Sender<u64>);
 
 impl Store {
-    pub(crate) fn open(path: &Path) -> Result<Self> {
-        let mut connection =
-            Connection::open(path::absolute(path)?).context("open SQLite database")?;
-        // The running Rig world belongs to the process that owns this database lock.
+    pub(crate) fn initialize(connection: &Connection) -> Result<()> {
         connection
             .execute_batch(
-                "PRAGMA locking_mode = EXCLUSIVE;
-                 PRAGMA foreign_keys = ON;
+                "PRAGMA foreign_keys = ON;
                  PRAGMA synchronous = FULL;
-                 BEGIN EXCLUSIVE;
+                 BEGIN IMMEDIATE;
                  CREATE TABLE IF NOT EXISTS bots (
                      id BLOB PRIMARY KEY NOT NULL,
                      name TEXT NOT NULL,
@@ -177,7 +173,7 @@ impl Store {
                      model TEXT NOT NULL
                  );",
             )
-            .context("initialize SQLite database and acquire its daemon lock")?;
+            .context("initialize SQLite database schema")?;
         let has_duties = connection
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('bots') WHERE name = 'duties')",
@@ -190,17 +186,24 @@ impl Store {
                 .execute("ALTER TABLE bots ADD COLUMN duties TEXT", [])
                 .context("add duties to existing Bot profiles")?;
         }
-        deletion::initialize(&connection).context("initialize Conversation deletion")?;
-        events::initialize(&connection).context("initialize Conversation event storage")?;
-        devices::initialize(&connection).context("initialize device pairing storage")?;
-        tools::initialize(&connection).context("recover Conversation tool progress")?;
-        work::initialize(&connection).context("initialize Conversation work storage")?;
-        providers::initialize(&connection).context("initialize provider configurations")?;
-        scheduled_tasks::initialize(&connection).context("initialize Scheduled Tasks")?;
+        deletion::initialize(connection).context("initialize Conversation deletion")?;
+        events::initialize(connection).context("initialize Conversation event storage")?;
+        devices::initialize(connection).context("initialize device pairing storage")?;
+        tools::initialize(connection).context("recover Conversation tool progress")?;
+        work::initialize(connection).context("initialize Conversation work storage")?;
+        providers::initialize(connection).context("initialize provider configurations")?;
+        scheduled_tasks::initialize(connection).context("initialize Scheduled Tasks")?;
         connection
             .execute_batch("COMMIT")
             .context("commit SQLite schema")?;
-        let settings = Settings::load(&connection)?;
+        Ok(())
+    }
+
+    pub(crate) fn open(path: &Path, master_key: &[u8]) -> Result<Self> {
+        let mut connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .context("open SQLite database")?;
+        Self::initialize(&connection)?;
+        let settings = Settings::load(&connection, master_key)?;
         work::restart(&mut connection, settings.connection().is_some())
             .context("recover Conversation work")?;
         scheduled_tasks::restart(&mut connection, chrono::Utc::now())

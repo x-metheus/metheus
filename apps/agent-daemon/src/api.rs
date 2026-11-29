@@ -53,11 +53,13 @@ struct Daemon {
 pub(crate) fn router(
     store: Store,
     conversations: mpsc::UnboundedSender<ConversationCommand>,
-    settings_token: Option<Digest>,
+    settings_token: Digest,
+    instance_id: Uuid,
+    listener_port: u16,
     recall: Recall,
     desktops: Desktops,
 ) -> Router {
-    let pairing = Pairing::new(store.clone(), settings_token);
+    let pairing = Pairing::new(store.clone(), settings_token, instance_id, listener_port);
     let conversations_router = Router::new()
         .route("/bots", get(list_bots).post(create_bot))
         .route(
@@ -149,13 +151,6 @@ async fn write_settings(
         Update::CredentialRequired => Err(ApiError(
             StatusCode::BAD_REQUEST,
             Problem::new("credential_required", "supply apiKey for this provider"),
-        )),
-        Update::MasterKeyRequired => Err(ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            Problem::new(
-                "settings_read_only",
-                "the daemon requires a master key file to save Settings",
-            ),
         )),
     }
 }

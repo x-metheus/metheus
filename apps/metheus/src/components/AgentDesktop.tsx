@@ -25,8 +25,10 @@ export function AgentDesktop({ daemon, paired, baseUrl }: {
   paired: boolean;
   baseUrl: string;
 }) {
-  const local = useLocalDaemon(daemon, { paired, baseUrl });
-  return paired ? <AgentWorkspace key={baseUrl} baseUrl={baseUrl} local={local} /> : <AddService local={local} />;
+  const local = useLocalDaemon(daemon, paired);
+  return paired && (!daemon.paired || local.attached)
+    ? <AgentWorkspace key={baseUrl} baseUrl={baseUrl} local={local} />
+    : <AddService local={local} />;
 }
 
 type BotAction = { kind: "create" } | { kind: "rename" | "delete"; bot: AgentBot };

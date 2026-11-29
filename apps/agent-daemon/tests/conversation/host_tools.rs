@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::{
     Daemon, Provider, ProviderCall, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply, http_client,
-    provision_settings, put_settings, settings_command,
+    instance_root, provision_settings, put_settings, settings_command, unauthenticated_client,
 };
 
 const TOOLS: [&str; 4] = ["read", "edit", "write", "shell"];
@@ -19,11 +19,16 @@ fn workspace(directory: &Path) -> PathBuf {
 
 pub(super) async fn start(directory: &Path, provider: &Provider) -> (Daemon, PathBuf) {
     let work = workspace(directory);
-    let db = directory.join("conversation.sqlite3");
+    let db = directory.join("conversation/data/metheus.sqlite3");
     provision_settings(&db);
+    let configured = serde_json::to_string(&work).unwrap();
+    fs::write(
+        instance_root(&db).join("config.toml"),
+        format!("listen_port = 0\nworkspace = {configured}\nhost_tools_enabled = true\n"),
+    )
+    .unwrap();
     let mut command = settings_command(&db, provider);
     command
-        .env("OMARCHY_AGENT_WORK_DIR", &work)
         .env("OMARCHY_AGENT_MODEL", super::MODEL)
         .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY);
     (Daemon::launch(command).await, work)
@@ -93,9 +98,8 @@ async fn tool_retry_replays_only_the_confirmed_call_after_daemon_restart() {
         fs::write(work.join(name), "old").unwrap();
     }
     fs::write(work.join("sibling.txt"), "keep me").unwrap();
-    let db = directory.path().join("conversation.sqlite3");
-    let mut command = settings_command(&db, &provider);
-    command.env("OMARCHY_AGENT_WORK_DIR", &work);
+    let db = directory.path().join("conversation/data/metheus.sqlite3");
+    let command = settings_command(&db, &provider);
     // A direct retry is independent of the provider configuration and never starts a chat Turn.
     let daemon = Daemon::launch(command).await;
     let mut events = daemon.events(&client, id, 0).await;
@@ -201,6 +205,7 @@ async fn host_tools_require_bearer_on_all_conversation_routes() {
     let bot = create_bot(&daemon, &client).await;
     let id = bot_id(&bot);
     let bot_url = format!("{}/bots/{id}", daemon.url);
+    let unauthenticated = unauthenticated_client();
     for (method, url, body) in [
         (
             Method::POST,
@@ -221,7 +226,7 @@ async fn host_tools_require_bearer_on_all_conversation_routes() {
         ),
     ] {
         for token in [None, Some("incorrect-fixture-bearer")] {
-            let mut request = client.request(method.clone(), &url).json(&body);
+            let mut request = unauthenticated.request(method.clone(), &url).json(&body);
             if let Some(token) = token {
                 request = request.bearer_auth(token);
             }
@@ -258,18 +263,19 @@ async fn host_tools_require_bearer_on_all_conversation_routes() {
 #[tokio::test]
 async fn host_tools_refuse_startup_without_a_provisioned_bearer() {
     let directory = tempfile::tempdir().unwrap();
-    let work = workspace(directory.path());
-    let db = directory.path().join("conversation.sqlite3");
+    let db = directory.path().join("conversation/data/metheus.sqlite3");
     let provider = Provider::start().await;
     let mut command = Daemon::command(&db, &provider);
-    command.env("OMARCHY_AGENT_WORK_DIR", &work);
+    let root = instance_root(&db);
+    fs::write(root.join("config.toml"), "listen_port = 0\nhost_tools_enabled = true\n").unwrap();
+    fs::remove_file(root.join("secrets/settings-token")).unwrap();
     let output = tokio::time::timeout(super::DEADLINE, command.output())
         .await
         .expect("daemon exits before listening")
         .unwrap();
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("workspace_requires_settings_token"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("settings_token_missing_or_invalid"));
 }
 
 pub(super) async fn tool(call: ProviderCall, index: usize, name: &str, args: Value) {

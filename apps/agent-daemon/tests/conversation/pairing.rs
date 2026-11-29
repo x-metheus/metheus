@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 #[tokio::test]
 async fn device_access_survives_restart_and_revocation_closes_both_streams() {
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("conversation.sqlite3");
+    let db = directory.path().join("conversation/data/metheus.sqlite3");
     let mut provider = Provider::start().await;
     provision_settings(&db);
     let start = || {
@@ -22,7 +22,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
     let client = http_client();
     let bots = format!("{}/bots", daemon.url);
     assert_eq!(
-        client.get(&bots).send().await.unwrap().status(),
+        super::unauthenticated_client().get(&bots).send().await.unwrap().status(),
         StatusCode::UNAUTHORIZED
     );
     let code: Value = client

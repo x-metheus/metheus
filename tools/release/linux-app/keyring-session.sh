@@ -6,7 +6,7 @@ gdbus wait --session --timeout 15 org.freedesktop.secrets
 mkdir -p /src/.lane/linux-app/evidence
 : > /src/.lane/linux-app/evidence/app-exits.log
 # tauri-driver owns WebKitWebDriver; all processes share only this private bus.
-export OPENAI_BASE_URL=http://127.0.0.1:18443/v1 METHEUS_DESKTOP_AGENT_PORT=18444
+export OPENAI_BASE_URL=http://127.0.0.1:18443/v1
 export OMARCHY_AGENT_RECALL_MODEL_SOURCE=http://127.0.0.1:1
 export METHEUS_SMOKE_AGENT_PROFILE=$XDG_DATA_HOME/com.omarchy.bot/agent-daemon
 export METHEUS_SMOKE_AGENT_ARCHIVE=/artifact/agent-daemon.tar.gz

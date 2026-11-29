@@ -54,7 +54,7 @@ export function AddService({ local }: { local: LocalDaemonController }) {
               {local.pairing ? <Spinner data-icon="inline-start" /> : <LinkIcon data-icon="inline-start" />} Pair local daemon
             </Button>}
             <Button variant="outline" disabled={local.checking || pending} onClick={() => void local.check()}>
-              {local.checking ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />} Check local daemon
+              {local.checking ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />} {local.autostart ? "Start or check local daemon" : "Check local daemon"}
             </Button>
           </div>
         </CardContent>

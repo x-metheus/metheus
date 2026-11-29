@@ -101,7 +101,6 @@ async function recallReady(origin: string, token: string) {
     return status.status === "ready";
   });
 }
-const operator = "release-smoke-operator";
 let standalone: Bun.Subprocess<"ignore", "pipe", "inherit"> | undefined;
 let session = "";
 const driver = "http://127.0.0.1:4444";
@@ -152,8 +151,9 @@ async function closeDesktop() {
     return pids.length === 0;
   });
 }
-async function openDesktop() {
-  session = (await wd("POST", "/session", { capabilities: { alwaysMatch: { "tauri:options": { application: app } } } })).sessionId;
+async function openDesktop(instanceRoot: string) {
+  const args = ["--instance-root", instanceRoot];
+  session = (await wd("POST", "/session", { capabilities: { alwaysMatch: { "tauri:options": { application: app, args } } } })).sessionId;
   await browser("POST", "/window/rect", { width: 1320, height: 900 });
   const engine = await script("return { origin: location.origin, agent: navigator.userAgent }");
   assert.match(engine.origin, /^(tauri:\/\/localhost|https?:\/\/tauri\.localhost)$/);
@@ -170,16 +170,16 @@ try {
   mkdirSync(unpacked);
   command(["tar", "-xzf", archive, "-C", unpacked]);
   const binary = path.join(unpacked, `metheus-agent-daemon${process.platform === "win32" ? ".exe" : ""}`);
-  const tokenPath = path.join(root, "settings-token");
-  const masterPath = path.join(root, "master.key");
-  writeFileSync(tokenPath, operator, { mode: 0o600 });
-  writeFileSync(masterPath, crypto.getRandomValues(new Uint8Array(32)), { mode: 0o600 });
-  standalone = Bun.spawn([binary], { cwd: root, stdout: "pipe", stderr: "inherit", env: {
-    ...process.env, OMARCHY_AGENT_DB: path.join(root, "agent-daemon.sqlite3"), OMARCHY_AGENT_PORT: "0",
+  const standaloneRoot = path.join(root, "standalone-instance");
+  command([binary, "--init", "--instance-root", standaloneRoot]);
+  const operator = readFileSync(path.join(standaloneRoot, "secrets/settings-token"), "utf8").trim();
+  writeFileSync(path.join(standaloneRoot, "config.toml"), "listen_port = 0\nhost_tools_enabled = true\n");
+  writeFileSync(path.join(standaloneRoot, "workspace/sample.txt"), readMarker);
+  standalone = Bun.spawn([binary, "--instance-root", standaloneRoot], { cwd: root, stdout: "pipe", stderr: "inherit", env: {
+    ...process.env,
     OMARCHY_AGENT_RECALL_MODEL_DIR: undefined, OMARCHY_AGENT_RECALL_BUNDLE_DIR: undefined,
     OMARCHY_AGENT_RECALL_MODEL_SOURCE: "http://127.0.0.1:1", OMARCHY_AGENT_RECALL_DOWNLOAD: "1",
-    OMARCHY_AGENT_SETTINGS_TOKEN_FILE: tokenPath, OMARCHY_AGENT_MASTER_KEY_FILE: masterPath,
-    OMARCHY_AGENT_WORK_DIR: root, OPENAI_BASE_URL: `http://127.0.0.1:${provider.port}/v1`, OPENAI_API_KEY: undefined,
+    OPENAI_BASE_URL: `http://127.0.0.1:${provider.port}/v1`, OPENAI_API_KEY: undefined,
   } });
   assert.ok(standalone.stdout instanceof ReadableStream);
   const reader = standalone.stdout.getReader();
@@ -212,21 +212,28 @@ try {
   pass("Standalone archive launches, pairs, configures a provider, persists Conversation and attachments, runs a host tool, and recalls offline");
 
   if (app) {
-    const local = `http://127.0.0.1:${process.env.METHEUS_DESKTOP_AGENT_PORT}`;
+    const port = 18444;
+    const local = `http://127.0.0.1:${port}`;
     const profile = process.env.METHEUS_SMOKE_AGENT_PROFILE;
     assert.ok(profile);
     const disabled = path.join(profile, "disable-autostart");
     mkdirSync(profile, { recursive: true });
+    const desktopRoot = mkdtempSync(path.join(path.dirname(profile), "instance-"));
+    command([binary, "--init", "--instance-root", desktopRoot]);
+    writeFileSync(path.join(desktopRoot, "config.toml"), `listen_port = ${port}\n`);
+    const localTokenPath = path.join(desktopRoot, "secrets/settings-token");
     writeFileSync(disabled, "");
     await until("native driver", async () => (await fetch(`${driver}/status`)).ok);
-    await openDesktop();
+    await openDesktop(desktopRoot);
     await visible("Connect to an Agent Daemon");
+    await click("Check local daemon");
     assert.equal(await fetch(`${local}/health`, { signal: AbortSignal.timeout(1000) }).then(() => true, () => false), false);
     await closeDesktop();
     rmSync(disabled);
-    await openDesktop();
+    await openDesktop(desktopRoot);
+    await click("Start or check local daemon");
     await ready(local);
-    const localToken = readFileSync(path.join(profile, "settings-token"), "utf8");
+    const localToken = readFileSync(localTokenPath, "utf8").trim();
     await recallReady(local, localToken);
     await click("Pair local daemon");
     await until("paired device stored by the native shell", () => {
@@ -236,11 +243,11 @@ try {
       return JSON.parse(credential)?.baseUrl === local;
     });
     await closeDesktop();
-    await openDesktop();
+    await openDesktop(desktopRoot);
     await visible("Create your first Bot");
-    assert.equal(readFileSync(path.join(profile, "settings-token"), "utf8"), localToken);
+    assert.equal(readFileSync(localTokenPath, "utf8").trim(), localToken);
     assert.equal((await (await request(local, "/api/devices/paired", localToken)).json()).devices.length, 1);
-    pass("Packaged WebView honors disabled launch, autostarts bundled daemon and attaches to it after pairing and reopen");
+    pass("Packaged WebView honors disabled launch, starts the bundled daemon with the instance config, and verifies the existing instance after reopen");
     await click("Settings");
     await visible("Start the local daemon on launch");
     await visible("No providers configured.");

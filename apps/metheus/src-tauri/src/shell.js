@@ -18,10 +18,10 @@ function installNativeShell(initial) {
       deviceToken: () => connection?.token,
       status: () => ({ error: initial.error ?? undefined, revoked: Boolean(initial.revoked) }),
       certificateUntrusted: origin => invoke("certificate_untrusted", { origin }),
-      async store(baseUrl, token) {
+      async store(baseUrl, token, localInstanceId) {
         if (initial.error) throw new Error(initial.error);
-        await invoke("store_connection", { baseUrl, token });
-        connection = { baseUrl, token };
+        await invoke("store_connection", { baseUrl, token, localInstanceId });
+        connection = { baseUrl, token, localInstanceId };
       },
       async clear() {
         await invoke("clear_connection");
@@ -31,7 +31,8 @@ function installNativeShell(initial) {
     agentDaemon: {
       baseUrl: initial.localDaemon.baseUrl,
       autostart: initial.localDaemon.autostart,
-      ensure: () => invoke("ensure_local_daemon"),
+      paired: initial.localDaemon.paired,
+      ensure: initialize => invoke("ensure_local_daemon", { initialize }),
       setAutostart: enabled => invoke("set_daemon_autostart", { enabled }),
       pairingCode: () => invoke("local_daemon_pairing_code"),
     },
@@ -40,11 +41,12 @@ function installNativeShell(initial) {
       onRequest(listener) {
         listeners.add(listener);
         void receivePairing();
-        if (pending) {
+        queueMicrotask(() => {
+          if (!pending || !listeners.has(listener)) return;
           const request = pending;
           pending = null;
-          queueMicrotask(() => { if (listeners.has(listener)) listener(request); });
-        }
+          listener(request);
+        });
         return () => listeners.delete(listener);
       },
     },

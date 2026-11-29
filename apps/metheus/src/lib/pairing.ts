@@ -31,7 +31,7 @@ function publish(next: ConnectionState): void {
   for (const listener of listeners) listener();
 }
 
-export async function pairService({ serviceUrl, code }: PairingRequest): Promise<void> {
+export async function pairService({ serviceUrl, code, localInstanceId }: PairingRequest): Promise<void> {
   if (connectionState().pending) return;
   publish({ paired: false, pending: true, serviceUrl });
   try {
@@ -56,7 +56,7 @@ export async function pairService({ serviceUrl, code }: PairingRequest): Promise
     if (response.status === 401) throw new Error("This pairing code is invalid or has expired. Ask the Service Host for a new code.");
     const body: { token?: unknown } = await response.json();
     if (!response.ok || typeof body.token !== "string" || body.token.length === 0) throw new Error("The Service could not pair this device. Ask the Service Host for a new code.");
-    await getShell().service.store(address.origin, body.token).catch((error: unknown) => {
+    await getShell().service.store(address.origin, body.token, localInstanceId).catch((error: unknown) => {
       const reason = error instanceof Error ? ` ${error.message}` : typeof error === "string" ? ` ${error}` : "";
       throw new Error(`The code was used, but this device could not store its token.${reason} Ask the Service Host for a new code.`);
     });

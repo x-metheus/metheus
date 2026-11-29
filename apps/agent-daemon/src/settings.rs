@@ -1,6 +1,6 @@
 pub(crate) mod providers;
 
-use std::{env, fmt, fs, str};
+use std::{env, fmt, str};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use rig_core::catalog::{Catalog, ModelSpec};
@@ -14,7 +14,6 @@ use rig_core::serve::{ErasedHandler, Serve, adapters::ModelAdapter};
 use rig_core::wire::Secret;
 use rig_ecs::{effects::Handler, model::Connection as RigConnection};
 use ring::aead;
-use ring::digest::{self, Digest};
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -88,7 +87,6 @@ pub(crate) enum Update {
     InvalidModel,
     InvalidKey,
     CredentialRequired,
-    MasterKeyRequired,
 }
 
 /// The caller's decision about switching the active selection during work.
@@ -198,26 +196,20 @@ fn model_connection<H: Serve + 'static>(
 
 pub(crate) struct Settings {
     endpoints: Endpoints,
-    master_key: Option<aead::LessSafeKey>,
+    master_key: aead::LessSafeKey,
     active: Option<ConfiguredModel>,
     stored_credentials: StoredCredentials,
 }
 
 impl Settings {
-    pub(crate) fn load(db: &Connection) -> Result<Self> {
+    pub(crate) fn load(db: &Connection, master_key: &[u8]) -> Result<Self> {
         let endpoints = Endpoints {
             openai: endpoint("OPENAI_BASE_URL")?,
             anthropic: endpoint("ANTHROPIC_BASE_URL")?,
         };
-        let master_key = env::var_os("OMARCHY_AGENT_MASTER_KEY_FILE")
-            .map(|path| {
-                let bytes =
-                    Zeroizing::new(fs::read(path).context(CredentialFailure::MasterKeyReadFailed)?);
-                let key = aead::UnboundKey::new(&aead::AES_256_GCM, &bytes)
-                    .map_err(|_| CredentialFailure::MasterKeyInvalid)?;
-                Ok::<_, anyhow::Error>(aead::LessSafeKey::new(key))
-            })
-            .transpose()?;
+        let master_key = aead::UnboundKey::new(&aead::AES_256_GCM, master_key)
+            .map(aead::LessSafeKey::new)
+            .map_err(|_| CredentialFailure::MasterKeyInvalid)?;
         let saved = db
             .query_row(
                 "SELECT provider, model FROM model_settings WHERE id = 1",
@@ -225,7 +217,7 @@ impl Settings {
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )
             .optional()?;
-        let active = if let Some(custom) = providers::restore_current(db, master_key.as_ref())? {
+        let active = if let Some(custom) = providers::restore_current(db, &master_key)? {
             Some(custom)
         } else if let Some((provider, model)) = saved {
             let provider = match provider.as_str() {
@@ -233,10 +225,7 @@ impl Settings {
                 "anthropic" => Provider::Anthropic,
                 _ => anyhow::bail!("saved Settings reference an unknown provider"),
             };
-            let master_key = master_key
-                .as_ref()
-                .context(CredentialFailure::MasterKeyMissing)?;
-            let key = read_key(db, master_key, provider)?
+            let key = read_key(db, &master_key, provider)?
                 .context("saved Settings have no provider credential")?;
             Some(endpoints.connect(provider, model, Source::Saved, key))
         } else {
@@ -265,7 +254,7 @@ impl Settings {
         SettingsStatus {
             active: self.active.as_ref().map(|active| active.selection.clone()),
             stored_credentials: self.stored_credentials,
-            writable: self.master_key.is_some(),
+            writable: true,
         }
     }
 
@@ -287,9 +276,7 @@ impl Settings {
         if !valid_model(&model) {
             return Ok(Update::InvalidModel);
         }
-        let Some(master_key) = &self.master_key else {
-            return Ok(Update::MasterKeyRequired);
-        };
+        let master_key = &self.master_key;
         let transaction = db.transaction()?;
         let key = if let Some(key) = api_key {
             if !valid_header_token(key.expose()) {
@@ -386,26 +373,8 @@ fn valid_header_token(token: &str) -> bool {
     !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
-pub(crate) fn load_token() -> Result<Option<Digest>> {
-    env::var_os("OMARCHY_AGENT_SETTINGS_TOKEN_FILE")
-        .map(|path| {
-            let token = Zeroizing::new(
-                fs::read_to_string(path).context("read OMARCHY_AGENT_SETTINGS_TOKEN_FILE")?,
-            );
-            let token = token.trim_end_matches(['\r', '\n']);
-            ensure!(
-                valid_header_token(token),
-                "OMARCHY_AGENT_SETTINGS_TOKEN_FILE must contain a nonempty bearer token"
-            );
-            Ok(digest::digest(&digest::SHA256, token.as_bytes()))
-        })
-        .transpose()
-}
-
 #[derive(Debug)]
 pub(crate) enum CredentialFailure {
-    MasterKeyMissing,
-    MasterKeyReadFailed,
     MasterKeyInvalid,
     DecryptFailed,
     EncryptFailed,
@@ -414,8 +383,6 @@ pub(crate) enum CredentialFailure {
 impl fmt::Display for CredentialFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::MasterKeyMissing => "master_key_missing",
-            Self::MasterKeyReadFailed => "master_key_read_failed",
             Self::MasterKeyInvalid => "master_key_invalid",
             Self::DecryptFailed => "credential_decrypt_failed",
             Self::EncryptFailed => "credential_encrypt_failed",

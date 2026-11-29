@@ -27,6 +27,7 @@ rig-fastembed = { version = "=0.47.1", default-features = false, features = ["or
 rig-harness = "=0.47.1"
 rig-reqwest = "=0.47.1"
 ring = "0.17"
+metheus-daemon-instance.workspace = true
 metheus-logging.workspace = true
 rusqlite = { version = "0.32.1", features = ["bundled"] }
 schemars = "1"

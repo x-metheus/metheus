@@ -8,21 +8,17 @@ use tokio::process::Command;
 const DEADLINE: Duration = Duration::from_secs(10);
 const SECRET: &str = "fixture-secret-in-database-path";
 
-fn daemon(profile: &Path, db: &Path) -> Command {
+fn daemon(profile: &Path, root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_metheus-agent-daemon"));
     command
         .kill_on_drop(true)
         .current_dir(profile)
-        .env("OMARCHY_AGENT_DB", db)
-        .env("OMARCHY_AGENT_PORT", "0")
+        .arg("--instance-root")
+        .arg(root)
         .env("RUST_LOG", "trace")
         .env_remove("OPENAI_API_KEY")
         .env_remove("OPENAI_BASE_URL")
         .env_remove("ANTHROPIC_BASE_URL")
-        .env_remove("OMARCHY_AGENT_LOG_DIR")
-        .env_remove("OMARCHY_AGENT_MASTER_KEY_FILE")
-        .env_remove("OMARCHY_AGENT_SETTINGS_TOKEN_FILE")
-        .env_remove("OMARCHY_AGENT_WORK_DIR")
         .env_remove("OMARCHY_AGENT_RECALL_MODEL_DIR")
         .env_remove("OMARCHY_AGENT_RECALL_BUNDLE_DIR")
         .env_remove("OMARCHY_AGENT_RECALL_DOWNLOAD")
@@ -30,10 +26,27 @@ fn daemon(profile: &Path, db: &Path) -> Command {
     command
 }
 
+fn initialize(profile: &Path, root: &Path, port: u16) {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_metheus-agent-daemon"))
+        .current_dir(profile)
+        .args(["--init", "--instance-root"])
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    std::fs::write(root.join("config.toml"), format!("listen_port = {port}\n")).unwrap();
+}
+
 #[tokio::test]
 async fn standalone_sends_diagnostics_to_stderr_and_only_readiness_to_stdout() {
     let profile = tempfile::tempdir().unwrap();
-    let mut child = daemon(profile.path(), &profile.path().join("daemon.sqlite3"))
+    let root = profile.path().join("instance");
+    initialize(profile.path(), &root, 0);
+    let mut child = daemon(profile.path(), &root)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -63,29 +76,20 @@ async fn standalone_sends_diagnostics_to_stderr_and_only_readiness_to_stdout() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains("Agent Daemon startup"));
     assert!(stderr.contains("Agent Daemon ready"));
-    assert!(!profile.path().join("agent-daemon.log").exists());
+    assert!(!root.join("logs").exists());
 }
 
 #[tokio::test]
 async fn managed_startup_failure_reaches_its_file_or_stderr_when_file_is_unavailable() {
     let profile = tempfile::tempdir().unwrap();
-    let db = profile.path().join(SECRET).join("daemon.sqlite3");
-    let logs = profile.path().join("logs");
-    let blocked = profile.path().join("blocked-logs");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::create_dir(&blocked).unwrap();
-        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    #[cfg(not(unix))]
-    std::fs::write(&blocked, []).unwrap();
+    let root = profile.path().join(SECRET);
+    initialize(profile.path(), &root, 0);
+    std::fs::remove_file(root.join("data/metheus.sqlite3")).unwrap();
+    let logs = root.join("logs");
 
     let managed = tokio::time::timeout(
         DEADLINE,
-        daemon(profile.path(), &db)
-            .env("OMARCHY_AGENT_LOG_DIR", &logs)
-            .output(),
+        daemon(profile.path(), &root).arg("--file-logs").output(),
     )
     .await
     .unwrap()
@@ -96,15 +100,14 @@ async fn managed_startup_failure_reaches_its_file_or_stderr_when_file_is_unavail
     let records = std::fs::read_to_string(logs.join("agent-daemon.log")).unwrap();
     assert!(records.contains("Agent Daemon startup"));
     assert!(records.contains("Agent Daemon startup failed"));
-    assert!(records.contains("database_open_failed"));
-    assert!(records.contains("CannotOpen"));
+    assert!(records.contains("instance_database_missing_or_invalid"));
     assert!(!records.contains(SECRET));
+    std::fs::remove_dir_all(&logs).unwrap();
+    std::fs::write(&logs, b"unavailable directory").unwrap();
 
     let fallback = tokio::time::timeout(
         DEADLINE,
-        daemon(profile.path(), &db)
-            .env("OMARCHY_AGENT_LOG_DIR", &blocked)
-            .output(),
+        daemon(profile.path(), &root).arg("--file-logs").output(),
     )
     .await
     .unwrap()
@@ -112,35 +115,24 @@ async fn managed_startup_failure_reaches_its_file_or_stderr_when_file_is_unavail
     assert_eq!(fallback.status.code(), Some(1));
     assert!(fallback.stdout.is_empty());
     let stderr = String::from_utf8(fallback.stderr).unwrap();
-    assert!(stderr.contains("log_open_failed") && stderr.contains("database_open_failed"));
+    assert!(
+        stderr.contains("log_open_failed")
+            && stderr.contains("instance_database_missing_or_invalid")
+    );
     assert!(!stderr.contains(SECRET));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            std::fs::metadata(&blocked).unwrap().permissions().mode() & 0o777,
-            0o755
-        );
-        assert!(!blocked.join("agent-daemon.log").exists());
-    }
+    assert_eq!(std::fs::read(&logs).unwrap(), b"unavailable directory");
 }
 
 #[tokio::test]
 async fn bind_failure_logs_the_io_kind() {
     let profile = tempfile::tempdir().unwrap();
     let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let output = tokio::time::timeout(
-        DEADLINE,
-        daemon(profile.path(), &profile.path().join("daemon.sqlite3"))
-            .env(
-                "OMARCHY_AGENT_PORT",
-                socket.local_addr().unwrap().port().to_string(),
-            )
-            .output(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let root = profile.path().join("instance");
+    initialize(profile.path(), &root, socket.local_addr().unwrap().port());
+    let output = tokio::time::timeout(DEADLINE, daemon(profile.path(), &root).output())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8(output.stderr).unwrap();
