@@ -175,17 +175,11 @@ impl Store {
                 )
                 .optional()?
                 .context("Approval Conversation no longer exists")?;
-            let request = match source.filter(|source| source.bot == bot) {
-                Some(source) => db
-                    .connection
-                    .query_row(
-                        "SELECT text FROM messages WHERE id = ?1 AND bot_id = ?2 AND role = 0",
-                        params![source.message_id, bot.as_bytes()],
-                        |row| row.get(0),
-                    )
-                    .optional()?,
-                None => None,
-            };
+            let request = source
+                .filter(|source| source.bot == bot)
+                .map(|source| super::user_message_text(&db.connection, source))
+                .transpose()?
+                .flatten();
             Ok((
                 revision,
                 settings,

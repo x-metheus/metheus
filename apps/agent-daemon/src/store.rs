@@ -453,6 +453,14 @@ impl Store {
         Ok(committed)
     }
 
+    pub(crate) async fn user_message_text(
+        &self,
+        source: UserMessageSource,
+    ) -> Result<Option<String>> {
+        self.run(move |db| Ok(user_message_text(&db.connection, source)?))
+            .await
+    }
+
     pub(crate) fn user_memory(&self) -> &CurrentMemory {
         &self.1
     }
@@ -495,6 +503,18 @@ impl Store {
         })
         .await?
     }
+}
+
+fn user_message_text(
+    db: &Connection,
+    source: UserMessageSource,
+) -> rusqlite::Result<Option<String>> {
+    db.query_row(
+        "SELECT text FROM messages WHERE id = ?1 AND bot_id = ?2 AND role = ?3",
+        params![source.message_id, source.bot.as_bytes(), Role::User as i64],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 fn restore_conversation(

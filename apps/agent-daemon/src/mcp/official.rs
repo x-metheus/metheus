@@ -723,6 +723,7 @@ impl Registry {
         prepared.metadata = Metadata {
             status: Status::Connected,
             tools,
+            retry_scope_start: None,
         };
         prepared.has_credential = true;
         if !self

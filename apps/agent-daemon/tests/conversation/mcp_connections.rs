@@ -378,6 +378,13 @@ async fn isolated_pair(pair: Pair) {
     assert_eq!(ledger.lock().unwrap().discoveries, counts);
     for (text, account, selected, expected) in [
         ("Find the item in Linear.", None, None, "More than one"),
+        ("Find the item in Linear.", None, Some(a), "More than one"),
+        (
+            "Find the item in Linear.",
+            Some(pair.name(0)),
+            Some(a),
+            "More than one",
+        ),
         (
             "Find the item in the shared account.",
             Some(pair.shared_name()),
@@ -415,7 +422,7 @@ async fn isolated_pair(pair: Pair) {
         &daemon,
         &mut provider,
         bot,
-        "List the tools in the second connection.",
+        &format!("List the tools in {}.", pair.name(1)),
         "mcp_list",
         json!({"app":linear["id"],"account":pair.name(1)}),
         "I found its tools.",
@@ -426,7 +433,7 @@ async fn isolated_pair(pair: Pair) {
         &daemon,
         &mut provider,
         bot,
-        "Check whether this tool is available in the second connection.",
+        &format!("Check whether this tool is available in {}.", pair.name(1)),
         "mcp_call",
         call(Some(pair.name(1)), None, exclusive_tool(0), "wrong tool"),
         "That tool is unavailable there.",
@@ -440,7 +447,10 @@ async fn isolated_pair(pair: Pair) {
             &daemon,
             &mut provider,
             bot,
-            "Find the item in the named Linear connection.",
+            &format!(
+                "Find the item in the {} Linear connection.",
+                pair.name(slot)
+            ),
             "mcp_call",
             call(Some(pair.name(slot)), None, "find_item", "exact"),
             "Found it in the requested connection.",
@@ -460,9 +470,14 @@ async fn isolated_pair(pair: Pair) {
             &daemon,
             &mut provider,
             bot,
-            "Use that same connection again.",
+            &format!("Use {} again.", pair.name(slot)),
             "mcp_call",
-            call(None, Some(id), "find_item", "after refresh"),
+            call(
+                Some(pair.name(slot)),
+                Some(id),
+                "find_item",
+                "after refresh",
+            ),
             "Found it using the same connection.",
         )
         .await;
@@ -493,9 +508,9 @@ async fn isolated_pair(pair: Pair) {
         &daemon,
         &mut provider,
         bot,
-        "Use the first connection again.",
+        &format!("Use {} again.", pair.name(0)),
         "mcp_call",
-        call(None, Some(a), "find_item", "unavailable"),
+        call(Some(pair.name(0)), Some(a), "find_item", "unavailable"),
         "Reconnect the requested connection.",
     )
     .await;
@@ -519,9 +534,9 @@ async fn isolated_pair(pair: Pair) {
         &daemon,
         &mut provider,
         bot,
-        "Find the first connection's item again.",
+        &format!("Find the item in {} again.", pair.name(0)),
         "mcp_call",
-        call(None, Some(a), "find_item", "reconnected"),
+        call(Some(pair.name(0)), Some(a), "find_item", "reconnected"),
         "Found the first connection’s item.",
     )
     .await;
@@ -530,9 +545,9 @@ async fn isolated_pair(pair: Pair) {
         &daemon,
         &mut provider,
         bot,
-        "Find the second connection's item again.",
+        &format!("Find the item in {} again.", pair.name(1)),
         "mcp_call",
-        call(None, Some(b), "find_item", "sibling"),
+        call(Some(pair.name(1)), Some(b), "find_item", "sibling"),
         "Found the second connection’s item.",
     )
     .await;
@@ -546,7 +561,13 @@ async fn isolated_pair(pair: Pair) {
     )
     .await;
     let mut events = daemon.events(&client, bot, 0).await;
-    let mut reply = send(&daemon, bot, SETTINGS_TOKEN).await;
+    let mut reply = send_text(
+        &daemon,
+        bot,
+        SETTINGS_TOKEN,
+        &format!("Use {}.", pair.name(0)),
+    )
+    .await;
     tool(
         provider.next().await,
         1,
@@ -575,7 +596,13 @@ async fn isolated_pair(pair: Pair) {
     )
     .await;
 
-    let mut reply = send(&daemon, bot, SETTINGS_TOKEN).await;
+    let mut reply = send_text(
+        &daemon,
+        bot,
+        SETTINGS_TOKEN,
+        &format!("Use {}.", pair.name(1)),
+    )
+    .await;
     tool(
         provider.next().await,
         1,
@@ -666,9 +693,9 @@ async fn isolated_pair(pair: Pair) {
         &daemon,
         &mut provider,
         bot,
-        "Find the first connection's item.",
+        &format!("Find the item in {}.", pair.name(0)),
         "mcp_call",
-        call(None, Some(a), "find_item", "crossed storage"),
+        call(Some(pair.name(0)), Some(a), "find_item", "crossed storage"),
         "The first connection could not be used.",
     )
     .await;
@@ -684,9 +711,9 @@ async fn isolated_pair(pair: Pair) {
         &daemon,
         &mut provider,
         bot,
-        "Repeat that operation on the first connection.",
+        &format!("Repeat that operation in {}.", pair.name(0)),
         "mcp_call",
-        call(None, Some(a), "find_item", "unknown"),
+        call(Some(pair.name(0)), Some(a), "find_item", "unknown"),
         "Use the existing retry in Conversation activity.",
     )
     .await;
@@ -695,9 +722,9 @@ async fn isolated_pair(pair: Pair) {
         &daemon,
         &mut provider,
         bot,
-        "Run the operation in the second connection.",
+        &format!("Run the operation in {}.", pair.name(1)),
         "mcp_call",
-        call(None, Some(b), "find_item", "unknown"),
+        call(Some(pair.name(1)), Some(b), "find_item", "unknown"),
         "Completed in the second connection.",
     )
     .await;
@@ -727,9 +754,14 @@ async fn isolated_pair(pair: Pair) {
         &daemon,
         &mut provider,
         bot,
-        "Run a new operation in the first connection.",
+        &format!("Run a new operation in {}.", pair.name(0)),
         "mcp_call",
-        call(None, Some(a), "find_item", "remove before retry"),
+        call(
+            Some(pair.name(0)),
+            Some(a),
+            "find_item",
+            "remove before retry",
+        ),
         "The outcome is unknown.",
     )
     .await;

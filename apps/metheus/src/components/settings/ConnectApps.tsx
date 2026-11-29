@@ -373,7 +373,9 @@ function McpTools({ tools }: { tools: McpApp["tools"] }) {
       <span className="font-medium">{tool.name}</span>
       {tool.description && <p className="text-muted-foreground">{tool.description}</p>}
     </li>)}
-  </ul> : <p className="text-sm text-muted-foreground">No tools discovered.</p>;
+  </ul> : <Empty className="p-2">
+    <EmptyHeader><EmptyDescription>No tools discovered.</EmptyDescription></EmptyHeader>
+  </Empty>;
 }
 
 function McpAppForm({ app, saving, error, save, cancel }: {

@@ -192,11 +192,15 @@ fn args(app: &Value, name: &str, item: &str) -> Value {
 }
 
 async fn send(daemon: &Daemon, bot: &str, token: &str) -> ReplyStream {
+    send_text(daemon, bot, token, "Check the inventory in Warehouse A.").await
+}
+
+async fn send_text(daemon: &Daemon, bot: &str, token: &str, text: &str) -> ReplyStream {
     ReplyStream::new(
         http_client()
             .post(format!("{}/bots/{bot}/messages", daemon.url))
             .bearer_auth(token)
-            .json(&json!({"text":"Check the inventory in Warehouse A."}))
+            .json(&json!({"text":text}))
             .send()
             .await
             .unwrap(),
@@ -778,8 +782,23 @@ async fn mcp_permissions_approval_binding_and_unknown_retry() {
     assert_eq!(blocked["retryOf"], retry_id);
     assert!(blocked["reason"].as_str().unwrap().contains("Blocked"));
     assert_eq!(replacement.calls(), 1);
-    replaced["writePermission"] = json!("always_allow");
-    app(&daemon, Method::PUT, &route, Some(replaced)).await;
+    let mut rotated = replacement.draft();
+    rotated["credential"] = json!(REFRESHED);
+    rotated["writePermission"] = json!("always_allow");
+    app(&daemon, Method::PUT, &route, Some(rotated)).await;
+    let mut reply = send(&daemon, id, &origin).await;
+    tool(
+        provider.next().await,
+        6,
+        "mcp_call",
+        args(&created, "change_item", "nuts"),
+    )
+    .await;
+    let guarded = provider.next().await;
+    assert!(latest_result(&guarded).contains("explicit retry"));
+    chat_reply(guarded, &mut reply, "Retry from Conversation activity.").await;
+    assert_eq!(replacement.calls(), 1);
+
     let blocked_id = blocked["id"].as_str().unwrap();
     assert_eq!(
         retry(blocked_id).await.unwrap().status(),
@@ -790,6 +809,7 @@ async fn mcp_permissions_approval_binding_and_unknown_retry() {
         blocked_id
     );
     assert_eq!(replacement.calls(), 2);
+    assert_eq!(replacement.state.refreshed_calls.load(Ordering::SeqCst), 1);
     assert!(provider.calls.try_recv().is_err());
     daemon.stop().await;
 }

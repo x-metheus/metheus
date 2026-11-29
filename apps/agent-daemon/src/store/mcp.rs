@@ -206,24 +206,22 @@ pub(crate) fn current_scope(
 fn retry_required(
     db: &Connection,
     binding: Binding,
+    retry_scope_start: i64,
     name: &str,
     arguments: &Map<String, Value>,
     excluding: Option<Uuid>,
 ) -> Result<bool> {
-    // Reconnecting an official account preserves its verified identity and unknown outcomes.
     let mut query = db.prepare_cached(
         "SELECT input FROM tool_retry_inputs
          WHERE json_extract(input, '$.destination.Mcp.app') = ?1
-           AND (json_extract(input, '$.destination.Mcp.connection_revision') = ?2 OR EXISTS (
-                SELECT 1 FROM mcp_connections WHERE id = ?4 AND json_type(configuration, '$.officialApp') = 'text'
-           ))
+           AND json_extract(input, '$.destination.Mcp.connection_revision') BETWEEN ?4 AND ?2
            AND (?3 IS NULL OR id != ?3)",
     )?;
     let mut rows = query.query(params![
         binding.connection.to_string(),
         binding.connection_revision,
         excluding.as_ref().map(Uuid::as_bytes),
-        binding.connection.as_bytes(),
+        retry_scope_start,
     ])?;
     while let Some(row) = rows.next()? {
         let input: String = row.get(0)?;
@@ -456,12 +454,12 @@ impl Store {
                     None
                 };
                 let connection = id.unwrap_or_else(Uuid::new_v4);
-                let reconnect = previous.as_ref().is_none_or(|entry| {
-                    configuration.endpoint != entry.configuration.endpoint
-                        || configuration.account != entry.configuration.account
-                        || configuration.authentication != entry.configuration.authentication
-                        || credential.is_some()
+                let same_scope = previous.as_ref().filter(|entry| {
+                    configuration.endpoint == entry.configuration.endpoint
+                        && configuration.account == entry.configuration.account
+                        && configuration.authentication == entry.configuration.authentication
                 });
+                let reconnect = same_scope.is_none() || credential.is_some();
                 if !reconnect
                     && previous
                         .as_ref()
@@ -481,12 +479,15 @@ impl Store {
                     .filter(|_| reconnect)
                     .map(|entry| entry.binding);
                 let replacement = credential.is_some();
+                // A new token replaces transport and approvals while existing work keeps its scope.
+                let retry_scope_start = same_scope.map(Entry::retry_scope_start);
                 let (metadata, has_credential) = match previous.filter(|_| !reconnect) {
                     Some(entry) => (entry.metadata, entry.has_credential),
-                    None => (
-                        Metadata::new(configuration.authentication, replacement),
-                        replacement,
-                    ),
+                    None => {
+                        let mut metadata = Metadata::new(configuration.authentication, replacement);
+                        metadata.retry_scope_start = retry_scope_start;
+                        (metadata, replacement)
+                    }
                 };
                 let entry = Entry {
                     binding,
@@ -573,11 +574,21 @@ impl Store {
     pub(crate) async fn mcp_retry_required(
         &self,
         binding: Binding,
+        retry_scope_start: i64,
         name: String,
         arguments: Map<String, Value>,
     ) -> Result<bool> {
-        self.run(move |db| retry_required(&db.connection, binding, &name, &arguments, None))
-            .await
+        self.run(move |db| {
+            retry_required(
+                &db.connection,
+                binding,
+                retry_scope_start,
+                &name,
+                &arguments,
+                None,
+            )
+        })
+        .await
     }
 
     pub(crate) async fn start_mcp_call(
@@ -585,6 +596,7 @@ impl Store {
         bot: Uuid,
         event: ToolProgress,
         input: ToolInput,
+        retry_scope_start: i64,
         revision: Option<i64>,
         check: Check,
     ) -> Result<Dispatch> {
@@ -603,7 +615,14 @@ impl Store {
                 let arguments = input.function.arguments["arguments"]
                     .as_object()
                     .expect("decoded MCP tool arguments");
-                if retry_required(&tx, binding, name, arguments, Some(event.id))? {
+                if retry_required(
+                    &tx,
+                    binding,
+                    retry_scope_start,
+                    name,
+                    arguments,
+                    Some(event.id),
+                )? {
                     return Ok(Dispatch::RetryRequired);
                 }
                 if event.retry_of.is_none() {
