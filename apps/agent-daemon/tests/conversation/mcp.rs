@@ -430,6 +430,7 @@ async fn mcp_official_linear_oauth_lifecycle_in_settings_and_chat() {
     assert_eq!(linear["authentication"], "oauth");
     assert_eq!(linear["connectionCount"], 0);
     assert!(linear["official"].get("setupReason").is_none());
+    assert!(linear["official"].get("stagingValidation").is_none());
     assert!(
         catalog
             .as_array()

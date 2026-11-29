@@ -62,7 +62,7 @@ export interface McpApp {
   status: McpStatus;
   tools: McpTool[];
   connectionCount?: number;
-  official?: { serviceId: string; category: string; documentationUrl: string; setupReason?: string };
+  official?: { serviceId: string; category: string; documentationUrl: string; setupReason?: string; stagingValidation?: boolean };
   identity?: McpIdentity;
   connections?: McpConnection[];
 }

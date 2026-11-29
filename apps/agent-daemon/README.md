@@ -348,7 +348,7 @@ Run `cargo test --locked -j 3 --test conversation host_tools` from `apps/agent-d
 
 Use **Settings → Connect Apps** to add a Custom MCP with a Streamable HTTP endpoint reachable from the Agent Daemon. If the endpoint requires a bearer token, enter it in Settings. The Daemon encrypts it with the instance master key. A different endpoint or account requires its own authorization. Open the app detail to discover tools and choose **Read** and **Write and unclassified** permissions. All Bots on the instance can use the connection. In Chat, name the app and, if applicable, its account.
 
-Connect Apps shows the official catalog with links to each provider’s MCP documentation. Linear authorization stays disabled until separate workspace grants and user accounts pass live validation. The Conversation tests exercise the same daemon paths using independent loopback grants.
+Connect Apps shows the official catalog with links to each provider’s MCP documentation. Linear authorization is unavailable by default. Production support is pending live verification.
 
 When authorization is available, open the official app and choose **Add connection** for each account or workspace. Use **Refresh** to check a connection and discover its tools. Use **Reconnect** to authorize the same account and workspace again, or **Disconnect** to remove that connection and its saved grant. Tool permissions apply to the whole app. Name the account or workspace in Chat. The Bot asks which one to use when several match.
 
@@ -362,6 +362,23 @@ input_schema = '{"type":"object","properties":{"item":{"type":"string"}},"requir
 ```
 
 Tools without a matching local definition use **Write and unclassified**. A call that requires approval appears in the originating Conversation. Any paired device can respond once. If a write or unclassified call loses its response, check the reported outcome in Conversation activity before confirming a retry. The retry uses the original connection and its current permissions.
+
+### Linear staging validation
+
+Use a disposable Daemon Instance Root and approved Linear test accounts and workspaces. An authorized operator needs a trusted staging OAuth broker with a certificate trusted by the Daemon host, the retained `/api/plugins/oauth/*` routes, and an approved Linear OAuth registration. Keep the broker’s signing secret and OAuth client credentials on the broker. See the [publisher setup requirements](../../docs/research/mcp-multi-account.md#self-hosted-publisher-assumptions).
+
+Stop the Daemon and add this top-level setting to its `config.toml`, above any TOML table declarations. Substitute the approved broker’s HTTPS origin for the example.
+
+```toml
+linear_staging_broker_origin = "https://linear-broker.example"
+```
+
+The origin accepts a hostname, an optional port and an optional trailing slash. Use an origin free of credentials, paths, queries and fragments. Restart the same instance from either the desktop launcher or the standalone command. In debug builds, clear the loopback fixture configuration before restarting because it conflicts with staging. The staging broker handles the OAuth exchange. Authorization, identity lookup and MCP discovery use Linear’s published endpoints.
+
+1. Pair the desktop and open **Settings → Connect Apps → Linear**. Confirm the staging validation notice and choose **Add connection**. Complete the browser flow using the approved test account. The browser must be able to reach the Daemon’s OAuth callback.
+2. Confirm the expected account and workspace and use a discovered read tool in Chat. Wait for the grant to expire, then use **Refresh** and repeat the Chat call to verify renewal. Reconnect with the same identity, then attempt to reconnect as a different identity and confirm that the original connection still works.
+3. To verify multi-account support, first repeat with two independent workspace grants and then with two distinct user accounts. Interleave named calls, verify visible resources and refresh each grant independently. Disconnect one and confirm that the other still works. Record evidence for each case separately.
+4. Disconnect all test grants, remove `linear_staging_broker_origin` while the Daemon is stopped, and restart. Confirm that the catalog shows Linear authorization as unavailable.
 
 ## Desktop tools
 

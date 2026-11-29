@@ -130,6 +130,11 @@ fn serve(root: Root) -> Result<AppExit> {
     let store =
         Store::open(&root.database(), &instance.master_key).context("database_open_failed")?;
     drop(instance.master_key);
+    let mcp = mcp::Registry::new(
+        store.clone(),
+        instance.config.mcp_read_tools,
+        instance.config.linear_staging_broker_origin,
+    )?;
     let settings_token = token_digest(&instance.token);
     drop(instance.token);
     let model = recall_assets::location(&root);
@@ -146,7 +151,6 @@ fn serve(root: Root) -> Result<AppExit> {
     );
     app.insert_resource(recall.clone());
     recall::register(&mut app);
-    let mcp = mcp::Registry::new(store.clone(), instance.config.mcp_read_tools)?;
     mcp::register(&mut app, mcp.clone());
     let desktops = desktop_tools::Desktops::new(store.clone());
     let workspace = instance

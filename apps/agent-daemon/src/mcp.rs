@@ -310,7 +310,11 @@ struct ReviewedRead {
 }
 
 impl Registry {
-    pub(crate) fn new(store: Store, reads: Vec<McpReadTool>) -> Result<Self> {
+    pub(crate) fn new(
+        store: Store,
+        reads: Vec<McpReadTool>,
+        linear_staging_broker_origin: Option<String>,
+    ) -> Result<Self> {
         let reads = reads
             .into_iter()
             .map(|read| {
@@ -335,7 +339,7 @@ impl Registry {
             store,
             sessions: Sessions::default(),
             reads,
-            official: Official::load()?,
+            official: Official::load(linear_staging_broker_origin)?,
         })))
     }
 
@@ -513,10 +517,17 @@ impl Registry {
     }
 
     fn official_status(&self, entry: &Entry) -> Status {
-        if self.0.official.linear.is_none() {
-            Status::AuthorizationRequired
-        } else {
-            entry.metadata.status
+        let official = &self.0.official;
+        match (
+            entry.official_app().and_then(|id| official.app(id)),
+            &official.linear,
+        ) {
+            (Some(app), Some(linear))
+                if linear.matches_endpoint(&entry.configuration.endpoint, app) =>
+            {
+                entry.metadata.status
+            }
+            _ => Status::AuthorizationRequired,
         }
     }
 

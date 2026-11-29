@@ -13,6 +13,7 @@ use ring::{
 };
 use rusqlite::{Connection, OpenFlags, params};
 use serde::{Deserialize, Serialize};
+use url::Url;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -36,6 +37,9 @@ pub struct Config {
     pub host_tools_enabled: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mcp_read_tools: Vec<McpReadTool>,
+    /// HTTPS broker origin for an explicitly opted-in Linear staging instance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linear_staging_broker_origin: Option<String>,
 }
 
 impl Default for Config {
@@ -46,6 +50,7 @@ impl Default for Config {
             workspace: WORKSPACE.into(),
             host_tools_enabled: false,
             mcp_read_tools: Vec::new(),
+            linear_staging_broker_origin: None,
         }
     }
 }
@@ -120,11 +125,16 @@ impl Root {
         let path = self.0.join(CONFIG);
         managed_path(&path, false).context("instance_config_missing_or_invalid")?;
         let config = fs::read_to_string(path).context("instance_config_read_failed")?;
-        let config: Config = toml::from_str(&config).context("instance_config_invalid_toml")?;
+        let mut config: Config = toml::from_str(&config).context("instance_config_invalid_toml")?;
         ensure!(
             config.layout_version == 1,
             "unsupported_instance_layout_version"
         );
+        config.linear_staging_broker_origin = config
+            .linear_staging_broker_origin
+            .as_deref()
+            .map(linear_staging_broker_origin)
+            .transpose()?;
         Ok(config)
     }
 
@@ -288,6 +298,23 @@ impl Root {
         }
         Ok(path)
     }
+}
+
+fn linear_staging_broker_origin(input: &str) -> Result<String> {
+    const INVALID: &str = "linear_staging_broker_origin_must_be_https_origin";
+    // Check the input before URL parsing can normalize away userinfo or path segments.
+    let valid = input.split_once("://").is_some_and(|(scheme, rest)| {
+        let authority = rest.strip_suffix('/').unwrap_or(rest);
+        scheme.eq_ignore_ascii_case("https")
+            && !authority.is_empty()
+            && !authority.ends_with(':')
+            && !authority
+                .bytes()
+                .any(|byte| byte.is_ascii_control() || byte == b' ' || b"/\\?#@".contains(&byte))
+    });
+    ensure!(valid, INVALID);
+    let url = Url::parse(input).map_err(|_| anyhow::anyhow!(INVALID))?;
+    Ok(url.into())
 }
 
 fn random_bytes() -> Result<[u8; 32]> {

@@ -23,6 +23,8 @@ const LINEAR: &str = "linear";
 pub(crate) const CALLBACK: &str = "/api/plugins/oauth/callback";
 const FLOW_LIFETIME: Duration = Duration::from_secs(15 * 60);
 const BROWSER_SETUP: &str = "Linear authorization is unavailable pending verification of independent workspace and account grants.";
+const BROWSER_START_FAILED: &str =
+    "Could not start Linear authorization through the broker. Try again.";
 const NO_ROUTE: &str = "Authorization for this service is unavailable in Metheus.";
 const DENIED: &str = "Linear authorization was cancelled or denied.";
 const WRONG_ACCOUNT: &str =
@@ -62,6 +64,8 @@ pub(super) struct CatalogInfo {
     documentation_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     setup_reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    staging_validation: Option<bool>,
 }
 
 impl CatalogEntry {
@@ -107,6 +111,9 @@ impl CatalogEntry {
             } else {
                 None
             },
+            staging_validation: linear
+                .filter(|linear| self.service.id == LINEAR && !linear.fixture())
+                .map(|_| true),
         }
     }
 }
@@ -159,7 +166,7 @@ pub(super) struct Official {
 }
 
 impl Official {
-    pub(super) fn load() -> Result<Self> {
+    pub(super) fn load(staging_broker: Option<String>) -> Result<Self> {
         let providers: BTreeMap<String, Provider> =
             serde_json::from_str(include_str!("../../../site/protocol/src/mcpCatalog.json"))?;
         let mut catalog = Vec::new();
@@ -180,21 +187,20 @@ impl Official {
                 });
             }
         }
-        let linear = if cfg!(debug_assertions) {
+        let fixture = if cfg!(debug_assertions) {
             match std::env::var("METHEUS_MCP_LINEAR_FIXTURE_ORIGIN") {
-                Ok(origin) => {
-                    let fixture = Linear::new(&origin)?;
-                    anyhow::ensure!(
-                        fixture.fixture(),
-                        "Linear fixtures require an HTTP loopback origin"
-                    );
-                    Some(fixture)
-                }
+                Ok(origin) => Some(origin),
                 Err(std::env::VarError::NotPresent) => None,
                 Err(error) => return Err(error.into()),
             }
         } else {
             None
+        };
+        let linear = match (staging_broker, fixture) {
+            (Some(_), Some(_)) => anyhow::bail!("linear_staging_conflicts_with_debug_fixture"),
+            (Some(broker), None) => Some(Linear::new(broker)?),
+            (None, Some(origin)) => Some(Linear::new(Linear::fixture_broker(&origin)?)?),
+            (None, None) => None,
         };
         Ok(Self {
             catalog,
@@ -229,7 +235,7 @@ impl Official {
 }
 
 pub(super) struct Linear {
-    broker: Url,
+    broker: String,
     client: Client,
 }
 
@@ -336,36 +342,34 @@ impl Grant {
 }
 
 impl Linear {
-    fn new(input: &str) -> Result<Self> {
-        let origin = || anyhow::anyhow!("Linear authorization requires a trusted broker origin");
-        let broker = Url::parse(input).map_err(|_| origin())?;
-        anyhow::ensure!(
-            broker.has_host()
-                && broker.username().is_empty()
-                && broker.password().is_none()
-                && broker.path() == "/"
-                && broker.query().is_none()
-                && broker.fragment().is_none()
-                && (broker.scheme() == "https" || Self::loopback_fixture(&broker)),
-            origin()
-        );
+    fn new(broker: String) -> Result<Self> {
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .no_proxy()
+            .https_only(!broker.starts_with("http://"))
             .timeout(Duration::from_secs(15))
             .build()?;
         Ok(Self { broker, client })
     }
 
-    fn loopback_fixture(origin: &Url) -> bool {
-        cfg!(debug_assertions)
-            && origin.scheme() == "http"
-            && origin.host_str() == Some("127.0.0.1")
+    fn fixture_broker(input: &str) -> Result<String> {
+        const INVALID: &str = "linear_fixture_origin_must_be_http_loopback_origin";
+        let broker = Url::parse(input).map_err(|_| anyhow::anyhow!(INVALID))?;
+        anyhow::ensure!(
+            broker.scheme() == "http"
+                && broker.host_str() == Some("127.0.0.1")
+                && !input.contains('@')
+                && broker.path() == "/"
+                && broker.query().is_none()
+                && broker.fragment().is_none(),
+            INVALID
+        );
+        Ok(broker.into())
     }
 
     fn fixture(&self) -> bool {
-        Self::loopback_fixture(&self.broker)
+        self.broker.starts_with("http://")
     }
 
     fn endpoint(&self, published: &str) -> String {
@@ -374,6 +378,15 @@ impl Linear {
         } else {
             published.to_owned()
         }
+    }
+
+    pub(super) fn matches_endpoint(&self, endpoint: &str, app: &CatalogEntry) -> bool {
+        app.service.id == LINEAR
+            && if self.fixture() {
+                endpoint.strip_prefix(&self.broker) == Some("mcp")
+            } else {
+                endpoint == app.service.mcp_url
+            }
     }
 
     async fn start(
@@ -386,17 +399,17 @@ impl Linear {
             URL_SAFE_NO_PAD.encode(digest(&SHA256, verifier.expose().as_bytes()).as_ref());
         let response = self.client.post(format!("{}api/plugins/oauth/start", self.broker))
             .json(&json!({"providerId": LINEAR, "callbackUrl": callback.as_str(), "localState": state, "challenge": challenge}))
-            .send().await.map_err(|_| SettingsError::Unavailable(BROWSER_SETUP))?;
+            .send().await.map_err(|_| SettingsError::Unavailable(BROWSER_START_FAILED))?;
         let value: Value = response
             .error_for_status()
-            .map_err(|_| SettingsError::Unavailable(BROWSER_SETUP))?
+            .map_err(|_| SettingsError::Unavailable(BROWSER_START_FAILED))?
             .json()
             .await
-            .map_err(|_| SettingsError::Unavailable(BROWSER_SETUP))?;
+            .map_err(|_| SettingsError::Unavailable(BROWSER_START_FAILED))?;
         let url = value["url"]
             .as_str()
             .and_then(|value| Url::parse(value).ok())
-            .ok_or(SettingsError::Unavailable(BROWSER_SETUP))?;
+            .ok_or(SettingsError::Unavailable(BROWSER_START_FAILED))?;
         let expected = if self.fixture() {
             callback
         } else {
@@ -409,7 +422,7 @@ impl Linear {
             || url.password().is_some()
             || url.fragment().is_some()
         {
-            return Err(SettingsError::Unavailable(BROWSER_SETUP));
+            return Err(SettingsError::Unavailable(BROWSER_START_FAILED));
         }
         Ok(url.into())
     }
@@ -455,12 +468,12 @@ impl Linear {
             access_token: token.access_token,
             refresh_token: token.refresh_token,
             expires_at,
-            broker: self.broker.to_string(),
+            broker: self.broker.clone(),
         })
     }
 
     pub(super) fn accepts(&self, grant: &Grant, endpoint: &str, service: &CatalogEntry) -> bool {
-        grant.broker == self.broker.as_str() && endpoint == self.endpoint(&service.service.mcp_url)
+        grant.broker == self.broker && self.matches_endpoint(endpoint, service)
     }
 
     pub(super) async fn refresh(&self, grant: &Grant) -> Result<Grant, RefreshError> {

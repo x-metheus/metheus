@@ -337,6 +337,9 @@ function McpError({ message }: { message: string }) {
 }
 
 function McpAppDetails({ app, openSource }: { app: McpApp; openSource: () => Promise<void> }) {
+  const authorizationNotice = app.official?.setupReason ?? (app.official?.stagingValidation
+    ? "Linear authorization is enabled for staging validation. Production support is pending verification."
+    : undefined);
   return <div className="flex min-w-0 flex-col gap-4">
     {app.description && <p className="wrap-anywhere">{app.description}</p>}
     {app.official && <a href={app.official.documentationUrl} className="self-start underline underline-offset-4"
@@ -347,7 +350,7 @@ function McpAppDetails({ app, openSource }: { app: McpApp; openSource: () => Pro
       {!app.official && <><dt className="text-muted-foreground">Account</dt><dd className="wrap-anywhere">{app.account ?? "None specified"}</dd></>}
       <dt className="text-muted-foreground">Authentication</dt><dd>{app.authentication === "oauth" ? "OAuth" : app.authentication === "none" ? "None" : app.hasCredential ? "Bearer token saved" : "Bearer token missing"}</dd>
     </dl>
-    {app.official?.setupReason && <Alert><CircleAlertIcon /><AlertDescription>{app.official.setupReason}</AlertDescription></Alert>}
+    {authorizationNotice && <Alert><CircleAlertIcon /><AlertDescription>{authorizationNotice}</AlertDescription></Alert>}
     {!app.official && app.status === "authorization_required" && <Alert><CircleAlertIcon /><AlertDescription>
       Edit this connection to supply a bearer token for this endpoint and account.
     </AlertDescription></Alert>}

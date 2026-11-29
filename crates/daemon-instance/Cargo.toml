@@ -13,6 +13,7 @@ ring = "0.17"
 rusqlite = { version = "0.32.1", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
+url = "2"
 uuid = { version = "1", features = ["serde", "v4"] }
 zeroize = "1"
 
