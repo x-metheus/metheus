@@ -13,10 +13,10 @@ use std::time::Duration;
 use std::os::windows::process::CommandExt;
 
 use http_body_util::{BodyExt, Full, Limited};
-use hyper::body::Bytes;
+use hyper::body::{Bytes, Incoming};
 use hyper::client::conn::http1;
 use hyper::http::request::Builder;
-use hyper::{header, Request};
+use hyper::{header, Request, Response};
 use hyper_util::rt::TokioIo;
 use metheus_daemon_instance::{random_challenge, verify_health, Config, Health, Instance, Root};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -196,12 +196,17 @@ impl LocalDaemon {
         Err("The local Agent Daemon did not become ready.".into())
     }
 
-    pub(super) async fn verify_saved_listener(&self, id: Uuid, origin: &str) -> Result<(), String> {
+    /// Returns the HTTP session that proved ownership of the saved local instance.
+    pub(super) async fn connect_saved_listener(
+        &self,
+        id: Uuid,
+        origin: &str,
+    ) -> Result<Session, String> {
         let (session, instance) = self.connect_verified().await?;
         if instance.id != id || origin != format!("http://{}", session.address) {
             return Err(UNVERIFIED.into());
         }
-        Ok(())
+        Ok(session)
     }
 
     async fn connect_verified(&self) -> Result<(Session, Instance), String> {
@@ -300,27 +305,36 @@ fn daemon_binary() -> Result<PathBuf, String> {
         .ok_or_else(|| "Install the Agent Daemon or enter the address of a running daemon.".into())
 }
 
-struct Session {
+/// A single HTTP/1 connection to the local Agent Daemon.
+pub(super) struct Session {
     sender: http1::SendRequest<Full<Bytes>>,
     address: SocketAddr,
 }
 
 impl Session {
+    /// Sends a request without reconnecting, redirecting, or using a proxy.
+    pub(super) async fn send(
+        &mut self,
+        request: Builder,
+        body: Bytes,
+    ) -> Result<Response<Incoming>, &'static str> {
+        let request = request
+            .header(header::HOST, self.address.to_string())
+            .body(Full::new(body))
+            .map_err(|_| "Could not build local daemon request.")?;
+        self.sender
+            .send_request(request)
+            .await
+            .map_err(|_| "Could not reach the local Agent Daemon.")
+    }
+
     async fn request<T: DeserializeOwned>(
         &mut self,
         request: Builder,
         body: Bytes,
     ) -> Result<T, String> {
         tokio::time::timeout(REQUEST_TIMEOUT, async {
-            let request = request
-                .header(header::HOST, self.address.to_string())
-                .body(Full::new(body))
-                .map_err(|_| "Could not build local daemon request.")?;
-            let response = self
-                .sender
-                .send_request(request)
-                .await
-                .map_err(|_| "Could not reach the local Agent Daemon.")?;
+            let response = self.send(request, body).await?;
             if !response.status().is_success() {
                 return Err("The local Agent Daemon refused the request.");
             }

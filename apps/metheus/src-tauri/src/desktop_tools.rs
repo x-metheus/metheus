@@ -1,13 +1,18 @@
 //! Native consent, execution, and lifetime for the paired desktop connection.
 
 mod executor;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use reqwest::{Client, Response, StatusCode};
+use http_body_util::BodyExt;
+use hyper::body::{Bytes, Incoming};
+use hyper::{header, Method, StatusCode};
+use reqwest::Client;
 use rig_core::tool::{ToolErrorKind, ToolOutput};
 use rig_tools::Seen;
 use serde::{Deserialize, Serialize};
@@ -30,6 +35,7 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const MAX_EVENT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_APPROVAL_BYTES: usize = 4096;
 const UNAVAILABLE: &str = "The paired desktop tool connection is unavailable.";
+const CHANNEL_PATH: &str = "/api/desktop-tools";
 
 #[derive(Default)]
 pub(super) struct DesktopTools {
@@ -48,19 +54,12 @@ impl DesktopTools {
                 return;
             };
             let approval = Arc::new(tokio::sync::Mutex::new(()));
+            let local = app.state::<LocalDaemon>();
             loop {
                 let connected = tokio::select! {
                     biased;
                     _ = stopped.changed() => break,
-                    result = async {
-                        if let Some(id) = connection.local_instance_id {
-                            app.state::<LocalDaemon>()
-                                .verify_saved_listener(id, &connection.base_url)
-                                .await
-                                .map_err(|_| ConnectError::Unavailable)?;
-                        }
-                        Peer::connect(&client, &connection, &approval).await
-                    } => result,
+                    result = Peer::connect(&client, &local, &connection, &approval) => result,
                 };
                 match connected {
                     Ok((peer, events)) => peer.run(events, app.clone(), stopped.clone()).await,
@@ -122,7 +121,7 @@ enum Execution {
 
 struct Peer {
     client: Client,
-    url: String,
+    session_path: String,
     connection: Connection,
     ready: Ready,
     approval: Arc<tokio::sync::Mutex<()>>,
@@ -137,29 +136,24 @@ enum ConnectError {
 impl Peer {
     async fn connect(
         client: &Client,
+        local: &LocalDaemon,
         connection: &Connection,
         approval: &Arc<tokio::sync::Mutex<()>>,
     ) -> Result<(Self, Events), ConnectError> {
-        let url = format!("{}/api/desktop-tools", connection.base_url);
+        let path = if matches!(std::env::consts::OS, "linux" | "macos" | "windows") {
+            format!("{CHANNEL_PATH}?platform={}", std::env::consts::OS)
+        } else {
+            CHANNEL_PATH.into()
+        };
         let (ready, events) = tokio::time::timeout(CONNECT_TIMEOUT, async {
-            let mut endpoint = url::Url::parse(&url).map_err(|_| ConnectError::Unavailable)?;
-            if matches!(std::env::consts::OS, "linux" | "macos" | "windows") {
-                endpoint
-                    .query_pairs_mut()
-                    .append_pair("platform", std::env::consts::OS);
-            }
-            let response = client
-                .get(endpoint)
-                .bearer_auth(&connection.token)
-                .send()
-                .await
-                .map_err(|_| ConnectError::Unavailable)?;
-            if response.status() == StatusCode::UNAUTHORIZED {
+            let response = send(client, local, connection, Method::GET, &path, None).await?;
+            let status = response.status();
+            if status == StatusCode::UNAUTHORIZED {
                 return Err(ConnectError::Unauthorized);
             }
-            let response = response
-                .error_for_status()
-                .map_err(|_| ConnectError::Unavailable)?;
+            if !status.is_success() {
+                return Err(ConnectError::Unavailable);
+            }
             let mut events = Events {
                 response,
                 buffer: Vec::new(),
@@ -174,11 +168,10 @@ impl Peer {
         })
         .await
         .map_err(|_| ConnectError::Unavailable)??;
-        let url = format!("{url}/{}", ready.session);
         Ok((
             Self {
                 client: client.clone(),
-                url,
+                session_path: format!("{CHANNEL_PATH}/{}", ready.session),
                 connection: connection.clone(),
                 ready,
                 approval: approval.clone(),
@@ -215,10 +208,8 @@ impl Peer {
                             let id = request.id;
                             let (peer, app) = (peer.clone(), app.clone());
                             let job = jobs.spawn(async move {
-                                let result = peer.execute(request, app).await;
-                                peer.client.post(format!("{}/{id}", peer.url))
-                                    .bearer_auth(&peer.connection.token).timeout(CONNECT_TIMEOUT).json(&result).send().await
-                                    .is_ok_and(|response| matches!(response.status(), StatusCode::NO_CONTENT | StatusCode::NOT_FOUND))
+                                let result = peer.execute(request, &app).await;
+                                peer.submit(&app.state::<LocalDaemon>(), id, &result).await
                             });
                             requests.insert(id, job);
                         }
@@ -234,16 +225,46 @@ impl Peer {
         }
         jobs.shutdown().await;
         drop(events);
-        let _ = peer
-            .client
-            .delete(&peer.url)
-            .bearer_auth(&peer.connection.token)
-            .timeout(CONNECT_TIMEOUT)
-            .send()
+        peer.disconnect(&app.state::<LocalDaemon>()).await;
+    }
+
+    async fn authorize(&self, local: &LocalDaemon, id: Uuid) -> bool {
+        let path = format!("{}/{id}/authorize", self.session_path);
+        self.update(local, Method::POST, &path, None).await == Some(StatusCode::NO_CONTENT)
+    }
+
+    async fn submit(&self, local: &LocalDaemon, id: Uuid, result: &Execution) -> bool {
+        let path = format!("{}/{id}", self.session_path);
+        matches!(
+            self.update(local, Method::POST, &path, Some(result)).await,
+            Some(StatusCode::NO_CONTENT | StatusCode::NOT_FOUND)
+        )
+    }
+
+    async fn disconnect(&self, local: &LocalDaemon) {
+        let _ = self
+            .update(local, Method::DELETE, &self.session_path, None)
             .await;
     }
 
-    async fn execute(&self, request: Request, app: AppHandle) -> Execution {
+    async fn update(
+        &self,
+        local: &LocalDaemon,
+        method: Method,
+        path: &str,
+        result: Option<&Execution>,
+    ) -> Option<StatusCode> {
+        tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            send(&self.client, local, &self.connection, method, path, result),
+        )
+        .await
+        .ok()?
+        .ok()
+        .map(|response| response.status())
+    }
+
+    async fn execute(&self, request: Request, app: &AppHandle) -> Execution {
         let refused = |message: &str| Execution::Refused {
             message: message.into(),
         };
@@ -297,14 +318,10 @@ impl Peer {
         if approved.await != Ok(true) {
             return Execution::Denied;
         }
-        let accepted = self
-            .client
-            .post(format!("{}/{}/authorize", self.url, request.id))
-            .bearer_auth(&self.connection.token)
-            .timeout(CONNECT_TIMEOUT)
-            .send()
-            .await;
-        if !accepted.is_ok_and(|response| response.status() == StatusCode::NO_CONTENT) {
+        if !self
+            .authorize(&app.state::<LocalDaemon>(), request.id)
+            .await
+        {
             return refused(UNAVAILABLE);
         }
         match operation.execute(&self.seen).await {
@@ -315,6 +332,83 @@ impl Peer {
             Err(error) => Execution::Failed {
                 message: error.to_string(),
             },
+        }
+    }
+}
+
+async fn send(
+    client: &Client,
+    local: &LocalDaemon,
+    connection: &Connection,
+    method: Method,
+    path: &str,
+    result: Option<&Execution>,
+) -> Result<Response, ConnectError> {
+    if let Some(id) = connection.local_instance_id {
+        // A new local socket must prove ownership before it can carry the device bearer.
+        let mut session = local
+            .connect_saved_listener(id, &connection.base_url)
+            .await
+            .map_err(|_| ConnectError::Unavailable)?;
+        let mut authorization =
+            header::HeaderValue::from_str(&format!("Bearer {}", connection.token))
+                .map_err(|_| ConnectError::Unavailable)?;
+        authorization.set_sensitive(true);
+        let mut request = hyper::Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, authorization);
+        let mut body = Bytes::new();
+        if let Some(result) = result {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+            body = serde_json::to_vec(result)
+                .map_err(|_| ConnectError::Unavailable)?
+                .into();
+        }
+        return session
+            .send(request, body)
+            .await
+            .map(Response::Local)
+            .map_err(|_| ConnectError::Unavailable);
+    }
+
+    let mut request = client
+        .request(method, format!("{}{path}", connection.base_url))
+        .bearer_auth(&connection.token);
+    if let Some(result) = result {
+        request = request.json(result);
+    }
+    request
+        .send()
+        .await
+        .map(Response::Remote)
+        .map_err(|_| ConnectError::Unavailable)
+}
+
+enum Response {
+    Local(hyper::Response<Incoming>),
+    Remote(reqwest::Response),
+}
+
+impl Response {
+    fn status(&self) -> StatusCode {
+        match self {
+            Self::Local(response) => response.status(),
+            Self::Remote(response) => response.status(),
+        }
+    }
+
+    async fn chunk(&mut self) -> Option<Bytes> {
+        match self {
+            Self::Local(response) => {
+                while let Some(frame) = response.body_mut().frame().await {
+                    if let Ok(bytes) = frame.ok()?.into_data() {
+                        return Some(bytes);
+                    }
+                }
+                None
+            }
+            Self::Remote(response) => response.chunk().await.ok()?,
         }
     }
 }
@@ -339,7 +433,7 @@ impl Events {
                 let data = frame.lines().find_map(|line| line.strip_prefix("data: "))?;
                 return Some((name.into(), data.into()));
             }
-            let chunk = self.response.chunk().await.ok()??;
+            let chunk = self.response.chunk().await?;
             if self.buffer.len() + chunk.len() > MAX_EVENT_BYTES {
                 return None;
             }
@@ -359,6 +453,7 @@ fn client() -> Result<Client, Box<dyn std::error::Error + Send + Sync>> {
     .with_no_client_auth();
     Ok(Client::builder()
         .tls_backend_preconfigured(tls)
+        .https_only(true)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)

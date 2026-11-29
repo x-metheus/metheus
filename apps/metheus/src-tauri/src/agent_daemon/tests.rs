@@ -93,9 +93,10 @@ fn a_listener_reporting_the_expected_id_with_invalid_or_stale_proof_receives_no_
         );
         assert_eq!(
             daemon
-                .verify_saved_listener(id, &format!("http://{address}"))
+                .connect_saved_listener(id, &format!("http://{address}"))
                 .await
-                .unwrap_err(),
+                .err()
+                .unwrap(),
             UNVERIFIED
         );
         assert_eq!(
@@ -211,9 +212,9 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
         assert_eq!(attached.wait_for_daemon(address).await.unwrap(), Some(id));
         assert!(attached.child.lock().unwrap().is_none());
         let origin = format!("http://{address}");
-        attached.verify_saved_listener(id, &origin).await.unwrap();
+        attached.connect_saved_listener(id, &origin).await.unwrap();
         assert!(attached
-            .verify_saved_listener(Uuid::nil(), &origin)
+            .connect_saved_listener(Uuid::nil(), &origin)
             .await
             .is_err());
 
