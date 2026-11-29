@@ -35,7 +35,8 @@ use crate::settings::{SettingsStatus, SettingsUpdate, SwitchConfirmation, Update
 use crate::store::scheduled_tasks::{Arguments, Change, Run};
 use crate::store::work::{Report, Retry, Settlement};
 use crate::store::{
-    Admission, Bot, Conversation, History, Store, ToolConfirmation, ToolInput, ToolProgress,
+    Admission, Bot, Conversation, History, Store, SubagentFailure, ToolConfirmation, ToolInput,
+    ToolProgress,
 };
 
 use pairing::{Access, PairedDevice, Pairing};
@@ -437,6 +438,14 @@ pub(crate) enum ConversationCommand {
     FinishScheduled {
         id: Uuid,
         text: String,
+        failure: Option<Box<SubagentFailure>>,
+        reply: std::sync::mpsc::SyncSender<Result<Option<i64>, ApiError>>,
+    },
+    FinishSubagent {
+        bot: Uuid,
+        attempt: Option<ToolProgress>,
+        text: String,
+        failure: Option<Box<SubagentFailure>>,
         reply: std::sync::mpsc::SyncSender<Result<Option<i64>, ApiError>>,
     },
     DeleteBot {
@@ -641,9 +650,14 @@ pub(crate) async fn run_conversations(
                 }
                 let _ = reply.send(run);
             }
-            ConversationCommand::FinishScheduled { id, text, reply } => {
+            ConversationCommand::FinishScheduled {
+                id,
+                text,
+                failure,
+                reply,
+            } => {
                 let message = store
-                    .finish_scheduled(id, text)
+                    .finish_scheduled(id, text, failure.map(|failure| *failure))
                     .await
                     .map_err(store_error)
                     .and_then(|finished| {
@@ -656,6 +670,22 @@ pub(crate) async fn run_conversations(
                         }
                         Ok(Some(finished.message))
                     });
+                let _ = reply.send(message);
+            }
+            ConversationCommand::FinishSubagent {
+                bot,
+                attempt,
+                text,
+                failure,
+                reply,
+            } => {
+                let message = store
+                    .finish_subagent(bot, attempt, text, failure.map(|failure| *failure))
+                    .await
+                    .map_err(store_error);
+                if matches!(message, Ok(Some(_))) {
+                    recall.history_changed();
+                }
                 let _ = reply.send(message);
             }
             ConversationCommand::DeleteBot { bot, reply } => {
@@ -805,7 +835,12 @@ pub(crate) async fn run_conversations(
                 desktop,
                 reply,
             } => {
-                let result = match store.confirm_tool_retry(bot, call, desktop).await {
+                let history = if live.contains(&bot) {
+                    History::Live
+                } else {
+                    History::Restore
+                };
+                let result = match store.confirm_tool_retry(bot, call, desktop, history).await {
                     Ok(ToolConfirmation::Accepted(retry)) => turns
                         .send(AgentCommand::RetryTool(retry))
                         .map_err(|_| UNAVAILABLE)
@@ -813,6 +848,15 @@ pub(crate) async fn run_conversations(
                             wake.wake();
                             StatusCode::ACCEPTED
                         }),
+                    Ok(ToolConfirmation::Subagent(retry)) => turns
+                        .send(AgentCommand::RetrySubagent(retry))
+                        .map_err(|_| UNAVAILABLE)
+                        .map(|()| {
+                            live.insert(bot);
+                            wake.wake();
+                            StatusCode::ACCEPTED
+                        }),
+                    Ok(ToolConfirmation::Unconfigured) => Err(UNCONFIGURED),
                     Ok(ToolConfirmation::DesktopRequired) => Err(ApiError(
                         StatusCode::CONFLICT,
                         Problem::new(
@@ -824,7 +868,7 @@ pub(crate) async fn run_conversations(
                         StatusCode::CONFLICT,
                         Problem::new(
                             "tool_retry_unavailable",
-                            "This tool call has no available retry confirmation.",
+                            "This operation has no available retry confirmation.",
                         ),
                     )),
                     Err(error) => Err(store_error(error)),

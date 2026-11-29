@@ -3,6 +3,7 @@ mod observational_memory;
 mod recovery;
 mod redirect;
 mod scheduled_tasks;
+mod subagent_retry;
 pub(crate) mod tool_progress;
 mod work_control;
 
@@ -55,7 +56,8 @@ pub(crate) fn headless_app(
     recovery::register(&mut app, store, conversations.clone());
     tool_progress::add(&mut app, conversations.clone());
     conversation::add(&mut app, pending, conversations.clone());
-    scheduled_tasks::install(&mut app, conversations);
+    scheduled_tasks::install(&mut app, conversations.clone());
+    subagent_retry::install(&mut app, conversations);
     work_control::install(&mut app);
     redirect::install(&mut app);
     user_memory::install(&mut app, store);

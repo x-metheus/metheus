@@ -18,8 +18,8 @@ use crate::desktop_tools::Target;
 use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
 use crate::store::{
-    Admission, History, RestoredConversation, Role, ToolRetry, scheduled_tasks::Plan,
-    work::Settlement,
+    Admission, History, RestoredConversation, Role, SubagentRetry, ToolRetry,
+    scheduled_tasks::Plan, work::Settlement,
 };
 
 const DELEGATION_GUIDANCE: &str = "\n\nWhen you delegate independent work, acknowledge what is \
@@ -43,6 +43,7 @@ pub(crate) enum AgentCommand {
         run: Option<Uuid>,
     },
     RetryTool(Box<ToolRetry>),
+    RetrySubagent(Box<SubagentRetry>),
     ReplyCommitted {
         bot: Uuid,
         entry: Option<MessageId>,
@@ -69,6 +70,7 @@ impl AgentCommand {
                 unreachable!("schedule controls are applied immediately")
             }
             Self::RetryTool(retry) => retry.bot,
+            Self::RetrySubagent(retry) => retry.bot,
         }
     }
 }
@@ -353,6 +355,18 @@ fn deliver(world: &mut World) {
                     super::tool_progress::dispatch(world, *retry, root);
                     continue;
                 }
+                AgentCommand::RetrySubagent(retry) => {
+                    let SubagentRetry {
+                        bot,
+                        event,
+                        input,
+                        history,
+                        model,
+                    } = *retry;
+                    let root = conversations.root(world, bot, history, model, &mut first);
+                    super::subagent_retry::spawn(world, root, input, event);
+                    continue;
+                }
                 AgentCommand::ReplyCommitted {
                     bot,
                     entry,
@@ -516,6 +530,7 @@ impl Conversations {
                         scheduled_tasks::failed(
                             world,
                             run.id,
+                            run.plan,
                             "No model provider is configured on the Agent Daemon.",
                         );
                     }

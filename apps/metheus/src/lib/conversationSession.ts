@@ -366,7 +366,7 @@ export function useConversationSession(
     try {
       await activeTransport.retryTool(botId, tool.id, tool.retry.desktop ? feed.desktop?.session : undefined);
     } catch (error) {
-      feed.failure = error instanceof DaemonError ? error.message : "Could not confirm retry. Check Tool activity.";
+      feed.failure = error instanceof DaemonError ? error.message : "Could not confirm retry. Check Conversation activity.";
       notify();
     }
   }, [activeTransport, botId, connection, feed, notify]);

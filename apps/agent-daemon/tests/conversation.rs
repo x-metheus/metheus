@@ -41,6 +41,8 @@ mod recovery;
 mod scheduled_tasks;
 #[path = "conversation/source_recall.rs"]
 mod source_recall;
+#[path = "conversation/subagent_retry.rs"]
+mod subagent_retry;
 #[path = "conversation/user_memory.rs"]
 mod user_memory;
 

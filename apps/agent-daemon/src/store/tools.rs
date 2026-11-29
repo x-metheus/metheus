@@ -1,12 +1,16 @@
 //! Conversation tool progress and one-use retry confirmations.
 
 use anyhow::Result;
+use rig_basics::subagents::SpawnSubagent;
 use rig_core::message::ToolFunction;
+use rig_ecs::model::Connection as RigConnection;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{Store, events};
+use super::{
+    History, ReplyOrigin, RestoredConversation, Store, events, insert_reply, restore_conversation,
+};
 use crate::desktop_tools::Target;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -21,6 +25,8 @@ pub(crate) struct ToolProgress {
     pub(crate) retry: Option<ToolOffer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) retry_of: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) subagent: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -72,8 +78,60 @@ pub(crate) struct ToolRetry {
     pub(crate) desktop: Option<Target>,
 }
 
+/// An execution snapshot, independent of its original Agent or Scheduled Task.
+#[derive(Debug, Deserialize, Serialize)]
+pub(crate) struct SubagentInput {
+    pub(crate) spawn: SpawnSubagent,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+enum RetryInput {
+    Tool(ToolInput),
+    Subagent(SubagentInput),
+}
+
+pub(crate) struct SubagentFailure {
+    pub(crate) input: SubagentInput,
+    pub(crate) reason: String,
+    pub(crate) outcome_unknown: bool,
+}
+
+impl SubagentFailure {
+    pub(crate) fn new(mut spawn: SpawnSubagent, reason: String, outcome_unknown: bool) -> Self {
+        // The new attempt uses the active connection and gets its own Rig identity.
+        spawn.id = None;
+        spawn.model = None;
+        spawn.extra.clear();
+        Self {
+            input: SubagentInput { spawn },
+            reason,
+            outcome_unknown,
+        }
+    }
+
+    fn apply(&self, event: &mut ToolProgress) {
+        event.status = ToolStatus::Failed;
+        event.reason = Some(self.reason.clone());
+        event.retry = Some(ToolOffer {
+            desktop: false,
+            outcome_unknown: self.outcome_unknown,
+        });
+    }
+}
+
+pub(crate) struct SubagentRetry {
+    pub(crate) bot: Uuid,
+    pub(crate) event: ToolProgress,
+    pub(crate) input: SubagentInput,
+    pub(crate) history: Option<RestoredConversation>,
+    pub(crate) model: RigConnection,
+}
+
 pub(crate) enum ToolConfirmation {
     Accepted(Box<ToolRetry>),
+    Subagent(Box<SubagentRetry>),
+    Unconfigured,
     Unavailable,
     DesktopRequired,
 }
@@ -112,8 +170,21 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
         let mut event: ToolProgress = serde_json::from_str(&data)?;
         event.status = ToolStatus::Interrupted;
         if let Some(input) = input {
-            event.reason = Some("The Agent Daemon restarted during this call.".to_owned());
-            event.retry = Some(serde_json::from_str::<ToolInput>(&input)?.offer(true));
+            let (reason, offer) = match serde_json::from_str::<RetryInput>(&input)? {
+                RetryInput::Tool(input) => (
+                    "The Agent Daemon restarted during this call.",
+                    input.offer(true),
+                ),
+                RetryInput::Subagent(_) => (
+                    "The Agent Daemon restarted during this Subagent retry.",
+                    ToolOffer {
+                        desktop: false,
+                        outcome_unknown: true,
+                    },
+                ),
+            };
+            event.reason = Some(reason.to_owned());
+            event.retry = Some(offer);
         }
         append_outcome(db, bot, &event)?;
     }
@@ -125,7 +196,7 @@ fn append_running(
     tx: &Transaction<'_>,
     bot: Uuid,
     event: &ToolProgress,
-    input: Option<&ToolInput>,
+    input: Option<&RetryInput>,
 ) -> Result<()> {
     let saved = events::append(tx, bot, "tool", serde_json::to_string(event)?)?;
     tx.execute(
@@ -161,7 +232,88 @@ fn append_outcome(db: &Connection, bot: Uuid, event: &ToolProgress) -> Result<()
     Ok(())
 }
 
+/// Publish a failure and its retry input in the surrounding result transaction.
+pub(super) fn offer_subagent(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    failure: SubagentFailure,
+) -> Result<()> {
+    let mut event = ToolProgress {
+        id: Uuid::new_v4(),
+        name: failure.input.spawn.title.clone(),
+        status: ToolStatus::Failed,
+        reason: None,
+        retry: None,
+        retry_of: None,
+        subagent: true,
+    };
+    failure.apply(&mut event);
+    let saved = events::append(tx, bot, "tool", serde_json::to_string(&event)?)?;
+    tx.execute(
+        "INSERT INTO tool_retry_inputs (id, bot_id, input, offer_event_id) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            event.id.as_bytes(),
+            bot.as_bytes(),
+            serde_json::to_string(&RetryInput::Subagent(failure.input))?,
+            saved.id
+        ],
+    )?;
+    Ok(())
+}
+
 impl Store {
+    pub(crate) async fn finish_subagent(
+        &self,
+        bot: Uuid,
+        attempt: Option<ToolProgress>,
+        text: String,
+        failure: Option<SubagentFailure>,
+    ) -> Result<Option<i64>> {
+        let message = self
+            .run(move |db| {
+                let tx = db.connection.transaction()?;
+                let message = if let Some(mut event) = attempt {
+                    let removed = tx.execute(
+                        "DELETE FROM running_tools WHERE id = ?1 AND bot_id = ?2",
+                        params![event.id.as_bytes(), bot.as_bytes()],
+                    )?;
+                    if removed == 0 {
+                        return Ok(None);
+                    }
+                    if let Some(failure) = failure {
+                        failure.apply(&mut event);
+                        tx.execute(
+                            "UPDATE tool_retry_inputs SET input = ?2 WHERE id = ?1",
+                            params![
+                                event.id.as_bytes(),
+                                serde_json::to_string(&RetryInput::Subagent(failure.input))?
+                            ],
+                        )?;
+                    } else if matches!(event.status, ToolStatus::Running) {
+                        event.status = ToolStatus::Completed;
+                    }
+                    append_outcome(&tx, bot, &event)?;
+                    let (_, message) = insert_reply(
+                        &tx,
+                        bot,
+                        format!("Retry of Subagent **{}**\n\n{text}", event.name),
+                        ReplyOrigin::SubagentRetry,
+                    )?;
+                    Some(message)
+                } else {
+                    if let Some(failure) = failure {
+                        offer_subagent(&tx, bot, failure)?;
+                    }
+                    None
+                };
+                tx.commit()?;
+                Ok(message)
+            })
+            .await?;
+        self.events_changed();
+        Ok(message)
+    }
+
     pub(crate) async fn record_tool(
         &self,
         bot: Uuid,
@@ -180,7 +332,7 @@ impl Store {
                     if !exists {
                         return Ok(false);
                     }
-                    append_running(&tx, bot, &event, input.as_ref())?;
+                    append_running(&tx, bot, &event, input.map(RetryInput::Tool).as_ref())?;
                 } else {
                     let removed = tx.execute(
                         "DELETE FROM running_tools WHERE id = ?1 AND bot_id = ?2",
@@ -206,6 +358,7 @@ impl Store {
         bot: Uuid,
         call: Uuid,
         desktop: Option<Target>,
+        history: History,
     ) -> Result<ToolConfirmation> {
         let confirmation = self
             .run(move |db| {
@@ -222,39 +375,64 @@ impl Store {
                 else {
                     return Ok(ToolConfirmation::Unavailable);
                 };
-                let input: ToolInput = serde_json::from_str(&input)?;
-                let desktop = match (&input.destination, desktop) {
-                    (ToolDestination::Daemon, _) => None,
-                    (
-                        ToolDestination::Desktop(original),
-                        Some(target @ Target::Connected { device, .. }),
-                    ) if *original == device => Some(target),
-                    _ => return Ok(ToolConfirmation::DesktopRequired),
-                };
+                let input: RetryInput = serde_json::from_str(&input)?;
                 let mut offer: ToolProgress = serde_json::from_str(&offer)?;
-                offer.retry = None;
-                append_outcome(&tx, bot, &offer)?;
                 let event = ToolProgress {
                     id: Uuid::new_v4(),
-                    name: offer.name,
+                    name: offer.name.clone(),
                     status: ToolStatus::Running,
                     reason: None,
                     retry: None,
                     retry_of: Some(call),
+                    subagent: offer.subagent,
                 };
-                // The confirmation and the new attempt commit together. A daemon that exits
-                // before delivering the call reports interruption instead of replaying it.
+                offer.retry = None;
+                append_outcome(&tx, bot, &offer)?;
+                // The confirmation and new attempt commit together. An exit before dispatch
+                // reports interruption on startup without replaying the attempt.
                 append_running(&tx, bot, &event, Some(&input))?;
+                let accepted = match input {
+                    RetryInput::Tool(input) => {
+                        let desktop = match (&input.destination, desktop) {
+                            (ToolDestination::Daemon, _) => None,
+                            (
+                                ToolDestination::Desktop(original),
+                                Some(target @ Target::Connected { device, .. }),
+                            ) if *original == device => Some(target),
+                            _ => return Ok(ToolConfirmation::DesktopRequired),
+                        };
+                        ToolConfirmation::Accepted(Box::new(ToolRetry {
+                            bot,
+                            event,
+                            input,
+                            desktop,
+                        }))
+                    }
+                    RetryInput::Subagent(input) => {
+                        let Some(model) = db.settings.connection() else {
+                            return Ok(ToolConfirmation::Unconfigured);
+                        };
+                        let history = match history {
+                            History::Restore => restore_conversation(&tx, bot)?,
+                            History::Live => None,
+                        };
+                        ToolConfirmation::Subagent(Box::new(SubagentRetry {
+                            bot,
+                            event,
+                            input,
+                            history,
+                            model,
+                        }))
+                    }
+                };
                 tx.commit()?;
-                Ok(ToolConfirmation::Accepted(Box::new(ToolRetry {
-                    bot,
-                    event,
-                    input,
-                    desktop,
-                })))
+                Ok(accepted)
             })
             .await?;
-        if matches!(confirmation, ToolConfirmation::Accepted(_)) {
+        if matches!(
+            confirmation,
+            ToolConfirmation::Accepted(_) | ToolConfirmation::Subagent(_)
+        ) {
             self.events_changed();
         }
         Ok(confirmation)

@@ -471,6 +471,92 @@ async fn a_failed_scheduled_run_publishes_its_reason_and_leaves_the_list() {
 }
 
 #[tokio::test]
+async fn scheduled_subagent_retry_survives_one_time_plan_removal_and_daemon_restart() {
+    use super::subagent_retry::{confirm, offer};
+
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("retry.sqlite3");
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let request = "Schedule the parcel check in three seconds in Etc/UTC.";
+    let (mut stream, call, _) = chat_tool(
+        &daemon,
+        &client,
+        id,
+        &mut provider,
+        request,
+        create(request, 3),
+    )
+    .await;
+    chat_reply(call, &mut stream, "Scheduled.").await;
+    provider.next().await.finish().await;
+    let mut events = daemon.events(&client, id, 0).await;
+    assert!(
+        scheduled_result(&mut events).await["text"]
+            .as_str()
+            .unwrap()
+            .contains("Failed:")
+    );
+    assert!(plans(&daemon, &client, id).await.is_empty());
+
+    // A new plan with the same name may exist by the time the original work is retried.
+    let replacement = "Schedule a new parcel check for later with different instructions.";
+    let mut args = create(replacement, 3600);
+    args["instructions"] = json!("Read the replacement plan's records.");
+    let (mut stream, call, output) =
+        chat_tool(&daemon, &client, id, &mut provider, replacement, args).await;
+    chat_reply(call, &mut stream, "The new plan is saved.").await;
+    daemon.stop().await;
+
+    let daemon = Daemon::start(&db, &provider).await;
+    let mut events = daemon.events(&client, id, 0).await;
+    let failed = offer(&mut events).await;
+    assert_eq!(failed["name"], "Parcel check");
+    assert_eq!(failed["retry"]["outcomeUnknown"], false);
+    let (first, duplicate) = tokio::join!(
+        confirm(&daemon, &client, id, &failed),
+        confirm(&daemon, &client, id, &failed)
+    );
+    let mut statuses = [first, duplicate];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::ACCEPTED, StatusCode::CONFLICT]);
+    let attempt = provider.next().await;
+    let brief = attempt.last_message().to_string();
+    assert!(brief.contains("Look up the parcel status."), "{brief}");
+    assert!(!brief.contains("replacement plan"), "{brief}");
+
+    // A retried Subagent reports through the normal background path even while chat is busy.
+    let mut chat = ReplyStream::new(daemon.send(&client, id, "What time is it?").await);
+    let root = provider.next().await;
+    reply(attempt, "The parcel arrived.").await;
+    let mut events = daemon.events(&client, id, 0).await;
+    loop {
+        let result = scheduled_result(&mut events).await;
+        if result["text"]
+            .as_str()
+            .unwrap()
+            .contains("The parcel arrived.")
+        {
+            break;
+        }
+    }
+    chat_reply(root, &mut chat, "It's noon.").await;
+    assert_eq!(
+        plans(&daemon, &client, id).await,
+        vec![output["plan"].clone()]
+    );
+    assert!(
+        timeout(Duration::from_millis(200), provider.calls.recv())
+            .await
+            .is_err()
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn scheduled_tasks_expire_offline_and_running_work_is_interrupted_on_restart() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("restart.sqlite3");

@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    History, ReplyOrigin, RestoredConversation, Store, events, insert_reply, restore_conversation,
+    History, ReplyOrigin, RestoredConversation, Store, SubagentFailure, events, insert_reply,
+    restore_conversation, tools,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
@@ -531,6 +532,7 @@ impl Store {
         &self,
         run: Uuid,
         text: String,
+        failure: Option<SubagentFailure>,
     ) -> Result<Option<Finished>> {
         let committed = self
             .run(move |db| {
@@ -575,6 +577,9 @@ impl Store {
                     format!("Scheduled task **{name}**\n\n{text}"),
                     ReplyOrigin::ScheduledTask,
                 )?;
+                if let Some(failure) = failure {
+                    tools::offer_subagent(&tx, bot, failure)?;
+                }
                 changed(&tx, bot)?;
                 tx.commit()?;
                 let change = reschedule.map(|next| {

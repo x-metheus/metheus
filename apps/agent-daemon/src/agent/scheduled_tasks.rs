@@ -4,19 +4,17 @@ use std::time::SystemTime;
 use bevy_tasks::AsyncComputeTaskPool;
 use chrono::{DateTime, Utc};
 use rig_basics::subagents::{Awaiting, Report, SpawnSubagent, SpawnedAgent};
-use rig_core::error::{ErrorKind, ErrorReport};
 use rig_core::tool::ToolOutput;
-use rig_ecs::agent::SpawnedBy;
 use rig_harness::prelude::*;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use super::conversation::{BotAgent, ConversationTools, ModelUserInput};
-use super::observational_memory::ObservationalHistory;
+use super::subagent_retry::{CommittedReport, Work};
 use super::work_control::authored_evidence;
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
 use crate::store::{
-    History,
+    History, SubagentFailure,
     scheduled_tasks::{Action, Arguments, Plan, Run},
 };
 
@@ -35,15 +33,6 @@ pub(super) struct Alarm {
 
 #[derive(Component)]
 struct ScheduledSpawn(Uuid);
-
-#[derive(Component)]
-struct CommittedReport(i64);
-
-#[derive(Component)]
-struct ModelFailure {
-    turn: u64,
-    reason: String,
-}
 
 pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<ConversationCommand>) {
     app.world_mut()
@@ -70,9 +59,7 @@ pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<Conversatio
         )
         .add_observer(connect_spawned_run)
         .add_observer(on_spawn_settled)
-        .add_observer(on_model_failure)
-        .add_observer(on_report)
-        .add_observer(record_delivery);
+        .add_observer(on_report);
 }
 
 fn manage(
@@ -220,10 +207,15 @@ fn agent_id(id: Uuid) -> AgentId {
     AgentId(format!("{id}{AGENT_SUFFIX}"))
 }
 
-pub(super) fn failed(world: &mut World, id: Uuid, reason: &str) {
+pub(super) fn failed(world: &mut World, run: Uuid, plan: Plan, reason: &str) {
+    let failure = SubagentFailure::new(
+        SpawnSubagent::task(plan.name, plan.instructions),
+        reason.to_owned(),
+        false,
+    );
     if world
         .resource::<Writer>()
-        .finish(id, format!("Failed: {reason}"))
+        .finish(run, format!("Failed: {reason}"), Some(failure))
         .is_err()
     {
         world.write_message(rig_harness::AppExit::error());
@@ -231,10 +223,20 @@ pub(super) fn failed(world: &mut World, id: Uuid, reason: &str) {
 }
 
 impl Writer {
-    fn finish(&self, id: Uuid, text: String) -> Result<Option<i64>, ApiError> {
+    fn finish(
+        &self,
+        id: Uuid,
+        text: String,
+        failure: Option<SubagentFailure>,
+    ) -> Result<Option<i64>, ApiError> {
         let (reply, result) = sync::sync_channel(1);
         self.0
-            .send(ConversationCommand::FinishScheduled { id, text, reply })
+            .send(ConversationCommand::FinishScheduled {
+                id,
+                text,
+                failure: failure.map(Box::new),
+                reply,
+            })
             .map_err(|_| UNAVAILABLE)?;
         result.recv().map_err(|_| UNAVAILABLE)?
     }
@@ -242,11 +244,11 @@ impl Writer {
 
 fn on_spawn_settled(
     settled: On<Add<Settled>>,
-    spawns: Query<(&ScheduledSpawn, &Outcome), Without<SpawnedAgent>>,
+    spawns: Query<(&ScheduledSpawn, &SpawnSubagent, &Outcome), Without<SpawnedAgent>>,
     writer: Res<Writer>,
     mut commands: Commands,
 ) {
-    let Ok((spawn, outcome)) = spawns.get(settled.entity) else {
+    let Ok((scheduled, spawn, outcome)) = spawns.get(settled.entity) else {
         return;
     };
     let reason = outcome
@@ -254,64 +256,24 @@ fn on_spawn_settled(
         .as_ref()
         .err()
         .map_or("Rig did not start a Subagent.", |err| &err.message);
-    if writer.finish(spawn.0, format!("Failed: {reason}")).is_err() {
+    let failure = SubagentFailure::new(spawn.clone(), reason.to_owned(), false);
+    if writer
+        .finish(scheduled.0, format!("Failed: {reason}"), Some(failure))
+        .is_err()
+    {
         commands.write_message(rig_harness::AppExit::error());
     }
 }
 
-fn model_failure(error: &ErrorReport) -> String {
-    if let Some(status) = error.http_status {
-        return format!("Failed: the model provider returned HTTP {status}.");
-    }
-    let reason = match error.kind {
-        ErrorKind::Http => "the model provider could not be reached",
-        ErrorKind::Timeout => "the model request timed out",
-        ErrorKind::Response | ErrorKind::Json => "the model provider returned an invalid response",
-        ErrorKind::Provider | ErrorKind::ProviderResponse => {
-            "the model provider rejected the request"
-        }
-        ErrorKind::HandlerUnavailable => "the model connection was unavailable",
-        _ => "Rig could not complete the model request",
-    };
-    format!("Failed: {reason}.")
-}
-
-fn scheduled_id(agent: &str) -> Option<Uuid> {
+pub(super) fn scheduled_id(agent: &str) -> Option<Uuid> {
     agent.strip_suffix(AGENT_SUFFIX)?.parse().ok()
-}
-
-fn on_model_failure(
-    settled: On<Add<Settled>>,
-    calls: Query<(&ForAgent, &CallOf, &Outcome), With<ModelRequest>>,
-    turns: Query<&Turn>,
-    agents: Query<(&AgentId, Option<&SpawnedBy>)>,
-    mut commands: Commands,
-) {
-    let Ok((&ForAgent(agent), &CallOf(turn), outcome)) = calls.get(settled.entity) else {
-        return;
-    };
-    let (Err(error), Ok(turn)) = (&outcome.0, turns.get(turn)) else {
-        return;
-    };
-    let mut parent = agent;
-    while let Ok((id, Some(spawned_by))) = agents.get(parent) {
-        if scheduled_id(&id.0).is_some() {
-            // Provider diagnostics may contain response bodies and credentials.
-            commands.entity(agent).insert(ModelFailure {
-                turn: turn.index,
-                reason: model_failure(error),
-            });
-            break;
-        }
-        parent = spawned_by.parent();
-    }
 }
 
 fn on_report(
     added: On<Add<Report>>,
     mut reports: Query<(&mut Incoming, &ForAgent)>,
     roots: Query<&BotAgent>,
-    failures: Query<(&AgentId, &Conversation, &ModelFailure)>,
+    work: Query<(&AgentId, &Conversation, &Work)>,
     writer: Res<Writer>,
     mut commands: Commands,
 ) {
@@ -321,21 +283,19 @@ fn on_report(
     let Some(sender) = incoming.author.from.as_deref() else {
         return;
     };
-    let id = scheduled_id(sender);
-    if let Some((_, _, failure)) = failures.iter().find(|(agent, conversation, failure)| {
-        agent.0 == sender
-            && conversation.turns().next_back().is_some_and(|(_, turn)| {
-                turn.index == failure.turn && matches!(turn.end, Some(TurnEnd::Failed { .. }))
-            })
-    }) {
-        *incoming.text_mut() = failure.reason.clone();
-    }
-    let (Some(id), Ok(&BotAgent(bot))) = (id, roots.get(root)) else {
+    let (Some(id), Ok(&BotAgent(bot))) = (scheduled_id(sender), roots.get(root)) else {
         return;
     };
+    let failure = work
+        .iter()
+        .find(|(agent, ..)| agent.0 == sender)
+        .and_then(|(_, conversation, work)| work.failure(conversation));
+    if let Some(failure) = &failure {
+        *incoming.text_mut() = format!("Failed: {}", failure.reason);
+    }
     // Rig emits this Report after the Subagent is finished, including when it was waiting
     // for delegated work. Commit before Inbox delivery can wake or steer the parent.
-    let committed = writer.finish(id, incoming.text().to_owned());
+    let committed = writer.finish(id, incoming.text().to_owned(), failure);
     if let Ok(Some(message)) = committed {
         incoming.mode = DeliveryMode::Inform;
         commands
@@ -365,17 +325,5 @@ fn on_report(
             }
             world.despawn(entity);
         });
-    }
-}
-
-fn record_delivery(
-    delivered: On<Add<DeliveredAs>>,
-    reports: Query<(&CommittedReport, &DeliveredAs, &ForAgent)>,
-    mut histories: Query<&mut ObservationalHistory>,
-) {
-    if let Ok((report, entry, agent)) = reports.get(delivered.entity)
-        && let Ok(mut history) = histories.get_mut(agent.0)
-    {
-        history.committed(entry.0, report.0);
     }
 }

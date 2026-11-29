@@ -30,6 +30,7 @@ export interface ToolProgress {
   reason?: string;
   retry?: { desktop: boolean; outcomeUnknown: boolean };
   retryOf?: string;
+  subagent?: true;
 }
 export type Provider = "openai" | "anthropic";
 export interface AgentSettings {

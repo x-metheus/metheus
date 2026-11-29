@@ -43,9 +43,10 @@ pub(crate) struct RetryRecall {
     pub(crate) through: i64,
 }
 
-const RETRY_GUIDANCE: &str = "If the user asks to retry a failed tool call, ask them to select and \
-    confirm that call in Tool activity. If their request could refer to multiple calls, ask which \
-    call they mean. Wait for explicit confirmation through Tool activity before repeating the call.";
+const RETRY_GUIDANCE: &str = "If the user asks to retry a failed tool call or Subagent operation, \
+    direct them to select and confirm it in Conversation activity. If the request could refer to \
+    multiple tool calls, ask which call they mean. If it could refer to different operations, ask \
+    which operation they mean. Wait for confirmation before repeating the operation.";
 
 pub(super) fn add(app: &mut App, outgoing: mpsc::UnboundedSender<ConversationCommand>) {
     app.insert_resource(Progress {
@@ -66,7 +67,7 @@ pub(super) fn add(app: &mut App, outgoing: mpsc::UnboundedSender<ConversationCom
     .add_systems(AgentPass, journal.in_set(GateSystems::After));
 }
 
-fn owning_bot(
+pub(super) fn owning_bot(
     mut agent: Entity,
     agents: &Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
 ) -> Option<Uuid> {
@@ -87,6 +88,7 @@ fn running(request: &ToolRequest) -> ToolProgress {
         reason: None,
         retry: None,
         retry_of: None,
+        subagent: false,
     }
 }
 

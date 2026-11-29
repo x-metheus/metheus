@@ -10,7 +10,8 @@ pub(crate) mod work;
 pub(crate) use devices::Device;
 pub(crate) use events::ConversationEvent;
 pub(crate) use tools::{
-    ToolConfirmation, ToolDestination, ToolInput, ToolOffer, ToolProgress, ToolRetry, ToolStatus,
+    SubagentFailure, SubagentInput, SubagentRetry, ToolConfirmation, ToolDestination, ToolInput,
+    ToolOffer, ToolProgress, ToolRetry, ToolStatus,
 };
 
 use std::path::{self, Path};
@@ -540,6 +541,7 @@ fn load_conversation(
 enum ReplyOrigin {
     Chat,
     ScheduledTask,
+    SubagentRetry,
 }
 
 fn insert_reply(
@@ -564,10 +566,12 @@ fn insert_reply(
     }
     let data = match origin {
         ReplyOrigin::Chat => serde_json::to_string(&message)?,
-        ReplyOrigin::ScheduledTask => serde_json::to_string(&BackgroundReply {
-            message: &message,
-            background: true,
-        })?,
+        ReplyOrigin::ScheduledTask | ReplyOrigin::SubagentRetry => {
+            serde_json::to_string(&BackgroundReply {
+                message: &message,
+                background: true,
+            })?
+        }
     };
     let event = events::append(db, bot, "committed", data)?;
     Ok((event, id))

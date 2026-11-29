@@ -98,8 +98,8 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
               </MessageScrollerItem>;
             })}
             {visibleTools.length > 0 && <MessageScrollerItem messageId="tool-activity">
-              <Trace aria-label="Tool activity">
-                {retryCount > 1 && <p className="text-sm text-muted-foreground">Which tool call would you like to retry?</p>}
+              <Trace aria-label="Conversation activity">
+                {retryCount > 1 && <p className="text-sm text-muted-foreground">Which operation would you like to retry?</p>}
                 {visibleTools.map(tool => <ToolActivity key={tool.id} tool={tool} desktopName={desktop?.name}
                   disabled={connection !== "connected"} retry={() => session.retryTool(tool)} />)}
               </Trace>
@@ -220,13 +220,15 @@ function ToolActivity({ tool, desktopName, disabled, retry }: {
   const [sending, setSending] = useState(false);
   const cancel = useRef<HTMLButtonElement>(null);
   const status = mapToolStatusToTrace(tool.status);
-  const Icon = tool.status === "completed" ? CheckIcon : status === "error" ? CircleAlertIcon : WrenchIcon;
-  const label = `${tool.name} (${tool.id.slice(0, 8)})`;
+  const activityIcon = tool.subagent ? BotIcon : WrenchIcon;
+  const Icon = tool.status === "completed" ? CheckIcon : status === "error" ? CircleAlertIcon : activityIcon;
+  const name = tool.subagent ? `Subagent “${tool.name}”` : tool.name;
+  const label = `${name} (${tool.id.slice(0, 8)})`;
   return <div className="flex max-w-full flex-col gap-1">
     <div className="flex flex-wrap items-center gap-2">
       <TraceLine {...(status ? { status } : {})}>
         <TraceIcon>{status === "running" ? <Spinner /> : <Icon />}</TraceIcon>
-        <TraceTitle title={tool.name}>{tool.retryOf ? `Retry of ${tool.name}` : tool.name}</TraceTitle>
+        <TraceTitle title={name}>{tool.retryOf ? `Retry of ${name}` : name}</TraceTitle>
         <TraceDescription>{toolLabel[tool.status]}{tool.retry ? ` · ${tool.id.slice(0, 8)}` : ""}</TraceDescription>
       </TraceLine>
       {tool.retry && <AlertDialog open={open} onOpenChange={setOpen}>
@@ -236,8 +238,10 @@ function ToolActivity({ tool, desktopName, disabled, retry }: {
           <AlertDialogHeader>
             <AlertDialogTitle>Retry {label}?</AlertDialogTitle>
             <AlertDialogDescription>
-              This runs the selected call again with its original inputs.
-              {tool.retry.outcomeUnknown && " The previous call may have already changed something outside the Conversation. Retrying may repeat those changes."}
+              {tool.subagent
+                ? "This starts a fresh Subagent using the instructions in effect when the previous attempt failed."
+                : "This runs the selected call again with its original inputs."}
+              {tool.retry.outcomeUnknown && " The previous attempt may have already changed something outside the Conversation. Retrying may repeat those changes."}
               {tool.retry.desktop && (desktopName
                 ? ` Confirm that ${desktopName} is the original workspace. The paired desktop will ask for approval again.`
                 : " Select the original workspace from the composer on the same paired desktop to retry this call.")}
