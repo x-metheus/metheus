@@ -1,6 +1,7 @@
 //! Custom HTTP MCP registry and Conversation tool dispatch.
 
 mod http;
+mod registration;
 
 use std::sync::Arc;
 
@@ -40,7 +41,7 @@ pub(crate) enum Permission {
     Blocked,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Authentication {
     None,
@@ -282,6 +283,15 @@ impl Registry {
         input: SaveInput,
     ) -> Result<AppDetail, SettingsError> {
         let (configuration, credential) = input.validate()?;
+        self.save_configuration(id, configuration, credential).await
+    }
+
+    async fn save_configuration(
+        &self,
+        id: Option<Uuid>,
+        configuration: Configuration,
+        credential: Option<Secret>,
+    ) -> Result<AppDetail, SettingsError> {
         let (entry, old) = self
             .0
             .store
@@ -878,6 +888,7 @@ struct ListArgs {
 
 pub(crate) fn register(app: &mut App, registry: Registry) {
     app.insert_resource(registry);
+    registration::register(app);
     app.world_mut()
         .resource_mut::<ConversationTools>()
         .shared

@@ -10,6 +10,9 @@ use reqwest::Method;
 use super::host_tools::{approval, latest_result, pair, review, set_permissions, tool};
 use super::*;
 
+#[path = "mcp_registration.rs"]
+mod registration;
+
 const CREDENTIAL: &str = "fixture-mcp-bearer-4e162951";
 const NO_MATCH: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#;
 const SCHEMA: &str =
