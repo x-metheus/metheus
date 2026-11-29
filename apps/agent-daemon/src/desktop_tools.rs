@@ -526,10 +526,10 @@ fn resolve_device(devices: &[Device], selector: &str, sender: Uuid) -> Result<us
         .ok_or("That paired desktop is unknown or revoked. Ask in Chat which device to use.")
 }
 
-fn chinese_desktop_selectors<'a>(
+fn chinese_desktop_scopes<'a>(
     text: &'a str,
     devices: &'a [Device],
-) -> impl Iterator<Item = &'a str> {
+) -> impl Iterator<Item = (&'a str, &'a str)> {
     chinese_clauses(text).flat_map(move |clause| {
         clause
             .match_indices(['去', '在'])
@@ -537,24 +537,25 @@ fn chinese_desktop_selectors<'a>(
                 let rest = &clause[start + prefix.len()..];
                 let suffix = if prefix == "在" { '上' } else { '的' };
                 let trimmed = rest.trim_start();
-                let selector = if let Some(close) = trimmed.chars().next().and_then(closing_quote) {
-                    let (name, tail) =
-                        trimmed[trimmed.chars().next()?.len_utf8()..].split_once(close)?;
-                    tail.trim_start()
-                        .starts_with(suffix)
-                        .then_some(name.trim())?
+                let scope = if let Some(close) = trimmed.chars().next().and_then(closing_quote) {
+                    let (name, tail) = trimmed[trimmed.chars().next()?.len_utf8()..].split_once(close)?;
+                    let tail = tail.trim_start().strip_prefix(suffix)?.trim_start();
+                    (name.trim(), tail)
                 } else {
-                    rest.rmatch_indices(suffix)
+                    rest.match_indices(suffix)
                         .filter_map(|(end, _)| {
                             let raw = &rest[..end];
                             let name = raw.trim();
+                            let tail = rest[end + suffix.len_utf8()..].trim_start();
                             if name.is_empty() {
                                 return None;
                             }
                             let padded = raw.starts_with(char::is_whitespace)
                                 && raw.ends_with(char::is_whitespace);
+                            let operation = prefix == "在" && chinese_operation(tail).is_some();
+                            // Prefer an operation boundary, then the longest equally ranked paired name.
                             if name == "这台电脑" || is_workspace_selector(name) {
-                                return Some((name, (padded, 3)));
+                                return Some(((name, tail), (operation, 3, name.len())));
                             }
                             // A paired name can contain the qualifier's suffix.
                             let lower = name.to_lowercase();
@@ -572,15 +573,20 @@ fn chinese_desktop_selectors<'a>(
                                 })
                                 .max()
                                 .unwrap_or_default();
-                            (rank > 0 || name.is_ascii() || padded)
-                                .then_some((name, (padded, rank)))
+                            let length = if rank > 0 { name.len() } else { rest.len() - end };
+                            (rank > 0 || operation || name.is_ascii() || padded)
+                                .then_some(((name, tail), (operation, rank, length)))
                         })
                         .max_by_key(|&(_, rank)| rank)?
                         .0
                 };
-                (!selector.is_empty() && !is_workspace_selector(selector)).then_some(selector)
+                (!scope.0.is_empty() && !is_workspace_selector(scope.0)).then_some(scope)
             })
     })
+}
+
+fn chinese_desktop_selectors<'a>(text: &'a str, devices: &'a [Device]) -> impl Iterator<Item = &'a str> {
+    chinese_desktop_scopes(text, devices).map(|(name, _)| name)
 }
 
 fn closing_quote(open: char) -> Option<char> {
@@ -621,23 +627,30 @@ fn is_workspace_selector(selector: &str) -> bool {
     selector.eq_ignore_ascii_case("agent workspace") || selector == "工作区"
 }
 
-fn chinese_workspace_clause(text: &str) -> Option<&str> {
+fn chinese_workspace_clause(text: &str) -> Option<(&'static str, &str)> {
     let text = text.trim_start();
     let text = text.strip_prefix("然后").unwrap_or(text).trim_start();
-    let text = text.strip_prefix('在')?.trim_start();
-    let end = text.find(['上', '里', '中'])?;
-    is_workspace_selector(text[..end].trim()).then(|| text[end + '上'.len_utf8()..].trim_start())
+    if let Some(qualified) = text.strip_prefix('在') {
+        let qualified = qualified.trim_start();
+        let end = qualified.find(['上', '里', '中'])?;
+        if is_workspace_selector(qualified[..end].trim()) {
+            return chinese_operation(&qualified[end + '上'.len_utf8()..]);
+        }
+    }
+    let (tool, scope) = chinese_operation(text)?;
+    Some((tool, scope.strip_prefix("工作区里的")?.trim_start()))
 }
 
-fn chinese_workspace_tool(text: &str) -> Option<&'static str> {
+fn chinese_operation(text: &str) -> Option<(&'static str, &str)> {
+    let text = text.trim_start();
     for (commands, tool) in [
         (["读取", "查看"], Read::NAME),
         (["编辑", "修改"], Edit::NAME),
         (["写入", "创建"], Write::NAME),
         (["运行", "执行"], Shell::NAME),
     ] {
-        if commands.iter().any(|command| text.starts_with(command)) {
-            return Some(tool);
+        if let Some(scope) = commands.iter().find_map(|command| text.strip_prefix(command)) {
+            return Some((tool, scope.trim_start()));
         }
     }
     None
@@ -736,6 +749,18 @@ fn mentions_scope(text: &str, scope: &str) -> bool {
     })
 }
 
+fn chinese_mentions_scope(clause: &str, devices: &[Device], scope: &str) -> bool {
+    mentions_scope(clause, scope)
+        || chinese_workspace_clause(clause)
+            .or_else(|| chinese_operation(clause))
+            .is_some_and(|(_, arguments)| mentions_scope(arguments, scope))
+        || chinese_desktop_scopes(clause, devices).any(|(_, operation)| {
+            let arguments =
+                chinese_operation(operation).map_or(operation, |(_, arguments)| arguments);
+            mentions_scope(arguments, scope)
+        })
+}
+
 fn source_scope(function: &ToolFunction, name: &str) -> Option<String> {
     let argument = match name {
         Shell::NAME => "command",
@@ -778,7 +803,8 @@ fn chinese_target_allowed(
     let mut matched = false;
     for clause in chinese_clauses(text) {
         let lower = clause.to_lowercase().replace('\\', "/");
-        if !mentions_scope(&lower, &scope) && !mentions_scope(&lower, basename) {
+        let exact = chinese_mentions_scope(&lower, devices, &scope);
+        if !exact && !chinese_mentions_scope(&lower, devices, basename) {
             continue;
         }
         let mut names = chinese_desktop_selectors(clause, devices).peekable();
@@ -788,7 +814,7 @@ fn chinese_target_allowed(
         {
             return false;
         }
-        matched |= mentions_scope(&lower, &scope);
+        matched |= exact;
     }
     matched
 }
@@ -804,10 +830,13 @@ fn workspace_allowed(text: &str, devices: &[Device], function: &ToolFunction) ->
         let basename = scope.rsplit('/').next().unwrap_or(&scope);
         let mut workspace = false;
         for clause in chinese_clauses(&text) {
-            if !mentions_scope(clause, &scope) && !mentions_scope(clause, basename) {
+            let workspace_clause = chinese_workspace_clause(clause);
+            if !chinese_mentions_scope(clause, devices, &scope)
+                && !chinese_mentions_scope(clause, devices, basename)
+            {
                 continue;
             }
-            let Some(operation) = chinese_workspace_clause(clause) else {
+            let Some((operation, arguments)) = workspace_clause else {
                 return false;
             };
             if chinese_desktop_selectors(clause, devices).next().is_some()
@@ -815,8 +844,7 @@ fn workspace_allowed(text: &str, devices: &[Device], function: &ToolFunction) ->
             {
                 return false;
             }
-            workspace |= chinese_workspace_tool(operation) == Some(tool)
-                && mentions_scope(operation, &scope);
+            workspace |= operation == tool && mentions_scope(arguments, &scope);
         }
         return workspace;
     }

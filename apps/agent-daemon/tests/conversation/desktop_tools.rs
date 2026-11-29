@@ -736,7 +736,7 @@ async fn mixed_requests_keep_desktop_and_workspace_operations_separate() {
 #[tokio::test]
 async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
     const CONTRACT: &str = "Documents/contract.txt";
-    const WINDOWS: &str = "Windows上桌";
+    const WINDOWS: &str = "Windows 上桌";
     const WORKSPACE_FIXTURE: &str = "contract in the Daemon Workspace";
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
@@ -767,6 +767,7 @@ async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
         "去Mac mini的Documents找合同",
         "在Mac mini上读取合同",
         "在Mac miniLab上读取合同",
+        "在Mac mini实验室上读取合同",
         "在“Mac mini”上读取 Documents/contract.txt",
         "在 Mac mini 上读取合同 and read Documents/contract.txt.",
     ] {
@@ -805,7 +806,11 @@ async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
     let shell = json!({"cwd": "Documents", "command": "find . -name contract.txt"});
     let file = json!({"path": CONTRACT});
     let shared = json!({"path": "shared.txt"});
-    let mixed = "在Mac mini上读取 Documents/contract.txt，然后在Windows上桌上读取 shared.txt";
+    let mixed = "在Mac mini上读取 Documents/contract.txt，然后在 Windows 上桌上读取 shared.txt";
+    let mixed_workspace = "在Mac mini上读取Documents/contract.txt，然后读取工作区里的shared.txt";
+    let shared_path =
+        "在Mac mini上读取 Documents/contract.txt，然后在工作区里读取Documents/contract.txt";
+    pair(&daemon, &client, "Windows").await;
     let mut previous = Value::Null;
     for (text, selector, desktop_tool, native_tool, arguments, fixture) in [
         (
@@ -855,6 +860,14 @@ async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
             "read",
             &shared,
             "Windows shared file",
+        ),
+        (
+            mixed_workspace,
+            "Mac mini",
+            "desktop_read",
+            "read",
+            &file,
+            "Mac mini contract",
         ),
         (
             "在“Mac mini”上读取合同",
@@ -923,6 +936,13 @@ async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
             format!("Executed on {device}.\n{fixture}"),
             "{text}"
         );
+        if text == mixed_workspace {
+            tool(call, 4, "read", shared.clone()).await;
+            let call = provider.next().await;
+            assert_eq!(latest_result(&call).trim_end(), "shared Workspace fixture");
+            chat_reply(call, &mut reply, "已处理。").await;
+            continue;
+        }
         chat_reply(call, &mut reply, fixture).await;
     }
 
@@ -931,6 +951,7 @@ async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
         ("在 Mac min 上读取合同", "Mac mini"),
         ("在 Mac miniLab 上读取合同", "Mac mini"),
         ("在Mac miniLab上读取合同", "Mac mini"),
+        ("在Mac mini实验室上读取合同", "Mac mini"),
         ("在 Mac 上读取合同", "Mac mini"),
         (read, WINDOWS),
         (
@@ -938,13 +959,20 @@ async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
             "Mac mini",
         ),
         (mixed, WINDOWS),
+        (mixed, "Windows"),
+        (shared_path, "Mac mini"),
     ] {
         let mut reply = ReplyStream::new(send(text).await.unwrap());
+        let path = if text == mixed && selector == "Windows" {
+            "shared.txt"
+        } else {
+            CONTRACT
+        };
         tool(
             provider.next().await,
             3,
             "desktop_read",
-            json!({"device": selector, "path": CONTRACT}),
+            json!({"device": selector, "path": path}),
         )
         .await;
         let call = provider.next().await;
@@ -953,17 +981,24 @@ async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
             "{text}: {}",
             latest_result(&call)
         );
+        if text == shared_path {
+            tool(call, 4, "read", file.clone()).await;
+            let call = provider.next().await;
+            assert!(latest_result(&call).contains("requested desktop"));
+            chat_reply(call, &mut reply, "请确认目标设备。").await;
+            continue;
+        }
         chat_reply(call, &mut reply, "请确认目标设备。").await;
     }
 
     for (text, path, expected) in [
         (
-            "在Mac mini上读取 Documents/contract.txt，然后在工作区里读取 shared.txt",
+            "在Mac mini上读取 Documents/contract.txt，然后在工作区里读取shared.txt",
             "shared.txt",
             "shared Workspace fixture",
         ),
         (
-            "在Mac mini上读取 Documents/contract.txt，然后在工作区里读取 Documents/contract.txt",
+            "在Mac mini上读取Documents/contract.txt，然后在工作区里读取 Documents/contract.txt",
             CONTRACT,
             "requested desktop",
         ),
