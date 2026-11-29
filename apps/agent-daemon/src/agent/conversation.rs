@@ -18,7 +18,8 @@ use crate::desktop_tools::Target;
 use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
 use crate::store::{
-    Admission, History, RestoredConversation, Role, ToolRetry, scheduled_tasks::Plan, work::Settlement,
+    Admission, History, RestoredConversation, Role, ToolRetry, scheduled_tasks::Plan,
+    work::Settlement,
 };
 
 const DELEGATION_GUIDANCE: &str = "\n\nWhen you delegate independent work, acknowledge what is \

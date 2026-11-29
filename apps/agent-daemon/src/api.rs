@@ -884,7 +884,10 @@ fn settings_storage_error(error: &anyhow::Error) -> ApiError {
 }
 
 fn store_error(_: anyhow::Error) -> ApiError {
-    tracing::error!(code = "storage_failed", "Conversation storage operation failed");
+    tracing::error!(
+        code = "storage_failed",
+        "Conversation storage operation failed"
+    );
     ApiError(
         StatusCode::INTERNAL_SERVER_ERROR,
         Problem::new(
