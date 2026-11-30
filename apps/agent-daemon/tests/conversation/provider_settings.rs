@@ -3,7 +3,7 @@ use std::convert::Infallible;
 use super::{
     BOOTSTRAP_KEY, Daemon, MODEL, OPENAI_KEY, ObserverReplies, Provider, ProviderCall,
     REJECTED_API_KEY, REPLACEMENT_KEY, ReplyStream, SETTINGS_TOKEN, completion, http_client,
-    provision_settings, put_settings, settings, settings_command, settings_json,
+    instance_root, provision_settings, put_settings, settings, settings_command, settings_json, unauthenticated_client,
 };
 use axum::body::{Body, Bytes};
 use axum::extract::{OriginalUri, State};
@@ -233,7 +233,7 @@ async fn paired_device(client: &Client, daemon: &Daemon) -> Value {
 async fn saves_and_switches_custom_providers_across_restart_and_turns() {
     let mut upstream = Upstream::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("settings.sqlite3");
+    let db = directory.path().join("settings/data/metheus.sqlite3");
     provision_settings(&db);
     let client = http_client();
     let daemon = Daemon::launch(settings_command(&db, &upstream.provider)).await;
@@ -247,7 +247,8 @@ async fn saves_and_switches_custom_providers_across_restart_and_turns() {
     let first_base = upstream.base_url("first");
     let second_base = upstream.base_url("second");
     let connection = json!({"baseUrl": format!("{first_base}/"), "authentication": "apiKey", "apiKey": OPENAI_KEY});
-    let discovery = request(&client, &daemon, Method::POST, "/models").json(&connection);
+    let unauthenticated = unauthenticated_client();
+    let discovery = request(&unauthenticated, &daemon, Method::POST, "/models").json(&connection);
     let denied = discovery.try_clone().unwrap().send().await.unwrap();
     assert_eq!(
         settings_json(denied, StatusCode::UNAUTHORIZED).await["code"],
@@ -492,12 +493,12 @@ async fn saves_and_switches_custom_providers_across_restart_and_turns() {
 async fn validates_edits_against_the_exact_connection_and_preserves_committed_settings() {
     let mut upstream = Upstream::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("settings.sqlite3");
+    let db = directory.path().join("settings/data/metheus.sqlite3");
     provision_settings(&db);
     let client = http_client();
-    let log_directory = directory.path().join("logs");
+    let log_directory = instance_root(&db).join("logs");
     let mut command = settings_command(&db, &upstream.provider);
-    command.env("OMARCHY_AGENT_LOG_DIR", &log_directory);
+    command.arg("--file-logs");
     let daemon = Daemon::launch(command).await;
     let device = paired_device(&client, &daemon).await;
     let device_token = device["token"].as_str().unwrap();
@@ -710,7 +711,7 @@ async fn validates_edits_against_the_exact_connection_and_preserves_committed_se
         )
         .unwrap();
     let mut command = settings_command(&db, &upstream.provider);
-    command.env("OMARCHY_AGENT_LOG_DIR", &log_directory);
+    command.arg("--file-logs");
     let daemon = Daemon::launch(command).await;
     assert_eq!(status(&client, &daemon, SETTINGS_TOKEN).await, updated);
     let rejected = request(&client, &daemon, Method::PUT, &format!("/{id}")).bearer_auth(SETTINGS_TOKEN)
@@ -752,7 +753,7 @@ async fn validates_edits_against_the_exact_connection_and_preserves_committed_se
 async fn custom_provider_keys_cannot_move_to_a_different_id_or_base_url() {
     let mut upstream = Upstream::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("settings.sqlite3");
+    let db = directory.path().join("settings/data/metheus.sqlite3");
     provision_settings(&db);
     let client = http_client();
     let daemon = Daemon::launch(settings_command(&db, &upstream.provider)).await;
@@ -772,6 +773,7 @@ async fn custom_provider_keys_cannot_move_to_a_different_id_or_base_url() {
     daemon.stop().await;
     super::assert_secret_free(&std::fs::read(&db).unwrap());
 
+    let original = std::fs::read(&db).unwrap();
     for (variant, update) in [
         (
             "url",
@@ -783,9 +785,8 @@ async fn custom_provider_keys_cannot_move_to_a_different_id_or_base_url() {
                 UPDATE current_provider_configuration SET configuration_id = zeroblob(16);",
         ),
     ] {
-        let tampered = db.with_extension(variant);
-        std::fs::copy(&db, &tampered).unwrap();
-        rusqlite::Connection::open(&tampered)
+        std::fs::write(&db, &original).unwrap();
+        rusqlite::Connection::open(&db)
             .unwrap()
             .execute_batch(&format!(
                 "PRAGMA foreign_keys = ON; BEGIN; PRAGMA defer_foreign_keys = ON; {update} COMMIT;"
@@ -793,9 +794,7 @@ async fn custom_provider_keys_cannot_move_to_a_different_id_or_base_url() {
             .unwrap();
         let output = timeout(
             super::DEADLINE,
-            settings_command(&db, &upstream.provider)
-                .env("OMARCHY_AGENT_DB", &tampered)
-                .output(),
+            settings_command(&db, &upstream.provider).output(),
         )
         .await
         .unwrap()
@@ -804,67 +803,37 @@ async fn custom_provider_keys_cannot_move_to_a_different_id_or_base_url() {
         assert!(output.stdout.is_empty());
         super::assert_secret_free(&output.stderr);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("database_open_failed"));
+        assert!(stderr.contains("database_open_failed"), "{variant}: {stderr}");
         assert!(stderr.contains("credential_decrypt_failed"));
     }
-    let output = timeout(
-        super::DEADLINE,
-        settings_command(&db, &upstream.provider)
-            .env_remove("OMARCHY_AGENT_MASTER_KEY_FILE")
-            .output(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("master_key_missing"));
-    super::assert_secret_free(&output.stderr);
     upstream.assert_no_discovery();
 }
 
 #[tokio::test]
-async fn read_only_settings_reject_custom_writes_before_discovery() {
+async fn missing_master_key_stops_before_provider_discovery() {
     let mut upstream = Upstream::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("settings.sqlite3");
-    provision_settings(&db);
-    let client = http_client();
+    let db = directory.path().join("settings/data/metheus.sqlite3");
     let mut command = settings_command(&db, &upstream.provider);
-    command.env_remove("OMARCHY_AGENT_MASTER_KEY_FILE");
-    let daemon = Daemon::launch(command).await;
-    assert_eq!(settings(&client, &daemon).await["writable"], false);
-    let response = request(&client, &daemon, Method::POST, "")
-        .bearer_auth(SETTINGS_TOKEN)
-        .json(
-            &json!({"name": "Read only", "baseUrl": upstream.base_url("first"),
-            "authentication": "none", "model": MODEL}),
-        )
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(
-        settings_json(response, StatusCode::SERVICE_UNAVAILABLE).await["code"],
-        "settings_read_only"
-    );
-    assert_eq!(
-        status(&client, &daemon, SETTINGS_TOKEN).await,
-        json!({"configurations": [], "currentId": null})
-    );
+    std::fs::remove_file(instance_root(&db).join("secrets/master.key")).unwrap();
+    let output = timeout(super::DEADLINE, command.output()).await.unwrap().unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("master_key_missing_or_invalid"));
+    super::assert_secret_free(&output.stderr);
     upstream.assert_no_discovery();
-    daemon.stop().await;
 }
 
 #[tokio::test]
 async fn custom_inference_failures_log_only_safe_diagnostics() {
     let mut upstream = Upstream::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("settings.sqlite3");
+    let db = directory.path().join("settings/data/metheus.sqlite3");
     provision_settings(&db);
     let client = http_client();
-    let log_directory = directory.path().join("logs");
+    let log_directory = instance_root(&db).join("logs");
     let mut command = settings_command(&db, &upstream.provider);
-    command.env("OMARCHY_AGENT_LOG_DIR", &log_directory);
+    command.arg("--file-logs");
     let daemon = Daemon::launch(command).await;
 
     for service in ["auth-failure", "rate-limit"] {

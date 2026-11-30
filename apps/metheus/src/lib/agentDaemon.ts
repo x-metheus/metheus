@@ -27,10 +27,61 @@ export interface ToolProgress {
   id: string;
   name: string;
   status: "running" | "completed" | "failed" | "cancelled" | "interrupted";
+  device?: string;
   reason?: string;
   retry?: { desktop: boolean; outcomeUnknown: boolean };
   retryOf?: string;
   subagent?: true;
+}
+export interface BotPermissionSettings {
+  mode: "automatic_review" | "run_all";
+  alwaysAsk: string[];
+  allowWithoutAsking: string[];
+}
+export type McpPermission = "always_allow" | "automatic_review" | "requires_approval" | "blocked";
+type McpStatus = "not_connected" | "connected" | "unavailable" | "authorization_required";
+type McpIdentity = { accountId: string; accountName: string; accountEmail: string; workspaceId: string; workspaceName: string };
+type McpTool = { name: string; description?: string; readOnly: boolean };
+export interface McpConnection {
+  id: string;
+  account: string | null;
+  identity?: McpIdentity;
+  status: McpStatus;
+  tools: McpTool[];
+}
+export interface McpApp {
+  id: string;
+  name: string;
+  description: string;
+  endpoint: string;
+  account: string | null;
+  authentication: "none" | "bearer" | "oauth";
+  hasCredential: boolean;
+  readPermission: McpPermission;
+  writePermission: McpPermission;
+  status: McpStatus;
+  tools: McpTool[];
+  connectionCount?: number;
+  official?: { serviceId: string; category: string; documentationUrl: string; setupReason?: string; stagingValidation?: boolean };
+  identity?: McpIdentity;
+  connections?: McpConnection[];
+}
+export type McpPermissions = Pick<McpApp, "readPermission" | "writePermission">;
+export type McpAppUpdate = McpPermissions & Pick<McpApp, "name" | "description" | "endpoint" | "account"> & {
+  authentication: Exclude<McpApp["authentication"], "oauth">;
+  credential?: string;
+};
+type McpOAuthStatus = { status: "pending" | "connected" } | { status: "failed"; message: string };
+export type ApprovalDecision = "approve" | "deny";
+export interface BotApproval {
+  id: string;
+  bot: string;
+  botName: string;
+  target: string;
+  tool: string;
+  operation: string;
+  status: "pending" | "allowed" | "denied" | "stale";
+  reason: string;
 }
 export type Provider = "openai" | "anthropic";
 export interface AgentSettings {
@@ -65,27 +116,34 @@ export class DaemonError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
 }
 
-async function request(path: string, options: RequestInit = {}): Promise<Response> {
+async function request(path: string, options: RequestInit = {}, daemon?: string): Promise<Response> {
   const service = getShell().service;
+  const baseUrl = service.baseUrl();
+  if (daemon !== undefined && baseUrl !== daemon) throw new Error("The daemon connection changed. Reopen Settings.");
   const token = service.deviceToken();
   const headers = new Headers(options.headers);
   if (token) headers.set("Authorization", `Bearer ${token}`);
   if (options.body) headers.set("Content-Type", "application/json");
-  const response = await fetch(`${service.baseUrl()}${path}`, { ...options, headers, redirect: "error", cache: "no-store" });
+  const response = await fetch(`${baseUrl}${path}`, { ...options, headers, redirect: "error", cache: "no-store" });
   if (response.ok) return response;
-  if (response.status === 401) deviceRevoked();
+  if (response.status === 401 && (daemon === undefined || (service.baseUrl() === baseUrl && service.deviceToken() === token))) {
+    deviceRevoked();
+  }
   const problem: { code?: string; message?: string } | undefined = await response.json().catch(() => undefined);
   throw new DaemonError(response.status, problem?.message ?? `Agent Daemon request failed (${response.status}).`, problem?.code);
 }
 
-async function json<T>(path: string, options?: RequestInit): Promise<T> {
-  return (await request(path, options)).json();
+async function json<T>(path: string, options?: RequestInit, daemon?: string): Promise<T> {
+  return (await request(path, options, daemon)).json();
 }
 
 const botPath = (id: string) => `/bots/${encodeURIComponent(id)}`;
 const attachmentPath = (botId: string, id: string) => `${botPath(botId)}/attachments/${encodeURIComponent(id)}`;
 const providersPath = "/settings/providers";
 const providerPath = (id: string) => `${providersPath}/${encodeURIComponent(id)}`;
+const mcpAppsPath = "/settings/mcp";
+const mcpAppPath = (id: string) => `${mcpAppsPath}/${encodeURIComponent(id)}`;
+const mcpConnectionPath = (app: string, connection: string) => `${mcpAppPath(app)}/connections/${encodeURIComponent(connection)}`;
 const switchPath = (path: string, confirmed: boolean) => confirmed ? `${path}?confirmSwitch=true` : path;
 
 export const agentDaemon = {
@@ -94,7 +152,7 @@ export const agentDaemon = {
   conversation: (id: string, signal?: AbortSignal) => json<AgentConversation>(botPath(id), signal ? { signal } : {}),
   rename: (id: string, name: string) => json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify({ name }) }),
   async remove(id: string) { await request(botPath(id), { method: "DELETE" }); },
-  async send(id: string, text: string, selected: readonly DraftAttachment[], desktopSession?: string) {
+  async send(id: string, text: string, selected: readonly DraftAttachment[]) {
     let body: string;
     if (selected.length) {
       const service = getShell().service;
@@ -104,12 +162,12 @@ export const agentDaemon = {
       if (service.baseUrl() !== origin || service.deviceToken() !== token) {
         throw new AttachmentSelectionError("The daemon connection changed. Reopen the Conversation before sending.");
       }
-      body = JSON.stringify({ text, attachments, desktopSession });
+      body = JSON.stringify({ text, attachments });
       if (new TextEncoder().encode(body).length > maxMessageBytes) {
         throw new AttachmentSelectionError("The message and attachments exceed 2 MiB. Remove an attachment and try again.");
       }
     } else {
-      body = JSON.stringify({ text, desktopSession });
+      body = JSON.stringify({ text });
     }
     const response = await request(`${botPath(id)}/messages`, { method: "POST", body });
     // The per-Bot feed already carries these replies and stays open across submissions.
@@ -131,9 +189,38 @@ export const agentDaemon = {
     return shell.attachments.save(`${shell.service.baseUrl()}${attachmentPath(botId, id)}`, filename);
   },
   async retry(id: string, messageId: number) { await request(`${botPath(id)}/work/${messageId}/retry`, { method: "POST" }); },
-  async retryTool(id: string, call: string, desktopSession?: string) {
-    await request(`${botPath(id)}/tools/${encodeURIComponent(call)}/retry`, {
-      method: "POST", body: JSON.stringify({ desktopSession }),
+  async retryTool(id: string, call: string) {
+    await request(`${botPath(id)}/tools/${encodeURIComponent(call)}/retry`, { method: "POST" });
+  },
+  botPermissions: (signal: AbortSignal) => json<BotPermissionSettings>("/settings/bot-permissions", { signal }),
+  saveBotPermissions: (permissions: BotPermissionSettings) => json<BotPermissionSettings>("/settings/bot-permissions", {
+    method: "PUT", body: JSON.stringify(permissions),
+  }),
+  mcpApps: (daemon: string, signal: AbortSignal) => json<McpApp[]>(mcpAppsPath, { signal }, daemon),
+  mcpApp: (daemon: string, id: string, signal: AbortSignal) => json<McpApp>(mcpAppPath(id), { signal }, daemon),
+  createMcpApp: (daemon: string, app: McpAppUpdate) =>
+    json<McpApp>(mcpAppsPath, { method: "POST", body: JSON.stringify(app) }, daemon),
+  saveMcpApp: (daemon: string, id: string, app: McpAppUpdate) =>
+    json<McpApp>(mcpAppPath(id), { method: "PUT", body: JSON.stringify(app) }, daemon),
+  saveMcpPermissions: (daemon: string, id: string, permissions: McpPermissions) =>
+    json<McpApp>(mcpAppPath(id), { method: "PATCH", body: JSON.stringify(permissions) }, daemon),
+  startMcpOAuth: (daemon: string, id: string, connectionId?: string) =>
+    json<{ id: string; url: string }>(`${mcpAppPath(id)}/oauth`, {
+      method: "POST", body: JSON.stringify({ callbackUrl: new URL("/api/plugins/oauth/callback", daemon).href, connectionId }),
+    }, daemon),
+  mcpOAuthStatus: (daemon: string, id: string, flow: string, signal: AbortSignal) =>
+    json<McpOAuthStatus>(`${mcpAppPath(id)}/oauth/${encodeURIComponent(flow)}`, { signal }, daemon),
+  async removeMcpApp(daemon: string, id: string) {
+    await request(mcpAppPath(id), { method: "DELETE" }, daemon);
+  },
+  refreshMcpConnection: (daemon: string, app: string, connection: string) =>
+    json<McpApp>(`${mcpConnectionPath(app, connection)}/refresh`, { method: "POST" }, daemon),
+  async removeMcpConnection(daemon: string, app: string, connection: string) {
+    await request(mcpConnectionPath(app, connection), { method: "DELETE" }, daemon);
+  },
+  async respondApproval(id: string, approval: string, decision: ApprovalDecision) {
+    await request(`${botPath(id)}/approvals/${encodeURIComponent(approval)}`, {
+      method: "POST", body: JSON.stringify({ decision }),
     });
   },
   settings: () => json<AgentSettings>("/settings"),

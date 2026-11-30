@@ -98,7 +98,7 @@ async fn recall_returns_the_original_after_observation_and_restart() {
 async fn observe_committed_prefix(recall_model: Option<OsString>) {
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon.sqlite3");
+    let db = directory.path().join("daemon/data/metheus.sqlite3");
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
     let bot = daemon.create(&client).await;
@@ -213,7 +213,7 @@ async fn bots_observe_independently_and_chat_continues_after_a_failed_observatio
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let daemon = Daemon::start(&directory.path().join("daemon.sqlite3"), &provider).await;
+    let daemon = Daemon::start(&directory.path().join("daemon/data/metheus.sqlite3"), &provider).await;
     let first = daemon.create(&client).await;
     let second = daemon.create(&client).await;
     let first = bot_id(&first);
@@ -296,7 +296,7 @@ async fn observation_stops_before_interrupted_work_after_restart() {
     const INTERRUPTED: &str = "Check the unfinished swatch";
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon.sqlite3");
+    let db = directory.path().join("daemon/data/metheus.sqlite3");
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
     let bot = daemon.create(&client).await;
@@ -347,7 +347,7 @@ async fn observation_stops_before_interrupted_work_after_restart() {
 async fn deleting_bots_cancels_pending_observation_and_removes_saved_observation() {
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon.sqlite3");
+    let db = directory.path().join("daemon/data/metheus.sqlite3");
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
     let saved = daemon.create(&client).await;

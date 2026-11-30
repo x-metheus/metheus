@@ -25,6 +25,8 @@ const RESTART_EXIT_CODE: i32 = 75;
 struct Connection {
     base_url: String,
     token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_instance_id: Option<uuid::Uuid>,
 }
 
 #[derive(Clone, Serialize)]
@@ -32,11 +34,12 @@ struct Connection {
 struct PairingRequest {
     service_url: String,
     code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_instance_id: Option<uuid::Uuid>,
 }
 
 struct ShellState {
     origin: Option<String>,
-    connection: Option<Connection>,
     keychain: Mutex<()>,
     pending_pairing: Mutex<Option<PairingRequest>>,
     restart_link: Mutex<Option<String>>,
@@ -82,7 +85,7 @@ fn pairing_request(value: &str) -> Option<PairingRequest> {
     let service = service_origin(&service?).ok()?;
     let code = code?;
     if code.is_empty() || code.len() > 256 || code.chars().any(char::is_control) { return None; }
-    Some(PairingRequest { service_url: service.origin().ascii_serialization(), code })
+    Some(PairingRequest { service_url: service.origin().ascii_serialization(), code, local_instance_id: None })
 }
 
 fn keychain_error(error: keyring::Error) -> String {
@@ -100,22 +103,52 @@ fn read_connection() -> Result<Option<Connection>, String> {
         Err(keyring::Error::NoEntry) => return Ok(None),
         Err(error) => return Err(keychain_error(error)),
     };
-    let connection: Connection = serde_json::from_str(&secret)
+    decode_connection(&secret).map(Some)
+}
+
+fn decode_connection(secret: &str) -> Result<Connection, String> {
+    let connection: Connection = serde_json::from_str(secret)
         .map_err(|_| "The OS keychain connection is invalid. Remove the com.omarchy.bot / agent-daemon-connection entry to pair again.".to_string())?;
-    service_origin(&connection.base_url)?;
+    let origin = service_origin(&connection.base_url)?;
+    if origin.scheme() == "http" && connection.local_instance_id.is_none() {
+        return Err("Pair this local Daemon again so Metheus can verify its instance.".into());
+    }
     if connection.token.is_empty() { return Err("The OS keychain device token is empty. Remove its agent-daemon-connection entry to pair again.".into()); }
-    Ok(Some(connection))
+    Ok(connection)
 }
 
 #[tauri::command]
 fn store_connection(app: tauri::AppHandle, state: tauri::State<ShellState>, base_url: String, token: String) -> Result<(), String> {
-    let origin = service_origin(&base_url)?.origin().ascii_serialization();
+    let url = service_origin(&base_url)?;
+    if url.scheme() != "https" {
+        return Err("Pair a local HTTP connection using its pairing code in Metheus.".into());
+    }
+    let origin = url.origin().ascii_serialization();
     if state.origin.as_ref().is_some_and(|paired| paired != &origin) {
         return Err("Open a pairing deep link for the new Service before changing this connection.".into());
     }
-    if token.is_empty() || token.len() > 4096 { return Err("The Service returned an invalid device token.".into()); }
+    save_connection(&app, &state, Connection { base_url: origin, token, local_instance_id: None })
+}
+
+#[tauri::command]
+async fn pair_local_connection(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, ShellState>,
+    daemon: tauri::State<'_, LocalDaemon>,
+    base_url: String,
+    code: String,
+    local_instance_id: Option<uuid::Uuid>,
+) -> Result<(), String> {
+    let connection = daemon.exchange_pairing_code(&base_url, &code, local_instance_id).await?;
+    save_connection(&app, &state, connection).map_err(|error| {
+        format!("The code was used, but this device could not store its token. {error} Ask the Service Host for a new code.")
+    })
+}
+
+fn save_connection(app: &tauri::AppHandle, state: &ShellState, connection: Connection) -> Result<(), String> {
+    if connection.token.is_empty() || connection.token.len() > 4096 { return Err("The Service returned an invalid device token.".into()); }
     let _guard = state.keychain.lock().map_err(|_| "The OS keychain is busy. Restart the app.")?;
-    let secret = serde_json::to_string(&Connection { base_url: origin, token }).map_err(|_| "Could not encode the Service connection.")?;
+    let secret = serde_json::to_string(&connection).map_err(|_| "Could not encode the Service connection.")?;
     keychain()?.set_password(&secret).map_err(keychain_error)?;
     if let Ok(directory) = app.path().app_config_dir() { let _ = std::fs::remove_file(directory.join("revoked-agent-daemon")); }
     app.exit(RESTART_EXIT_CODE);
@@ -337,7 +370,10 @@ fn main() {
     let log_directory = logging::directory(&context.config().identifier);
     let close_log_file = logging::init(log_directory.as_deref());
     tracing::info!(pid = std::process::id(), "startup");
-    let incoming = std::env::args().skip(1).find_map(|argument| pairing_request(&argument));
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    let instance_root = agent_daemon::explicit_root(&arguments);
+    let restart_root = instance_root.as_ref().ok().and_then(Option::as_ref).cloned();
+    let incoming = arguments.iter().filter_map(|argument| argument.to_str()).find_map(pairing_request);
     let loaded = read_connection();
     let error = loaded.as_ref().err().cloned();
     if error.is_some() {
@@ -350,8 +386,11 @@ fn main() {
     // An explicit pairing link opens the connection screen while retaining the previous credential.
     let connection = if incoming.is_some() { None } else { stored };
     let origin = connection.as_ref().map(|connection| connection.base_url.clone());
+    let saved_instance = connection.as_ref().and_then(|connection| {
+        connection.local_instance_id.map(|id| (id, connection.base_url.clone()))
+    });
     let mut policy = context.config().app.security.csp.clone().expect("CSP configured").to_string();
-    let network = origin.as_deref().unwrap_or("http://localhost:*/api/pairing/exchange http://127.0.0.1:*/api/pairing/exchange https://*:*/api/pairing/exchange");
+    let network = origin.as_deref().unwrap_or("https://*:*/api/pairing/exchange");
     policy = policy.replace("connect-src 'self' ipc: http://ipc.localhost", &format!("connect-src 'self' ipc: http://ipc.localhost {network}"));
     if let Some(origin) = &origin { policy = policy.replace("img-src 'self' data: blob:", &format!("img-src 'self' data: blob: {origin}")); }
     context.config_mut().app.security.csp = Some(tauri::utils::config::Csp::Policy(policy));
@@ -373,15 +412,16 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .manage(desktop_tools::DesktopTools::default())
-        .manage(ShellState { origin, connection: connection.clone(), keychain: Mutex::new(()), pending_pairing: Mutex::new(None), restart_link: Mutex::new(None) })
-        .invoke_handler(tauri::generate_handler![store_connection, clear_connection, open_browser, certificate_untrusted, restart_app, take_pairing_request, save_attachment, check_update, install_update, agent_daemon::ensure_local_daemon, agent_daemon::set_daemon_autostart, agent_daemon::local_daemon_pairing_code, desktop_tools::choose_desktop_path])
+        .manage(ShellState { origin, keychain: Mutex::new(()), pending_pairing: Mutex::new(None), restart_link: Mutex::new(None) })
+        .invoke_handler(tauri::generate_handler![store_connection, pair_local_connection, clear_connection, open_browser, certificate_untrusted, restart_app, take_pairing_request, save_attachment, check_update, install_update, agent_daemon::ensure_local_daemon, agent_daemon::set_daemon_autostart, agent_daemon::local_daemon_pairing_code])
         .setup(move |app| {
             let daemon = LocalDaemon::new(
                 app.path().app_local_data_dir()?.join("agent-daemon"),
                 app.path().resource_dir().ok(),
-                log_directory,
+                instance_root,
+                saved_instance.clone(),
             );
-            let local = serde_json::json!({ "baseUrl": daemon.origin(), "autostart": daemon.autostart().unwrap_or(false) });
+            let local = serde_json::json!({ "baseUrl": daemon.origin(), "autostart": daemon.autostart().unwrap_or(false), "paired": saved_instance.is_some() });
             app.manage(daemon);
             let revoked = if connection.is_none() {
                 std::fs::read_to_string(app.path().app_config_dir()?.join("revoked-agent-daemon")).ok()
@@ -395,6 +435,9 @@ fn main() {
                 .initialization_script(script)
                 .on_navigation(|url| allows_app_navigation(url, cfg!(dev)))
                 .build()?;
+            if let Some(connection) = connection {
+                app.state::<desktop_tools::DesktopTools>().start(app.handle().clone(), connection);
+            }
             Ok(())
         })
         .on_window_event(|_, event| match event {
@@ -414,6 +457,9 @@ fn main() {
     let mut environment = handle.env();
     // Rebuild argv at the process boundary so consumed pairing codes are never replayed.
     environment.args_os.truncate(1);
+    if let Some(root) = restart_root {
+        environment.args_os.extend(["--instance-root".into(), root.into_os_string()]);
+    }
     let exit = application.run_return(|app, event| {
         // Apple Events arrive after setup; the native queue retains links until the WebView subscribes.
         #[cfg(target_os = "macos")]
@@ -438,6 +484,16 @@ fn main() {
         restart_process(&environment);
     }
     std::process::exit(exit);
+}
+
+#[test]
+fn saved_pairing_requires_an_instance_id_for_http() {
+    let unverified = r#"{"baseUrl":"http://127.0.0.1:8765","token":"fixture-token"}"#;
+    assert!(decode_connection(unverified).is_err());
+    let verified = r#"{"baseUrl":"http://127.0.0.1:8765","token":"fixture-token","localInstanceId":"36a5fcd7-34b8-41f5-9487-82aff9ad6469"}"#;
+    assert!(decode_connection(verified).is_ok());
+    let https = r#"{"baseUrl":"https://daemon.example","token":"fixture-token"}"#;
+    assert!(decode_connection(https).is_ok());
 }
 
 #[test]

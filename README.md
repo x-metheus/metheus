@@ -26,7 +26,7 @@ On first launch, connect to an Agent Daemon with its address and one-time pairin
 
 Each Bot has one Conversation, a stable identity, and ongoing duties you can set in chat. The Agent can delegate work, accept corrections while it runs, and return results to the same Conversation. The daemon retains Message History and can use shared UserMemory, Observational Memory, and local Recall.
 
-Add files to a Conversation or explicitly select a desktop file or working directory for a tool operation. Tools run on the daemon host by default. Desktop tool requests require native consent on the paired desktop. The [Agent Daemon guide](apps/agent-daemon/README.md) documents supported providers, pairing, attachments, tools, and Recall.
+Add files to a Conversation as attachments, or describe where to act in Chat, such as “Find the contract in Documents on Mac mini.” The paired desktop asks for approval before each operation. Requests with no desktop target use the Daemon host when host tools are enabled. The [Agent Daemon guide](apps/agent-daemon/README.md) documents supported providers, pairing, attachments, tools, and Recall.
 
 ## Development
 

@@ -1,10 +1,12 @@
 mod agent;
 mod api;
+mod approvals;
 mod attachments;
 mod desktop_tools;
 mod duties;
 mod host_tools;
 mod logging;
+mod mcp;
 mod recall;
 mod recall_assets;
 mod settings;
@@ -16,6 +18,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
+use metheus_daemon_instance::{Root, token_digest};
 use rig_harness::AppExit;
 use rig_harness::prelude::Wake;
 use tokio::net::TcpListener;
@@ -25,9 +28,17 @@ use tokio::sync::mpsc;
 use crate::store::Store;
 
 fn main() -> AppExit {
-    logging::init();
+    let command = command();
+    let log_directory = match &command {
+        Ok(Command::Start {
+            root,
+            file_logs: true,
+        }) => Some(root.log_dir()),
+        _ => None,
+    };
+    logging::init(log_directory);
     tracing::info!(pid = std::process::id(), "Agent Daemon startup");
-    match run() {
+    match command.and_then(run) {
         Ok(exit) => exit,
         Err(error) => {
             let error_code = error
@@ -40,44 +51,93 @@ fn main() -> AppExit {
     }
 }
 
-fn run() -> Result<AppExit> {
-    let mut args = env::args_os().skip(1);
-    if let Some(command) = args.next() {
-        let download = match command.to_str() {
-            Some("--prepare-recall-model") => true,
-            Some("--verify-recall-model") => false,
-            _ => return Err(anyhow::Error::msg("unknown_argument")),
-        };
-        let directory = args.next().context("missing_recall_model_directory")?;
-        if args.next().is_some() {
-            return Err(anyhow::Error::msg("unexpected_recall_argument"));
-        }
-        let runtime = Runtime::new().context("recall_runtime_failed")?;
-        runtime
-            .block_on(recall::prepare_model(PathBuf::from(directory), download))
-            .map_err(|reason| {
-                tracing::error!(?reason, "Recall model preparation failed");
-                anyhow::Error::msg("recall_model_preparation_failed")
-            })?;
-        println!("Verified Recall model and CPU inference");
-        return Ok(AppExit::Success);
-    }
-    let path = env::var_os("OMARCHY_AGENT_DB")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("agent-daemon.sqlite3"));
-    let port = env_or("OMARCHY_AGENT_PORT", "8765")
-        .context("invalid_http_port")?
-        .parse()
-        .context("invalid_http_port")?;
-    let settings_token = settings::load_token().context("settings_token_load_failed")?;
-    let workspace = host_tools::WorkspaceRoot::from_env().context("workspace_load_failed")?;
-    if workspace.is_some() && settings_token.is_none() {
-        return Err(anyhow::Error::msg("workspace_requires_settings_token"));
-    }
-    let store = Store::open(&path).context("database_open_failed")?;
+enum Command {
+    Init(Root),
+    Start { root: Root, file_logs: bool },
+    Recall { directory: PathBuf, download: bool },
+}
 
+fn command() -> Result<Command> {
+    let mut args = env::args_os().skip(1).peekable();
+    if let Some(option @ ("--prepare-recall-model" | "--verify-recall-model")) =
+        args.peek().and_then(|value| value.to_str())
+    {
+        let download = option == "--prepare-recall-model";
+        args.next();
+        let directory = args
+            .next()
+            .context("missing_recall_model_directory")?
+            .into();
+        anyhow::ensure!(args.next().is_none(), "unexpected_recall_argument");
+        return Ok(Command::Recall {
+            directory,
+            download,
+        });
+    }
+    let mut explicit = None;
+    let mut init = false;
+    let mut file_logs = false;
+    while let Some(argument) = args.next() {
+        match argument.to_str() {
+            Some("--instance-root") if explicit.is_none() => {
+                explicit = Some(PathBuf::from(args.next().context("missing_instance_root")?));
+            }
+            Some("--init") if !init => init = true,
+            Some("--file-logs") if !file_logs => file_logs = true,
+            _ => anyhow::bail!("unknown_or_duplicate_argument"),
+        }
+    }
+    let root = Root::resolve(explicit.as_deref())?;
+    if init {
+        anyhow::ensure!(!file_logs, "file_logs_require_daemon_start");
+        Ok(Command::Init(root))
+    } else {
+        Ok(Command::Start { root, file_logs })
+    }
+}
+
+fn run(command: Command) -> Result<AppExit> {
+    match command {
+        Command::Init(root) => root.initialize(Store::initialize)?,
+        Command::Recall {
+            directory,
+            download,
+        } => {
+            Runtime::new()
+                .context("recall_runtime_failed")?
+                .block_on(recall::prepare_model(directory, download))
+                .map_err(|reason| {
+                    tracing::error!(?reason, "Recall model preparation failed");
+                    anyhow::Error::msg("recall_model_preparation_failed")
+                })?;
+            println!("Verified Recall model and CPU inference");
+        }
+        Command::Start { root, .. } => return serve(root),
+    }
+    Ok(AppExit::Success)
+}
+
+fn serve(root: Root) -> Result<AppExit> {
+    let (_lock, instance) = root.start()?;
     let runtime = Runtime::new().context("http_runtime_failed")?;
-    let model = recall_assets::location(&path);
+    let listener = runtime
+        .block_on(TcpListener::bind(SocketAddrV4::new(
+            Ipv4Addr::LOCALHOST,
+            instance.config.listen_port,
+        )))
+        .context("http_bind_failed")?;
+    let address = listener.local_addr().context("http_address_failed")?;
+    let store =
+        Store::open(&root.database(), &instance.master_key).context("database_open_failed")?;
+    drop(instance.master_key);
+    let mcp = mcp::Registry::new(
+        store.clone(),
+        instance.config.mcp_read_tools,
+        instance.config.linear_staging_broker_origin,
+    )?;
+    let settings_token = token_digest(&instance.token);
+    drop(instance.token);
+    let model = recall_assets::location(&root);
     let recall = recall::Recall::start(runtime.handle(), model, store.clone());
     let scratch = tempfile::tempdir().context("scratch_directory_failed")?;
     let (turns, pending) = mpsc::unbounded_channel();
@@ -91,32 +151,33 @@ fn run() -> Result<AppExit> {
     );
     app.insert_resource(recall.clone());
     recall::register(&mut app);
-    let desktops = desktop_tools::Desktops::default();
-    if settings_token.is_some() {
-        host_tools::register(&mut app, workspace);
-        desktop_tools::install(&mut app, desktops.clone());
-    }
+    mcp::register(&mut app, mcp.clone());
+    let desktops = desktop_tools::Desktops::new(store.clone());
+    let workspace = instance
+        .config
+        .host_tools_enabled
+        .then_some(host_tools::WorkspaceRoot(instance.workspace));
+    host_tools::register(&mut app, workspace);
+    agent::host_approval::install(&mut app, instance.id);
+    desktop_tools::install(&mut app, desktops.clone());
     let router = api::router(
         store.clone(),
         conversations,
         settings_token,
+        instance.id,
+        address.port(),
         recall.clone(),
-        desktops,
-    );
+        desktops.clone(),
+    )
+    .layer(axum::Extension(mcp));
     let conversation_loop = runtime.spawn(api::run_conversations(
         store,
         turns,
         app.world().resource::<Wake>().clone(),
         commands,
         recall,
+        desktops,
     ));
-    let listener = runtime
-        .block_on(TcpListener::bind(SocketAddrV4::new(
-            Ipv4Addr::LOCALHOST,
-            port,
-        )))
-        .context("http_bind_failed")?;
-    let address = listener.local_addr().context("http_address_failed")?;
     tracing::info!(port = address.port(), "Agent Daemon ready");
     let http = runtime.spawn(async move {
         if axum::serve(listener, router).await.is_err() {

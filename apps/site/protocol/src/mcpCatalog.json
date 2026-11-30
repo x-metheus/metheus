@@ -1,0 +1,65 @@
+{
+  "google": {
+    "documentationUrl": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+    "services": {
+      "google-drive": { "id": "google-drive", "name": "Google Drive", "category": "Files and documents", "description": "Search and read files; create or update app-authorized files.", "mcpUrl": "https://drivemcp.googleapis.com/mcp/v1" },
+      "gmail": { "id": "gmail", "name": "Gmail", "category": "Email and calendar", "description": "Search and read mail; compose drafts through the available MCP tools.", "mcpUrl": "https://gmailmcp.googleapis.com/mcp/v1" },
+      "google-calendar": { "id": "google-calendar", "name": "Google Calendar", "category": "Email and calendar", "description": "Discover calendars, read events, and check availability.", "mcpUrl": "https://calendarmcp.googleapis.com/mcp/v1" }
+    }
+  },
+  "microsoft": {
+    "documentationUrl": "https://github.com/microsoft/work-iq/tree/main/plugins/workiq",
+    "services": {
+      "workiq": { "id": "workiq", "name": "WorkIQ", "category": "Files and documents", "description": "Query and act on Microsoft 365 work content through the tools permitted by WorkIQ and tenant policy.", "mcpUrl": "https://workiq.svc.cloud.microsoft/mcp" }
+    }
+  },
+  "notion": {
+    "documentationUrl": "https://developers.notion.com/guides/mcp/build-mcp-client",
+    "services": {
+      "notion": { "id": "notion", "name": "Notion", "category": "Files and documents", "description": "Work with authorized workspace content through Notion MCP.", "mcpUrl": "https://mcp.notion.com/mcp" }
+    }
+  },
+  "github": {
+    "documentationUrl": "https://github.com/github/github-mcp-server/blob/main/docs/host-integration.md",
+    "services": {
+      "github": { "id": "github", "name": "GitHub", "category": "Development", "description": "Repositories, issues, pull requests, and organization context.", "mcpUrl": "https://api.githubcopilot.com/mcp/" }
+    }
+  },
+  "linear": {
+    "documentationUrl": "https://linear.app/docs/mcp",
+    "services": {
+      "linear": { "id": "linear", "name": "Linear", "category": "Project management", "description": "Read and update issues and project work in the authorized workspace.", "mcpUrl": "https://mcp.linear.app/mcp" }
+    }
+  },
+  "asana": {
+    "documentationUrl": "https://developers.asana.com/docs/integrating-with-asanas-mcp-server",
+    "services": {
+      "asana": { "id": "asana", "name": "Asana", "category": "Project management", "description": "Tasks and projects in the workspace selected during authorization.", "mcpUrl": "https://mcp.asana.com/v2/mcp" }
+    }
+  },
+  "dropbox": {
+    "documentationUrl": "https://help.dropbox.com/integrations/connect-dropbox-mcp-server",
+    "services": {
+      "dropbox": { "id": "dropbox", "name": "Dropbox", "category": "Files and documents", "description": "Files, folders, search, sharing, and file requests.", "mcpUrl": "https://mcp.dropbox.com/mcp" }
+    }
+  },
+  "hubspot": {
+    "documentationUrl": "https://developers.hubspot.com/docs/apps/developer-platform/build-apps/integrate-with-the-remote-hubspot-mcp-server",
+    "services": {
+      "hubspot": { "id": "hubspot", "name": "HubSpot", "category": "Sales and support", "description": "CRM tools governed by the authorizing user’s record permissions.", "mcpUrl": "https://mcp.hubspot.com/" }
+    }
+  },
+  "intercom": {
+    "documentationUrl": "https://developers.intercom.com/docs/guides/mcp",
+    "services": {
+      "intercom": { "id": "intercom", "name": "Intercom (US)", "category": "Sales and support", "description": "US workspace contacts, conversations, articles, and internal notes.", "mcpUrl": "https://mcp.intercom.com/mcp" },
+      "intercom-eu": { "id": "intercom-eu", "name": "Intercom (EU)", "category": "Sales and support", "description": "EU workspace contacts, conversations, articles, and internal notes.", "mcpUrl": "https://mcp.eu.intercom.com/mcp" }
+    }
+  },
+  "miro": {
+    "documentationUrl": "https://developers.miro.com/docs/connecting-to-miro-mcp",
+    "services": {
+      "miro": { "id": "miro", "name": "Miro", "category": "Project management", "description": "Read boards and work with the objects, comments, and diagrams exposed by official Miro MCP.", "mcpUrl": "https://mcp.miro.com/" }
+    }
+  }
+}

@@ -14,7 +14,7 @@ async fn source_bot_recall_returns_matching_originals_in_the_current_conversatio
         .expect("provide the pinned Recall model directory");
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().expect("create disposable daemon directory");
-    let mut command = Daemon::command(&directory.path().join("daemon.sqlite3"), &provider);
+    let mut command = Daemon::command(&directory.path().join("daemon/data/metheus.sqlite3"), &provider);
     command
         .env("OMARCHY_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)

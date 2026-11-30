@@ -31,20 +31,22 @@ function installNativeShell(initial) {
     agentDaemon: {
       baseUrl: initial.localDaemon.baseUrl,
       autostart: initial.localDaemon.autostart,
-      ensure: () => invoke("ensure_local_daemon"),
+      paired: initial.localDaemon.paired,
+      ensure: initialize => invoke("ensure_local_daemon", { initialize }),
       setAutostart: enabled => invoke("set_daemon_autostart", { enabled }),
       pairingCode: () => invoke("local_daemon_pairing_code"),
+      pair: (baseUrl, code, localInstanceId) => invoke("pair_local_connection", { baseUrl, code, localInstanceId }),
     },
-    desktopTools: connection ? { choose: kind => invoke("choose_desktop_path", { kind }) } : undefined,
     pairing: {
       onRequest(listener) {
         listeners.add(listener);
         void receivePairing();
-        if (pending) {
+        queueMicrotask(() => {
+          if (!pending || !listeners.has(listener)) return;
           const request = pending;
           pending = null;
-          queueMicrotask(() => { if (listeners.has(listener)) listener(request); });
-        }
+          listener(request);
+        });
         return () => listeners.delete(listener);
       },
     },

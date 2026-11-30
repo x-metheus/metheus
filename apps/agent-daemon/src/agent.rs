@@ -1,4 +1,5 @@
 pub(crate) mod conversation;
+pub(crate) mod host_approval;
 mod observational_memory;
 mod recovery;
 mod redirect;

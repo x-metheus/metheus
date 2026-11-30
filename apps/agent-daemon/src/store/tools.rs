@@ -11,7 +11,8 @@ use uuid::Uuid;
 use super::{
     History, ReplyOrigin, RestoredConversation, Store, events, insert_reply, restore_conversation,
 };
-use crate::desktop_tools::Target;
+use crate::agent::conversation::UserMessageSource;
+use crate::desktop_tools::{Desktops, Target, is_desktop_tool};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,6 +20,8 @@ pub(crate) struct ToolProgress {
     pub(crate) id: Uuid,
     pub(crate) name: String,
     pub(crate) status: ToolStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) device: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -60,6 +63,7 @@ pub(crate) struct ToolInput {
 pub(crate) enum ToolDestination {
     Daemon,
     Desktop(Uuid),
+    Mcp(crate::mcp::Binding),
 }
 
 impl ToolInput {
@@ -86,7 +90,7 @@ pub(crate) struct SubagentInput {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(untagged)]
-enum RetryInput {
+pub(super) enum RetryInput {
     Tool(ToolInput),
     Subagent(SubagentInput),
 }
@@ -192,7 +196,7 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn append_running(
+pub(super) fn append_running(
     tx: &Transaction<'_>,
     bot: Uuid,
     event: &ToolProgress,
@@ -242,6 +246,7 @@ pub(super) fn offer_subagent(
         id: Uuid::new_v4(),
         name: failure.input.spawn.title.clone(),
         status: ToolStatus::Failed,
+        device: None,
         reason: None,
         retry: None,
         retry_of: None,
@@ -261,7 +266,48 @@ pub(super) fn offer_subagent(
     Ok(())
 }
 
+pub(super) fn has_interrupted_desktop_tool(
+    db: &Connection,
+    bot: Uuid,
+    matches: impl Fn(&ToolInput, Uuid) -> bool,
+) -> Result<bool> {
+    let mut query = db.prepare_cached(
+        "SELECT retry.input FROM tool_retry_inputs AS retry
+         JOIN conversation_events AS e ON e.id = retry.offer_event_id
+         WHERE retry.bot_id = ?1 AND json_extract(e.data, '$.status') = 'interrupted'
+           AND json_type(retry.input, '$.destination.Desktop') IS NOT NULL",
+    )?;
+    let mut rows = query.query([bot.as_bytes()])?;
+    while let Some(row) = rows.next()? {
+        let input: String = row.get(0)?;
+        if let RetryInput::Tool(input) = serde_json::from_str(&input)?
+            && let ToolDestination::Desktop(device) = input.destination
+            && is_desktop_tool(input.function.name.as_str())
+            && matches(&input, device)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Store {
+    pub(crate) fn desktop_retry_required(
+        &self,
+        source: UserMessageSource,
+        device: Uuid,
+        function: &ToolFunction,
+    ) -> Result<bool> {
+        let db = self.0.lock().expect("SQLite connection lock poisoned");
+        has_interrupted_desktop_tool(&db.connection, source.bot, |input, original| {
+            device == original
+                && (input.source == Some(source.message_id)
+                    || (input.function.name == function.name
+                        && input.function.arguments.iter().filter(|(key, _)| key.as_str() != "device")
+                            .eq(function.arguments.iter().filter(|(key, _)| key.as_str() != "device"))))
+        })
+    }
+
     pub(crate) async fn finish_subagent(
         &self,
         bot: Uuid,
@@ -357,12 +403,22 @@ impl Store {
         &self,
         bot: Uuid,
         call: Uuid,
-        desktop: Option<Target>,
+        caller: Option<Uuid>,
+        desktops: Desktops,
         history: History,
     ) -> Result<ToolConfirmation> {
         let confirmation = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
+                if let Some(caller) = caller
+                    && !tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM paired_devices WHERE id = ?1 AND revoked_at IS NULL)",
+                        [caller.as_bytes()],
+                        |row| row.get::<_, bool>(0),
+                    )?
+                {
+                    return Ok(ToolConfirmation::Unavailable);
+                }
                 let Some((input, offer)) = tx
                     .query_row(
                         "SELECT retry.input, e.data FROM tool_retry_inputs AS retry
@@ -376,11 +432,39 @@ impl Store {
                     return Ok(ToolConfirmation::Unavailable);
                 };
                 let input: RetryInput = serde_json::from_str(&input)?;
+                let desktop = if let RetryInput::Tool(ToolInput {
+                    destination: ToolDestination::Desktop(original),
+                    function,
+                    ..
+                }) = &input
+                {
+                    if !is_desktop_tool(function.name.as_str()) {
+                        return Ok(ToolConfirmation::Unavailable);
+                    }
+                    if caller.is_none() {
+                        return Ok(ToolConfirmation::DesktopRequired);
+                    }
+                    let name = tx
+                        .query_row(
+                            "SELECT name FROM paired_devices WHERE id = ?1 AND revoked_at IS NULL",
+                            [original.as_bytes()],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    let Some(target) = name.and_then(|name| desktops.retry_target(*original, name))
+                    else {
+                        return Ok(ToolConfirmation::DesktopRequired);
+                    };
+                    Some(target)
+                } else {
+                    None
+                };
                 let mut offer: ToolProgress = serde_json::from_str(&offer)?;
                 let event = ToolProgress {
                     id: Uuid::new_v4(),
                     name: offer.name.clone(),
                     status: ToolStatus::Running,
+                    device: offer.device.clone(),
                     reason: None,
                     retry: None,
                     retry_of: Some(call),
@@ -392,22 +476,12 @@ impl Store {
                 // reports interruption on startup without replaying the attempt.
                 append_running(&tx, bot, &event, Some(&input))?;
                 let accepted = match input {
-                    RetryInput::Tool(input) => {
-                        let desktop = match (&input.destination, desktop) {
-                            (ToolDestination::Daemon, _) => None,
-                            (
-                                ToolDestination::Desktop(original),
-                                Some(target @ Target::Connected { device, .. }),
-                            ) if *original == device => Some(target),
-                            _ => return Ok(ToolConfirmation::DesktopRequired),
-                        };
-                        ToolConfirmation::Accepted(Box::new(ToolRetry {
-                            bot,
-                            event,
-                            input,
-                            desktop,
-                        }))
-                    }
+                    RetryInput::Tool(input) => ToolConfirmation::Accepted(Box::new(ToolRetry {
+                        bot,
+                        event,
+                        input,
+                        desktop,
+                    })),
                     RetryInput::Subagent(input) => {
                         let Some(model) = db.settings.connection() else {
                             return Ok(ToolConfirmation::Unconfigured);

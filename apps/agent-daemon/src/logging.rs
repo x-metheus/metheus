@@ -2,11 +2,13 @@
 
 use std::path::PathBuf;
 
-pub(super) fn init() {
+pub(super) fn init(directory: Option<std::io::Result<PathBuf>>) {
     metheus_logging::install_panic_hook();
-    let file = std::env::var_os("OMARCHY_AGENT_LOG_DIR")
-        .filter(|path| !path.is_empty())
-        .map(|directory| PathBuf::from(directory).join("agent-daemon.log"));
+    let (file, error) = match directory {
+        Some(Ok(directory)) => (Some(directory.join("agent-daemon.log")), None),
+        Some(Err(error)) => (None, Some(error.kind())),
+        None => (None, None),
+    };
     metheus_logging::init(
         env!("CARGO_CRATE_NAME"),
         metheus_logging::Destination {
@@ -14,6 +16,13 @@ pub(super) fn init() {
             always_stderr: false,
         },
     );
+    if let Some(kind) = error {
+        tracing::warn!(
+            error_code = "log_open_failed",
+            ?kind,
+            "runtime log file unavailable"
+        );
+    }
 }
 
 pub(crate) fn failure(error_code: &str, message: &str, error: &anyhow::Error) {

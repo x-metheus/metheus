@@ -8,7 +8,7 @@ export const serviceFetch = (async (input: string | URL | Request, options?: Req
     const method = options?.method ?? (input instanceof Request ? input.method : "GET");
     if (url.protocol === "https:" && url.pathname === "/api/pairing/exchange" && method === "POST"
       && await getShell().service.certificateUntrusted(url.origin).catch(() => false)) {
-      const certificateError = new Error("The Service TLS certificate is not trusted. Install a publicly trusted certificate, or connect through an SSH tunnel to loopback.");
+      const certificateError = new Error("The Service TLS certificate is not trusted. Install a trusted certificate for the Service.");
       certificateError.name = "TlsCertificateError";
       throw certificateError;
     }

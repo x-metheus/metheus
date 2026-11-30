@@ -9,16 +9,8 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::pairing::PairedDevice;
-use super::{ApiError, Daemon, Problem};
-use crate::desktop_tools::Execution;
-
-pub(super) const UNAVAILABLE: ApiError = ApiError(
-    StatusCode::CONFLICT,
-    Problem::new(
-        "desktop_unavailable",
-        "The selected desktop is unavailable. Choose its working directory again.",
-    ),
-);
+use super::Daemon;
+use crate::desktop_tools::{Execution, Platform};
 
 pub(super) fn routes() -> Router<Daemon> {
     Router::new()
@@ -35,21 +27,16 @@ pub(super) fn routes() -> Router<Daemon> {
 }
 
 #[derive(Deserialize)]
-struct Selection {
-    file: Option<String>,
+struct Presence {
+    platform: Option<Platform>,
 }
 
 async fn connect(
     State(daemon): State<Daemon>,
     Extension(PairedDevice(device)): Extension<PairedDevice>,
-    Query(selection): Query<Selection>,
+    Query(presence): Query<Presence>,
 ) -> impl IntoResponse {
-    daemon.desktops.connect(
-        device,
-        selection
-            .file
-            .filter(|file| !file.is_empty() && file.len() <= 1024),
-    )
+    daemon.desktops.connect(device, presence.platform)
 }
 
 async fn disconnect(

@@ -28,7 +28,7 @@ use uuid::Uuid;
 use self::responses::ResponsesHandler;
 
 use super::{
-    ConfiguredModel, CredentialFailure, Provider, Selection, Settings, Source, base_url,
+    ConfiguredModel, Provider, Selection, Settings, Source, base_url,
     deserialize_key, model_connection, open_key, seal_key, valid_header_token, valid_model,
 };
 
@@ -151,7 +151,6 @@ pub(crate) struct Status {
 #[derive(Debug)]
 pub(crate) enum Error {
     Storage(anyhow::Error),
-    ReadOnly,
     NotFound,
     Changed,
     ConfirmationRequired,
@@ -234,12 +233,11 @@ impl Saved {
     fn credential(
         &mut self,
         id: Uuid,
-        master_key: Option<&aead::LessSafeKey>,
+        master_key: &aead::LessSafeKey,
     ) -> anyhow::Result<Option<Secret>> {
         self.sealed_key
             .take()
             .map(|sealed| {
-                let master_key = master_key.context(CredentialFailure::MasterKeyMissing)?;
                 open_key(master_key, &credential_identity(id, &self.base_url), sealed)
             })
             .transpose()
@@ -248,7 +246,7 @@ impl Saved {
     fn connect(
         mut self,
         id: Uuid,
-        master_key: Option<&aead::LessSafeKey>,
+        master_key: &aead::LessSafeKey,
     ) -> anyhow::Result<ConfiguredModel> {
         let key = self.credential(id, master_key)?;
         Ok(responses_connection(
@@ -289,7 +287,7 @@ fn current_id(db: &Connection) -> rusqlite::Result<Option<Uuid>> {
 
 pub(super) fn restore_current(
     db: &Connection,
-    master_key: Option<&aead::LessSafeKey>,
+    master_key: &aead::LessSafeKey,
 ) -> anyhow::Result<Option<ConfiguredModel>> {
     current_id(db)?
         .map(|id| {
@@ -351,7 +349,6 @@ impl Settings {
         id: Option<Uuid>,
         input: SaveInput,
     ) -> Result<PreparedSave, Error> {
-        self.master_key.as_ref().ok_or(Error::ReadOnly)?;
         if id.is_some() != input.revision.is_some()
             || input.revision.is_some_and(|revision| revision < 0)
         {
@@ -412,12 +409,9 @@ impl Settings {
                 ) else {
                     return Err(Error::CredentialRequired);
                 };
-                if saved.sealed_key.is_some() && self.master_key.is_none() {
-                    return Err(Error::ReadOnly);
-                }
                 Some(
                     saved
-                        .credential(id, self.master_key.as_ref())?
+                        .credential(id, &self.master_key)?
                         .ok_or(Error::CredentialRequired)?,
                 )
             }
@@ -431,7 +425,7 @@ impl Settings {
         mutation: Mutation,
         confirmation: super::SwitchConfirmation,
     ) -> Result<Status, Error> {
-        let master_key = self.master_key.as_ref().ok_or(Error::ReadOnly)?;
+        let master_key = &self.master_key;
         let transaction = db.transaction()?;
         let previous_id = current_id(&transaction)?;
         let active = match mutation {
@@ -492,7 +486,7 @@ impl Settings {
             }
             Mutation::Activate(id) => {
                 let saved = Saved::read(&transaction, id)?.ok_or(Error::NotFound)?;
-                let active = saved.connect(id, Some(master_key))?;
+                let active = saved.connect(id, master_key)?;
                 select(&transaction, id)?;
                 Some(active)
             }

@@ -56,7 +56,7 @@ async fn establish_duties(daemon: &Daemon, client: &Client, provider: &mut Provi
 async fn a_named_bot_can_establish_duties_in_its_first_message() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let daemon = Daemon::start(&directory.path().join("conversation.sqlite3"), &provider).await;
+    let daemon = Daemon::start(&directory.path().join("conversation/data/metheus.sqlite3"), &provider).await;
     let client = http_client();
     for (body, status) in [
         (json!({}), StatusCode::UNPROCESSABLE_ENTITY),
@@ -95,7 +95,7 @@ async fn a_named_bot_can_establish_duties_in_its_first_message() {
 async fn revised_duties_survive_bot_rename_and_daemon_restart() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("conversation.sqlite3");
+    let db = directory.path().join("conversation/data/metheus.sqlite3");
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
@@ -165,7 +165,7 @@ async fn revised_duties_survive_bot_rename_and_daemon_restart() {
 async fn a_duties_change_requires_current_user_text_and_a_completed_reply() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let daemon = Daemon::start(&directory.path().join("conversation.sqlite3"), &provider).await;
+    let daemon = Daemon::start(&directory.path().join("conversation/data/metheus.sqlite3"), &provider).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);

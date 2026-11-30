@@ -1,20 +1,18 @@
-export interface PairingRequest { serviceUrl: string; code: string }
+export interface PairingRequest { serviceUrl: string; code: string; localInstanceId?: string }
 export interface UpdateStatus { available: boolean; version?: string }
 
 export interface LocalAgentDaemon {
   baseUrl: string;
   autostart: boolean;
-  ensure(): Promise<boolean>;
+  paired: boolean;
+  ensure(initialize: boolean): Promise<{ attached: boolean } | null>;
   setAutostart(enabled: boolean): Promise<void>;
-  pairingCode(): Promise<string>;
+  pairingCode(): Promise<PairingRequest>;
+  pair(baseUrl: string, code: string, localInstanceId?: string): Promise<void>;
 }
-
-export type DesktopSelectionKind = "directory" | "file";
-export interface DesktopSelection { session: string; name: string }
 
 export interface Shell {
   readonly agentDaemon: LocalAgentDaemon;
-  readonly desktopTools?: { choose(kind: DesktopSelectionKind): Promise<DesktopSelection | null> } | undefined;
   readonly service: {
     baseUrl(): string;
     deviceToken(): string | undefined;

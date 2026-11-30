@@ -54,15 +54,15 @@ export function AddService({ local }: { local: LocalDaemonController }) {
               {local.pairing ? <Spinner data-icon="inline-start" /> : <LinkIcon data-icon="inline-start" />} Pair local daemon
             </Button>}
             <Button variant="outline" disabled={local.checking || pending} onClick={() => void local.check()}>
-              {local.checking ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />} Check local daemon
+              {local.checking ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />} {local.autostart ? "Start or check local daemon" : "Check local daemon"}
             </Button>
           </div>
         </CardContent>
       </Card>
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2"><ServerIcon className="size-4" aria-hidden="true" /> Remote daemon</CardTitle>
-          <CardDescription>Use the address and pairing code from your Agent Daemon.</CardDescription>
+          <CardTitle className="flex items-center gap-2"><ServerIcon className="size-4" aria-hidden="true" /> Pair with a code</CardTitle>
+          <CardDescription>Use the address and pairing code from your Agent Daemon. Remote daemons require HTTPS.</CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={event => { event.preventDefault(); void pairService({ serviceUrl, code }); }}>
@@ -76,7 +76,7 @@ export function AddService({ local }: { local: LocalDaemonController }) {
                 <Input id="pairing-code" autoComplete="off" value={code} onChange={event => setCode(event.target.value)} required disabled={pending} />
               </Field>
               <Button type="submit" variant="outline" className="self-start" disabled={pending}>
-                {connection.pending && !local.pairing ? <Spinner data-icon="inline-start" /> : <LinkIcon data-icon="inline-start" />} Pair remote daemon
+                {connection.pending && !local.pairing ? <Spinner data-icon="inline-start" /> : <LinkIcon data-icon="inline-start" />} Pair daemon
               </Button>
             </FieldGroup>
           </form>

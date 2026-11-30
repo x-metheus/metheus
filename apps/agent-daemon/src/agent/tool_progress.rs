@@ -14,14 +14,15 @@ use uuid::Uuid;
 
 use super::conversation::{BotAgent, ConversationTools, TurnDelivery, UserMessageSource};
 use crate::api::ConversationCommand;
-use crate::desktop_tools::Target;
-use crate::host_tools::{NAMES, WorkspaceRoot};
+use crate::desktop_tools::{DesktopApproval, Target, is_desktop_tool};
+use crate::host_tools::WorkspaceRoot;
 use crate::store::{ToolDestination, ToolInput, ToolOffer, ToolProgress, ToolRetry, ToolStatus};
 
 struct Attempt {
     bot: Uuid,
     event: ToolProgress,
     offer: Option<ToolOffer>,
+    desktop_approval: Option<DesktopApproval>,
     retry: Option<ActiveRetry>,
 }
 
@@ -67,7 +68,7 @@ pub(super) fn add(app: &mut App, outgoing: mpsc::UnboundedSender<ConversationCom
     .add_systems(AgentPass, journal.in_set(GateSystems::After));
 }
 
-pub(super) fn owning_bot(
+pub(crate) fn owning_bot(
     mut agent: Entity,
     agents: &Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
 ) -> Option<Uuid> {
@@ -85,6 +86,7 @@ fn running(request: &ToolRequest) -> ToolProgress {
         id: Uuid::new_v4(),
         name: request.call.function.name.to_string(),
         status: ToolStatus::Running,
+        device: None,
         reason: None,
         retry: None,
         retry_of: None,
@@ -105,7 +107,7 @@ type JournalCalls<'w, 's> = Query<
         Option<&'static UserMessageSource>,
         Option<&'static CallOf>,
     ),
-    (With<Admitted>, Without<Started>, Without<Settled>),
+    (With<Admitted>, Without<Started>, Without<Settled>, Without<Outcome>),
 >;
 
 fn journal(
@@ -129,6 +131,7 @@ fn journal(
                     | crate::duties::SET_DUTIES
                     | "stop_work"
                     | "work_status"
+                    | crate::mcp::CALL
             )
             || !tools.shared.contains(&name) && !tools.root_only.contains(&name)
             || request.call.function.invalid_arguments.is_some()
@@ -139,10 +142,10 @@ fn journal(
         let Some(bot) = owning_bot(agent, &agents) else {
             continue;
         };
-        let destination = match (target, NAMES.contains(&name)) {
-            (Some(Target::Connected { device, .. }), true) => ToolDestination::Desktop(*device),
-            (Some(Target::Unavailable), true) => continue,
-            _ => ToolDestination::Daemon,
+        let destination = match target {
+            Some(target) => ToolDestination::Desktop(target.device),
+            None if is_desktop_tool(name) => continue,
+            None => ToolDestination::Daemon,
         };
         let recall_through = (name == crate::recall::TOOL_NAME).then(|| {
             turn.and_then(|turn| deliveries.get(turn.0).ok())
@@ -156,11 +159,13 @@ fn journal(
             recall_through,
             may_change_external_state: footprint.is_none_or(|footprint| !footprint.0.reads_only()),
         };
-        let event = running(request);
+        let mut event = running(request);
+        event.device = target.map(|target| target.name.clone());
         let attempt = Attempt {
             bot,
             event: event.clone(),
             offer: Some(input.offer(true)),
+            desktop_approval: target.map(|target| target.approval.clone()),
             retry: None,
         };
         let (committed, result) = sync::sync_channel(1);
@@ -194,7 +199,9 @@ fn started(
     let Ok((effect, &ForAgent(agent), request)) = calls.get(started.entity) else {
         return;
     };
-    if progress.active.contains_key(&effect.id()) {
+    if progress.active.contains_key(&effect.id())
+        || request.call.function.name.as_str() == crate::mcp::CALL
+    {
         return;
     }
     let Some(bot) = owning_bot(agent, &agents) else {
@@ -213,12 +220,21 @@ fn started(
             bot,
             event,
             offer: None,
+            desktop_approval: None,
             retry: None,
         },
     );
 }
 
 pub(super) fn dispatch(world: &mut World, retry: ToolRetry, root: Option<Entity>) {
+    if let ToolDestination::Mcp(binding) = retry.input.destination {
+        let registry = world.resource::<crate::mcp::Registry>().clone();
+        world
+            .resource::<TokioRuntime>()
+            .0
+            .spawn(async move { registry.retry(retry, binding).await });
+        return;
+    }
     let ToolRetry {
         bot,
         mut event,
@@ -267,7 +283,9 @@ pub(super) fn dispatch(world: &mut World, retry: ToolRetry, root: Option<Entity>
             call: ToolCall::from_wire("", input.function),
         },
         ForAgent(agent),
+        super::host_approval::RetryBot(bot),
     ));
+    let desktop_approval = desktop.as_ref().map(|target| target.approval.clone());
     if let Some(target) = desktop {
         call.insert(target);
     }
@@ -291,6 +309,7 @@ pub(super) fn dispatch(world: &mut World, retry: ToolRetry, root: Option<Entity>
             bot,
             event,
             offer: Some(offer),
+            desktop_approval,
             retry: Some(retry),
         },
     );
@@ -319,6 +338,7 @@ pub(super) fn settled(
             bot,
             mut event,
             offer,
+            desktop_approval,
             retry,
         }) = progress.active.remove(&record.id)
         else {
@@ -335,6 +355,17 @@ pub(super) fn settled(
             Disposition::Cancelled | Disposition::Superseded | Disposition::AnsweredWhileRunning
         ) {
             event.status = ToolStatus::Cancelled;
+            if desktop_approval.is_some_and(|approval| approval.cancel())
+                && let Some(offer) = offer.filter(|offer| offer.outcome_unknown)
+            {
+                event.status = ToolStatus::Interrupted;
+                event.reason = Some(
+                    "The desktop call was interrupted after approval. The result is unknown. \
+                     Confirm Retry in Conversation activity and approve again on the original target."
+                        .to_owned(),
+                );
+                event.retry = Some(offer);
+            }
         } else {
             let failure = match outcome {
                 Ok(Answered::ToolResult { result }) if result.is_skipped() => {
@@ -343,7 +374,7 @@ pub(super) fn settled(
                 }
                 Ok(Answered::ToolResult { result }) if result.is_success() => {
                     event.status = ToolStatus::Completed;
-                    if event.name == "shell" {
+                    if matches!(event.name.as_str(), "shell" | "desktop_shell") {
                         result
                             .output()
                             .as_text()
@@ -368,15 +399,30 @@ pub(super) fn settled(
                         ErrorKind::Tool(kind) => kind.as_str(),
                         other => other.code(),
                     };
-                    Some((format!("The tool failed ({reason})."), true))
+                    Some((
+                        format!("The tool failed ({reason})."),
+                        report.kind != ErrorKind::Denied,
+                    ))
                 }
                 _ => Some(("The tool returned an unexpected result.".to_owned(), true)),
             };
+            let desktop_error = |kind| {
+                event.device.is_some()
+                    && matches!(outcome, Ok(Answered::ToolResult { result }) if result.is_error_kind(kind))
+            };
+            let interrupted_before_approval = desktop_error(ToolErrorKind::Cancelled);
+            let interrupted = interrupted_before_approval || desktop_error(ToolErrorKind::Network);
             if let Some((reason, dispatched)) = failure {
-                event.status = ToolStatus::Failed;
+                event.status = if interrupted {
+                    ToolStatus::Interrupted
+                } else {
+                    ToolStatus::Failed
+                };
                 event.reason = Some(reason);
                 event.retry = offer.map(|mut offer| {
-                    offer.outcome_unknown &= dispatched && record.disposition == Disposition::Ran;
+                    offer.outcome_unknown &= dispatched
+                        && record.disposition == Disposition::Ran
+                        && !interrupted_before_approval;
                     offer
                 });
             }

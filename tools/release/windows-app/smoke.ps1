@@ -44,7 +44,6 @@ try {
     $env:APPDATA = "$lane/profile/roaming"
     New-Item -ItemType Directory -Force $env:LOCALAPPDATA, $env:APPDATA | Out-Null
     $env:OPENAI_BASE_URL = 'http://127.0.0.1:18443/v1'
-    $env:METHEUS_DESKTOP_AGENT_PORT = '18444'
     $env:METHEUS_SMOKE_AGENT_PROFILE = "$env:METHEUS_SMOKE_DIR/agent-daemon"
     $env:METHEUS_SMOKE_AGENT_ARCHIVE = "$root/.lane/dist/metheus-agent-daemon_$($build.version)_x86_64-pc-windows-msvc.tar.gz"
     $env:METHEUS_SMOKE_EVIDENCE = $evidence

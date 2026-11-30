@@ -1,8 +1,12 @@
+mod approvals;
 mod desktop;
 mod events;
+mod mcp;
 mod pairing;
 mod providers;
 mod scheduled_tasks;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashSet;
 use std::convert::Infallible;
@@ -27,7 +31,7 @@ use uuid::Uuid;
 use crate::agent::conversation::UserMessageSource;
 use crate::agent::{AgentCommand, ReplySink, TurnRequest};
 use crate::attachments::{Input as AttachmentInput, MAX_ATTACHMENTS, Submission};
-use crate::desktop_tools::{Desktops, Target};
+use crate::desktop_tools::{DesktopSource, Desktops};
 use crate::duties;
 use crate::recall::{Availability, Recall};
 use crate::settings::providers::{Error as ProviderError, Mutation, Status as ProviderStatus};
@@ -53,11 +57,13 @@ struct Daemon {
 pub(crate) fn router(
     store: Store,
     conversations: mpsc::UnboundedSender<ConversationCommand>,
-    settings_token: Option<Digest>,
+    settings_token: Digest,
+    instance_id: Uuid,
+    listener_port: u16,
     recall: Recall,
     desktops: Desktops,
 ) -> Router {
-    let pairing = Pairing::new(store.clone(), settings_token);
+    let pairing = Pairing::new(store.clone(), settings_token, instance_id, listener_port);
     let conversations_router = Router::new()
         .route("/bots", get(list_bots).post(create_bot))
         .route(
@@ -67,17 +73,24 @@ pub(crate) fn router(
         .route("/bots/{bot}/messages", post(send_message))
         .route("/bots/{bot}/work/{message}/retry", post(retry_work))
         .route("/bots/{bot}/tools/{call}/retry", post(retry_tool))
+        .route("/bots/{bot}/approvals/{id}", post(approvals::respond))
         .route("/bots/{bot}/events", get(events::read))
         .route("/bots/{bot}/attachments/{id}", get(read_attachment))
         .route("/recall/status", get(recall_status))
         .merge(scheduled_tasks::routes());
-    let settings_router =
-        providers::routes().route("/settings", get(read_settings).put(write_settings));
+    let settings_router = providers::routes()
+        .merge(mcp::routes())
+        .route("/settings", get(read_settings).put(write_settings))
+        .route(
+            "/settings/bot-permissions",
+            get(approvals::read).put(approvals::write),
+        );
     pairing
         .protect(conversations_router, Access::Conversation)
         .merge(pairing.protect(settings_router, Access::Settings))
         .merge(pairing.protect(desktop::routes(), Access::Device))
         .merge(pairing.routes())
+        .merge(mcp::callback_route())
         .layer(middleware::from_fn(pairing::cors))
         .with_state(Daemon {
             store,
@@ -149,13 +162,6 @@ async fn write_settings(
         Update::CredentialRequired => Err(ApiError(
             StatusCode::BAD_REQUEST,
             Problem::new("credential_required", "supply apiKey for this provider"),
-        )),
-        Update::MasterKeyRequired => Err(ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            Problem::new(
-                "settings_read_only",
-                "the daemon requires a master key file to save Settings",
-            ),
         )),
     }
 }
@@ -278,8 +284,6 @@ struct SendMessage {
     text: String,
     #[serde(default)]
     attachments: Vec<AttachmentInput>,
-    #[serde(rename = "desktopSession")]
-    desktop_session: Option<Uuid>,
 }
 
 async fn send_message(
@@ -317,20 +321,8 @@ async fn send_message(
             ),
         ));
     }
-    let SendMessage {
-        text,
-        attachments,
-        desktop_session,
-    } = input;
-    let desktop = if let Some(session) = desktop_session {
-        Some(
-            device
-                .and_then(|Extension(device)| daemon.desktops.target(device.0, session))
-                .ok_or(desktop::UNAVAILABLE)?,
-        )
-    } else {
-        None
-    };
+    let SendMessage { text, attachments } = input;
+    let desktop = device.map(|Extension(PairedDevice(id))| DesktopSource::Paired(id));
     let submissions = if attachments.is_empty() {
         Vec::new()
     } else {
@@ -377,34 +369,19 @@ async fn retry_work(
     result.await.map_err(|_| UNAVAILABLE)?
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ConfirmToolRetry {
-    desktop_session: Option<Uuid>,
-}
-
 async fn retry_tool(
     State(daemon): State<Daemon>,
     Path((bot, call)): Path<(Uuid, Uuid)>,
     device: Option<Extension<PairedDevice>>,
-    input: Option<Json<ConfirmToolRetry>>,
 ) -> Result<StatusCode, ApiError> {
-    let desktop = if let Some(session) = input.and_then(|Json(input)| input.desktop_session) {
-        Some(
-            device
-                .and_then(|Extension(device)| daemon.desktops.target(device.0, session))
-                .ok_or(desktop::UNAVAILABLE)?,
-        )
-    } else {
-        None
-    };
+    let caller = device.map(|Extension(PairedDevice(id))| id);
     let (reply, result) = oneshot::channel();
     daemon
         .conversations
         .send(ConversationCommand::RetryTool {
             bot,
             call,
-            desktop,
+            caller,
             reply,
         })
         .map_err(|_| UNAVAILABLE)?;
@@ -492,7 +469,7 @@ pub(crate) enum ConversationCommand {
         bot: Uuid,
         text: String,
         submissions: Vec<Submission>,
-        desktop: Option<Target>,
+        desktop: Option<DesktopSource>,
         stream: ReplySink,
         accepted: oneshot::Sender<Result<(), ApiError>>,
     },
@@ -505,7 +482,7 @@ pub(crate) enum ConversationCommand {
     RetryTool {
         bot: Uuid,
         call: Uuid,
-        desktop: Option<Target>,
+        caller: Option<Uuid>,
         reply: oneshot::Sender<Result<StatusCode, ApiError>>,
     },
     Event {
@@ -544,6 +521,7 @@ pub(crate) async fn run_conversations(
     wake: Wake,
     mut commands: mpsc::UnboundedReceiver<ConversationCommand>,
     recall: Recall,
+    desktops: Desktops,
 ) {
     let mut live = HashSet::new();
     let queued = match store.recovery_queue().await {
@@ -755,6 +733,13 @@ pub(crate) async fn run_conversations(
                             "only interrupted work can be retried",
                         ),
                     )),
+                    Ok(Retry::DesktopConfirmation) => Err(ApiError(
+                        StatusCode::CONFLICT,
+                        Problem::new(
+                            "retry_desktop_required",
+                            "Confirm Retry in Conversation activity from a paired desktop. The original target must be connected and approve the operation again.",
+                        ),
+                    )),
                     Err(error) => Err(store_error(error)),
                 };
                 let _ = reply.send(result);
@@ -844,7 +829,7 @@ pub(crate) async fn run_conversations(
             ConversationCommand::RetryTool {
                 bot,
                 call,
-                desktop,
+                caller,
                 reply,
             } => {
                 let history = if live.contains(&bot) {
@@ -852,7 +837,10 @@ pub(crate) async fn run_conversations(
                 } else {
                     History::Restore
                 };
-                let result = match store.confirm_tool_retry(bot, call, desktop, history).await {
+                let result = match store
+                    .confirm_tool_retry(bot, call, caller, desktops.clone(), history)
+                    .await
+                {
                     Ok(ToolConfirmation::Accepted(retry)) => turns
                         .send(AgentCommand::RetryTool(retry))
                         .map_err(|_| UNAVAILABLE)
@@ -873,7 +861,7 @@ pub(crate) async fn run_conversations(
                         StatusCode::CONFLICT,
                         Problem::new(
                             "retry_desktop_required",
-                            "Select the original workspace on the same paired desktop before retrying.",
+                            "A paired desktop must confirm this retry while the original target is connected. Approval happens on the original target.",
                         ),
                     )),
                     Ok(ToolConfirmation::Unavailable) => Err(ApiError(

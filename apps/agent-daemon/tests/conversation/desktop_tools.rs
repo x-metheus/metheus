@@ -2,7 +2,10 @@ use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 
 use super::host_tools::{latest_result, next_tool_event, start, tool};
-use super::{Daemon, Provider, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply, http_client};
+use super::{
+    Daemon, Provider, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply, http_client, settings_json,
+    unauthenticated_client,
+};
 
 async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String {
     let code: Value = client
@@ -41,11 +44,16 @@ async fn next_tool(events: &mut ReplyStream, operation: &str, status: &str) -> V
 #[tokio::test]
 async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     let directory = tempfile::tempdir().unwrap();
+    let mac_files = directory.path().join("mac-documents");
+    let windows_files = directory.path().join("windows-documents");
+    std::fs::create_dir(&mac_files).unwrap();
+    std::fs::create_dir(&windows_files).unwrap();
+    std::fs::write(mac_files.join("sample.txt"), "desktop fixture").unwrap();
     let mut provider = Provider::start().await;
     let (daemon, work) = start(directory.path(), &provider).await;
     let client = http_client();
-    let token = pair(&daemon, &client, "Fixture desktop").await;
-    let other = pair(&daemon, &client, "Other desktop").await;
+    let token = pair(&daemon, &client, "Mac mini").await;
+    let other = pair(&daemon, &client, "Windows").await;
     let url = format!("{}/api/desktop-tools", daemon.url);
     let connect = |token: &str| client.get(&url).bearer_auth(token).send();
     assert_eq!(
@@ -55,30 +63,46 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     let mut desktop = ReplyStream::new(connect(&token).await.unwrap());
     let ready = desktop.expect("ready").await;
     let session = ready["session"].as_str().unwrap();
+    let mut sending_desktop = ReplyStream::new(connect(&other).await.unwrap());
+    let sender_ready = sending_desktop.expect("ready").await;
+    let sender_session = sender_ready["session"].as_str().unwrap();
     let bot = daemon.create(&client).await;
     let bot = bot_id(&bot);
     let mut events = daemon.events(&client, bot, 0).await;
-    let send = |token: &str| {
+    let send = |text: &str| {
         client
-        .post(format!("{}/bots/{bot}/messages", daemon.url))
-        .bearer_auth(token)
-        .json(&json!({"text": "Write a calibration sample on this desktop.", "desktopSession": session}))
-        .send()
+            .post(format!("{}/bots/{bot}/messages", daemon.url))
+            .bearer_auth(&other)
+            .json(&json!({"text": text}))
+            .send()
     };
-    assert_eq!(send(&other).await.unwrap().status(), StatusCode::CONFLICT);
-    let mut reply = ReplyStream::new(send(&token).await.unwrap());
+    let mut reply = ReplyStream::new(
+        send("Write a calibration sample and read sample.txt in Documents on Mac mini.")
+            .await
+            .unwrap(),
+    );
     let first = provider.next().await;
+    assert!(
+        first.body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["function"]["name"] == "desktop_write")
+    );
     tool(
         first,
         1,
-        "write",
-        json!({"path":"sample.txt", "content":"calibration\n"}),
+        "desktop_write",
+        json!({"device":"Mac", "path":"Documents/denied.txt", "content":"calibration\n"}),
     )
     .await;
     let request = desktop.expect("request").await;
-    let denial = next_tool(&mut events, "write", "running").await;
+    let denial = next_tool(&mut events, "desktop_write", "running").await;
     assert_eq!(request["name"], "write");
-    assert_eq!(request["arguments"]["path"], "sample.txt");
+    assert_eq!(
+        request["arguments"],
+        json!({"path":"Documents/denied.txt", "content":"calibration\n"})
+    );
     let id = request["id"].as_str().unwrap();
     let result = |token: &str| {
         client
@@ -97,24 +121,41 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     );
     let call = provider.next().await;
     assert!(latest_result(&call).contains("denied"));
-    assert!(!work.join("sample.txt").exists());
-    chat_reply(call, &mut reply, "The operation was denied.").await;
-    assert_eq!(denial, next_tool(&mut events, "write", "failed").await);
-
-    let mut reply = ReplyStream::new(send(&token).await.unwrap());
     tool(
-        provider.next().await,
+        call,
+        10,
+        "write",
+        json!({"path":"denied.txt", "content":"must not fall back"}),
+    )
+    .await;
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("requested desktop"));
+    assert!(!work.join("denied.txt").exists());
+    assert!(!mac_files.join("denied.txt").exists());
+    assert!(!windows_files.join("denied.txt").exists());
+    assert_eq!(
+        denial,
+        next_tool(&mut events, "desktop_write", "failed").await
+    );
+
+    tool(
+        call,
         2,
-        "read",
-        json!({"path":"sample.txt"}),
+        "desktop_read",
+        json!({"device":"mac mini", "path":"Documents/sample.txt"}),
     )
     .await;
     let request = desktop.expect("request").await;
+    assert_eq!(request["name"], "read");
+    assert_eq!(request["arguments"], json!({"path":"Documents/sample.txt"}));
     let id = request["id"].as_str().unwrap();
     let result_url = format!("{url}/{session}/{id}");
-    let result = |token: &str| {
-        client.post(&result_url).bearer_auth(token)
-        .json(&json!({"status":"completed", "output":[{"type":"text", "text":"desktop fixture"}]})).send()
+    let result = |token: &str, text: &str| {
+        client
+            .post(&result_url)
+            .bearer_auth(token)
+            .json(&json!({"status":"completed", "output":[{"type":"text", "text":text}]}))
+            .send()
     };
     let authorize = |token: &str| {
         client
@@ -123,7 +164,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
             .send()
     };
     assert_eq!(
-        result(&token).await.unwrap().status(),
+        result(&token, "a premature result").await.unwrap().status(),
         StatusCode::NOT_FOUND
     );
     assert_eq!(
@@ -138,89 +179,46 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
         authorize(&token).await.unwrap().status(),
         StatusCode::NOT_FOUND
     );
+    let fixture_text = std::fs::read_to_string(mac_files.join("sample.txt")).unwrap();
     assert_eq!(
-        result(&token).await.unwrap().status(),
+        result(&token, &fixture_text).await.unwrap().status(),
         StatusCode::NO_CONTENT
     );
     assert_eq!(
-        result(&token).await.unwrap().status(),
+        result(&token, &fixture_text).await.unwrap().status(),
         StatusCode::NOT_FOUND
     );
     let call = provider.next().await;
-    assert_eq!(latest_result(&call), "desktop fixture");
+    assert_eq!(
+        latest_result(&call),
+        "Executed on Mac mini.\ndesktop fixture"
+    );
     assert!(
         call.chat_messages()
             .iter()
             .any(|message| message["tool_call_id"] == "call_fixture_2")
     );
-    chat_reply(call, &mut reply, "The desktop read completed.").await;
-    let read = next_tool(&mut events, "read", "running").await;
-    assert_eq!(read, next_tool(&mut events, "read", "completed").await);
+    chat_reply(call, &mut reply, "The read on Mac mini completed.").await;
+    let read = next_tool(&mut events, "desktop_read", "running").await;
+    let completed = next_tool_event(&mut events).await;
+    assert_eq!(completed["id"], read);
+    assert_eq!(completed["status"], "completed");
+    assert_eq!(completed["device"], "Mac mini");
 
-    let mut reply = ReplyStream::new(send(&token).await.unwrap());
+    let mut reply = ReplyStream::new(
+        send("Read the protected sample in Documents on Mac mini.")
+            .await
+            .unwrap(),
+    );
     tool(
         provider.next().await,
         3,
-        "write",
-        json!({"path":"sample.txt", "content":"must stay on desktop"}),
+        "desktop_read",
+        json!({"device":"Mac mini", "path":"Documents/protected.txt"}),
     )
     .await;
-    desktop.expect("request").await;
-    let disconnect = next_tool(&mut events, "write", "running").await;
-    drop(desktop);
-    let call = provider.next().await;
-    assert!(latest_result(&call).contains("desktop disconnected"));
-    assert!(!work.join("sample.txt").exists());
-    chat_reply(call, &mut reply, "The desktop disconnected.").await;
-    let failed = next_tool_event(&mut events).await;
-    assert_eq!(failed["id"], disconnect);
-    assert_eq!(failed["status"], "failed");
-    assert_eq!(
-        failed["retry"],
-        json!({"desktop": true, "outcomeUnknown": true})
-    );
-    assert_eq!(send(&token).await.unwrap().status(), StatusCode::CONFLICT);
-
-    let retry_url = format!(
-        "{}/bots/{bot}/tools/{}/retry",
-        daemon.url,
-        disconnect.as_str().unwrap()
-    );
-    let confirm = |token: &str, session: &str| {
-        client
-            .post(&retry_url)
-            .bearer_auth(token)
-            .json(&json!({"desktopSession": session}))
-            .send()
-    };
-    let mut wrong_desktop = ReplyStream::new(connect(&other).await.unwrap());
-    let wrong = wrong_desktop.expect("ready").await;
-    assert_eq!(
-        confirm(&other, wrong["session"].as_str().unwrap())
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::CONFLICT
-    );
-    let mut reconnected = ReplyStream::new(connect(&token).await.unwrap());
-    let ready = reconnected.expect("ready").await;
-    let new_session = ready["session"].as_str().unwrap();
-    assert_eq!(
-        confirm(&token, new_session).await.unwrap().status(),
-        StatusCode::ACCEPTED
-    );
-    let retried = reconnected.expect("request").await;
-    assert_eq!(
-        retried["arguments"],
-        json!({"path":"sample.txt", "content":"must stay on desktop"})
-    );
-    let new_id = retried["id"].as_str().unwrap();
-    let result_url = format!("{url}/{new_session}/{new_id}");
-    let complete = || {
-        client.post(&result_url).bearer_auth(&token)
-        .json(&json!({"status":"completed", "output":[{"type":"text", "text":"desktop write fixture"}]})).send()
-    };
-    assert_eq!(complete().await.unwrap().status(), StatusCode::NOT_FOUND);
+    let protected = desktop.expect("request").await;
+    let result_url = format!("{url}/{session}/{}", protected["id"].as_str().unwrap());
     assert_eq!(
         client
             .post(format!("{result_url}/authorize"))
@@ -231,20 +229,283 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
             .status(),
         StatusCode::NO_CONTENT
     );
+    assert_eq!(
+        client
+            .post(result_url)
+            .bearer_auth(&token)
+            .json(
+                &json!({"status":"refused", "message":"Permission denied by the operating system."})
+            )
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("Mac mini: Permission denied by the operating system."));
+    chat_reply(call, &mut reply, "Mac mini denied filesystem access.").await;
+    let denied = next_tool(&mut events, "desktop_read", "running").await;
+    assert_eq!(
+        next_tool(&mut events, "desktop_read", "failed").await,
+        denied
+    );
+
+    let text = "Write Documents/sample.txt on Mac mini.";
+    let arguments = json!({"device":"Mac mini", "path":"Documents/sample.txt", "content":"must stay on desktop"});
+    let mut reply = ReplyStream::new(send(text).await.unwrap());
+    tool(provider.next().await, 4, "desktop_write", arguments.clone()).await;
+    let request = desktop.expect("request").await;
+    let pending = format!("{url}/{session}/{}", request["id"].as_str().unwrap());
+    assert_eq!(
+        client
+            .post(format!("{pending}/authorize"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let disconnect = next_tool(&mut events, "desktop_write", "running").await;
+    drop(desktop);
+    let call = provider.next().await;
+    assert!(
+        latest_result(&call)
+            .contains("Mac mini disconnected after approval. The result is unknown.")
+    );
+    tool(
+        call,
+        5,
+        "write",
+        json!({"path":"sample.txt", "content":"must not fall back"}),
+    )
+    .await;
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("requested desktop"));
+    assert!(!work.join("sample.txt").exists());
+    chat_reply(
+        call,
+        &mut reply,
+        "Mac mini disconnected. Confirm Retry here once it reconnects, then approve on Mac mini.",
+    )
+    .await;
+    let failed = next_tool_event(&mut events).await;
+    assert_eq!(failed["id"], disconnect);
+    assert_eq!(failed["status"], "interrupted");
+    assert_eq!(
+        failed["retry"],
+        json!({"desktop": true, "outcomeUnknown": true})
+    );
+    let mut reply = ReplyStream::new(send(text).await.unwrap());
+    tool(
+        provider.next().await,
+        6,
+        "desktop_write",
+        json!({"device":"Mac mini", "path":"Documents/offline.txt", "content":"offline fixture"}),
+    )
+    .await;
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("Mac mini is offline"));
+    chat_reply(call, &mut reply, "Mac mini is offline.").await;
+    next_tool(&mut events, "desktop_write", "running").await;
+    next_tool(&mut events, "desktop_write", "failed").await;
+    assert!(!work.join("sample.txt").exists());
+
+    let retry_url = format!(
+        "{}/bots/{bot}/tools/{}/retry",
+        daemon.url,
+        disconnect.as_str().unwrap()
+    );
+    let confirm = |token: &str| client.post(&retry_url).bearer_auth(token).send();
+    let offline = settings_json(confirm(&other).await.unwrap(), StatusCode::CONFLICT).await;
+    assert_eq!(offline["code"], "retry_desktop_required");
+    assert_eq!(
+        confirm(&token).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    let mut reconnected = ReplyStream::new(connect(&token).await.unwrap());
+    let ready = reconnected.expect("ready").await;
+    let new_session = ready["session"].as_str().unwrap();
+    assert_ne!(new_session, session);
+    assert_eq!(
+        unauthenticated_client()
+            .post(&retry_url)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        confirm(SETTINGS_TOKEN).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    let mut reply = ReplyStream::new(
+        send("Retry the interrupted write on Mac mini.")
+            .await
+            .unwrap(),
+    );
+    tool(provider.next().await, 7, "desktop_write", arguments).await;
+    let call = provider.next().await;
+    let result = latest_result(&call);
+    assert!(result.contains("Confirm Retry in Conversation activity from any paired desktop"));
+    assert!(result.contains("Mac mini must be connected and must approve this call again"));
+    chat_reply(
+        call,
+        &mut reply,
+        "Confirm Retry here, then approve the operation on Mac mini.",
+    )
+    .await;
+    assert_eq!(
+        confirm(&other).await.unwrap().status(),
+        StatusCode::ACCEPTED,
+        "the sending desktop can confirm a retry when the original target reconnects"
+    );
+    let duplicate = settings_json(confirm(&token).await.unwrap(), StatusCode::CONFLICT).await;
+    assert_eq!(duplicate["code"], "tool_retry_unavailable");
+    let retried = reconnected.expect("request").await;
+    assert_eq!(retried["name"], "write");
+    assert_ne!(retried["id"], request["id"]);
+    assert_eq!(
+        retried["arguments"],
+        json!({"path":"Documents/sample.txt", "content":"must stay on desktop"})
+    );
+    let new_id = retried["id"].as_str().unwrap();
+    let result_url = format!("{url}/{new_session}/{new_id}");
+    let complete = || {
+        client.post(&result_url).bearer_auth(&token)
+        .json(&json!({"status":"completed", "output":[{"type":"text", "text":"desktop write fixture"}]})).send()
+    };
+    assert_eq!(complete().await.unwrap().status(), StatusCode::NOT_FOUND);
+    let authorize = |session: &str, token: &str| {
+        client
+            .post(format!("{url}/{session}/{new_id}/authorize"))
+            .bearer_auth(token)
+            .send()
+    };
+    assert_eq!(
+        authorize(new_session, &other).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        authorize(session, &token).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        authorize(new_session, &token).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        authorize(new_session, &token).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    std::fs::write(mac_files.join("sample.txt"), "must stay on desktop").unwrap();
     assert_eq!(complete().await.unwrap().status(), StatusCode::NO_CONTENT);
-    assert_eq!(next_tool_event(&mut events).await["id"], disconnect);
+    let consumed = next_tool_event(&mut events).await;
+    assert_eq!(consumed["id"], disconnect);
+    assert!(consumed.get("retry").is_none());
     let retried = next_tool_event(&mut events).await;
     assert_eq!(retried["retryOf"], disconnect);
+    assert_eq!(retried["status"], "running");
+    assert_eq!(retried["device"], "Mac mini");
+    let completed = next_tool_event(&mut events).await;
+    assert_eq!(completed["id"], retried["id"]);
+    assert_eq!(completed["name"], "desktop_write");
+    assert_eq!(completed["status"], "completed");
+    assert_eq!(completed["device"], "Mac mini");
+    assert_eq!(completed["retryOf"], disconnect);
+    assert!(!work.join("sample.txt").exists());
+    assert!(!windows_files.join("sample.txt").exists());
     assert_eq!(
-        retried["id"],
-        next_tool(&mut events, "write", "completed").await
+        client
+            .delete(format!("{url}/{sender_session}"))
+            .bearer_auth(&other)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        sending_desktop.next().await,
+        None,
+        "no call went to Windows"
+    );
+
+    let mut reply = ReplyStream::new(send(text).await.unwrap());
+    tool(
+        provider.next().await,
+        8,
+        "desktop_write",
+        json!({"device":"Mac mini", "path":"Documents/sample.txt", "content":"must be denied"}),
+    )
+    .await;
+    let pending = reconnected.expect("request").await;
+    let revoke = format!(
+        "{}/api/devices/paired/{}/revoke",
+        daemon.url,
+        ready["device"].as_str().unwrap()
+    );
+    assert_eq!(
+        client
+            .post(revoke)
+            .bearer_auth(SETTINGS_TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        client
+            .post(format!(
+                "{url}/{new_session}/{}/authorize",
+                pending["id"].as_str().unwrap()
+            ))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("Mac mini disconnected before approval"));
+    chat_reply(call, &mut reply, "The Mac mini operation was interrupted.").await;
+    next_tool(&mut events, "desktop_write", "running").await;
+    let revoked_call = next_tool_event(&mut events).await;
+    assert_eq!(revoked_call["status"], "interrupted");
+    assert_eq!(
+        revoked_call["retry"],
+        json!({"desktop": true, "outcomeUnknown": false})
+    );
+    let replacement = pair(&daemon, &client, "Mac mini").await;
+    let mut replacement_desktop = ReplyStream::new(connect(&replacement).await.unwrap());
+    let replacement_ready = replacement_desktop.expect("ready").await;
+    assert_ne!(replacement_ready["device"], ready["device"]);
+    let retry_revoked = format!(
+        "{}/bots/{bot}/tools/{}/retry",
+        daemon.url,
+        revoked_call["id"].as_str().unwrap()
+    );
+    let confirm_revoked = |token: &str| client.post(&retry_revoked).bearer_auth(token).send();
+    assert_eq!(
+        confirm_revoked(&token).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let revoked = settings_json(confirm_revoked(&other).await.unwrap(), StatusCode::CONFLICT).await;
+    assert_eq!(revoked["code"], "retry_desktop_required");
+    assert_eq!(
+        std::fs::read_to_string(mac_files.join("sample.txt")).unwrap(),
+        "must stay on desktop"
     );
     assert!(!work.join("sample.txt").exists());
 
-    let mut reply = ReplyStream::new(daemon.send(&client, bot, "Write the host sample.").await);
+    let mut reply = ReplyStream::new(send("Write the host sample.").await.unwrap());
     tool(
         provider.next().await,
-        4,
+        9,
         "write",
         json!({"path":"sample.txt", "content":"host fixture"}),
     )
@@ -259,5 +520,544 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     let host = next_tool(&mut events, "write", "running").await;
     assert_eq!(host, next_tool(&mut events, "write", "completed").await);
     assert_ne!(host, denial);
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_paths() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, _) = start(directory.path(), &provider).await;
+    let client = http_client();
+    let mac = pair(&daemon, &client, "Mac mini").await;
+    let windows = pair(&daemon, &client, "Windows").await;
+    pair(&daemon, &client, "Mac Studio").await;
+    let url = format!("{}/api/desktop-tools", daemon.url);
+    let mut mac_peer = ReplyStream::new(
+        client
+            .get(format!("{url}?platform=macos"))
+            .bearer_auth(&mac)
+            .send()
+            .await
+            .unwrap(),
+    );
+    let mac_session = mac_peer.expect("ready").await;
+    let mut windows_peer = ReplyStream::new(
+        client
+            .get(format!("{url}?platform=windows"))
+            .bearer_auth(&windows)
+            .send()
+            .await
+            .unwrap(),
+    );
+    let windows_session = windows_peer.expect("ready").await;
+    let bot = daemon.create(&client).await;
+    let bot = bot_id(&bot);
+    let send = |text: &str| {
+        client
+            .post(format!("{}/bots/{bot}/messages", daemon.url))
+            .bearer_auth(&windows)
+            .json(&json!({"text": text}))
+            .send()
+    };
+
+    let mut reply = ReplyStream::new(send("Read Documents/report.txt on Mac.").await.unwrap());
+    let first = provider.next().await;
+    let model_input = first.body.to_string();
+    assert!(model_input.contains("macos") && model_input.contains("windows"));
+    tool(
+        first,
+        1,
+        "desktop_read",
+        json!({"device":"Mac", "path":"Documents/report.txt"}),
+    )
+    .await;
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("device name is ambiguous"));
+    tool(call, 10, "read", json!({"path":"Documents/report.txt"})).await;
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("requested desktop"));
+    chat_reply(call, &mut reply, "Which Mac should I use?").await;
+
+    let mut reply = ReplyStream::new(send("Read the file on Mac mini.").await.unwrap());
+    tool(
+        provider.next().await,
+        2,
+        "desktop_read",
+        json!({"device":"Mac mini"}),
+    )
+    .await;
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("Ask in Chat for a specific file or folder"));
+    chat_reply(call, &mut reply, "Which file should I read on Mac mini?").await;
+
+    for text in [
+        "Read Documents/notes.txt on this computer.",
+        "Read Documents/report.txt on Mac mini and Documents/notes.txt on this computer.",
+    ] {
+        let mut reply = ReplyStream::new(send(text).await.unwrap());
+        tool(
+            provider.next().await,
+            11,
+            "desktop_read",
+            json!({"device":"Mac mini", "path":"Documents/notes.txt"}),
+        )
+        .await;
+        let call = tokio::select! {
+            biased;
+            event = mac_peer.next() => panic!("Mac mini received an approval request for {text:?}: {event:?}"),
+            event = windows_peer.next() => panic!("Windows received an unexpected request for {text:?}: {event:?}"),
+            call = provider.next() => call,
+        };
+        assert!(
+            latest_result(&call).contains("Ask in Chat which paired desktop"),
+            "{text}: {}",
+            latest_result(&call)
+        );
+        chat_reply(call, &mut reply, "‘This computer’ refers to Windows.").await;
+    }
+
+    let mut reply = ReplyStream::new(
+        send("Read East/report.txt on Mac mini and West/report.txt on this computer.")
+            .await
+            .unwrap(),
+    );
+    provider
+        .next()
+        .await
+        .tools(&[
+            (
+                "mac_report",
+                "desktop_read",
+                json!({"device":"Mac mini", "path":"East/report.txt"}),
+            ),
+            (
+                "windows_notes",
+                "desktop_read",
+                json!({"device":"this computer", "path":"West/report.txt"}),
+            ),
+        ])
+        .await;
+    let report = mac_peer.expect("request").await;
+    let notes = windows_peer.expect("request").await;
+    assert_eq!(report["arguments"]["path"], "East/report.txt");
+    assert_eq!(notes["arguments"]["path"], "West/report.txt");
+    assert_ne!(report["id"], notes["id"]);
+    for (request, session, token) in [
+        (&report, mac_session, mac),
+        (&notes, windows_session, windows),
+    ] {
+        let response = client
+            .post(format!(
+                "{url}/{}/{}",
+                session["session"].as_str().unwrap(),
+                request["id"].as_str().unwrap()
+            ))
+            .bearer_auth(token)
+            .json(&json!({"status":"denied"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    }
+    let call = provider.next().await;
+    let messages = call.chat_messages();
+    assert!(
+        messages
+            .iter()
+            .any(|message| message["tool_call_id"] == "mac_report"
+                && message["content"].as_str().unwrap().contains("Mac mini"))
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|message| message["tool_call_id"] == "windows_notes"
+                && message["content"].as_str().unwrap().contains("Windows"))
+    );
+    chat_reply(call, &mut reply, "Both desktops denied their own read.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn mixed_requests_keep_desktop_and_workspace_operations_separate() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, work) = start(directory.path(), &provider).await;
+    std::fs::write(work.join("report.txt"), "desktop operation must not read this").unwrap();
+    std::fs::write(work.join("shared.txt"), "shared workspace fixture").unwrap();
+    let client = http_client();
+    let sender = pair(&daemon, &client, "Windows").await;
+    pair(&daemon, &client, "Mac mini").await;
+    let bot = daemon.create(&client).await;
+    let bot = bot_id(&bot);
+
+    for (text, device) in [
+        (
+            "Read report.txt on Mac mini and read shared.txt.",
+            "Mac mini",
+        ),
+        (
+            "Read shared.txt and read report.txt on Mac mini.",
+            "Mac mini",
+        ),
+        (
+            "Read shared.txt in the Agent Workspace, then read report.txt on Mac mini.",
+            "Mac mini",
+        ),
+        (
+            "Read report.txt on THIS COMPUTER and read shared.txt.",
+            "Windows",
+        ),
+    ] {
+        let mut reply = ReplyStream::new(
+            client
+                .post(format!("{}/bots/{bot}/messages", daemon.url))
+                .bearer_auth(&sender)
+                .json(&json!({"text": text}))
+                .send()
+                .await
+                .unwrap(),
+        );
+        let call = provider.next().await;
+        let tools = call.body["tools"].as_array().unwrap();
+        for name in ["read", "desktop_read"] {
+            assert!(
+                tools.iter().any(|tool| tool["function"]["name"] == name),
+                "{text}: {name} is missing"
+            );
+        }
+        tool(
+            call,
+            20,
+            "desktop_read",
+            json!({"device":device, "path":"Documents/report.txt"}),
+        )
+        .await;
+        let call = provider.next().await;
+        assert!(latest_result(&call).contains(&format!("{device} is offline")));
+        tool(call, 21, "read", json!({"path":"report.txt"})).await;
+        let call = provider.next().await;
+        assert!(
+            latest_result(&call).contains("requested desktop"),
+            "{text}: {}",
+            latest_result(&call)
+        );
+        tool(
+            call,
+            23,
+            "write",
+            json!({"path":"shared.txt", "content":"a read does not authorize a write"}),
+        )
+        .await;
+        let call = provider.next().await;
+        assert!(
+            latest_result(&call).contains("requested desktop"),
+            "{text}: {}",
+            latest_result(&call)
+        );
+        tool(call, 22, "read", json!({"path":"shared.txt"})).await;
+        let call = provider.next().await;
+        assert!(
+            latest_result(&call).contains("shared workspace fixture"),
+            "{text}: {}",
+            latest_result(&call)
+        );
+        chat_reply(
+            call,
+            &mut reply,
+            &format!("{device} is offline. I read shared.txt in the Workspace."),
+        )
+        .await;
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
+    const CONTRACT: &str = "Documents/contract.txt";
+    const WINDOWS: &str = "Windows 上桌";
+    const WORKSPACE_FIXTURE: &str = "contract in the Daemon Workspace";
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, work) = start(directory.path(), &provider).await;
+    std::fs::create_dir(work.join("Documents")).unwrap();
+    std::fs::write(work.join(CONTRACT), WORKSPACE_FIXTURE).unwrap();
+    std::fs::write(work.join("shared.txt"), "shared Workspace fixture").unwrap();
+    let client = http_client();
+    let windows = pair(&daemon, &client, WINDOWS).await;
+    let mac = pair(&daemon, &client, "Mac mini").await;
+    let bot = daemon.create(&client).await;
+    let bot = bot_id(&bot);
+    let send = |text: &str| {
+        client
+            .post(format!("{}/bots/{bot}/messages", daemon.url))
+            .bearer_auth(&windows)
+            .json(&json!({"text": text}))
+            .send()
+    };
+    let find = "去 Mac mini 的 Documents 找合同";
+    let read = "在 Mac mini 上读取合同";
+    let here = "在这台电脑上读取";
+
+    for text in [
+        find,
+        read,
+        here,
+        "去Mac mini的Documents找合同",
+        "在Mac mini上读取合同",
+        "在Mac miniLab上读取合同",
+        "在Mac mini实验室上读取合同",
+        "在“Mac mini”上读取 Documents/contract.txt",
+        "在 Mac mini 上读取合同 and read Documents/contract.txt.",
+    ] {
+        let mut reply = ReplyStream::new(send(text).await.unwrap());
+        let call = provider.next().await;
+        assert!(
+            call.body["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["function"]["name"] == "read"),
+            "the scripted model can select the enabled host read"
+        );
+        tool(call, 1, "read", json!({"path": CONTRACT})).await;
+        let call = provider.next().await;
+        let result = latest_result(&call);
+        assert!(
+            !result.contains(WORKSPACE_FIXTURE),
+            "{text}: the model received the Workspace contract: {result}"
+        );
+        assert!(result.contains("requested desktop"), "{text}: {result}");
+        chat_reply(call, &mut reply, "请确认目标设备和文件路径。").await;
+    }
+
+    let url = format!("{}/api/desktop-tools", daemon.url);
+    let connect = |token: &str, platform: &str| {
+        client
+            .get(format!("{url}?platform={platform}"))
+            .bearer_auth(token)
+            .send()
+    };
+    let mut mac_peer = ReplyStream::new(connect(&mac, "macos").await.unwrap());
+    let mut windows_peer = ReplyStream::new(connect(&windows, "windows").await.unwrap());
+    let mac_ready = mac_peer.expect("ready").await;
+    let windows_ready = windows_peer.expect("ready").await;
+    let shell = json!({"cwd": "Documents", "command": "find . -name contract.txt"});
+    let file = json!({"path": CONTRACT});
+    let shared = json!({"path": "shared.txt"});
+    let mixed = "在Mac mini上读取 Documents/contract.txt，然后在 Windows 上桌上读取 shared.txt";
+    let mixed_workspace = "在Mac mini上读取Documents/contract.txt，然后读取工作区里的shared.txt";
+    let shared_path =
+        "在Mac mini上读取 Documents/contract.txt，然后在工作区里读取Documents/contract.txt";
+    pair(&daemon, &client, "Windows").await;
+    let mut previous = Value::Null;
+    for (text, selector, desktop_tool, native_tool, arguments, fixture) in [
+        (
+            find,
+            "Mac mini",
+            "desktop_shell",
+            "shell",
+            &shell,
+            "./contract.txt",
+        ),
+        (
+            "在Mac mini上读取合同",
+            "Mac mini",
+            "desktop_read",
+            "read",
+            &file,
+            "Mac mini contract",
+        ),
+        (
+            here,
+            "这台电脑",
+            "desktop_read",
+            "read",
+            &file,
+            "Windows contract",
+        ),
+        (
+            "在 Mac 上读取合同",
+            "Mac",
+            "desktop_read",
+            "read",
+            &file,
+            "Mac mini contract",
+        ),
+        (
+            mixed,
+            "Mac mini",
+            "desktop_read",
+            "read",
+            &file,
+            "Mac mini contract",
+        ),
+        (
+            mixed,
+            WINDOWS,
+            "desktop_read",
+            "read",
+            &shared,
+            "Windows shared file",
+        ),
+        (
+            mixed_workspace,
+            "Mac mini",
+            "desktop_read",
+            "read",
+            &file,
+            "Mac mini contract",
+        ),
+        (
+            "在“Mac mini”上读取合同",
+            "Mac mini",
+            "desktop_read",
+            "read",
+            &file,
+            "Mac mini contract",
+        ),
+    ] {
+        let (peer, ready, target, other, device) = if matches!(selector, "这台电脑" | WINDOWS) {
+            (&mut windows_peer, &windows_ready, &windows, &mac, WINDOWS)
+        } else {
+            (&mut mac_peer, &mac_ready, &mac, &windows, "Mac mini")
+        };
+        let mut reply = ReplyStream::new(send(text).await.unwrap());
+        let mut selected = arguments.clone();
+        selected["device"] = json!(selector);
+        tool(provider.next().await, 2, desktop_tool, selected).await;
+        let request = peer.expect("request").await;
+        assert_eq!(request["name"], native_tool, "{text}");
+        assert_eq!(&request["arguments"], arguments, "{text}");
+        assert_ne!(request["id"], previous, "each call has a fresh approval");
+        previous = request["id"].clone();
+        let result_url = format!(
+            "{url}/{}/{}",
+            ready["session"].as_str().unwrap(),
+            request["id"].as_str().unwrap()
+        );
+        let complete = |text: &str| {
+            client
+                .post(&result_url)
+                .bearer_auth(target)
+                .json(&json!({"status":"completed", "output":[{"type":"text", "text":text}]}))
+                .send()
+        };
+        let approve = |token: &str| {
+            client
+                .post(format!("{result_url}/authorize"))
+                .bearer_auth(token)
+                .send()
+        };
+        assert_eq!(
+            complete("premature result").await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            approve(other).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            approve(target).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            approve(target).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            complete(fixture).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+        let call = provider.next().await;
+        assert_eq!(
+            latest_result(&call),
+            format!("Executed on {device}.\n{fixture}"),
+            "{text}"
+        );
+        if text == mixed_workspace {
+            tool(call, 4, "read", shared.clone()).await;
+            let call = provider.next().await;
+            assert_eq!(latest_result(&call).trim_end(), "shared Workspace fixture");
+            chat_reply(call, &mut reply, "已处理。").await;
+            continue;
+        }
+        chat_reply(call, &mut reply, fixture).await;
+    }
+
+    pair(&daemon, &client, "Mac mini Lab").await;
+    for (text, selector) in [
+        ("在 Mac min 上读取合同", "Mac mini"),
+        ("在 Mac miniLab 上读取合同", "Mac mini"),
+        ("在Mac miniLab上读取合同", "Mac mini"),
+        ("在Mac mini实验室上读取合同", "Mac mini"),
+        ("在 Mac 上读取合同", "Mac mini"),
+        (read, WINDOWS),
+        (
+            "在 Mac mini 上读取 Documents/contract.txt，然后在这台电脑上读取 Documents/contract.txt",
+            "Mac mini",
+        ),
+        (mixed, WINDOWS),
+        (mixed, "Windows"),
+        (shared_path, "Mac mini"),
+    ] {
+        let mut reply = ReplyStream::new(send(text).await.unwrap());
+        let path = if text == mixed && selector == "Windows" {
+            "shared.txt"
+        } else {
+            CONTRACT
+        };
+        tool(
+            provider.next().await,
+            3,
+            "desktop_read",
+            json!({"device": selector, "path": path}),
+        )
+        .await;
+        let call = provider.next().await;
+        assert!(
+            latest_result(&call).contains("Ask in Chat which paired desktop"),
+            "{text}: {}",
+            latest_result(&call)
+        );
+        if text == shared_path {
+            tool(call, 4, "read", file.clone()).await;
+            let call = provider.next().await;
+            assert!(latest_result(&call).contains("requested desktop"));
+            chat_reply(call, &mut reply, "请确认目标设备。").await;
+            continue;
+        }
+        chat_reply(call, &mut reply, "请确认目标设备。").await;
+    }
+
+    for (text, path, expected) in [
+        (
+            "在Mac mini上读取 Documents/contract.txt，然后在工作区里读取shared.txt",
+            "shared.txt",
+            "shared Workspace fixture",
+        ),
+        (
+            "在Mac mini上读取Documents/contract.txt，然后在工作区里读取 Documents/contract.txt",
+            CONTRACT,
+            "requested desktop",
+        ),
+    ] {
+        let mut reply = ReplyStream::new(send(text).await.unwrap());
+        tool(provider.next().await, 4, "read", json!({"path": path})).await;
+        let call = provider.next().await;
+        assert!(latest_result(&call).contains(expected), "{text}");
+        chat_reply(call, &mut reply, "已处理。").await;
+    }
+
+    for text in [
+        "读取工作区里的 Documents/contract.txt",
+        "在 Agent Workspace 上读取 Documents/contract.txt",
+    ] {
+        let mut reply = ReplyStream::new(send(text).await.unwrap());
+        tool(provider.next().await, 4, "read", json!({"path": CONTRACT})).await;
+        let call = provider.next().await;
+        assert_eq!(latest_result(&call).trim_end(), WORKSPACE_FIXTURE, "{text}");
+        chat_reply(call, &mut reply, WORKSPACE_FIXTURE).await;
+    }
     daemon.stop().await;
 }

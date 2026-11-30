@@ -15,6 +15,8 @@ function install(initial: Record<string, unknown> = {}, fetcher: (input: string 
         if (command === "save_attachment") return "/home/test/Downloads/1-report.txt";
         if (command === "open_browser") return;
         if (command === "certificate_untrusted") return true;
+        if (command === "ensure_local_daemon") return { attached: true };
+        if (command === "store_connection") return;
         throw new Error(`Unexpected native command: ${command}`);
       } },
     }),
@@ -23,11 +25,35 @@ function install(initial: Record<string, unknown> = {}, fetcher: (input: string 
   });
   const source = readFileSync(new URL("../src-tauri/src/shell.js", import.meta.url), "utf8");
   vm.runInContext(`(${source})(${JSON.stringify({
-    connection: null, localDaemon: { baseUrl: "http://127.0.0.1:8765", autostart: false },
+    connection: null, localDaemon: { baseUrl: "http://127.0.0.1:8765", autostart: false, paired: false },
     ...initial,
   })})`, context);
   return { shell: context.window.__METHEUS_SHELL__ as Shell, window: context.window, calls };
 }
+
+test("remote connection storage leaves local startup alone", async () => {
+  const { shell, calls } = install();
+  await shell.service.store("https://service.example", "paired-device-fixture");
+  expect(shell.agentDaemon.paired).toBe(false);
+  expect(calls.map(call => call.command)).toEqual(["store_connection"]);
+});
+
+test("checking a saved local pairing does not request initialization", async () => {
+  const { shell, calls } = install({ localDaemon: { baseUrl: "http://127.0.0.1:8765", autostart: true, paired: true } });
+  expect(await shell.agentDaemon.ensure(false)).toEqual({ attached: true });
+  expect(calls).toEqual([{ command: "ensure_local_daemon", args: { initialize: false } }]);
+});
+
+test("startup pairing survives a subscription replaced before the microtask runs", async () => {
+  const pairing = { serviceUrl: "https://service.example", code: "fixture-code" };
+  const { shell } = install({ pairing });
+  const discarded = shell.pairing.onRequest(() => { throw new Error("stale subscription"); });
+  discarded();
+  const received: unknown[] = [];
+  shell.pairing.onRequest(request => received.push(request));
+  await Promise.resolve();
+  expect(received).toEqual([pairing]);
+});
 
 test("native adapter leaves the shell unavailable when Tauri IPC is missing", () => {
   const source = readFileSync(new URL("../src-tauri/src/shell.js", import.meta.url), "utf8");

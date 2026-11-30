@@ -1,6 +1,8 @@
+mod approvals;
 mod deletion;
 mod devices;
 mod events;
+pub(crate) mod mcp;
 mod observations;
 mod recall_index;
 pub(crate) mod scheduled_tasks;
@@ -14,14 +16,15 @@ pub(crate) use tools::{
     ToolOffer, ToolProgress, ToolRetry, ToolStatus,
 };
 
-use std::path::{self, Path};
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use rig_core::providers::openai::OpenAI;
 use rig_ecs::model::Connection as RigConnection;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Serialize;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -37,7 +40,7 @@ use crate::user_memory::{self, CurrentMemory, MemoryWrite, Proposal};
 
 pub(crate) use observations::{OBSERVATION_MESSAGE_OVERHEAD, Observation};
 
-use crate::desktop_tools::Target;
+use crate::desktop_tools::DesktopSource;
 
 #[derive(Serialize)]
 pub(crate) struct Bot {
@@ -97,7 +100,7 @@ pub(crate) enum Admission {
         message_id: i64,
         text: String,
         attachments: Vec<Stored>,
-        desktop: Option<Target>,
+        desktop: Option<DesktopSource>,
         model: RigConnection,
     },
 }
@@ -105,22 +108,19 @@ pub(crate) enum Admission {
 struct Database {
     connection: Connection,
     settings: Settings,
+    pending_approvals: HashMap<Uuid, approvals::Pending>,
 }
 
 #[derive(Clone)]
 pub(crate) struct Store(Arc<Mutex<Database>>, CurrentMemory, watch::Sender<u64>);
 
 impl Store {
-    pub(crate) fn open(path: &Path) -> Result<Self> {
-        let mut connection =
-            Connection::open(path::absolute(path)?).context("open SQLite database")?;
-        // The running Rig world belongs to the process that owns this database lock.
+    pub(crate) fn initialize(connection: &Connection) -> Result<()> {
         connection
             .execute_batch(
-                "PRAGMA locking_mode = EXCLUSIVE;
-                 PRAGMA foreign_keys = ON;
+                "PRAGMA foreign_keys = ON;
                  PRAGMA synchronous = FULL;
-                 BEGIN EXCLUSIVE;
+                 BEGIN IMMEDIATE;
                  CREATE TABLE IF NOT EXISTS bots (
                      id BLOB PRIMARY KEY NOT NULL,
                      name TEXT NOT NULL,
@@ -177,7 +177,7 @@ impl Store {
                      model TEXT NOT NULL
                  );",
             )
-            .context("initialize SQLite database and acquire its daemon lock")?;
+            .context("initialize SQLite database schema")?;
         let has_duties = connection
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('bots') WHERE name = 'duties')",
@@ -190,17 +190,28 @@ impl Store {
                 .execute("ALTER TABLE bots ADD COLUMN duties TEXT", [])
                 .context("add duties to existing Bot profiles")?;
         }
-        deletion::initialize(&connection).context("initialize Conversation deletion")?;
-        events::initialize(&connection).context("initialize Conversation event storage")?;
-        devices::initialize(&connection).context("initialize device pairing storage")?;
-        tools::initialize(&connection).context("recover Conversation tool progress")?;
-        work::initialize(&connection).context("initialize Conversation work storage")?;
-        providers::initialize(&connection).context("initialize provider configurations")?;
-        scheduled_tasks::initialize(&connection).context("initialize Scheduled Tasks")?;
+        deletion::initialize(connection).context("initialize Conversation deletion")?;
+        events::initialize(connection).context("initialize Conversation event storage")?;
+        approvals::initialize(connection).context("recover Bot approval requests")?;
+        devices::initialize(connection).context("initialize device pairing storage")?;
+        tools::initialize(connection).context("recover Conversation tool progress")?;
+        work::initialize(connection).context("initialize Conversation work storage")?;
+        providers::initialize(connection).context("initialize provider configurations")?;
+        mcp::initialize(connection).context("initialize Custom MCP settings")?;
+        scheduled_tasks::initialize(connection).context("initialize Scheduled Tasks")?;
         connection
             .execute_batch("COMMIT")
             .context("commit SQLite schema")?;
-        let settings = Settings::load(&connection)?;
+        Ok(())
+    }
+
+    pub(crate) fn open(path: &Path, master_key: &[u8]) -> Result<Self> {
+        let mut connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .context("open SQLite database")?;
+        Self::initialize(&connection)?;
+        let settings = Settings::load(&connection, master_key)?;
+        mcp::migrate_official_connections(&mut connection, &settings)
+            .context("separate official MCP applications and connections")?;
         work::restart(&mut connection, settings.connection().is_some())
             .context("recover Conversation work")?;
         scheduled_tasks::restart(&mut connection, chrono::Utc::now())
@@ -210,6 +221,7 @@ impl Store {
             Arc::new(Mutex::new(Database {
                 connection,
                 settings,
+                pending_approvals: HashMap::new(),
             })),
             user_memory,
             watch::Sender::new(0),
@@ -345,7 +357,7 @@ impl Store {
         bot: Uuid,
         text: String,
         submissions: Vec<Submission>,
-        desktop: Option<Target>,
+        desktop: Option<DesktopSource>,
         history: History,
     ) -> Result<Admission> {
         let admission = self
@@ -392,10 +404,10 @@ impl Store {
                     )?;
                 }
                 work::admit(&transaction, UserMessageSource { bot, message_id })?;
-                if desktop.is_some() {
+                if let Some(DesktopSource::Paired(sender)) = desktop {
                     transaction.execute(
-                        "INSERT INTO desktop_work (message_id) VALUES (?1)",
-                        [message_id],
+                        "INSERT INTO desktop_work (message_id, sender) VALUES (?1, ?2)",
+                        params![message_id, sender.as_bytes()],
                     )?;
                 }
                 transaction.commit()?;
@@ -441,6 +453,14 @@ impl Store {
         Ok(committed)
     }
 
+    pub(crate) async fn user_message_text(
+        &self,
+        source: UserMessageSource,
+    ) -> Result<Option<String>> {
+        self.run(move |db| Ok(user_message_text(&db.connection, source)?))
+            .await
+    }
+
     pub(crate) fn user_memory(&self) -> &CurrentMemory {
         &self.1
     }
@@ -483,6 +503,18 @@ impl Store {
         })
         .await?
     }
+}
+
+fn user_message_text(
+    db: &Connection,
+    source: UserMessageSource,
+) -> rusqlite::Result<Option<String>> {
+    db.query_row(
+        "SELECT text FROM messages WHERE id = ?1 AND bot_id = ?2 AND role = ?3",
+        params![source.message_id, source.bot.as_bytes(), Role::User as i64],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 fn restore_conversation(

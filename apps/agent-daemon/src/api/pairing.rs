@@ -13,9 +13,9 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures::{StreamExt, stream};
+use metheus_daemon_instance::{Health, SERVICE, health_proof};
 use ring::{
     digest::{self, Digest},
-    hmac,
     rand::{SecureRandom, SystemRandom},
 };
 use serde::{Deserialize, Serialize};
@@ -27,15 +27,13 @@ use super::{ApiError, Daemon, Problem, store_error};
 use crate::store::{Device, Store};
 
 const PAIRING_TTL_SECS: u64 = 600;
-const DISABLED: ApiError = ApiError(
-    StatusCode::UNAUTHORIZED,
-    Problem::new("pairing_unavailable", "device pairing is disabled"),
-);
 
 #[derive(Clone)]
 pub(super) struct Pairing {
     store: Store,
-    operator: Option<Digest>,
+    operator: Digest,
+    instance_id: Uuid,
+    listener_port: u16,
     sessions: Arc<Mutex<HashMap<Uuid, watch::Sender<()>>>>,
 }
 
@@ -51,10 +49,12 @@ pub(super) enum Access {
 }
 
 impl Pairing {
-    pub(super) fn new(store: Store, operator: Option<Digest>) -> Self {
+    pub(super) fn new(store: Store, operator: Digest, instance_id: Uuid, listener_port: u16) -> Self {
         Self {
             store,
             operator,
+            instance_id,
+            listener_port,
             sessions: Arc::default(),
         }
     }
@@ -85,18 +85,13 @@ async fn authorize(
     mut request: Request,
     next: Next,
 ) -> Response {
-    if pairing.operator.is_none() && matches!(access, Access::Conversation) {
-        return next.run(request).await;
-    }
     if let Some(provided) = bearer(request.headers()) {
         if !matches!(access, Access::Device)
-            && pairing
-                .operator
-                .is_some_and(|expected| bool::from(expected.as_ref().ct_eq(provided.as_ref())))
+            && bool::from(pairing.operator.as_ref().ct_eq(provided.as_ref()))
         {
             return uncached(next.run(request).await);
         }
-        if pairing.operator.is_some() && !matches!(access, Access::Operator) {
+        if !matches!(access, Access::Operator) {
             let mut sessions = pairing.sessions.lock().await;
             match pairing.store.authenticate_device(provided).await {
                 Ok(Some(device)) => {
@@ -181,27 +176,14 @@ struct HealthQuery {
     challenge: Option<String>,
 }
 
-#[derive(Serialize)]
-struct Health {
-    service: &'static str,
-    proof: Option<String>,
-}
-
 async fn health(State(daemon): State<Daemon>, Query(query): Query<HealthQuery>) -> Json<Health> {
-    let proof = query
-        .challenge
-        .zip(daemon.pairing.operator)
-        .filter(|(challenge, _)| {
-            challenge.len() == 64 && challenge.bytes().all(|byte| byte.is_ascii_hexdigit())
-        })
-        .map(|(challenge, key)| {
-            let key = hmac::Key::new(hmac::HMAC_SHA256, key.as_ref());
-            URL_SAFE_NO_PAD.encode(hmac::sign(&key, challenge.as_bytes()))
-        });
+    let instance_id = daemon.pairing.instance_id;
     Json(Health {
-        // Older desktop clients check this protocol value before attaching.
-        service: "omarchy-agent-daemon",
-        proof,
+        service: SERVICE.into(),
+        instance_id,
+        proof: query.challenge.as_deref().and_then(|challenge| {
+            health_proof(daemon.pairing.operator, instance_id, daemon.pairing.listener_port, challenge)
+        }),
     })
 }
 
@@ -257,9 +239,6 @@ async fn exchange(
     State(daemon): State<Daemon>,
     Json(input): Json<Exchange>,
 ) -> Result<Json<Paired>, ApiError> {
-    if daemon.pairing.operator.is_none() {
-        return Err(DISABLED);
-    }
     let token = secret::<32>()?;
     let device = daemon
         .store

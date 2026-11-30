@@ -3812,10 +3812,12 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "dirs",
- "getrandom 0.3.4",
  "gio",
- "hmac",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "keyring",
+ "metheus-daemon-instance",
  "metheus-logging",
  "reqwest",
  "rig-core",
@@ -3826,7 +3828,6 @@ dependencies = [
  "security-framework 3.7.0",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "tauri",
  "tauri-build",
  "tauri-plugin-deep-link",
@@ -3856,6 +3857,7 @@ dependencies = [
  "fastembed",
  "futures",
  "image",
+ "metheus-daemon-instance",
  "metheus-logging",
  "ort",
  "rayon",
@@ -3874,10 +3876,29 @@ dependencies = [
  "subtle",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tokio-stream",
  "tracing",
  "url",
  "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "metheus-daemon-instance"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "dirs",
+ "ring",
+ "rusqlite",
+ "same-file",
+ "serde",
+ "toml 1.2.3+spec-1.1.0",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

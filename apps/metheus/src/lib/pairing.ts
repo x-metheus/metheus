@@ -31,7 +31,7 @@ function publish(next: ConnectionState): void {
   for (const listener of listeners) listener();
 }
 
-export async function pairService({ serviceUrl, code }: PairingRequest): Promise<void> {
+export async function pairService({ serviceUrl, code, localInstanceId }: PairingRequest): Promise<void> {
   if (connectionState().pending) return;
   publish({ paired: false, pending: true, serviceUrl });
   try {
@@ -42,8 +42,10 @@ export async function pairService({ serviceUrl, code }: PairingRequest): Promise
     if (!/^https?:$/.test(address.protocol) || address.username || address.password || address.pathname !== "/" || address.search || address.hash) {
       throw new Error("Enter an HTTP or HTTPS Service address without a path or credentials.");
     }
-    const loopback = address.hostname === "localhost" || address.hostname === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(address.hostname);
-    if (address.protocol === "http:" && !loopback) throw new Error("Use HTTPS or a loopback HTTP address through an SSH tunnel.");
+    if (address.protocol === "http:") {
+      await getShell().agentDaemon.pair(address.origin, code.trim(), localInstanceId);
+      return;
+    }
     const response = await serviceFetch(`${address.origin}/api/pairing/exchange`, {
       method: "POST",
       redirect: "error",
@@ -62,7 +64,8 @@ export async function pairService({ serviceUrl, code }: PairingRequest): Promise
     });
     publish({ paired: true, pending: false, serviceUrl: address.origin });
   } catch (error) {
-    publish({ paired: false, pending: false, serviceUrl, message: error instanceof Error ? error.message : "Pairing failed." });
+    const message = error instanceof Error ? error.message : typeof error === "string" ? error : "Pairing failed.";
+    publish({ paired: false, pending: false, serviceUrl, message });
   }
 }
 

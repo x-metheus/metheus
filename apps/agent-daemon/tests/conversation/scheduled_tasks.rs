@@ -1,3 +1,7 @@
+#[cfg(unix)]
+#[path = "backup_restore.rs"]
+mod backup_restore;
+
 use chrono::{DateTime, Datelike, Duration as Span, Utc};
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
@@ -116,7 +120,7 @@ async fn scheduled_task_restores_at_deadline_and_publishes_one_final_report_duri
     const FINAL: &str = "The parcel arrived at the north depot.";
     const NEW_MODEL: &str = "new-model";
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("scheduled.sqlite3");
+    let db = directory.path().join("scheduled/data/metheus.sqlite3");
     provision_settings(&db);
     let client = http_client();
     let mut provider = Provider::start().await;
@@ -250,7 +254,7 @@ async fn a_run_admitted_after_a_switch_uses_the_new_model_even_during_older_chat
     const REQUEST: &str = "Schedule a parcel check in four seconds in Etc/UTC.";
     const NEW_MODEL: &str = "new-run-model";
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("scheduled.sqlite3");
+    let db = directory.path().join("scheduled/data/metheus.sqlite3");
     provision_settings(&db);
     let client = http_client();
     let mut provider = Provider::start().await;
@@ -309,7 +313,7 @@ async fn scheduled_tasks_validate_zone_edit_and_cancel_in_chat_and_protocol() {
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
-    let daemon = Daemon::start(&directory.path().join("plans.sqlite3"), &provider).await;
+    let daemon = Daemon::start(&directory.path().join("plans/data/metheus.sqlite3"), &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let request = "Run the parcel check in the future.";
@@ -438,7 +442,7 @@ async fn a_failed_scheduled_run_publishes_its_reason_and_leaves_the_list() {
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
-    let daemon = Daemon::start(&directory.path().join("failure.sqlite3"), &provider).await;
+    let daemon = Daemon::start(&directory.path().join("failure/data/metheus.sqlite3"), &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let request = "Schedule the parcel check in three seconds in Etc/UTC.";
@@ -475,7 +479,7 @@ async fn scheduled_subagent_retry_survives_one_time_plan_removal_and_daemon_rest
     use super::subagent_retry::{confirm, offer};
 
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("retry.sqlite3");
+    let db = directory.path().join("retry/data/metheus.sqlite3");
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;
@@ -559,7 +563,7 @@ async fn scheduled_subagent_retry_survives_one_time_plan_removal_and_daemon_rest
 #[tokio::test]
 async fn scheduled_tasks_expire_offline_and_running_work_is_interrupted_on_restart() {
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("restart.sqlite3");
+    let db = directory.path().join("restart/data/metheus.sqlite3");
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;
@@ -626,7 +630,7 @@ async fn recurring_retry_keeps_failed_brief_after_the_plan_is_edited() {
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
-    let daemon = Daemon::start(&directory.path().join("recurring-retry.sqlite3"), &provider).await;
+    let daemon = Daemon::start(&directory.path().join("recurring-retry/data/metheus.sqlite3"), &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let request = "Check the parcel every five seconds.";
@@ -678,7 +682,7 @@ async fn recurring_scheduled_task_can_edit_calendar_rules_and_keeps_its_zone() {
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
-    let daemon = Daemon::start(&directory.path().join("calendar.sqlite3"), &provider).await;
+    let daemon = Daemon::start(&directory.path().join("calendar/data/metheus.sqlite3"), &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let request = "Check parcels daily at noon in America/New_York.";
@@ -770,7 +774,7 @@ async fn recurring_scheduled_task_edits_future_runs_and_toggles_from_chat_and_dr
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
-    let daemon = Daemon::start(&directory.path().join("toggle.sqlite3"), &provider).await;
+    let daemon = Daemon::start(&directory.path().join("toggle/data/metheus.sqlite3"), &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut events = daemon.events(&client, id, 0).await;
@@ -931,7 +935,7 @@ async fn chat_controls_target_one_scheduled_run_and_leave_the_next_occurrence_en
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
-    let daemon = Daemon::start(&directory.path().join("run-controls.sqlite3"), &provider).await;
+    let daemon = Daemon::start(&directory.path().join("run-controls/data/metheus.sqlite3"), &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let request = "Schedule an Alder check every eight seconds in Etc/UTC.";
@@ -1146,7 +1150,7 @@ async fn chat_controls_target_one_scheduled_run_and_leave_the_next_occurrence_en
 async fn recurring_scheduled_task_skips_overlap_and_downtime_then_runs_once_after_restart() {
     const STEP: i64 = 3000;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("recurring-restart.sqlite3");
+    let db = directory.path().join("recurring-restart/data/metheus.sqlite3");
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;

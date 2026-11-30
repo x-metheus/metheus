@@ -4,7 +4,7 @@ use super::{Daemon, Provider, ProviderCall, ReplyStream, bot_id, chat_reply, htt
 async fn user_memory_is_shared_across_bots_and_survives_restart() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("memory.sqlite3");
+    let db = directory.path().join("memory/data/metheus.sqlite3");
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
     let writer = daemon.create(&client).await;
@@ -45,7 +45,7 @@ async fn user_memory_inspection_cites_the_current_source_across_bots() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let daemon = Daemon::start(&directory.path().join("memory.sqlite3"), &provider).await;
+    let daemon = Daemon::start(&directory.path().join("memory/data/metheus.sqlite3"), &provider).await;
     let writer = daemon.create(&client).await;
     let reader = daemon.create(&client).await;
     let writer = bot_id(&writer);
@@ -112,7 +112,7 @@ async fn user_memory_inspection_cites_the_current_source_across_bots() {
 async fn user_memory_forgetting_survives_delayed_writes_and_restart() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("memory.sqlite3");
+    let db = directory.path().join("memory/data/metheus.sqlite3");
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
     let writer = daemon.create(&client).await;
@@ -237,7 +237,7 @@ async fn user_memory_verifies_authored_evidence_and_treats_defaults_as_defaults(
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let daemon = Daemon::start(&directory.path().join("memory.sqlite3"), &provider).await;
+    let daemon = Daemon::start(&directory.path().join("memory/data/metheus.sqlite3"), &provider).await;
     let writer = daemon.create(&client).await;
     let reader = daemon.create(&client).await;
     let writer = bot_id(&writer);
@@ -356,7 +356,7 @@ async fn user_memory_uses_committed_order_when_older_tools_finish_later() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let daemon = Daemon::start(&directory.path().join("memory.sqlite3"), &provider).await;
+    let daemon = Daemon::start(&directory.path().join("memory/data/metheus.sqlite3"), &provider).await;
     let first = daemon.create(&client).await;
     let second = daemon.create(&client).await;
     let first = bot_id(&first);
@@ -391,18 +391,14 @@ async fn user_memory_uses_committed_order_when_older_tools_finish_later() {
 async fn user_memory_source_order_survives_existing_history_and_deletion() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("memory.sqlite3");
+    let db = directory.path().join("memory/data/metheus.sqlite3");
+    super::provision_settings(&db);
     let legacy_bot = uuid::Uuid::new_v4();
     {
         let legacy = rusqlite::Connection::open(&db).unwrap();
-        legacy.execute_batch(
-            "CREATE TABLE bots (id BLOB PRIMARY KEY NOT NULL, name TEXT NOT NULL);
-             CREATE TABLE messages (id INTEGER PRIMARY KEY, bot_id BLOB NOT NULL REFERENCES bots(id),
-                 role INTEGER NOT NULL CHECK (role IN (0, 1)), text TEXT NOT NULL);"
-        ).unwrap();
         legacy
             .execute(
-                "INSERT INTO bots VALUES (?1, 'Legacy Bot')",
+                "INSERT INTO bots (id, name) VALUES (?1, 'Legacy Bot')",
                 [legacy_bot.as_bytes()],
             )
             .unwrap();
@@ -491,7 +487,7 @@ async fn a_shared_turn_verifies_memory_against_the_input_delivered_to_its_model_
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let daemon = Daemon::start(&directory.path().join("memory.sqlite3"), &provider).await;
+    let daemon = Daemon::start(&directory.path().join("memory/data/metheus.sqlite3"), &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let (earlier, later) = ("Please call me Cedar.", "Please call me Indigo.");

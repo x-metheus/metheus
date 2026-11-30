@@ -117,11 +117,6 @@ impl From<Error> for ApiError {
         let (status, code, message) = match error {
             Error::Storage(error) => return settings_storage_error(&error),
             Error::ConfirmationRequired => return SWITCH_CONFIRMATION_REQUIRED,
-            Error::ReadOnly => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "settings_read_only",
-                "the daemon requires a master key file to save Settings or use a stored credential",
-            ),
             Error::NotFound => (
                 StatusCode::NOT_FOUND,
                 "provider_configuration_not_found",

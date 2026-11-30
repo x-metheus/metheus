@@ -1,18 +1,23 @@
 //! Native consent, execution, and lifetime for the paired desktop connection.
 
 mod executor;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use reqwest::{Client, Response, StatusCode};
-use rig_core::tool::ToolOutput;
+use http_body_util::BodyExt;
+use hyper::body::{Bytes, Incoming};
+use hyper::{header, Method, StatusCode};
+use reqwest::Client;
+use rig_core::tool::{ToolErrorKind, ToolOutput};
 use rig_tools::Seen;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{
     DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
 };
@@ -21,13 +26,16 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use self::executor::Name;
-use crate::{Connection, ShellState};
+use crate::agent_daemon::LocalDaemon;
+use crate::Connection;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const MAX_EVENT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_APPROVAL_BYTES: usize = 4096;
 const UNAVAILABLE: &str = "The paired desktop tool connection is unavailable.";
+const CHANNEL_PATH: &str = "/api/desktop-tools";
 
 #[derive(Default)]
 pub(super) struct DesktopTools {
@@ -39,6 +47,38 @@ struct Running {
     task: tauri::async_runtime::JoinHandle<()>,
 }
 impl DesktopTools {
+    pub(super) fn start(&self, app: AppHandle, connection: Connection) {
+        let (stop, mut stopped) = watch::channel(());
+        let task = tauri::async_runtime::spawn(async move {
+            let Ok(client) = client() else {
+                return;
+            };
+            let approval = Arc::new(tokio::sync::Mutex::new(()));
+            let local = app.state::<LocalDaemon>();
+            loop {
+                let connected = tokio::select! {
+                    biased;
+                    _ = stopped.changed() => break,
+                    result = Peer::connect(&client, &local, &connection, &approval) => result,
+                };
+                match connected {
+                    Ok((peer, events)) => peer.run(events, app.clone(), stopped.clone()).await,
+                    Err(ConnectError::Unauthorized) => break,
+                    Err(ConnectError::Unavailable) => {}
+                }
+                tokio::select! {
+                    biased;
+                    _ = stopped.changed() => break,
+                    _ = tokio::time::sleep(RECONNECT_DELAY) => {}
+                }
+            }
+        });
+        *self
+            .running
+            .lock()
+            .expect("desktop connection lock poisoned") = Some(Running { stop, task });
+    }
+
     pub(super) fn stop(&self) {
         let running = self
             .running
@@ -50,93 +90,6 @@ impl DesktopTools {
             let _ = tauri::async_runtime::block_on(running.task);
         }
     }
-}
-
-#[derive(Serialize)]
-pub(super) struct DesktopSelection {
-    session: Uuid,
-    name: String,
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(super) enum SelectionKind {
-    Directory,
-    File,
-}
-
-#[tauri::command]
-pub(super) async fn choose_desktop_path(
-    window: WebviewWindow,
-    shell: State<'_, ShellState>,
-    desktop: State<'_, DesktopTools>,
-    kind: SelectionKind,
-) -> Result<Option<DesktopSelection>, String> {
-    let connection = shell
-        .connection
-        .as_ref()
-        .ok_or("Pair this desktop before choosing a working directory.")?;
-    let (pick, selected) = oneshot::channel();
-    let picker = window.dialog().file().set_parent(&window);
-    let receive = move |path| {
-        let _ = pick.send(path);
-    };
-    match kind {
-        SelectionKind::Directory => picker
-            .set_title("Choose a desktop working directory")
-            .pick_folder(receive),
-        SelectionKind::File => picker.set_title("Choose a desktop file").pick_file(receive),
-    }
-    let Some(path) = selected.await.map_err(|_| "The desktop picker closed.")? else {
-        return Ok(None);
-    };
-    let path = path
-        .into_path()
-        .ok()
-        .and_then(|path| path.canonicalize().ok())
-        .ok_or("The selected desktop path is unavailable.")?;
-    let (directory, file) = match kind {
-        SelectionKind::Directory if path.is_dir() => (path.as_path(), None),
-        SelectionKind::File if path.is_file() => (
-            path.parent()
-                .ok_or("The selected desktop file has no parent directory.")?,
-            Some(
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .ok_or("The selected file needs a UTF-8 name.")?,
-            ),
-        ),
-        _ => return Err("The selected desktop path is unavailable.".into()),
-    };
-    let (peer, events) = Peer::connect(connection, file).await?;
-    let selection = DesktopSelection {
-        session: peer.ready.session,
-        name: file.map(str::to_owned).unwrap_or_else(|| {
-            directory
-                .file_name()
-                .unwrap_or(directory.as_os_str())
-                .to_string_lossy()
-                .into_owned()
-        }),
-    };
-    let (stop, stopped) = watch::channel(());
-    let task = tauri::async_runtime::spawn(peer.run(
-        events,
-        directory.into(),
-        file.map(Arc::from),
-        window.app_handle().clone(),
-        stopped,
-    ));
-    let previous = desktop
-        .running
-        .lock()
-        .expect("desktop connection lock poisoned")
-        .replace(Running { stop, task });
-    if let Some(previous) = previous {
-        drop(previous.stop);
-        let _ = previous.task.await;
-    }
-    Ok(Some(selection))
 }
 
 #[derive(Deserialize)]
@@ -162,76 +115,76 @@ struct Cancel {
 enum Execution {
     Completed { output: ToolOutput },
     Denied,
+    Refused { message: String },
     Failed { message: String },
 }
 
 struct Peer {
     client: Client,
-    url: String,
+    session_path: String,
     connection: Connection,
     ready: Ready,
     approval: Arc<tokio::sync::Mutex<()>>,
+    seen: Mutex<HashMap<PathBuf, Seen>>,
+}
+
+enum ConnectError {
+    Unauthorized,
+    Unavailable,
 }
 
 impl Peer {
     async fn connect(
+        client: &Client,
+        local: &LocalDaemon,
         connection: &Connection,
-        file: Option<&str>,
-    ) -> Result<(Self, Events), String> {
-        let client = client().map_err(|_| UNAVAILABLE)?;
-        let url = format!("{}/api/desktop-tools", connection.base_url);
+        approval: &Arc<tokio::sync::Mutex<()>>,
+    ) -> Result<(Self, Events), ConnectError> {
+        let path = if matches!(std::env::consts::OS, "linux" | "macos" | "windows") {
+            format!("{CHANNEL_PATH}?platform={}", std::env::consts::OS)
+        } else {
+            CHANNEL_PATH.into()
+        };
         let (ready, events) = tokio::time::timeout(CONNECT_TIMEOUT, async {
-            let mut endpoint = url::Url::parse(&url).ok()?;
-            if let Some(file) = file {
-                endpoint.query_pairs_mut().append_pair("file", file);
+            let response = send(client, local, connection, Method::GET, &path, None).await?;
+            let status = response.status();
+            if status == StatusCode::UNAUTHORIZED {
+                return Err(ConnectError::Unauthorized);
             }
-            let response = client
-                .get(endpoint)
-                .bearer_auth(&connection.token)
-                .send()
-                .await
-                .ok()?
-                .error_for_status()
-                .ok()?;
+            if !status.is_success() {
+                return Err(ConnectError::Unavailable);
+            }
             let mut events = Events {
                 response,
                 buffer: Vec::new(),
             };
-            let (name, data) = events.next().await?;
+            let (name, data) = events.next().await.ok_or(ConnectError::Unavailable)?;
             if name != "ready" {
-                return None;
+                return Err(ConnectError::Unavailable);
             }
-            Some((serde_json::from_str::<Ready>(&data).ok()?, events))
+            let ready =
+                serde_json::from_str::<Ready>(&data).map_err(|_| ConnectError::Unavailable)?;
+            Ok((ready, events))
         })
         .await
-        .ok()
-        .flatten()
-        .ok_or(UNAVAILABLE)?;
-        let url = format!("{url}/{}", ready.session);
+        .map_err(|_| ConnectError::Unavailable)??;
         Ok((
             Self {
-                client,
-                url,
+                client: client.clone(),
+                session_path: format!("{CHANNEL_PATH}/{}", ready.session),
                 connection: connection.clone(),
                 ready,
-                approval: Arc::default(),
+                approval: approval.clone(),
+                seen: Mutex::default(),
             },
             events,
         ))
     }
 
-    async fn run(
-        self,
-        mut events: Events,
-        directory: Arc<Path>,
-        file: Option<Arc<str>>,
-        app: AppHandle,
-        mut stopped: watch::Receiver<()>,
-    ) {
+    async fn run(self, mut events: Events, app: AppHandle, mut stopped: watch::Receiver<()>) {
         let peer = Arc::new(self);
         let mut jobs = JoinSet::new();
         let mut requests: HashMap<_, tokio::task::AbortHandle> = HashMap::new();
-        let seen = Seen::default();
         loop {
             tokio::select! {
                 biased;
@@ -253,12 +206,10 @@ impl Peer {
                             let Ok(request) = serde_json::from_str::<Request>(&data) else { break; };
                             if requests.contains_key(&request.id) || requests.len() >= 16 { break; }
                             let id = request.id;
-                            let (peer, directory, file, app, seen) = (peer.clone(), directory.clone(), file.clone(), app.clone(), seen.clone());
+                            let (peer, app) = (peer.clone(), app.clone());
                             let job = jobs.spawn(async move {
-                                let result = peer.execute(request, directory, file.as_deref(), app, seen).await;
-                                peer.client.post(format!("{}/{id}", peer.url))
-                                    .bearer_auth(&peer.connection.token).timeout(CONNECT_TIMEOUT).json(&result).send().await
-                                    .is_ok_and(|response| matches!(response.status(), StatusCode::NO_CONTENT | StatusCode::NOT_FOUND))
+                                let result = peer.execute(request, &app).await;
+                                peer.submit(&app.state::<LocalDaemon>(), id, &result).await
                             });
                             requests.insert(id, job);
                         }
@@ -274,42 +225,69 @@ impl Peer {
         }
         jobs.shutdown().await;
         drop(events);
-        let _ = peer
-            .client
-            .delete(&peer.url)
-            .bearer_auth(&peer.connection.token)
-            .timeout(CONNECT_TIMEOUT)
-            .send()
+        peer.disconnect(&app.state::<LocalDaemon>()).await;
+    }
+
+    async fn authorize(&self, local: &LocalDaemon, id: Uuid) -> bool {
+        let path = format!("{}/{id}/authorize", self.session_path);
+        self.update(local, Method::POST, &path, None).await == Some(StatusCode::NO_CONTENT)
+    }
+
+    async fn submit(&self, local: &LocalDaemon, id: Uuid, result: &Execution) -> bool {
+        let path = format!("{}/{id}", self.session_path);
+        matches!(
+            self.update(local, Method::POST, &path, Some(result)).await,
+            Some(StatusCode::NO_CONTENT | StatusCode::NOT_FOUND)
+        )
+    }
+
+    async fn disconnect(&self, local: &LocalDaemon) {
+        let _ = self
+            .update(local, Method::DELETE, &self.session_path, None)
             .await;
     }
 
-    async fn execute(
+    async fn update(
         &self,
-        request: Request,
-        directory: Arc<Path>,
-        file: Option<&str>,
-        app: AppHandle,
-        seen: Seen,
-    ) -> Execution {
-        let failed = |message: &str| Execution::Failed {
+        local: &LocalDaemon,
+        method: Method,
+        path: &str,
+        result: Option<&Execution>,
+    ) -> Option<StatusCode> {
+        tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            send(&self.client, local, &self.connection, method, path, result),
+        )
+        .await
+        .ok()?
+        .ok()
+        .map(|response| response.status())
+    }
+
+    async fn execute(&self, request: Request, app: &AppHandle) -> Execution {
+        let refused = |message: &str| Execution::Refused {
             message: message.into(),
         };
-        let operation = match request.name.decode(&request.arguments, file) {
+        let operation = match request.name.decode(&request.arguments) {
             Ok(operation) => operation,
-            Err(error) => return failed(error),
+            Err(error) => return refused(error),
         };
         let arguments =
             serde_json::to_string_pretty(&request.arguments).expect("serialize tool arguments");
         if arguments.len() > MAX_APPROVAL_BYTES {
-            return failed(
+            return refused(
                 "The desktop tool arguments are too long to review. Request a smaller operation.",
             );
         }
+        let operation = match operation.resolve().await {
+            Ok(operation) => operation,
+            Err(error) => return refused(&error.to_string()),
+        };
         let dialog = format!(
-            "Paired device: {}\nAgent Daemon: {}\nWorking directory: {:?}\n\n{}\n{}{}",
+            "Paired device: {}\nAgent Daemon: {}\nRequested scope: {:?}\n\n{}\n{}{}",
             self.ready.device,
             self.connection.base_url,
-            directory,
+            operation.scope(),
             request.name.label(),
             arguments,
             if matches!(request.name, Name::Shell) {
@@ -340,19 +318,97 @@ impl Peer {
         if approved.await != Ok(true) {
             return Execution::Denied;
         }
-        let accepted = self
-            .client
-            .post(format!("{}/{}/authorize", self.url, request.id))
-            .bearer_auth(&self.connection.token)
-            .timeout(CONNECT_TIMEOUT)
-            .send()
-            .await;
-        if !accepted.is_ok_and(|response| response.status() == StatusCode::NO_CONTENT) {
-            return failed(UNAVAILABLE);
+        if !self
+            .authorize(&app.state::<LocalDaemon>(), request.id)
+            .await
+        {
+            return refused(UNAVAILABLE);
         }
-        match operation.execute(directory, seen).await {
+        match operation.execute(&self.seen).await {
             Ok(output) => Execution::Completed { output },
-            Err(error) => failed(&error.to_string()),
+            Err(error) if error.kind() == ToolErrorKind::PermissionDenied => {
+                refused(&error.to_string())
+            }
+            Err(error) => Execution::Failed {
+                message: error.to_string(),
+            },
+        }
+    }
+}
+
+async fn send(
+    client: &Client,
+    local: &LocalDaemon,
+    connection: &Connection,
+    method: Method,
+    path: &str,
+    result: Option<&Execution>,
+) -> Result<Response, ConnectError> {
+    if let Some(id) = connection.local_instance_id {
+        // A new local socket must prove ownership before it can carry the device bearer.
+        let mut session = local
+            .connect_saved_listener(id, &connection.base_url)
+            .await
+            .map_err(|_| ConnectError::Unavailable)?;
+        let mut authorization =
+            header::HeaderValue::from_str(&format!("Bearer {}", connection.token))
+                .map_err(|_| ConnectError::Unavailable)?;
+        authorization.set_sensitive(true);
+        let mut request = hyper::Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, authorization);
+        let mut body = Bytes::new();
+        if let Some(result) = result {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+            body = serde_json::to_vec(result)
+                .map_err(|_| ConnectError::Unavailable)?
+                .into();
+        }
+        return session
+            .send(request, body)
+            .await
+            .map(Response::Local)
+            .map_err(|_| ConnectError::Unavailable);
+    }
+
+    let mut request = client
+        .request(method, format!("{}{path}", connection.base_url))
+        .bearer_auth(&connection.token);
+    if let Some(result) = result {
+        request = request.json(result);
+    }
+    request
+        .send()
+        .await
+        .map(Response::Remote)
+        .map_err(|_| ConnectError::Unavailable)
+}
+
+enum Response {
+    Local(hyper::Response<Incoming>),
+    Remote(reqwest::Response),
+}
+
+impl Response {
+    fn status(&self) -> StatusCode {
+        match self {
+            Self::Local(response) => response.status(),
+            Self::Remote(response) => response.status(),
+        }
+    }
+
+    async fn chunk(&mut self) -> Option<Bytes> {
+        match self {
+            Self::Local(response) => {
+                while let Some(frame) = response.body_mut().frame().await {
+                    if let Ok(bytes) = frame.ok()?.into_data() {
+                        return Some(bytes);
+                    }
+                }
+                None
+            }
+            Self::Remote(response) => response.chunk().await.ok()?,
         }
     }
 }
@@ -377,7 +433,7 @@ impl Events {
                 let data = frame.lines().find_map(|line| line.strip_prefix("data: "))?;
                 return Some((name.into(), data.into()));
             }
-            let chunk = self.response.chunk().await.ok()??;
+            let chunk = self.response.chunk().await?;
             if self.buffer.len() + chunk.len() > MAX_EVENT_BYTES {
                 return None;
             }
@@ -397,6 +453,7 @@ fn client() -> Result<Client, Box<dyn std::error::Error + Send + Sync>> {
     .with_no_client_auth();
     Ok(Client::builder()
         .tls_backend_preconfigured(tls)
+        .https_only(true)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
