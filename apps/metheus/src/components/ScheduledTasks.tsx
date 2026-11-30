@@ -23,9 +23,9 @@ export function ScheduledTasks({ baseUrl, botId, close }: {
         return;
       }
       try {
-        await agentDaemon.cancelScheduledTask(botId, id);
+        await agentDaemon.deleteScheduledTask(botId, id);
       } catch (cause) {
-        // A Run can settle after the drawer renders its cancel button.
+        // The task can disappear after the drawer renders its controls.
         if (!(cause instanceof DaemonError && cause.status === 404)) throw cause;
       }
     },
@@ -45,30 +45,47 @@ export function ScheduledTasks({ baseUrl, botId, close }: {
         <AlertDescription>{plans.isError ? "Could not load Scheduled Tasks." : "Could not update the Scheduled Task."}</AlertDescription>
       </Alert>}
       {plans.isError && <Button size="sm" variant="outline" onClick={() => void plans.refetch()}>Try again</Button>}
-      {plans.data?.length === 0 && <p className="text-sm text-muted-foreground">No scheduled tasks. Ask this Bot in chat to run a task later.</p>}
+      {plans.data?.length === 0 && <p className="text-sm text-muted-foreground">No scheduled tasks. Ask this Bot in chat to schedule work.</p>}
       {!!plans.data?.length && <ul className="flex flex-col gap-3">
-        {plans.data.map(plan => <li key={plan.id} className="flex flex-col items-start gap-1 rounded-md border p-3">
-          <h3 className="w-full wrap-break-word text-sm font-medium">{plan.name}</h3>
-          {plan.recurrence && <p className="text-xs text-muted-foreground">{formatRecurrence(plan.recurrence)}</p>}
-          {plan.running && <p className="text-xs text-muted-foreground">Running</p>}
-          {plan.nextOccurrence === null ? <p className="text-xs text-muted-foreground">{plan.timeZone}</p> : <>
-            {(!plan.running || plan.recurrence) && <p className="text-xs text-muted-foreground">Next occurrence</p>}
-            <TaskTime occurrence={plan.nextOccurrence} zone={plan.timeZone} />
-          </>}
-          {plan.recurrence ? <div className="mt-2 flex w-full items-center justify-between gap-2">
-            <label className="text-xs" htmlFor={`schedule-${plan.id}`}>{plan.enabled ? "Enabled" : "Disabled"}</label>
-            <Switch size="sm" id={`schedule-${plan.id}`} aria-label={`Enable ${plan.name}`}
-              checked={plan.enabled === true} disabled={update.isPending}
-              onCheckedChange={enabled => update.mutate({ id: plan.id, enabled })} />
-          </div> : <Button size="sm" variant="outline" className="mt-2" aria-label={`Cancel ${plan.name}`}
-            disabled={update.isPending} onClick={() => update.mutate({ id: plan.id })}>
-            {update.isPending && update.variables.id === plan.id && <Spinner data-icon="inline-start" />}
-            Cancel
-          </Button>}
-        </li>)}
+        {plans.data.map(plan => {
+          const ongoing = Boolean(plan.recurrence || plan.trigger);
+          const removeLabel = ongoing ? "Delete" : "Cancel";
+          return <li key={plan.id} className="flex flex-col items-start gap-1 rounded-md border p-3">
+            <h3 className="w-full wrap-break-word text-sm font-medium">{plan.name}</h3>
+            <TriggerDetails plan={plan} />
+            {plan.running && <p className="text-xs text-muted-foreground">Running</p>}
+            {ongoing && <div className="mt-2 flex w-full items-center justify-between gap-2">
+              <label className="text-xs" htmlFor={`schedule-${plan.id}`}>{plan.enabled ? "Enabled" : "Disabled"}</label>
+              <Switch size="sm" id={`schedule-${plan.id}`} aria-label={`Enable ${plan.name}`}
+                checked={plan.enabled === true} disabled={update.isPending}
+                onCheckedChange={enabled => update.mutate({ id: plan.id, enabled })} />
+            </div>}
+            <Button size="sm" variant="outline" className="mt-2" aria-label={`${removeLabel} ${plan.name}`}
+              disabled={update.isPending} onClick={() => update.mutate({ id: plan.id })}>
+              {update.isPending && update.variables.id === plan.id && update.variables.enabled === undefined &&
+                <Spinner data-icon="inline-start" />}
+              {removeLabel}
+            </Button>
+          </li>;
+        })}
       </ul>}
     </div>
   </aside>;
+}
+
+function TriggerDetails({ plan }: { plan: ScheduledTask }) {
+  if (plan.trigger?.kind === "file_change") {
+    return <p className="w-full wrap-break-word text-xs text-muted-foreground">
+      When a workspace file changes<br /><span className="font-mono">{plan.trigger.path}</span>
+    </p>;
+  }
+  return <>
+    {plan.recurrence && <p className="text-xs text-muted-foreground">{formatRecurrence(plan.recurrence)}</p>}
+    {plan.timeZone && (plan.nextOccurrence === null ? <p className="text-xs text-muted-foreground">{plan.timeZone}</p> : <>
+      {(!plan.running || plan.recurrence) && <p className="text-xs text-muted-foreground">Next occurrence</p>}
+      <TaskTime occurrence={plan.nextOccurrence} zone={plan.timeZone} />
+    </>)}
+  </>;
 }
 
 const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];

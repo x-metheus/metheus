@@ -9,9 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
-use cap_std::ambient_authority;
-use cap_std::fs::{Dir, OpenOptions};
+use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::fs::OpenOptions;
 use ring::digest::{SHA256, digest};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -24,6 +23,7 @@ use crate::agent::execution_permissions::ExecutionScope;
 use crate::approvals::{self, Event, Status};
 use crate::host_tools::READ;
 use crate::store::{Store, scheduled_tasks::prechecks};
+use crate::workspace_path;
 
 pub(crate) type Observation = Result<String, &'static str>;
 
@@ -87,7 +87,7 @@ impl Definition {
                 path,
                 expected_sha256,
             } => {
-                validate_path(path)?;
+                workspace_path::validate(path)?;
                 if expected_sha256.as_ref().is_some_and(|digest| {
                     digest.len() != 64
                         || !digest
@@ -103,7 +103,7 @@ impl Definition {
                     return Err("A Precheck script needs one to four inputs.");
                 }
                 for input in inputs {
-                    validate_path(&input.path)?;
+                    workspace_path::validate(&input.path)?;
                 }
                 script::Expression::compile(&script.expression, inputs)?;
                 self.initial_value()?;
@@ -284,29 +284,12 @@ impl Drop for ReadGuard {
     }
 }
 
-fn validate_path(path: &str) -> Result<(), &'static str> {
-    if path.len() > 1024
-        || path.contains(['\\', ':'])
-        || path.chars().any(char::is_control)
-        || path
-            .split('/')
-            .any(|part| part.is_empty() || matches!(part, "." | ".."))
-    {
-        return Err(
-            "Use a relative file path inside the Agent Workspace, with no parent or current directory components.",
-        );
-    }
-    Ok(())
-}
-
 fn read_file(workspace: &Path, path: &str, limit: u64) -> Result<Vec<u8>, &'static str> {
-    let mut directory = open_workspace(workspace)?;
+    let directory = workspace_path::open_workspace(workspace)
+        .map_err(|_| "The configured Agent Workspace is unavailable or has moved.")?;
     let file_error =
         "The Precheck needs a readable regular file without symlinks in the Agent Workspace.";
-    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-    for part in parent.split('/').filter(|part| !part.is_empty()) {
-        directory = directory.open_dir_nofollow(part).map_err(|_| file_error)?;
-    }
+    let (directory, name) = workspace_path::open_parent(directory, path).map_err(|_| file_error)?;
     if !directory
         .symlink_metadata(name)
         .map_err(|_| file_error)?
@@ -339,27 +322,6 @@ fn read_file(workspace: &Path, path: &str, limit: u64) -> Result<Vec<u8>, &'stat
         });
     }
     Ok(content)
-}
-
-fn open_workspace(workspace: &Path) -> Result<Dir, &'static str> {
-    let moved = "The configured Agent Workspace is unavailable or has moved.";
-    let root = workspace
-        .ancestors()
-        .last()
-        .filter(|root| workspace.is_absolute() && root.has_root())
-        .ok_or(moved)?;
-    let mut directory = Dir::open_ambient_dir(root, ambient_authority()).map_err(|_| moved)?;
-    for part in workspace
-        .strip_prefix(root)
-        .map_err(|_| moved)?
-        .components()
-    {
-        // The operator resolved the workspace at startup. Reopen it without following a replacement symlink.
-        directory = directory
-            .open_dir_nofollow(part.as_os_str())
-            .map_err(|_| moved)?;
-    }
-    Ok(directory)
 }
 
 #[cfg(test)]

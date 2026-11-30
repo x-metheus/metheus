@@ -15,9 +15,10 @@ export interface ScheduledTask {
   id: string;
   name: string;
   instructions: string;
-  timeZone: string;
+  timeZone?: string;
   nextOccurrence: number | null;
   recurrence?: ScheduleRecurrence | null;
+  trigger?: { kind: "file_change"; path: string };
   enabled?: boolean;
   running: boolean;
 }
@@ -185,7 +186,7 @@ export const agentDaemon = {
   },
   scheduledTasks: (id: string, signal: AbortSignal) =>
     json<ScheduledTask[]>(`${botPath(id)}/scheduled-tasks`, { signal }),
-  async cancelScheduledTask(botId: string, taskId: string) {
+  async deleteScheduledTask(botId: string, taskId: string) {
     await request(`${botPath(botId)}/scheduled-tasks/${encodeURIComponent(taskId)}`, { method: "DELETE" });
   },
   async toggleScheduledTask(botId: string, taskId: string, enabled: boolean) {

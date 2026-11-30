@@ -159,6 +159,7 @@ impl Fixture {
             self.commands.take().unwrap(),
             self.recall.clone(),
             self.desktops.clone(),
+            None,
         ))
     }
 }

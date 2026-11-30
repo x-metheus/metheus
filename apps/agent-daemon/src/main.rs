@@ -4,6 +4,7 @@ mod approvals;
 mod attachments;
 mod desktop_tools;
 mod duties;
+mod file_changes;
 mod host_tools;
 mod logging;
 mod mcp;
@@ -14,6 +15,7 @@ mod settings;
 mod store;
 mod user_memory;
 mod web_search;
+mod workspace_path;
 
 use std::env;
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -161,6 +163,7 @@ fn serve(root: Root) -> Result<AppExit> {
         .config
         .host_tools_enabled
         .then_some(host_tools::WorkspaceRoot(instance.workspace));
+    let watched_workspace = workspace.as_ref().map(|root| root.0.clone());
     host_tools::register(&mut app, workspace);
     agent::host_approval::install(&mut app, instance.id);
     desktop_tools::install(&mut app, desktops.clone());
@@ -181,6 +184,7 @@ fn serve(root: Root) -> Result<AppExit> {
         commands,
         recall,
         desktops,
+        watched_workspace,
     ));
     tracing::info!(port = address.port(), "Agent Daemon ready");
     let http = runtime.spawn(async move {

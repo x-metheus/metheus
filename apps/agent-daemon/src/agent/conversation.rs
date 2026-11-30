@@ -19,7 +19,7 @@ use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
 use crate::store::{
     Admission, History, RestoredConversation, Role, SubagentRetry, ToolRetry,
-    scheduled_tasks::{Plan, Run, Stage},
+    scheduled_tasks::{Plan, Run, Stage, events::Event as TriggerEvent},
     work::Settlement,
 };
 
@@ -42,6 +42,10 @@ pub(crate) enum AgentCommand {
     DisarmScheduled {
         task: Uuid,
         run: Option<Uuid>,
+    },
+    ScheduledEvents {
+        events: Vec<TriggerEvent>,
+        observed: oneshot::Sender<()>,
     },
     RetryTool(Box<ToolRetry>),
     RetrySubagent(Box<SubagentRetry>),
@@ -68,7 +72,9 @@ impl AgentCommand {
             Self::DeleteBot { bot, .. } | Self::ReplyCommitted { bot, .. } => *bot,
             Self::Message(request) => request.bot,
             Self::Recover(source) => source.bot,
-            Self::ArmScheduled { .. } | Self::DisarmScheduled { .. } => {
+            Self::ArmScheduled { .. }
+            | Self::DisarmScheduled { .. }
+            | Self::ScheduledEvents { .. } => {
                 unreachable!("schedule controls are applied immediately")
             }
             Self::RetryTool(retry) => retry.bot,
@@ -157,7 +163,12 @@ pub(crate) struct TurnDelivery {
     streams: Vec<ReplySink>,
     messages: Vec<DeliveredUser>,
     started: usize,
-    source: Option<(EffectId, UserMessageSource, ModelUserInput, Option<DesktopSource>)>,
+    source: Option<(
+        EffectId,
+        UserMessageSource,
+        ModelUserInput,
+        Option<DesktopSource>,
+    )>,
 }
 
 impl TurnDelivery {
@@ -244,6 +255,7 @@ fn delete_bot(
 
 fn deliver(world: &mut World) {
     let mut stopped = Vec::new();
+    let mut event_batches = Vec::new();
     let mut first = HashSet::new();
     world.resource_scope(|world, mut conversations: Mut<Conversations>| {
         let mut deleted = HashSet::new();
@@ -268,6 +280,9 @@ fn deliver(world: &mut World) {
                     scheduled_tasks::remove_alarm(world, task);
                     stopped.extend(run);
                 }
+                AgentCommand::ScheduledEvents { events, observed } => {
+                    event_batches.push((events, observed));
+                }
                 command => conversations.deferred.push_back(command),
             }
         }
@@ -286,7 +301,8 @@ fn deliver(world: &mut World) {
             let request = match command {
                 AgentCommand::DeleteBot { .. }
                 | AgentCommand::ArmScheduled { .. }
-                | AgentCommand::DisarmScheduled { .. } => {
+                | AgentCommand::DisarmScheduled { .. }
+                | AgentCommand::ScheduledEvents { .. } => {
                     unreachable!("applied before Inbox delivery")
                 }
                 AgentCommand::Message(request) => {
@@ -444,6 +460,20 @@ fn deliver(world: &mut World) {
         world.flush();
     }
     world.resource_scope(|world, mut conversations: Mut<Conversations>| {
+        for (events, observed) in event_batches {
+            for event in events {
+                let history = conversations.scheduled_history(event.registration.bot);
+                match scheduled_tasks::admit_event(&conversations.outgoing, event, history) {
+                    Ok(Some(run)) => conversations.start_scheduled(world, run, &mut first),
+                    Ok(None) => {}
+                    Err(_) => {
+                        world.write_message(rig_harness::AppExit::error());
+                        return;
+                    }
+                }
+            }
+            let _ = observed.send(());
+        }
         conversations.complete_prechecks(world, &mut first);
         conversations.start_due(world, &mut first);
     });

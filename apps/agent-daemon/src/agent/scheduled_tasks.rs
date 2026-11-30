@@ -22,7 +22,7 @@ use crate::store::{
     History, SubagentFailure,
     scheduled_tasks::{
         Action, Arguments, INVALID_FINDINGS, Published, Report as ScheduledReport, ReportingMode,
-        Run, Task,
+        Run, Task, events::Event as TriggerEvent,
     },
 };
 
@@ -103,21 +103,24 @@ pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<Conversatio
         .add_open_tool(
             TOOL,
             "List this Bot's Scheduled Tasks or create, edit, cancel, delete, enable, or disable one. \
-             Create only for a direct user request to execute work in the future. Supply localTime \
-             for a one-time task, or recurrence for a daily, weekdays, monthly, or elapsed interval \
-             schedule. Intervals are measured from creation and first run one interval later. For \
-             relative dates call list first to read localNow in the requested or saved IANA zone. \
-             Use the zone the user explicitly requested, or omit timeZone to keep the plan's zone \
-             or use the saved default for a new task. If a usable zone is missing, ask the user. \
+             Create only for a direct user request to execute work in the future. To start whenever \
+             one Agent Workspace file changes, supply trigger with kind file_change and its relative \
+             path. File Triggers cover creation, modification, and removal. Omit time settings for \
+             file Triggers. To run at a specified time, supply localTime for a one-time task, or \
+             recurrence for a daily, weekdays, monthly, or elapsed interval schedule. Intervals \
+             are measured from creation and first run one interval later. For relative dates call \
+             list first to read localNow in the requested or saved IANA zone. For time Triggers use \
+             the zone the user explicitly requested, or omit timeZone to keep the plan's zone or \
+             use the saved default for a new task. If a usable zone is missing, ask the user. \
              Set reportingMode to new_findings when the user asks to hear only about new findings. \
              Preserve any user instructions on what counts as a distinct finding. Use every_action \
              when asked to report each completed Action. Omit reportingMode to keep the plan's mode \
-             on edit or default to every_action on create. Confirm the saved reporting mode, \
-             name, zone and nextLocalOccurrence if enabled. Set permissionMode to read_only when \
+             on edit or default to every_action on create. Confirm the saved name, Trigger, and reporting mode, \
+             plus the zone and nextLocalOccurrence when applicable. Set permissionMode to read_only when \
              the user asks for read-only work, or normal for normal execution. Omit it to preserve \
              the plan's mode on edit or default to normal on create. Confirm the saved permission mode. \
              Identify the plan from list and ask when the target is ambiguous. Use cancel for \
-             one-time plans and enable, disable, or delete for recurring plans. Cancelling, \
+             one-time plans and enable, disable, or delete for ongoing plans. Cancelling, \
              disabling, or deleting also stops the active Run. Edits affect future Runs. For a \
              requested workspace check, write a precheck with kind script and one to four inputs, \
              each with a relative file path and format json or text (UTF-8). The files are read \
@@ -135,11 +138,11 @@ pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<Conversatio
              observations end quietly. Instructions guide the Bot's decision after a finding. \
              Use clearPrecheck to remove a saved check. \
              Use work_status for progress, redirect_work to correct an active Action, and stop_work \
-             to stop one recurring Run. Results are delivered into this Conversation.",
+             to stop one ongoing Run. Results are delivered into this Conversation.",
             ToolOptions::default(),
             manage,
         )
-        .add_systems(AgentPass, gate_prechecked_action.in_set(GateSystems::After))
+        .add_systems(AgentPass, gate_action.in_set(GateSystems::After))
         .add_observer(connect_spawned_run)
         .add_observer(on_spawn_settled)
         .add_observer(on_report);
@@ -286,6 +289,22 @@ pub(super) fn admit(
     result.recv().map_err(|_| UNAVAILABLE)?
 }
 
+pub(super) fn admit_event(
+    outgoing: &mpsc::UnboundedSender<ConversationCommand>,
+    event: TriggerEvent,
+    history: History,
+) -> Result<Option<Run>, ApiError> {
+    let (reply, result) = sync::sync_channel(1);
+    outgoing
+        .send(ConversationCommand::StartScheduledEvent {
+            event,
+            history,
+            reply,
+        })
+        .map_err(|_| UNAVAILABLE)?;
+    result.recv().map_err(|_| UNAVAILABLE)?
+}
+
 pub(super) fn check(world: &mut World, id: Uuid, bot: Uuid, task: Task, definition: Definition) {
     let (send, result) = oneshot::channel();
     let wake = world.resource::<Wake>().clone();
@@ -381,16 +400,22 @@ pub(super) fn spawn(
     }
 }
 
-fn gate_prechecked_action(
-    mut requests: Query<(&ScheduledSpawn, &mut Decision), (With<FromPrecheck>, ReadyToStart)>,
+fn gate_action(
+    mut requests: Query<(&ScheduledSpawn, Has<FromPrecheck>, &mut Decision), ReadyToStart>,
     journal: Res<Journal>,
     mut commands: Commands,
 ) {
-    for (request, mut decision) in &mut requests {
+    for (request, prechecked, mut decision) in &mut requests {
         if decision.is_decided() {
             continue;
         }
-        match journal.store.precheck_action_is_active(request.0.id) {
+        let run = request.0.id;
+        let active = if prechecked {
+            journal.store.precheck_action_is_active(run)
+        } else {
+            journal.store.scheduled_action_is_active(run)
+        };
+        match active {
             Ok(true) => {}
             Ok(false) => {
                 decision.decide(

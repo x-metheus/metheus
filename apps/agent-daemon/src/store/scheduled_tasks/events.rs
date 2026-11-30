@@ -1,0 +1,78 @@
+//! Trigger definitions and occurrences routed through Scheduled Task admission.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum EventTrigger {
+    /// Start on changes to one regular file in the Agent Workspace.
+    FileChange {
+        /// Slash-separated path relative to the Agent Workspace.
+        path: String,
+    },
+}
+
+impl EventTrigger {
+    pub(crate) fn workspace_file(&self) -> Option<&str> {
+        match self {
+            Self::FileChange { path } => Some(path),
+        }
+    }
+
+    pub(super) fn validate(&self) -> Result<(), &'static str> {
+        match self {
+            Self::FileChange { path } => crate::workspace_path::validate(path),
+        }
+    }
+}
+
+/// A registration is tied to the saved Trigger and its current period of enablement.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Registration {
+    pub(crate) bot: Uuid,
+    pub(crate) task: Uuid,
+    pub(crate) revision: Uuid,
+    pub(crate) trigger: EventTrigger,
+}
+
+/// An occurrence resolved to a specific registration by an event source. The writer
+/// rechecks that registration before starting the Run.
+#[derive(Debug)]
+pub(crate) struct Event {
+    pub(crate) registration: Registration,
+    pub(crate) data: EventData,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum EventData {
+    FileChange { path: String, change: FileChange },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FileChange {
+    Created,
+    Modified,
+    Removed,
+}
+
+impl Event {
+    pub(super) fn matches(&self, registration: &Registration) -> bool {
+        if self.registration != *registration {
+            return false;
+        }
+        match (&registration.trigger, &self.data) {
+            (EventTrigger::FileChange { path }, EventData::FileChange { path: observed, .. }) => {
+                path == observed
+            }
+        }
+    }
+
+    pub(super) fn brief(&self, instructions: String) -> String {
+        let data = serde_json::to_string(&self.data).expect("serialize Scheduled Task Trigger");
+        format!("{instructions}\n\nScheduled Task Trigger (data):\n{data}")
+    }
+}

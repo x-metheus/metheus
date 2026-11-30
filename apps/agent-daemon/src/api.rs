@@ -10,6 +10,7 @@ mod tests;
 
 use std::collections::HashSet;
 use std::convert::Infallible;
+use std::path::PathBuf;
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
@@ -33,12 +34,14 @@ use crate::agent::{AgentCommand, ReplySink, TurnRequest};
 use crate::attachments::{Input as AttachmentInput, MAX_ATTACHMENTS, Submission};
 use crate::desktop_tools::{DesktopSource, Desktops};
 use crate::duties;
+use crate::file_changes::{InitialSnapshot, Watches};
 use crate::precheck::Observation;
 use crate::recall::{Availability, Recall};
 use crate::settings::providers::{Error as ProviderError, Mutation, Status as ProviderStatus};
 use crate::settings::{SettingsStatus, SettingsUpdate, SwitchConfirmation, Update};
 use crate::store::scheduled_tasks::{
-    Arguments, Change, Published, Report as ScheduledReport, Run, Stage,
+    Action, Arguments, Change, Published, Report as ScheduledReport, Run, Stage,
+    events::{Event as TriggerEvent, EventTrigger},
 };
 use crate::store::work::{Report, Retry, Settlement};
 use crate::store::{
@@ -417,6 +420,11 @@ pub(crate) enum ConversationCommand {
         history: History,
         reply: std::sync::mpsc::SyncSender<Result<Option<Run>, ApiError>>,
     },
+    StartScheduledEvent {
+        event: TriggerEvent,
+        history: History,
+        reply: std::sync::mpsc::SyncSender<Result<Option<Run>, ApiError>>,
+    },
     CompletePrecheck {
         id: Uuid,
         observation: Observation,
@@ -514,11 +522,19 @@ pub(crate) enum ConversationCommand {
 fn send_schedule_change(
     turns: &mpsc::UnboundedSender<AgentCommand>,
     wake: &Wake,
+    watches: &Watches,
     change: Change,
+    initial: Option<InitialSnapshot>,
 ) -> Result<(), ApiError> {
     let command = match change {
-        Change::Arm(plan) => AgentCommand::arm_scheduled(*plan),
-        Change::Disarm { task, run } => AgentCommand::DisarmScheduled { task, run },
+        Change::Arm(plan) => {
+            watches.set(plan.id, plan.registration(), initial);
+            AgentCommand::arm_scheduled(*plan)
+        }
+        Change::Disarm { task, run } => {
+            watches.set(task, None, None);
+            AgentCommand::DisarmScheduled { task, run }
+        }
     };
     turns.send(command).map_err(|_| UNAVAILABLE)?;
     wake.wake();
@@ -532,7 +548,9 @@ pub(crate) async fn run_conversations(
     mut commands: mpsc::UnboundedReceiver<ConversationCommand>,
     recall: Recall,
     desktops: Desktops,
+    workspace: Option<PathBuf>,
 ) {
+    let watches = Watches::new(workspace, turns.clone(), wake.clone());
     let mut live = HashSet::new();
     let queued = match store.recovery_queue().await {
         Ok(queued) => queued,
@@ -550,6 +568,7 @@ pub(crate) async fn run_conversations(
     match store.scheduled_plans(None).await {
         Ok(plans) => {
             for plan in plans {
+                watches.set(plan.id, plan.registration(), None);
                 if turns.send(AgentCommand::arm_scheduled(plan)).is_err() {
                     return;
                 }
@@ -570,13 +589,26 @@ pub(crate) async fn run_conversations(
                 source,
                 reply,
             } => {
+                let initial = if matches!(args.action, Action::Create | Action::Edit)
+                    && let Some(path) = args.trigger.as_ref().and_then(EventTrigger::workspace_file)
+                {
+                    match watches.validate(path).await {
+                        Ok(initial) => Some(initial),
+                        Err(reason) => {
+                            let _ = reply.send(Ok(serde_json::json!({"error": reason})));
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
                 let result = store
                     .manage_scheduled(bot, args, source)
                     .await
                     .map_err(store_error)
                     .and_then(|(value, change)| {
                         if let Some(change) = change {
-                            send_schedule_change(&turns, &wake, change)?;
+                            send_schedule_change(&turns, &wake, &watches, change, initial)?;
                         }
                         Ok(value)
                     });
@@ -591,7 +623,7 @@ pub(crate) async fn run_conversations(
                         let Some(change) = change else {
                             return Ok(false);
                         };
-                        send_schedule_change(&turns, &wake, change)?;
+                        send_schedule_change(&turns, &wake, &watches, change, None)?;
                         Ok(true)
                     });
                 let _ = reply.send(result);
@@ -611,7 +643,7 @@ pub(crate) async fn run_conversations(
                             return Ok(false);
                         };
                         if let Some(change) = change {
-                            send_schedule_change(&turns, &wake, change)?;
+                            send_schedule_change(&turns, &wake, &watches, change, None)?;
                         }
                         Ok(true)
                     });
@@ -646,6 +678,18 @@ pub(crate) async fn run_conversations(
                 track_scheduled_root(&mut live, &run);
                 let _ = reply.send(run);
             }
+            ConversationCommand::StartScheduledEvent {
+                event,
+                history,
+                reply,
+            } => {
+                let run = store
+                    .start_scheduled_event(event, history)
+                    .await
+                    .map_err(store_error);
+                track_scheduled_root(&mut live, &run);
+                let _ = reply.send(run);
+            }
             ConversationCommand::CompletePrecheck {
                 id,
                 observation,
@@ -664,7 +708,7 @@ pub(crate) async fn run_conversations(
                             recall.history_changed();
                         }
                         if let Some(change) = completed.change {
-                            send_schedule_change(&turns, &wake, change)?;
+                            send_schedule_change(&turns, &wake, &watches, change, None)?;
                         }
                         Ok(completed.action)
                     });
@@ -691,7 +735,7 @@ pub(crate) async fn run_conversations(
                             recall.history_changed();
                         }
                         if let Some(change) = finished.change {
-                            send_schedule_change(&turns, &wake, change)?;
+                            send_schedule_change(&turns, &wake, &watches, change, None)?;
                         }
                         Ok(finished.published)
                     });
@@ -722,6 +766,7 @@ pub(crate) async fn run_conversations(
                 let result = store.delete_bot(bot).await.map_err(store_error);
                 if matches!(result, Ok(true)) {
                     live.remove(&bot);
+                    watches.discard_bot(bot);
                 }
                 let _ = committed.send(result);
             }

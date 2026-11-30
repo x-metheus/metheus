@@ -1,4 +1,7 @@
 #[cfg(test)]
+mod event_tests;
+pub(crate) mod events;
+#[cfg(test)]
 mod precheck_tests;
 pub(crate) mod prechecks;
 mod recurrence;
@@ -7,6 +10,7 @@ mod reporting;
 use anyhow::{Context, Result};
 use chrono::{DateTime, LocalResult, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
+use events::{Event, EventTrigger, Registration};
 use recurrence::Recurrence;
 use rig_basics::subagents::SpawnSubagent;
 use rig_ecs::model::Connection as RigConnection;
@@ -18,8 +22,8 @@ use uuid::Uuid;
 pub(crate) use reporting::{INVALID_FINDINGS, Published, Report};
 
 use super::{
-    History, ReplyOrigin, RestoredConversation, Store, SubagentFailure, events, insert_reply,
-    restore_conversation, tools,
+    History, ReplyOrigin, RestoredConversation, Store, SubagentFailure,
+    events as conversation_events, insert_reply, restore_conversation, tools,
 };
 use crate::agent::conversation::UserMessageSource;
 use crate::agent::execution_permissions::{ExecutionScope, PermissionMode};
@@ -57,12 +61,14 @@ pub(crate) struct Arguments {
     pub(crate) id: Option<Uuid>,
     /// A short name for the work.
     name: Option<String>,
-    /// The work to do when the deadline arrives. Include the context needed to do it independently.
+    /// The work to do when the Trigger fires. Include the context needed to do it independently.
     instructions: Option<String>,
     /// An optional model-free check to run before the Bot acts. Omit it on edit to keep the existing check.
     precheck: Option<Definition>,
     /// Remove the existing Precheck on edit.
     clear_precheck: Option<bool>,
+    /// An event Trigger. Omit it on edit to keep the saved Trigger, unless supplying a new time rule.
+    pub(crate) trigger: Option<EventTrigger>,
     /// The scheduled date and time in YYYY-MM-DDTHH:MM:SS format, in the chosen zone.
     local_time: Option<String>,
     /// The recurring schedule for a new task or the replacement rule for a recurring task.
@@ -87,7 +93,10 @@ pub(crate) struct Plan {
     pub(crate) instructions: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     precheck: Option<Definition>,
-    pub(crate) time_zone: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    time_zone: Option<String>,
+    #[serde(flatten)]
+    event: Option<EventSchedule>,
     pub(crate) reporting_mode: ReportingMode,
     pub(crate) permission_mode: PermissionMode,
     #[serde(skip)]
@@ -101,6 +110,13 @@ pub(crate) struct Plan {
     anchor: Option<i64>,
     #[serde(skip)]
     active_run: Option<[u8; 16]>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct EventSchedule {
+    trigger: EventTrigger,
+    #[serde(skip)]
+    revision: Uuid,
 }
 
 pub(crate) enum Change {
@@ -166,7 +182,7 @@ pub(crate) struct ActionRun {
 const COLUMNS: &str = "id, bot_id, name, instructions, time_zone, deadline, running, recurrence, anchor, enabled, active_run,
     EXISTS (SELECT 1 FROM scheduled_task_new_findings_mode WHERE task_id = scheduled_tasks.id),
     (SELECT definition FROM scheduled_prechecks WHERE task_id = scheduled_tasks.id),
-    read_only, request_message_id";
+    read_only, request_message_id, event_trigger, event_revision";
 const ZONE_REQUIRED: &str = "Ask the user which IANA time zone to use, such as Europe/Paris.";
 
 pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
@@ -207,6 +223,12 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
              ALTER TABLE scheduled_tasks ADD COLUMN request_message_id INTEGER;",
         )?;
     }
+    if !columns.iter().any(|column| column == "event_trigger") {
+        db.execute_batch(
+            "ALTER TABLE scheduled_tasks ADD COLUMN event_trigger TEXT;
+             ALTER TABLE scheduled_tasks ADD COLUMN event_revision BLOB;",
+        )?;
+    }
     db.execute_batch(
         "CREATE UNIQUE INDEX IF NOT EXISTS scheduled_tasks_by_active_run ON scheduled_tasks(active_run)
          WHERE active_run IS NOT NULL;
@@ -239,13 +261,25 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Plan> {
                 Box::new(error),
             )
         })?;
+    let event = match row.get_ref(15)? {
+        rusqlite::types::ValueRef::Null => None,
+        _ => Some(EventSchedule {
+            trigger: prechecks::from_column(row, 15)?,
+            revision: Uuid::from_bytes(row.get(16)?),
+        }),
+    };
     Ok(Plan {
         id: Uuid::from_bytes(row.get(0)?),
         bot: Uuid::from_bytes(row.get(1)?),
         name: row.get(2)?,
         instructions: row.get(3)?,
-        time_zone: row.get(4)?,
-        next_occurrence: enabled.then_some(next_occurrence),
+        time_zone: if event.is_none() {
+            Some(row.get(4)?)
+        } else {
+            None
+        },
+        next_occurrence: (enabled && event.is_none()).then_some(next_occurrence),
+        event,
         recurrence,
         enabled,
         running: row.get(6)?,
@@ -302,12 +336,26 @@ fn find(db: &Connection, bot: Uuid, id: Uuid) -> Result<Option<Plan>> {
 }
 
 impl Plan {
+    fn is_ongoing(&self) -> bool {
+        self.recurrence.is_some() || self.event.is_some()
+    }
+
+    pub(crate) fn registration(&self) -> Option<Registration> {
+        let event = self.event.as_ref().filter(|_| self.enabled)?;
+        Some(Registration {
+            bot: self.bot,
+            task: self.id,
+            revision: event.revision,
+            trigger: event.trigger.clone(),
+        })
+    }
+
     fn task(&self) -> Task {
         Task {
             id: self.id,
             name: self.name.clone(),
             instructions: self.instructions.clone(),
-            recurring: self.recurrence.is_some(),
+            recurring: self.is_ongoing(),
             reporting_mode: self.reporting_mode,
             permission_mode: self.permission_mode,
             request: self.request,
@@ -318,7 +366,9 @@ impl Plan {
         self.recurrence
             .as_ref()
             .zip(self.anchor)
-            .and_then(|(rule, anchor)| rule.next_after(now, self.time_zone.parse().ok()?, anchor))
+            .and_then(|(rule, anchor)| {
+                rule.next_after(now, self.time_zone.as_deref()?.parse().ok()?, anchor)
+            })
             .context("calculate the next recurring occurrence")
     }
 
@@ -332,14 +382,18 @@ impl Plan {
     fn response(&self) -> serde_json::Value {
         let local = self
             .next_occurrence
-            .zip(self.time_zone.parse::<Tz>().ok())
+            .zip(
+                self.time_zone
+                    .as_deref()
+                    .and_then(|zone| zone.parse::<Tz>().ok()),
+            )
             .map(|(next, zone)| next.with_timezone(&zone).to_rfc3339());
         serde_json::json!({"plan": self, "nextLocalOccurrence": local})
     }
 }
 
 fn changed(db: &Connection, bot: Uuid) -> Result<()> {
-    events::append(db, bot, "scheduled_tasks", "null".to_owned())?;
+    conversation_events::append(db, bot, "scheduled_tasks", "null".to_owned())?;
     Ok(())
 }
 
@@ -361,11 +415,16 @@ pub(super) fn restart(db: &mut Connection, now: DateTime<Utc>) -> Result<()> {
         if !plan.running && plan.next_occurrence.is_none_or(|next| next > now) {
             continue;
         }
-        if plan.recurrence.is_some() {
-            let next = plan.next_after(now)?;
+        if plan.is_ongoing() {
+            let next = plan
+                .recurrence
+                .as_ref()
+                .map(|_| plan.next_after(now))
+                .transpose()?;
             tx.execute(
-                "UPDATE scheduled_tasks SET deadline = ?2, running = 0, active_run = NULL WHERE id = ?1",
-                params![plan.id.as_bytes(), next.timestamp_millis()],
+                "UPDATE scheduled_tasks SET deadline = COALESCE(?2, deadline), running = 0,
+                 active_run = NULL WHERE id = ?1",
+                params![plan.id.as_bytes(), next.map(|next| next.timestamp_millis())],
             )?;
         } else {
             tx.execute(
@@ -398,7 +457,7 @@ impl Store {
             .run(move |db| {
                 let tx = db.connection.transaction()?;
                 let Some(plan) = find(&tx, bot, id)?
-                    .filter(|plan| matches!(action, Action::Delete) || plan.recurrence.is_none())
+                    .filter(|plan| matches!(action, Action::Delete) || !plan.is_ongoing())
                 else {
                     return Ok(None);
                 };
@@ -426,8 +485,7 @@ impl Store {
         let result = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
-                let Some(mut plan) = find(&tx, bot, id)?.filter(|plan| plan.recurrence.is_some())
-                else {
+                let Some(mut plan) = find(&tx, bot, id)?.filter(Plan::is_ongoing) else {
                     return Ok(None);
                 };
                 if plan.enabled == enabled {
@@ -438,16 +496,22 @@ impl Store {
                     prechecks::cancel(&tx, bot, Uuid::from_bytes(run))?;
                 }
                 plan.enabled = enabled;
-                plan.next_occurrence = enabled.then(|| plan.next_after(Utc::now())).transpose()?;
+                plan.next_occurrence = (enabled && plan.recurrence.is_some())
+                    .then(|| plan.next_after(Utc::now()))
+                    .transpose()?;
+                if let Some(event) = &mut plan.event {
+                    event.revision = Uuid::new_v4();
+                }
                 plan.running = false;
                 plan.active_run = None;
                 tx.execute(
                     "UPDATE scheduled_tasks SET enabled = ?2, deadline = COALESCE(?3, deadline),
-                 running = 0, active_run = NULL WHERE id = ?1",
+                     running = 0, active_run = NULL, event_revision = ?4 WHERE id = ?1",
                     params![
                         id.as_bytes(),
                         enabled,
-                        plan.next_occurrence.map(|next| next.timestamp_millis())
+                        plan.next_occurrence.map(|next| next.timestamp_millis()),
+                        plan.event.as_ref().map(|event| *event.revision.as_bytes()),
                     ],
                 )?;
                 changed(&tx, bot)?;
@@ -490,7 +554,7 @@ impl Store {
                     Action::Delete => ("deleted", "Identify one current plan by its ID from list."),
                     _ => (
                         "cancelled",
-                        "Identify a one-time plan from list. Use disable or delete for a recurring plan.",
+                        "Identify a one-time plan from list. Use disable or delete for an ongoing plan.",
                     ),
                 };
                 return Ok(match self.remove_scheduled(bot, id, args.action).await? {
@@ -503,7 +567,7 @@ impl Store {
                 .await?
                 .unwrap_or_else(|| {
                     (
-                        json!({"error": "Identify a recurring plan from list."}),
+                        json!({"error": "Identify an ongoing plan from list."}),
                         None,
                     )
                 }));
@@ -527,60 +591,19 @@ impl Store {
                 let Some(plan) = args.id.map(|id| find(&tx, bot, id)).transpose()?.flatten() else {
                     return error("Identify one current plan by its ID from list.");
                 };
-                if plan.recurrence.is_none() && (plan.running || plan.next_occurrence <= Some(now)) {
+                if !plan.is_ongoing() && (plan.running || plan.next_occurrence <= Some(now)) {
                     return error("This one-time plan has no future occurrence to edit. Use work_status and redirect_work to correct its active Run.");
                 }
                 Some(plan)
             } else {
                 None
             };
-            let zone_name = args.time_zone.as_deref()
-                .or_else(|| previous.as_ref().map(|plan| plan.time_zone.as_str()))
-                .or(default_zone.as_deref());
-            let Some(zone) = zone_name.and_then(|zone| zone.parse::<Tz>().ok()) else {
-                return error(ZONE_REQUIRED);
-            };
-            let prior_rule = previous.as_ref().and_then(|plan| plan.recurrence.as_ref());
-            let timing_changed = args.recurrence.is_some() || args.time_zone.is_some();
-            let recurrence = args.recurrence.or_else(|| prior_rule.cloned());
-            if let Some(rule) = &recurrence {
-                if args.local_time.is_some() || (previous.is_some() && prior_rule.is_none()) {
-                    return error("Use recurrence without a one-time date. Create a new task to change a one-time plan into a recurring plan.");
-                }
-                if let Err(reason) = rule.validate() {
-                    return error(reason);
-                }
-            }
-            let enabled = previous.as_ref().is_none_or(|plan| plan.enabled);
-            let anchor = recurrence.as_ref().map(|_| previous.as_ref().and_then(|plan| plan.anchor).unwrap_or_else(|| now.timestamp_millis()));
-            let next_occurrence = if let Some((rule, anchor)) = recurrence.as_ref().zip(anchor) {
-                if !enabled {
-                    None
-                } else if !timing_changed && let Some(plan) = &previous {
-                    plan.next_occurrence
-                } else {
-                    let Some(next) = rule.next_after(now, zone, anchor) else {
-                        return error("The rule has no future occurrence in the selected time zone.");
-                    };
-                    Some(next)
-                }
-            } else {
-                let next = match args.local_time.as_deref() {
-                    Some(local) => match deadline(local, zone) {
-                        Ok(next) => next,
-                        Err(reason) => return error(reason),
-                    },
-                    None if args.time_zone.is_none() => match previous.as_ref().and_then(|plan| plan.next_occurrence) {
-                        Some(next) => next,
-                        None => return error("Provide the requested date and time in that time zone, or a recurrence rule."),
-                    },
-                    None => return error("Provide the local date and time when changing the time zone."),
+            let Timing { time_zone, next_occurrence, recurrence, anchor, event } =
+                match Timing::resolve(&args, previous.as_ref(), default_zone.as_deref(), now) {
+                    Ok(timing) => timing,
+                    Err(reason) => return error(reason),
                 };
-                if next <= now {
-                    return error("The requested occurrence must be in the future.");
-                }
-                Some(next)
-            };
+            let enabled = previous.as_ref().is_none_or(|plan| plan.enabled);
             let name = args.name.or_else(|| previous.as_ref().map(|plan| plan.name.clone()));
             let instructions = args.instructions.or_else(|| previous.as_ref().map(|plan| plan.instructions.clone()));
             let (Some(name), Some(instructions)) = (name, instructions) else {
@@ -613,22 +636,26 @@ impl Store {
             };
             let plan = Plan {
                 id: previous.as_ref().map_or_else(Uuid::new_v4, |plan| plan.id), bot,
-                name, instructions, precheck, time_zone: zone.name().to_owned(), next_occurrence,
-                recurrence, enabled, anchor, reporting_mode, permission_mode, request,
+                name, instructions, precheck, time_zone, next_occurrence,
+                recurrence, enabled, anchor, reporting_mode, permission_mode, request, event,
                 running: previous.as_ref().is_some_and(|plan| plan.running),
                 active_run: previous.and_then(|plan| plan.active_run),
             };
             let rule = plan.recurrence.as_ref().map(serde_json::to_string).transpose()?;
+            let event_trigger = plan.event.as_ref().map(|event| serde_json::to_string(&event.trigger)).transpose()?;
             tx.execute(
-                "INSERT INTO scheduled_tasks (id, bot_id, name, instructions, time_zone, deadline, recurrence, anchor,
-                     read_only, request_message_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, 0), ?7, ?8, ?9, ?10)
+                "INSERT INTO scheduled_tasks
+                 (id, bot_id, name, instructions, time_zone, deadline, recurrence, anchor,
+                  read_only, request_message_id, event_trigger, event_revision)
+                 VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, 0), ?7, ?8, ?9, ?10, ?11, ?12)
                  ON CONFLICT(id) DO UPDATE SET name = excluded.name, instructions = excluded.instructions,
                      time_zone = excluded.time_zone, deadline = COALESCE(?6, deadline), recurrence = excluded.recurrence,
-                     read_only = excluded.read_only, request_message_id = excluded.request_message_id",
-                params![plan.id.as_bytes(), bot.as_bytes(), plan.name, plan.instructions, plan.time_zone,
-                    next_occurrence.map(|next| next.timestamp_millis()), rule, anchor,
-                    plan.permission_mode == PermissionMode::ReadOnly, plan.request],
+                     anchor = excluded.anchor, read_only = excluded.read_only, request_message_id = excluded.request_message_id,
+                     event_trigger = excluded.event_trigger, event_revision = excluded.event_revision",
+                params![plan.id.as_bytes(), bot.as_bytes(), plan.name, plan.instructions,
+                    plan.time_zone.as_deref().unwrap_or_default(), next_occurrence.map(|next| next.timestamp_millis()), rule, anchor,
+                    plan.permission_mode == PermissionMode::ReadOnly, plan.request,
+                    event_trigger, plan.event.as_ref().map(|event| *event.revision.as_bytes())],
             )?;
             match args.reporting_mode {
                 Some(ReportingMode::NewFindings) => {
@@ -685,36 +712,7 @@ impl Store {
                         params![id.as_bytes(), next.timestamp_millis()],
                     )?;
                 }
-                let run = if plan.running {
-                    // A deadline passed while the previous Run was still active.
-                    None
-                } else {
-                    let run_id = Uuid::new_v4();
-                    tx.execute(
-                        "UPDATE scheduled_tasks SET running = 1, active_run = ?2 WHERE id = ?1",
-                        params![id.as_bytes(), run_id.as_bytes()],
-                    )?;
-                    let task = plan.task();
-                    let stage = if let Some(definition) = plan.precheck {
-                        prechecks::admit(&tx, run_id, bot, &task, definition)?
-                    } else {
-                        let history = match history {
-                            History::Restore => restore_conversation(&tx, bot)?,
-                            History::Live => None,
-                        };
-                        Stage::Action(Box::new(ActionRun {
-                            history,
-                            model: db.settings.connection(),
-                            finding: None,
-                        }))
-                    };
-                    Some(Run {
-                        id: run_id,
-                        bot,
-                        task,
-                        stage,
-                    })
-                };
+                let run = admit_run(&tx, plan, history, db.settings.connection(), None)?;
                 if next.is_some() || run.is_some() {
                     changed(&tx, bot)?;
                 }
@@ -728,6 +726,44 @@ impl Store {
         Ok(trigger)
     }
 
+    pub(crate) async fn start_scheduled_event(
+        &self,
+        event: Event,
+        history: History,
+    ) -> Result<Option<Run>> {
+        let run = self
+            .run(move |db| {
+                let tx = db.connection.transaction()?;
+                let Registration { bot, task, .. } = event.registration;
+                let Some(plan) = find(&tx, bot, task)?.filter(|plan| {
+                    plan.registration()
+                        .is_some_and(|current| event.matches(&current))
+                }) else {
+                    return Ok(None);
+                };
+                let run = admit_run(&tx, plan, history, db.settings.connection(), Some(event))?;
+                if run.is_some() {
+                    changed(&tx, bot)?;
+                }
+                tx.commit()?;
+                Ok(run)
+            })
+            .await?;
+        if run.is_some() {
+            self.events_changed();
+        }
+        Ok(run)
+    }
+
+    pub(crate) fn scheduled_action_is_active(&self, run: Uuid) -> Result<bool> {
+        let db = self.0.lock().expect("SQLite connection lock poisoned");
+        Ok(db.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM scheduled_tasks WHERE active_run = ?1 AND enabled = 1)",
+            [run.as_bytes()],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) async fn stop_scheduled_run(&self, bot: Uuid, run: Uuid) -> Result<bool> {
         let stopped = self
             .run(move |db| {
@@ -735,7 +771,8 @@ impl Store {
                 // Clearing this exact Run makes a later Report ineligible for publication.
                 let updated = tx.execute(
                     "UPDATE scheduled_tasks SET running = 0, active_run = NULL
-                     WHERE bot_id = ?1 AND active_run = ?2 AND recurrence IS NOT NULL AND enabled = 1",
+                     WHERE bot_id = ?1 AND active_run = ?2 AND enabled = 1
+                     AND (recurrence IS NOT NULL OR event_trigger IS NOT NULL)",
                     params![bot.as_bytes(), run.as_bytes()],
                 )?;
                 if updated == 0 && !prechecks::is_detached(&tx, bot, run)? {
@@ -744,7 +781,8 @@ impl Store {
                     }
                     // Stopping a one-time Precheck consumes its sole occurrence.
                     let removed = tx.execute(
-                        "DELETE FROM scheduled_tasks WHERE bot_id = ?1 AND active_run = ?2 AND recurrence IS NULL",
+                        "DELETE FROM scheduled_tasks WHERE bot_id = ?1 AND active_run = ?2
+                         AND recurrence IS NULL AND event_trigger IS NULL",
                         params![bot.as_bytes(), run.as_bytes()],
                     )?;
                     if removed == 0 {
@@ -808,6 +846,47 @@ impl Store {
     }
 }
 
+fn admit_run(
+    tx: &Transaction<'_>,
+    plan: Plan,
+    history: History,
+    model: Option<RigConnection>,
+    event: Option<Event>,
+) -> Result<Option<Run>> {
+    if plan.running {
+        return Ok(None);
+    }
+    let id = Uuid::new_v4();
+    let bot = plan.bot;
+    tx.execute(
+        "UPDATE scheduled_tasks SET running = 1, active_run = ?2 WHERE id = ?1",
+        params![plan.id.as_bytes(), id.as_bytes()],
+    )?;
+    let mut task = plan.task();
+    let stage = if let Some(definition) = plan.precheck {
+        prechecks::admit(tx, id, bot, &task, definition)?
+    } else {
+        if let Some(event) = event {
+            task.instructions = event.brief(task.instructions);
+        }
+        let history = match history {
+            History::Restore => restore_conversation(tx, bot)?,
+            History::Live => None,
+        };
+        Stage::Action(Box::new(ActionRun {
+            history,
+            model,
+            finding: None,
+        }))
+    };
+    Ok(Some(Run {
+        id,
+        bot,
+        task,
+        stage,
+    }))
+}
+
 fn publish(
     tx: &Transaction<'_>,
     bot: Uuid,
@@ -853,7 +932,7 @@ fn publish(
 }
 
 fn release_plan(db: &Connection, mut plan: Plan) -> Result<Option<Change>> {
-    if plan.recurrence.is_none() {
+    if !plan.is_ongoing() {
         db.execute(
             "DELETE FROM scheduled_tasks WHERE id = ?1",
             [plan.id.as_bytes()],
@@ -878,6 +957,113 @@ fn release_plan(db: &Connection, mut plan: Plan) -> Result<Option<Change>> {
         plan.active_run = None;
         Change::Arm(Box::new(plan))
     }))
+}
+
+#[derive(Default)]
+struct Timing {
+    time_zone: Option<String>,
+    next_occurrence: Option<DateTime<Utc>>,
+    recurrence: Option<Recurrence>,
+    anchor: Option<i64>,
+    event: Option<EventSchedule>,
+}
+
+impl Timing {
+    fn resolve(
+        args: &Arguments,
+        previous: Option<&Plan>,
+        default_zone: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<Self, &'static str> {
+        let prior_event = previous.and_then(|plan| plan.event.as_ref());
+        if let Some(trigger) = &args.trigger {
+            trigger.validate()?;
+            if args.local_time.is_some() || args.recurrence.is_some() || args.time_zone.is_some() {
+                return Err("Supply either an event Trigger or a time rule with its time zone.");
+            }
+            if previous.is_some_and(|plan| !plan.is_ongoing()) {
+                return Err("Create a new task to replace a one-time plan with an event Trigger.");
+            }
+            let event = prior_event
+                .filter(|previous| previous.trigger == *trigger)
+                .cloned()
+                .unwrap_or_else(|| EventSchedule {
+                    trigger: trigger.clone(),
+                    revision: Uuid::new_v4(),
+                });
+            return Ok(Self {
+                event: Some(event),
+                ..Self::default()
+            });
+        }
+        if let Some(event) = prior_event
+            && args.recurrence.is_none()
+        {
+            if args.local_time.is_some() || args.time_zone.is_some() {
+                return Err("Use a recurrence rule to replace an event Trigger with a time rule.");
+            }
+            return Ok(Self {
+                event: Some(event.clone()),
+                ..Self::default()
+            });
+        }
+
+        let zone_name = args
+            .time_zone
+            .as_deref()
+            .or_else(|| previous.and_then(|plan| plan.time_zone.as_deref()))
+            .or(default_zone);
+        let zone = zone_name
+            .and_then(|zone| zone.parse::<Tz>().ok())
+            .ok_or(ZONE_REQUIRED)?;
+        let recurrence = args
+            .recurrence
+            .clone()
+            .or_else(|| previous.and_then(|plan| plan.recurrence.clone()));
+        let (anchor, next_occurrence) = if let Some(rule) = &recurrence {
+            if args.local_time.is_some() || previous.is_some_and(|plan| !plan.is_ongoing()) {
+                return Err(
+                    "Use recurrence without a one-time date. Create a new task to change a one-time plan into a recurring plan.",
+                );
+            }
+            rule.validate()?;
+            let anchor = previous
+                .and_then(|plan| plan.anchor)
+                .unwrap_or_else(|| now.timestamp_millis());
+            let next = if previous.is_some_and(|plan| !plan.enabled) {
+                None
+            } else if let Some(plan) = previous
+                && args.recurrence.is_none()
+                && args.time_zone.is_none()
+            {
+                plan.next_occurrence
+            } else {
+                Some(
+                    rule.next_after(now, zone, anchor)
+                        .ok_or("The rule has no future occurrence in the selected time zone.")?,
+                )
+            };
+            (Some(anchor), next)
+        } else {
+            let next = match args.local_time.as_deref() {
+                Some(local) => deadline(local, zone)?,
+                None if args.time_zone.is_none() => previous.and_then(|plan| plan.next_occurrence)
+                    .ok_or("Provide the requested date and time in that time zone, or a recurrence rule.")?,
+                None => return Err("Provide the local date and time when changing the time zone."),
+            };
+            if next <= now {
+                return Err("The requested occurrence must be in the future.");
+            }
+            (None, Some(next))
+        };
+        Ok(Self {
+            time_zone: Some(zone.name().to_owned()),
+            next_occurrence,
+            recurrence,
+            anchor,
+            event: None,
+        })
+    }
 }
 
 fn deadline(local: &str, zone: Tz) -> Result<DateTime<Utc>, &'static str> {
@@ -1215,7 +1401,11 @@ mod tests {
         Report::findings(&serde_json::json!({"findings":entries}).to_string()).unwrap()
     }
 
-    async fn manage(store: &Store, bot: Uuid, request: serde_json::Value) -> serde_json::Value {
+    pub(super) async fn manage(
+        store: &Store,
+        bot: Uuid,
+        request: serde_json::Value,
+    ) -> serde_json::Value {
         let args = serde_json::from_value(request).unwrap();
         store.manage_scheduled(bot, args, None).await.unwrap().0
     }
