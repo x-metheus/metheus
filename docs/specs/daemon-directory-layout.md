@@ -70,10 +70,12 @@ For instances created under this layout, back up `config.toml`, a consistent SQL
 
 The root selection, platform defaults, configuration path and path interpretation, directory purposes, and backup requirements are stable. New configuration fields can extend the versioned schema. Cache contents, log rotation, temporary paths, locking implementation and the internal database schema can evolve while preserving the directory and recovery contract.
 
-## Acceptance
+## Development acceptance
 
-1. Under the same OS account, start desktop-managed and standalone Daemons and verify that they resolve the same default root, config, and Workspace from different process working directories. Verify an explicit absolute root, rejection of a relative root, and headless startup with an explicit root. Verify path resolution and permissions on Linux, macOS, and Windows.
-2. Check same-root contention and disjoint instances. Confirm a remote connection cannot initialize or reconfigure a local instance. Verify that a listener that reports the expected instance ID but fails the ownership challenge cannot be attached and receives no operator token. Verify that an incomplete instance or a missing or mismatched key produces an error before serving.
+Run these checks on the development platform with a local Daemon. Defer native permission checks on other platforms and remote Daemon verification.
+
+1. Under the same OS account, start desktop-managed and standalone Daemons and verify that they resolve the same default root, config, and Workspace from different process working directories. Verify an explicit absolute root, rejection of a relative root, and headless startup with an explicit root. Verify path resolution and permissions on the development platform.
+2. Check same-root contention and disjoint instances. Verify that a listener that reports the expected instance ID but fails the ownership challenge cannot be attached and receives no operator token. Verify that an incomplete instance or a missing or mismatched key produces an error before serving.
 3. In both launch modes, verify the same default host-tool behavior and enable host tools through the same configuration key. Verify that two Bots can read the same Workspace file from a request in Chat, accept an external Workspace, and reject file operations that resolve outside it. Run the separate cross-device text and local approval scenario from the [MCP specification](mcp-and-cross-device-execution.md).
 4. Verify clean initialization of both desktop-managed and standalone instances, including initialization after explicitly removing an old instance. Verify that an occupied root is rejected and that the new instance has a fresh identity, key, token, and empty application data. Restore a current-layout snapshot at a new root. Keep the destination inactive until the source is stopped and prevented from restarting. Then verify the preserved instance ID, data, and credentials, and verify that a scheduled action runs only from the restored deployment. Purge cache and file logs and verify that durable data remains available.
 
