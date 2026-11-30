@@ -19,7 +19,10 @@ export interface ScheduledTask {
   timeZone?: string;
   nextOccurrence: number | null;
   recurrence?: ScheduleRecurrence | null;
-  trigger?: { kind: "file_change"; path: string } | { kind: "webhook" };
+  trigger?:
+    | { kind: "file_change"; path: string }
+    | { kind: "webhook" }
+    | { kind: "mcp_resource"; connection: string; uri: string };
   enabled?: boolean;
   running: boolean;
 }

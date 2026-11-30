@@ -33,6 +33,7 @@ impl Drop for Fixture {
 
 struct Request {
     uri: String,
+    method: Method,
     headers: HeaderMap,
     body: Value,
     reply: oneshot::Sender<Response>,
@@ -43,13 +44,20 @@ async fn receive(
     OriginalUri(uri): OriginalUri,
     method: Method,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    body: Bytes,
 ) -> Response {
-    assert_eq!(method, Method::POST);
+    let body = if method == Method::GET {
+        assert!(body.is_empty());
+        Value::Null
+    } else {
+        assert_eq!(method, Method::POST);
+        serde_json::from_slice(&body).unwrap()
+    };
     let (reply, response) = oneshot::channel();
     requests
         .send(Request {
             uri: uri.to_string(),
+            method,
             headers,
             body,
             reply,
@@ -100,12 +108,18 @@ impl Fixture {
         }
     }
 
-    async fn next(&mut self, method: &str) -> Request {
+    async fn request(&mut self) -> Request {
         let request = timeout(DEADLINE, self.requests.recv())
             .await
             .unwrap()
             .unwrap();
         assert_eq!(request.uri, PATH);
+        request
+    }
+
+    async fn next(&mut self, method: &str) -> Request {
+        let request = self.request().await;
+        assert_eq!(request.method, Method::POST);
         assert_eq!(request.body["jsonrpc"], "2.0");
         assert_eq!(request.body["method"], method);
         assert_eq!(
@@ -488,4 +502,127 @@ async fn repeated_pagination_cursors_fail_discovery() {
     });
     assert_eq!(tools, Err(Error::Unavailable));
     assert!(fixture.requests.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn modern_resource_subscription_uses_acknowledged_sse_and_cancels() {
+    let mut fixture = Fixture::start().await;
+    let endpoint = fixture.endpoint.clone();
+    let uri = "release://project/version";
+    let version = "2026-07-28";
+    let token = Some("Bearer fixture-credential");
+    let (session, ()) = tokio::join!(
+        ResourceSession::connect(&endpoint, Some("fixture-credential")),
+        async {
+            let probe = fixture.next("server/discover").await;
+            probe.session_headers(token, Some(version), None);
+            probe.result(json!({
+            "resultType": "complete", "supportedVersions": [version],
+            "capabilities": {"resources": {}, "events": {"subscribe": true}}, "ttlMs": 0, "cacheScope": "private"
+        }));
+        }
+    );
+    let mut session = session.unwrap();
+    let (resources, ()) = tokio::join!(session.list(), async {
+        let list = fixture.next("resources/list").await;
+        list.session_headers(token, Some(version), None);
+        list.result(json!({"resources": [{"uri": uri, "name": "Version"}]}));
+    });
+    assert_eq!(resources.unwrap()[0].uri, uri);
+    let (stream_open, stream_closed) = oneshot::channel::<()>();
+    let (subscription, ()) = tokio::join!(session.subscribe(uri), async {
+        let listen = fixture.request().await;
+        listen.session_headers(token, Some(version), None);
+        assert_eq!(listen.body["method"], "subscriptions/listen");
+        let id = listen.body["id"].clone();
+        let filter = json!({"resourceSubscriptions": [uri]});
+        assert_eq!(listen.body["params"]["notifications"], filter);
+        let metadata = json!({"io.modelcontextprotocol/subscriptionId": id});
+        let ack = json!({"jsonrpc": "2.0", "method": "notifications/subscriptions/acknowledged", "params": {
+            "_meta": metadata, "notifications": filter
+        }});
+        let update = json!({"jsonrpc": "2.0", "method": "notifications/resources/updated", "params": {
+            "_meta": metadata, "uri": uri
+        }});
+        let bytes = Bytes::from(format!("data: {ack}\n\ndata: {update}\n\n"));
+        let open = stream::pending().map(move |item| {
+            let _keep_open = &stream_open;
+            item
+        });
+        let body = Body::from_stream(stream::iter([Ok::<_, Infallible>(bytes)]).chain(open));
+        listen.reply(([(CONTENT_TYPE, "text/event-stream")], body));
+    });
+    let mut subscription = subscription.unwrap();
+    assert_eq!(
+        timeout(DEADLINE, session.next_update(&mut subscription))
+            .await
+            .unwrap()
+            .unwrap()
+            .as_deref(),
+        Some(uri)
+    );
+    session.unsubscribe(subscription).await;
+    assert!(timeout(DEADLINE, stream_closed).await.unwrap().is_err());
+}
+
+#[tokio::test]
+async fn legacy_resource_subscription_uses_the_authorized_session_stream() {
+    let mut fixture = Fixture::start().await;
+    let endpoint = fixture.endpoint.clone();
+    let uri = "release://project/version";
+    let version = Some("2025-11-25");
+    let token = Some("Bearer fixture-credential");
+    let session_id = Some("legacy-resource-session");
+    let (session, mut fixture) = tokio::join!(
+        ResourceSession::connect(&endpoint, Some("fixture-credential")),
+        async move {
+            fixture
+                .next("server/discover")
+                .await
+                .reply(StatusCode::BAD_REQUEST);
+            let init = fixture.next("initialize").await;
+            let response = Json(json!({"jsonrpc": "2.0", "id": init.body["id"], "result": {
+                "protocolVersion": version, "capabilities": {"resources": {"subscribe": true}}
+            }}));
+            init.reply(([(SESSION_ID, "legacy-resource-session")], response));
+            let initialized = fixture.next("notifications/initialized").await;
+            initialized.session_headers(token, version, session_id);
+            initialized.reply(StatusCode::ACCEPTED);
+            fixture
+        }
+    );
+    let mut session = session.unwrap();
+    let (send, updates) = mpsc::channel::<Result<Bytes, Infallible>>(1);
+    let (subscription, ()) = tokio::join!(session.subscribe(uri), async {
+        let stream_request = fixture.request().await;
+        assert_eq!(stream_request.method, Method::GET);
+        stream_request.session_headers(token, version, session_id);
+        stream_request.reply((
+            [(CONTENT_TYPE, "text/event-stream")],
+            Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(updates)),
+        ));
+        let subscribe = fixture.next("resources/subscribe").await;
+        subscribe.session_headers(token, version, session_id);
+        assert_eq!(subscribe.body["params"], json!({"uri": uri}));
+        subscribe.result(json!({}));
+    });
+    let mut subscription = subscription.unwrap();
+    let update = json!({"jsonrpc": "2.0", "method": "notifications/resources/updated", "params": {"uri": uri}});
+    send.send(Ok(Bytes::from(format!("data: {update}\n\n"))))
+        .await
+        .unwrap();
+    assert_eq!(
+        timeout(DEADLINE, session.next_update(&mut subscription))
+            .await
+            .unwrap()
+            .unwrap()
+            .as_deref(),
+        Some(uri)
+    );
+    tokio::join!(session.unsubscribe(subscription), async {
+        let unsubscribe = fixture.next("resources/unsubscribe").await;
+        unsubscribe.session_headers(token, version, session_id);
+        assert_eq!(unsubscribe.body["params"], json!({"uri": uri}));
+        unsubscribe.result(json!({}));
+    });
 }

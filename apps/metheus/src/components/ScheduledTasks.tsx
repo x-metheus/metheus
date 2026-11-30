@@ -84,6 +84,11 @@ function TriggerDetails({ plan }: { plan: ScheduledTask }) {
   if (plan.trigger?.kind === "webhook") {
     return <p className="text-xs text-muted-foreground">When a webhook arrives</p>;
   }
+  if (plan.trigger?.kind === "mcp_resource") {
+    return <p className="w-full wrap-break-word text-xs text-muted-foreground">
+      When an MCP resource updates<br /><span className="font-mono">{plan.trigger.uri}</span>
+    </p>;
+  }
   return <>
     {plan.recurrence && <p className="text-xs text-muted-foreground">{formatRecurrence(plan.recurrence)}</p>}
     {plan.timeZone && (plan.nextOccurrence === null ? <p className="text-xs text-muted-foreground">{plan.timeZone}</p> : <>

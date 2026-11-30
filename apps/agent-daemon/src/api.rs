@@ -618,7 +618,7 @@ pub(crate) async fn run_conversations(
             proposal = proposals.join_next(), if !proposals.is_empty() => {
                 if let Some(Ok(Some((bot, revision, args)))) = proposal {
                     match store.create_autonomous_task(bot, revision, args).await {
-                        Ok(Some(change)) => { let _ = send_schedule_change(&turns, &wake, change); }
+                        Ok(Some(change)) => { let _ = send_schedule_change(&turns, &wake, &watches, change, None); }
                         Ok(None) => {}
                         Err(error) => { store_error(error); }
                     }

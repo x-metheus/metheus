@@ -6,21 +6,24 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use futures::StreamExt;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Response, StatusCode};
 use rmcp::model::{
     ClientJsonRpcMessage, ClientNotification, ClientRequest, CustomResult, DiscoverRequestMethod,
     ErrorCode, ErrorData, GetExtensions, Implementation, InitializeResult, JsonRpcRequest,
-    ListToolsResult, ProtocolVersion, RequestId, RequestMetaObject, ServerCapabilities,
-    ServerJsonRpcMessage, ServerResult,
+    ListToolsResult, ProtocolVersion, RequestId, RequestMetaObject, ResourcesCapability,
+    ServerCapabilities, ServerJsonRpcMessage, ServerResult,
 };
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::common::client_side_sse::{BoxedSseResponse, NeverRetry};
 use rmcp::transport::streamable_http_client::{
     StreamableHttpClient, StreamableHttpClientTransportConfig, StreamableHttpError,
-    StreamableHttpPostResponse,
+    StreamableHttpPostResponse, StreamableHttpResponseLimits,
 };
 use serde_json::Value;
+use tokio::sync::watch;
+use tokio::time::timeout;
 
 use super::{Error, LEGACY_VERSIONS};
 
@@ -37,10 +40,37 @@ type PostResponse = StreamableHttpPostResponse;
 pub(super) struct Http {
     client: Client,
     expired: Arc<AtomicBool>,
+    request_timeout: Duration,
+    resource_stream: Option<watch::Sender<LegacyStream>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum LegacyStream {
+    #[default]
+    Pending,
+    Open,
+    Closed(Error),
+}
+
+struct StreamClosed(watch::Sender<LegacyStream>);
+
+impl Drop for StreamClosed {
+    fn drop(&mut self) {
+        self.0
+            .send_replace(LegacyStream::Closed(Error::Unavailable));
+    }
 }
 
 impl Http {
     pub(super) fn new(credential: Option<&str>, request_timeout: Duration) -> Result<Self, Error> {
+        Self::with_stream(credential, request_timeout, None)
+    }
+
+    pub(super) fn with_stream(
+        credential: Option<&str>,
+        request_timeout: Duration,
+        resource_stream: Option<watch::Sender<LegacyStream>>,
+    ) -> Result<Self, Error> {
         let mut headers = HeaderMap::new();
         headers.insert(
             ACCEPT,
@@ -61,12 +91,13 @@ impl Http {
             .pool_max_idle_per_host(0)
             .no_proxy()
             .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(request_timeout)
             .build()
             .map_err(|_| Error::Unavailable)?;
         Ok(Self {
             client,
             expired: Arc::default(),
+            request_timeout,
+            resource_stream,
         })
     }
 
@@ -98,6 +129,25 @@ impl StreamableHttpClient for Http {
             .is_some_and(|version| {
                 version.as_bytes() >= ProtocolVersion::NO_INITIALIZE.as_str().as_bytes()
             });
+        if self.resource_stream.is_some()
+            && matches!(&message, ClientJsonRpcMessage::Request(request)
+                if matches!(request.request, ClientRequest::SubscriptionsListenRequest(_)))
+        {
+            let mut limits = StreamableHttpResponseLimits::default();
+            limits.max_sse_event_size = BODY_LIMIT;
+            limits.max_json_response_size = BODY_LIMIT;
+            limits.max_error_response_size = 0;
+            // Bound establishment, while allowing updates on the response stream after acknowledgment.
+            return timeout(
+                self.request_timeout,
+                self.client.post_message_with_response_limits(
+                    uri, message, session_id, None, headers, limits,
+                ),
+            )
+            .await
+            .map_err(|_| HttpError::Client(Error::Unavailable))?
+            .map_err(stream_error);
+        }
         let probe = match &mut message {
             ClientJsonRpcMessage::Request(request) => {
                 // Older servers were never sent progress metadata by Metheus.
@@ -138,10 +188,12 @@ impl StreamableHttpClient for Http {
             value.set_sensitive(true);
             post = post.header(SESSION_ID, value);
         }
-        if probe.is_some() {
-            post = post.timeout(PROBE_TIMEOUT);
-        }
-        let response = match post.send().await {
+        let request_timeout = if probe.is_some() {
+            PROBE_TIMEOUT
+        } else {
+            self.request_timeout
+        };
+        let response = match post.timeout(request_timeout).send().await {
             Ok(response) => response,
             Err(error) if error.is_builder() || error.is_connect() => {
                 return Err(HttpError::Client(Error::Unavailable));
@@ -192,13 +244,48 @@ impl StreamableHttpClient for Http {
 
     async fn get_stream(
         &self,
-        _uri: Arc<str>,
-        _session_id: Option<Arc<str>>,
-        _last_event_id: Option<String>,
+        uri: Arc<str>,
+        session_id: Option<Arc<str>>,
+        last_event_id: Option<String>,
         _auth_header: Option<String>,
-        _headers: HashMap<HeaderName, HeaderValue>,
+        headers: HashMap<HeaderName, HeaderValue>,
     ) -> Result<BoxedSseResponse, HttpError> {
-        Err(HttpError::ServerDoesNotSupportSse)
+        let Some(lifecycle) = &self.resource_stream else {
+            return Err(HttpError::ServerDoesNotSupportSse);
+        };
+        if last_event_id.is_some() {
+            return Err(HttpError::ServerDoesNotSupportSse);
+        }
+        let result = timeout(
+            self.request_timeout,
+            self.client.get_stream_with_max_sse_event_size(
+                uri, session_id, None, None, headers, BODY_LIMIT,
+            ),
+        )
+        .await;
+        match result {
+            Ok(Ok(stream)) => {
+                lifecycle.send_replace(LegacyStream::Open);
+                let closed = StreamClosed(lifecycle.clone());
+                // Signal when the SDK drops the legacy GET stream, including on EOF.
+                Ok(stream
+                    .map(move |item| {
+                        let _keep_until_stream_drops = &closed;
+                        item
+                    })
+                    .boxed())
+            }
+            result => {
+                let error = result.map_or(Error::Unavailable, |result| {
+                    result
+                        .err()
+                        .map_or(Error::Unavailable, stream_connection_error)
+                });
+                lifecycle.send_replace(LegacyStream::Closed(error));
+                // The caller receives a sanitized reason through the lifecycle channel.
+                Err(HttpError::ServerDoesNotSupportSse)
+            }
+        }
     }
 
     async fn delete_session(
@@ -210,6 +297,24 @@ impl StreamableHttpClient for Http {
     ) -> Result<(), HttpError> {
         // Releasing the local transport has always left remote session expiry up to the server.
         Err(HttpError::ServerDoesNotSupportDeleteSession)
+    }
+}
+
+fn stream_error(error: StreamableHttpError<reqwest::Error>) -> HttpError {
+    HttpError::Client(stream_connection_error(error))
+}
+
+fn stream_connection_error(error: StreamableHttpError<reqwest::Error>) -> Error {
+    match error {
+        StreamableHttpError::AuthRequired(_) => Error::TokenRejected,
+        StreamableHttpError::InsufficientScope(_) => Error::ScopeDenied,
+        StreamableHttpError::Client(error) if error.status() == Some(StatusCode::UNAUTHORIZED) => {
+            Error::TokenRejected
+        }
+        StreamableHttpError::Client(error) if error.status() == Some(StatusCode::FORBIDDEN) => {
+            Error::ScopeDenied
+        }
+        _ => Error::Unavailable,
     }
 }
 
@@ -355,6 +460,14 @@ fn decode_result(
         return Err(Error::ResponseLost);
     }
     match request {
+        ClientRequest::ListResourcesRequest(_) => serde_json::from_value(value)
+            .map(ServerResult::ListResourcesResult)
+            .map_err(|_| Error::ResponseLost),
+        ClientRequest::SubscribeRequest(_) | ClientRequest::UnsubscribeRequest(_)
+            if value.as_object().is_some_and(serde_json::Map::is_empty) =>
+        {
+            Ok(ServerResult::EmptyResult(().into()))
+        }
         ClientRequest::DiscoverRequest(_) => serde_json::from_value(value)
             .map(ServerResult::DiscoverResult)
             .map_err(|_| Error::ResponseLost),
@@ -366,8 +479,12 @@ fn decode_result(
             let capabilities = value["capabilities"]
                 .as_object()
                 .ok_or(Error::Unavailable)?;
+            let resources: Option<ResourcesCapability> = capabilities
+                .get("resources")
+                .and_then(|resources| serde_json::from_value(resources.clone()).ok());
             let has_tools = capabilities.get("tools").is_some_and(Value::is_object);
             let mut capabilities = ServerCapabilities::default();
+            capabilities.resources = resources;
             if has_tools {
                 capabilities.tools = Some(Default::default());
             }

@@ -176,11 +176,13 @@ fn serve(root: Root) -> Result<AppExit> {
         recall.clone(),
         desktops.clone(),
     )
-    .layer(axum::Extension(mcp));
+    .layer(axum::Extension(mcp.clone()));
+    let wake = app.world().resource::<Wake>().clone();
+    let subscriptions = runtime.spawn(mcp::resources::watch(mcp, turns.clone(), wake.clone()));
     let conversation_loop = runtime.spawn(api::run_conversations(
         store,
         turns,
-        app.world().resource::<Wake>().clone(),
+        wake,
         commands,
         recall,
         desktops,
@@ -198,6 +200,7 @@ fn serve(root: Root) -> Result<AppExit> {
     println!("LISTENING http://{address}");
     let exit = app.run();
     http.abort();
+    subscriptions.abort();
     conversation_loop.abort();
     tracing::info!(?exit, "Agent Daemon exit");
     Ok(exit)

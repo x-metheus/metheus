@@ -31,12 +31,14 @@ use super::{
 };
 use crate::agent::conversation::UserMessageSource;
 use crate::agent::execution_permissions::{ExecutionScope, PermissionMode};
+use crate::mcp::resources::Authorization as ResourceAuthorization;
 use crate::precheck::{Definition, Finding};
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Action {
     List,
+    ListMcpResources,
     Create,
     Edit,
     Cancel,
@@ -73,6 +75,12 @@ pub(crate) struct Arguments {
     clear_precheck: Option<bool>,
     /// An event Trigger. Omit it on edit to keep the saved Trigger, unless supplying a new time rule.
     pub(crate) trigger: Option<EventTrigger>,
+    /// Select one listed MCP Connection when using list_mcp_resources.
+    #[schemars(with = "Option<String>")]
+    pub(crate) connection: Option<Uuid>,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) resource_authorization: Option<ResourceAuthorization>,
     /// The scheduled date and time in YYYY-MM-DDTHH:MM:SS format, in the chosen zone.
     local_time: Option<String>,
     /// The recurring schedule for a new task or the replacement rule for a recurring task.
@@ -636,6 +644,19 @@ impl Store {
                 return Ok((json!({"plans": plans, "utcNow": now, "localNow": local_now,
                     "timeZone": requested, "timeZoneRequired": local_now.is_none()}), None));
             }
+            if matches!(args.action, Action::ListMcpResources) {
+                return error("Use the MCP resource discovery result to select a resource.");
+            }
+            if let Some(EventTrigger::McpResource { connection, scope_revision, .. }) = &args.trigger {
+                let Some(authorization) = args.resource_authorization.as_ref().filter(|authorization| {
+                    authorization.connection() == *connection && Some(authorization.scope_revision()) == *scope_revision
+                }) else {
+                    return error("Select an available resource from the chosen MCP Connection.");
+                };
+                if !super::mcp::resource_authorized(&tx, &db.settings, authorization)? {
+                    return error("The MCP Connection changed. Select the resource again.");
+                }
+            }
             let previous = if matches!(args.action, Action::Edit) {
                 let Some(plan) = args.id.map(|id| find(&tx, bot, id)).transpose()?.flatten() else {
                     return error("Identify one current plan by its ID from list.");
@@ -811,6 +832,16 @@ impl Store {
                 }) else {
                     return Ok(None);
                 };
+                if let EventData::McpResource {
+                    authorization,
+                    live,
+                    ..
+                } = &event.data
+                    && (live.strong_count() == 0
+                        || !super::mcp::resource_authorized(&tx, &db.settings, authorization)?)
+                {
+                    return Ok(None);
+                }
                 let run = admit_run(&tx, plan, history, db.settings.connection(), Some(event))?;
                 if run.is_some() {
                     changed(&tx, bot)?;

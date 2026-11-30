@@ -1,8 +1,12 @@
 //! Trigger definitions and occurrences routed through Scheduled Task admission.
 
+use std::sync::Weak;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+use crate::mcp::resources::Authorization;
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -14,20 +18,31 @@ pub(crate) enum EventTrigger {
     },
     /// Start on an authenticated webhook sent to this Scheduled Task.
     Webhook {},
+    /// Start when a selected resource on one MCP Connection sends an update.
+    McpResource {
+        /// The exact MCP Connection ID from list_mcp_resources.
+        #[schemars(with = "String")]
+        connection: Uuid,
+        /// The exact URI from the selected MCP Connection's resource list.
+        uri: String,
+        #[schemars(skip)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope_revision: Option<i64>,
+    },
 }
 
 impl EventTrigger {
     pub(crate) fn workspace_file(&self) -> Option<&str> {
         match self {
             Self::FileChange { path } => Some(path),
-            Self::Webhook {} => None,
+            _ => None,
         }
     }
 
     pub(super) fn validate(&self) -> Result<(), &'static str> {
         match self {
             Self::FileChange { path } => crate::workspace_path::validate(path),
-            Self::Webhook {} => Ok(()),
+            Self::Webhook {} | Self::McpResource { .. } => Ok(()),
         }
     }
 }
@@ -52,8 +67,21 @@ pub(crate) struct Event {
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum EventData {
-    FileChange { path: String, change: FileChange },
-    Webhook { payload: serde_json::Value },
+    FileChange {
+        path: String,
+        change: FileChange,
+    },
+    McpResource {
+        connection: Uuid,
+        uri: String,
+        #[serde(skip)]
+        authorization: Authorization,
+        #[serde(skip)]
+        live: Weak<()>,
+    },
+    Webhook {
+        payload: serde_json::Value,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -74,6 +102,24 @@ impl Event {
                 path == observed
             }
             (EventTrigger::Webhook {}, EventData::Webhook { .. }) => true,
+            (
+                EventTrigger::McpResource {
+                    connection,
+                    uri,
+                    scope_revision,
+                },
+                EventData::McpResource {
+                    connection: observed_connection,
+                    uri: observed_uri,
+                    authorization,
+                    ..
+                },
+            ) => {
+                connection == observed_connection
+                    && *connection == authorization.connection()
+                    && uri == observed_uri
+                    && *scope_revision == Some(authorization.scope_revision())
+            }
             _ => false,
         }
     }

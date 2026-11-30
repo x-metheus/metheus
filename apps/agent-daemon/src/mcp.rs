@@ -5,6 +5,7 @@ mod catalog;
 mod client;
 mod registration;
 mod registry;
+pub(crate) mod resources;
 mod tools;
 
 pub(crate) use authorization::{AuthorizationStart, AuthorizationStatus};

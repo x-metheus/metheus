@@ -17,12 +17,14 @@ use super::subagent_retry::{CommittedReport, Work};
 use super::work_control::authored_evidence;
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
 use crate::host_tools::WorkspaceRoot;
+use crate::mcp::Registry;
 use crate::precheck::{Definition, Finding, Observation};
 use crate::store::{
     History, SubagentFailure,
     scheduled_tasks::{
         Action, Arguments, INVALID_FINDINGS, Published, Report as ScheduledReport, ReportingMode,
-        Run, Task, events::Event as TriggerEvent,
+        Run, Task,
+        events::{Event as TriggerEvent, EventTrigger},
     },
 };
 
@@ -107,7 +109,11 @@ pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<Conversatio
              one Agent Workspace file changes, supply trigger with kind file_change and its relative \
              path. File Triggers cover creation, modification, and removal. For an incoming webhook, \
              supply trigger with kind webhook. Direct the user to Webhook setup in the Scheduled Tasks \
-             drawer for the URL and scoped bearer credential. Omit time settings for event Triggers. \
+             drawer for the URL and scoped bearer credential. For an MCP resource Trigger, use \
+             list_mcp_resources to list MCP Connections, then call it with the selected connection ID \
+             to list that connection's resources. Ask the \
+             user to choose when the connection or resource is ambiguous. Use trigger kind mcp_resource \
+             with the selected connection ID and exact uri. Omit time settings for event Triggers. \
              To run at a specified time, supply localTime for a one-time task, or \
              recurrence for a daily, weekdays, monthly, or elapsed interval schedule. Intervals \
              are measured from creation and first run one interval later. For relative dates call \
@@ -155,7 +161,7 @@ fn manage(
     bots: Query<(&BotAgent, &Conversation)>,
     inputs: Query<(&ModelUserInput, &UserMessageSource)>,
     mut decisions: Query<&mut Decision>,
-    writer: Res<Writer>,
+    (writer, registry, runtime): (Res<Writer>, Option<Res<Registry>>, Res<TokioRuntime>),
     wake: Res<Wake>,
     mut commands: Commands,
 ) {
@@ -179,9 +185,56 @@ fn manage(
         decision.decide(
             Decider::plugin(TOOL),
             Outcome::refused(
-                "Quote the current user request that explicitly asks for this change.",
+                "Quote the current user request that explicitly asks for this change or MCP resource discovery.",
             ),
         );
+        return;
+    }
+    let needs_mcp = matches!(called.args.action, Action::ListMcpResources)
+        || (matches!(called.args.action, Action::Create | Action::Edit)
+            && matches!(called.args.trigger, Some(EventTrigger::McpResource { .. })));
+    if needs_mcp {
+        let Some(registry) = registry else {
+            decision.decide(
+                Decider::plugin(TOOL),
+                Outcome::refused("MCP Connections are unavailable."),
+            );
+            return;
+        };
+        let (registry, writer, bot, args) = (
+            registry.clone(),
+            writer.0.clone(),
+            bot.0,
+            called.args.clone(),
+        );
+        let job = runtime.0.spawn(prepare_resource(registry, args));
+        commands.entity(called.call).insert(Running::answering(
+            AsyncComputeTaskPool::get(),
+            &wake,
+            async move {
+                match job.await {
+                    Ok(ResourcePreparation::Save(args)) => {
+                        let (reply, result) = oneshot::channel();
+                        if writer
+                            .send(ConversationCommand::ManageScheduled {
+                                bot,
+                                args: *args,
+                                source,
+                                reply,
+                            })
+                            .is_err()
+                        {
+                            return manage_failure();
+                        }
+                        manage_result(result.await)
+                    }
+                    Ok(ResourcePreparation::Respond(value)) => {
+                        ToolResult::success(ToolOutput::json(value))
+                    }
+                    Err(_) => manage_failure(),
+                }
+            },
+        ));
         return;
     }
     let (reply, result) = oneshot::channel();
@@ -204,15 +257,53 @@ fn manage(
     commands.entity(called.call).insert(Running::answering(
         AsyncComputeTaskPool::get(),
         &wake,
-        async move {
-            match result.await {
-                Ok(Ok(value)) => ToolResult::success(ToolOutput::json(value)),
-                _ => ToolResult::failed(ToolExecutionError::other(
-                    "Could not read or update Scheduled Tasks.",
-                )),
-            }
-        },
+        async move { manage_result(result.await) },
     ));
+}
+
+fn manage_result<E>(result: Result<Result<serde_json::Value, ApiError>, E>) -> ToolResult {
+    match result {
+        Ok(Ok(value)) => ToolResult::success(ToolOutput::json(value)),
+        _ => manage_failure(),
+    }
+}
+
+fn manage_failure() -> ToolResult {
+    ToolResult::failed(ToolExecutionError::other(
+        "Could not read or update Scheduled Tasks.",
+    ))
+}
+
+enum ResourcePreparation {
+    Save(Box<Arguments>),
+    Respond(serde_json::Value),
+}
+
+async fn prepare_resource(registry: Registry, mut args: Arguments) -> ResourcePreparation {
+    use serde_json::json;
+
+    if matches!(args.action, Action::ListMcpResources) {
+        let value = registry
+            .list_task_resources(args.connection)
+            .await
+            .unwrap_or_else(|error| json!({"error": error}));
+        return ResourcePreparation::Respond(value);
+    }
+    if let Some(EventTrigger::McpResource {
+        connection,
+        uri,
+        scope_revision,
+    }) = &mut args.trigger
+    {
+        match registry.select_task_resource(*connection, uri).await {
+            Ok(authorization) => {
+                *scope_revision = Some(authorization.scope_revision());
+                args.resource_authorization = Some(authorization);
+            }
+            Err(error) => return ResourcePreparation::Respond(json!({"error": error})),
+        }
+    }
+    ResourcePreparation::Save(Box::new(args))
 }
 
 pub(super) fn arm(world: &mut World, id: Uuid, bot: Uuid, deadline: Option<DateTime<Utc>>) {
