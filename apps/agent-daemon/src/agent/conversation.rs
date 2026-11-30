@@ -19,7 +19,8 @@ use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
 use crate::store::{
     Admission, History, RestoredConversation, Role, SubagentRetry, ToolRetry,
-    scheduled_tasks::Plan, work::Settlement,
+    scheduled_tasks::{Plan, Run, Stage},
+    work::Settlement,
 };
 
 const DELEGATION_GUIDANCE: &str = "\n\nWhen you delegate independent work, acknowledge what is \
@@ -44,6 +45,7 @@ pub(crate) enum AgentCommand {
     },
     RetryTool(Box<ToolRetry>),
     RetrySubagent(Box<SubagentRetry>),
+    RetryPrecheck(Box<Run>),
     ReplyCommitted {
         bot: Uuid,
         entry: Option<MessageId>,
@@ -71,6 +73,7 @@ impl AgentCommand {
             }
             Self::RetryTool(retry) => retry.bot,
             Self::RetrySubagent(retry) => retry.bot,
+            Self::RetryPrecheck(run) => run.bot,
         }
     }
 }
@@ -233,7 +236,7 @@ fn delete_bot(
         // Rig's linked entities own Subagents, Inbox entries, and cancellable calls.
         world.despawn(root);
     }
-    scheduled_tasks::discard_alarms(world, bot);
+    scheduled_tasks::discard_bot(world, bot);
     super::tool_progress::discard_bot(world, bot);
     world.resource_mut::<Journal>().discard_bot(bot);
     Ok(true)
@@ -355,6 +358,10 @@ fn deliver(world: &mut World) {
                     super::tool_progress::dispatch(world, *retry, root);
                     continue;
                 }
+                AgentCommand::RetryPrecheck(run) => {
+                    conversations.start_scheduled(world, *run, &mut first);
+                    continue;
+                }
                 AgentCommand::RetrySubagent(retry) => {
                     let SubagentRetry {
                         bot,
@@ -437,6 +444,7 @@ fn deliver(world: &mut World) {
         world.flush();
     }
     world.resource_scope(|world, mut conversations: Mut<Conversations>| {
+        conversations.complete_prechecks(world, &mut first);
         conversations.start_due(world, &mut first);
     });
 }
@@ -507,6 +515,54 @@ impl Conversations {
         agent
     }
 
+    fn start_scheduled(&mut self, world: &mut World, run: Run, first: &mut HashSet<Uuid>) {
+        let Run {
+            id,
+            bot,
+            task,
+            stage,
+        } = run;
+        match stage {
+            Stage::Precheck(definition) => scheduled_tasks::check(world, id, bot, task, definition),
+            Stage::Action(action) => {
+                if let Some(model) = action.model {
+                    let root = self.root(world, bot, action.history, model.clone(), first);
+                    scheduled_tasks::spawn(world, root, id, task, action.finding, model);
+                } else {
+                    scheduled_tasks::failed(
+                        world,
+                        id,
+                        task,
+                        action.finding,
+                        "No model provider is configured on the Agent Daemon.",
+                    );
+                }
+            }
+        }
+    }
+
+    fn complete_prechecks(&mut self, world: &mut World, first: &mut HashSet<Uuid>) {
+        for (bot, id, observation) in scheduled_tasks::completed_checks(world) {
+            let history = self.scheduled_history(bot);
+            match scheduled_tasks::complete(&self.outgoing, id, observation, history) {
+                Ok(Some(run)) => self.start_scheduled(world, run, first),
+                Ok(None) => {}
+                Err(_) => {
+                    world.write_message(rig_harness::AppExit::error());
+                    return;
+                }
+            }
+        }
+    }
+
+    fn scheduled_history(&self, bot: Uuid) -> History {
+        if self.roots.contains_key(&bot) {
+            History::Live
+        } else {
+            History::Restore
+        }
+    }
+
     fn start_due(&mut self, world: &mut World, first: &mut HashSet<Uuid>) {
         let mut alarms = world.query_filtered::<Entity, (With<Alarm>, With<Due>)>();
         let due: Vec<_> = alarms.iter(world).collect();
@@ -516,25 +572,9 @@ impl Conversations {
                 .take::<Alarm>()
                 .expect("due alarm is present");
             world.despawn(entity);
-            let history = if self.roots.contains_key(&alarm.bot) {
-                History::Live
-            } else {
-                History::Restore
-            };
+            let history = self.scheduled_history(alarm.bot);
             match scheduled_tasks::admit(&self.outgoing, &alarm, history) {
-                Ok(Some(run)) => {
-                    if let Some(model) = run.model {
-                        let root = self.root(world, alarm.bot, run.history, model.clone(), first);
-                        scheduled_tasks::spawn(world, root, run.id, run.plan, model);
-                    } else {
-                        scheduled_tasks::failed(
-                            world,
-                            run.id,
-                            run.plan,
-                            "No model provider is configured on the Agent Daemon.",
-                        );
-                    }
-                }
+                Ok(Some(run)) => self.start_scheduled(world, run, first),
                 Ok(None) => {}
                 Err(_) => {
                     world.write_message(rig_harness::AppExit::error());

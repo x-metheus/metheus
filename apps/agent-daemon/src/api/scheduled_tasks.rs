@@ -17,7 +17,7 @@ pub(super) fn routes() -> Router<Daemon> {
         .route("/bots/{bot}/scheduled-tasks", get(list))
         .route(
             "/bots/{bot}/scheduled-tasks/{id}",
-            delete(cancel).patch(toggle),
+            delete(remove).patch(toggle),
         )
 }
 
@@ -36,14 +36,14 @@ async fn list(
         .map_err(store_error)
 }
 
-async fn cancel(
+async fn remove(
     State(daemon): State<Daemon>,
     Path((bot, id)): Path<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
     let (reply, result) = oneshot::channel();
     daemon
         .conversations
-        .send(ConversationCommand::CancelScheduled { bot, id, reply })
+        .send(ConversationCommand::DeleteScheduled { bot, id, reply })
         .map_err(|_| UNAVAILABLE)?;
     status(result.await.map_err(|_| UNAVAILABLE)??)
 }

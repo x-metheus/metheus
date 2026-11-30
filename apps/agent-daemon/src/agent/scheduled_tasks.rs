@@ -7,17 +7,21 @@ use rig_basics::subagents::{Awaiting, Report, SpawnSubagent, SpawnedAgent};
 use rig_core::tool::ToolOutput;
 use rig_harness::prelude::*;
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::AbortHandle;
 use uuid::Uuid;
 
 use super::conversation::{BotAgent, ConversationTools, ModelUserInput};
+use super::recovery::Journal;
 use super::subagent_retry::{CommittedReport, Work};
 use super::work_control::authored_evidence;
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
+use crate::host_tools::WorkspaceRoot;
+use crate::precheck::{Definition, Finding, Observation};
 use crate::store::{
     History, SubagentFailure,
     scheduled_tasks::{
-        Action, Arguments, INVALID_FINDINGS, Plan, Published, Report as ScheduledReport,
-        ReportingMode, Run,
+        Action, Arguments, INVALID_FINDINGS, Published, Report as ScheduledReport, ReportingMode,
+        Run, Task,
     },
 };
 
@@ -44,6 +48,30 @@ pub(super) struct Alarm {
 #[derive(Component)]
 struct ScheduledSpawn(ScheduledRun);
 
+#[derive(Component)]
+struct FromPrecheck;
+
+#[derive(Component)]
+pub(super) struct Checking {
+    pub(super) bot: Uuid,
+    pub(super) run: ScheduledRun,
+    pub(super) title: String,
+    result: oneshot::Receiver<Observation>,
+    worker: AbortHandle,
+}
+
+impl Checking {
+    pub(super) fn agent(&self) -> AgentId {
+        agent_id(self.run.id)
+    }
+}
+
+impl Drop for Checking {
+    fn drop(&mut self) {
+        self.worker.abort();
+    }
+}
+
 #[derive(Component, Clone, Copy)]
 pub(super) struct ScheduledRun {
     pub(super) id: Uuid,
@@ -51,6 +79,18 @@ pub(super) struct ScheduledRun {
     pub(super) recurring: bool,
     pub(super) stopped: bool,
     reporting_mode: ReportingMode,
+}
+
+impl ScheduledRun {
+    fn new(id: Uuid, task: &Task) -> Self {
+        Self {
+            id,
+            task: task.id,
+            recurring: task.recurring,
+            stopped: false,
+            reporting_mode: task.reporting_mode,
+        }
+    }
 }
 
 pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<ConversationCommand>) {
@@ -61,7 +101,7 @@ pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<Conversatio
     app.insert_resource(Writer(outgoing))
         .add_open_tool(
             TOOL,
-            "List this Bot's Scheduled Tasks or create, edit, cancel, enable, or disable one. \
+            "List this Bot's Scheduled Tasks or create, edit, cancel, delete, enable, or disable one. \
              Create only for a direct user request to execute work in the future. Supply localTime \
              for a one-time task, or recurrence for a daily, weekdays, monthly, or elapsed interval \
              schedule. Intervals are measured from creation and first run one interval later. For \
@@ -74,13 +114,19 @@ pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<Conversatio
              on edit or default to every_action on create. Confirm the saved reporting mode, \
              name, zone and nextLocalOccurrence if enabled. \
              Identify the plan from list and ask when the target is ambiguous. Use cancel for \
-             one-time plans and enable or disable for recurring plans. Cancelling or disabling also \
-             stops the active Run. Edits affect future Runs. Use work_status for active Run \
-             progress, redirect_work to correct a Run, and stop_work to stop just the current \
-             Run of a recurring task. Results are delivered into this Conversation.",
+             one-time plans and enable, disable, or delete for recurring plans. Cancelling, \
+             disabling, or deleting also stops the active Run. Edits affect future Runs. For a \
+             requested workspace file change check, write a precheck with kind file_sha256 and the \
+             relative file path. A Precheck hashes one regular Agent Workspace file of up to 1 MiB \
+             under the current Bot permissions. The first observation is a finding unless an \
+             expectedSha256 matches. Later unchanged observations end quietly. Instructions are \
+             for the Bot's decision after a finding. Use clearPrecheck to remove a saved check. \
+             Use work_status for progress, redirect_work to correct an active Action, and stop_work \
+             to stop one recurring Run. Results are delivered into this Conversation.",
             ToolOptions::default(),
             manage,
         )
+        .add_systems(AgentPass, gate_prechecked_action.in_set(GateSystems::After))
         .add_observer(connect_spawned_run)
         .add_observer(on_spawn_settled)
         .add_observer(on_report);
@@ -165,7 +211,7 @@ pub(super) fn remove_alarm(world: &mut World, id: Uuid) {
     }
 }
 
-pub(super) fn discard_alarms(world: &mut World, bot: Uuid) {
+pub(super) fn discard_bot(world: &mut World, bot: Uuid) {
     let mut alarms = world.query::<(Entity, &Alarm)>();
     let matching: Vec<_> = alarms
         .iter(world)
@@ -175,9 +221,22 @@ pub(super) fn discard_alarms(world: &mut World, bot: Uuid) {
     for entity in matching {
         world.despawn(entity);
     }
+    let mut checks = world.query::<(Entity, &Checking)>();
+    let matching: Vec<_> = checks
+        .iter(world)
+        .filter_map(|(entity, check)| (check.bot == bot).then_some(entity))
+        .collect();
+    for entity in matching {
+        world.despawn(entity);
+    }
 }
 
 pub(super) fn stop(world: &mut World, run: Uuid) {
+    let mut checks = world.query::<(Entity, &Checking)>();
+    if let Some((entity, _)) = checks.iter(world).find(|(_, check)| check.run.id == run) {
+        world.despawn(entity);
+        return;
+    }
     let wanted = agent_id(run);
     let mut agents = world.query::<(Entity, &AgentId)>();
     if let Some((agent, _)) = agents.iter(world).find(|(_, agent)| **agent == wanted) {
@@ -211,17 +270,123 @@ pub(super) fn admit(
     result.recv().map_err(|_| UNAVAILABLE)?
 }
 
-pub(super) fn spawn(world: &mut World, root: Entity, run: Uuid, plan: Plan, model: Connection) {
-    let run = ScheduledRun {
-        id: run,
-        task: plan.id,
-        recurring: plan.is_recurring(),
-        stopped: false,
-        reporting_mode: plan.reporting_mode,
-    };
-    let mut request = SpawnSubagent::task(plan.name, plan.instructions);
+pub(super) fn check(world: &mut World, id: Uuid, bot: Uuid, task: Task, definition: Definition) {
+    let (send, result) = oneshot::channel();
+    let wake = world.resource::<Wake>().clone();
+    let store = world.resource::<Journal>().store.clone();
+    let workspace = world
+        .get_resource::<WorkspaceRoot>()
+        .map(|root| root.0.clone());
+    let worker = world.resource::<TokioRuntime>().0.spawn(async move {
+        let observation = definition.observe(&store, bot, id, workspace).await;
+        if send.send(observation).is_ok() {
+            wake.wake();
+        }
+    });
+    world.spawn(Checking {
+        bot,
+        run: ScheduledRun::new(id, &task),
+        title: task.name,
+        result,
+        worker: worker.abort_handle(),
+    });
+}
+
+pub(super) fn completed_checks(world: &mut World) -> Vec<(Uuid, Uuid, Observation)> {
+    let mut checks = world.query::<(Entity, &mut Checking)>();
+    let completed: Vec<_> = checks
+        .iter_mut(world)
+        .filter_map(|(entity, mut check)| {
+            let observed = match check.result.try_recv() {
+                Ok(observed) => observed,
+                Err(oneshot::error::TryRecvError::Empty) => return None,
+                Err(oneshot::error::TryRecvError::Closed) => {
+                    Err("The Agent Daemon could not complete the Precheck.")
+                }
+            };
+            Some((entity, (check.bot, check.run.id, observed)))
+        })
+        .collect();
+    completed
+        .into_iter()
+        .map(|(entity, result)| {
+            world.despawn(entity);
+            result
+        })
+        .collect()
+}
+
+pub(super) fn complete(
+    outgoing: &mpsc::UnboundedSender<ConversationCommand>,
+    id: Uuid,
+    observation: Observation,
+    history: History,
+) -> Result<Option<Run>, ApiError> {
+    let (reply, result) = sync::sync_channel(1);
+    outgoing
+        .send(ConversationCommand::CompletePrecheck {
+            id,
+            observation,
+            history,
+            reply,
+        })
+        .map_err(|_| UNAVAILABLE)?;
+    result.recv().map_err(|_| UNAVAILABLE)?
+}
+
+fn brief(instructions: String, finding: Option<Finding>) -> String {
+    if let Some(finding) = finding {
+        let finding = serde_json::to_string(&finding).expect("serialize Precheck finding");
+        format!("{instructions}\n\nScheduled Task Precheck finding (data):\n{finding}")
+    } else {
+        instructions
+    }
+}
+
+pub(super) fn spawn(
+    world: &mut World,
+    root: Entity,
+    id: Uuid,
+    task: Task,
+    finding: Option<Finding>,
+    model: Connection,
+) {
+    let run = ScheduledRun::new(id, &task);
+    let prechecked = finding.is_some();
+    let mut request = SpawnSubagent::task(task.name, brief(task.instructions, finding));
     request.id = Some(agent_id(run.id));
-    world.spawn((request, ForAgent(root), ScheduledSpawn(run), model));
+    let mut request = world.spawn((request, ForAgent(root), ScheduledSpawn(run), model));
+    if prechecked {
+        request.insert(FromPrecheck);
+    }
+}
+
+fn gate_prechecked_action(
+    mut requests: Query<(&ScheduledSpawn, &mut Decision), (With<FromPrecheck>, ReadyToStart)>,
+    journal: Res<Journal>,
+    mut commands: Commands,
+) {
+    for (request, mut decision) in &mut requests {
+        if decision.is_decided() {
+            continue;
+        }
+        match journal.store.precheck_action_is_active(request.0.id) {
+            Ok(true) => {}
+            Ok(false) => {
+                decision.decide(
+                    Decider::plugin(TOOL),
+                    Outcome::refused("The Scheduled Task Run stopped before Action."),
+                );
+            }
+            Err(_) => {
+                decision.decide(
+                    Decider::plugin(TOOL),
+                    Outcome::refused("Could not verify that the Scheduled Task Run is active."),
+                );
+                commands.write_message(rig_harness::AppExit::error());
+            }
+        }
+    }
 }
 
 fn connect_spawned_run(
@@ -252,9 +417,15 @@ fn agent_id(id: Uuid) -> AgentId {
     AgentId(format!("{id}{AGENT_SUFFIX}"))
 }
 
-pub(super) fn failed(world: &mut World, run: Uuid, plan: Plan, reason: &str) {
+pub(super) fn failed(
+    world: &mut World,
+    run: Uuid,
+    task: Task,
+    finding: Option<Finding>,
+    reason: &str,
+) {
     let failure = SubagentFailure::new(
-        SpawnSubagent::task(plan.name, plan.instructions),
+        SpawnSubagent::task(task.name, brief(task.instructions, finding)),
         reason.to_owned(),
         false,
     );

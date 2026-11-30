@@ -8,6 +8,10 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::scheduled_tasks::{
+    Run,
+    prechecks::{self, PrecheckInput},
+};
 use super::{
     History, ReplyOrigin, RestoredConversation, Store, events, insert_reply, notifications,
     restore_conversation,
@@ -94,6 +98,7 @@ pub(crate) struct SubagentInput {
 pub(super) enum RetryInput {
     Tool(ToolInput),
     Subagent(SubagentInput),
+    Precheck(PrecheckInput),
 }
 
 pub(crate) struct SubagentFailure {
@@ -136,6 +141,7 @@ pub(crate) struct SubagentRetry {
 pub(crate) enum ToolConfirmation {
     Accepted(Box<ToolRetry>),
     Subagent(Box<SubagentRetry>),
+    Precheck(Run),
     Unconfigured,
     Unavailable,
     DesktopRequired,
@@ -185,6 +191,13 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
                     ToolOffer {
                         desktop: false,
                         outcome_unknown: true,
+                    },
+                ),
+                RetryInput::Precheck(_) => (
+                    "The Agent Daemon restarted during this Precheck retry.",
+                    ToolOffer {
+                        desktop: false,
+                        outcome_unknown: false,
                     },
                 ),
             };
@@ -267,6 +280,70 @@ pub(super) fn offer_subagent(
     Ok(())
 }
 
+pub(super) fn offer_precheck(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    run: Uuid,
+    input: PrecheckInput,
+    reason: &str,
+) -> Result<()> {
+    let mut event = take_precheck_attempt(tx, bot, run)?.unwrap_or_else(|| ToolProgress {
+        id: run,
+        name: format!("Precheck for {}", input.task.name),
+        status: ToolStatus::Failed,
+        device: None,
+        reason: None,
+        retry: None,
+        retry_of: None,
+        subagent: false,
+    });
+    event.status = ToolStatus::Failed;
+    event.reason = Some(reason.to_owned());
+    event.retry = Some(ToolOffer {
+        desktop: false,
+        outcome_unknown: false,
+    });
+    let saved = events::append(tx, bot, "tool", serde_json::to_string(&event)?)?;
+    tx.execute(
+        "INSERT INTO tool_retry_inputs (id, bot_id, input, offer_event_id) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(id) DO UPDATE SET offer_event_id = excluded.offer_event_id",
+        params![
+            run.as_bytes(),
+            bot.as_bytes(),
+            serde_json::to_string(&RetryInput::Precheck(input))?,
+            saved.id
+        ],
+    )?;
+    Ok(())
+}
+
+pub(super) fn finish_precheck_attempt(
+    db: &Connection,
+    bot: Uuid,
+    run: Uuid,
+    status: ToolStatus,
+) -> Result<()> {
+    if let Some(mut event) = take_precheck_attempt(db, bot, run)? {
+        event.status = status;
+        append_outcome(db, bot, &event)?;
+    }
+    Ok(())
+}
+
+fn take_precheck_attempt(db: &Connection, bot: Uuid, run: Uuid) -> Result<Option<ToolProgress>> {
+    let data: Option<String> = db
+        .query_row(
+            "SELECT e.data FROM running_tools r JOIN conversation_events e ON r.event_id = e.id
+         WHERE r.id = ?1 AND r.bot_id = ?2",
+            params![run.as_bytes(), bot.as_bytes()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(data) = data else { return Ok(None) };
+    db.execute("DELETE FROM running_tools WHERE id = ?1", [run.as_bytes()])?;
+    Ok(Some(serde_json::from_str(&data)?))
+}
+
 pub(super) fn has_interrupted_desktop_tool(
     db: &Connection,
     bot: Uuid,
@@ -304,8 +381,15 @@ impl Store {
             device == original
                 && (input.source == Some(source.message_id)
                     || (input.function.name == function.name
-                        && input.function.arguments.iter().filter(|(key, _)| key.as_str() != "device")
-                            .eq(function.arguments.iter().filter(|(key, _)| key.as_str() != "device"))))
+                        && input
+                            .function
+                            .arguments
+                            .iter()
+                            .filter(|(key, _)| key.as_str() != "device")
+                            .eq(function
+                                .arguments
+                                .iter()
+                                .filter(|(key, _)| key.as_str() != "device"))))
         })
     }
 
@@ -489,6 +573,12 @@ impl Store {
                 // reports interruption on startup without replaying the attempt.
                 append_running(&tx, bot, &event, Some(&input))?;
                 let accepted = match input {
+                    RetryInput::Precheck(input) => {
+                        let Some(run) = prechecks::retry(&tx, event.id, bot, input)? else {
+                            return Ok(ToolConfirmation::Unavailable);
+                        };
+                        ToolConfirmation::Precheck(run)
+                    }
                     RetryInput::Tool(input) => ToolConfirmation::Accepted(Box::new(ToolRetry {
                         bot,
                         event,
@@ -518,7 +608,9 @@ impl Store {
             .await?;
         if matches!(
             confirmation,
-            ToolConfirmation::Accepted(_) | ToolConfirmation::Subagent(_)
+            ToolConfirmation::Accepted(_)
+                | ToolConfirmation::Subagent(_)
+                | ToolConfirmation::Precheck(_)
         ) {
             self.events_changed();
         }

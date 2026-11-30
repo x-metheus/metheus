@@ -7,6 +7,7 @@ mod duties;
 mod host_tools;
 mod logging;
 mod mcp;
+mod precheck;
 mod recall;
 mod recall_assets;
 mod settings;

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use anyhow::Result;
 use rusqlite::{Transaction, params};
 use serde::Deserialize;
@@ -58,16 +60,23 @@ impl Report {
 /// The caller commits the keys and the resulting Conversation message together.
 pub(super) fn new_finding_text(
     tx: &Transaction<'_>,
-    task: Uuid,
+    task: Option<Uuid>,
     findings: Vec<Finding>,
 ) -> Result<Option<String>> {
     let mut record = tx.prepare_cached(
         "INSERT INTO scheduled_task_reported_findings (task_id, finding_key) VALUES (?1, ?2)
          ON CONFLICT(task_id, finding_key) DO NOTHING",
     )?;
+    let mut observed = HashSet::new();
     let mut new = Vec::new();
     for Finding { key, text } in findings {
-        if record.execute(params![task.as_bytes(), key])? != 0 {
+        let is_new = if let Some(task) = task {
+            record.execute(params![task.as_bytes(), key])? != 0
+        } else {
+            // A confirmed Precheck retry can finish after its one-time task was removed.
+            observed.insert(key)
+        };
+        if is_new {
             new.push(text);
         }
     }

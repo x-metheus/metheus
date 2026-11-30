@@ -39,6 +39,11 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
+    pub(crate) fn permits_precheck_read(&self) -> bool {
+        self.mode == Mode::RunAll
+            || (self.always_ask.is_empty() && self.allow_without_asking.is_empty())
+    }
+
     pub(crate) fn valid(&self) -> bool {
         self.always_ask
             .iter()

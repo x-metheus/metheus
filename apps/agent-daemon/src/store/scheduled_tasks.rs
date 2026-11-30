@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod precheck_tests;
+pub(crate) mod prechecks;
 mod recurrence;
 mod reporting;
 
@@ -18,6 +21,7 @@ use super::{
     History, ReplyOrigin, RestoredConversation, Store, SubagentFailure, events, insert_reply,
     restore_conversation, tools,
 };
+use crate::precheck::{Definition, Finding};
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -26,6 +30,7 @@ pub(crate) enum Action {
     Create,
     Edit,
     Cancel,
+    Delete,
     Enable,
     Disable,
 }
@@ -45,13 +50,17 @@ pub(crate) enum ReportingMode {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Arguments {
     pub(crate) action: Action,
-    /// The plan ID from list, required for edit, cancel, enable, and disable.
+    /// The plan ID from list, required for edit, cancel, delete, enable, and disable.
     #[schemars(with = "Option<String>")]
     pub(crate) id: Option<Uuid>,
     /// A short name for the work.
     name: Option<String>,
     /// The work to do when the deadline arrives. Include the context needed to do it independently.
     instructions: Option<String>,
+    /// An optional model-free check to run before the Bot acts. Omit it on edit to keep the existing check.
+    precheck: Option<Definition>,
+    /// Remove the existing Precheck on edit.
+    clear_precheck: Option<bool>,
     /// The scheduled date and time in YYYY-MM-DDTHH:MM:SS format, in the chosen zone.
     local_time: Option<String>,
     /// The recurring schedule for a new task or the replacement rule for a recurring task.
@@ -72,6 +81,8 @@ pub(crate) struct Plan {
     pub(crate) bot: Uuid,
     pub(crate) name: String,
     pub(crate) instructions: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    precheck: Option<Definition>,
     pub(crate) time_zone: String,
     pub(crate) reporting_mode: ReportingMode,
     #[serde(serialize_with = "serialize_occurrence")]
@@ -103,13 +114,35 @@ pub(crate) struct Finished {
 
 pub(crate) struct Run {
     pub(crate) id: Uuid,
-    pub(crate) plan: Plan,
+    pub(crate) bot: Uuid,
+    pub(crate) task: Task,
+    pub(crate) stage: Stage,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct Task {
+    pub(crate) id: Uuid,
+    pub(crate) name: String,
+    pub(crate) instructions: String,
+    pub(crate) recurring: bool,
+    #[serde(default)]
+    pub(crate) reporting_mode: ReportingMode,
+}
+
+pub(crate) enum Stage {
+    Precheck(Definition),
+    Action(Box<ActionRun>),
+}
+
+pub(crate) struct ActionRun {
     pub(crate) history: Option<RestoredConversation>,
     pub(crate) model: Option<RigConnection>,
+    pub(crate) finding: Option<Finding>,
 }
 
 const COLUMNS: &str = "id, bot_id, name, instructions, time_zone, deadline, running, recurrence, anchor, enabled, active_run,
-    EXISTS (SELECT 1 FROM scheduled_task_new_findings_mode WHERE task_id = scheduled_tasks.id)";
+    EXISTS (SELECT 1 FROM scheduled_task_new_findings_mode WHERE task_id = scheduled_tasks.id),
+    (SELECT definition FROM scheduled_prechecks WHERE task_id = scheduled_tasks.id)";
 const ZONE_REQUIRED: &str = "Ask the user which IANA time zone to use, such as Europe/Paris.";
 
 pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
@@ -153,7 +186,8 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
              finding_key TEXT NOT NULL,
              PRIMARY KEY (task_id, finding_key)
          );",
-    )
+    )?;
+    prechecks::initialize(db)
 }
 
 fn read(row: &Row<'_>) -> rusqlite::Result<Plan> {
@@ -189,6 +223,10 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Plan> {
             ReportingMode::NewFindings
         } else {
             ReportingMode::EveryAction
+        },
+        precheck: match row.get_ref(12)? {
+            rusqlite::types::ValueRef::Null => None,
+            _ => Some(prechecks::from_column(row, 12)?),
         },
     })
 }
@@ -226,8 +264,14 @@ fn find(db: &Connection, bot: Uuid, id: Uuid) -> Result<Option<Plan>> {
 }
 
 impl Plan {
-    pub(crate) fn is_recurring(&self) -> bool {
-        self.recurrence.is_some()
+    fn task(&self) -> Task {
+        Task {
+            id: self.id,
+            name: self.name.clone(),
+            instructions: self.instructions.clone(),
+            recurring: self.recurrence.is_some(),
+            reporting_mode: self.reporting_mode,
+        }
     }
 
     fn next_after(&self, now: DateTime<Utc>) -> Result<DateTime<Utc>> {
@@ -261,6 +305,7 @@ fn changed(db: &Connection, bot: Uuid) -> Result<()> {
 
 pub(super) fn restart(db: &mut Connection, now: DateTime<Utc>) -> Result<()> {
     let tx = db.transaction()?;
+    prechecks::restart(&tx)?;
     for plan in list(&tx, None)? {
         if plan.running {
             insert_reply(
@@ -299,14 +344,27 @@ impl Store {
         self.run(move |db| list(&db.connection, bot)).await
     }
 
-    pub(crate) async fn cancel_scheduled(&self, bot: Uuid, id: Uuid) -> Result<Option<Change>> {
+    pub(crate) async fn delete_scheduled(&self, bot: Uuid, id: Uuid) -> Result<Option<Change>> {
+        self.remove_scheduled(bot, id, Action::Delete).await
+    }
+
+    async fn remove_scheduled(
+        &self,
+        bot: Uuid,
+        id: Uuid,
+        action: Action,
+    ) -> Result<Option<Change>> {
         let change = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
-                let Some(plan) = find(&tx, bot, id)?.filter(|plan| plan.recurrence.is_none())
+                let Some(plan) = find(&tx, bot, id)?
+                    .filter(|plan| matches!(action, Action::Delete) || plan.recurrence.is_none())
                 else {
                     return Ok(None);
                 };
+                if let Some(run) = plan.active_run {
+                    prechecks::cancel(&tx, bot, Uuid::from_bytes(run))?;
+                }
                 tx.execute("DELETE FROM scheduled_tasks WHERE id = ?1", [id.as_bytes()])?;
                 changed(&tx, bot)?;
                 tx.commit()?;
@@ -336,6 +394,9 @@ impl Store {
                     return Ok(Some((plan.response(), None)));
                 }
                 let disarm = plan.disarm();
+                if let Some(run) = plan.active_run {
+                    prechecks::cancel(&tx, bot, Uuid::from_bytes(run))?;
+                }
                 plan.enabled = enabled;
                 plan.next_occurrence = enabled.then(|| plan.next_after(Utc::now())).transpose()?;
                 plan.running = false;
@@ -371,7 +432,7 @@ impl Store {
 
         if matches!(
             args.action,
-            Action::Cancel | Action::Enable | Action::Disable
+            Action::Cancel | Action::Delete | Action::Enable | Action::Disable
         ) {
             let Some(id) = args.id else {
                 return Ok((
@@ -379,13 +440,17 @@ impl Store {
                     None,
                 ));
             };
-            if matches!(args.action, Action::Cancel) {
-                return Ok(match self.cancel_scheduled(bot, id).await? {
-                    Some(change) => (json!({"cancelled": id}), Some(change)),
-                    None => (
-                        json!({"error": "Identify a one-time plan from list. Use disable for a recurring plan."}),
-                        None,
+            if matches!(args.action, Action::Cancel | Action::Delete) {
+                let (key, instruction) = match args.action {
+                    Action::Delete => ("deleted", "Identify one current plan by its ID from list."),
+                    _ => (
+                        "cancelled",
+                        "Identify a one-time plan from list. Use disable or delete for a recurring plan.",
                     ),
+                };
+                return Ok(match self.remove_scheduled(bot, id, args.action).await? {
+                    Some(change) => (json!({(key): id}), Some(change)),
+                    None => (json!({"error": instruction}), None),
                 });
             }
             return Ok(self
@@ -482,9 +547,19 @@ impl Store {
             let reporting_mode = args.reporting_mode
                 .or_else(|| previous.as_ref().map(|plan| plan.reporting_mode))
                 .unwrap_or_default();
+            let clear_precheck = args.clear_precheck.unwrap_or(false);
+            if clear_precheck && (previous.is_none() || args.precheck.is_some()) {
+                return error("Use clearPrecheck on edit without supplying a replacement Precheck.");
+            }
+            if let Some(precheck) = &args.precheck && let Err(reason) = precheck.validate() {
+                return error(reason);
+            }
+            let prior_precheck = previous.as_ref().and_then(|plan| plan.precheck.as_ref());
+            let precheck = if clear_precheck { None } else { args.precheck.or_else(|| prior_precheck.cloned()) };
+            let update_precheck = precheck.as_ref() != prior_precheck;
             let plan = Plan {
                 id: previous.as_ref().map_or_else(Uuid::new_v4, |plan| plan.id), bot,
-                name, instructions, time_zone: zone.name().to_owned(), next_occurrence,
+                name, instructions, precheck, time_zone: zone.name().to_owned(), next_occurrence,
                 recurrence, enabled, anchor, reporting_mode,
                 running: previous.as_ref().is_some_and(|plan| plan.running),
                 active_run: previous.and_then(|plan| plan.active_run),
@@ -513,6 +588,9 @@ impl Store {
                     )?;
                 }
                 None => {}
+            }
+            if update_precheck {
+                prechecks::configure(&tx, plan.id, plan.precheck.as_ref())?;
             }
             changed(&tx, bot)?;
             tx.commit()?;
@@ -559,15 +637,25 @@ impl Store {
                         "UPDATE scheduled_tasks SET running = 1, active_run = ?2 WHERE id = ?1",
                         params![id.as_bytes(), run_id.as_bytes()],
                     )?;
-                    let history = match history {
-                        History::Restore => restore_conversation(&tx, bot)?,
-                        History::Live => None,
+                    let task = plan.task();
+                    let stage = if let Some(definition) = plan.precheck {
+                        prechecks::admit(&tx, run_id, bot, &task, definition)?
+                    } else {
+                        let history = match history {
+                            History::Restore => restore_conversation(&tx, bot)?,
+                            History::Live => None,
+                        };
+                        Stage::Action(Box::new(ActionRun {
+                            history,
+                            model: db.settings.connection(),
+                            finding: None,
+                        }))
                     };
                     Some(Run {
                         id: run_id,
-                        plan,
-                        history,
-                        model: db.settings.connection(),
+                        bot,
+                        task,
+                        stage,
                     })
                 };
                 if next.is_some() || run.is_some() {
@@ -593,9 +681,20 @@ impl Store {
                      WHERE bot_id = ?1 AND active_run = ?2 AND recurrence IS NOT NULL AND enabled = 1",
                     params![bot.as_bytes(), run.as_bytes()],
                 )?;
-                if updated == 0 {
-                    return Ok(false);
+                if updated == 0 && !prechecks::is_detached(&tx, bot, run)? {
+                    if !prechecks::is_checking(&tx, run, Some(bot))? {
+                        return Ok(false);
+                    }
+                    // Stopping a one-time Precheck consumes its sole occurrence.
+                    let removed = tx.execute(
+                        "DELETE FROM scheduled_tasks WHERE bot_id = ?1 AND active_run = ?2 AND recurrence IS NULL",
+                        params![bot.as_bytes(), run.as_bytes()],
+                    )?;
+                    if removed == 0 {
+                        return Ok(false);
+                    }
                 }
+                prechecks::cancel(&tx, bot, run)?;
                 changed(&tx, bot)?;
                 tx.commit()?;
                 Ok(true)
@@ -616,46 +715,32 @@ impl Store {
             .run(move |db| {
                 let tx = db.connection.transaction()?;
                 // A Run gets its own identity so a late Report cannot settle a later occurrence.
-                let Some(mut plan) = tx
+                if prechecks::is_checking(&tx, run, None)? {
+                    return Ok(None);
+                }
+                let plan = tx
                     .query_row(
                         &format!("SELECT {COLUMNS} FROM scheduled_tasks WHERE active_run = ?1"),
                         [run.as_bytes()],
                         read,
                     )
-                    .optional()?
-                else {
+                    .optional()?;
+                let (bot, task) = if let Some((bot, input)) = prechecks::action_owner(&tx, run)? {
+                    (bot, input.task)
+                } else if let Some(plan) = &plan {
+                    (plan.bot, plan.task())
+                } else {
                     return Ok(None);
                 };
-                let published = publish(&tx, &plan, report)?;
-                let now = Utc::now();
-                let reschedule = if plan.recurrence.is_some() {
-                    // After a wake, a Report can settle before Rig processes an already-due alarm.
-                    let next = plan
-                        .next_occurrence
-                        .filter(|&next| next <= now)
-                        .map(|_| plan.next_after(now))
-                        .transpose()?;
-                    tx.execute(
-                        "UPDATE scheduled_tasks SET running = 0, active_run = NULL,
-                         deadline = COALESCE(?2, deadline) WHERE id = ?1",
-                        params![plan.id.as_bytes(), next.map(|date| date.timestamp_millis())],
-                    )?;
-                    next
-                } else {
-                    tx.execute(
-                        "DELETE FROM scheduled_tasks WHERE id = ?1",
-                        [plan.id.as_bytes()],
-                    )?;
-                    None
-                };
-                changed(&tx, plan.bot)?;
+                let task_id = plan.as_ref().map(|plan| plan.id);
+                let published = publish(&tx, bot, &task, task_id, report)?;
+                let change = plan
+                    .map(|plan| release_plan(&tx, plan))
+                    .transpose()?
+                    .flatten();
+                prechecks::clear(&tx, run)?;
+                changed(&tx, bot)?;
                 tx.commit()?;
-                let change = reschedule.map(|next| {
-                    plan.next_occurrence = Some(next);
-                    plan.running = false;
-                    plan.active_run = None;
-                    Change::Arm(plan)
-                });
                 Ok(Some(Finished { published, change }))
             })
             .await?;
@@ -666,11 +751,17 @@ impl Store {
     }
 }
 
-fn publish(tx: &Transaction<'_>, plan: &Plan, report: Report) -> Result<Option<Published>> {
+fn publish(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    task: &Task,
+    task_id: Option<Uuid>,
+    report: Report,
+) -> Result<Option<Published>> {
     let (text, failure) = match report {
         Report::Completed(text) => (text, None),
         Report::Findings(findings) => {
-            let Some(text) = reporting::new_finding_text(tx, plan.id, findings)? else {
+            let Some(text) = reporting::new_finding_text(tx, task_id, findings)? else {
                 return Ok(None);
             };
             (text, None)
@@ -678,14 +769,14 @@ fn publish(tx: &Transaction<'_>, plan: &Plan, report: Report) -> Result<Option<P
         Report::Failed(failure) => (format!("Failed: {}", failure.reason), Some(*failure)),
         Report::InvalidFindings => {
             let failure = SubagentFailure::new(
-                SpawnSubagent::task(plan.name.clone(), plan.instructions.clone()),
+                SpawnSubagent::task(task.name.clone(), task.instructions.clone()),
                 INVALID_FINDINGS.to_owned(),
                 true,
             );
             (format!("Failed: {INVALID_FINDINGS}"), Some(failure))
         }
     };
-    let name = &plan.name;
+    let name = &task.name;
     let origin = if failure.is_some() {
         ReplyOrigin::BackgroundFailure
     } else {
@@ -693,14 +784,42 @@ fn publish(tx: &Transaction<'_>, plan: &Plan, report: Report) -> Result<Option<P
     };
     let (_, message) = insert_reply(
         tx,
-        plan.bot,
+        bot,
         format!("Scheduled task **{name}**\n\n{text}"),
         origin,
     )?;
     if let Some(failure) = failure {
-        tools::offer_subagent(tx, plan.bot, failure)?;
+        tools::offer_subagent(tx, bot, failure)?;
     }
     Ok(Some(Published { message, text }))
+}
+
+fn release_plan(db: &Connection, mut plan: Plan) -> Result<Option<Change>> {
+    if plan.recurrence.is_none() {
+        db.execute(
+            "DELETE FROM scheduled_tasks WHERE id = ?1",
+            [plan.id.as_bytes()],
+        )?;
+        return Ok(None);
+    }
+    // After a wake, work can settle before Rig processes an already-due alarm.
+    let now = Utc::now();
+    let next = plan
+        .next_occurrence
+        .filter(|&next| next <= now)
+        .map(|_| plan.next_after(now))
+        .transpose()?;
+    db.execute(
+        "UPDATE scheduled_tasks SET running = 0, active_run = NULL,
+         deadline = COALESCE(?2, deadline) WHERE id = ?1",
+        params![plan.id.as_bytes(), next.map(|date| date.timestamp_millis())],
+    )?;
+    Ok(next.map(|next| {
+        plan.next_occurrence = Some(next);
+        plan.running = false;
+        plan.active_run = None;
+        Change::Arm(plan)
+    }))
 }
 
 fn deadline(local: &str, zone: Tz) -> Result<DateTime<Utc>, &'static str> {

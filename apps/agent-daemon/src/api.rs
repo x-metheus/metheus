@@ -33,10 +33,13 @@ use crate::agent::{AgentCommand, ReplySink, TurnRequest};
 use crate::attachments::{Input as AttachmentInput, MAX_ATTACHMENTS, Submission};
 use crate::desktop_tools::{DesktopSource, Desktops};
 use crate::duties;
+use crate::precheck::Observation;
 use crate::recall::{Availability, Recall};
 use crate::settings::providers::{Error as ProviderError, Mutation, Status as ProviderStatus};
 use crate::settings::{SettingsStatus, SettingsUpdate, SwitchConfirmation, Update};
-use crate::store::scheduled_tasks::{Arguments, Change, Published, Report as ScheduledReport, Run};
+use crate::store::scheduled_tasks::{
+    Arguments, Change, Published, Report as ScheduledReport, Run, Stage,
+};
 use crate::store::work::{Report, Retry, Settlement};
 use crate::store::{
     Admission, Bot, Conversation, History, Store, SubagentFailure, ToolConfirmation, ToolInput,
@@ -395,7 +398,7 @@ pub(crate) enum ConversationCommand {
         args: Arguments,
         reply: oneshot::Sender<Result<serde_json::Value, ApiError>>,
     },
-    CancelScheduled {
+    DeleteScheduled {
         bot: Uuid,
         id: Uuid,
         reply: oneshot::Sender<Result<bool, ApiError>>,
@@ -410,6 +413,12 @@ pub(crate) enum ConversationCommand {
         bot: Uuid,
         id: Uuid,
         deadline: chrono::DateTime<chrono::Utc>,
+        history: History,
+        reply: std::sync::mpsc::SyncSender<Result<Option<Run>, ApiError>>,
+    },
+    CompletePrecheck {
+        id: Uuid,
+        observation: Observation,
         history: History,
         reply: std::sync::mpsc::SyncSender<Result<Option<Run>, ApiError>>,
     },
@@ -567,9 +576,9 @@ pub(crate) async fn run_conversations(
                     });
                 let _ = reply.send(result);
             }
-            ConversationCommand::CancelScheduled { bot, id, reply } => {
+            ConversationCommand::DeleteScheduled { bot, id, reply } => {
                 let result = store
-                    .cancel_scheduled(bot, id)
+                    .delete_scheduled(bot, id)
                     .await
                     .map_err(store_error)
                     .and_then(|change| {
@@ -628,9 +637,32 @@ pub(crate) async fn run_conversations(
                         }
                         Ok(trigger.run)
                     });
-                if matches!(&run, Ok(Some(Run { model: Some(_), .. }))) {
-                    live.insert(bot);
-                }
+                track_scheduled_root(&mut live, &run);
+                let _ = reply.send(run);
+            }
+            ConversationCommand::CompletePrecheck {
+                id,
+                observation,
+                history,
+                reply,
+            } => {
+                let run = store
+                    .complete_precheck(id, observation, history)
+                    .await
+                    .map_err(store_error)
+                    .and_then(|completed| {
+                        let Some(completed) = completed else {
+                            return Ok(None);
+                        };
+                        if completed.published {
+                            recall.history_changed();
+                        }
+                        if let Some(change) = completed.change {
+                            send_schedule_change(&turns, &wake, change)?;
+                        }
+                        Ok(completed.action)
+                    });
+                track_scheduled_root(&mut live, &run);
                 let _ = reply.send(run);
             }
             ConversationCommand::StopScheduledRun { bot, run, reply } => {
@@ -853,6 +885,13 @@ pub(crate) async fn run_conversations(
                             wake.wake();
                             StatusCode::ACCEPTED
                         }),
+                    Ok(ToolConfirmation::Precheck(run)) => turns
+                        .send(AgentCommand::RetryPrecheck(Box::new(run)))
+                        .map_err(|_| UNAVAILABLE)
+                        .map(|()| {
+                            wake.wake();
+                            StatusCode::ACCEPTED
+                        }),
                     Ok(ToolConfirmation::Unconfigured) => Err(UNCONFIGURED),
                     Ok(ToolConfirmation::DesktopRequired) => Err(ApiError(
                         StatusCode::CONFLICT,
@@ -931,6 +970,18 @@ pub(crate) async fn run_conversations(
                 wake.wake();
             }
         }
+    }
+}
+
+fn track_scheduled_root(live: &mut HashSet<Uuid>, run: &Result<Option<Run>, ApiError>) {
+    if let Ok(Some(Run {
+        bot,
+        stage: Stage::Action(action),
+        ..
+    })) = run
+        && action.model.is_some()
+    {
+        live.insert(*bot);
     }
 }
 

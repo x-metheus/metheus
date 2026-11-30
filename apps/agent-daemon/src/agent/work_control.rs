@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::conversation::{BotAgent, ConversationTools, ModelUserInput};
-use super::scheduled_tasks::{self, ScheduledRun, Writer};
+use super::scheduled_tasks::{self, Checking, ScheduledRun, Writer};
 
 const WORK_STATUS: &str = "work_status";
 const STOP_WORK: &str = "stop_work";
@@ -22,8 +22,8 @@ const BOT_GUIDANCE: &str = "When the user asks about ongoing work, use work_stat
     dependent part it must update. Use message for ordinary coordination. Leave independent \
     Subagents working. Acknowledge the change and let the corrected work report back. Use current \
     results for the revised answer. When the user explicitly asks to stop one operation, use \
-    stop_work on its Subagent. For scheduled work, use the agent ID from work_status. A Run \
-    correction is only for that occurrence. Stopping the current recurring Run keeps the \
+    stop_work on its Subagent or Precheck. For scheduled work, use the agent ID from work_status. \
+    A Run correction is only for that occurrence. Stopping the current recurring Run keeps the \
     schedule enabled. Use scheduled_tasks to edit or disable the saved plan. Explain any \
     uncertainty about side effects already in flight.";
 
@@ -45,15 +45,15 @@ pub(super) fn install(app: &mut App) {
     })
     .add_open_tool(
         WORK_STATUS,
-        "List the IDs, titles, and current activity of your ongoing Subagents, including scheduled \
-         Runs and their plan IDs, without affecting them. Ask which operation the user means if \
+        "List the IDs, titles, and current activity of your ongoing Subagents and Scheduled Task \
+         Runs, including the plan ID and current stage for a Precheck, without affecting them. Ask which operation the user means if \
          more than one is plausible.",
         ToolOptions { footprint: Some(Touches::Independent) },
         work_status,
     )
     .add_open_tool(
         STOP_WORK,
-        "Stop one ongoing Subagent and the work it delegated. For a recurring Scheduled Task, \
+        "Stop one ongoing Subagent or Scheduled Task Run and the work it delegated. For a recurring Scheduled Task, \
          stop only its current Run and keep future occurrences enabled. Use only for an explicit \
          user cancellation that identifies one operation. Ask for clarification if the target is unclear.",
         ToolOptions::default(),
@@ -100,11 +100,12 @@ struct StatusArgs {}
 
 fn work_status(
     called: On<ToolCalled<StatusArgs>>,
-    roots: Query<Option<&Spawned>, With<BotAgent>>,
+    roots: Query<(&BotAgent, Option<&Spawned>)>,
     tasks: Tasks,
+    checks: Query<&Checking>,
     mut decisions: Query<&mut Decision>,
 ) {
-    let (Ok(children), Ok(mut decision)) =
+    let (Ok((bot, children)), Ok(mut decision)) =
         (roots.get(called.agent), decisions.get_mut(called.call))
     else {
         return;
@@ -112,7 +113,7 @@ fn work_status(
     if decision.is_decided() {
         return;
     }
-    let work: Vec<_> = children
+    let mut work: Vec<_> = children
         .into_iter()
         .flat_map(Spawned::iter)
         .filter_map(|child| {
@@ -125,6 +126,17 @@ fn work_status(
             Some(work)
         })
         .collect();
+    work.extend(
+        checks
+            .iter()
+            .filter(|check| check.bot == bot.0)
+            .map(|check| {
+                json!({
+                    "agent": check.agent().0, "title": check.title, "state": "running precheck",
+                    "scheduledTask": {"id": check.run.task, "recurring": check.run.recurring},
+                })
+            }),
+    );
     decision.decide(
         Decider::plugin(WORK_STATUS),
         ToolResult::success(json!(work).into()),
@@ -143,7 +155,7 @@ struct StopArgs {
 fn stop_work(
     called: On<ToolCalled<StopArgs>>,
     roots: Query<(&BotAgent, &Conversation, Option<&Spawned>)>,
-    tasks: Tasks,
+    (tasks, checks): (Tasks, Query<&Checking>),
     inputs: Query<&ModelUserInput>,
     mut decisions: Query<&mut Decision>,
     writer: Res<Writer>,
@@ -166,60 +178,71 @@ fn stop_work(
         .into_iter()
         .flat_map(Spawned::iter)
         .filter_map(|child| tasks.get(child).ok())
-        .filter(|(_, id, ..)| id.0 == wanted || id.short() == wanted);
+        .filter(|(_, id, ..)| id.0 == wanted || id.short() == wanted)
+        .filter(|(_, _, _, lifecycle, active, scheduled)| {
+            activity(lifecycle, *active, *scheduled).is_some()
+        })
+        .map(|(target, _, title, _, _, scheduled)| (Some(target), title.0.as_str(), scheduled))
+        .chain(checks.iter().filter_map(|check| {
+            let id = check.agent();
+            (check.bot == bot.0 && (id.0 == wanted || id.short() == wanted)).then_some((
+                None,
+                check.title.as_str(),
+                Some(&check.run),
+            ))
+        }));
     let (target, title, scheduled) = match (from_user, targets.next(), targets.next()) {
-        (true, Some((target, _, title, lifecycle, active, scheduled)), None)
-            if activity(lifecycle, active, scheduled).is_some() =>
-        {
-            (target, title, scheduled)
-        }
+        (true, Some(target), None) => target,
         _ => {
             decision.decide(
                 Decider::plugin(STOP_WORK),
                 ToolResult::failed(ToolExecutionError::refused(
                     "Stopping work requires an exact cancellation quote from the latest user message \
-                     and one ongoing Subagent ID from this Conversation. Use work_status to check the target.",
+                     and one ongoing operation ID from this Conversation. Use work_status to check the target.",
                 )),
             );
             return;
         }
     };
-    let result = match scheduled {
-        None => {
-            commands.trigger(StopTurn::new(target));
-            ToolResult::success(
-                format!(
-                    "Stop requested for {}. Any external action already dispatched may have run.",
-                    title.0
+    let result = if let Some(run) = scheduled {
+        match writer.stop_run(bot.0, run.id) {
+            Ok(true) => {
+                let id = run.id;
+                commands.queue(move |world: &mut World| scheduled_tasks::stop(world, id));
+                let future = if run.recurring {
+                    " Future occurrences remain enabled."
+                } else {
+                    ""
+                };
+                let dispatched = if target.is_some() {
+                    " Any external action already dispatched may have run."
+                } else {
+                    ""
+                };
+                ToolResult::success(
+                    format!("Stopped the current Run of {title}.{future}{dispatched}").into(),
                 )
-                .into(),
-            )
-        }
-        Some(run) if !run.recurring => ToolResult::failed(ToolExecutionError::refused(
-            "Use scheduled_tasks to cancel a one-time plan and its Run.",
-        )),
-        Some(run) => {
-            let run = run.id;
-            match writer.stop_run(bot.0, run) {
-                Ok(true) => {
-                    commands.queue(move |world: &mut World| scheduled_tasks::stop(world, run));
-                    ToolResult::success(
-                        format!(
-                            "Stopped the current Run of {}. Future occurrences remain enabled. \
-                         Any external action already dispatched may have run.",
-                            title.0
-                        )
-                        .into(),
-                    )
-                }
-                Ok(false) => ToolResult::failed(ToolExecutionError::refused(
-                    "That Run is no longer active. Use work_status to check ongoing work.",
-                )),
-                Err(_) => ToolResult::failed(ToolExecutionError::other(
-                    "Could not stop the scheduled Run.",
-                )),
             }
+            Ok(false) if !run.recurring => ToolResult::failed(ToolExecutionError::refused(
+                "Use scheduled_tasks to cancel a one-time plan and its Run.",
+            )),
+            Ok(false) => ToolResult::failed(ToolExecutionError::refused(
+                "That Run is no longer active. Use work_status to check ongoing work.",
+            )),
+            Err(_) => ToolResult::failed(ToolExecutionError::other(
+                "Could not stop the scheduled Run.",
+            )),
         }
+    } else {
+        commands.trigger(StopTurn::new(
+            target.expect("a non-scheduled Subagent has an entity"),
+        ));
+        ToolResult::success(
+            format!(
+                "Stop requested for {title}. Any external action already dispatched may have run."
+            )
+            .into(),
+        )
     };
     decision.decide(Decider::plugin(STOP_WORK), result);
 }
