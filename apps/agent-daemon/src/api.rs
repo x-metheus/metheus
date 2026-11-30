@@ -36,7 +36,7 @@ use crate::duties;
 use crate::recall::{Availability, Recall};
 use crate::settings::providers::{Error as ProviderError, Mutation, Status as ProviderStatus};
 use crate::settings::{SettingsStatus, SettingsUpdate, SwitchConfirmation, Update};
-use crate::store::scheduled_tasks::{Arguments, Change, Run};
+use crate::store::scheduled_tasks::{Arguments, Change, Published, Report as ScheduledReport, Run};
 use crate::store::work::{Report, Retry, Settlement};
 use crate::store::{
     Admission, Bot, Conversation, History, Store, SubagentFailure, ToolConfirmation, ToolInput,
@@ -420,9 +420,8 @@ pub(crate) enum ConversationCommand {
     },
     FinishScheduled {
         id: Uuid,
-        text: String,
-        failure: Option<Box<SubagentFailure>>,
-        reply: std::sync::mpsc::SyncSender<Result<Option<i64>, ApiError>>,
+        report: ScheduledReport,
+        reply: std::sync::mpsc::SyncSender<Result<Option<Published>, ApiError>>,
     },
     FinishSubagent {
         bot: Uuid,
@@ -641,25 +640,22 @@ pub(crate) async fn run_conversations(
                     .map_err(store_error);
                 let _ = reply.send(result);
             }
-            ConversationCommand::FinishScheduled {
-                id,
-                text,
-                failure,
-                reply,
-            } => {
+            ConversationCommand::FinishScheduled { id, report, reply } => {
                 let message = store
-                    .finish_scheduled(id, text, failure.map(|failure| *failure))
+                    .finish_scheduled(id, report)
                     .await
                     .map_err(store_error)
                     .and_then(|finished| {
                         let Some(finished) = finished else {
                             return Ok(None);
                         };
-                        recall.history_changed();
+                        if finished.published.is_some() {
+                            recall.history_changed();
+                        }
                         if let Some(change) = finished.change {
                             send_schedule_change(&turns, &wake, change)?;
                         }
-                        Ok(Some(finished.message))
+                        Ok(finished.published)
                     });
                 let _ = reply.send(message);
             }

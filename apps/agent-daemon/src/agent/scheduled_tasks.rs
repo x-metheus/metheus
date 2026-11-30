@@ -15,11 +15,21 @@ use super::work_control::authored_evidence;
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
 use crate::store::{
     History, SubagentFailure,
-    scheduled_tasks::{Action, Arguments, Plan, Run},
+    scheduled_tasks::{
+        Action, Arguments, INVALID_FINDINGS, Plan, Published, Report as ScheduledReport,
+        ReportingMode, Run,
+    },
 };
 
 const TOOL: &str = "scheduled_tasks";
 const AGENT_SUFFIX: &str = "-scheduled";
+const FINDINGS_PROMPT: &str = r#"Return a JSON object as your final answer.
+Use this shape: {"findings":[{"key":"source:record-id","text":"User-facing finding in Markdown."}]}
+Return {"findings":[]} when there are no findings to report.
+Give each finding a stable key based on its source, such as a repository and release tag or a feed and entry ID.
+Reuse that key every time you observe the same finding, even when its description changes.
+Include the observed version when each version is a distinct finding. Follow any identity rules in the task instructions.
+Keep wording and check timestamps out of the key. The Daemon filters previously reported keys before publishing."#;
 
 #[derive(Resource)]
 pub(super) struct Writer(mpsc::UnboundedSender<ConversationCommand>);
@@ -40,6 +50,7 @@ pub(super) struct ScheduledRun {
     pub(super) task: Uuid,
     pub(super) recurring: bool,
     pub(super) stopped: bool,
+    reporting_mode: ReportingMode,
 }
 
 pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<ConversationCommand>) {
@@ -57,7 +68,11 @@ pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<Conversatio
              relative dates call list first to read localNow in the requested or saved IANA zone. \
              Use the zone the user explicitly requested, or omit timeZone to keep the plan's zone \
              or use the saved default for a new task. If a usable zone is missing, ask the user. \
-             After saving, confirm the name, saved zone and nextLocalOccurrence if enabled. \
+             Set reportingMode to new_findings when the user asks to hear only about new findings. \
+             Preserve any user instructions on what counts as a distinct finding. Use every_action \
+             when asked to report each completed Action. Omit reportingMode to keep the plan's mode \
+             on edit or default to every_action on create. Confirm the saved reporting mode, \
+             name, zone and nextLocalOccurrence if enabled. \
              Identify the plan from list and ask when the target is ambiguous. Use cancel for \
              one-time plans and enable or disable for recurring plans. Cancelling or disabling also \
              stops the active Run. Edits affect future Runs. Use work_status for active Run \
@@ -202,6 +217,7 @@ pub(super) fn spawn(world: &mut World, root: Entity, run: Uuid, plan: Plan, mode
         task: plan.id,
         recurring: plan.is_recurring(),
         stopped: false,
+        reporting_mode: plan.reporting_mode,
     };
     let mut request = SpawnSubagent::task(plan.name, plan.instructions);
     request.id = Some(agent_id(run.id));
@@ -218,6 +234,17 @@ fn connect_spawned_run(
         commands
             .entity(agent)
             .insert((model.clone(), ModelChoice(model.spec.reference()), run.0));
+        if run.0.reporting_mode == ReportingMode::NewFindings {
+            // Keep result formatting out of the work brief saved for a confirmed retry.
+            commands.spawn((
+                PromptSection::new(
+                    PromptSection::ORDER_ROLE + 2,
+                    "scheduled_findings",
+                    FINDINGS_PROMPT,
+                ),
+                SectionOf(agent),
+            ));
+        }
     }
 }
 
@@ -233,7 +260,7 @@ pub(super) fn failed(world: &mut World, run: Uuid, plan: Plan, reason: &str) {
     );
     if world
         .resource::<Writer>()
-        .finish(run, format!("Failed: {reason}"), Some(failure))
+        .finish(run, ScheduledReport::Failed(Box::new(failure)))
         .is_err()
     {
         world.write_message(rig_harness::AppExit::error());
@@ -249,20 +276,10 @@ impl Writer {
         result.recv().map_err(|_| UNAVAILABLE)?
     }
 
-    fn finish(
-        &self,
-        id: Uuid,
-        text: String,
-        failure: Option<SubagentFailure>,
-    ) -> Result<Option<i64>, ApiError> {
+    fn finish(&self, id: Uuid, report: ScheduledReport) -> Result<Option<Published>, ApiError> {
         let (reply, result) = sync::sync_channel(1);
         self.0
-            .send(ConversationCommand::FinishScheduled {
-                id,
-                text,
-                failure: failure.map(Box::new),
-                reply,
-            })
+            .send(ConversationCommand::FinishScheduled { id, report, reply })
             .map_err(|_| UNAVAILABLE)?;
         result.recv().map_err(|_| UNAVAILABLE)?
     }
@@ -284,7 +301,7 @@ fn on_spawn_settled(
         .map_or("Rig did not start a Subagent.", |err| &err.message);
     let failure = SubagentFailure::new(spawn.clone(), reason.to_owned(), false);
     if writer
-        .finish(scheduled.0.id, format!("Failed: {reason}"), Some(failure))
+        .finish(scheduled.0.id, ScheduledReport::Failed(Box::new(failure)))
         .is_err()
     {
         commands.write_message(rig_harness::AppExit::error());
@@ -299,7 +316,7 @@ fn on_report(
     added: On<Add<Report>>,
     mut reports: Query<(&mut Incoming, &ForAgent)>,
     roots: Query<&BotAgent>,
-    work: Query<(&AgentId, &Conversation, &Work)>,
+    work: Query<(&AgentId, &Conversation, Option<&Work>, &ScheduledRun)>,
     writer: Res<Writer>,
     mut commands: Commands,
 ) {
@@ -312,26 +329,37 @@ fn on_report(
     let (Some(id), Ok(&BotAgent(bot))) = (scheduled_id(sender), roots.get(root)) else {
         return;
     };
-    let failure = work
-        .iter()
-        .find(|(agent, ..)| agent.0 == sender)
-        .and_then(|(_, conversation, work)| work.failure(conversation));
-    if let Some(failure) = &failure {
-        *incoming.text_mut() = format!("Failed: {}", failure.reason);
-    }
+    let execution = work.iter().find(|(agent, ..)| agent.0 == sender);
+    let failure = execution.and_then(|(_, conversation, work, _)| work?.failure(conversation));
+    let report = if let Some(failure) = failure {
+        ScheduledReport::Failed(Box::new(failure))
+    } else if let Some((_, _, work, run)) = execution
+        && run.reporting_mode == ReportingMode::NewFindings
+        && !matches!(incoming.author.kind, AuthorKind::Plugin(_))
+    {
+        ScheduledReport::findings(incoming.text()).unwrap_or_else(|| match work {
+            Some(work) => {
+                ScheduledReport::Failed(Box::new(work.failed(INVALID_FINDINGS.to_owned())))
+            }
+            None => ScheduledReport::InvalidFindings,
+        })
+    } else {
+        ScheduledReport::Completed(incoming.text().to_owned())
+    };
     // Rig emits this Report after the Subagent is finished, including when it was waiting
     // for delegated work. Commit before Inbox delivery can wake or steer the parent.
-    let committed = writer.finish(id, incoming.text().to_owned(), failure);
-    if let Ok(Some(message)) = committed {
+    let committed = writer.finish(id, report);
+    if let Ok(Some(published)) = committed {
+        *incoming.text_mut() = published.text;
         incoming.mode = DeliveryMode::Inform;
         commands
             .entity(added.entity)
-            .insert(CommittedReport(message));
+            .insert(CommittedReport(published.message));
     } else {
         if committed.is_err() {
             commands.write_message(rig_harness::AppExit::error());
         }
-        // A committed cancellation (or a duplicate Report) wins over model delivery too.
+        // Quiet completions and ineligible Reports also skip model delivery.
         if let (Some(agent), Some(request)) = (&incoming.author.from, &incoming.author.request) {
             let _ = writer.0.send(ConversationCommand::ConsumedReport {
                 bot,

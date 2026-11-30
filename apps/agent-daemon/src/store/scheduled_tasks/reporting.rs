@@ -1,0 +1,75 @@
+use anyhow::Result;
+use rusqlite::{Transaction, params};
+use serde::Deserialize;
+use uuid::Uuid;
+
+use crate::store::SubagentFailure;
+
+pub(crate) const INVALID_FINDINGS: &str = "The Subagent returned an invalid findings report.";
+
+/// The final outcome delivered by a scheduled Action.
+pub(crate) enum Report {
+    Completed(String),
+    Findings(Vec<Finding>),
+    Failed(Box<SubagentFailure>),
+    InvalidFindings,
+}
+
+/// A stable source identity paired with the text the user should see.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Finding {
+    key: String,
+    text: String,
+}
+
+/// The user-facing body and its committed Conversation message ID.
+pub(crate) struct Published {
+    pub(crate) message: i64,
+    pub(crate) text: String,
+}
+
+impl Report {
+    /// Decode the structured final answer for a new-findings Action.
+    pub(crate) fn findings(answer: &str) -> Option<Self> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Findings {
+            findings: Vec<Finding>,
+        }
+
+        let answer = answer.trim();
+        let json = answer
+            .strip_prefix("```json\n")
+            .and_then(|value| value.strip_suffix("```"))
+            .unwrap_or(answer);
+        let mut report: Findings = serde_json::from_str(json).ok()?;
+        for finding in &mut report.findings {
+            finding.key = finding.key.trim().to_owned();
+            finding.text = finding.text.trim().to_owned();
+            if finding.key.is_empty() || finding.text.is_empty() {
+                return None;
+            }
+        }
+        Some(Self::Findings(report.findings))
+    }
+}
+
+/// The caller commits the keys and the resulting Conversation message together.
+pub(super) fn new_finding_text(
+    tx: &Transaction<'_>,
+    task: Uuid,
+    findings: Vec<Finding>,
+) -> Result<Option<String>> {
+    let mut record = tx.prepare_cached(
+        "INSERT INTO scheduled_task_reported_findings (task_id, finding_key) VALUES (?1, ?2)
+         ON CONFLICT(task_id, finding_key) DO NOTHING",
+    )?;
+    let mut new = Vec::new();
+    for Finding { key, text } in findings {
+        if record.execute(params![task.as_bytes(), key])? != 0 {
+            new.push(text);
+        }
+    }
+    Ok((!new.is_empty()).then(|| new.join("\n\n")))
+}

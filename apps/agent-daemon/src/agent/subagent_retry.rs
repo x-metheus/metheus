@@ -85,11 +85,11 @@ impl Work {
             }
             _ => return None,
         };
-        Some(SubagentFailure::new(
-            self.spawn.clone(),
-            reason,
-            self.outcome_unknown,
-        ))
+        Some(self.failed(reason))
+    }
+
+    pub(super) fn failed(&self, reason: String) -> SubagentFailure {
+        SubagentFailure::new(self.spawn.clone(), reason, self.outcome_unknown)
     }
 }
 

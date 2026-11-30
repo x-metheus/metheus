@@ -1,14 +1,18 @@
 mod recurrence;
+mod reporting;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, LocalResult, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use recurrence::Recurrence;
+use rig_basics::subagents::SpawnSubagent;
 use rig_ecs::model::Connection as RigConnection;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+pub(crate) use reporting::{INVALID_FINDINGS, Published, Report};
 
 use super::{
     History, ReplyOrigin, RestoredConversation, Store, SubagentFailure, events, insert_reply,
@@ -24,6 +28,17 @@ pub(crate) enum Action {
     Cancel,
     Enable,
     Disable,
+}
+
+/// Controls when a successful Action publishes a report in the Conversation.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReportingMode {
+    /// Publish a report after every completed Action.
+    #[default]
+    EveryAction,
+    /// Publish only findings the task has not reported before.
+    NewFindings,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -43,6 +58,8 @@ pub(crate) struct Arguments {
     recurrence: Option<Recurrence>,
     /// An IANA time zone explicitly requested by the user. Omit it to use the plan's saved zone or UserMemory default.
     time_zone: Option<String>,
+    /// Omit to keep the saved mode on edit or report every completed Action on create.
+    reporting_mode: Option<ReportingMode>,
     /// A verbatim quote of the latest explicit user request, required for any change.
     pub(crate) evidence: Option<String>,
 }
@@ -56,6 +73,7 @@ pub(crate) struct Plan {
     pub(crate) name: String,
     pub(crate) instructions: String,
     pub(crate) time_zone: String,
+    pub(crate) reporting_mode: ReportingMode,
     #[serde(serialize_with = "serialize_occurrence")]
     pub(crate) next_occurrence: Option<DateTime<Utc>>,
     recurrence: Option<Recurrence>,
@@ -79,7 +97,7 @@ pub(crate) struct Trigger {
 }
 
 pub(crate) struct Finished {
-    pub(crate) message: i64,
+    pub(crate) published: Option<Published>,
     pub(crate) change: Option<Change>,
 }
 
@@ -90,7 +108,8 @@ pub(crate) struct Run {
     pub(crate) model: Option<RigConnection>,
 }
 
-const COLUMNS: &str = "id, bot_id, name, instructions, time_zone, deadline, running, recurrence, anchor, enabled, active_run";
+const COLUMNS: &str = "id, bot_id, name, instructions, time_zone, deadline, running, recurrence, anchor, enabled, active_run,
+    EXISTS (SELECT 1 FROM scheduled_task_new_findings_mode WHERE task_id = scheduled_tasks.id)";
 const ZONE_REQUIRED: &str = "Ask the user which IANA time zone to use, such as Europe/Paris.";
 
 pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
@@ -125,7 +144,15 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
     }
     db.execute_batch(
         "CREATE UNIQUE INDEX IF NOT EXISTS scheduled_tasks_by_active_run ON scheduled_tasks(active_run)
-         WHERE active_run IS NOT NULL;",
+         WHERE active_run IS NOT NULL;
+         CREATE TABLE IF NOT EXISTS scheduled_task_new_findings_mode (
+             task_id BLOB PRIMARY KEY NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE
+         );
+         CREATE TABLE IF NOT EXISTS scheduled_task_reported_findings (
+             task_id BLOB NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
+             finding_key TEXT NOT NULL,
+             PRIMARY KEY (task_id, finding_key)
+         );",
     )
 }
 
@@ -158,6 +185,11 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Plan> {
         running: row.get(6)?,
         anchor: row.get(8)?,
         active_run: row.get(10)?,
+        reporting_mode: if row.get(11)? {
+            ReportingMode::NewFindings
+        } else {
+            ReportingMode::EveryAction
+        },
     })
 }
 
@@ -447,10 +479,13 @@ impl Store {
             if name.trim().is_empty() || instructions.trim().is_empty() {
                 return error("The task name and instructions must be nonempty.");
             }
+            let reporting_mode = args.reporting_mode
+                .or_else(|| previous.as_ref().map(|plan| plan.reporting_mode))
+                .unwrap_or_default();
             let plan = Plan {
                 id: previous.as_ref().map_or_else(Uuid::new_v4, |plan| plan.id), bot,
                 name, instructions, time_zone: zone.name().to_owned(), next_occurrence,
-                recurrence, enabled, anchor,
+                recurrence, enabled, anchor, reporting_mode,
                 running: previous.as_ref().is_some_and(|plan| plan.running),
                 active_run: previous.and_then(|plan| plan.active_run),
             };
@@ -463,6 +498,22 @@ impl Store {
                 params![plan.id.as_bytes(), bot.as_bytes(), plan.name, plan.instructions, plan.time_zone,
                     next_occurrence.map(|next| next.timestamp_millis()), rule, anchor],
             )?;
+            match args.reporting_mode {
+                Some(ReportingMode::NewFindings) => {
+                    tx.execute(
+                        "INSERT INTO scheduled_task_new_findings_mode (task_id) VALUES (?1)
+                         ON CONFLICT(task_id) DO NOTHING",
+                        [plan.id.as_bytes()],
+                    )?;
+                }
+                Some(ReportingMode::EveryAction) => {
+                    tx.execute(
+                        "DELETE FROM scheduled_task_new_findings_mode WHERE task_id = ?1",
+                        [plan.id.as_bytes()],
+                    )?;
+                }
+                None => {}
+            }
             changed(&tx, bot)?;
             tx.commit()?;
             Ok((plan.response(), Some(Change::Arm(plan))))
@@ -559,8 +610,7 @@ impl Store {
     pub(crate) async fn finish_scheduled(
         &self,
         run: Uuid,
-        text: String,
-        failure: Option<SubagentFailure>,
+        report: Report,
     ) -> Result<Option<Finished>> {
         let committed = self
             .run(move |db| {
@@ -576,6 +626,7 @@ impl Store {
                 else {
                     return Ok(None);
                 };
+                let published = publish(&tx, &plan, report)?;
                 let now = Utc::now();
                 let reschedule = if plan.recurrence.is_some() {
                     // After a wake, a Report can settle before Rig processes an already-due alarm.
@@ -597,18 +648,7 @@ impl Store {
                     )?;
                     None
                 };
-                let bot = plan.bot;
-                let name = &plan.name;
-                let (_, message) = insert_reply(
-                    &tx,
-                    bot,
-                    format!("Scheduled task **{name}**\n\n{text}"),
-                    ReplyOrigin::ScheduledTask,
-                )?;
-                if let Some(failure) = failure {
-                    tools::offer_subagent(&tx, bot, failure)?;
-                }
-                changed(&tx, bot)?;
+                changed(&tx, plan.bot)?;
                 tx.commit()?;
                 let change = reschedule.map(|next| {
                     plan.next_occurrence = Some(next);
@@ -616,7 +656,7 @@ impl Store {
                     plan.active_run = None;
                     Change::Arm(plan)
                 });
-                Ok(Some(Finished { message, change }))
+                Ok(Some(Finished { published, change }))
             })
             .await?;
         if committed.is_some() {
@@ -624,6 +664,38 @@ impl Store {
         }
         Ok(committed)
     }
+}
+
+fn publish(tx: &Transaction<'_>, plan: &Plan, report: Report) -> Result<Option<Published>> {
+    let (text, failure) = match report {
+        Report::Completed(text) => (text, None),
+        Report::Findings(findings) => {
+            let Some(text) = reporting::new_finding_text(tx, plan.id, findings)? else {
+                return Ok(None);
+            };
+            (text, None)
+        }
+        Report::Failed(failure) => (format!("Failed: {}", failure.reason), Some(*failure)),
+        Report::InvalidFindings => {
+            let failure = SubagentFailure::new(
+                SpawnSubagent::task(plan.name.clone(), plan.instructions.clone()),
+                INVALID_FINDINGS.to_owned(),
+                true,
+            );
+            (format!("Failed: {INVALID_FINDINGS}"), Some(failure))
+        }
+    };
+    let name = &plan.name;
+    let (_, message) = insert_reply(
+        tx,
+        plan.bot,
+        format!("Scheduled task **{name}**\n\n{text}"),
+        ReplyOrigin::ScheduledTask,
+    )?;
+    if let Some(failure) = failure {
+        tools::offer_subagent(tx, plan.bot, failure)?;
+    }
+    Ok(Some(Published { message, text }))
 }
 
 fn deadline(local: &str, zone: Tz) -> Result<DateTime<Utc>, &'static str> {
@@ -643,11 +715,269 @@ fn deadline(local: &str, zone: Tz) -> Result<DateTime<Utc>, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{deadline, initialize, list};
+    use super::{
+        History, Report, ReportingMode, SpawnSubagent, Store, SubagentFailure, deadline,
+        initialize, list,
+    };
     use chrono::DateTime;
     use chrono_tz::America::New_York;
     use rusqlite::{Connection, params};
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn task_reporting_defaults_and_can_be_edited() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
+        let created = manage(
+            &store,
+            bot,
+            serde_json::json!({
+                "action": "create", "name": "Releases", "instructions": "Check for releases",
+                "timeZone": "Etc/UTC", "recurrence": {"kind": "interval", "seconds": 3600}
+            }),
+        )
+        .await;
+        assert_eq!(created["plan"]["reportingMode"], "every_action");
+        let id = &created["plan"]["id"];
+        let edited = manage(
+            &store,
+            bot,
+            serde_json::json!({"action": "edit", "id": id, "reportingMode": "new_findings"}),
+        )
+        .await;
+        assert_eq!(edited["plan"]["reportingMode"], "new_findings");
+        let renamed = manage(
+            &store,
+            bot,
+            serde_json::json!({"action": "edit", "id": id, "name": "Stable releases"}),
+        )
+        .await;
+        assert_eq!(renamed["plan"]["reportingMode"], "new_findings");
+        let reset = manage(
+            &store,
+            bot,
+            serde_json::json!({"action": "edit", "id": id, "reportingMode": "every_action"}),
+        )
+        .await;
+        assert_eq!(reset["plan"]["reportingMode"], "every_action");
+
+        let task = id.as_str().unwrap().parse().unwrap();
+        for _ in 0..2 {
+            let run = start_run(&store, bot, task).await;
+            let completion = Report::Completed("Still at version 1.".to_owned());
+            let result = store
+                .finish_scheduled(run, completion)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(result.published.is_some());
+        }
+        assert_eq!(
+            store
+                .conversation(bot)
+                .await
+                .unwrap()
+                .unwrap()
+                .messages
+                .len(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn repeated_findings_stay_quiet_across_daemon_restarts() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
+        let task = create_task(&store, bot).await;
+        let run = start_run(&store, bot, task).await;
+        let quiet = store
+            .finish_scheduled(run, findings(&[]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(quiet.published.is_none());
+        assert!(!store.scheduled_plans(Some(bot)).await.unwrap()[0].running);
+
+        let run = start_run(&store, bot, task).await;
+        let first = store
+            .finish_scheduled(run, findings(&[("project:v1", "Version 1 is out.")]))
+            .await
+            .unwrap()
+            .unwrap()
+            .published
+            .unwrap();
+        assert_eq!(first.text, "Version 1 is out.");
+        drop(store);
+
+        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        assert_eq!(
+            store.scheduled_plans(Some(bot)).await.unwrap()[0].reporting_mode,
+            ReportingMode::NewFindings,
+        );
+        let run = start_run(&store, bot, task).await;
+        let repeat = store
+            .finish_scheduled(
+                run,
+                findings(&[("project:v1", "A new v1 release is available.")]),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(repeat.published.is_none());
+
+        let run = start_run(&store, bot, task).await;
+        let second = store
+            .finish_scheduled(
+                run,
+                findings(&[
+                    ("project:v1", "Still at version 1."),
+                    ("project:v2", "Version 2 is out."),
+                ]),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .published
+            .unwrap();
+        assert_eq!(second.text, "Version 2 is out.");
+        let history = store.conversation(bot).await.unwrap().unwrap().messages;
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].id, first.message);
+        assert_eq!(history[1].id, second.message);
+
+        let other_task = create_task(&store, bot).await;
+        let run = start_run(&store, bot, other_task).await;
+        let result = store
+            .finish_scheduled(run, findings(&[("project:v1", "Version 1 is out.")]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(result.published.is_some());
+    }
+
+    #[tokio::test]
+    async fn failed_publication_leaves_finding_eligible() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
+        let task = create_task(&store, bot).await;
+        let run = start_run(&store, bot, task).await;
+        let db = Connection::open(file.path()).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail_publication BEFORE INSERT ON conversation_events
+             WHEN NEW.name = 'committed'
+             BEGIN SELECT RAISE(ABORT, 'publication failed'); END;",
+        )
+        .unwrap();
+        let report = [("project:v1", "Version 1 is out.")];
+        assert!(
+            store
+                .finish_scheduled(run, findings(&report))
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .conversation(bot)
+                .await
+                .unwrap()
+                .unwrap()
+                .messages
+                .is_empty()
+        );
+        assert!(store.scheduled_plans(Some(bot)).await.unwrap()[0].running);
+
+        db.execute_batch("DROP TRIGGER fail_publication;").unwrap();
+        let completion = store
+            .finish_scheduled(run, findings(&report))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(completion.published.is_some());
+        assert_eq!(
+            store
+                .conversation(bot)
+                .await
+                .unwrap()
+                .unwrap()
+                .messages
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn new_findings_mode_still_publishes_execution_failures_and_retry_offers() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
+        let task = create_task(&store, bot).await;
+        let run = start_run(&store, bot, task).await;
+        let failure = SubagentFailure::new(
+            SpawnSubagent::task("Releases", "Check for releases"),
+            "The model request timed out.".to_owned(),
+            false,
+        );
+        let outcome = store
+            .finish_scheduled(run, Report::Failed(Box::new(failure)))
+            .await
+            .unwrap()
+            .unwrap()
+            .published
+            .unwrap();
+        assert_eq!(outcome.text, "Failed: The model request timed out.");
+        let events = store.events_after(bot, 0).await.unwrap();
+        let retry_event = events.iter().find(|event| event.name == "tool").unwrap();
+        let data: serde_json::Value = serde_json::from_str(&retry_event.data).unwrap();
+        assert_eq!(data["status"], "failed");
+        assert_eq!(data["retry"]["outcomeUnknown"], false);
+    }
+
+    async fn create_task(store: &Store, bot: Uuid) -> Uuid {
+        let created = manage(
+            store,
+            bot,
+            serde_json::json!({
+                "action": "create", "name": "Releases", "instructions": "Check for releases",
+                "timeZone": "Etc/UTC", "recurrence": {"kind": "interval", "seconds": 3600},
+                "reportingMode": "new_findings"
+            }),
+        )
+        .await;
+        created["plan"]["id"].as_str().unwrap().parse().unwrap()
+    }
+
+    async fn start_run(store: &Store, bot: Uuid, task: Uuid) -> Uuid {
+        let plan = store
+            .scheduled_plans(Some(bot))
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|plan| plan.id == task)
+            .unwrap();
+        store
+            .start_scheduled(bot, task, plan.next_occurrence.unwrap(), History::Live)
+            .await
+            .unwrap()
+            .run
+            .unwrap()
+            .id
+    }
+
+    fn findings(entries: &[(&str, &str)]) -> Report {
+        let entries: Vec<_> = entries
+            .iter()
+            .map(|(key, text)| serde_json::json!({"key":key,"text":text}))
+            .collect();
+        Report::findings(&serde_json::json!({"findings":entries}).to_string()).unwrap()
+    }
+
+    async fn manage(store: &Store, bot: Uuid, request: serde_json::Value) -> serde_json::Value {
+        let args = serde_json::from_value(request).unwrap();
+        store.manage_scheduled(bot, args).await.unwrap().0
+    }
 
     #[test]
     fn one_time_calendar_deadlines_resolve_dst_transitions() {
