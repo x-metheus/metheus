@@ -749,6 +749,7 @@ impl Registry {
             tools,
             retry_scope_start: None,
             oauth_broker: (!linear.fixture()).then(|| linear.broker.clone()),
+            removed_identities: Vec::new(),
         };
         prepared.has_credential = true;
         if !self

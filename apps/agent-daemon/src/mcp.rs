@@ -116,6 +116,9 @@ pub(crate) struct Metadata {
     pub(crate) retry_scope_start: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) oauth_broker: Option<String>,
+    /// Official app routing scopes that remain recognizable after removal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) removed_identities: Vec<Identity>,
 }
 
 impl Metadata {
@@ -130,6 +133,7 @@ impl Metadata {
             tools: Vec::new(),
             retry_scope_start: None,
             oauth_broker: None,
+            removed_identities: Vec::new(),
         }
     }
 }
@@ -483,12 +487,12 @@ impl Registry {
         app: Uuid,
         connection: Uuid,
     ) -> Result<(), SettingsError> {
-        self.0.official.app(app).ok_or(SettingsError::Missing)?;
+        let service = self.0.official.app(app).ok_or(SettingsError::Missing)?;
         let _operation = self.0.official.lock_connection(connection).await;
         let old = self
             .0
             .store
-            .delete_mcp(connection, Some(app))
+            .delete_mcp(connection, Some(service.default_entry()))
             .await?
             .ok_or(SettingsError::Missing)?;
         self.0
@@ -799,18 +803,37 @@ impl Registry {
             }
             return Ok(entry);
         }
-        let entries = self.0.store.official_mcp_connections(app).await?;
+        let (entries, removed) = self.0.store.official_mcp_connections(app).await?;
         if let Some(id) = selected
             && !entries.iter().any(|entry| entry.binding.connection == id)
         {
             return Err(RECONNECT);
         }
         let multiple = entries.len() > 1;
-        let request = match source.filter(|_| multiple) {
+        let request = match source.filter(|_| multiple || !removed.is_empty()) {
             Some(source) => self.0.store.user_message_text(source).await?,
             None => None,
         };
         let request = request.map(|text| text.to_lowercase());
+        if let Some(text) = request.as_deref()
+            && removed.iter().any(|identity| {
+                names_identity(text, identity)
+                    && !entries.iter().any(|entry| {
+                        entry
+                            .configuration
+                            .identity
+                            .as_ref()
+                            .is_some_and(|current| current.same_as(identity))
+                    })
+                    && account.is_none_or(|account| {
+                        !names_account(text, account)
+                            || identity.matches(account.trim())
+                            || identity.label().eq_ignore_ascii_case(account.trim())
+                    })
+            })
+        {
+            return Err(NO_ACCOUNT);
+        }
         let named_in_request = |entry: &Entry| {
             request.as_deref().is_some_and(|text| {
                 entry
@@ -822,12 +845,7 @@ impl Registry {
                         .configuration
                         .identity
                         .as_ref()
-                        .is_some_and(|identity| {
-                            identity
-                                .selectors()
-                                .into_iter()
-                                .any(|name| names_account(text, name))
-                        })
+                        .is_some_and(|identity| names_identity(text, identity))
             })
         };
         let use_named = account.is_none() && entries.iter().any(named_in_request);
@@ -1327,6 +1345,13 @@ impl From<anyhow::Error> for Failure {
     fn from(_: anyhow::Error) -> Self {
         INTERNAL
     }
+}
+
+fn names_identity(request: &str, identity: &Identity) -> bool {
+    identity
+        .selectors()
+        .into_iter()
+        .any(|selector| names_account(request, selector))
 }
 
 fn names_account(request: &str, account: &str) -> bool {

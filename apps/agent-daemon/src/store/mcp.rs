@@ -9,7 +9,8 @@ use uuid::Uuid;
 use super::{Database, Store, ToolDestination, ToolInput, ToolProgress, approvals, tools};
 use crate::approvals::Check;
 use crate::mcp::{
-    Authentication, Binding, Configuration, Definition, Entry, Metadata, Permission, Status,
+    Authentication, Binding, Configuration, Definition, Entry, Identity, Metadata, Permission,
+    Status,
 };
 use crate::settings::Settings;
 
@@ -297,9 +298,17 @@ impl Store {
         self.run(move |db| find(&db.connection, id)).await
     }
 
-    pub(crate) async fn official_mcp_connections(&self, app: Uuid) -> Result<Vec<Entry>> {
-        self.run(move |db| official_connections(&db.connection, app))
-            .await
+    pub(crate) async fn official_mcp_connections(
+        &self,
+        app: Uuid,
+    ) -> Result<(Vec<Entry>, Vec<Identity>)> {
+        self.run(move |db| {
+            let removed = find(&db.connection, app)?
+                .map(|entry| entry.metadata.removed_identities)
+                .unwrap_or_default();
+            Ok((official_connections(&db.connection, app)?, removed))
+        })
+        .await
     }
 
     pub(crate) async fn official_mcp_app(
@@ -517,16 +526,25 @@ impl Store {
         Ok(saved)
     }
 
-    pub(crate) async fn delete_mcp(&self, id: Uuid, app: Option<Uuid>) -> Result<Option<Binding>> {
+    pub(crate) async fn delete_mcp(&self, id: Uuid, app: Option<Entry>) -> Result<Option<Binding>> {
         let (deleted, notify) = self
             .run(move |db| {
-                let Some(previous) = find(&db.connection, id)?.filter(|entry| match app {
-                    Some(app) => entry.belongs_to(app),
+                let Some(previous) = find(&db.connection, id)?.filter(|entry| match &app {
+                    Some(app) => entry.belongs_to(app.binding.connection),
                     None => entry.configuration.authentication != Authentication::OAuth,
                 }) else {
                     return Ok((None, false));
                 };
                 let notify = commit_scopes(db, |tx| {
+                    if let Some(default) = app
+                        && let Some(identity) = previous.configuration.identity
+                    {
+                        let mut parent = find(tx, default.binding.connection)?.unwrap_or(default);
+                        if !parent.metadata.removed_identities.contains(&identity) {
+                            parent.metadata.removed_identities.push(identity);
+                            write_entry(tx, &parent, None)?;
+                        }
+                    }
                     tx.execute("DELETE FROM mcp_connections WHERE id = ?1", [id.as_bytes()])?;
                     Ok(())
                 })?;

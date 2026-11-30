@@ -806,6 +806,41 @@ async fn isolated_pair(pair: Pair) {
     )
     .await;
     assert!(removed.contains("reconnect"));
+    daemon.stop().await;
+    let daemon = start_oauth_fixture(&db, &provider, &endpoint).await;
+    let remaining = app(&daemon, Method::GET, &route, None).await;
+    assert_eq!(remaining["connectionCount"], 1);
+    assert_eq!(&remaining["connections"][0]["id"], b);
+    assert!(!remaining.to_string().contains(pair.name(0)));
+    let listed = converse(
+        &daemon,
+        &mut provider,
+        bot,
+        "Which Linear connections do I have?",
+        "mcp_list",
+        json!({}),
+        "There is one connection.",
+    )
+    .await;
+    assert!(listed.contains(b.as_str().unwrap()));
+    assert!(!listed.contains(pair.name(0)));
+    for (name, account) in [
+        (pair.name(0), None),
+        (pair.name(0), Some(pair.name(1))),
+        (pair.shared_name(), None),
+    ] {
+        let result = converse(
+            &daemon,
+            &mut provider,
+            bot,
+            &format!("Find the item in {name}."),
+            "mcp_call",
+            call(account, None, "find_item", "named after removal"),
+            "Clarify or reconnect the requested account or workspace.",
+        )
+        .await;
+        assert!(result.contains("reconnect"), "{result}");
+    }
     assert_eq!(ledger.lock().unwrap().calls.len(), calls.len() + 1);
     let sole = converse(
         &daemon,
@@ -818,6 +853,26 @@ async fn isolated_pair(pair: Pair) {
     )
     .await;
     assert_private(&sole, 1, b);
+    finish(
+        &flow(&daemon, &route, &ledger, 0, None).await,
+        StatusCode::OK,
+    )
+    .await;
+    let restored = app(&daemon, Method::GET, &route, None).await;
+    assert_eq!(restored["connectionCount"], 2);
+    let reconnected = &restored["connections"][1]["id"];
+    assert_ne!(reconnected, a);
+    let result = converse(
+        &daemon,
+        &mut provider,
+        bot,
+        &format!("Find the item in {}.", pair.name(0)),
+        "mcp_call",
+        call(None, None, "find_item", "named after reconnecting"),
+        "Found it in the reconnected account.",
+    )
+    .await;
+    assert_private(&result, 0, reconnected);
     assert_eq!(ledger.lock().unwrap().crossed_sessions, 0);
     daemon.stop().await;
     if matches!(pair, Pair::Workspaces) {
