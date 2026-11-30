@@ -216,6 +216,31 @@ async fn updates_enter_the_original_conversation_and_skip_overlapping_runs() {
 }
 
 #[tokio::test]
+async fn blocked_reads_reject_current_resource_authorization_and_updates() {
+    let task = Task::new(None).await;
+    let connection = task.authorization.connection();
+    let (entry, credential) = task.store.mcp_snapshot(connection).await.unwrap().unwrap();
+    let mut configuration = entry.configuration;
+    configuration.read_permission = Permission::Blocked;
+    let (blocked, _) = task
+        .store
+        .save_mcp(Some(connection), configuration, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let authorization = Authorization {
+        revision: blocked.revision,
+        ..task.authorization.clone()
+    };
+    assert!(!authorization.matches(&blocked, credential));
+    assert!(
+        task.admit(task.event(&authorization, &task.registration))
+            .await
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn admission_rejects_closed_streams_and_stale_or_revoked_authorization() {
     let task = Task::new(None).await;
     let connection = task.authorization.connection();

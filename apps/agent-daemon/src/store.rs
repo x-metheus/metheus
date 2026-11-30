@@ -481,7 +481,12 @@ impl Store {
         let committed = self
             .run(move |db| {
                 let transaction = db.connection.transaction()?;
-                let (event, id) = insert_reply(&transaction, bot, text, ReplyOrigin::Chat)?;
+                let origin = if work.started.is_empty() && !work.reports.is_empty() {
+                    ReplyOrigin::DelegatedReport
+                } else {
+                    ReplyOrigin::Chat
+                };
+                let (event, id) = insert_reply(&transaction, bot, text, origin)?;
                 if let Some(duties) = duties {
                     autonomous_tasks::save_duties(&transaction, bot, duties)?;
                 }
@@ -619,6 +624,7 @@ fn load_conversation(
 
 enum ReplyOrigin {
     Chat,
+    DelegatedReport,
     ScheduledTask,
     SubagentRetry,
     BackgroundFailure,
@@ -656,7 +662,7 @@ fn insert_reply(
     let event = events::append(db, bot, "committed", data)?;
     let notification = match origin {
         ReplyOrigin::Chat | ReplyOrigin::InterruptedScheduledTask => None,
-        ReplyOrigin::ScheduledTask | ReplyOrigin::SubagentRetry => {
+        ReplyOrigin::ScheduledTask | ReplyOrigin::SubagentRetry | ReplyOrigin::DelegatedReport => {
             Some(notifications::Kind::BackgroundResult)
         }
         ReplyOrigin::BackgroundFailure => Some(notifications::Kind::ActionableFailure),

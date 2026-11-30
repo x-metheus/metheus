@@ -110,8 +110,8 @@ pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<Conversatio
              path. File Triggers cover creation, modification, and removal. For an incoming webhook, \
              supply trigger with kind webhook. Direct the user to Webhook setup in the Scheduled Tasks \
              drawer for the URL and scoped bearer credential. For an MCP resource Trigger, use \
-             list_mcp_resources to list MCP Connections, then call it with the selected connection ID \
-             to list that connection's resources. Ask the \
+             the list_mcp_resources action of scheduled_tasks to list MCP Connections. Use the same \
+             action with the selected connection ID to list that connection's resources. Ask the \
              user to choose when the connection or resource is ambiguous. Use trigger kind mcp_resource \
              with the selected connection ID and exact uri. Omit time settings for event Triggers. \
              To run at a specified time, supply localTime for a one-time task, or \

@@ -12,6 +12,7 @@ use super::conversation::{BotAgent, UserMessageSource};
 use super::recovery::Journal;
 use super::tool_progress::owning_bot;
 use crate::approvals::Source;
+use crate::store::scheduled_tasks::ReportingMode;
 
 /// Model feedback for operations forbidden by the Run’s read-only mode.
 pub(crate) const READ_ONLY_REFUSAL: &str =
@@ -66,9 +67,15 @@ pub(crate) struct ExecutionScope {
     pub(crate) request: Option<i64>,
     #[serde(default)]
     pub(crate) autonomous: bool,
+    #[serde(default)]
+    pub(crate) reporting_mode: ReportingMode,
 }
 
 impl ExecutionScope {
+    pub(crate) fn reports_new_findings(self) -> bool {
+        self.autonomous || self.reporting_mode == ReportingMode::NewFindings
+    }
+
     /// Use the authored request or exact saved duty that authorized the plan.
     pub(crate) fn approval_source(self, bot: Uuid) -> Option<Source> {
         let source = UserMessageSource {
@@ -306,6 +313,7 @@ mod tests {
             mode: PermissionMode::ReadOnly,
             request: Some(42),
             autonomous: true,
+            reporting_mode: ReportingMode::NewFindings,
         };
         let root = world.spawn(AgentId("chat-root".into())).id();
         let action = world.spawn((AgentId("action".into()), child_of(root))).id();

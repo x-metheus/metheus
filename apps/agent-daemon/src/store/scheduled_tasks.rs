@@ -181,6 +181,7 @@ impl Task {
             mode: self.permission_mode,
             request: self.request,
             autonomous: self.autonomous,
+            reporting_mode: self.reporting_mode,
         }
     }
 }

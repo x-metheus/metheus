@@ -768,6 +768,7 @@ mod tests {
             mode: PermissionMode::ReadOnly,
             request: None,
             autonomous: false,
+            reporting_mode: Default::default(),
         };
         assert!(
             registry

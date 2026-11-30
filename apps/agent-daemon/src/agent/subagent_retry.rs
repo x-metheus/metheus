@@ -151,7 +151,7 @@ fn on_spawned(
     );
     spawn.environment = environment.map(|environment| environment.0.clone());
     let execution = scopes.for_call(added.entity, parent);
-    if attempt.is_some() && execution.is_some_and(|scope| scope.autonomous) {
+    if attempt.is_some() && execution.is_some_and(ExecutionScope::reports_new_findings) {
         commands.spawn((
             PromptSection::new(
                 PromptSection::ORDER_ROLE + 2,
@@ -346,10 +346,10 @@ fn on_report(
     work.awaiting_follow_up = true;
     let sender = sender.to_owned();
     let execution = work.execution;
-    let autonomous_retry =
-        work.attempt.is_some() && execution.is_some_and(|scope| scope.autonomous);
+    let findings_retry =
+        work.attempt.is_some() && execution.is_some_and(ExecutionScope::reports_new_findings);
     let failure = work.failure(conversation).or_else(|| {
-        (autonomous_retry
+        (findings_retry
             && matches!(turn.end, Some(TurnEnd::Answered { .. }))
             && ScheduledReport::findings(incoming.text()).is_none())
         .then(|| work.failed(INVALID_FINDINGS.to_owned()))
@@ -377,7 +377,7 @@ fn on_report(
                 .entity(added.entity)
                 .insert(CommittedReport(published.message));
         }
-        Ok(None) if autonomous_retry => {
+        Ok(None) if findings_retry => {
             discard_report(&mut commands, recipient, added.entity, sender)
         }
         Ok(None) => {}

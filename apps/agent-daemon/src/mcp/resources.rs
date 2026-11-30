@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::authorization::Grant;
 use super::client::{Error, Resource, ResourceSession, valid_resource_uri};
-use super::{Authentication, Binding, Entry, Registry, Status};
+use super::{Authentication, Binding, Entry, Permission, Registry, Status};
 use crate::agent::AgentCommand;
 use crate::store::scheduled_tasks::events::{Event, EventData, EventTrigger, Registration};
 
@@ -44,7 +44,8 @@ impl Authorization {
     }
 
     pub(crate) fn matches(&self, entry: &Entry, credential: Option<Secret>) -> bool {
-        self.binding == entry.binding
+        entry.configuration.read_permission != Permission::Blocked
+            && self.binding == entry.binding
             && self.revision == entry.revision
             && self.scope_revision == entry.retry_scope_start()
             && current_token(entry, credential).is_ok_and(|token| self.token == token)
@@ -112,6 +113,7 @@ impl Registry {
             .map_err(|_| RESOURCE_UNAVAILABLE)?;
         let connections: Vec<_> = entries
             .into_iter()
+            .filter(|entry| entry.configuration.read_permission != Permission::Blocked)
             .filter(|entry| match entry.configuration.authentication {
                 Authentication::None => true,
                 Authentication::Bearer => {
@@ -207,7 +209,9 @@ impl Registry {
             .ok_or(Error::Authorization)?;
         // The registry preserves this scope across reauthorization of the same account and endpoint.
         let scope = entry.retry_scope_start();
-        if scope_revision.is_some_and(|expected| expected != scope) {
+        if entry.configuration.read_permission == Permission::Blocked
+            || scope_revision.is_some_and(|expected| expected != scope)
+        {
             return Err(Error::Authorization);
         }
         let token = if entry.configuration.authentication == Authentication::OAuth {
@@ -221,7 +225,10 @@ impl Registry {
                     .mcp_entry(connection)
                     .await
                     .map_err(|_| Error::Unavailable)?
-                    .filter(|current| current.binding == binding)
+                    .filter(|current| {
+                        current.binding == binding
+                            && current.configuration.read_permission != Permission::Blocked
+                    })
                     .ok_or(Error::Authorization)?;
                 registry.oauth_access(&entry).await.map(Some)
             })

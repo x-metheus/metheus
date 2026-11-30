@@ -70,6 +70,63 @@ mod tests {
     use crate::store::{ReplyOrigin, insert_reply};
 
     #[tokio::test]
+    async fn only_detached_delegated_replies_notify_as_background_results() {
+        use crate::store::work::{Report, Settlement};
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let bot = store.create_bot("Reviewer".into()).await.unwrap().id;
+        let report = || Report {
+            request: "request".into(),
+            agent: "delegate".into(),
+        };
+        let (foreground, _) = store
+            .commit_reply(
+                bot,
+                "Chat reply".into(),
+                None,
+                Settlement {
+                    started: vec![1],
+                    reports: vec![report()],
+                    ..Settlement::default()
+                },
+            )
+            .await
+            .unwrap();
+        let (detached, _) = store
+            .commit_reply(
+                bot,
+                "Background reply".into(),
+                None,
+                Settlement {
+                    reports: vec![report()],
+                    ..Settlement::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            !serde_json::from_str::<serde_json::Value>(&foreground.data).unwrap()["background"]
+                .is_boolean()
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&detached.data).unwrap()["background"],
+            true
+        );
+        let (_, notifications) = store
+            .conversation_sync_page(0, None, Some(0))
+            .await
+            .unwrap();
+        assert_eq!(
+            notifications
+                .iter()
+                .map(|event| event.kind)
+                .collect::<Vec<_>>(),
+            [Kind::BackgroundResult]
+        );
+    }
+
+    #[tokio::test]
     async fn published_results_and_actionable_failures_create_one_notification_each() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let store = Store::open(file.path(), &[0; 32]).unwrap();

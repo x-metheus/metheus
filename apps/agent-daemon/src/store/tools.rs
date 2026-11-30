@@ -442,7 +442,8 @@ impl Store {
                         event.status = ToolStatus::Completed;
                     }
                     append_outcome(&tx, bot, &event)?;
-                    let text = if let Some(scope) = execution.filter(|scope| scope.autonomous)
+                    let text = if let Some(scope) =
+                        execution.filter(|scope| scope.reports_new_findings())
                         && matches!(origin, ReplyOrigin::SubagentRetry)
                     {
                         if matches!(event.status, ToolStatus::Cancelled) {
@@ -451,16 +452,19 @@ impl Store {
                             let Some(ScheduledReport::Findings(findings)) =
                                 ScheduledReport::findings(&text)
                             else {
-                                anyhow::bail!("autonomous retry did not provide a findings report");
+                                anyhow::bail!("Scheduled Task retry did not provide a findings report");
                             };
-                            new_finding_text(
-                                &tx,
-                                FindingScope::Autonomous {
-                                    bot,
-                                    task: scope.task,
-                                },
-                                findings,
-                            )?
+                            let finding_scope = if scope.autonomous {
+                                FindingScope::Autonomous { bot, task: scope.task }
+                            } else {
+                                let plan_exists: bool = tx.query_row(
+                                    "SELECT EXISTS (SELECT 1 FROM scheduled_tasks WHERE id = ?1 AND bot_id = ?2)",
+                                    params![scope.task.as_bytes(), bot.as_bytes()],
+                                    |row| row.get(0),
+                                )?;
+                                FindingScope::Plan(plan_exists.then_some(scope.task))
+                            };
+                            new_finding_text(&tx, finding_scope, findings)?
                         }
                     } else {
                         Some(text)
@@ -665,6 +669,75 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn a_scheduled_action_retry_only_publishes_new_findings_for_a_user_created_task() {
+        use crate::store::scheduled_tasks::ReportingMode;
+
+        let database = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(database.path(), &[0; 32]).unwrap();
+        let bot = store.create_bot("Watcher".into()).await.unwrap().id;
+        let args = serde_json::from_value(json!({
+            "action": "create", "name": "Releases", "instructions": "Look for releases",
+            "timeZone": "Etc/UTC", "recurrence": {"kind": "interval", "seconds": 3600},
+            "reportingMode": "new_findings"
+        }))
+        .unwrap();
+        store.manage_scheduled(bot, args, None).await.unwrap();
+        let mut plans = store.scheduled_plans(Some(bot)).await.unwrap();
+        let plan = plans.pop().unwrap();
+        let run = store
+            .start_scheduled(bot, plan.id, plan.next_occurrence.unwrap(), History::Live)
+            .await
+            .unwrap()
+            .run
+            .unwrap();
+        let scope = run.task.execution(run.id);
+        assert_eq!(scope.reporting_mode, ReportingMode::NewFindings);
+        assert!(!scope.autonomous);
+        let render =
+            |text: &str| json!({"findings": [{"key": "release:1.0", "text": text}]}).to_string();
+        store
+            .finish_scheduled(
+                run.id,
+                ScheduledReport::findings(&render("Version 1 is out.")).unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let event = store
+            .run(move |db| {
+                let tx = db.connection.transaction()?;
+                let event = ToolProgress {
+                    id: Uuid::new_v4(),
+                    name: "Releases".into(),
+                    status: ToolStatus::Running,
+                    device: None,
+                    reason: None,
+                    retry: None,
+                    retry_of: Some(Uuid::new_v4()),
+                    subagent: true,
+                };
+                append_running(&tx, bot, &event, None)?;
+                tx.commit()?;
+                Ok(event)
+            })
+            .await
+            .unwrap();
+        assert!(
+            store
+                .finish_subagent(
+                    bot,
+                    Some(event),
+                    render("A new v1 release."),
+                    None,
+                    Some(scope)
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
     async fn a_confirmed_tool_retry_restores_the_execution_scope_after_restart() {
         let database = tempfile::NamedTempFile::new().unwrap();
         let store = Store::open(database.path(), &[0; 32]).unwrap();
@@ -675,6 +748,7 @@ mod tests {
             mode: PermissionMode::ReadOnly,
             request: Some(42),
             autonomous: false,
+            reporting_mode: Default::default(),
         };
         let arguments = json!({"path": "version.txt"});
         let input = ToolInput {
