@@ -591,6 +591,32 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
     assert!(latest_result(&call).contains("Ask in Chat for a specific file or folder"));
     chat_reply(call, &mut reply, "Which file should I read on Mac mini?").await;
 
+    for text in [
+        "Read Documents/notes.txt on this computer.",
+        "Read Documents/report.txt on Mac mini and Documents/notes.txt on this computer.",
+    ] {
+        let mut reply = ReplyStream::new(send(text).await.unwrap());
+        tool(
+            provider.next().await,
+            11,
+            "desktop_read",
+            json!({"device":"Mac mini", "path":"Documents/notes.txt"}),
+        )
+        .await;
+        let call = tokio::select! {
+            biased;
+            event = mac_peer.next() => panic!("Mac mini received an approval request for {text:?}: {event:?}"),
+            event = windows_peer.next() => panic!("Windows received an unexpected request for {text:?}: {event:?}"),
+            call = provider.next() => call,
+        };
+        assert!(
+            latest_result(&call).contains("Ask in Chat which paired desktop"),
+            "{text}: {}",
+            latest_result(&call)
+        );
+        chat_reply(call, &mut reply, "‘This computer’ refers to Windows.").await;
+    }
+
     let mut reply = ReplyStream::new(
         send("Read Documents/report.txt on Mac mini and Documents/notes.txt on this computer.")
             .await
@@ -665,10 +691,23 @@ async fn mixed_requests_keep_desktop_and_workspace_operations_separate() {
     let bot = daemon.create(&client).await;
     let bot = bot_id(&bot);
 
-    for text in [
-        "Read report.txt on Mac mini and read shared.txt.",
-        "Read shared.txt and read report.txt on Mac mini.",
-        "Read shared.txt in the Agent Workspace, then read report.txt on Mac mini.",
+    for (text, device) in [
+        (
+            "Read report.txt on Mac mini and read shared.txt.",
+            "Mac mini",
+        ),
+        (
+            "Read shared.txt and read report.txt on Mac mini.",
+            "Mac mini",
+        ),
+        (
+            "Read shared.txt in the Agent Workspace, then read report.txt on Mac mini.",
+            "Mac mini",
+        ),
+        (
+            "Read report.txt on THIS COMPUTER and read shared.txt.",
+            "Windows",
+        ),
     ] {
         let mut reply = ReplyStream::new(
             client
@@ -691,11 +730,11 @@ async fn mixed_requests_keep_desktop_and_workspace_operations_separate() {
             call,
             20,
             "desktop_read",
-            json!({"device":"Mac mini", "path":"Documents/report.txt"}),
+            json!({"device":device, "path":"Documents/report.txt"}),
         )
         .await;
         let call = provider.next().await;
-        assert!(latest_result(&call).contains("Mac mini is offline"));
+        assert!(latest_result(&call).contains(&format!("{device} is offline")));
         tool(call, 21, "read", json!({"path":"report.txt"})).await;
         let call = provider.next().await;
         assert!(
@@ -726,7 +765,7 @@ async fn mixed_requests_keep_desktop_and_workspace_operations_separate() {
         chat_reply(
             call,
             &mut reply,
-            "Mac mini is offline. I read shared.txt in the Workspace.",
+            &format!("{device} is offline. I read shared.txt in the Workspace."),
         )
         .await;
     }

@@ -656,32 +656,70 @@ fn chinese_operation(text: &str) -> Option<(&'static str, &str)> {
     None
 }
 
-fn names_desktop(text: &str, devices: &[Device]) -> bool {
-    ["this computer", "this desktop"]
+const ENGLISH_SENDING_DESKTOPS: [&str; 2] = ["this computer", "this desktop"];
+
+fn names_sending_desktop(text: &str) -> bool {
+    ENGLISH_SENDING_DESKTOPS
         .iter()
-        .any(|phrase| text.contains(phrase))
-        || devices.iter().any(|device| {
-            let name = device.name.to_lowercase();
-            let first_word = name.split_whitespace().next().unwrap_or(&name);
-            ["on ", "from "].iter().any(|prefix| {
-                text.match_indices(prefix).any(|(index, prefix)| {
-                    if text[..index].ends_with(char::is_alphanumeric) {
-                        return false;
-                    }
-                    let scope = &text[index + prefix.len()..];
-                    let scope = scope
-                        .strip_prefix("the ")
-                        .or_else(|| scope.strip_prefix("my "))
-                        .unwrap_or(scope);
-                    let scope = scope.trim_start_matches(['\'', '"', '`']);
-                    [name.as_str(), first_word].iter().any(|name| {
-                        scope
-                            .strip_prefix(name)
-                            .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+        .any(|phrase| mentions_scope(text, phrase))
+}
+
+fn english_desktop_selectors<'a>(
+    text: &'a str,
+    devices: &'a [Device],
+) -> impl Iterator<Item = &'a str> {
+    ["on ", "from "].into_iter().flat_map(move |prefix| {
+        text.match_indices(prefix)
+            .filter_map(move |(index, prefix)| {
+                if text[..index].ends_with(char::is_alphanumeric) {
+                    return None;
+                }
+                let scope = &text[index + prefix.len()..];
+                let scope = scope
+                    .strip_prefix("the ")
+                    .or_else(|| scope.strip_prefix("my "))
+                    .unwrap_or(scope)
+                    .trim_start_matches(['\'', '"', '`']);
+                if ENGLISH_SENDING_DESKTOPS.iter().any(|phrase| {
+                    scope
+                        .strip_prefix(phrase)
+                        .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+                }) {
+                    return None;
+                }
+                devices
+                    .iter()
+                    .filter_map(|device| {
+                        let name = device.name.to_lowercase();
+                        let alias_ends =
+                            name.rmatch_indices(char::is_whitespace).map(|(end, _)| end);
+                        std::iter::once(name.len())
+                            .chain(alias_ends)
+                            .find(|&end| {
+                                end > 0
+                                    && scope.strip_prefix(&name[..end]).is_some_and(|rest| {
+                                        !rest.starts_with(char::is_alphanumeric)
+                                    })
+                            })
+                            .map(|end| &scope[..end])
                     })
-                })
+                    .max_by_key(|name| name.len())
             })
-        })
+    })
+}
+
+fn names_desktop(text: &str, devices: &[Device]) -> bool {
+    names_sending_desktop(text) || english_desktop_selectors(text, devices).next().is_some()
+}
+
+fn names_workspace(text: &str) -> bool {
+    [
+        "on the daemon",
+        "on the agent daemon",
+        "in the agent workspace",
+    ]
+    .iter()
+    .any(|phrase| text.contains(phrase))
 }
 
 fn operation_tool(text: &str) -> Option<&'static str> {
@@ -701,7 +739,7 @@ fn operation_tool(text: &str) -> Option<&'static str> {
     }
 }
 
-fn operations(mut text: &str) -> impl Iterator<Item = &str> {
+fn operations<'a>(mut text: &'a str, devices: &'a [Device]) -> impl Iterator<Item = &'a str> {
     std::iter::from_fn(move || {
         if text.is_empty() {
             return None;
@@ -730,7 +768,13 @@ fn operations(mut text: &str) -> impl Iterator<Item = &str> {
             if separator == ' ' && next.len() == tail.len() {
                 continue;
             }
-            if operation_tool(next).is_some() {
+            // A repeated verb can be omitted when each side names its own desktop.
+            if operation_tool(next).is_some()
+                || (next.len() != tail.len()
+                    && (names_sending_desktop(before) || names_sending_desktop(next))
+                    && names_desktop(before, devices)
+                    && names_desktop(next, devices))
+            {
                 let operation = before;
                 text = next;
                 return Some(operation);
@@ -776,6 +820,58 @@ fn source_scope(function: &ToolFunction, name: &str) -> Option<String> {
         .to_lowercase()
         .replace('\\', "/");
     (!scope.is_empty()).then_some(scope)
+}
+
+fn sending_desktop_target_allowed(
+    text: &str,
+    devices: &[Device],
+    sender: Uuid,
+    target: usize,
+    function: &ToolFunction,
+    name: &str,
+) -> bool {
+    let text = text.to_lowercase();
+    if !names_sending_desktop(&text) {
+        return true;
+    }
+    let text = if text.contains('\\') {
+        text.replace('\\', "/")
+    } else {
+        text
+    };
+    let mut operations = operations(&text, devices).peekable();
+    let first = operations.next().unwrap_or_default();
+    let sender_selected = devices[target].id == sender;
+    let inherited_sender = operation_tool(first).is_none() && names_sending_desktop(first);
+    let matches_target = |operation: &str| {
+        let mut named = english_desktop_selectors(operation, devices).peekable();
+        if names_sending_desktop(operation) {
+            sender_selected
+                && named.all(|selector| resolve_device(devices, selector, sender) == Ok(target))
+        } else if named.peek().is_some() {
+            named.all(|selector| resolve_device(devices, selector, sender) == Ok(target))
+        } else {
+            inherited_sender && sender_selected && !names_workspace(operation)
+        }
+    };
+    if operations.peek().is_none() {
+        return matches_target(first);
+    }
+    let Some(scope) = source_scope(function, name) else {
+        return false;
+    };
+    let basename = scope.rsplit('/').next().unwrap_or(&scope);
+    let mut matched = false;
+    for operation in std::iter::once(first).chain(operations) {
+        if !mentions_scope(operation, &scope) && !mentions_scope(operation, basename) {
+            continue;
+        }
+        if !matches_target(operation) {
+            return false;
+        }
+        matched = true;
+    }
+    matched
 }
 
 fn chinese_target_allowed(
@@ -857,7 +953,7 @@ fn workspace_allowed(text: &str, devices: &[Device], function: &ToolFunction) ->
     let mut inherited_desktop = false;
     let basename = scope.rsplit('/').next().unwrap_or(&scope);
     let mut workspace = false;
-    for operation in operations(&text) {
+    for operation in operations(&text, devices) {
         let operation_tool = operation_tool(operation);
         if names_desktop(operation, devices) {
             if mentions_scope(operation, &scope) || mentions_scope(operation, basename) {
@@ -866,10 +962,7 @@ fn workspace_allowed(text: &str, devices: &[Device], function: &ToolFunction) ->
             // A desktop qualifier before the first action can scope the clauses that follow.
             inherited_desktop = operation_tool.is_none();
         } else if operation_tool == Some(tool) && mentions_scope(operation, &scope) {
-            workspace |= !inherited_desktop
-                || ["on the daemon", "on the agent daemon", "in the agent workspace"]
-                    .iter()
-                    .any(|phrase| operation.contains(phrase));
+            workspace |= !inherited_desktop || names_workspace(operation);
         }
     }
     workspace
@@ -953,6 +1046,9 @@ fn route(
                     .and_then(|input| input.text(conversations.get(agent).ok()?))
                     .is_some_and(|text| {
                         !chinese_target_allowed(text, &devices, *sender, index, function, tool)
+                            || !sending_desktop_target_allowed(
+                                text, &devices, *sender, index, function, tool,
+                            )
                     })
                 {
                     call.insert(Outcome::refused("Ask in Chat which paired desktop to use."));
