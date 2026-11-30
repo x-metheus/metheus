@@ -83,8 +83,7 @@ async fn mcp_registration_from_chat_uses_settings_and_existing_app_permissions()
     assert_eq!(registered["endpoint"], server.endpoint);
     assert_eq!(registered["status"], "authorization_required");
     assert_eq!(registered["hasCredential"], false);
-    assert_eq!(registered["readPermission"], "automatic_review");
-    assert_eq!(registered["writePermission"], "automatic_review");
+    assert_eq!(registered["permission"], "automatic_review");
     let route = format!("/{}", registered["id"].as_str().unwrap());
     assert_eq!(app(&daemon, Method::GET, &route, None).await, *registered);
 
@@ -135,7 +134,7 @@ async fn mcp_registration_from_chat_uses_settings_and_existing_app_permissions()
         args(registered, "find_item", "bolts"),
     )
     .await;
-    review(&mut provider, NO_MATCH).await;
+    review(&mut provider, REQUEST_AUTHORIZED).await;
     let result = provider.next().await;
     assert!(latest_result(&result).contains("fixture done"));
     assert!(!result.body.to_string().contains(CREDENTIAL));

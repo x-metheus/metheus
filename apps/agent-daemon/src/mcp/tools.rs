@@ -21,7 +21,7 @@ use crate::agent::execution_permissions::{
 };
 use crate::agent::host_approval::RetryBot;
 use crate::agent::tool_progress::owning_bot;
-use crate::approvals::{self, Check, Event, Policy, Proposal, ReviewArguments, Source};
+use crate::approvals::{self, Check, Event, Proposal, ReviewArguments, Source};
 use crate::store::mcp::{Dispatch, current_scope};
 use crate::store::{ToolDestination, ToolInput, ToolProgress, ToolRetry, ToolStatus};
 
@@ -149,17 +149,9 @@ impl Registry {
         let (entry, _, credential) = self.discover(&entry).await?.ok_or(CHANGED)?;
         let tool = select_tool(&entry, &call.args.tool)?;
         let is_read = self.check_execution(call.execution, &entry, tool)?;
-        let permission = if is_read {
-            entry.configuration.read_permission
-        } else {
-            entry.configuration.write_permission
-        };
+        let permission = entry.configuration.permission;
         if permission == Permission::Blocked {
-            return Err(Failure(if is_read {
-                "Read is Blocked in Connect Apps."
-            } else {
-                "Write and unclassified is Blocked in Connect Apps."
-            }));
+            return Err(Failure("This app is Blocked in Connect Apps."));
         }
         let tool = tool.clone();
         let check: Check = {
@@ -193,20 +185,26 @@ impl Registry {
         let revision = match permission {
             Permission::AlwaysAllow | Permission::Blocked => unreachable!(),
             Permission::AutomaticReview => {
+                let description = tool.description.as_deref().map(|description| {
+                    let description = match credential.as_ref() {
+                        Some(key) => redact_text(description, key.expose()),
+                        None => description.to_owned(),
+                    };
+                    description.chars().take(2_000).collect()
+                });
                 let proposal = Proposal {
                     bot: call.bot,
                     source: call.source,
                     target,
                     tool: tool.name.clone(),
                     operation,
-                    arguments: ReviewArguments::Mcp(arguments),
-                };
-                let policy = Policy {
-                    honor_run_all: false,
-                    verified_read: is_read,
+                    arguments: ReviewArguments::Mcp {
+                        arguments,
+                        description,
+                    },
                 };
                 Some(
-                    approvals::authorize(self.store(), proposal, policy, check.clone())
+                    approvals::authorize(self.store(), proposal, check.clone())
                         .await?
                         .ok_or(DENIED)?,
                 )
@@ -756,8 +754,7 @@ mod tests {
                 identity: None,
                 official_app: None,
                 authentication: Authentication::None,
-                read_permission: Permission::AutomaticReview,
-                write_permission: Permission::AlwaysAllow,
+                permission: Permission::AlwaysAllow,
             },
             metadata: Metadata::new(Authentication::None, false),
             has_credential: false,

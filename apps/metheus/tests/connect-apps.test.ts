@@ -5,7 +5,7 @@ import type { Shell } from "../src/lib/shell.ts";
 
 const draft: McpAppDraft = {
   name: "Docs", description: "Team documents", endpoint: "https://docs.example/mcp", account: "Editorial",
-  authentication: "bearer", credential: "", readPermission: "automatic_review", writePermission: "requires_approval",
+  authentication: "bearer", credential: "", permission: "requires_approval",
 };
 const app: McpApp = {
   ...mcpAppUpdate(draft), id: "docs/fixture", status: "connected", hasCredential: true,
@@ -55,8 +55,8 @@ test("MCP Settings CRUD uses the selected daemon and its device pairing", async 
   } as Shell;
   const fetcher = spyOn(globalThis, "fetch");
   const unavailable: McpApp = { ...app, status: "unavailable" };
-  const permissions = { readPermission: "blocked", writePermission: "automatic_review" } as const;
-  const updatedOfficial = { ...official, ...permissions };
+  const permission = "blocked";
+  const updatedOfficial: McpApp = { ...official, permission };
   fetcher.mockResolvedValueOnce(Response.json([app, official]))
     .mockResolvedValueOnce(Response.json(app, { status: 201 }))
     .mockResolvedValueOnce(Response.json(unavailable))
@@ -71,7 +71,7 @@ test("MCP Settings CRUD uses the selected daemon and its device pairing", async 
     expect(await agentDaemon.mcpApp(daemon, app.id, signal)).toEqual(unavailable);
     expect(await agentDaemon.saveMcpApp(daemon, app.id, mcpAppUpdate({ ...draft, credential: "explicit-token" }))).toEqual(app);
     await agentDaemon.removeMcpApp(daemon, app.id);
-    expect(await agentDaemon.saveMcpPermissions(daemon, official.id, permissions)).toEqual(updatedOfficial);
+    expect(await agentDaemon.saveMcpPermissions(daemon, official.id, permission)).toEqual(updatedOfficial);
     await agentDaemon.removeMcpConnection(daemon, official.id, "account/fixture");
 
     selectedDaemon = "https://another-daemon.example";
@@ -94,7 +94,7 @@ test("MCP Settings CRUD uses the selected daemon and its device pairing", async 
     expect(calls[2]?.signal).toBe(signal);
     expect(JSON.parse(String(calls[1]?.body))).not.toHaveProperty("credential");
     expect(JSON.parse(String(calls[3]?.body))).toHaveProperty("credential", "explicit-token");
-    expect(JSON.parse(String(calls[5]?.body))).toEqual(permissions);
+    expect(JSON.parse(String(calls[5]?.body))).toEqual({ permission });
   } finally {
     fetcher.mockRestore();
     globalThis.__METHEUS_SHELL__ = originalShell;

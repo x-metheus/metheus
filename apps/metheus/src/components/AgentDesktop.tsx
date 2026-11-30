@@ -20,7 +20,7 @@ import { getShell, type LocalAgentDaemon } from "../lib/shell.ts";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
 import { ScheduledTasks, scheduledTasksKey } from "./ScheduledTasks.tsx";
-import { AgentDaemonSettings } from "./settings/AgentDaemonSettings.tsx";
+import { SettingsContent, SettingsHeading, settingsHref, useSettingsRoute } from "./settings/Settings.tsx";
 
 export function AgentDesktop({ daemon, paired, baseUrl }: {
   daemon: LocalAgentDaemon;
@@ -42,7 +42,8 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
   const [selected, setSelected] = useState(() => {
     try { return localStorage.getItem(selectedKey) ?? ""; } catch { return ""; }
   });
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsRoute = useSettingsRoute();
+  const settingsOpen = settingsRoute !== null;
   const [tasksOpen, setTasksOpen] = useState(false);
   const tasksButton = useRef<HTMLButtonElement>(null);
   const refreshTasks = useCallback((botId: string) => {
@@ -72,7 +73,7 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
 
   function select(id: string) {
     setSelected(id);
-    setSettingsOpen(false);
+    if (settingsOpen) window.location.hash = "";
     try { localStorage.setItem(selectedKey, id); } catch { /* Selection is still available this session. */ }
   }
 
@@ -86,11 +87,11 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
 
   return <SidebarProvider className="h-dvh overflow-hidden">
     <AgentBotNav bots={bots.data ?? []} selected={settingsOpen ? undefined : bot?.id} select={select} baseUrl={baseUrl}
-      settingsOpen={settingsOpen} create={create} settings={() => setSettingsOpen(true)} />
+      settingsOpen={settingsOpen} create={create} />
     <SidebarInset className="min-w-0 overflow-hidden">
       <header className="flex min-h-16 shrink-0 items-center gap-3 border-b px-4 sm:px-6">
         <SidebarTrigger />
-        {settingsOpen ? <h1 className="text-base font-semibold">Settings</h1> : bot ? <>
+        {settingsRoute ? <SettingsHeading route={settingsRoute} /> : bot ? <>
           <h1 className="min-w-0 flex-1 truncate text-base font-semibold" title={bot.name}>{bot.name}</h1>
           <Button ref={tasksButton} variant="ghost" size="icon" aria-label="Scheduled Tasks" title="Scheduled Tasks"
             aria-expanded={tasksOpen} aria-controls={tasksOpen ? "scheduled-tasks" : undefined}
@@ -134,7 +135,7 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
           tasksButton.current?.focus();
         }} />}
       </div>
-      {settingsOpen && <AgentDaemonSettings baseUrl={baseUrl} local={local} />}
+      {settingsRoute && <SettingsContent route={settingsRoute} baseUrl={baseUrl} local={local} />}
     </SidebarInset>
     {action && <BotDialog action={action} close={() => setAction(undefined)} submit={async (name, update) => {
       if (action.kind === "delete") {
@@ -154,9 +155,9 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
   </SidebarProvider>;
 }
 
-function AgentBotNav({ bots, selected, select, create, settings, settingsOpen, baseUrl }: {
+function AgentBotNav({ bots, selected, select, create, settingsOpen, baseUrl }: {
   bots: AgentBot[]; selected: string | undefined; select: (id: string) => void; create: () => void;
-  settings: () => void; settingsOpen: boolean; baseUrl: string;
+  settingsOpen: boolean; baseUrl: string;
 }) {
   const { setOpenMobile } = useSidebar();
   function navigate(action: () => void) {
@@ -199,8 +200,8 @@ function AgentBotNav({ bots, selected, select, create, settings, settingsOpen, b
     </SidebarContent>
     <SidebarFooter>
       <SidebarMenu><SidebarMenuItem>
-        <SidebarMenuButton render={<button type="button" />} isActive={settingsOpen} aria-current={settingsOpen ? "page" : undefined}
-          aria-label="Settings" tooltip="Settings" onClick={() => navigate(settings)}>
+        <SidebarMenuButton render={<a href={settingsHref} />} isActive={settingsOpen} aria-current={settingsOpen ? "location" : undefined}
+          aria-label="Settings" tooltip="Settings" onClick={() => setOpenMobile(false)}>
           <SettingsIcon /><span>Settings</span>
         </SidebarMenuButton>
       </SidebarMenuItem></SidebarMenu>

@@ -16,9 +16,9 @@ use super::conversation::{BotAgent, UserMessageSource};
 use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
 use super::tool_progress::owning_bot;
-use crate::approvals::{self, Policy, Proposal, ReviewArguments, Source};
+use crate::approvals::{self, Proposal, ReviewArguments, Source};
 use crate::desktop_tools::Target;
-use crate::host_tools::{NAMES, READ, WorkspaceRoot};
+use crate::host_tools::{NAMES, WorkspaceRoot};
 use crate::store::Store;
 
 #[derive(Resource)]
@@ -157,10 +157,6 @@ impl Intercept for HostCall {
             operation,
             arguments: ReviewArguments::DaemonHost(arguments),
         };
-        let policy = Policy {
-            honor_run_all: true,
-            verified_read: name == READ,
-        };
         let store = self.store.clone();
         let (checked_place, checked_path, checked_target) =
             (self.place.clone(), path.clone(), canonical.clone());
@@ -170,7 +166,7 @@ impl Intercept for HostCall {
         });
         let task = self
             .runtime
-            .spawn(async move { approvals::authorize(&store, proposal, policy, check).await });
+            .spawn(async move { approvals::authorize(&store, proposal, check).await });
         let _abort = AbortOnDrop(task.abort_handle());
         match task
             .await

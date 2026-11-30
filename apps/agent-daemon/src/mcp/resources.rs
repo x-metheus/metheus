@@ -44,7 +44,7 @@ impl Authorization {
     }
 
     pub(crate) fn matches(&self, entry: &Entry, credential: Option<Secret>) -> bool {
-        entry.configuration.read_permission != Permission::Blocked
+        entry.configuration.permission != Permission::Blocked
             && self.binding == entry.binding
             && self.revision == entry.revision
             && self.scope_revision == entry.retry_scope_start()
@@ -113,7 +113,7 @@ impl Registry {
             .map_err(|_| RESOURCE_UNAVAILABLE)?;
         let connections: Vec<_> = entries
             .into_iter()
-            .filter(|entry| entry.configuration.read_permission != Permission::Blocked)
+            .filter(|entry| entry.configuration.permission != Permission::Blocked)
             .filter(|entry| match entry.configuration.authentication {
                 Authentication::None => true,
                 Authentication::Bearer => {
@@ -209,7 +209,7 @@ impl Registry {
             .ok_or(Error::Authorization)?;
         // The registry preserves this scope across reauthorization of the same account and endpoint.
         let scope = entry.retry_scope_start();
-        if entry.configuration.read_permission == Permission::Blocked
+        if entry.configuration.permission == Permission::Blocked
             || scope_revision.is_some_and(|expected| expected != scope)
         {
             return Err(Error::Authorization);
@@ -227,7 +227,7 @@ impl Registry {
                     .map_err(|_| Error::Unavailable)?
                     .filter(|current| {
                         current.binding == binding
-                            && current.configuration.read_permission != Permission::Blocked
+                            && current.configuration.permission != Permission::Blocked
                     })
                     .ok_or(Error::Authorization)?;
                 registry.oauth_access(&entry).await.map(Some)

@@ -24,7 +24,7 @@ use super::execution_permissions::ExecutionScopes;
 use super::host_approval::RetryBot;
 use super::recovery::Journal;
 use super::tool_progress::owning_bot;
-use crate::approvals::{self, Check, Policy, Proposal, ReviewArguments};
+use crate::approvals::{self, Check, Proposal, ReviewArguments};
 use crate::store::Store;
 
 pub(super) const NAME: &str = "web_fetch";
@@ -142,11 +142,7 @@ impl Call {
             target: "Public Web".to_owned(),
             tool: NAME.to_owned(),
             operation: url.to_string(),
-            arguments: ReviewArguments::DaemonHost(json!({"url": url.as_str()})),
-        };
-        let policy = Policy {
-            honor_run_all: false,
-            verified_read: true,
+            arguments: ReviewArguments::PublicWeb(json!({"url": url.as_str()})),
         };
         let bot = self.bot;
         let check: Check = Arc::new(move |db| {
@@ -156,7 +152,7 @@ impl Call {
                 |row| row.get(0),
             )?)
         });
-        let revision = approvals::authorize(&self.store, proposal, policy, check.clone())
+        let revision = approvals::authorize(&self.store, proposal, check.clone())
             .await
             .map_err(|_| Failure::ApprovalUnavailable)?
             .ok_or(Failure::Denied)?;

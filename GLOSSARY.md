@@ -98,7 +98,7 @@ A configured way for the **Agent Daemon** to use an entry in the **MCP App Store
 
 **MCP Tool Permission**
 
-The permission setting for a group of tools in one **MCP App Store** entry, shared across its **MCP Connections**.
+The permission mode for all tools in one **MCP App Store** entry, shared across its **MCP Connections**.
 
 **Bot Approval Rule**
 

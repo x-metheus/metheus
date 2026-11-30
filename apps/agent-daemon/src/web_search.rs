@@ -28,7 +28,7 @@ use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageSource}
 use crate::agent::execution_permissions::ExecutionScopes;
 use crate::agent::host_approval::RetryBot;
 use crate::agent::tool_progress::owning_bot;
-use crate::approvals::{self, Check, Policy, Proposal, ReviewArguments};
+use crate::approvals::{self, Check, Proposal, ReviewArguments};
 use crate::store::Store;
 
 pub(crate) const NAME: &str = "web_search";
@@ -175,10 +175,6 @@ async fn execute(
         operation: query.into(),
         arguments: ReviewArguments::PublicWeb(json!({"query":query, "provider":provider.kind})),
     };
-    let policy = Policy {
-        honor_run_all: false,
-        verified_read: true,
-    };
     let check: Check = Arc::new(move |db| {
         Ok(db.query_row(
             "SELECT EXISTS (SELECT 1 FROM bots WHERE id = ?1)",
@@ -188,7 +184,7 @@ async fn execute(
     });
     let review_failed =
         |_| ToolExecutionError::refused("The daemon could not authorize the Web search.");
-    let revision = approvals::authorize(store, proposal, policy, check.clone())
+    let revision = approvals::authorize(store, proposal, check.clone())
         .await
         .map_err(review_failed)?;
     if revision.is_none()

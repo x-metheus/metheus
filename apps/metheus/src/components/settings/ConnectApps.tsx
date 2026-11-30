@@ -10,7 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
-import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
@@ -28,11 +28,6 @@ const permissionLabels = {
   automatic_review: "Automatic review", always_allow: "Always allow", requires_approval: "Requires approval", blocked: "Blocked",
 } satisfies Record<McpPermission, string>;
 const permissionModes = Object.keys(permissionLabels) as McpPermission[];
-const permissionGroups = [
-  { field: "readPermission", label: "Read", readOnly: true },
-  { field: "writePermission", label: "Write and unclassified", readOnly: false },
-] as const;
-
 const mcpListKey = (baseUrl: string) => ["mcp-apps", baseUrl];
 
 export function ConnectApps({ baseUrl }: { baseUrl: string }) {
@@ -53,7 +48,7 @@ export function ConnectApps({ baseUrl }: { baseUrl: string }) {
 
   return <section aria-labelledby="settings-connect-apps" className="flex flex-col gap-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 id="settings-connect-apps" className="text-lg font-semibold tracking-tight">Connect Apps</h2>
+      <h2 id="settings-connect-apps" className="text-lg font-semibold tracking-tight">MCP App Store</h2>
       <Button variant="outline" size="sm" disabled={!appsQuery.data} onClick={() => setSelection({})}>
         <PlusIcon data-icon="inline-start" /> Add Custom MCP
       </Button>
@@ -150,7 +145,7 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
     setError("");
     try {
       const saved = id === undefined ? await agentDaemon.createMcpApp(baseUrl, update) : app?.official
-        ? await agentDaemon.saveMcpPermissions(baseUrl, id, { readPermission: update.readPermission, writePermission: update.writePermission })
+        ? await agentDaemon.saveMcpPermissions(baseUrl, id, update.permission)
         : await agentDaemon.saveMcpApp(baseUrl, id, update);
       await client.cancelQueries({ queryKey: listKey, exact: true });
       client.setQueryData<McpApp[]>(listKey, apps => apps && (apps.some(app => app.id === saved.id)
@@ -320,19 +315,14 @@ function McpAppDetails({ app, openSource }: { app: McpApp; openSource: () => Pro
     {!app.official && app.status === "authorization_required" && <Alert><CircleAlertIcon /><AlertDescription>
       Edit this connection to supply a bearer token for this endpoint and account.
     </AlertDescription></Alert>}
-    <section aria-labelledby="mcp-tools-and-permissions" className="flex flex-col gap-3">
-      <h3 id="mcp-tools-and-permissions" className="font-medium">{app.official ? "Tool permissions" : "Tools and permissions"}</h3>
-      {permissionGroups.map(group => {
-        const tools = app.tools.filter(tool => tool.readOnly === group.readOnly);
-        return <div key={group.field} className="flex flex-col gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <h4 className="font-medium">{group.label}</h4>
-            <Badge variant="secondary">{permissionLabels[app[group.field]]}</Badge>
-          </div>
-          {!app.official && <McpTools tools={tools} />}
-        </div>;
-      })}
-    </section>
+    <div className="flex flex-wrap items-center gap-2">
+      <h3 className="font-medium">Permissions</h3>
+      <Badge variant="secondary">{permissionLabels[app.permission]}</Badge>
+    </div>
+    {!app.official && <section aria-labelledby="mcp-tools" className="flex flex-col gap-2">
+      <h3 id="mcp-tools" className="font-medium">Tools</h3>
+      <McpTools tools={app.tools} />
+    </section>}
   </div>;
 }
 
@@ -357,7 +347,7 @@ function McpAppForm({ app, saving, error, save, cancel }: {
   const [draft, setDraft] = useState<McpAppDraft>(() => ({
     name: app?.name ?? "", description: app?.description ?? "", endpoint: app?.endpoint ?? "", account: app?.account ?? "",
     authentication: app?.authentication === "bearer" ? "bearer" : "none", credential: "",
-    readPermission: app?.readPermission ?? "automatic_review", writePermission: app?.writePermission ?? "automatic_review",
+    permission: app?.permission ?? "automatic_review",
   }));
   const update = mcpAppUpdate(draft);
   const canSave = !saving && (app?.official || !!update.name && !!update.endpoint);
@@ -408,19 +398,16 @@ function McpAppForm({ app, saving, error, save, cancel }: {
           : "Enter a token for this endpoint and account to connect. You can also save and add a token later."}</FieldDescription>
       </Field>}
       </>}
-      <FieldSet>
-        <FieldLegend>Tool permissions</FieldLegend>
-        {permissionGroups.map(group => <Field key={group.field} data-disabled={saving}>
-          <FieldLabel id={group.field}>{group.label}</FieldLabel>
-          <ToggleGroup aria-labelledby={group.field} className="flex-wrap" size="sm" variant="outline" disabled={saving}
-            value={[draft[group.field]]} onValueChange={([selected]) => {
-              const permission = permissionModes.find(mode => mode === selected);
-              if (permission) setDraft({ ...draft, [group.field]: permission });
-            }}>
-            {permissionModes.map(mode => <ToggleGroupItem key={mode} value={mode}>{permissionLabels[mode]}</ToggleGroupItem>)}
-          </ToggleGroup>
-        </Field>)}
-      </FieldSet>
+      <Field data-disabled={saving}>
+        <FieldLabel id="mcp-permission">Permissions</FieldLabel>
+        <ToggleGroup aria-labelledby="mcp-permission" className="flex-wrap" size="sm" variant="outline" disabled={saving}
+          value={[draft.permission]} onValueChange={([selected]) => {
+            const permission = permissionModes.find(mode => mode === selected);
+            if (permission) setDraft({ ...draft, permission });
+          }}>
+          {permissionModes.map(mode => <ToggleGroupItem key={mode} value={mode}>{permissionLabels[mode]}</ToggleGroupItem>)}
+        </ToggleGroup>
+      </Field>
       {error && <McpError message={error} />}
       <DialogFooter>
         <Button type="button" variant="outline" disabled={saving} onClick={cancel}>Cancel</Button>

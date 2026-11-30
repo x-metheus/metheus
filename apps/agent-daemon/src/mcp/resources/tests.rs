@@ -84,8 +84,7 @@ async fn save_connection(
         identity: None,
         official_app: None,
         authentication: Authentication::Bearer,
-        read_permission: Permission::AutomaticReview,
-        write_permission: Permission::AutomaticReview,
+        permission: Permission::AutomaticReview,
     };
     let (entry, _) = store
         .save_mcp(id, config, Some(credential.clone()))
@@ -221,7 +220,7 @@ async fn blocked_reads_reject_current_resource_authorization_and_updates() {
     let connection = task.authorization.connection();
     let (entry, credential) = task.store.mcp_snapshot(connection).await.unwrap().unwrap();
     let mut configuration = entry.configuration;
-    configuration.read_permission = Permission::Blocked;
+    configuration.permission = Permission::Blocked;
     let (blocked, _) = task
         .store
         .save_mcp(Some(connection), configuration, None)

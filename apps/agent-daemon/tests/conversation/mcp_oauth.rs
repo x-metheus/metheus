@@ -599,9 +599,7 @@ async fn loopback_grant_survives_restart_and_drives_a_conversation() {
         .json(
             Method::PATCH,
             &detail,
-            Some(json!({
-                "readPermission":"requires_approval", "writePermission":"blocked"
-            })),
+            Some(json!({"permission":"requires_approval"})),
         )
         .await;
     let bot = daemon.create(&client).await;

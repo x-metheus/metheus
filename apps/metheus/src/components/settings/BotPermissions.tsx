@@ -42,14 +42,12 @@ export function BotPermissions({ baseUrl }: { baseUrl: string }) {
     setDraft(value);
   }
 
-  return <section aria-labelledby="settings-bot" className="flex flex-col gap-4">
-    <h2 id="settings-bot" className="text-lg font-semibold tracking-tight">Bot</h2>
-    <h3 id="bot-permissions" className="font-medium">Permissions</h3>
+  return <div className="flex flex-col gap-4">
     {permissions.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
       <Spinner /> Loading Bot permissions…
     </p>}
     {error && <Alert variant="destructive" role="alert"><CircleAlertIcon /><AlertDescription>{error.message}</AlertDescription></Alert>}
-    {current && <form aria-labelledby="bot-permissions" className="flex flex-col items-start gap-4" onSubmit={event => {
+    {current && <form aria-label="Bot permissions" className="flex flex-col items-start gap-4" onSubmit={event => {
       event.preventDefault();
       if (!draft || save.isPending) return;
       save.mutate({
@@ -92,5 +90,5 @@ export function BotPermissions({ baseUrl }: { baseUrl: string }) {
         {save.isSuccess && <span role="status" className="text-sm text-muted-foreground">Permissions saved.</span>}
       </div>
     </form>}
-  </section>;
+  </div>;
 }

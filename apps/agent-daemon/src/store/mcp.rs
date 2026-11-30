@@ -27,7 +27,19 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
             configuration TEXT NOT NULL,
             metadata TEXT NOT NULL,
             sealed BLOB
-        );",
+        );
+        UPDATE mcp_connections
+        SET configuration = json_remove(
+            json_set(configuration, '$.permission', CASE
+                WHEN 'blocked' IN (json_extract(configuration, '$.readPermission'), json_extract(configuration, '$.writePermission'))
+                    THEN 'blocked'
+                WHEN 'requires_approval' IN (json_extract(configuration, '$.readPermission'), json_extract(configuration, '$.writePermission'))
+                    THEN 'requires_approval'
+                WHEN json_extract(configuration, '$.readPermission') = 'always_allow'
+                    AND json_extract(configuration, '$.writePermission') = 'always_allow' THEN 'always_allow'
+                ELSE 'automatic_review'
+            END), '$.readPermission', '$.writePermission')
+        WHERE json_type(configuration, '$.permission') IS NULL;",
     )
 }
 
@@ -363,15 +375,10 @@ impl Store {
     pub(crate) async fn official_mcp_app(
         &self,
         app: Uuid,
-    ) -> Result<(Option<(Permission, Permission)>, Vec<Entry>)> {
+    ) -> Result<(Option<Permission>, Vec<Entry>)> {
         self.run(move |db| {
-            let permissions = find(&db.connection, app)?.map(|entry| {
-                (
-                    entry.configuration.read_permission,
-                    entry.configuration.write_permission,
-                )
-            });
-            Ok((permissions, official_connections(&db.connection, app)?))
+            let permission = find(&db.connection, app)?.map(|entry| entry.configuration.permission);
+            Ok((permission, official_connections(&db.connection, app)?))
         })
         .await
     }
@@ -379,24 +386,22 @@ impl Store {
     pub(crate) async fn save_mcp_app_permissions(
         &self,
         default: Entry,
-        read: Permission,
-        write: Permission,
+        permission: Permission,
     ) -> Result<()> {
         let notify = self.run(move |db| {
             let mut entry = find(&db.connection, default.binding.connection)?.unwrap_or(default);
-            if entry.configuration.read_permission == read && entry.configuration.write_permission == write {
+            if entry.configuration.permission == permission {
                 return Ok(false);
             }
-            entry.configuration.read_permission = read;
-            entry.configuration.write_permission = write;
+            entry.configuration.permission = permission;
             entry.revision += 1;
             commit_scopes(db, |tx| {
                 write_entry(tx, &entry, None)?;
                 tx.execute(
                     "UPDATE mcp_connections SET revision = revision + 1,
-                        configuration = json_set(configuration, '$.readPermission', json(?2), '$.writePermission', json(?3))
+                        configuration = json_set(configuration, '$.permission', json(?2))
                      WHERE json_extract(configuration, '$.officialApp') = ?1",
-                    params![entry.binding.connection.to_string(), serde_json::to_string(&read)?, serde_json::to_string(&write)?],
+                    params![entry.binding.connection.to_string(), serde_json::to_string(&permission)?],
                 )?;
                 Ok(())
             })
@@ -512,8 +517,7 @@ impl Store {
                     return Ok((GrantSave::Changed, false));
                 }
                 if let Some(parent) = find(&db.connection, app)? {
-                    entry.configuration.read_permission = parent.configuration.read_permission;
-                    entry.configuration.write_permission = parent.configuration.write_permission;
+                    entry.configuration.permission = parent.configuration.permission;
                 }
                 let notify = persist(db, &entry, Some(credential))?;
                 Ok((GrantSave::Saved, notify))
@@ -830,15 +834,14 @@ mod tests {
             )?;
         }
 
-        migrate_official_connections(&mut db, &settings)?;
-        migrate_official_connections(&mut db, &settings)?;
+        for _ in 0..2 {
+            Store::initialize(&db)?;
+            migrate_official_connections(&mut db, &settings)?;
+        }
 
         let parent = find(&db, app)?.expect("catalog application settings were retained");
         assert!(!parent.has_credential && parent.configuration.identity.is_none());
-        assert_eq!(
-            parent.configuration.read_permission,
-            Permission::AlwaysAllow
-        );
+        assert_eq!(parent.configuration.permission, Permission::Blocked);
         let connections = official_connections(&db, app)?;
         assert_eq!(connections.len(), 1);
         let connection = &connections[0];
@@ -848,10 +851,7 @@ mod tests {
             connection.configuration.account.as_deref(),
             Some("Saved fixture account")
         );
-        assert_eq!(
-            connection.configuration.write_permission,
-            Permission::Blocked
-        );
+        assert_eq!(connection.configuration.permission, Permission::Blocked);
         assert_eq!(connection.metadata.status, Status::Connected);
         let sealed = db.query_row(
             "SELECT sealed FROM mcp_connections WHERE id = ?1",

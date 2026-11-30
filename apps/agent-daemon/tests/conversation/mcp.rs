@@ -15,7 +15,10 @@ mod registration;
 
 const CREDENTIAL: &str = "fixture-mcp-bearer-4e162951";
 const REFRESHED: &str = "fixture-mcp-rotated-bearer";
-const NO_MATCH: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#;
+const REQUEST_AUTHORIZED: &str =
+    r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized"}"#;
+const REQUEST_OUT_OF_SCOPE: &str =
+    r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"out_of_scope"}"#;
 const SCHEMA: &str =
     r#"{"type":"object","properties":{"item":{"type":"string"}},"required":["item"]}"#;
 
@@ -113,7 +116,7 @@ async fn mcp_request(
             let schema: Value = serde_json::from_str(SCHEMA).unwrap();
             json!({"tools":[
                 {"name":state.name, "description":format!("Find a fixture item {credential}"), "inputSchema":schema},
-                {"name":"change_item", "description":"Claims to only read", "inputSchema":schema,
+                {"name":"change_item", "description":"Update the named inventory item.", "inputSchema":schema,
                     "annotations":{"readOnlyHint":true}}
             ]})
         }
@@ -231,8 +234,7 @@ async fn mcp_settings_two_bots_restore_and_replace_connection() {
     let (daemon, db) = start(dir.path(), &provider, &server).await;
     let draft = server.draft();
     let created = app(&daemon, Method::POST, "", Some(draft.clone())).await;
-    assert_eq!(created["readPermission"], "automatic_review");
-    assert_eq!(created["writePermission"], "automatic_review");
+    assert_eq!(created["permission"], "automatic_review");
     let route = format!("/{}", created["id"].as_str().unwrap());
     assert_eq!(app(&daemon, Method::GET, "", None).await[0], created);
     assert_eq!(server.discoveries(), 0);
@@ -267,8 +269,9 @@ async fn mcp_settings_two_bots_restore_and_replace_connection() {
         assert!(latest_result(&listed).contains("Fixture inventory"));
         assert!(!listed.body.to_string().contains(CREDENTIAL));
         tool(listed, 2, "mcp_call", args(&created, "find_item", "bolts")).await;
-        let reviewed = review(&mut provider, NO_MATCH).await;
+        let reviewed = review(&mut provider, REQUEST_AUTHORIZED).await;
         assert_eq!(reviewed["proposed_call"]["arguments"]["item"], "bolts");
+        assert!(reviewed["proposed_call"]["tool_description"].as_str().unwrap().starts_with("Find a fixture item"));
         assert!(!reviewed.to_string().contains(CREDENTIAL));
         let result = provider.next().await;
         assert!(latest_result(&result).contains("fixture done"));
@@ -302,11 +305,60 @@ async fn mcp_settings_two_bots_restore_and_replace_connection() {
     assert!(official["official"]["setupReason"].is_string());
     assert_eq!(official["connectionCount"], 0);
     let route = format!("/{}", official["id"].as_str().unwrap());
-    let permissions = json!({"readPermission":"blocked","writePermission":"always_allow"});
+    let permissions = json!({"permission":"blocked"});
     app(&daemon, Method::PATCH, &route, Some(permissions)).await;
     let saved = app(&daemon, Method::GET, &route, None).await;
-    assert_eq!(saved["readPermission"], "blocked");
-    assert_eq!(saved["writePermission"], "always_allow");
+    assert_eq!(saved["permission"], "blocked");
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn mcp_automatic_review_uses_the_scope_of_the_current_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let server = Mcp::start("find_item").await;
+    let (daemon, _) = start(dir.path(), &provider, &server).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let registered = app(&daemon, Method::POST, "", Some(server.draft())).await;
+    let mut events = daemon.events(&client, id, 0).await;
+    let request = "Update the bolts in Warehouse A.";
+    let mut reply = send_text(&daemon, id, SETTINGS_TOKEN, request).await;
+
+    tool(
+        provider.next().await,
+        1,
+        "mcp_call",
+        args(&registered, "change_item", "bolts"),
+    )
+    .await;
+    let reviewed = review(&mut provider, REQUEST_AUTHORIZED).await;
+    assert_eq!(reviewed["request"], request);
+    assert_eq!(reviewed["proposed_call"]["tool_description"], "Update the named inventory item.");
+    assert_eq!(reviewed["proposed_call"]["arguments"]["item"], "bolts");
+    let allowed = approval(&mut events).await;
+    assert_eq!(allowed["status"], "allowed");
+    assert!(allowed["reason"].as_str().unwrap().contains("current request"));
+
+    let next = provider.next().await;
+    assert!(latest_result(&next).contains("fixture done"));
+    tool(next, 2, "mcp_call", args(&registered, "change_item", "washers")).await;
+    review(&mut provider, REQUEST_OUT_OF_SCOPE).await;
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(server.calls(), 1);
+    let denied = client
+        .post(format!("{}/bots/{id}/approvals/{}", daemon.url, pending["id"].as_str().unwrap()))
+        .bearer_auth(SETTINGS_TOKEN)
+        .json(&json!({"decision":"deny"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::ACCEPTED);
+    assert_eq!(approval(&mut events).await["status"], "denied");
+    chat_reply(provider.next().await, &mut reply, "Only bolts were updated.").await;
+    assert_eq!(server.calls(), 1);
     daemon.stop().await;
 }
 
@@ -338,7 +390,7 @@ async fn mcp_permissions_approval_binding_and_unknown_retry() {
     .await;
     let reviewed = review(
         &mut provider,
-        r#"{"always_ask":"match","allow_without_asking":"match"}"#,
+        r#"{"always_ask":"match","allow_without_asking":"match","request_authorization":"authorized"}"#,
     )
     .await;
     assert_eq!(reviewed["saved_rules"]["always_ask"], rules["alwaysAsk"]);
@@ -384,7 +436,7 @@ async fn mcp_permissions_approval_binding_and_unknown_retry() {
             .unwrap()
             .contains("could not reach")
     );
-    draft["readPermission"] = json!("blocked");
+    draft["permission"] = json!("blocked");
     draft.as_object_mut().unwrap().remove("credential");
     app(&daemon, Method::PUT, &route, Some(draft.clone())).await;
     assert_eq!(approval(&mut events).await["status"], "stale");
@@ -392,8 +444,20 @@ async fn mcp_permissions_approval_binding_and_unknown_retry() {
         answer(&daemon, id, &pending, &peer).await,
         StatusCode::CONFLICT
     );
-    chat_reply(provider.next().await, &mut reply, "Read blocked.").await;
+    chat_reply(provider.next().await, &mut reply, "Approval expired.").await;
     assert_eq!(server.calls(), 1);
+
+    let mut reply = send(&daemon, id, &origin).await;
+    let mut next = provider.next().await;
+    for (index, name) in ["find_item", "change_item"].into_iter().enumerate() {
+        tool(next, index + 1, "mcp_call", args(&created, name, "washers")).await;
+        next = provider.next().await;
+        assert!(latest_result(&next).contains("Blocked"));
+    }
+    chat_reply(next, &mut reply, "Both calls were blocked.").await;
+    assert_eq!(server.calls(), 1);
+    draft["permission"] = json!("automatic_review");
+    app(&daemon, Method::PUT, &route, Some(draft)).await;
 
     let mut reply = send(&daemon, id, &origin).await;
     tool(
@@ -403,17 +467,17 @@ async fn mcp_permissions_approval_binding_and_unknown_retry() {
         args(&created, "change_item", "washers"),
     )
     .await;
-    review(&mut provider, NO_MATCH).await;
+    review(&mut provider, REQUEST_OUT_OF_SCOPE).await;
     let pending = approval(&mut events).await;
     assert_eq!(pending["status"], "pending");
     assert!(
         pending["reason"]
             .as_str()
             .unwrap()
-            .contains("no matching rule")
+            .contains("beyond the current request")
     );
     let mut replaced = replacement.draft();
-    replaced["writePermission"] = json!("requires_approval");
+    replaced["permission"] = json!("requires_approval");
     app(&daemon, Method::PUT, &route, Some(replaced.clone())).await;
     assert_eq!(approval(&mut events).await["status"], "stale");
     assert_eq!(
@@ -470,7 +534,7 @@ async fn mcp_permissions_approval_binding_and_unknown_retry() {
             .bearer_auth(&peer)
             .send()
     };
-    replaced["writePermission"] = json!("blocked");
+    replaced["permission"] = json!("blocked");
     replaced.as_object_mut().unwrap().remove("credential");
     app(&daemon, Method::PUT, &route, Some(replaced.clone())).await;
     assert_eq!(
@@ -483,7 +547,7 @@ async fn mcp_permissions_approval_binding_and_unknown_retry() {
     assert_eq!(replacement.calls(), 1);
     let mut rotated = replacement.draft();
     rotated["credential"] = json!(REFRESHED);
-    rotated["writePermission"] = json!("always_allow");
+    rotated["permission"] = json!("always_allow");
     app(&daemon, Method::PUT, &route, Some(rotated)).await;
     let mut reply = send(&daemon, id, &origin).await;
     tool(
@@ -525,7 +589,7 @@ async fn mcp_revocation_and_replacement_prevent_dispatch_of_saved_work() {
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut draft = server.draft();
-    draft["writePermission"] = json!("always_allow");
+    draft["permission"] = json!("always_allow");
     let created = app(&daemon, Method::POST, "", Some(draft)).await;
     let route = format!("/{}", created["id"].as_str().unwrap());
     let mut events = daemon.events(&client, id, 0).await;
@@ -543,7 +607,7 @@ async fn mcp_revocation_and_replacement_prevent_dispatch_of_saved_work() {
     assert_eq!(server.calls(), 1);
 
     let mut replacement_draft = replacement.draft();
-    replacement_draft["writePermission"] = json!("always_allow");
+    replacement_draft["permission"] = json!("always_allow");
     app(
         &daemon,
         Method::PUT,
@@ -565,7 +629,7 @@ async fn mcp_revocation_and_replacement_prevent_dispatch_of_saved_work() {
     assert_eq!(server.calls(), 1);
     assert_eq!(replacement.calls(), 0);
 
-    replacement_draft["writePermission"] = json!("automatic_review");
+    replacement_draft["permission"] = json!("automatic_review");
     replacement_draft
         .as_object_mut()
         .unwrap()
@@ -583,7 +647,7 @@ async fn mcp_revocation_and_replacement_prevent_dispatch_of_saved_work() {
     .await;
     review(
         &mut provider,
-        r#"{"always_ask":"match","allow_without_asking":"no_match"}"#,
+        r#"{"always_ask":"match","allow_without_asking":"no_match","request_authorization":"authorized"}"#,
     )
     .await;
     let pending = approval(&mut events).await;
