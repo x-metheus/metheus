@@ -16,19 +16,19 @@
   "notion": {
     "documentationUrl": "https://developers.notion.com/guides/mcp/build-mcp-client",
     "services": {
-      "notion": { "id": "notion", "name": "Notion", "category": "Files and documents", "description": "Work with authorized workspace content through Notion MCP.", "mcpUrl": "https://mcp.notion.com/mcp" }
+      "notion": { "id": "notion", "name": "Notion", "category": "Files and documents", "description": "Work with authorized workspace content through Notion MCP.", "mcpUrl": "https://mcp.notion.com/mcp", "workspaceIdentity": true, "oauthIssuer": "https://mcp.notion.com" }
     }
   },
   "linear": {
     "documentationUrl": "https://linear.app/docs/mcp",
     "services": {
-      "linear": { "id": "linear", "name": "Linear", "category": "Project management", "description": "Work with issues, projects, and teams in the authorized Linear workspace.", "mcpUrl": "https://mcp.linear.app/mcp" }
+      "linear": { "id": "linear", "name": "Linear", "category": "Project management", "description": "Work with issues, projects, and teams in the authorized Linear workspace.", "mcpUrl": "https://mcp.linear.app/mcp", "workspaceIdentity": true, "oauthIssuer": "https://mcp.linear.app" }
     }
   },
   "github": {
     "documentationUrl": "https://github.com/github/github-mcp-server/blob/main/docs/host-integration.md",
     "services": {
-      "github": { "id": "github", "name": "GitHub", "category": "Development", "description": "Repositories, issues, pull requests, and organization context.", "mcpUrl": "https://api.githubcopilot.com/mcp/" }
+      "github": { "id": "github", "name": "GitHub", "category": "Development", "description": "Repositories, issues, pull requests, and organization context.", "mcpUrl": "https://api.githubcopilot.com/mcp/", "oauthIssuer": "https://github.com/login/oauth" }
     }
   },
   "asana": {

@@ -7,6 +7,7 @@ use ring::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::authorization::AuthorizationMode;
 use super::{Authentication, Binding, Configuration, Entry, Metadata, Status};
 
 #[derive(Deserialize)]
@@ -24,6 +25,10 @@ struct Service {
     description: String,
     category: String,
     mcp_url: String,
+    #[serde(default)]
+    workspace_identity: bool,
+    #[serde(default)]
+    oauth_issuer: Option<url::Url>,
 }
 
 pub(super) struct CatalogEntry {
@@ -38,13 +43,32 @@ pub(super) struct CatalogInfo {
     service_id: String,
     category: String,
     documentation_url: String,
-    setup_reason: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    setup_reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    authorization_mode: Option<AuthorizationMode>,
 }
 
 impl CatalogEntry {
     pub(super) fn name(&self) -> &str {
         &self.service.name
     }
+    pub(super) fn service_id(&self) -> &str {
+        &self.service.id
+    }
+
+    pub(super) fn endpoint(&self) -> &str {
+        &self.service.mcp_url
+    }
+
+    pub(super) fn oauth_issuer(&self) -> Option<url::Url> {
+        self.service.oauth_issuer.clone()
+    }
+
+    pub(super) fn requires_workspace(&self) -> bool {
+        self.service.workspace_identity
+    }
+
     pub(super) fn default_entry(&self) -> Entry {
         let mut metadata = Metadata::new(Authentication::OAuth, false);
         metadata.status = Status::Unavailable;
@@ -70,12 +94,13 @@ impl CatalogEntry {
         }
     }
 
-    pub(super) fn info(&self) -> CatalogInfo {
+    pub(super) fn info(&self, authorization_mode: Option<AuthorizationMode>) -> CatalogInfo {
         CatalogInfo {
             service_id: self.service.id.clone(),
             category: self.service.category.clone(),
             documentation_url: self.documentation_url.clone(),
-            setup_reason: "Authorization for this service is unavailable in Metheus.",
+            setup_reason: authorization_mode.is_none().then_some("Set up this provider's OAuth registration on the Agent Daemon to validate a connection."),
+            authorization_mode,
         }
     }
 }
@@ -92,21 +117,41 @@ pub(crate) struct Identity {
 }
 
 impl Identity {
+    pub(super) fn new(
+        account_id: String,
+        account_name: String,
+        account_email: String,
+        workspace_id: String,
+        workspace_name: String,
+    ) -> Self {
+        Self {
+            account_id,
+            account_name,
+            account_email,
+            workspace_id,
+            workspace_name,
+        }
+    }
+
     pub(crate) fn same_as(&self, other: &Self) -> bool {
         self.account_id == other.account_id && self.workspace_id == other.workspace_id
     }
 
     pub(super) fn label(&self) -> String {
-        format!(
-            "{} ({}) · {}",
-            self.account_name, self.account_email, self.workspace_name
-        )
+        let mut label = self.account_name.clone();
+        if !self.account_email.is_empty() {
+            label.push_str(&format!(" ({})", self.account_email));
+        }
+        if !self.workspace_name.is_empty() {
+            label.push_str(&format!(" · {}", self.workspace_name));
+        }
+        label
     }
 
     pub(super) fn matches(&self, requested: &str) -> bool {
         self.selectors()
             .into_iter()
-            .any(|value| value.eq_ignore_ascii_case(requested))
+            .any(|value| !value.is_empty() && value.eq_ignore_ascii_case(requested))
     }
 
     pub(super) fn selectors(&self) -> [&str; 5] {
@@ -125,31 +170,53 @@ pub(super) struct Official {
 }
 
 impl Official {
-    pub(super) fn load() -> Result<Self> {
+    pub(super) fn load(fixture_endpoint: Option<url::Url>) -> Result<Self> {
         let providers: BTreeMap<String, Provider> =
             serde_json::from_str(include_str!("mcpCatalog.json"))?;
         let mut catalog = Vec::new();
         for (provider_id, provider) in providers {
             let documentation_url = provider.documentation_url;
             for service in provider.services.into_values() {
-                let digest = digest(
-                    &SHA256,
-                    format!("metheus-mcp:{provider_id}:{}", service.id).as_bytes(),
-                );
-                let mut bytes = [0; 16];
-                bytes.copy_from_slice(&digest.as_ref()[..16]);
-                let id = uuid::Builder::from_custom_bytes(bytes).into_uuid();
-                catalog.push(CatalogEntry {
-                    id,
+                catalog.push(catalog_entry(
+                    &provider_id,
                     service,
-                    documentation_url: documentation_url.clone(),
-                });
+                    documentation_url.clone(),
+                ));
             }
+        }
+        if let Some(endpoint) = fixture_endpoint {
+            catalog.push(catalog_entry(
+                "metheus",
+                Service {
+                    id: super::authorization::FIXTURE.to_owned(),
+                    name: "Controlled OAuth fixture".to_owned(),
+                    description: "An operator-configured MCP for validating OAuth.".to_owned(),
+                    category: "Development".to_owned(),
+                    mcp_url: endpoint.into(),
+                    workspace_identity: true,
+                    oauth_issuer: None,
+                },
+                "https://github.com/x-metheus/metheus/issues/67".to_owned(),
+            ));
         }
         Ok(Self { catalog })
     }
 
     pub(super) fn app(&self, id: Uuid) -> Option<&CatalogEntry> {
         self.catalog.iter().find(|app| app.id == id)
+    }
+}
+
+fn catalog_entry(provider: &str, service: Service, documentation_url: String) -> CatalogEntry {
+    let digest = digest(
+        &SHA256,
+        format!("metheus-mcp:{provider}:{}", service.id).as_bytes(),
+    );
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&digest.as_ref()[..16]);
+    CatalogEntry {
+        id: uuid::Builder::from_custom_bytes(bytes).into_uuid(),
+        service,
+        documentation_url,
     }
 }

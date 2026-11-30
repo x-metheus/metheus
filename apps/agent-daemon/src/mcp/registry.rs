@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use bevy_ecs::resource::Resource;
-use metheus_daemon_instance::McpReadTool;
+use metheus_daemon_instance::{McpOAuthConfig, McpReadTool};
 use rig_core::wire::Secret;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,7 @@ use crate::agent::conversation::UserMessageSource;
 use crate::store::Store;
 
 use super::Definition;
+use super::authorization::{AuthorizationAttempts, OAuthSettings, Refreshes};
 use super::catalog::{CatalogEntry, CatalogInfo, Identity, Official};
 use super::client::{Error as HttpError, Session, Sessions, endpoint};
 
@@ -96,6 +97,8 @@ pub(crate) struct Binding {
 pub(crate) struct Metadata {
     pub(crate) status: Status,
     pub(crate) tools: Vec<Definition>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) oauth_grant: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) retry_scope_start: Option<i64>,
     /// Official app routing scopes that remain recognizable after removal.
@@ -113,6 +116,7 @@ impl Metadata {
         Self {
             status,
             tools: Vec::new(),
+            oauth_grant: false,
             retry_scope_start: None,
             removed_identities: Vec::new(),
         }
@@ -279,6 +283,9 @@ struct Connections {
     sessions: Sessions,
     reads: Vec<ReviewedRead>,
     official: Official,
+    oauth: OAuthSettings,
+    authorization: AuthorizationAttempts,
+    refreshes: Refreshes,
 }
 
 struct ReviewedRead {
@@ -288,7 +295,14 @@ struct ReviewedRead {
 }
 
 impl Registry {
-    pub(crate) fn new(store: Store, reads: Vec<McpReadTool>) -> Result<Self> {
+    pub(crate) fn new(
+        store: Store,
+        reads: Vec<McpReadTool>,
+        oauth: McpOAuthConfig,
+        port: u16,
+    ) -> Result<Self> {
+        let oauth = OAuthSettings::new(oauth, port)?;
+        let official = Official::load(oauth.fixture_endpoint()?)?;
         let reads = reads
             .into_iter()
             .map(|read| {
@@ -313,7 +327,10 @@ impl Registry {
             store,
             sessions: Sessions::default(),
             reads,
-            official: Official::load()?,
+            official,
+            oauth,
+            authorization: AuthorizationAttempts::default(),
+            refreshes: Refreshes::default(),
         })))
     }
 
@@ -421,7 +438,16 @@ impl Registry {
     }
 
     async fn official_detail(&self, app: &CatalogEntry) -> Result<AppDetail, SettingsError> {
-        let (permissions, connections) = self.0.store.official_mcp_app(app.id).await?;
+        let (permissions, mut connections) = self.0.store.official_mcp_app(app.id).await?;
+        if self.oauth_settings().app(app.service_id()).is_some() {
+            let mut discovered = Vec::with_capacity(connections.len());
+            for entry in connections {
+                if let Some((entry, _, _)) = self.discover(&entry).await? {
+                    discovered.push(entry);
+                }
+            }
+            connections = discovered;
+        }
         Ok(self.official_summary(app, permissions, connections))
     }
 
@@ -472,7 +498,11 @@ impl Registry {
         entries: Vec<Entry>,
     ) -> AppDetail {
         let mut detail = self.summary(app.default_entry());
-        detail.official = Some(app.info());
+        let configured = self.oauth_settings().app(app.service_id()).is_some();
+        detail.official = Some(app.info(configured.then(|| self.oauth_settings().mode())));
+        if configured {
+            detail.status = Status::NotConnected;
+        }
         if let Some((read, write)) = permissions {
             detail.configuration.read_permission = read;
             detail.configuration.write_permission = write;
@@ -482,7 +512,14 @@ impl Registry {
             .filter(|entry| entry.belongs_to(app.id))
             .map(|entry| ConnectionDetail {
                 id: entry.binding.connection,
-                status: Status::AuthorizationRequired,
+                status: if configured
+                    && entry.metadata.oauth_grant
+                    && entry.configuration.endpoint == app.endpoint()
+                {
+                    entry.metadata.status
+                } else {
+                    Status::AuthorizationRequired
+                },
                 tools: self.tool_summaries(&entry.configuration.endpoint, entry.metadata.tools),
                 account: entry.configuration.account,
                 identity: entry.configuration.identity,
@@ -534,16 +571,25 @@ impl Registry {
         if entry.configuration.authentication != Authentication::None && sealed.is_none() {
             return Ok(Some((entry, None, None)));
         }
-        let (discovered, credential) =
-            if entry.configuration.authentication == Authentication::OAuth {
-                (Err(HttpError::Authorization), None)
-            } else {
-                (
-                    self.fetch_tools(&entry, sealed.as_ref().map(Secret::expose))
-                        .await,
-                    sealed,
-                )
-            };
+        // Keep token rotation and session acquisition in order for the same grant.
+        let _refresh = if entry.configuration.authentication == Authentication::OAuth {
+            Some(self.refreshes().lock(binding.connection).await)
+        } else {
+            None
+        };
+        let credential = if entry.configuration.authentication == Authentication::OAuth {
+            self.oauth_access(&entry).await.map(Some)
+        } else {
+            Ok(sealed)
+        };
+        let (discovered, credential) = match credential {
+            Ok(credential) => (
+                self.fetch_tools(&entry, credential.as_ref().map(Secret::expose))
+                    .await,
+                credential,
+            ),
+            Err(error) => (Err(error), None),
+        };
         let (status, tools, session) = match discovered {
             Ok((session, tools)) => (Status::Connected, Some(tools), Some(session)),
             Err(error) => (http_status(error), None, None),
@@ -655,12 +701,15 @@ impl Registry {
             })
         };
         let use_named = account.is_none() && entries.iter().any(named_in_request);
+        if account.is_none() && !use_named && multiple {
+            return Err(SelectionError::Ambiguous);
+        }
         let mut candidates = entries.into_iter().filter(|entry| {
             entry.belongs_to(app)
                 && match account {
                     Some(account) => entry.matches_account(account),
                     None if use_named => named_in_request(entry),
-                    None => false,
+                    None => true,
                 }
         });
         let entry = match (candidates.next(), candidates.next()) {
@@ -693,6 +742,34 @@ impl Registry {
 
     pub(super) fn official_app(&self, id: Uuid) -> Option<&CatalogEntry> {
         self.0.official.app(id)
+    }
+
+    pub(super) fn oauth_settings(&self) -> &OAuthSettings {
+        &self.0.oauth
+    }
+
+    pub(super) fn authorization_attempts(&self) -> &AuthorizationAttempts {
+        &self.0.authorization
+    }
+
+    pub(super) fn refreshes(&self) -> &Refreshes {
+        &self.0.refreshes
+    }
+
+    pub(super) fn discard_transport(&self, binding: Binding) {
+        self.0
+            .sessions
+            .discard(binding.connection, binding.connection_revision);
+    }
+
+    pub(super) async fn probe_authorized(
+        &self,
+        entry: &Entry,
+        credential: &str,
+    ) -> Result<Vec<Definition>, HttpError> {
+        let result = self.fetch_tools(entry, Some(credential)).await;
+        self.discard_transport(entry.binding);
+        result.map(|(_, tools)| tools)
     }
 
     pub(super) async fn mark_transport_failed(

@@ -89,6 +89,7 @@ pub(crate) fn router(
         .protect(conversations_router, Access::Conversation)
         .merge(pairing.protect(settings_router, Access::Settings))
         .merge(pairing.protect(desktop::routes(), Access::Device))
+        .merge(mcp::browser_routes())
         .merge(pairing.routes())
         .layer(middleware::from_fn(pairing::cors))
         .with_state(Daemon {

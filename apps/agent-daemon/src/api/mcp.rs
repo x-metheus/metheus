@@ -1,13 +1,19 @@
 use axum::extract::rejection::JsonRejection;
-use axum::extract::Path;
-use axum::http::StatusCode;
-use axum::routing::get;
+use axum::extract::{DefaultBodyLimit, Path, RawQuery};
+use axum::http::{StatusCode, header};
+use axum::response::Html;
+use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{ApiError, Daemon, Problem, SETTINGS_STORAGE_FAILED};
-use crate::mcp::{AppDetail, Permission, Registry, SaveInput, SettingsError};
+use super::{ApiError, Daemon, PairedDevice, Problem, SETTINGS_STORAGE_FAILED};
+use crate::mcp::{
+    AppDetail, AuthorizationStart, AuthorizationStatus, Permission, Registry, SaveInput,
+    SettingsError,
+};
+
+const CALLBACK_BODY_LIMIT: usize = 16 * 1024;
 
 pub(super) fn routes() -> Router<Daemon> {
     Router::new()
@@ -20,6 +26,136 @@ pub(super) fn routes() -> Router<Daemon> {
             "/settings/mcp/{id}/connections/{connection}",
             axum::routing::delete(remove_connection),
         )
+        .merge(
+            Router::new()
+                .route(
+                    "/settings/mcp/{id}/authorization",
+                    post(start_authorization),
+                )
+                .route(
+                    "/settings/mcp/authorization/{attempt}",
+                    get(authorization_status).delete(cancel_authorization),
+                )
+                .route(
+                    "/settings/mcp/authorization/{attempt}/callback",
+                    post(relay_callback),
+                )
+                .layer(DefaultBodyLimit::max(CALLBACK_BODY_LIMIT)),
+        )
+}
+
+pub(super) fn browser_routes() -> Router<Daemon> {
+    Router::new().route("/mcp/oauth/callback", get(browser_callback))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StartAuthorization {
+    connection: Option<Uuid>,
+    redirect_uri: Option<String>,
+}
+
+async fn start_authorization(
+    Extension(registry): Extension<Registry>,
+    device: Option<Extension<PairedDevice>>,
+    Path(app): Path<Uuid>,
+    input: Result<Json<StartAuthorization>, JsonRejection>,
+) -> Result<Json<AuthorizationStart>, ApiError> {
+    let Json(input) =
+        input.map_err(|_| SettingsError::Invalid("Invalid MCP authorization request."))?;
+    Ok(Json(
+        registry
+            .start_authorization(app, input.connection, device_id(device), input.redirect_uri)
+            .await?,
+    ))
+}
+
+async fn authorization_status(
+    Extension(registry): Extension<Registry>,
+    device: Option<Extension<PairedDevice>>,
+    Path(attempt): Path<Uuid>,
+) -> Result<Json<AuthorizationStatus>, ApiError> {
+    Ok(Json(
+        registry
+            .authorization_status(attempt, device_id(device))
+            .await?,
+    ))
+}
+
+async fn cancel_authorization(
+    Extension(registry): Extension<Registry>,
+    device: Option<Extension<PairedDevice>>,
+    Path(attempt): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    registry
+        .cancel_authorization(attempt, device_id(device))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RelayCallback {
+    query: String,
+}
+
+async fn relay_callback(
+    Extension(registry): Extension<Registry>,
+    device: Option<Extension<PairedDevice>>,
+    Path(attempt): Path<Uuid>,
+    input: Result<Json<RelayCallback>, JsonRejection>,
+) -> Result<StatusCode, ApiError> {
+    let Json(input) =
+        input.map_err(|_| SettingsError::Invalid("Invalid MCP authorization response."))?;
+    let device = device_id(device).ok_or(SettingsError::Invalid("A paired device is required."))?;
+    registry
+        .relay_callback(attempt, device, input.query)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn browser_callback(
+    Extension(registry): Extension<Registry>,
+    RawQuery(query): RawQuery,
+) -> (
+    StatusCode,
+    [(header::HeaderName, &'static str); 3],
+    Html<&'static str>,
+) {
+    let (status, body) = match query {
+        Some(query) if query.len() <= CALLBACK_BODY_LIMIT => {
+            match registry.browser_callback(query).await {
+                Ok(()) => (
+                    StatusCode::OK,
+                    "Authorization response received. Return to Metheus to see the result.",
+                ),
+                Err(_) => (
+                    StatusCode::BAD_REQUEST,
+                    "This authorization response could not be used. Return to Metheus and try again.",
+                ),
+            }
+        }
+        _ => (
+            StatusCode::BAD_REQUEST,
+            "Invalid authorization response. Return to Metheus and try again.",
+        ),
+    };
+    (
+        status,
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; frame-ancestors 'none'",
+            ),
+        ],
+        Html(body),
+    )
+}
+
+fn device_id(device: Option<Extension<PairedDevice>>) -> Option<Uuid> {
+    device.map(|Extension(PairedDevice(id))| id)
 }
 
 #[derive(Deserialize)]

@@ -247,6 +247,13 @@ pub(crate) enum Dispatch {
     RetryRequired,
 }
 
+/// Changes to a grant are applied only while the authorization target is current.
+pub(crate) enum GrantSave {
+    Saved,
+    Changed,
+    DifferentIdentity,
+}
+
 impl Store {
     pub(crate) async fn record_mcp_refusal(
         &self,
@@ -377,6 +384,90 @@ impl Store {
                 })
                 .transpose()?;
             Ok(Some((entry, credential)))
+        })
+        .await
+    }
+
+    pub(crate) async fn save_mcp_grant(
+        &self,
+        app: Uuid,
+        mut entry: Entry,
+        expected: Option<(Binding, i64)>,
+        device: Uuid,
+        credential: Secret,
+    ) -> Result<GrantSave> {
+        let (result, notify) = self
+            .run(move |db| {
+                if !db.connection.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM paired_devices WHERE id = ?1 AND revoked_at IS NULL)",
+                        [device.as_bytes()],
+                        |row| row.get::<_, bool>(0),
+                    )?
+                {
+                    return Ok((GrantSave::Changed, false));
+                }
+                if let Some((binding, revision)) = expected {
+                    let Some(old) = find(&db.connection, binding.connection)?.filter(|old| {
+                        old.binding == binding && old.revision == revision && old.belongs_to(app)
+                    }) else {
+                        return Ok((GrantSave::Changed, false));
+                    };
+                    let same_identity = old.configuration.identity.as_ref().is_some_and(|previous| {
+                        entry.configuration.identity.as_ref().is_some_and(|identity| previous.same_as(identity))
+                    });
+                    if !same_identity {
+                        return Ok((GrantSave::DifferentIdentity, false));
+                    }
+                    entry.binding = Binding {
+                        connection: binding.connection,
+                        connection_revision: binding.connection_revision + 1,
+                    };
+                    entry.revision = revision + 1;
+                    entry.metadata.retry_scope_start = Some(old.retry_scope_start());
+                } else if !official_connections(&db.connection, app)?.is_empty() {
+                    return Ok((GrantSave::Changed, false));
+                }
+                if let Some(parent) = find(&db.connection, app)? {
+                    entry.configuration.read_permission = parent.configuration.read_permission;
+                    entry.configuration.write_permission = parent.configuration.write_permission;
+                }
+                let notify = persist(db, &entry, Some(credential))?;
+                Ok((GrantSave::Saved, notify))
+            })
+            .await?;
+        if notify {
+            self.events_changed();
+        }
+        Ok(result)
+    }
+
+    pub(crate) async fn rotate_mcp_grant(
+        &self,
+        binding: Binding,
+        previous: Secret,
+        replacement: Secret,
+    ) -> Result<bool> {
+        self.run(move |db| {
+            let Some(entry) = find(&db.connection, binding.connection)?
+                .filter(|entry| entry.binding == binding && entry.has_credential)
+            else {
+                return Ok(false);
+            };
+            let sealed: Vec<u8> = db.connection.query_row(
+                "SELECT sealed FROM mcp_connections WHERE id = ?1",
+                [binding.connection.as_bytes()],
+                |row| row.get(0),
+            )?;
+            let identity = credential_identity(binding, &entry.configuration);
+            if db.settings.open_credential(&identity, sealed)?.expose() != previous.expose() {
+                return Ok(false);
+            }
+            let replacement = db.settings.seal_credential(&identity, &replacement)?;
+            db.connection.execute(
+                "UPDATE mcp_connections SET sealed = ?2 WHERE id = ?1",
+                params![binding.connection.as_bytes(), replacement],
+            )?;
+            Ok(true)
         })
         .await
     }

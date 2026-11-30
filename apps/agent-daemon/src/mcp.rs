@@ -1,11 +1,13 @@
 //! MCP catalog, connections, and Bot tools.
 
+mod authorization;
 mod catalog;
 mod client;
 mod registration;
 mod registry;
 mod tools;
 
+pub(crate) use authorization::{AuthorizationStart, AuthorizationStatus};
 pub(crate) use catalog::Identity;
 pub(crate) use registry::{
     AppDetail, Authentication, Binding, Configuration, Entry, Metadata, Permission, Registry,

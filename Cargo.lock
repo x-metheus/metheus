@@ -3894,6 +3894,7 @@ dependencies = [
  "image",
  "metheus-daemon-instance",
  "metheus-logging",
+ "oauth2",
  "ort",
  "rayon",
  "reqwest",
@@ -4369,6 +4370,25 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "oauth2"
+version = "5.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51e219e79014df21a225b1860a479e2dcd7cbd9130f4defd4bd0e191ea31d67d"
+dependencies = [
+ "base64 0.21.7",
+ "chrono",
+ "getrandom 0.2.17",
+ "http",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "url",
 ]
 
 [[package]]
@@ -5879,6 +5899,7 @@ version = "3.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc4fa9a7558c480e1817c0f02e9a73782001ac1f47fb9d26cc073915963282ea"
 dependencies = [
+ "async-trait",
  "base64 0.23.1",
  "bytes",
  "futures",
@@ -5886,8 +5907,10 @@ dependencies = [
  "indexmap 2.14.2",
  "jiff 1.0.3",
  "libc",
+ "oauth2",
  "percent-encoding",
  "pin-project-lite",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.11.2",
@@ -5899,6 +5922,7 @@ dependencies = [
  "tracing",
  "unicode-general-category",
  "unicode-normalization",
+ "url",
 ]
 
 [[package]]

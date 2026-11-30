@@ -84,9 +84,15 @@ impl Registry {
     fn chat_connection(&self, entry: &Entry) -> Value {
         let mut result = json!({"account":entry.configuration.account, "identity":entry.configuration.identity,
             "status": entry.metadata.status});
-        if entry.official_app().is_some() {
+        if let Some(app) = entry.official_app() {
             result["connection"] = json!(entry.binding.connection);
-            result["status"] = json!(Status::AuthorizationRequired);
+            if self.official_app(app).is_none_or(|catalog| {
+                self.oauth_settings().app(catalog.service_id()).is_none()
+                    || !entry.metadata.oauth_grant
+                    || entry.configuration.endpoint != catalog.endpoint()
+            }) {
+                result["status"] = json!(Status::AuthorizationRequired);
+            }
         }
         result
     }

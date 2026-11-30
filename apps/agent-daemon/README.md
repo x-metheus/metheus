@@ -373,7 +373,7 @@ Approved validation deployments can specify client registration in the Daemon In
 | `linear` | `dcr` | Use Linear’s advertised registration endpoint. Request the `read` scope for a read-only grant. [Linear MCP guide](https://linear.app/docs/mcp) |
 | `github` | `preregistered` | Supply a pre-registered GitHub App or OAuth App client ID and a reference to its client secret. Register the selected callback with GitHub. [GitHub host integration guide](https://github.com/github/github-mcp-server/blob/main/docs/host-integration.md) |
 
-For a browser on the Daemon host, the loopback callback uses `127.0.0.1` and the port bound by the Daemon. Confirm that the issuer accepts the loopback redirect URI. For a remote browser, set `mcp_oauth.https_callback_url` to the full browser-reachable HTTPS redirect URI, including its path. Route that path to the Daemon’s OAuth callback handler and register the exact HTTPS URI with the issuer or list it in the client metadata when applicable.
+For a browser on the Daemon host, the loopback callback uses `http://127.0.0.1:<daemon-port>/mcp/oauth/callback`. For a remote browser, set `mcp_oauth.https_callback_url` to the full browser-reachable HTTPS redirect URI and forward that path to the Daemon’s `/mcp/oauth/callback` handler. Configure the proxy to omit the callback query string from access logs. Register the exact URI with the issuer or list it in the client metadata when applicable. With no HTTPS callback configured, a Desktop client paired to a remote Daemon can receive the browser response on an ephemeral local port and relay it over its paired connection. Use that option only when the issuer and OAuth registration accept that loopback URI.
 
 ```toml
 [mcp_oauth]
