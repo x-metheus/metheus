@@ -89,13 +89,14 @@ pub(crate) struct Proposal {
 
 pub(crate) enum ReviewArguments {
     Mcp(Value),
+    PublicWeb(Value),
     DaemonHost(Value),
 }
 
 impl ReviewArguments {
     fn for_request(&self, request: &str) -> Cow<'_, Value> {
         let value = match self {
-            Self::Mcp(value) => return Cow::Borrowed(value),
+            Self::Mcp(value) | Self::PublicWeb(value) => return Cow::Borrowed(value),
             Self::DaemonHost(value) => value,
         };
         let mut value = value.clone();

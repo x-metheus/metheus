@@ -24,7 +24,7 @@ use crate::store::Store;
 struct Host(Uuid);
 
 #[derive(Component)]
-pub(super) struct RetryBot(pub(super) Uuid);
+pub(crate) struct RetryBot(pub(crate) Uuid);
 
 pub(crate) fn install(app: &mut App, instance: Uuid) {
     app.insert_resource(Host(instance))

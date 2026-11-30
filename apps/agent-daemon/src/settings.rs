@@ -270,6 +270,21 @@ impl Settings {
         self.active.as_ref().map(|active| active.connection.clone())
     }
 
+    #[cfg(test)]
+    pub(crate) fn install_test_model(&mut self, handler: impl Serve + 'static) {
+        let provider = Provider::OpenAi;
+        let model = "test-reviewer";
+        self.active = Some(ConfiguredModel {
+            selection: Selection {
+                provider: provider.name(),
+                name: None,
+                model: model.into(),
+                source: Source::Environment,
+            },
+            connection: model_connection(provider, model, Accepts::TEXT, |_| handler),
+        });
+    }
+
     pub(crate) fn update(
         &mut self,
         db: &mut Connection,

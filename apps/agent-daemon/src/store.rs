@@ -230,6 +230,18 @@ impl Store {
         ))
     }
 
+    #[cfg(test)]
+    pub(crate) async fn install_test_model(
+        &self,
+        handler: impl rig_core::serve::Serve + 'static,
+    ) -> Result<()> {
+        self.run(move |db| {
+            db.settings.install_test_model(handler);
+            Ok(())
+        })
+        .await
+    }
+
     pub(crate) async fn settings(&self) -> Result<SettingsStatus> {
         self.run(|db| Ok(db.settings.status())).await
     }

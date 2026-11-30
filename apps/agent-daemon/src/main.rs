@@ -12,6 +12,7 @@ mod recall_assets;
 mod settings;
 mod store;
 mod user_memory;
+mod web_search;
 
 use std::env;
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -153,6 +154,7 @@ fn serve(root: Root) -> Result<AppExit> {
     app.insert_resource(recall.clone());
     recall::register(&mut app);
     mcp::register(&mut app, mcp.clone());
+    web_search::register(&mut app, &root, instance.config.web_search, &store)?;
     let desktops = desktop_tools::Desktops::new(store.clone());
     let workspace = instance
         .config

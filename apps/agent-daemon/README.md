@@ -337,6 +337,27 @@ As a Bot approaches its selected model's history budget, the daemon starts a sep
 
 The daemon uses the pinned Rig catalog's input limits and Rig's token estimate for the prompt and tool schemas. It reserves reply space and keeps the active Turn intact, including tool calls and results. Model aliases without catalog limits use an 8,192-token window estimate. While an observation is pending or after it fails, the Agent can continue with the recent history that fits and any previously saved observation. The observer uses the selected chat provider and receives committed message text as historical data. The observed prefix stops before queued, running, waiting, or interrupted work until that work settles.
 
+## Public Web search
+
+Enable `web_search` for all Bots in this Daemon Instance Root by adding the following section to `config.toml` while the daemon is stopped. List one or both providers and include the default in that list.
+
+```toml
+[web_search]
+default_provider = "brave"
+providers = ["brave", "tavily"]
+```
+
+| Provider ID | API key file inside the instance root |
+| --- | --- |
+| `brave` | `secrets/web-search-brave-key` |
+| `tavily` | `secrets/web-search-tavily-key` |
+
+Put the API key for each listed provider on one line in its file and restrict access to the Daemon account. Restart after changing the configuration or rotating a key. When backing up or restoring an instance with Web search enabled, include its protected key files with `config.toml`. [Brave Search API](https://api-dashboard.search.brave.com/api-reference/web/search/get) · [Tavily Search API](https://docs.tavily.com/documentation/api-reference/endpoint/search)
+
+Ask a Bot with a tool-capable model to search the public Web and cite its sources. Name a configured provider in Chat to choose it for the search. The tool description tells the Bot which provider to use by default. Each call returns up to five ranked results with source URLs and available snippets.
+
+The daemon sends the selected search provider the query after **Automatic review** under **Settings → Bot → Permissions**, including when the host-tool mode is **Run all**. A clear no-match decision allows the verified read. Matching **Always ask** rules, conflicting rules, and inconclusive reviews ask for approval in the originating Conversation. The approval shows the query and selected provider.
+
 ## Daemon-host tools
 
 Set `host_tools_enabled = true` in `config.toml` and restart to enable `read`, `edit`, `write`, and `shell` on the daemon host. All Bots share the instance's Workspace. Use `workspace = "workspace"` for the default directory, or specify an existing absolute directory disjoint from the instance root. Every Bot, Conversation, attachment, and message request requires an operator or paired-device `Authorization: Bearer <token>` header. The daemon returns `401 conversation_unauthorized` before admitting unauthorized work.
