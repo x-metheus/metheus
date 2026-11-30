@@ -9,7 +9,7 @@ use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageRead
 use rig_core::catalog::ModelSpec;
 use rig_core::message::{ImageMediaType, UserContent};
 use rig_ecs::inbox::Attachment as RigAttachment;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, Rows, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -215,7 +215,7 @@ fn stored(row: &Row<'_>) -> rusqlite::Result<Stored> {
 pub(crate) fn visit_conversation(
     db: &Connection,
     bot: Uuid,
-    mut visit: impl FnMut(i64, Metadata),
+    visit: impl FnMut(i64, Metadata),
 ) -> rusqlite::Result<()> {
     let mut statement = db.prepare_cached(
         "SELECT a.id, a.name, a.media_type, a.content IS NOT NULL, ma.message_id
@@ -223,7 +223,28 @@ pub(crate) fn visit_conversation(
          JOIN attachments a ON a.id = ma.attachment_id
          WHERE m.bot_id = ?1 ORDER BY ma.message_id, ma.position",
     )?;
-    let mut rows = statement.query([bot.as_bytes()])?;
+    visit_metadata(statement.query([bot.as_bytes()])?, visit)
+}
+
+/// Read attachment metadata for a committed page without loading attachment contents.
+pub(crate) fn visit_message_range(
+    db: &Connection,
+    after: i64,
+    through: i64,
+    visit: impl FnMut(i64, Metadata),
+) -> rusqlite::Result<()> {
+    let mut statement = db.prepare_cached(
+        "SELECT a.id, a.name, a.media_type, a.content IS NOT NULL, ma.message_id
+         FROM message_attachments ma JOIN attachments a ON a.id = ma.attachment_id
+         WHERE ma.message_id > ?1 AND ma.message_id <= ?2 ORDER BY ma.message_id, ma.position",
+    )?;
+    visit_metadata(statement.query(params![after, through])?, visit)
+}
+
+fn visit_metadata(
+    mut rows: Rows<'_>,
+    mut visit: impl FnMut(i64, Metadata),
+) -> rusqlite::Result<()> {
     while let Some(row) = rows.next()? {
         visit(row.get(4)?, metadata(row)?);
     }

@@ -8,12 +8,14 @@ import {
   agentDaemon,
   DaemonError,
   followConversation,
+  type AgentBot,
   type AgentConversation,
   type AgentMessage,
   type AgentWork,
   type ApprovalDecision,
   type BotApproval,
   type ConversationFrame,
+  type SharedMessage,
   type ToolProgress,
 } from "./agentDaemon.ts";
 
@@ -22,8 +24,8 @@ export type TraceStatus = "running" | "error" | "pending" | undefined;
 
 export interface ConversationFeed {
   cursor: string;
-  conversation?: AgentConversation;
-  replies: Map<number, AgentMessage>;
+  bot?: AgentBot;
+  messages: Map<number, AgentMessage>;
   work: Map<number, AgentWork>;
   tools: Map<string, ToolProgress>;
   approvals: Map<string, BotApproval>;
@@ -59,7 +61,7 @@ export interface ConversationTransport {
 export function createConversationFeed(): ConversationFeed {
   return {
     cursor: "0",
-    replies: new Map(),
+    messages: new Map(),
     work: new Map(),
     tools: new Map(),
     approvals: new Map(),
@@ -72,6 +74,27 @@ export function createConversationFeed(): ConversationFeed {
     version: 0,
     listeners: new Set(),
   };
+}
+
+export function conversationFeed(feeds: Map<string, ConversationFeed>, botId: string): ConversationFeed {
+  let feed = feeds.get(botId);
+  if (!feed) {
+    feed = createConversationFeed();
+    feeds.set(botId, feed);
+  }
+  return feed;
+}
+
+function notifyConversationFeed(feed: ConversationFeed): void {
+  feed.version += 1;
+  for (const listener of feed.listeners) listener();
+}
+
+export function receiveSharedMessage(feeds: Map<string, ConversationFeed>, { botId, message }: SharedMessage): void {
+  const feed = conversationFeed(feeds, botId);
+  if (feed.messages.has(message.id)) return;
+  feed.messages.set(message.id, message);
+  notifyConversationFeed(feed);
 }
 
 export interface FrameEffect {
@@ -94,9 +117,7 @@ export function applyConversationFrame(feed: ConversationFeed, frame: Conversati
       return { needsRefresh: false, changed: true };
     case "committed": {
       const reply = frame.data as AgentMessage;
-      if (!feed.conversation?.messages.some(message => message.id === reply.id)) {
-        feed.replies.set(reply.id, reply);
-      }
+      if (!feed.messages.has(reply.id)) feed.messages.set(reply.id, reply);
       if (!reply.background) {
         feed.delta = "";
         feed.error = "";
@@ -129,12 +150,12 @@ export function applyConversationFrame(feed: ConversationFeed, frame: Conversati
 }
 
 export function reconcileConversationSnapshot(feed: ConversationFeed, snapshot: AgentConversation): void {
-  feed.conversation = snapshot;
-  for (const message of snapshot.messages) feed.replies.delete(message.id);
+  feed.bot = snapshot.bot;
+  for (const message of snapshot.messages) feed.messages.set(message.id, message);
 }
 
 export function selectOrderedMessages(feed: ConversationFeed): AgentMessage[] {
-  return [...(feed.conversation?.messages ?? []), ...feed.replies.values()].sort((a, b) => a.id - b.id);
+  return [...feed.messages.values()].sort((a, b) => a.id - b.id);
 }
 
 export function selectVisibleTools(feed: ConversationFeed, maxCompleted = 5): ToolProgress[] {
@@ -205,10 +226,7 @@ export function useConversationSession(
   }, [feed]);
   useSyncExternalStore(subscribe, () => feed.version);
 
-  const notify = useCallback(() => {
-    feed.version += 1;
-    for (const listener of feed.listeners) listener();
-  }, [feed]);
+  const notify = useCallback(() => notifyConversationFeed(feed), [feed]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -366,7 +384,7 @@ export function useConversationSession(
   }, [activeTransport, botId, connection, feed, notify]);
 
   return {
-    bot: feed.conversation?.bot,
+    bot: feed.bot,
     messages: selectOrderedMessages(feed),
     work: feed.work,
     delta: feed.delta,
@@ -374,7 +392,7 @@ export function useConversationSession(
     approvals: [...feed.approvals.values()],
     connection,
     submitting: feed.submitting,
-    hasHistory: feed.conversation !== undefined,
+    hasHistory: feed.bot !== undefined,
     composerDisabled,
     draft: feed.draft,
     attachments: feed.attachments,

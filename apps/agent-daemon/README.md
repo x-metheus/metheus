@@ -175,7 +175,7 @@ printf 'Authorization: Bearer %s\n' "$(cat "$token_file")" |
     -d '{"name":"Work desktop"}' | jq -r .code
 ```
 
-Pairing codes expire after ten minutes and can be used once. The desktop keeps its device credential in the OS keychain. The operator bearer can list devices at `GET /api/devices/paired` and revoke a device with `POST /api/devices/paired/{id}/revoke`. Revocation closes both of that device's live streams and denies subsequent requests while accepted work keeps running. A paired device can read and write Settings and use the daemon's Bot and Conversation routes.
+Pairing codes expire after ten minutes and can be used once. The desktop keeps its device credential in the OS keychain. The operator bearer can list devices at `GET /api/devices/paired` and revoke a device with `POST /api/devices/paired/{id}/revoke`. Revocation closes that device's live streams and denies subsequent requests while accepted work keeps running. A paired device can read and write Settings and use the daemon's Bot and Conversation routes.
 
 ## Settings API
 
@@ -281,6 +281,7 @@ Expect ordered `delta` events followed by `committed` for both replies. The foll
 | `DELETE /bots/{id}` | `204` after deletion, `404 bot_not_found` for an unknown Bot |
 | `POST /bots/{id}/messages` with `{"text":"Hello"}` | `200` with a `text/event-stream` reply |
 | `GET /bots/{id}/events` | `200` with ordered replay followed by live Conversation events |
+| `GET /conversations/events` | `200` with committed Message History replay and live messages for all Bots |
 | `POST /bots/{id}/work/{messageId}/retry` | `202` queues the original interrupted input, `409` for other work states |
 | `GET /bots/{id}/attachments/{attachmentId}` | `200` with the stored bytes and media type |
 | `GET /recall/status` | `200` with independent Recall model availability |
@@ -296,6 +297,8 @@ A successful message POST commits the user message before starting the model cal
 A Bot accepts new messages while a Turn is running. Rig delivers them through the Inbox at the next model call. A POST stream starts receiving deltas when its input is delivered and closes after that Turn's `committed` or `error` event. When Rig delivers multiple inputs to the same Turn, their POST streams receive the same committed reply ID. A disconnect leaves the Turn running.
 
 Read `/bots/{id}/events` to subscribe to the entire Conversation, including detached replies after the POST streams close. Save the last processed SSE `id` and pass it as `Last-Event-ID` on reconnect. IDs are increasing and remain stable across restart. The daemon replays later events for that Bot and then follows live updates on the same connection. Reply events use the same IDs on the POST and Conversation streams. Use `GET /bots/{id}` to load the complete committed Message History.
+
+A paired desktop starts Conversation Sync with `GET /conversations/events` as soon as it connects. Each `message` frame carries `{botId, message}` for a committed user or assistant message, including attachment metadata when present. The SSE ID equals the committed message ID. On reconnect, pass the last processed ID from this stream as `Last-Event-ID`. The daemon replays existing messages in commit order, sends an unnumbered `caught_up` frame, and then delivers live messages on the same stream.
 
 The Conversation stream also emits `work` events with `messageId` and `status`. A request can be `queued`, `running`, `waiting` for a delegated report, `completed`, `failed`, or `interrupted`. On restart, the daemon resumes queued inputs with the current model and credential. If configuration is missing, queued work reports `reason: "provider_unconfigured"` and resumes when Settings are saved.
 

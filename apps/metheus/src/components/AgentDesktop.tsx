@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BotIcon, CircleAlertIcon, ClockIcon, EllipsisIcon, MessageSquareIcon, PencilIcon, PlusIcon, RefreshCwIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -11,8 +11,9 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
-import { agentDaemon, type AgentBot } from "../lib/agentDaemon.ts";
-import { createConversationFeed, type ConversationFeed } from "../lib/conversationSession.ts";
+import { agentDaemon, followMessageHistory, type AgentBot } from "../lib/agentDaemon.ts";
+import { conversationFeed, receiveSharedMessage, type ConversationFeed } from "../lib/conversationSession.ts";
+import { syncConversations } from "../lib/conversationSync.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
 import type { LocalAgentDaemon } from "../lib/shell.ts";
 import { AddService } from "./AddService.tsx";
@@ -49,11 +50,17 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
   const [action, setAction] = useState<BotAction>();
   const feeds = useRef(new Map<string, ConversationFeed>());
   const bot = bots.data?.find(candidate => candidate.id === selected) ?? bots.data?.[0];
-  let feed = bot && feeds.current.get(bot.id);
-  if (bot && !feed) {
-    feed = createConversationFeed();
-    feeds.current.set(bot.id, feed);
-  }
+  const feed = bot && conversationFeed(feeds.current, bot.id);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void syncConversations(
+      (cursor, signal, receive) => followMessageHistory(baseUrl, cursor, signal, receive),
+      controller.signal,
+      ({ data }) => receiveSharedMessage(feeds.current, data),
+    );
+    return () => controller.abort();
+  }, [baseUrl]);
 
   function select(id: string) {
     setSelected(id);

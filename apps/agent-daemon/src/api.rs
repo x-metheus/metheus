@@ -75,6 +75,7 @@ pub(crate) fn router(
         .route("/bots/{bot}/tools/{call}/retry", post(retry_tool))
         .route("/bots/{bot}/approvals/{id}", post(approvals::respond))
         .route("/bots/{bot}/events", get(events::read))
+        .route("/conversations/events", get(events::sync))
         .route("/bots/{bot}/attachments/{id}", get(read_attachment))
         .route("/recall/status", get(recall_status))
         .merge(scheduled_tasks::routes());

@@ -1,4 +1,5 @@
 mod approvals;
+mod conversation_sync;
 mod deletion;
 mod devices;
 mod events;
@@ -9,6 +10,7 @@ pub(crate) mod scheduled_tasks;
 mod tools;
 pub(crate) mod work;
 
+pub(crate) use conversation_sync::SharedMessage;
 pub(crate) use devices::Device;
 pub(crate) use events::ConversationEvent;
 pub(crate) use tools::{

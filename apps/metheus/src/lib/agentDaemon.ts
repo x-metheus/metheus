@@ -253,6 +253,10 @@ export const agentDaemon = {
 };
 
 export interface ConversationFrame { id: string; event: string; data: unknown }
+export interface SharedMessage { botId: string; message: AgentMessage }
+export type MessageHistoryFrame =
+  | { event: "message"; id: string; data: SharedMessage }
+  | { event: "caught_up" };
 
 export async function followConversation(
   botId: string,
@@ -264,10 +268,33 @@ export async function followConversation(
   const response = await request(`${botPath(botId)}/events`, {
     headers: { "Last-Event-ID": cursor }, signal,
   });
+  await readConversationEvents(response, cursor, received, { connected });
+}
+
+export async function followMessageHistory(
+  baseUrl: string,
+  cursor: string,
+  signal: AbortSignal,
+  received: (frame: MessageHistoryFrame) => void,
+): Promise<void> {
+  const response = await request("/conversations/events", {
+    headers: { "Last-Event-ID": cursor }, signal,
+  }, baseUrl);
+  await readConversationEvents(response, cursor, ({ id, event, data }) => {
+    if (event === "message") received({ event, id, data: data as SharedMessage });
+  }, { caughtUp: () => received({ event: "caught_up" }) });
+}
+
+async function readConversationEvents(
+  response: Response,
+  cursor: string,
+  received: (frame: ConversationFrame) => void,
+  { connected, caughtUp }: { connected?: () => void; caughtUp?: () => void },
+): Promise<void> {
   if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
     throw new Error("Expected a Conversation event stream.");
   }
-  connected();
+  connected?.();
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let pending = "";
@@ -284,8 +311,12 @@ export async function followConversation(
         const fields = frame.split("\n");
         const id = fields.find(line => line.startsWith("id: "))?.slice(4);
         const event = fields.find(line => line.startsWith("event: "))?.slice(7);
-        const data = fields.filter(line => line.startsWith("data: ")).map(line => line.slice(6)).join("\n");
+        if (event === "caught_up" && !id) {
+          caughtUp?.();
+          continue;
+        }
         if (!id || !event || !/^\d+$/.test(id) || BigInt(id) <= BigInt(cursor)) continue;
+        const data = fields.filter(line => line.startsWith("data: ")).map(line => line.slice(6)).join("\n");
         received({ id, event, data: JSON.parse(data) });
         cursor = id;
       }
