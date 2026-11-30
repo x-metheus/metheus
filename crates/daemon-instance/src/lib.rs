@@ -1,5 +1,6 @@
 //! Filesystem contract and local ownership proof shared by the daemon and desktop.
 
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
@@ -74,6 +75,16 @@ pub struct Instance {
     pub id: Uuid,
     pub master_key: Zeroizing<Vec<u8>>,
     pub token: Zeroizing<String>,
+}
+
+impl fmt::Debug for Instance {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Instance")
+            .field("id", &self.id)
+            .field("workspace", &self.workspace)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Root {
@@ -183,6 +194,15 @@ impl Root {
         Ok(())
     }
 
+    /// Acquires the exclusive startup lock and loads the selected instance.
+    ///
+    /// Keep the returned file open for as long as the Daemon uses the instance.
+    /// Dropping it releases the lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the lock cannot be acquired or the instance's
+    /// configuration, paths, database, or credentials fail validation.
     pub fn start(&self) -> Result<(File, Instance)> {
         let lock = self.lock()?;
         let instance = self.read(OpenFlags::SQLITE_OPEN_READ_WRITE)?;

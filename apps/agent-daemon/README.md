@@ -163,11 +163,11 @@ Desktop release packages include the daemon executable and verified Recall model
 
 Choose **Start or check local daemon** to initialize and start a fresh instance. Choose **Pair local daemon** after the desktop verifies the running daemon. A standalone daemon under the same selected root can be paired this way too. The desktop verifies a fresh challenge bound to that instance ID before attaching or requesting a pairing code. A previously paired local instance can start when Metheus opens. Use **Start the local daemon on launch** to control this preference. A launched daemon can keep working after the desktop closes.
 
-For a remote instance, enter its address and the operator's pairing code. The remote pairing flow uses the daemon on that host. On the daemon host, mint a code using the operator token from the selected root.
+For a remote instance, enter its address and the operator's pairing code. The remote pairing flow uses the daemon on that host. On the daemon host, set `instance_root` to the selected root and `base` to the loopback address printed by that Daemon at startup. Mint a code using the operator token from the same root.
 
 ```sh
-base=http://127.0.0.1:8765
-token_file="${XDG_DATA_HOME:-$HOME/.local/share}/metheus/daemon/default/secrets/settings-token"
+: "${instance_root:?Set the selected Daemon Instance Root}" "${base:?Set the matching Daemon loopback URL}"
+token_file="$instance_root/secrets/settings-token"
 printf 'Authorization: Bearer %s\n' "$(cat "$token_file")" |
   curl -fsS "$base/api/pairing/codes" -H @- -H 'Content-Type: application/json' \
     -d '{"name":"Work desktop"}' | jq -r .code
@@ -224,11 +224,11 @@ The first save activates its configuration when no model is current. Other creat
 
 ## Live smoke for both protocols
 
-Start the daemon as above with the official endpoints or authorized gateway overrides. In a second terminal, use `curl`, `jq`, and Python 3. The helper prompts for provider keys without echo and sends them directly to loopback. The model names below can be replaced with IDs enabled for your account.
+Start the daemon as above with the official endpoints or authorized gateway overrides. In a second terminal, set `instance_root` and `base` for that instance as described under [Desktop connection](#desktop-connection). Use `curl`, `jq`, and Python 3. The helper prompts for provider keys without echo and sends them directly to loopback. The model names below can be replaced with IDs enabled for your account.
 
 ```sh
-base=http://127.0.0.1:8765
-token_file="${XDG_DATA_HOME:-$HOME/.local/share}/metheus/daemon/default/secrets/settings-token"
+: "${instance_root:?Set the selected Daemon Instance Root}" "${base:?Set the matching Daemon loopback URL}"
+token_file="$instance_root/secrets/settings-token"
 
 select_provider() {
   python3 - "$base" "$token_file" "$1" "$2" "${3:-}" <<'PY'

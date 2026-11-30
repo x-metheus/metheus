@@ -15,7 +15,7 @@ use uuid::Uuid;
 use super::conversation::{BotAgent, UserMessageSource};
 use super::recovery::Journal;
 use super::tool_progress::owning_bot;
-use crate::approvals::{self, Policy, Proposal};
+use crate::approvals::{self, Policy, Proposal, ReviewArguments};
 use crate::desktop_tools::Target;
 use crate::host_tools::{NAMES, WorkspaceRoot};
 use crate::store::Store;
@@ -124,7 +124,7 @@ impl Intercept for HostCall {
         let EffectKind::ToolCall { name, args } = kind else {
             return BeforeServe::deny("Expected a Daemon-host tool call.");
         };
-        let Ok(mut arguments) = serde_json::from_str::<Value>(args) else {
+        let Ok(arguments) = serde_json::from_str::<Value>(args) else {
             return BeforeServe::deny("Invalid Daemon-host tool arguments.");
         };
         let shell = name == "shell";
@@ -146,16 +146,6 @@ impl Intercept for HostCall {
             };
             format!("{canonical:?}\n{command}")
         } else {
-            // Compare the call's scope and kind without sending file contents to the reviewer.
-            if let Some(arguments) = arguments.as_object_mut() {
-                arguments.remove("content");
-                if let Some(edits) = arguments.remove("edits") {
-                    arguments.insert(
-                        "replacement_count".to_owned(),
-                        Value::from(edits.as_array().map_or(0, Vec::len)),
-                    );
-                }
-            }
             format!("{canonical:?}")
         };
         let proposal = Proposal {
@@ -164,7 +154,7 @@ impl Intercept for HostCall {
             target: format!("Agent Daemon host ({})", self.host),
             tool: name.to_string(),
             operation,
-            arguments,
+            arguments: ReviewArguments::DaemonHost(arguments),
         };
         let policy = Policy {
             honor_run_all: true,

@@ -300,7 +300,9 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
               </div>
               <McpTools tools={connection.tools} />
             </li>)}
-          </ul> : <p className="text-sm text-muted-foreground">No connections yet.</p>}
+          </ul> : <Empty className="p-3">
+            <EmptyHeader><EmptyDescription>No connections yet.</EmptyDescription></EmptyHeader>
+          </Empty>}
         </section>}
         {pending === "refresh" && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
           <Spinner /> Refreshing connection…

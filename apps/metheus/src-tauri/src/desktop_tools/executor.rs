@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rig_core::tool::{
-    decode_args, Tool, ToolContext, ToolErrorKind, ToolExecutionError, ToolOutput,
+    Tool, ToolContext, ToolErrorKind, ToolExecutionError, ToolOutput, decode_args,
 };
 use rig_tools::process::{Launcher, Process, Spawn};
 use rig_tools::workspace::{Contents, Listed, Listing, Local, Root, Stat, Workspace};
@@ -333,7 +333,7 @@ impl Workspace for DesktopWorkspace {
         return Local.spawn(launcher, Some(&dir), program, args, how);
         #[cfg(windows)]
         {
-            use base64::{engine::general_purpose::STANDARD, Engine};
+            use base64::{Engine, engine::general_purpose::STANDARD};
 
             let [flag, script] = args else {
                 return Err(permission_denied());
@@ -392,17 +392,23 @@ mod tests {
             .expect("resolve the scope");
         assert_eq!(read.scope(), path);
         let output = read.execute(&seen).await.expect("read the sample");
-        assert!(output
-            .as_text()
-            .expect("read returns text")
-            .contains("initial sample"));
+        assert!(
+            output
+                .as_text()
+                .expect("read returns text")
+                .contains("initial sample")
+        );
         assert!(Name::Read.decode(&json!({"path": "sample.txt"})).is_err());
-        assert!(Name::Shell
-            .decode(&json!({"command": "printf sample"}))
-            .is_err());
-        assert!(Name::Write
-            .decode(&json!({"path": "Documents/../sample.txt", "content": "outside"}))
-            .is_err());
+        assert!(
+            Name::Shell
+                .decode(&json!({"command": "printf sample"}))
+                .is_err()
+        );
+        assert!(
+            Name::Write
+                .decode(&json!({"path": "Documents/../sample.txt", "content": "outside"}))
+                .is_err()
+        );
 
         fs::write(&path, "changed after read\n").expect("update the fixture sample");
         let write = Name::Write
@@ -429,7 +435,7 @@ mod tests {
         if fs::metadata(&path).unwrap().uid() == 0 {
             return; // A root test runner bypasses file mode bits.
         }
-        fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
         let read = Name::Read
             .decode(&json!({"path": path}))
             .expect("scope the file")

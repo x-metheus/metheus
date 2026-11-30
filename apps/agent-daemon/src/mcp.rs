@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageSource};
 use crate::agent::tool_progress::owning_bot;
-use crate::approvals::{self, Check, Event, Policy, Proposal};
+use crate::approvals::{self, Check, Event, Policy, Proposal, ReviewArguments};
 use crate::store::mcp::{Dispatch, current_scope};
 use crate::store::{Store, ToolDestination, ToolInput, ToolProgress, ToolRetry, ToolStatus};
 
@@ -966,7 +966,7 @@ impl Registry {
                     target,
                     tool: tool.name.clone(),
                     operation,
-                    arguments,
+                    arguments: ReviewArguments::Mcp(arguments),
                 };
                 let policy = Policy {
                     honor_run_all: false,

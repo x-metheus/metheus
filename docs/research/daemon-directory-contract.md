@@ -85,7 +85,7 @@ The desktop profile locations refer to the existing platform mechanism. The Daem
 
 ### Example system service on Linux
 
-The proposed service uses a pre-provisioned unprivileged `metheus` account. Have the operator create `/var/lib/metheus/research` with owner `metheus:metheus` and mode `0700` before first initialization. Initialize it once as that account with `metheus-agent-daemon init --instance-root /var/lib/metheus/research`. For an external workspace, pre-provision `/srv/metheus/research-work` with appropriate permissions, then set `workspace = "/srv/metheus/research-work"` in `config.toml` while stopped. Choose its fixed `listen_port` and explicitly enable host tools if intended. Keep packaged assets under the installation tree owned by the package operator. For remote desktop pairing, terminate TLS at an operator-controlled ingress to the loopback listener. The unit sends logs to the journal and has no dependency on an interactive session. [systemd service directories, user, and working-directory behavior](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html) · [Current loopback listener](../../apps/agent-daemon/src/main.rs) · [Headless pairing guide](../../apps/agent-daemon/README.md#desktop-connection)
+The proposed service uses a pre-provisioned unprivileged `metheus` account. Have the operator create `/var/lib/metheus/research` with owner `metheus:metheus` and mode `0700` before first initialization. Initialize it once as that account with `metheus-agent-daemon --init --instance-root /var/lib/metheus/research`. For an external workspace, pre-provision `/srv/metheus/research-work` with appropriate permissions, then set `workspace = "/srv/metheus/research-work"` in `config.toml` while stopped. Choose its fixed `listen_port` and explicitly enable host tools if intended. Keep packaged assets under the installation tree owned by the package operator. For remote desktop pairing, terminate TLS at an operator-controlled ingress to the loopback listener. The unit sends logs to the journal and has no dependency on an interactive session. [systemd service directories, user, and working-directory behavior](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html) · [Current loopback listener](../../apps/agent-daemon/src/main.rs) · [Headless pairing guide](../../apps/agent-daemon/README.md#desktop-connection)
 
 ```ini
 [Unit]
@@ -98,7 +98,7 @@ Group=metheus
 StateDirectory=metheus/research
 StateDirectoryMode=0700
 UMask=0077
-ExecStart=/usr/local/bin/metheus-agent-daemon run --instance-root /var/lib/metheus/research
+ExecStart=/usr/local/bin/metheus-agent-daemon --instance-root /var/lib/metheus/research
 StandardOutput=journal
 StandardError=journal
 Restart=on-failure

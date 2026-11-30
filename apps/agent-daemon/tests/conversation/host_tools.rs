@@ -206,6 +206,7 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
             .await;
             let input = review(&mut provider, NO_MATCH).await;
             assert!(input["proposed_call"]["arguments"].get("content").is_none());
+            assert_eq!(input["proposed_call"]["arguments"]["content_omitted"], true);
             let pending = approval(&mut events).await;
             assert_eq!(approval(&mut peer_events).await, pending);
             assert_eq!(pending["status"], "pending");
@@ -282,7 +283,7 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
     let rules = json!({
         "mode": "automatic_review",
         "alwaysAsk": ["Always ask before changing a sensitive file."],
-        "allowWithoutAsking": ["Allow writes of verification results."]
+        "allowWithoutAsking": ["Allow writing the exact text 'verified' to results.txt."]
     });
     set_permissions(&daemon, rules.clone()).await;
     let client = http_client();
@@ -290,7 +291,7 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
     let id = bot_id(&bot);
     let url = format!("{}/bots/{id}", daemon.url);
     let mut events = daemon.events(&client, id, 0).await;
-    let mut reply = send(&daemon, &client, &bot, "Write the verification results.").await;
+    let mut reply = send(&daemon, &client, &bot, "Write 'verified' to results.txt.").await;
     let main = provider.next().await;
     tool(
         main,
@@ -310,6 +311,7 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
             "always_ask": rules["alwaysAsk"], "allow_without_asking": rules["allowWithoutAsking"]
         })
     );
+    assert_eq!(input["proposed_call"]["arguments"]["content"], "verified");
     let allowed = approval(&mut events).await;
     assert_eq!(allowed["status"], "allowed");
     assert!(

@@ -6,6 +6,7 @@ on:
       - 'apps/metheus/**'
       - 'apps/site/**'
       - 'crates/logging/**'
+      - 'crates/daemon-instance/**'
       - 'tools/release/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
