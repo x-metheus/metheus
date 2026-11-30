@@ -6,11 +6,12 @@ mod precheck_tests;
 pub(crate) mod prechecks;
 mod recurrence;
 mod reporting;
+pub(crate) mod webhooks;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, LocalResult, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
-use events::{Event, EventTrigger, Registration};
+use events::{Event, EventData, EventTrigger, Registration};
 use recurrence::Recurrence;
 use rig_basics::subagents::SpawnSubagent;
 use rig_ecs::model::Connection as RigConnection;
@@ -241,6 +242,7 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
              PRIMARY KEY (task_id, finding_key)
          );",
     )?;
+    webhooks::initialize(db)?;
     prechecks::initialize(db)
 }
 
@@ -657,6 +659,7 @@ impl Store {
                     plan.permission_mode == PermissionMode::ReadOnly, plan.request,
                     event_trigger, plan.event.as_ref().map(|event| *event.revision.as_bytes())],
             )?;
+            webhooks::configure(&tx, &plan)?;
             match args.reporting_mode {
                 Some(ReportingMode::NewFindings) => {
                     tx.execute(
@@ -863,12 +866,14 @@ fn admit_run(
         params![plan.id.as_bytes(), id.as_bytes()],
     )?;
     let mut task = plan.task();
+    if let Some(event) = event
+        && (plan.precheck.is_none() || matches!(event.data, EventData::Webhook { .. }))
+    {
+        task.instructions = event.brief(task.instructions);
+    }
     let stage = if let Some(definition) = plan.precheck {
         prechecks::admit(tx, id, bot, &task, definition)?
     } else {
-        if let Some(event) = event {
-            task.instructions = event.brief(task.instructions);
-        }
         let history = match history {
             History::Restore => restore_conversation(tx, bot)?,
             History::Live => None,

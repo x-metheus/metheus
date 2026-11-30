@@ -324,7 +324,10 @@ mod tests {
                 let EventData::FileChange {
                     path: observed,
                     change,
-                } = event.data;
+                } = event.data
+                else {
+                    panic!("expected a file-change event");
+                };
                 assert_eq!(observed, path);
                 change
             })
@@ -387,7 +390,10 @@ mod tests {
         let EventData::FileChange {
             path: observed_path,
             change,
-        } = &event.data;
+        } = &event.data
+        else {
+            panic!("expected a file-change event");
+        };
         assert_eq!(observed_path, path);
         assert_eq!(*change, FileChange::Created);
         observed.send(()).unwrap();

@@ -18,10 +18,11 @@ export interface ScheduledTask {
   timeZone?: string;
   nextOccurrence: number | null;
   recurrence?: ScheduleRecurrence | null;
-  trigger?: { kind: "file_change"; path: string };
+  trigger?: { kind: "file_change"; path: string } | { kind: "webhook" };
   enabled?: boolean;
   running: boolean;
 }
+export interface WebhookSetup { path: string; token: string }
 export type WorkStatus = "queued" | "running" | "waiting" | "completed" | "failed" | "interrupted";
 export interface AgentWork { messageId: number; status: WorkStatus; reason?: string }
 export interface ToolProgress {
@@ -186,6 +187,8 @@ export const agentDaemon = {
   },
   scheduledTasks: (id: string, signal: AbortSignal) =>
     json<ScheduledTask[]>(`${botPath(id)}/scheduled-tasks`, { signal }),
+  webhookSetup: (baseUrl: string, botId: string, taskId: string) =>
+    json<WebhookSetup>(`${botPath(botId)}/scheduled-tasks/${encodeURIComponent(taskId)}/webhook`, {}, baseUrl),
   async deleteScheduledTask(botId: string, taskId: string) {
     await request(`${botPath(botId)}/scheduled-tasks/${encodeURIComponent(taskId)}`, { method: "DELETE" });
   },

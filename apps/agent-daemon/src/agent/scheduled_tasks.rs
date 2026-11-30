@@ -105,8 +105,10 @@ pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<Conversatio
             "List this Bot's Scheduled Tasks or create, edit, cancel, delete, enable, or disable one. \
              Create only for a direct user request to execute work in the future. To start whenever \
              one Agent Workspace file changes, supply trigger with kind file_change and its relative \
-             path. File Triggers cover creation, modification, and removal. Omit time settings for \
-             file Triggers. To run at a specified time, supply localTime for a one-time task, or \
+             path. File Triggers cover creation, modification, and removal. For an incoming webhook, \
+             supply trigger with kind webhook. Direct the user to Webhook setup in the Scheduled Tasks \
+             drawer for the URL and scoped bearer credential. Omit time settings for event Triggers. \
+             To run at a specified time, supply localTime for a one-time task, or \
              recurrence for a daily, weekdays, monthly, or elapsed interval schedule. Intervals \
              are measured from creation and first run one interval later. For relative dates call \
              list first to read localNow in the requested or saved IANA zone. For time Triggers use \

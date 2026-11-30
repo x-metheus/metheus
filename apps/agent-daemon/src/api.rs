@@ -7,6 +7,7 @@ mod providers;
 mod scheduled_tasks;
 #[cfg(test)]
 mod tests;
+mod webhooks;
 
 use std::collections::HashSet;
 use std::convert::Infallible;
@@ -58,6 +59,7 @@ struct Daemon {
     recall: Recall,
     desktops: Desktops,
     pairing: Pairing,
+    webhook_signer: webhooks::Signer,
 }
 
 pub(crate) fn router(
@@ -84,7 +86,8 @@ pub(crate) fn router(
         .route("/conversations/events", get(events::sync))
         .route("/bots/{bot}/attachments/{id}", get(read_attachment))
         .route("/recall/status", get(recall_status))
-        .merge(scheduled_tasks::routes());
+        .merge(scheduled_tasks::routes())
+        .merge(webhooks::setup_routes());
     let settings_router = providers::routes()
         .merge(mcp::routes())
         .route("/settings", get(read_settings).put(write_settings))
@@ -97,6 +100,7 @@ pub(crate) fn router(
         .merge(pairing.protect(settings_router, Access::Settings))
         .merge(pairing.protect(desktop::routes(), Access::Device))
         .merge(mcp::browser_routes())
+        .merge(webhooks::ingress_routes())
         .merge(pairing.routes())
         .layer(middleware::from_fn(pairing::cors))
         .with_state(Daemon {
@@ -105,6 +109,7 @@ pub(crate) fn router(
             recall,
             desktops,
             pairing,
+            webhook_signer: webhooks::Signer::new(settings_token),
         })
 }
 
@@ -425,6 +430,10 @@ pub(crate) enum ConversationCommand {
         history: History,
         reply: std::sync::mpsc::SyncSender<Result<Option<Run>, ApiError>>,
     },
+    ReceiveWebhook {
+        event: TriggerEvent,
+        observed: oneshot::Sender<()>,
+    },
     CompletePrecheck {
         id: Uuid,
         observation: Observation,
@@ -689,6 +698,17 @@ pub(crate) async fn run_conversations(
                     .map_err(store_error);
                 track_scheduled_root(&mut live, &run);
                 let _ = reply.send(run);
+            }
+            ConversationCommand::ReceiveWebhook { event, observed } => {
+                if turns
+                    .send(AgentCommand::ScheduledEvents {
+                        events: vec![event],
+                        observed,
+                    })
+                    .is_ok()
+                {
+                    wake.wake();
+                }
             }
             ConversationCommand::CompletePrecheck {
                 id,

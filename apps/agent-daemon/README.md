@@ -306,6 +306,16 @@ The Conversation stream also emits `work` events with `messageId` and `status`. 
 
 Previously running or delegated work becomes `interrupted`. Its original message and any committed replies are available in Message History. Choose **Retry interrupted work** in the desktop Conversation to reuse the original message and attachments with current Settings. Interrupted instructions stay out of restored model input until that retry. Interrupted Rig tool calls and Subagents are discarded on restart.
 
+### Scheduled Task webhooks
+
+Ask the Bot in chat to create or edit a Scheduled Task with an incoming webhook Trigger. Open **Webhook setup** for the task in the Scheduled Tasks drawer to see its POST URL and bearer credential. The setup endpoint `GET /bots/{bot}/scheduled-tasks/{task}/webhook` returns `{path, token}` and requires the usual paired-device or operator authorization.
+
+Send `POST /webhooks/{bot}/{task}` with `Authorization: Bearer <webhook-token>` and `Content-Type: application/json`. The body can contain up to 16 KiB of JSON. The credential grants access to that Trigger. Use the Daemon's loopback address for a local sender or an HTTPS proxy reachable by a remote sender. Configure the proxy to preserve the authorization header and keep it out of logs.
+
+A successful `202` means the daemon processed the event. It skips overlap and discards events whose registration changed before admission. An authenticated delivery for a disabled task returns `204`. The webhook token stays valid across enablement changes and normal restarts. Deleting the Trigger invalidates its token, and rotating the operator token invalidates all webhook tokens.
+
+The task's existing permissions and reporting policy apply. A webhook starts the saved Precheck or Action, and the Action can use the JSON as evidence. Send only data the Bot needs for the task.
+
 ### Rig lifecycle
 
 The daemon restores committed model context when it creates a Bot's root Agent. Admission saves a user message and its queued work in one SQLite transaction. The Inbox effect carries the Bot and durable user message ID. Rig provides `DeliveredAs` and `DeliveredIn` when the message reaches a Turn. Before its model request can start, the daemon durably marks the delivered input as running. Model calls and tools retain the eligible source for each invocation.

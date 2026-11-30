@@ -61,7 +61,9 @@ async fn registration(store: &Store, bot: Uuid, id: Uuid) -> Registration {
 }
 
 fn occurrence(registration: &Registration) -> Event {
-    let EventTrigger::FileChange { path } = &registration.trigger;
+    let EventTrigger::FileChange { path } = &registration.trigger else {
+        panic!("expected a file-change Trigger");
+    };
     Event {
         registration: registration.clone(),
         data: EventData::FileChange {
