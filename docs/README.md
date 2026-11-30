@@ -17,6 +17,5 @@ These paths are starting points. Follow imports, contracts, and tests when a cha
 | Desktop UI and native shell | `apps/metheus/src/`, `apps/metheus/src-tauri/` | [Frontend instructions](../apps/metheus/AGENTS.md) and the native and shell integration tests in the desktop project |
 | Runtime logging | `crates/logging/` | App and Agent Daemon log destinations in their respective `src/logging.rs` files |
 | Platform packaging and updates | `.github/workflows/app-release.yml`, `tools/release/` | Platform WebView release checks and release manifest tests |
-| Public site | `apps/site/` | Site scripts, assets, publisher contract, route tests, and Vite configuration |
 
-Code paths in this table are relative to the repository root. The [Cargo workspace](../Cargo.toml) defines the native crates. Read the affected Bun package's configuration and existing tests for frontend, site, or release-tool changes.
+Code paths in this table are relative to the repository root. The [Cargo workspace](../Cargo.toml) defines the native crates. Read the affected Bun package's configuration and existing tests for frontend or release-tool changes.

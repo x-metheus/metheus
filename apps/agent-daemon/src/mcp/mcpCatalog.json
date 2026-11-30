@@ -25,12 +25,6 @@
       "github": { "id": "github", "name": "GitHub", "category": "Development", "description": "Repositories, issues, pull requests, and organization context.", "mcpUrl": "https://api.githubcopilot.com/mcp/" }
     }
   },
-  "linear": {
-    "documentationUrl": "https://linear.app/docs/mcp",
-    "services": {
-      "linear": { "id": "linear", "name": "Linear", "category": "Project management", "description": "Read and update issues and project work in the authorized workspace.", "mcpUrl": "https://mcp.linear.app/mcp" }
-    }
-  },
   "asana": {
     "documentationUrl": "https://developers.asana.com/docs/integrating-with-asanas-mcp-server",
     "services": {

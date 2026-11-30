@@ -90,7 +90,6 @@ pub(crate) fn router(
         .merge(pairing.protect(settings_router, Access::Settings))
         .merge(pairing.protect(desktop::routes(), Access::Device))
         .merge(pairing.routes())
-        .merge(mcp::callback_route())
         .layer(middleware::from_fn(pairing::cors))
         .with_state(Daemon {
             store,

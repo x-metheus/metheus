@@ -231,15 +231,6 @@ struct ToolPage {
 }
 
 impl Session {
-    pub(super) async fn inspect(endpoint: &str, credential: &str) -> Result<Self, Error> {
-        timeout(
-            REQUEST_TIMEOUT,
-            Self::connect(endpoint, Some(credential), REQUEST_TIMEOUT),
-        )
-        .await
-        .unwrap_or(Err(Error::Unavailable))
-    }
-
     async fn connect(
         endpoint: &str,
         credential: Option<&str>,

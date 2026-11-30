@@ -62,7 +62,7 @@ export interface McpApp {
   status: McpStatus;
   tools: McpTool[];
   connectionCount?: number;
-  official?: { serviceId: string; category: string; documentationUrl: string; setupReason?: string; stagingValidation?: boolean };
+  official?: { serviceId: string; category: string; documentationUrl: string; setupReason?: string };
   identity?: McpIdentity;
   connections?: McpConnection[];
 }
@@ -71,7 +71,6 @@ export type McpAppUpdate = McpPermissions & Pick<McpApp, "name" | "description" 
   authentication: Exclude<McpApp["authentication"], "oauth">;
   credential?: string;
 };
-type McpOAuthStatus = { status: "pending" | "connected" } | { status: "failed"; message: string };
 export type ApprovalDecision = "approve" | "deny";
 export interface BotApproval {
   id: string;
@@ -204,17 +203,9 @@ export const agentDaemon = {
     json<McpApp>(mcpAppPath(id), { method: "PUT", body: JSON.stringify(app) }, daemon),
   saveMcpPermissions: (daemon: string, id: string, permissions: McpPermissions) =>
     json<McpApp>(mcpAppPath(id), { method: "PATCH", body: JSON.stringify(permissions) }, daemon),
-  startMcpOAuth: (daemon: string, id: string, connectionId?: string) =>
-    json<{ id: string; url: string }>(`${mcpAppPath(id)}/oauth`, {
-      method: "POST", body: JSON.stringify({ callbackUrl: new URL("/api/plugins/oauth/callback", daemon).href, connectionId }),
-    }, daemon),
-  mcpOAuthStatus: (daemon: string, id: string, flow: string, signal: AbortSignal) =>
-    json<McpOAuthStatus>(`${mcpAppPath(id)}/oauth/${encodeURIComponent(flow)}`, { signal }, daemon),
   async removeMcpApp(daemon: string, id: string) {
     await request(mcpAppPath(id), { method: "DELETE" }, daemon);
   },
-  refreshMcpConnection: (daemon: string, app: string, connection: string) =>
-    json<McpApp>(`${mcpConnectionPath(app, connection)}/refresh`, { method: "POST" }, daemon),
   async removeMcpConnection(daemon: string, app: string, connection: string) {
     await request(mcpConnectionPath(app, connection), { method: "DELETE" }, daemon);
   },

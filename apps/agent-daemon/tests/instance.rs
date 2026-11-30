@@ -8,10 +8,6 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Child;
 
-#[cfg(target_os = "linux")]
-#[path = "instance/linear_tls.rs"]
-mod linear_tls;
-
 fn daemon(cwd: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_metheus-agent-daemon"));
     command
@@ -19,7 +15,6 @@ fn daemon(cwd: &Path) -> Command {
         .env_remove("OPENAI_API_KEY")
         .env_remove("OPENAI_BASE_URL")
         .env_remove("ANTHROPIC_BASE_URL")
-        .env_remove("METHEUS_MCP_LINEAR_FIXTURE_ORIGIN")
         .env_remove("OMARCHY_AGENT_RECALL_DOWNLOAD")
         .env_remove("OMARCHY_AGENT_RECALL_BUNDLE_DIR")
         .env_remove("OMARCHY_AGENT_RECALL_MODEL_DIR")
@@ -105,131 +100,26 @@ async fn listening(command: Command) -> (Child, String) {
 }
 
 fn failed(mut command: Command, diagnostic: &str) {
-    assert_failed(command.output().unwrap(), diagnostic);
-}
-
-fn assert_failed(output: Output, diagnostic: &str) {
+    let output = command.output().unwrap();
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(diagnostic), "{stderr}");
 }
 
-async fn linear_app(client: &Client, endpoint: &str, token: &str) -> Value {
-    let catalog: Vec<Value> = client
-        .get(format!("{endpoint}/settings/mcp"))
-        .bearer_auth(token)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    catalog
-        .into_iter()
-        .find(|entry| entry["official"]["serviceId"] == "linear")
-        .unwrap()
-}
-
-#[test]
-fn linear_staging_rejects_malformed_broker_origins_before_listening() {
-    let profile = tempfile::tempdir().unwrap();
-    let cwd = profile.path();
-    let root = cwd.join("instance");
-    assert!(init(&root, cwd).status.success());
-    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = occupied.local_addr().unwrap().port();
-    for origin in [
-        "http://127.0.0.1:8765",
-        "https://user:fixture-value@broker.invalid/",
-        "https://@broker.invalid/",
-        "https://broker.invalid/?",
-        "https://broker.invalid/#",
-        "https://broker.invalid/oauth",
-        "https://broker.invalid/oauth/..",
-        "https://broker.invalid\\",
-        "https://broker.invalid:",
-        "https:broker.invalid",
-        "https:///broker.invalid",
-        " https://broker.invalid",
-        "",
-    ] {
-        let origin = serde_json::to_string(origin).unwrap();
-        fs::write(
-            root.join("config.toml"),
-            format!("listen_port = {port}\nlinear_staging_broker_origin = {origin}\n"),
-        )
-        .unwrap();
-        failed(
-            start(&root, cwd),
-            "linear_staging_broker_origin_must_be_https_origin",
-        );
-    }
-}
-
 #[tokio::test]
-async fn linear_staging_is_available_only_on_the_configured_instance() {
-    let profile = tempfile::tempdir().unwrap();
-    let cwd = profile.path();
-    let root = cwd.join("instance");
-    assert!(init(&root, cwd).status.success());
-    let token = fs::read_to_string(root.join("secrets/settings-token")).unwrap();
-    let client = Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .unwrap();
-    for (config, staging) in [
-        ("listen_port = 0\n", false),
-        (
-            "listen_port = 0\nlinear_staging_broker_origin = \"https://broker.invalid:8443/\"\n",
-            true,
-        ),
-    ] {
-        fs::write(root.join("config.toml"), config).unwrap();
-        let (mut child, endpoint) = listening(start(&root, cwd)).await;
-        let linear = linear_app(&client, &endpoint, &token).await;
-        let official = &linear["official"];
-        assert_eq!(linear["endpoint"], "https://mcp.linear.app/mcp");
-        assert_eq!(linear["connectionCount"], 0);
-        assert!(!official.to_string().contains("broker.invalid"));
-        if staging {
-            assert_eq!(official["stagingValidation"], true);
-            assert!(official.get("setupReason").is_none());
-        } else {
-            assert!(official.get("stagingValidation").is_none());
-            assert!(official["setupReason"].is_string());
-        }
-        child.kill().await.unwrap();
-    }
-}
-
-#[cfg(debug_assertions)]
-#[tokio::test]
-async fn linear_staging_conflicts_with_the_debug_loopback_fixture() {
+async fn starts_with_a_retired_setting_in_existing_config() {
     let profile = tempfile::tempdir().unwrap();
     let cwd = profile.path();
     let root = cwd.join("instance");
     assert!(init(&root, cwd).status.success());
     fs::write(
         root.join("config.toml"),
-        "listen_port = 0\nlinear_staging_broker_origin = \"https://broker.invalid\"\n",
+        "listen_port = 0\nlinear_staging_broker_origin = \"http://retired.invalid\"\n",
     )
     .unwrap();
-    let mut command = start(&root, cwd);
-    command.env("METHEUS_MCP_LINEAR_FIXTURE_ORIGIN", "http://127.0.0.1:1");
-    let output = tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio::process::Command::from(command)
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_failed(output, "linear_staging_conflicts_with_debug_fixture");
+    let (mut child, _) = listening(start(&root, cwd)).await;
+    child.kill().await.unwrap();
 }
 
 async fn instance_id(client: &Client, endpoint: &str) -> String {

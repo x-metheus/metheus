@@ -4,7 +4,6 @@ on:
     paths:
       - 'apps/agent-daemon/**'
       - 'apps/metheus/**'
-      - 'apps/site/**'
       - 'crates/logging/**'
       - 'crates/daemon-instance/**'
       - 'tools/release/**'
@@ -36,12 +35,9 @@ jobs:
       - run: cargo test --locked -p metheus-agent-daemon --test conversation --test instance --test logging
   tooling:
     runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        directory: [apps/site, tools/release]
     defaults:
       run:
-        working-directory: ${{ matrix.directory }}
+        working-directory: tools/release
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v3

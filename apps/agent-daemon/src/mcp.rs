@@ -29,8 +29,8 @@ use crate::store::{Store, ToolDestination, ToolInput, ToolProgress, ToolRetry, T
 
 pub(crate) use http::Definition;
 use http::{Error as HttpError, Session, Sessions};
-pub(crate) use official::{CALLBACK, Callback, FlowStatus, Identity, Start};
-use official::{CatalogEntry, CatalogInfo, Grant, Official, RefreshError};
+pub(crate) use official::Identity;
+use official::{CatalogEntry, CatalogInfo, Official};
 
 pub(crate) const CALL: &str = "mcp_call";
 const LIST: &str = "mcp_list";
@@ -114,8 +114,6 @@ pub(crate) struct Metadata {
     pub(crate) tools: Vec<Definition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) retry_scope_start: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) oauth_broker: Option<String>,
     /// Official app routing scopes that remain recognizable after removal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) removed_identities: Vec<Identity>,
@@ -132,7 +130,6 @@ impl Metadata {
             status,
             tools: Vec::new(),
             retry_scope_start: None,
-            oauth_broker: None,
             removed_identities: Vec::new(),
         }
     }
@@ -228,7 +225,6 @@ fn endpoint(input: &str) -> Option<String> {
 pub(crate) enum SettingsError {
     Invalid(&'static str),
     Storage,
-    Unavailable(&'static str),
     Missing,
 }
 
@@ -317,11 +313,7 @@ struct ReviewedRead {
 }
 
 impl Registry {
-    pub(crate) fn new(
-        store: Store,
-        reads: Vec<McpReadTool>,
-        linear_staging_broker_origin: Option<String>,
-    ) -> Result<Self> {
+    pub(crate) fn new(store: Store, reads: Vec<McpReadTool>) -> Result<Self> {
         let reads = reads
             .into_iter()
             .map(|read| {
@@ -346,7 +338,7 @@ impl Registry {
             store,
             sessions: Sessions::default(),
             reads,
-            official: Official::load(linear_staging_broker_origin)?,
+            official: Official::load()?,
         })))
     }
 
@@ -458,37 +450,12 @@ impl Registry {
         Ok(self.official_summary(app, permissions, connections))
     }
 
-    async fn official_connection(
-        &self,
-        app: Uuid,
-        connection: Uuid,
-    ) -> Result<Entry, SettingsError> {
-        self.0
-            .store
-            .mcp_entry(connection)
-            .await?
-            .filter(|entry| entry.belongs_to(app))
-            .ok_or(SettingsError::Missing)
-    }
-
-    pub(crate) async fn refresh_official_connection(
-        &self,
-        app: Uuid,
-        connection: Uuid,
-    ) -> Result<AppDetail, SettingsError> {
-        let service = self.0.official.app(app).ok_or(SettingsError::Missing)?;
-        let entry = self.official_connection(app, connection).await?;
-        self.discover(&entry).await?.ok_or(SettingsError::Missing)?;
-        self.official_detail(service).await
-    }
-
     pub(crate) async fn remove_official_connection(
         &self,
         app: Uuid,
         connection: Uuid,
     ) -> Result<(), SettingsError> {
         let service = self.0.official.app(app).ok_or(SettingsError::Missing)?;
-        let _operation = self.0.official.lock_connection(connection).await;
         let old = self
             .0
             .store
@@ -523,19 +490,6 @@ impl Registry {
             .collect()
     }
 
-    fn official_status(&self, entry: &Entry) -> Status {
-        let official = &self.0.official;
-        match (
-            entry.official_app().and_then(|id| official.app(id)),
-            &official.linear,
-        ) {
-            (Some(app), Some(linear)) if linear.matches_connection(entry, app) => {
-                entry.metadata.status
-            }
-            _ => Status::AuthorizationRequired,
-        }
-    }
-
     fn official_summary(
         &self,
         app: &CatalogEntry,
@@ -543,7 +497,7 @@ impl Registry {
         entries: Vec<Entry>,
     ) -> AppDetail {
         let mut detail = self.summary(app.default_entry());
-        detail.official = Some(app.info(self.0.official.linear.as_ref()));
+        detail.official = Some(app.info());
         if let Some((read, write)) = permissions {
             detail.configuration.read_permission = read;
             detail.configuration.write_permission = write;
@@ -553,7 +507,7 @@ impl Registry {
             .filter(|entry| entry.belongs_to(app.id))
             .map(|entry| ConnectionDetail {
                 id: entry.binding.connection,
-                status: self.official_status(&entry),
+                status: Status::AuthorizationRequired,
                 tools: self.tool_summaries(&entry.configuration.endpoint, entry.metadata.tools),
                 account: entry.configuration.account,
                 identity: entry.configuration.identity,
@@ -594,28 +548,7 @@ impl Registry {
         &self,
         entry: &Entry,
     ) -> Result<Option<(Entry, Option<Arc<Session>>, Option<Secret>)>> {
-        let binding = entry.binding;
-        if entry.official_app().is_none() {
-            return self.discover_current(binding).await;
-        }
-        // After a rotating refresh starts, save its replacement even if the caller goes away.
-        let registry = self.clone();
-        tokio::spawn(async move {
-            let _operation = registry
-                .0
-                .official
-                .lock_connection(binding.connection)
-                .await;
-            registry.discover_current(binding).await
-        })
-        .await?
-    }
-
-    async fn discover_current(
-        &self,
-        expected: Binding,
-    ) -> Result<Option<(Entry, Option<Arc<Session>>, Option<Secret>)>> {
-        let official = &self.0.official;
+        let expected = entry.binding;
         let Some((entry, sealed)) = self.0.store.mcp_snapshot(expected.connection).await? else {
             return Ok(None);
         };
@@ -626,18 +559,8 @@ impl Registry {
         if entry.configuration.authentication != Authentication::None && sealed.is_none() {
             return Ok(Some((entry, None, None)));
         }
-        let (discovered, credential) = if let Some(app) = entry.official_app() {
-            match (official.app(app), &official.linear, sealed) {
-                (Some(app), Some(linear), Some(sealed)) => {
-                    let grant = Grant::open(&sealed)?;
-                    if linear.accepts(&grant, &entry.configuration.endpoint, app) {
-                        self.discover_oauth(&entry, linear, grant).await?
-                    } else {
-                        (Err(HttpError::Authorization), None)
-                    }
-                }
-                _ => (Err(HttpError::Authorization), None),
-            }
+        let (discovered, credential) = if entry.configuration.authentication == Authentication::OAuth {
+            (Err(HttpError::Authorization), None)
         } else {
             (
                 self.fetch_tools(&entry, sealed.as_ref().map(Secret::expose))
@@ -656,47 +579,6 @@ impl Registry {
                 .discard(binding.connection, binding.connection_revision);
         }
         Ok(refreshed.map(|entry| (entry, session, credential)))
-    }
-
-    async fn discover_oauth(
-        &self,
-        entry: &Entry,
-        linear: &official::Linear,
-        grant: Grant,
-    ) -> Result<(ToolDiscovery, Option<Secret>)> {
-        if !grant.expired() && entry.metadata.status != Status::AuthorizationRequired {
-            let found = self.fetch_tools(entry, Some(grant.access())).await;
-            if !matches!(found, Err(HttpError::Authorization)) {
-                return Ok((found, Some(grant.into_access())));
-            }
-        }
-        let binding = entry.binding;
-        self.0
-            .sessions
-            .discard(binding.connection, binding.connection_revision);
-        match linear.refresh(&grant).await {
-            Ok(replacement) => {
-                let Some(identity) = &entry.configuration.identity else {
-                    return Ok((Err(HttpError::Authorization), None));
-                };
-                if !linear.verify_refresh(&replacement, identity).await {
-                    return Ok((Err(HttpError::Authorization), None));
-                }
-                self.0
-                    .store
-                    .rotate_mcp_credential(binding, replacement.seal()?)
-                    .await?;
-                let found = self.fetch_tools(entry, Some(replacement.access())).await;
-                Ok((found, Some(replacement.into_access())))
-            }
-            Err(error) => Ok((
-                Err(match error {
-                    RefreshError::Invalid => HttpError::Authorization,
-                    RefreshError::Unavailable => HttpError::Unavailable,
-                }),
-                None,
-            )),
-        }
     }
 
     async fn fetch_tools(&self, entry: &Entry, credential: Option<&str>) -> ToolDiscovery {
@@ -773,7 +655,7 @@ impl Registry {
             "status": entry.metadata.status});
         if entry.official_app().is_some() {
             result["connection"] = json!(entry.binding.connection);
-            result["status"] = json!(self.official_status(entry));
+            result["status"] = json!(Status::AuthorizationRequired);
         }
         result
     }
@@ -863,7 +745,7 @@ impl Registry {
                 && match account {
                     Some(account) => entry.matches_account(account),
                     None if use_named => named_in_request(entry),
-                    None => self.official_status(entry) == Status::Connected,
+                    None => false,
                 }
         });
         let entry = match (candidates.next(), candidates.next()) {
@@ -1118,11 +1000,6 @@ impl Registry {
             error @ (HttpError::Authorization | HttpError::ResponseLost | HttpError::Unavailable),
         ) = &result
         {
-            let _operation = if entry.official_app().is_some() {
-                Some(self.0.official.lock_connection(binding.connection).await)
-            } else {
-                None
-            };
             if self.0.sessions.discard_current(
                 binding.connection,
                 binding.connection_revision,
@@ -1219,7 +1096,7 @@ impl Registry {
             .await?
             .filter(|entry| {
                 if let Some(app) = entry.official_app() {
-                    entry.belongs_to(app)
+                    self.0.official.app(app).is_some() && entry.belongs_to(app)
                 } else {
                     entry.configuration.authentication != Authentication::OAuth
                         && (entry.retry_scope_start()..=entry.binding.connection_revision)

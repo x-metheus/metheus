@@ -52,24 +52,6 @@ The App writes `metheus.log` and its managed Agent Daemon writes `agent-daemon.l
 
 Each log rotates at 5 MiB and keeps three numbered archives. The App also logs to stderr. A standalone Agent Daemon sends diagnostics to stderr and prints its `LISTENING` readiness line on stdout. A managed daemon uses the stderr stream inherited from the App when its log file is unavailable. The default level is `INFO`. Set `RUST_LOG=debug` or `RUST_LOG=metheus_agent_daemon=trace` to increase first-party verbosity.
 
-### Public site
-
-The public site lives in `apps/site`. It uses Vite, TypeScript, and CSS. The pixel artwork, themes, and fonts carry their upstream attribution and licenses. [Website credits](apps/site/public/UPSTREAM-NOTICE.txt)
-
-```bash
-cd apps/site
-bun install --frozen-lockfile
-bun run dev   # http://127.0.0.1:7330
-bun run build # dist
-```
-
-For Vercel, import the repository and set **Root Directory** to `apps/site`.
-The site has its own Bun lockfile and publisher contract. `apps/site/vercel.json`
-sets the pinned Bun install and build commands, static output directory, and
-response headers. Deployment requires a signed-in Vercel account.
-For a custom domain, set `SITE_URL` to its HTTPS origin for canonical URLs.
-Vite previews the public pages. The publisher endpoints run on Vercel.
-
 ## Releases
 
 The tag-triggered [release workflow](.github/workflows/app-release.yml) builds desktop installers, signed updater artifacts, and standalone daemon archives. See the [Linux](tools/release/linux-app/README.md), [macOS](tools/release/macos-app/README.md), and [Windows](tools/release/windows-app/README.md) guides for manual workflows and native packaging commands.

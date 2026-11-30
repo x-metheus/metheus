@@ -36,20 +36,16 @@ fn an_unselected_or_disabled_local_launch_leaves_an_empty_root_alone() {
 }
 
 #[test]
-fn local_launch_rejects_an_invalid_linear_staging_origin() {
+fn local_launch_rejects_an_unknown_config_setting() {
     let fixture = tempfile::tempdir().unwrap();
     let directory = fixture.path().join("instance");
     let daemon = launcher(fixture.path(), &directory);
     daemon.root().unwrap().initialize(|_| Ok(())).unwrap();
-    fs::write(
-        directory.join("config.toml"),
-        "linear_staging_broker_origin = \"http://127.0.0.1\"\n",
-    )
-    .unwrap();
+    fs::write(directory.join("config.toml"), "unknown_setting = true\n").unwrap();
     assert!(daemon
         .start_if_needed(true)
         .unwrap_err()
-        .contains("linear_staging_broker_origin_must_be_https_origin"));
+        .contains("instance_config_invalid_toml"));
     assert!(daemon.child.lock().unwrap().is_none());
 }
 
@@ -211,7 +207,7 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
     fs::write(
         directory.join("config.toml"),
         format!(
-            "listen_port = {port}\nworkspace = {}\nhost_tools_enabled = true\nlinear_staging_broker_origin = \"https://broker.invalid\"\n",
+            "listen_port = {port}\nworkspace = {}\nhost_tools_enabled = true\n",
             serde_json::to_string(&workspace).unwrap()
         ),
     )
@@ -288,12 +284,9 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
             )
             .await
             .unwrap();
-        let official = &catalog
+        assert!(catalog
             .iter()
-            .find(|app| app["official"]["serviceId"] == "linear")
-            .unwrap()["official"];
-        assert_eq!(official["stagingValidation"], true);
-        assert!(official.get("setupReason").is_none());
+            .any(|app| app["official"]["setupReason"].is_string()));
 
         let mut child = owner.0.child.lock().unwrap().take().unwrap();
         child.kill().unwrap();

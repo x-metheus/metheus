@@ -122,8 +122,7 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
   const [id, setId] = useState(initialId);
   const [editing, setEditing] = useState(id === undefined);
   const [removal, setRemoval] = useState<string>();
-  const [pending, setPending] = useState<"save" | "remove" | "oauth" | "refresh">();
-  const [flow, setFlow] = useState<string>();
+  const [pending, setPending] = useState<"save" | "remove">();
   const [error, setError] = useState("");
   const detail = useQuery<McpApp>({
     queryKey: [...listKey, id],
@@ -142,35 +141,6 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
     refetchOnReconnect: false,
   });
   const app = detail.data;
-  const oauth = useQuery({
-    queryKey: [...listKey, id, "oauth", flow],
-    queryFn: id === undefined || flow === undefined ? skipToken : async ({ signal }) => {
-      const status = await agentDaemon.mcpOAuthStatus(baseUrl, id, flow, signal);
-      if (status.status === "connected") await client.invalidateQueries({ queryKey: [...listKey, id], exact: true });
-      return status;
-    },
-    staleTime: Infinity,
-    retry: false,
-    refetchInterval: query => !query.state.error && (query.state.data?.status ?? "pending") === "pending" ? 1500 : false,
-    refetchIntervalInBackground: true,
-  });
-  const awaitingOAuth = !!flow && !oauth.isError && (oauth.data?.status ?? "pending") === "pending";
-
-  async function authorize(connection?: string) {
-    if (id === undefined || pending) return;
-    setPending("oauth");
-    setError("");
-    setFlow(undefined);
-    try {
-      const started = await agentDaemon.startMcpOAuth(baseUrl, id, connection);
-      await getShell().browser.open(started.url);
-      setFlow(started.id);
-    } catch (error) {
-      setError(error instanceof DaemonError ? error.message : "Could not open the Linear authorization page.");
-    } finally {
-      setPending(undefined);
-    }
-  }
 
   async function save(update: McpAppUpdate) {
     if (pending) return;
@@ -188,22 +158,6 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
       setEditing(false);
     } catch (error) {
       setError(error instanceof DaemonError ? error.message : "Could not save the app.");
-    } finally {
-      setPending(undefined);
-    }
-  }
-
-  async function refresh(connection: string) {
-    if (pending || id === undefined) return;
-    setPending("refresh");
-    setError("");
-    try {
-      const loaded = await agentDaemon.refreshMcpConnection(baseUrl, id, connection);
-      await client.cancelQueries({ queryKey: listKey });
-      client.setQueryData<McpApp[]>(listKey, apps => apps?.map(app => app.id === id ? loaded : app));
-      client.setQueryData([...listKey, id], loaded);
-    } catch (error) {
-      setError(error instanceof DaemonError ? error.message : "Could not refresh this connection.");
     } finally {
       setPending(undefined);
     }
@@ -290,12 +244,6 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
                 <McpStatus app={connection} />
               </div>
               <div className="flex flex-wrap gap-2" aria-label={`Manage ${connection.account}`} role="group">
-                {!app.official?.setupReason && <>
-                  <Button variant="outline" size="sm" disabled={detail.isFetching || !!pending} onClick={() => void refresh(connection.id)}>
-                    <RefreshCwIcon data-icon="inline-start" /> Refresh
-                  </Button>
-                  <Button variant="outline" size="sm" disabled={detail.isFetching || !!pending || awaitingOAuth} onClick={() => void authorize(connection.id)}>Reconnect</Button>
-                </>}
                 {removalDialog(connection, connection.id)}
               </div>
               <McpTools tools={connection.tools} />
@@ -304,23 +252,13 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
             <EmptyHeader><EmptyDescription>No connections yet.</EmptyDescription></EmptyHeader>
           </Empty>}
         </section>}
-        {pending === "refresh" && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Spinner /> Refreshing connection…
-        </p>}
-        {awaitingOAuth && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Spinner /> Complete authorization in your browser.
-        </p>}
-        {!removal && (error || oauth.data?.status === "failed" || oauth.isError) && <McpError message={error || (oauth.data?.status === "failed" ? oauth.data.message
-          : oauth.error instanceof DaemonError ? oauth.error.message : "Could not check authorization status. Refresh the connection.")} />}
+        {!removal && error && <McpError message={error} />}
         <DialogFooter>
           {app && !app.official && <Button variant="outline" size="sm" disabled={detail.isFetching || !!pending} onClick={() => void detail.refetch()}>
             <RefreshCwIcon data-icon="inline-start" /> Refresh connection
           </Button>}
           {app && <>
             <Button variant={app.official ? "outline" : "default"} size="sm" disabled={detail.isFetching || !!pending} onClick={() => setEditing(true)}>{app.official ? "Edit permissions" : "Edit"}</Button>
-            {app.official && !app.official.setupReason && <Button size="sm" disabled={detail.isFetching || !!pending || awaitingOAuth} onClick={() => void authorize()}>
-              {pending === "oauth" ? <Spinner data-icon="inline-start" /> : <PlusIcon data-icon="inline-start" />} Add connection
-            </Button>}
             {!app.official && removalDialog(app)}
           </>}
         </DialogFooter>
@@ -339,9 +277,6 @@ function McpError({ message }: { message: string }) {
 }
 
 function McpAppDetails({ app, openSource }: { app: McpApp; openSource: () => Promise<void> }) {
-  const authorizationNotice = app.official?.setupReason ?? (app.official?.stagingValidation
-    ? "Linear authorization is enabled for staging validation. Production support is pending verification."
-    : undefined);
   return <div className="flex min-w-0 flex-col gap-4">
     {app.description && <p className="wrap-anywhere">{app.description}</p>}
     {app.official && <a href={app.official.documentationUrl} className="self-start underline underline-offset-4"
@@ -352,7 +287,7 @@ function McpAppDetails({ app, openSource }: { app: McpApp; openSource: () => Pro
       {!app.official && <><dt className="text-muted-foreground">Account</dt><dd className="wrap-anywhere">{app.account ?? "None specified"}</dd></>}
       <dt className="text-muted-foreground">Authentication</dt><dd>{app.authentication === "oauth" ? "OAuth" : app.authentication === "none" ? "None" : app.hasCredential ? "Bearer token saved" : "Bearer token missing"}</dd>
     </dl>
-    {authorizationNotice && <Alert><CircleAlertIcon /><AlertDescription>{authorizationNotice}</AlertDescription></Alert>}
+    {app.official?.setupReason && <Alert><CircleAlertIcon /><AlertDescription>{app.official.setupReason}</AlertDescription></Alert>}
     {!app.official && app.status === "authorization_required" && <Alert><CircleAlertIcon /><AlertDescription>
       Edit this connection to supply a bearer token for this endpoint and account.
     </AlertDescription></Alert>}
