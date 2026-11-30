@@ -1,9 +1,12 @@
 //! Bounded, model-free observations for Scheduled Task Prechecks.
 
+mod script;
+
 use std::fmt::Write;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
@@ -12,6 +15,7 @@ use cap_std::fs::{Dir, OpenOptions};
 use ring::digest::{SHA256, digest};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::sync::Semaphore;
 use tokio::task::AbortHandle;
 use uuid::Uuid;
@@ -40,6 +44,18 @@ pub(crate) enum Definition {
         /// Optional initial SHA-256 (64 lowercase hex characters). With no baseline, the first read is a finding.
         expected_sha256: Option<String>,
     },
+    Script(Box<Script>),
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Script {
+    /// One to four regular workspace files of up to 64 KiB each.
+    inputs: Vec<script::Input>,
+    /// A JSON-encoded expression that returns the observation to compare between Runs.
+    expression: String,
+    /// An optional initial observation encoded as JSON. Without it the first observation is a finding.
+    expected_json: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -54,6 +70,12 @@ pub(crate) enum Finding {
         previous_sha256: Option<String>,
         current_sha256: String,
     },
+    Script {
+        paths: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        previous: Option<Value>,
+        current: Value,
+    },
 }
 
 impl Definition {
@@ -63,17 +85,7 @@ impl Definition {
                 path,
                 expected_sha256,
             } => {
-                if path.len() > 1024
-                    || path.contains(['\\', ':'])
-                    || path.chars().any(char::is_control)
-                    || path
-                        .split('/')
-                        .any(|part| part.is_empty() || matches!(part, "." | ".."))
-                {
-                    return Err(
-                        "Use a relative file path inside the Agent Workspace, with no parent or current directory components.",
-                    );
-                }
+                validate_path(path)?;
                 if expected_sha256.as_ref().is_some_and(|digest| {
                     digest.len() != 64
                         || !digest
@@ -83,31 +95,96 @@ impl Definition {
                     return Err("expectedSha256 must contain 64 lowercase hexadecimal characters.");
                 }
             }
+            Self::Script(script) => {
+                let inputs = &script.inputs;
+                if inputs.is_empty() || inputs.len() > script::MAX_INPUTS {
+                    return Err("A Precheck script needs one to four inputs.");
+                }
+                for input in inputs {
+                    validate_path(&input.path)?;
+                }
+                script::Expression::compile(&script.expression, inputs)?;
+                self.initial_value()?;
+            }
         }
         Ok(())
     }
 
-    pub(crate) fn path(&self) -> &str {
-        match self {
-            Self::FileSha256 { path, .. } => path,
-        }
-    }
-
-    pub(crate) fn initial_value(&self) -> Option<&str> {
+    pub(crate) fn initial_value(&self) -> Result<Option<String>, &'static str> {
         match self {
             Self::FileSha256 {
                 expected_sha256, ..
-            } => expected_sha256.as_deref(),
+            } => Ok(expected_sha256.clone()),
+            Self::Script(script) => script
+                .expected_json
+                .as_deref()
+                .map(script::baseline)
+                .transpose(),
         }
     }
 
-    pub(crate) fn finding(&self, previous: Option<String>, current: String) -> Finding {
-        match self {
+    pub(crate) fn finding(
+        &self,
+        previous: Option<String>,
+        current: String,
+    ) -> serde_json::Result<Finding> {
+        Ok(match self {
             Self::FileSha256 { path, .. } => Finding::FileSha256 {
                 path: path.clone(),
                 previous_sha256: previous,
                 current_sha256: current,
             },
+            Self::Script(script) => Finding::Script {
+                paths: script
+                    .inputs
+                    .iter()
+                    .map(|input| input.path.clone())
+                    .collect(),
+                previous: previous.as_deref().map(serde_json::from_str).transpose()?,
+                current: serde_json::from_str(&current)?,
+            },
+        })
+    }
+
+    fn operation(&self) -> String {
+        match self {
+            Self::FileSha256 { path, .. } => format!("Read {path} to compare its SHA-256."),
+            Self::Script(script) => {
+                let paths: Vec<_> = script
+                    .inputs
+                    .iter()
+                    .map(|input| input.path.as_str())
+                    .collect();
+                format!("Read {paths:?} and pass the script's changed observation to the Bot.")
+            }
+        }
+    }
+
+    fn observe_files(&self, workspace: &Path, cancelled: &AtomicBool) -> Observation {
+        let read = |path: &str, limit| {
+            if cancelled.load(Ordering::Relaxed) {
+                return Err("The Precheck stopped before completing its reads.");
+            }
+            read_file(workspace, path, limit)
+        };
+        match self {
+            Self::FileSha256 { path, .. } => {
+                let content = read(path, MAX_BYTES)?;
+                let mut hex = String::with_capacity(64);
+                for byte in digest(&SHA256, &content).as_ref() {
+                    write!(hex, "{byte:02x}").expect("writing to a String cannot fail");
+                }
+                Ok(hex)
+            }
+            Self::Script(script) => {
+                let expression = script::Expression::compile(&script.expression, &script.inputs)?;
+                let values: Vec<_> = script
+                    .inputs
+                    .iter()
+                    .map(|input| input.decode(read(&input.path, script::MAX_INPUT_BYTES)?))
+                    .collect::<Result<_, _>>()?;
+                expression.observe(&values)
+            }
         }
     }
 
@@ -136,7 +213,7 @@ impl Definition {
                 bot_name,
                 target: "Agent Daemon workspace".to_owned(),
                 tool: "Scheduled Task Precheck".to_owned(),
-                operation: format!("Read {} to compare its SHA-256.", self.path()),
+                operation: self.operation(),
                 status: Status::Pending,
                 reason:
                     "A model-free Precheck needs approval under the current Bot Approval Rules."
@@ -158,9 +235,7 @@ impl Definition {
             {
                 return Err("The Precheck read was denied or its approval expired.");
             }
-            match self {
-                Self::FileSha256 { path, .. } => read_file(workspace, path, permit).await,
-            }
+            observe_files(workspace, self, permit).await
         })
         .await
         .map_err(|_| "The Agent Workspace file read timed out.")?
@@ -174,29 +249,54 @@ async fn read_permit() -> tokio::sync::SemaphorePermit<'static> {
         .expect("the Precheck read semaphore stays open")
 }
 
-async fn read_file(
+async fn observe_files(
     workspace: PathBuf,
-    path: String,
+    definition: Definition,
     permit: tokio::sync::SemaphorePermit<'static>,
 ) -> Observation {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let worker_cancelled = cancelled.clone();
     let read = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        fingerprint(&workspace, &path)
+        definition.observe_files(&workspace, &worker_cancelled)
     });
-    let _abort_queued_read = AbortQueuedRead(read.abort_handle());
+    let _read_guard = ReadGuard {
+        queued: read.abort_handle(),
+        cancelled,
+    };
     read.await
         .map_err(|_| "The Agent Workspace file read could not complete.")?
 }
 
-struct AbortQueuedRead(AbortHandle);
+struct ReadGuard {
+    queued: AbortHandle,
+    cancelled: Arc<AtomicBool>,
+}
 
-impl Drop for AbortQueuedRead {
+impl Drop for ReadGuard {
     fn drop(&mut self) {
-        self.0.abort();
+        // In-flight filesystem calls can finish, but a stopped worker can skip subsequent inputs.
+        self.cancelled.store(true, Ordering::Relaxed);
+        self.queued.abort();
     }
 }
 
-fn fingerprint(workspace: &Path, path: &str) -> Result<String, &'static str> {
+fn validate_path(path: &str) -> Result<(), &'static str> {
+    if path.len() > 1024
+        || path.contains(['\\', ':'])
+        || path.chars().any(char::is_control)
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || matches!(part, "." | ".."))
+    {
+        return Err(
+            "Use a relative file path inside the Agent Workspace, with no parent or current directory components.",
+        );
+    }
+    Ok(())
+}
+
+fn read_file(workspace: &Path, path: &str, limit: u64) -> Result<Vec<u8>, &'static str> {
     let mut directory = open_workspace(workspace)?;
     let file_error =
         "The Precheck needs a readable regular file without symlinks in the Agent Workspace.";
@@ -225,17 +325,17 @@ fn fingerprint(workspace: &Path, path: &str) -> Result<String, &'static str> {
     if !file.metadata().map_err(|_| file_error)?.is_file() {
         return Err(file_error);
     }
-    let mut reader = file.take(MAX_BYTES + 1);
+    let mut reader = file.take(limit + 1);
     let mut content = Vec::new();
     reader.read_to_end(&mut content).map_err(|_| file_error)?;
     if reader.limit() == 0 {
-        return Err("The Precheck file exceeds the 1 MiB limit.");
+        return Err(if limit == MAX_BYTES {
+            "The Precheck file exceeds the 1 MiB limit."
+        } else {
+            "A Precheck script input exceeds the 64 KiB limit."
+        });
     }
-    let mut hex = String::with_capacity(64);
-    for byte in digest(&SHA256, &content).as_ref() {
-        write!(hex, "{byte:02x}").expect("writing to a String cannot fail");
-    }
-    Ok(hex)
+    Ok(content)
 }
 
 fn open_workspace(workspace: &Path) -> Result<Dir, &'static str> {
@@ -262,18 +362,20 @@ fn open_workspace(workspace: &Path) -> Result<Dir, &'static str> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-
     use std::path::PathBuf;
+    use std::sync::atomic::AtomicBool;
 
-    use super::{Definition, MAX_BYTES, Observation, read_file, read_permit};
+    use serde_json::json;
+
+    use super::{Definition, MAX_BYTES, Observation, observe_files, read_permit, script};
 
     async fn check(workspace: PathBuf, path: &str) -> Observation {
-        Definition::FileSha256 {
+        let definition = Definition::FileSha256 {
             path: path.to_owned(),
             expected_sha256: None,
-        }
-        .validate()?;
-        read_file(workspace, path.to_owned(), read_permit().await).await
+        };
+        definition.validate()?;
+        observe_files(workspace, definition, read_permit().await).await
     }
 
     #[tokio::test]
@@ -298,6 +400,51 @@ mod tests {
             check(workspace, "data/version.txt").await,
             Err("The Precheck file exceeds the 1 MiB limit.")
         );
+    }
+
+    #[test]
+    fn script_workspace_reads_are_bounded_and_validate_the_input_format() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().canonicalize().unwrap();
+        let file = workspace.join("status.json");
+        let definition = json!({
+            "kind": "script",
+            "inputs": [{"path": "status.json", "format": "json"}],
+            "expression": r#"{"op":"input","source":0,"pointer":"/state"}"#,
+        });
+        let check: Definition = serde_json::from_value(definition.clone()).unwrap();
+        check.validate().unwrap();
+        assert_eq!(
+            check.observe_files(&workspace, &AtomicBool::new(true)),
+            Err("The Precheck stopped before completing its reads.")
+        );
+        let cancelled = AtomicBool::new(false);
+        fs::write(&file, b"invalid JSON").unwrap();
+        assert_eq!(
+            check.observe_files(&workspace, &cancelled),
+            Err("A Precheck input is not valid JSON.")
+        );
+        fs::OpenOptions::new()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_len(script::MAX_INPUT_BYTES + 1)
+            .unwrap();
+        assert_eq!(
+            check.observe_files(&workspace, &cancelled),
+            Err("A Precheck script input exceeds the 64 KiB limit.")
+        );
+
+        for path in [
+            "../other.json",
+            "/outside.json",
+            "https://example.com/status.json",
+        ] {
+            let mut invalid = definition.clone();
+            invalid["inputs"][0]["path"] = json!(path);
+            let invalid: Definition = serde_json::from_value(invalid).unwrap();
+            assert!(invalid.validate().is_err(), "{path}");
+        }
     }
 
     #[cfg(unix)]

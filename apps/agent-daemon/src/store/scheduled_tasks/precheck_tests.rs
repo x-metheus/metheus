@@ -122,6 +122,103 @@ fn file_check() -> Value {
     json!({"kind":"file_sha256", "path":"version.txt", "expectedSha256": INITIAL})
 }
 
+fn version_script() -> Value {
+    json!({
+        "kind": "script",
+        "inputs": [
+            {"path": "release.json", "format": "json"},
+            {"path": "channel.txt", "format": "text"},
+        ],
+        "expression": json!({
+            "op": "if",
+            "condition": {
+                "op": "eq",
+                "left": {"op": "trim", "value": {"op": "input", "source": 1}},
+                "right": {"op": "literal", "value": "stable"},
+            },
+            "then": {"op": "object", "fields": {
+                "version": {"op": "input", "source": 0, "pointer": "/version"},
+                "channel": {"op": "literal", "value": "stable"},
+            }},
+            "otherwise": {"op": "literal", "value": null},
+        }).to_string(),
+        "expectedJson": r#"{ "version": "1.0", "channel": "stable" }"#,
+    })
+}
+
+#[test]
+fn scheduling_tool_schema_exposes_script_and_legacy_prechecks() {
+    let schema = rig_core::tool::args_schema::<super::Arguments>();
+    let variants = schema["properties"]["precheck"]["oneOf"]
+        .as_array()
+        .unwrap();
+    let fields = |kind| {
+        &variants
+            .iter()
+            .find(|variant| variant["properties"]["kind"]["const"] == kind)
+            .unwrap()["properties"]
+    };
+    assert_eq!(fields("script")["expression"]["type"], "string");
+    assert_eq!(
+        fields("script")["inputs"]["items"]["properties"]["path"]["type"],
+        "string"
+    );
+    assert_eq!(fields("file_sha256")["expectedSha256"]["type"], "string");
+}
+
+#[tokio::test]
+async fn script_tracks_selected_fields_and_passes_structured_changes_to_action() {
+    let fixture = Fixture::new().await;
+    let plan = fixture.plan(recurring(), version_script()).await;
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().canonicalize().unwrap();
+    std::fs::write(path.join("channel.txt"), "stable\n").unwrap();
+    let release = path.join("release.json");
+    let mut next = plan;
+    for (version, metadata) in [("1.0", "original"), ("1.0", "edited"), ("1.1", "edited")] {
+        std::fs::write(
+            &release,
+            json!({"version": version, "metadata": metadata}).to_string(),
+        )
+        .unwrap();
+        let run = fixture.start(&next).await;
+        let Stage::Precheck(check) = run.stage else {
+            panic!("expected the scheduled script");
+        };
+        let observation = check
+            .observe(&fixture.store, fixture.bot, run.id, Some(path.clone()))
+            .await;
+        assert!(observation.is_ok(), "{observation:?}");
+        let completed = fixture
+            .store
+            .complete_precheck(run.id, observation, History::Live)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!completed.published);
+        if version == "1.0" {
+            assert!(completed.action.is_none());
+            assert!(fixture.messages().await.is_empty());
+            next = fixture.plans().await.pop().unwrap();
+            continue;
+        }
+        let action = completed.action.unwrap();
+        assert_eq!(action.id, run.id);
+        let Stage::Action(action) = action.stage else {
+            panic!("expected Action with the changed version");
+        };
+        assert_eq!(
+            serde_json::to_value(action.finding).unwrap(),
+            json!({
+                "kind": "script",
+                "paths": ["release.json", "channel.txt"],
+                "previous": {"version": "1.0", "channel": "stable"},
+                "current": {"version": "1.1", "channel": "stable"},
+            })
+        );
+    }
+}
+
 #[tokio::test]
 async fn time_trigger_admits_a_precheck_without_a_provider() {
     let fixture = Fixture::new().await;
@@ -355,8 +452,30 @@ async fn cancellation_revokes_action_eligibility_before_rig_dispatch() {
 
 #[tokio::test]
 async fn confirmed_retry_runs_the_original_precheck_after_one_time_removal_and_restart() {
+    assert_finding(retry_removed_task(file_check(), &[("version.txt", "B")]).await);
+}
+
+#[tokio::test]
+async fn confirmed_retry_restores_the_script_and_its_baseline() {
+    let stage = retry_removed_task(
+        version_script(),
+        &[
+            ("release.json", r#"{"version":"1.1"}"#),
+            ("channel.txt", "stable"),
+        ],
+    )
+    .await;
+    let Stage::Action(action) = stage else {
+        panic!("expected Action from the retried script");
+    };
+    let finding = serde_json::to_value(action.finding).unwrap();
+    assert_eq!(finding["previous"]["version"], "1.0");
+    assert_eq!(finding["current"]["version"], "1.1");
+}
+
+async fn retry_removed_task(definition: Value, inputs: &[(&str, &str)]) -> Stage {
     let mut fixture = Fixture::new().await;
-    let plan = fixture.plan(once(), file_check()).await;
+    let plan = fixture.plan(once(), definition.clone()).await;
     let failed = fixture.start(&plan).await;
     let Stage::Precheck(first_check) = failed.stage else {
         panic!("expected the initial Precheck");
@@ -392,12 +511,14 @@ async fn confirmed_retry_runs_the_original_precheck_after_one_time_removal_and_r
     let Stage::Precheck(check) = retry.stage else {
         panic!("retry skipped Precheck")
     };
-    assert_eq!(check.path(), "version.txt");
+    assert_eq!(serde_json::to_value(&check).unwrap(), definition);
     assert!(matches!(
         fixture.confirm(offer).await,
         ToolConfirmation::Unavailable
     ));
-    std::fs::write(path.join("version.txt"), b"B").unwrap();
+    for (name, content) in inputs {
+        std::fs::write(path.join(name), content).unwrap();
+    }
     let observation = check
         .observe(&fixture.store, fixture.bot, retry.id, Some(path))
         .await;
@@ -410,7 +531,6 @@ async fn confirmed_retry_runs_the_original_precheck_after_one_time_removal_and_r
         .action
         .unwrap();
     assert_eq!(action.id, retry.id);
-    assert_finding(action.stage);
     assert!(
         fixture
             .store
@@ -424,21 +544,21 @@ async fn confirmed_retry_runs_the_original_precheck_after_one_time_removal_and_r
     );
     assert_eq!(fixture.messages().await.len(), 2);
     assert!(fixture.plans().await.is_empty());
+    action.stage
 }
 
 #[tokio::test]
-async fn a_precheck_with_custom_rules_uses_existing_manual_approval_without_a_model() {
+async fn a_script_with_custom_rules_uses_existing_manual_approval_without_a_model() {
     let fixture = Fixture::new().await;
-    let plan = fixture.plan(once(), file_check()).await;
+    let plan = fixture.plan(once(), version_script()).await;
     let run = fixture.start(&plan).await;
     let Stage::Precheck(check) = run.stage else {
         panic!("expected a Precheck")
     };
     let workspace = tempfile::tempdir().unwrap();
     let path = workspace.path().canonicalize().unwrap();
-    std::fs::write(path.join("version.txt"), b"B").unwrap();
     fixture.store.save_bot_permissions(serde_json::from_value(json!({
-        "mode": "automatic_review", "alwaysAsk": ["Ask before reading version.txt"], "allowWithoutAsking": [],
+        "mode": "automatic_review", "alwaysAsk": ["Ask before reading release.json"], "allowWithoutAsking": [],
     })).unwrap()).await.unwrap();
 
     let store = fixture.store.clone();
@@ -463,6 +583,8 @@ async fn a_precheck_with_custom_rules_uses_existing_manual_approval_without_a_mo
     .await
     .expect("manual approval should be published");
     assert_eq!(approval["status"], "pending");
+    let operation = approval["operation"].as_str().unwrap();
+    assert!(operation.contains("release.json") && operation.contains("channel.txt"));
     assert!(!worker.is_finished());
     let id = approval["id"].as_str().unwrap().parse().unwrap();
     assert!(

@@ -89,7 +89,12 @@ pub(super) fn configure(
             "INSERT INTO scheduled_prechecks (task_id, revision, definition, observed)
              VALUES (?1, ?2, ?3, ?4) ON CONFLICT(task_id) DO UPDATE SET
              revision = excluded.revision, definition = excluded.definition, observed = excluded.observed",
-            params![task.as_bytes(), Uuid::new_v4().as_bytes(), serde_json::to_string(definition)?, definition.initial_value()],
+            params![
+                task.as_bytes(),
+                Uuid::new_v4().as_bytes(),
+                serde_json::to_string(definition)?,
+                definition.initial_value().map_err(anyhow::Error::msg)?,
+            ],
         )?,
         None => db.execute("DELETE FROM scheduled_prechecks WHERE task_id = ?1", [task.as_bytes()])?,
     };
@@ -273,7 +278,7 @@ fn complete(
             History::Restore => restore_conversation(&tx, bot)?,
             History::Live => None,
         };
-        let finding = input.definition.finding(input.previous, current.clone());
+        let finding = input.definition.finding(input.previous, current.clone())?;
         tx.commit()?;
         return Ok(Some(Completion {
             action: Some(Run {
