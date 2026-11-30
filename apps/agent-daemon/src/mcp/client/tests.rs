@@ -1,0 +1,491 @@
+use std::convert::Infallible;
+use std::io;
+
+use axum::body::{Body, Bytes};
+use axum::extract::{OriginalUri, State};
+use axum::http::header::{ACCEPT, CONTENT_TYPE, LOCATION};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
+use futures::{StreamExt, stream};
+use serde_json::json;
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+use super::http::{BODY_LIMIT, PROTOCOL_VERSION, SESSION_ID};
+use super::*;
+
+const PATH: &str = "/custom/connector/mcp?workspace=fixture%20team";
+const DEADLINE: Duration = Duration::from_secs(2);
+
+struct Fixture {
+    endpoint: String,
+    requests: mpsc::Receiver<Request>,
+    server: JoinHandle<()>,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+struct Request {
+    uri: String,
+    headers: HeaderMap,
+    body: Value,
+    reply: oneshot::Sender<Response>,
+}
+
+async fn receive(
+    State(requests): State<mpsc::Sender<Request>>,
+    OriginalUri(uri): OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    assert_eq!(method, Method::POST);
+    let (reply, response) = oneshot::channel();
+    requests
+        .send(Request {
+            uri: uri.to_string(),
+            headers,
+            body,
+            reply,
+        })
+        .await
+        .unwrap();
+    response.await.unwrap()
+}
+
+impl Request {
+    fn reply(self, response: impl IntoResponse) {
+        self.reply.send(response.into_response()).unwrap();
+    }
+
+    fn result(self, result: Value) {
+        let id = self.body["id"].clone();
+        self.reply(Json(json!({"jsonrpc": "2.0", "id": id, "result": result})));
+    }
+
+    fn session_headers(&self, token: Option<&str>, version: Option<&str>, session: Option<&str>) {
+        for (header, expected) in [
+            ("authorization", token),
+            (PROTOCOL_VERSION, version),
+            (SESSION_ID, session),
+        ] {
+            assert_eq!(
+                self.headers
+                    .get(header)
+                    .map(|value| value.to_str().unwrap()),
+                expected,
+                "{header}"
+            );
+        }
+    }
+}
+
+impl Fixture {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}{PATH}", listener.local_addr().unwrap());
+        let (send, requests) = mpsc::channel(8);
+        let router = Router::new().fallback(receive).with_state(send);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        Self {
+            endpoint,
+            requests,
+            server,
+        }
+    }
+
+    async fn next(&mut self, method: &str) -> Request {
+        let request = timeout(DEADLINE, self.requests.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(request.uri, PATH);
+        assert_eq!(request.body["jsonrpc"], "2.0");
+        assert_eq!(request.body["method"], method);
+        assert_eq!(
+            request.headers[ACCEPT],
+            "application/json, text/event-stream"
+        );
+        assert_eq!(request.headers[CONTENT_TYPE], "application/json");
+        request
+    }
+
+    async fn handshake(&mut self, token: Option<&str>, version: &str, session_id: Option<&str>) {
+        let probe = self.next("server/discover").await;
+        probe.session_headers(token, Some("2026-07-28"), None);
+        probe.reply(StatusCode::BAD_REQUEST);
+        let init = self.next("initialize").await;
+        init.session_headers(token, None, None);
+        assert_eq!(init.body["params"]["protocolVersion"], "2025-11-25");
+        assert_eq!(init.body["params"]["capabilities"], json!({}));
+        assert_eq!(init.body["params"]["clientInfo"]["name"], "Metheus");
+        let response = Json(json!({
+            "jsonrpc": "2.0", "id": init.body["id"], "result": {
+                "protocolVersion": version,
+                "capabilities": {"tools": {}}
+            }
+        }));
+        match session_id {
+            Some(session_id) => init.reply(([(SESSION_ID, session_id)], response)),
+            None => init.reply(response),
+        }
+        let initialized = self.next("notifications/initialized").await;
+        initialized.session_headers(token, Some(version), session_id);
+        assert!(initialized.body.get("id").is_none());
+        initialized.reply(StatusCode::ACCEPTED);
+    }
+
+    async fn open(
+        &mut self,
+        sessions: &Sessions,
+        id: Uuid,
+        revision: i64,
+        session_id: Option<&str>,
+    ) -> Arc<Session> {
+        let endpoint = self.endpoint.clone();
+        let (session, ()) = tokio::join!(
+            sessions.session(id, revision, &endpoint, None),
+            self.handshake(None, "2025-11-25", session_id),
+        );
+        session.unwrap()
+    }
+}
+
+async fn invoke_write(session: &Session) -> Result<Value, Error> {
+    session.call("write", Map::new()).await
+}
+
+#[tokio::test]
+async fn negotiates_version_and_session_and_reads_paginated_json_and_sse() {
+    let mut fixture = Fixture::start().await;
+    let sessions = Sessions::default();
+    let endpoint = fixture.endpoint.clone();
+    let token = Some("Bearer fixture-credential");
+    let version = "2025-06-18";
+    let session_id = Some("fixture-session");
+    let (session, ()) = tokio::join!(
+        sessions.session(Uuid::new_v4(), 1, &endpoint, Some("fixture-credential")),
+        fixture.handshake(token, version, session_id),
+    );
+    let session = session.unwrap();
+    let (tools, ()) = tokio::join!(session.tools(), async {
+        let first = fixture.next("tools/list").await;
+        first.session_headers(token, Some(version), session_id);
+        assert_eq!(first.body["params"], json!({}));
+        let first_id = first.body["id"].clone();
+        first.result(json!({"tools": [{
+            "name": "lookup", "description": "Look up an item", "inputSchema": {"type": "object"},
+            "annotations": {"readOnlyHint": "nonstandard optional field"}
+        }], "nextCursor": "opaque /=="}));
+        let second = fixture.next("tools/list").await;
+        second.session_headers(token, Some(version), session_id);
+        assert_eq!(second.body["params"]["cursor"], "opaque /==");
+        assert_ne!(second.body["id"], first_id);
+        let id = &second.body["id"];
+        let result = json!({"tools": [{"name": "edit", "inputSchema": {"type": "object"}}]});
+        let reply = format!(
+            "data: {{\"jsonrpc\":\"2.0\",\"id\":{id},\r\ndata: \"result\":{result}}}\r\n\r\n"
+        );
+        let chunks = [
+            Bytes::from_static(b"\xef\xbb\xbf: keepalive\r"),
+            Bytes::from_static(b"\nid: primer\r\ndata:\r\n\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\r\n\r\n"),
+            Bytes::from_static(b"event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{}}\r\n\r\n"),
+            Bytes::from(reply),
+        ];
+        let body = Body::from_stream(
+            stream::iter(chunks.map(Ok::<_, Infallible>)).chain(stream::pending()),
+        );
+        second.reply(([(CONTENT_TYPE, "text/event-stream; charset=utf-8")], body));
+    });
+    let tools = tools.unwrap();
+    assert_eq!(
+        tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect::<Vec<_>>(),
+        ["lookup", "edit"]
+    );
+    assert_eq!(tools[0].description.as_deref(), Some("Look up an item"));
+    assert_eq!(
+        serde_json::to_value(&tools[0]).unwrap(),
+        json!({
+            "name": "lookup", "description": "Look up an item", "inputSchema": {"type": "object"}
+        })
+    );
+
+    let args = Map::from_iter([("target".into(), json!("fixture item"))]);
+    let expected = json!({
+        "content": [{"type": "text", "text": "done"}, {"type": "extension", "changed": 1}],
+        "structuredContent": {"edited": true},
+        "extensionField": true
+    });
+    let (result, ()) = tokio::join!(session.call("edit", args), async {
+        let call = fixture.next("tools/call").await;
+        call.session_headers(token, Some(version), session_id);
+        assert_eq!(
+            call.body["params"],
+            json!({"name": "edit", "arguments": {"target": "fixture item"}})
+        );
+        call.result(expected.clone());
+    });
+    assert_eq!(result.unwrap(), expected);
+}
+
+#[tokio::test]
+async fn uses_discovery_and_per_request_metadata_for_current_protocol() {
+    let mut fixture = Fixture::start().await;
+    let sessions = Sessions::default();
+    let endpoint = fixture.endpoint.clone();
+    let version = "2026-07-28";
+    let (session, ()) = tokio::join!(
+        sessions.session(Uuid::new_v4(), 1, &endpoint, None),
+        async {
+            let probe = fixture.next("server/discover").await;
+            probe.session_headers(None, Some(version), None);
+            assert_eq!(probe.headers["mcp-method"], "server/discover");
+            probe.result(json!({
+                "resultType": "complete", "supportedVersions": [version],
+                "capabilities": {"tools": {}}, "ttlMs": 0, "cacheScope": "private"
+            }));
+        },
+    );
+    let session = session.unwrap();
+    let (tools, ()) = tokio::join!(session.tools(), async {
+        let list = fixture.next("tools/list").await;
+        list.session_headers(None, Some(version), None);
+        assert_eq!(list.headers["mcp-method"], "tools/list");
+        assert_eq!(
+            list.body["params"]["_meta"]["io.modelcontextprotocol/clientInfo"]["name"], "Metheus",
+            "{}",
+            list.body
+        );
+        assert_eq!(
+            list.body["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"],
+            version
+        );
+        list.result(json!({
+            "resultType": "complete", "ttlMs": 0, "cacheScope": "private",
+            "tools": [{"name": "write", "inputSchema": {"type": "object"}}]
+        }));
+    });
+    assert_eq!(tools.unwrap()[0].name, "write");
+    let (result, ()) = tokio::join!(invoke_write(&session), async {
+        let call = fixture.next("tools/call").await;
+        call.session_headers(None, Some(version), None);
+        assert_eq!(call.headers["mcp-method"], "tools/call");
+        assert_eq!(call.headers["mcp-name"], "write");
+        call.result(json!({"resultType": "complete", "content": []}));
+    });
+    assert_eq!(
+        result.unwrap(),
+        json!({"resultType": "complete", "content": []})
+    );
+}
+
+#[tokio::test]
+async fn idle_timeout_keeps_in_flight_work_and_releases_the_session_afterward() {
+    let mut fixture = Fixture::start().await;
+    let idle_timeout = Duration::from_millis(25);
+    let sessions = Sessions {
+        idle_timeout,
+        ..Sessions::default()
+    };
+    let id = Uuid::new_v4();
+    let session = fixture.open(&sessions, id, 1, Some("first")).await;
+    let weak = Arc::downgrade(&session);
+    let lease = Arc::clone(&session);
+    let work = tokio::spawn(async move { invoke_write(&lease).await });
+    let pending = fixture.next("tools/call").await;
+    sleep(idle_timeout * 3).await;
+    let reused = timeout(DEADLINE, sessions.session(id, 1, &fixture.endpoint, None))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(&session, &reused));
+    pending.result(json!({"content": []}));
+    work.await.unwrap().unwrap();
+    drop(session);
+    drop(reused);
+
+    timeout(DEADLINE, async {
+        while weak.strong_count() != 0 {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let refreshed = fixture.open(&sessions, id, 1, Some("second")).await;
+    let (result, ()) = tokio::join!(invoke_write(&refreshed), async {
+        let call = fixture.next("tools/call").await;
+        call.session_headers(None, Some("2025-11-25"), Some("second"));
+        call.result(json!({"content": []}));
+    });
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn discard_removes_only_the_chosen_revision_and_preserves_existing_leases() {
+    let mut fixture = Fixture::start().await;
+    let sessions = Sessions::default();
+    let id = Uuid::new_v4();
+    let old = fixture.open(&sessions, id, 1, Some("old")).await;
+    let other_revision = fixture.open(&sessions, id, 2, Some("other")).await;
+    sessions.discard(id, 1);
+    let cached = timeout(DEADLINE, sessions.session(id, 2, &fixture.endpoint, None))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(&other_revision, &cached));
+    let fresh = fixture.open(&sessions, id, 1, Some("fresh")).await;
+    assert!(!Arc::ptr_eq(&old, &fresh));
+    let (result, ()) = tokio::join!(invoke_write(&old), async {
+        let call = fixture.next("tools/call").await;
+        call.session_headers(None, Some("2025-11-25"), Some("old"));
+        call.result(json!({"content": []}));
+    });
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn expired_session_reconnects_on_demand_without_replaying_the_call() {
+    let mut fixture = Fixture::start().await;
+    let sessions = Sessions::default();
+    let id = Uuid::new_v4();
+    let session = fixture.open(&sessions, id, 1, Some("expired")).await;
+    let (result, ()) = tokio::join!(invoke_write(&session), async {
+        fixture
+            .next("tools/call")
+            .await
+            .reply(StatusCode::NOT_FOUND);
+    });
+    assert_eq!(result, Err(Error::Unavailable));
+    assert_eq!(invoke_write(&session).await, Err(Error::Unavailable));
+    let fresh = fixture.open(&sessions, id, 1, Some("fresh")).await;
+    assert!(!Arc::ptr_eq(&session, &fresh));
+    assert!(fixture.requests.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn authorization_and_redirect_failures_do_not_forward_bearer_credentials() {
+    let mut fixture = Fixture::start().await;
+    let sessions = Sessions {
+        request_timeout: DEADLINE,
+        ..Sessions::default()
+    };
+    let id = Uuid::new_v4();
+    let endpoint = fixture.endpoint.clone();
+    for (status, expected) in [
+        (StatusCode::UNAUTHORIZED, Error::Authorization),
+        (StatusCode::FORBIDDEN, Error::Authorization),
+        (StatusCode::TEMPORARY_REDIRECT, Error::Unavailable),
+    ] {
+        let (result, ()) = tokio::join!(
+            sessions.session(id, 1, &endpoint, Some("private-test-token")),
+            async {
+                let probe = fixture.next("server/discover").await;
+                probe.session_headers(Some("Bearer private-test-token"), Some("2026-07-28"), None);
+                probe.reply((status, [(LOCATION, "/elsewhere")], "remote private error"));
+            }
+        );
+        assert_eq!(result.err(), Some(expected));
+        assert!(fixture.requests.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn dropped_invalid_and_oversize_call_responses_leave_the_outcome_unknown() {
+    let mut fixture = Fixture::start().await;
+    let sessions = Sessions::default();
+    let session = fixture.open(&sessions, Uuid::new_v4(), 1, None).await;
+    let oversized_args = Map::from_iter([("text".into(), json!("x".repeat(BODY_LIMIT)))]);
+    assert_eq!(
+        session.call("write", oversized_args).await,
+        Err(Error::Unavailable)
+    );
+    assert!(fixture.requests.try_recv().is_err());
+
+    let dropped = Body::from_stream(stream::iter([
+        Ok(Bytes::from_static(b"{")),
+        Err(io::Error::other(
+            "fixture closed the response after accepting the call",
+        )),
+    ]));
+    let oversized = Body::from_stream(stream::iter([Ok::<_, Infallible>(Bytes::from(vec![
+        b' ';
+        BODY_LIMIT + 1
+    ]))]));
+    let wrong_id = Body::from("{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"content\":[]}}");
+    for body in [dropped, wrong_id, oversized] {
+        let (result, ()) = tokio::join!(invoke_write(&session), async {
+            fixture
+                .next("tools/call")
+                .await
+                .reply(([(CONTENT_TYPE, "application/json")], body));
+        });
+        assert_eq!(result, Err(Error::ResponseLost));
+        assert!(fixture.requests.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn an_unfinished_sse_body_times_out_and_is_not_replayed() {
+    let mut fixture = Fixture::start().await;
+    let sessions = Sessions {
+        request_timeout: Duration::from_millis(250),
+        ..Sessions::default()
+    };
+    let session = fixture.open(&sessions, Uuid::new_v4(), 1, None).await;
+    let (result, ()) = tokio::join!(invoke_write(&session), async {
+        let body = Body::from_stream(stream::pending::<Result<Bytes, Infallible>>());
+        fixture
+            .next("tools/call")
+            .await
+            .reply(([(CONTENT_TYPE, "text/event-stream")], body));
+    });
+    assert_eq!(result, Err(Error::ResponseLost));
+    assert!(fixture.requests.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn matching_remote_errors_report_definite_failure_without_remote_text() {
+    let mut fixture = Fixture::start().await;
+    let sessions = Sessions::default();
+    let session = fixture.open(&sessions, Uuid::new_v4(), 1, None).await;
+    let (result, ()) = tokio::join!(invoke_write(&session), async {
+        let call = fixture.next("tools/call").await;
+        let response = Json(json!({"jsonrpc": "2.0", "id": call.body["id"], "error": {
+            "code": -32602, "message": "private fixture error text", "data": "private fixture data"
+        }}));
+        call.reply(response);
+    });
+    assert_eq!(result, Err(Error::RemoteCallFailed));
+    let (result, ()) = tokio::join!(invoke_write(&session), async {
+        let call = fixture.next("tools/call").await;
+        call.result(json!({"content": [{"type": "text", "text": "private fixture error text"}], "isError": true}));
+    });
+    assert_eq!(result, Err(Error::RemoteCallFailed));
+}
+
+#[tokio::test]
+async fn repeated_pagination_cursors_fail_discovery() {
+    let mut fixture = Fixture::start().await;
+    let sessions = Sessions::default();
+    let session = fixture.open(&sessions, Uuid::new_v4(), 1, None).await;
+    let (tools, ()) = tokio::join!(session.tools(), async {
+        fixture
+            .next("tools/list")
+            .await
+            .result(json!({"tools": [], "nextCursor": "same"}));
+        let second = fixture.next("tools/list").await;
+        assert_eq!(second.body["params"]["cursor"], "same");
+        second.result(json!({"tools": [], "nextCursor": "same"}));
+    });
+    assert_eq!(tools, Err(Error::Unavailable));
+    assert!(fixture.requests.try_recv().is_err());
+}

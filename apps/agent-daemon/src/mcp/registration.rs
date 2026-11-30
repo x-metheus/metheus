@@ -10,7 +10,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Authentication, Failure, INTERNAL, Registry, SaveInput, SettingsError, answer};
+use super::tools::{Failure, INTERNAL, answer};
+use super::{Authentication, Registry, SaveInput, SettingsError};
 use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageSource};
 use crate::approvals::{self, Event, Status};
 use crate::store::Role;
@@ -96,7 +97,7 @@ async fn confirm(
         SettingsError::Invalid(message) => Failure(message),
         _ => INTERNAL,
     })?;
-    let store = &registry.0.store;
+    let store = registry.store();
     let (_, _, bot_name, _, _) = store.approval_context(source.bot, None).await?;
     let event = Event {
         id: Uuid::new_v4(),

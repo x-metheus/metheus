@@ -93,6 +93,7 @@ async fn mcp_request(
         return StatusCode::UNAUTHORIZED.into_response();
     };
     let result = match body["method"].as_str().unwrap() {
+        "server/discover" => return StatusCode::BAD_REQUEST.into_response(),
         "initialize" => {
             let session = state.starts.fetch_add(1, Ordering::SeqCst) + 1;
             let result = json!({"protocolVersion":body["params"]["protocolVersion"],

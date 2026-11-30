@@ -2,10 +2,12 @@
 
 use std::collections::BTreeMap;
 
+use anyhow::Result;
 use ring::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
-use super::{Authentication, Binding, Configuration, Entry, Metadata, Result, Status, Uuid};
+use super::{Authentication, Binding, Configuration, Entry, Metadata, Status};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
