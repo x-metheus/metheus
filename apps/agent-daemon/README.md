@@ -163,7 +163,9 @@ Desktop release packages include the daemon executable and verified Recall model
 
 Choose **Start or check local daemon** to initialize and start a fresh instance. Choose **Pair local daemon** after the desktop verifies the running daemon. A standalone daemon under the same selected root can be paired this way too. The desktop verifies a fresh challenge bound to that instance ID before attaching or requesting a pairing code. A previously paired local instance can start when Metheus opens. Use **Start the local daemon on launch** to control this preference. A launched daemon can keep working after the desktop closes.
 
-For a remote instance, enter its address and the operator's pairing code. The remote pairing flow uses the daemon on that host. On the daemon host, set `instance_root` to the selected root and `base` to the loopback address printed by that Daemon at startup. Mint a code using the operator token from the same root.
+To pair manually, enter the operator's pairing code and the selected local instance's `http://127.0.0.1` or `http://localhost` address with its configured port. Select the same instance root when starting the desktop and the standalone daemon. The desktop verifies the listener before submitting the code. For a remote instance, enter its HTTPS address and pairing code.
+
+On the daemon host, set `instance_root` to the selected root and `base` to the loopback address printed by that Daemon at startup. Mint a code using the operator token from the same root.
 
 ```sh
 : "${instance_root:?Set the selected Daemon Instance Root}" "${base:?Set the matching Daemon loopback URL}"

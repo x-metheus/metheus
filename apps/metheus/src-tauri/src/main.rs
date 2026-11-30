@@ -111,18 +111,37 @@ fn read_connection() -> Result<Option<Connection>, String> {
 }
 
 #[tauri::command]
-fn store_connection(app: tauri::AppHandle, state: tauri::State<ShellState>, base_url: String, token: String, local_instance_id: Option<uuid::Uuid>) -> Result<(), String> {
-    let origin = service_origin(&base_url)?.origin().ascii_serialization();
-    if let Some(id) = local_instance_id {
-        if !app.state::<LocalDaemon>().matches_selection(&origin, id)? {
-            return Err("The selected local Metheus Daemon instance changed while pairing.".into());
-        }
-    } else if state.origin.as_ref().is_some_and(|paired| paired != &origin) {
+fn store_connection(app: tauri::AppHandle, state: tauri::State<ShellState>, base_url: String, token: String) -> Result<(), String> {
+    let url = service_origin(&base_url)?;
+    if url.scheme() != "https" {
+        return Err("Pair a local HTTP connection using its pairing code in Metheus.".into());
+    }
+    let origin = url.origin().ascii_serialization();
+    if state.origin.as_ref().is_some_and(|paired| paired != &origin) {
         return Err("Open a pairing deep link for the new Service before changing this connection.".into());
     }
-    if token.is_empty() || token.len() > 4096 { return Err("The Service returned an invalid device token.".into()); }
+    save_connection(&app, &state, Connection { base_url: origin, token, local_instance_id: None })
+}
+
+#[tauri::command]
+async fn pair_local_connection(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, ShellState>,
+    daemon: tauri::State<'_, LocalDaemon>,
+    base_url: String,
+    code: String,
+    local_instance_id: Option<uuid::Uuid>,
+) -> Result<(), String> {
+    let connection = daemon.exchange_pairing_code(&base_url, &code, local_instance_id).await?;
+    save_connection(&app, &state, connection).map_err(|error| {
+        format!("The code was used, but this device could not store its token. {error} Ask the Service Host for a new code.")
+    })
+}
+
+fn save_connection(app: &tauri::AppHandle, state: &ShellState, connection: Connection) -> Result<(), String> {
+    if connection.token.is_empty() || connection.token.len() > 4096 { return Err("The Service returned an invalid device token.".into()); }
     let _guard = state.keychain.lock().map_err(|_| "The OS keychain is busy. Restart the app.")?;
-    let secret = serde_json::to_string(&Connection { base_url: origin, token, local_instance_id }).map_err(|_| "Could not encode the Service connection.")?;
+    let secret = serde_json::to_string(&connection).map_err(|_| "Could not encode the Service connection.")?;
     keychain()?.set_password(&secret).map_err(keychain_error)?;
     if let Ok(directory) = app.path().app_config_dir() { let _ = std::fs::remove_file(directory.join("revoked-agent-daemon")); }
     app.exit(RESTART_EXIT_CODE);
@@ -364,8 +383,8 @@ fn main() {
         connection.local_instance_id.map(|id| (id, connection.base_url.clone()))
     });
     let mut policy = context.config().app.security.csp.clone().expect("CSP configured").to_string();
-    let network = origin.as_deref().unwrap_or("http://localhost:*/api/pairing/exchange https://*:*/api/pairing/exchange");
-    policy = policy.replace("connect-src 'self' ipc: http://ipc.localhost", &format!("connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:*/api/pairing/exchange {network}"));
+    let network = origin.as_deref().unwrap_or("https://*:*/api/pairing/exchange");
+    policy = policy.replace("connect-src 'self' ipc: http://ipc.localhost", &format!("connect-src 'self' ipc: http://ipc.localhost {network}"));
     if let Some(origin) = &origin { policy = policy.replace("img-src 'self' data: blob:", &format!("img-src 'self' data: blob: {origin}")); }
     context.config_mut().app.security.csp = Some(tauri::utils::config::Csp::Policy(policy));
     let builder = tauri::Builder::default();
@@ -387,7 +406,7 @@ fn main() {
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .manage(desktop_tools::DesktopTools::default())
         .manage(ShellState { origin, keychain: Mutex::new(()), pending_pairing: Mutex::new(None), restart_link: Mutex::new(None) })
-        .invoke_handler(tauri::generate_handler![store_connection, clear_connection, open_browser, certificate_untrusted, restart_app, take_pairing_request, save_attachment, check_update, install_update, agent_daemon::ensure_local_daemon, agent_daemon::set_daemon_autostart, agent_daemon::local_daemon_pairing_code])
+        .invoke_handler(tauri::generate_handler![store_connection, pair_local_connection, clear_connection, open_browser, certificate_untrusted, restart_app, take_pairing_request, save_attachment, check_update, install_update, agent_daemon::ensure_local_daemon, agent_daemon::set_daemon_autostart, agent_daemon::local_daemon_pairing_code])
         .setup(move |app| {
             let daemon = LocalDaemon::new(
                 app.path().app_local_data_dir()?.join("agent-daemon"),

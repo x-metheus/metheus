@@ -8,6 +8,7 @@ export interface LocalAgentDaemon {
   ensure(initialize: boolean): Promise<{ attached: boolean } | null>;
   setAutostart(enabled: boolean): Promise<void>;
   pairingCode(): Promise<PairingRequest>;
+  pair(baseUrl: string, code: string, localInstanceId?: string): Promise<void>;
 }
 
 export interface Shell {
@@ -17,7 +18,7 @@ export interface Shell {
     deviceToken(): string | undefined;
     status(): { error?: string | undefined; revoked: boolean };
     certificateUntrusted(origin: string): Promise<boolean>;
-    store(baseUrl: string, token: string, localInstanceId?: string): Promise<void>;
+    store(baseUrl: string, token: string): Promise<void>;
     clear(): Promise<void>;
   };
   readonly pairing: { onRequest(listener: (request: PairingRequest) => void): () => void };

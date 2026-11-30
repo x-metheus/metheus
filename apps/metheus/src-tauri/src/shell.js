@@ -18,10 +18,10 @@ function installNativeShell(initial) {
       deviceToken: () => connection?.token,
       status: () => ({ error: initial.error ?? undefined, revoked: Boolean(initial.revoked) }),
       certificateUntrusted: origin => invoke("certificate_untrusted", { origin }),
-      async store(baseUrl, token, localInstanceId) {
+      async store(baseUrl, token) {
         if (initial.error) throw new Error(initial.error);
-        await invoke("store_connection", { baseUrl, token, localInstanceId });
-        connection = { baseUrl, token, localInstanceId };
+        await invoke("store_connection", { baseUrl, token });
+        connection = { baseUrl, token };
       },
       async clear() {
         await invoke("clear_connection");
@@ -35,6 +35,7 @@ function installNativeShell(initial) {
       ensure: initialize => invoke("ensure_local_daemon", { initialize }),
       setAutostart: enabled => invoke("set_daemon_autostart", { enabled }),
       pairingCode: () => invoke("local_daemon_pairing_code"),
+      pair: (baseUrl, code, localInstanceId) => invoke("pair_local_connection", { baseUrl, code, localInstanceId }),
     },
     pairing: {
       onRequest(listener) {

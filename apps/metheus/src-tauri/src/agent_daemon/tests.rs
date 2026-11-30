@@ -224,7 +224,13 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
             .unwrap()
             .contains("Agent Daemon ready"));
 
-        let attached = launcher(&fixture.path().join("attached"), &directory);
+        let args = ["--instance-root".into(), directory.as_os_str().to_owned()];
+        let attached = LocalDaemon::new(
+            fixture.path().join("attached"),
+            None,
+            explicit_root(&args),
+            None,
+        );
         attached.set_autostart(false).unwrap();
         assert_eq!(attached.start_if_needed(true).unwrap(), Some(address));
         assert_eq!(attached.wait_for_daemon(address).await.unwrap(), Some(id));
@@ -238,53 +244,48 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
 
         let pairing = attached.pairing_code("Metheus").await.unwrap();
         assert_eq!(pairing.local_instance_id, Some(id));
-        let tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(rustls::RootCertStore::empty())
-        .with_no_client_auth();
-        let client = reqwest::Client::builder()
-            .tls_backend_preconfigured(tls)
-            .no_proxy()
-            .timeout(REQUEST_TIMEOUT)
-            .build()
-            .unwrap();
-        let response = client
-            .post(format!("{}/api/pairing/exchange", pairing.service_url))
-            .json(&serde_json::json!({"code": pairing.code}))
-            .send()
+        let paired = attached
+            .exchange_pairing_code(
+                &pairing.service_url,
+                &pairing.code,
+                pairing.local_instance_id,
+            )
             .await
-            .unwrap()
-            .error_for_status()
             .unwrap();
-        let paired: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(paired.local_instance_id, Some(id));
+        let mut session = attached.connect_saved_listener(id, &origin).await.unwrap();
+        let instance = attached.root().unwrap().open().unwrap();
+        let devices: serde_json::Value = session
+            .request(
+                Request::get("/api/devices/paired").header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", instance.token.as_str()),
+                ),
+                Bytes::new(),
+                "the daemon refused to list paired devices",
+            )
+            .await
+            .unwrap();
         assert_eq!(
-            paired["device"]["name"],
+            devices["devices"][0]["name"],
             format!("Metheus ({})", std::env::consts::OS)
         );
-        let permissions: serde_json::Value = client
-            .get(format!("{}/settings/bot-permissions", pairing.service_url))
-            .bearer_auth(paired["token"].as_str().unwrap())
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
+        let bearer = format!("Bearer {}", paired.token);
+        let permissions: serde_json::Value = session
+            .request(
+                Request::get("/settings/bot-permissions").header(header::AUTHORIZATION, &bearer),
+                Bytes::new(),
+                "the daemon refused to read bot permissions",
+            )
             .await
             .unwrap();
         assert_eq!(permissions["mode"], "automatic_review");
-        let catalog: Vec<serde_json::Value> = client
-            .get(format!("{}/settings/mcp", pairing.service_url))
-            .bearer_auth(paired["token"].as_str().unwrap())
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
+        let catalog: Vec<serde_json::Value> = session
+            .request(
+                Request::get("/settings/mcp").header(header::AUTHORIZATION, &bearer),
+                Bytes::new(),
+                "the daemon refused to read the MCP catalog",
+            )
             .await
             .unwrap();
         let official = &catalog
@@ -293,5 +294,56 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
             .unwrap()["official"];
         assert_eq!(official["stagingValidation"], true);
         assert!(official.get("setupReason").is_none());
+
+        let mut child = owner.0.child.lock().unwrap().take().unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        *owner.0.child.lock().unwrap() = Some(
+            owner
+                .0
+                .command(&directory)
+                .unwrap()
+                .current_dir(fixture.path())
+                .spawn()
+                .unwrap(),
+        );
+        assert_eq!(owner.0.wait_for_daemon(address).await.unwrap(), Some(id));
+        let code = owner
+            .0
+            .pairing_code("Standalone desktop")
+            .await
+            .unwrap()
+            .code;
+        let manually_paired = attached
+            .exchange_pairing_code(&origin, &code, None)
+            .await
+            .unwrap();
+        assert_eq!(manually_paired.local_instance_id, Some(id));
+        assert!(attached.child.lock().unwrap().is_none());
+
+        let mut session = attached.connect_saved_listener(id, &origin).await.unwrap();
+        tokio::time::timeout(REQUEST_TIMEOUT, async {
+            let mut response = session
+                .send(
+                    Request::get("/api/desktop-tools").header(
+                        header::AUTHORIZATION,
+                        format!("Bearer {}", manually_paired.token),
+                    ),
+                    Bytes::new(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), hyper::StatusCode::OK);
+            let mut event = Vec::new();
+            while !event.contains(&b'\n') {
+                let frame = response.body_mut().frame().await.unwrap().unwrap();
+                if let Ok(bytes) = frame.into_data() {
+                    event.extend_from_slice(&bytes);
+                }
+            }
+            assert!(event.starts_with(b"event: ready\n"));
+        })
+        .await
+        .unwrap();
     });
 }

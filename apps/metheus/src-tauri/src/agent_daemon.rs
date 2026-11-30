@@ -28,6 +28,11 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const NO_AUTOSTART: &str = "disable-autostart";
 const UNVERIFIED: &str =
     "The listener did not prove ownership of the selected Metheus Daemon instance.";
+const LOCAL_PAIRING_ORIGIN: &str = concat!(
+    "Use the selected local Daemon's 127.0.0.1 or localhost address and configured port. ",
+    "For a different local instance, start Metheus with its absolute --instance-root. ",
+    "Remote Daemons, including through an SSH tunnel, require HTTPS.",
+);
 
 pub(super) struct LocalDaemon {
     profile_directory: PathBuf,
@@ -64,12 +69,7 @@ impl LocalDaemon {
             .ok()
             .and_then(|root| root.config().ok())
             .unwrap_or_default();
-        format!("http://{}", address(&config))
-    }
-
-    pub(super) fn matches_selection(&self, origin: &str, id: Uuid) -> Result<bool, String> {
-        let instance = self.root()?.open().map_err(|error| error.to_string())?;
-        Ok(instance.id == id && origin == format!("http://{}", address(&instance.config)))
+        local_origin(address(&config))
     }
 
     pub(super) fn autostart(&self) -> Result<bool, String> {
@@ -119,7 +119,7 @@ impl LocalDaemon {
             && self
                 .saved_instance
                 .as_ref()
-                .is_some_and(|(_, origin)| origin != &format!("http://{address}"))
+                .is_some_and(|(_, origin)| origin != &local_origin(address))
         {
             return Err(
                 "The local Metheus Daemon address has changed. Pair this desktop again.".into(),
@@ -202,25 +202,28 @@ impl LocalDaemon {
         id: Uuid,
         origin: &str,
     ) -> Result<Session, String> {
-        let (session, instance) = self.connect_verified().await?;
-        if instance.id != id || origin != format!("http://{}", session.address) {
+        let address = configured_address(self.root()?)?;
+        if origin != local_origin(address) {
+            return Err(UNVERIFIED.into());
+        }
+        let (session, instance) = self.connect_verified(address).await?;
+        if instance.id != id {
             return Err(UNVERIFIED.into());
         }
         Ok(session)
     }
 
-    async fn connect_verified(&self) -> Result<(Session, Instance), String> {
-        let root = self.root()?;
-        let address = configured_address(root)?;
+    async fn connect_verified(&self, address: SocketAddr) -> Result<(Session, Instance), String> {
         let stream = tokio::time::timeout(REQUEST_TIMEOUT, TcpStream::connect(address))
             .await
             .map_err(|_| UNVERIFIED)?
             .map_err(|_| UNVERIFIED)?;
-        verified_connection(stream, address, root).await
+        verified_connection(stream, address, self.root()?).await
     }
 
     async fn pairing_code(&self, app_name: &str) -> Result<super::PairingRequest, String> {
-        let (mut session, instance) = self.connect_verified().await?;
+        let address = configured_address(self.root()?)?;
+        let (mut session, instance) = self.connect_verified(address).await?;
         let input = serde_json::json!({"name": format!("{app_name} ({})", std::env::consts::OS)});
         #[derive(Deserialize)]
         struct Code {
@@ -234,10 +237,60 @@ impl LocalDaemon {
         let request = Request::post("/api/pairing/codes")
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::AUTHORIZATION, authorization);
-        let result: Code = session.request(request, input.to_string().into()).await?;
+        let result: Code = session
+            .request(
+                request,
+                input.to_string().into(),
+                "The local Agent Daemon refused to issue a pairing code.",
+            )
+            .await?;
         Ok(super::PairingRequest {
             code: result.code,
-            service_url: format!("http://{}", session.address),
+            service_url: local_origin(address),
+            local_instance_id: Some(instance.id),
+        })
+    }
+
+    /// Exchanges a manual or generated code on the socket that proved the selected instance.
+    pub(super) async fn exchange_pairing_code(
+        &self,
+        origin: &str,
+        code: &str,
+        expected_id: Option<Uuid>,
+    ) -> Result<super::Connection, String> {
+        let code = code.trim();
+        if code.is_empty() || code.len() > 256 || code.chars().any(char::is_control) {
+            return Err("Enter a valid pairing code from the Agent Daemon.".into());
+        }
+        let origin = super::service_origin(origin)?;
+        let address = configured_address(self.root()?).map_err(|_| LOCAL_PAIRING_ORIGIN)?;
+        if origin.scheme() != "http"
+            || !matches!(origin.host_str(), Some("127.0.0.1" | "localhost"))
+            || origin.port_or_known_default() != Some(address.port())
+        {
+            return Err(LOCAL_PAIRING_ORIGIN.into());
+        }
+        let (mut session, instance) = self.connect_verified(address).await?;
+        if expected_id.is_some_and(|id| id != instance.id) {
+            return Err("The selected local Metheus Daemon instance changed while pairing.".into());
+        }
+        #[derive(Deserialize)]
+        struct Paired {
+            token: String,
+        }
+        let request =
+            Request::post("/api/pairing/exchange").header(header::CONTENT_TYPE, "application/json");
+        let body = serde_json::json!({"code": code}).to_string().into();
+        let paired: Paired = session
+            .request(
+                request,
+                body,
+                "The local Agent Daemon refused the pairing code. Check the code or ask for a new one.",
+            )
+            .await?;
+        Ok(super::Connection {
+            base_url: local_origin(address),
+            token: paired.token,
             local_instance_id: Some(instance.id),
         })
     }
@@ -245,6 +298,14 @@ impl LocalDaemon {
 
 fn address(config: &Config) -> SocketAddr {
     SocketAddr::from((Ipv4Addr::LOCALHOST, config.listen_port))
+}
+
+fn local_origin(address: SocketAddr) -> String {
+    if address.port() == 80 {
+        format!("http://{}", address.ip())
+    } else {
+        format!("http://{address}")
+    }
 }
 
 fn configured_address(root: &Root) -> Result<SocketAddr, String> {
@@ -332,11 +393,12 @@ impl Session {
         &mut self,
         request: Builder,
         body: Bytes,
+        refused: &'static str,
     ) -> Result<T, String> {
         tokio::time::timeout(REQUEST_TIMEOUT, async {
             let response = self.send(request, body).await?;
             if !response.status().is_success() {
-                return Err("The local Agent Daemon refused the request.");
+                return Err(refused);
             }
             let body = Limited::new(response.into_body(), 16 * 1024)
                 .collect()
@@ -368,6 +430,7 @@ async fn verified_connection(
         .request(
             Request::get(format!("/health?challenge={challenge}")),
             Bytes::new(),
+            UNVERIFIED,
         )
         .await
         .map_err(|_| UNVERIFIED)?;
@@ -407,7 +470,7 @@ pub(super) async fn ensure_local_daemon(
     let attached = state
         .saved_instance
         .as_ref()
-        .is_some_and(|(saved, origin)| *saved == id && *origin == format!("http://{address}"));
+        .is_some_and(|(saved, origin)| *saved == id && *origin == local_origin(address));
     if !initialize && state.saved_instance.is_some() && !attached {
         return Err(
             "The local Metheus Daemon instance has changed. Pair this desktop again.".into(),

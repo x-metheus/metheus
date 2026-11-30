@@ -287,6 +287,96 @@ async fn authentic_local_channel_and_submissions_work_after_reconnect() {
 }
 
 #[tokio::test]
+async fn manually_paired_selected_instance_opens_its_desktop_channel() {
+    tokio::time::timeout(CONNECT_TIMEOUT, async {
+        let listener = listen((Ipv4Addr::LOCALHOST, 0).into());
+        let address = listener.local_addr().unwrap();
+        let mut fixture = Fixture::new(address);
+        let origin = format!("http://localhost:{}", address.port());
+        let (paired, ()) = tokio::join!(
+            fixture
+                .local
+                .exchange_pairing_code(&origin, "fixture-code", None),
+            async {
+                let mut socket = BufReader::new(listener.accept().await.unwrap().0);
+                prove(&mut socket, &fixture.instance).await;
+                let (line, bearer) = request(&mut socket).await.unwrap();
+                assert_eq!(line.trim_end(), "POST /api/pairing/exchange HTTP/1.1");
+                assert!(
+                    !bearer,
+                    "pairing exchange should only send the single-use code"
+                );
+                const EXPECTED: &[u8] = br#"{"code":"fixture-code"}"#;
+                let mut body = [0; EXPECTED.len()];
+                socket.read_exact(&mut body).await.unwrap();
+                assert_eq!(body, *EXPECTED);
+                let response = serde_json::json!({"token": fixture.connection.token});
+                reply(&mut socket, "200 OK", &response.to_string()).await;
+            }
+        );
+        fixture.connection = paired.expect("the selected instance should accept manual pairing");
+        assert_eq!(
+            fixture.connection.local_instance_id,
+            Some(fixture.instance.id)
+        );
+        assert_eq!(fixture.connection.base_url, format!("http://{address}"));
+        let (peer, _, _) =
+            open_channel(&fixture, &listener, &client().unwrap(), &Arc::default()).await;
+        assert_eq!(peer.ready.device, fixture.instance.id);
+    })
+    .await
+    .expect("the loopback fixture should finish without a timeout");
+}
+
+#[tokio::test]
+async fn manual_pairing_does_not_send_the_code_to_a_listener_without_proof() {
+    tokio::time::timeout(CONNECT_TIMEOUT, async {
+        let listener = listen((Ipv4Addr::LOCALHOST, 0).into());
+        let fixture = Fixture::new(listener.local_addr().unwrap());
+        let (paired, ()) = tokio::join!(
+            fixture
+                .local
+                .exchange_pairing_code(&fixture.connection.base_url, "fixture-code", None),
+            async {
+                let mut socket = BufReader::new(listener.accept().await.unwrap().0);
+                let (line, bearer) = request(&mut socket).await.unwrap();
+                assert!(line.starts_with("GET /health?challenge=") && !bearer);
+                let body =
+                    serde_json::json!({"service": SERVICE, "instanceId": fixture.instance.id});
+                reply(&mut socket, "200 OK", &body.to_string()).await;
+                assert!(
+                    request(&mut socket).await.is_none(),
+                    "pairing data left the client"
+                );
+            }
+        );
+        assert!(paired.is_err());
+    })
+    .await
+    .expect("the loopback fixture should finish without a timeout");
+}
+
+#[tokio::test]
+async fn manual_pairing_requires_the_selected_local_origin() {
+    let listener = listen((Ipv4Addr::LOCALHOST, 0).into());
+    let unrelated = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    unrelated.set_nonblocking(true).unwrap();
+    let fixture = Fixture::new(listener.local_addr().unwrap());
+    let origin = format!("http://{}", unrelated.local_addr().unwrap());
+    let pairing = fixture
+        .local
+        .exchange_pairing_code(&origin, "fixture-code", None)
+        .await;
+    let Err(error) = pairing else {
+        panic!("unrelated HTTP origin accepted")
+    };
+    assert!(error.contains("--instance-root") && error.contains("HTTPS"));
+    assert!(
+        matches!(unrelated.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
+}
+
+#[tokio::test]
 async fn an_unbound_loopback_origin_cannot_use_plaintext() {
     let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
