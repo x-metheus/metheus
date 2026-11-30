@@ -6,6 +6,7 @@ mod redirect;
 mod scheduled_tasks;
 mod subagent_retry;
 pub(crate) mod tool_progress;
+mod web_fetch;
 mod work_control;
 
 pub(crate) use conversation::{AgentCommand, ReplySink, TurnRequest};
@@ -64,5 +65,6 @@ pub(crate) fn headless_app(
     user_memory::install(&mut app, store);
     observational_memory::install(&mut app, store);
     duties::register(&mut app);
+    web_fetch::register(&mut app);
     app
 }
