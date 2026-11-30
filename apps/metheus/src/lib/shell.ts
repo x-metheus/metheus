@@ -23,6 +23,11 @@ export interface Shell {
   };
   readonly pairing: { onRequest(listener: (request: PairingRequest) => void): () => void };
   readonly browser: { open(url: string): Promise<void> };
+  readonly mcpOAuth?: {
+    prepare(): Promise<{ id: string; redirectUri: string }>;
+    receive(id: string): Promise<string>;
+    cancel(id: string): Promise<void>;
+  };
   readonly attachments: { save(url: string, filename: string): Promise<string> };
   readonly updates: {
     check(): Promise<UpdateStatus>;

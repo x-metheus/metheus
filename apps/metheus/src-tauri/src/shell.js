@@ -54,6 +54,11 @@ function installNativeShell(initial) {
       if (new URL(value).searchParams.has("access_token")) throw new Error("An authenticated Service link cannot be opened in the system browser.");
       await invoke("open_browser", { value });
     } },
+    mcpOAuth: {
+      prepare: () => invoke("prepare_mcp_oauth_callback"),
+      receive: id => invoke("receive_mcp_oauth_callback", { id }),
+      cancel: id => invoke("cancel_mcp_oauth_callback", { id }),
+    },
     attachments: { async save(value, filename) {
       const url = new URL(value, connection?.baseUrl ?? initial.localDaemon.baseUrl);
       const allowedPath = /^\/bots\/[0-9a-f-]{36}\/attachments\/[0-9a-f-]{36}$/;

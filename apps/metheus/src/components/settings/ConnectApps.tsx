@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleAlertIcon, PlusIcon, RefreshCwIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -18,7 +18,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { agentDaemon, DaemonError, type McpApp, type McpAppUpdate, type McpPermission } from "../../lib/agentDaemon.ts";
-import { changeMcpConnection, filterMcpApps, mcpAppUpdate, mcpCategory, type McpAppDraft } from "../../lib/mcpApps.ts";
+import { authorizeMcpApp, changeMcpConnection, filterMcpApps, mcpAppUpdate, mcpCategory, type McpAppDraft } from "../../lib/mcpApps.ts";
 import { getShell } from "../../lib/shell.ts";
 
 const statusLabels = {
@@ -122,8 +122,10 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
   const [id, setId] = useState(initialId);
   const [editing, setEditing] = useState(id === undefined);
   const [removal, setRemoval] = useState<string>();
-  const [pending, setPending] = useState<"save" | "remove">();
+  const [pending, setPending] = useState<"save" | "remove" | "authorize">();
   const [error, setError] = useState("");
+  const authorization = useRef<AbortController>(null);
+  useEffect(() => () => authorization.current?.abort(), []);
   const detail = useQuery<McpApp>({
     queryKey: [...listKey, id],
     queryFn: id === undefined ? skipToken : async ({ signal }) => {
@@ -159,6 +161,23 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
     } catch (error) {
       setError(error instanceof DaemonError ? error.message : "Could not save the app.");
     } finally {
+      setPending(undefined);
+    }
+  }
+
+  async function authorize(connection?: string) {
+    if (!app?.official?.authorizationMode || pending || authorization.current) return;
+    const attempt = new AbortController();
+    authorization.current = attempt;
+    setPending("authorize");
+    setError("");
+    try {
+      await authorizeMcpApp(baseUrl, app, connection, attempt.signal);
+      await client.invalidateQueries({ queryKey: listKey });
+    } catch (error) {
+      if (!attempt.signal.aborted) setError(error instanceof Error ? error.message : "Could not authorize this connection.");
+    } finally {
+      authorization.current = null;
       setPending(undefined);
     }
   }
@@ -236,7 +255,15 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
           }
         }} />}
         {app?.official && <section aria-labelledby="mcp-connections" className="flex flex-col gap-2">
-          <h3 id="mcp-connections" className="font-medium">Connections</h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 id="mcp-connections" className="font-medium">Connections</h3>
+            {app.official.authorizationMode && !app.connections?.length &&
+              <Button size="sm" disabled={detail.isFetching || !!pending} onClick={() => void authorize()}>Connect account</Button>}
+          </div>
+          {pending === "authorize" && <div className="flex flex-wrap items-center gap-2">
+            <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> Complete authorization in your browser.</p>
+            <Button variant="outline" size="sm" onClick={() => authorization.current?.abort()}>Cancel</Button>
+          </div>}
           {app.connections?.length ? <ul role="list" className="divide-y divide-border rounded-xl border">
             {app.connections.map(connection => <li key={connection.id} className="flex min-w-0 flex-col gap-3 p-3">
               <div className="flex flex-wrap items-center gap-2">
@@ -244,6 +271,8 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
                 <McpStatus app={connection} />
               </div>
               <div className="flex flex-wrap gap-2" aria-label={`Manage ${connection.account}`} role="group">
+                {app.official?.authorizationMode && <Button variant="outline" size="sm" disabled={detail.isFetching || !!pending}
+                  onClick={() => void authorize(connection.id)}>Reconnect</Button>}
                 {removalDialog(connection, connection.id)}
               </div>
               <McpTools tools={connection.tools} />

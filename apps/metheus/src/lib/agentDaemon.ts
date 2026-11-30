@@ -62,10 +62,20 @@ export interface McpApp {
   status: McpStatus;
   tools: McpTool[];
   connectionCount?: number;
-  official?: { serviceId: string; category: string; documentationUrl: string; setupReason?: string };
+  official?: {
+    serviceId: string;
+    category: string;
+    documentationUrl: string;
+    setupReason?: string;
+    authorizationMode?: "direct" | "loopback";
+  };
   identity?: McpIdentity;
   connections?: McpConnection[];
 }
+export type McpAuthorization =
+  | { status: "pending" }
+  | { status: "connected" }
+  | { status: "failed" | "denied"; message?: string };
 export type McpPermissions = Pick<McpApp, "readPermission" | "writePermission">;
 export type McpAppUpdate = McpPermissions & Pick<McpApp, "name" | "description" | "endpoint" | "account"> & {
   authentication: Exclude<McpApp["authentication"], "oauth">;
@@ -143,6 +153,7 @@ const providerPath = (id: string) => `${providersPath}/${encodeURIComponent(id)}
 const mcpAppsPath = "/settings/mcp";
 const mcpAppPath = (id: string) => `${mcpAppsPath}/${encodeURIComponent(id)}`;
 const mcpConnectionPath = (app: string, connection: string) => `${mcpAppPath(app)}/connections/${encodeURIComponent(connection)}`;
+const mcpAuthorizationPath = (id: string) => `${mcpAppsPath}/authorization/${encodeURIComponent(id)}`;
 const switchPath = (path: string, confirmed: boolean) => confirmed ? `${path}?confirmSwitch=true` : path;
 
 export const agentDaemon = {
@@ -203,6 +214,18 @@ export const agentDaemon = {
     json<McpApp>(mcpAppPath(id), { method: "PUT", body: JSON.stringify(app) }, daemon),
   saveMcpPermissions: (daemon: string, id: string, permissions: McpPermissions) =>
     json<McpApp>(mcpAppPath(id), { method: "PATCH", body: JSON.stringify(permissions) }, daemon),
+  startMcpAuthorization: (daemon: string, app: string, connection: string | undefined, redirectUri: string | undefined, signal: AbortSignal) =>
+    json<{ id: string; authorizationUrl: string }>(`${mcpAppPath(app)}/authorization`, {
+      method: "POST", body: JSON.stringify({ connection, redirectUri }), signal,
+    }, daemon),
+  mcpAuthorization: (daemon: string, id: string, signal: AbortSignal) =>
+    json<McpAuthorization>(mcpAuthorizationPath(id), { signal }, daemon),
+  async submitMcpAuthorizationCallback(daemon: string, id: string, query: string, signal: AbortSignal) {
+    await request(`${mcpAuthorizationPath(id)}/callback`, { method: "POST", body: JSON.stringify({ query }), signal }, daemon);
+  },
+  async cancelMcpAuthorization(daemon: string, id: string) {
+    await request(mcpAuthorizationPath(id), { method: "DELETE" }, daemon);
+  },
   async removeMcpApp(daemon: string, id: string) {
     await request(mcpAppPath(id), { method: "DELETE" }, daemon);
   },
