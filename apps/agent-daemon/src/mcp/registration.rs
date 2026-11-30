@@ -89,8 +89,7 @@ async fn confirm(
         account: None,
         authentication: args.authentication.unwrap_or(Authentication::None),
         credential: None,
-        read_permission: Default::default(),
-        write_permission: Default::default(),
+        permission: Default::default(),
     }
     .validate()
     .map_err(|error| match error {

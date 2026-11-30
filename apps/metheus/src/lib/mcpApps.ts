@@ -8,11 +8,11 @@ export function changeMcpConnection(draft: McpAppDraft, change: Partial<Connecti
   return { ...draft, ...change, credential: "" };
 }
 
-export function mcpAppUpdate({ name, description, endpoint, account, authentication, credential, readPermission, writePermission }: McpAppDraft): McpAppUpdate {
+export function mcpAppUpdate({ name, description, endpoint, account, authentication, credential, permission }: McpAppDraft): McpAppUpdate {
   const token = credential.trim();
   return {
     name: name.trim(), description: description.trim(), endpoint: endpoint.trim(), account: account.trim() || null,
-    authentication, readPermission, writePermission,
+    authentication, permission,
     ...(authentication === "bearer" && token ? { credential: token } : {}),
   };
 }

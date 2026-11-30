@@ -18,11 +18,23 @@ An **Agent** that another **Agent** starts to carry out delegated work and repor
 
 **Scheduled Task**
 
-Saved instructions for a **Bot** to carry out at a specified time or on a recurring schedule.
+A saved plan for a **Bot** that defines when work can start and what to do.
+
+**Trigger**
+
+The time rule or event that can start a **Scheduled Task**.
+
+**Precheck**
+
+An optional check that detects changes without a model. When it detects a change, it passes the finding to the **Bot** for a decision.
+
+**Action**
+
+The stage of a **Run** in which a **Bot** uses a model to decide how to respond to a **Trigger** or **Precheck** finding and carries out any follow-up.
 
 **Run**
 
-One execution of a **Scheduled Task** for a particular scheduled occurrence.
+One execution of a **Scheduled Task**, beginning when a **Trigger** is accepted and ending after its applicable stages finish or the execution stops.
 
 **Agent Daemon**
 
@@ -42,7 +54,15 @@ The continuous exchange of messages between the user and one **Bot**.
 
 **Message History**
 
-The original messages in a **Conversation**.
+The ordered record of original messages in a **Conversation**, shared by the clients paired with its **Agent Daemon**.
+
+**Conversation Sync**
+
+The process by which each paired client catches up with a **Conversation**'s shared **Message History**.
+
+**Device Notification**
+
+A system alert on a paired device for a new event that may need the user's attention.
 
 **UserMemory**
 
@@ -78,7 +98,7 @@ A configured way for the **Agent Daemon** to use an entry in the **MCP App Store
 
 **MCP Tool Permission**
 
-The permission setting for a group of tools in one **MCP App Store** entry, shared across its **MCP Connections**.
+The permission mode for all tools in one **MCP App Store** entry, shared across its **MCP Connections**.
 
 **Bot Approval Rule**
 

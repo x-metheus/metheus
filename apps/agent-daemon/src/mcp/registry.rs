@@ -60,9 +60,7 @@ pub(crate) struct SaveInput {
     #[serde(default, deserialize_with = "credential")]
     pub(super) credential: Option<Secret>,
     #[serde(default)]
-    pub(super) read_permission: Permission,
-    #[serde(default)]
-    pub(super) write_permission: Permission,
+    pub(super) permission: Permission,
 }
 
 fn credential<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Secret>, D::Error> {
@@ -81,8 +79,7 @@ pub(crate) struct Configuration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) official_app: Option<Uuid>,
     pub(crate) authentication: Authentication,
-    pub(crate) read_permission: Permission,
-    pub(crate) write_permission: Permission,
+    pub(crate) permission: Permission,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -270,8 +267,7 @@ impl SaveInput {
                 identity: None,
                 official_app: None,
                 authentication: self.authentication,
-                read_permission: self.read_permission,
-                write_permission: self.write_permission,
+                permission: self.permission,
             },
             self.credential,
         ))
@@ -353,12 +349,7 @@ impl Registry {
             let permissions = entries
                 .iter()
                 .find(|entry| entry.binding.connection == app.id)
-                .map(|entry| {
-                    (
-                        entry.configuration.read_permission,
-                        entry.configuration.write_permission,
-                    )
-                });
+                .map(|entry| entry.configuration.permission);
             apps.push(self.official_summary(app, permissions, entries));
         }
         Ok(apps)
@@ -401,13 +392,12 @@ impl Registry {
     pub(crate) async fn official_permissions(
         &self,
         id: Uuid,
-        read: Permission,
-        write: Permission,
+        permission: Permission,
     ) -> Result<AppDetail, SettingsError> {
         let service = self.0.official.app(id).ok_or(SettingsError::Missing)?;
         self.0
             .store
-            .save_mcp_app_permissions(service.default_entry(), read, write)
+            .save_mcp_app_permissions(service.default_entry(), permission)
             .await?;
         self.official_detail(service).await
     }
@@ -497,7 +487,7 @@ impl Registry {
     fn official_summary(
         &self,
         app: &CatalogEntry,
-        permissions: Option<(Permission, Permission)>,
+        permission: Option<Permission>,
         entries: Vec<Entry>,
     ) -> AppDetail {
         let mut detail = self.summary(app.default_entry());
@@ -506,9 +496,8 @@ impl Registry {
         if configured {
             detail.status = Status::NotConnected;
         }
-        if let Some((read, write)) = permissions {
-            detail.configuration.read_permission = read;
-            detail.configuration.write_permission = write;
+        if let Some(permission) = permission {
+            detail.configuration.permission = permission;
         }
         let connections: Vec<_> = entries
             .into_iter()

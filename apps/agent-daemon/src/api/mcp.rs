@@ -166,8 +166,7 @@ fn device_id(device: Option<Extension<PairedDevice>>) -> Option<Uuid> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Permissions {
-    read_permission: Permission,
-    write_permission: Permission,
+    permission: Permission,
 }
 
 async fn permissions(
@@ -178,7 +177,7 @@ async fn permissions(
     let Json(input) = input.map_err(|_| SettingsError::Invalid("Invalid MCP tool permissions."))?;
     Ok(Json(
         registry
-            .official_permissions(id, input.read_permission, input.write_permission)
+            .official_permissions(id, input.permission)
             .await?,
     ))
 }

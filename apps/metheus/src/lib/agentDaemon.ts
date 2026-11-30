@@ -57,8 +57,7 @@ export interface McpApp {
   account: string | null;
   authentication: "none" | "bearer" | "oauth";
   hasCredential: boolean;
-  readPermission: McpPermission;
-  writePermission: McpPermission;
+  permission: McpPermission;
   status: McpStatus;
   tools: McpTool[];
   connectionCount?: number;
@@ -76,8 +75,7 @@ export type McpAuthorization =
   | { status: "pending" }
   | { status: "connected" }
   | { status: "failed" | "denied"; message?: string };
-export type McpPermissions = Pick<McpApp, "readPermission" | "writePermission">;
-export type McpAppUpdate = McpPermissions & Pick<McpApp, "name" | "description" | "endpoint" | "account"> & {
+export type McpAppUpdate = Pick<McpApp, "name" | "description" | "endpoint" | "account" | "permission"> & {
   authentication: Exclude<McpApp["authentication"], "oauth">;
   credential?: string;
 };
@@ -212,8 +210,8 @@ export const agentDaemon = {
     json<McpApp>(mcpAppsPath, { method: "POST", body: JSON.stringify(app) }, daemon),
   saveMcpApp: (daemon: string, id: string, app: McpAppUpdate) =>
     json<McpApp>(mcpAppPath(id), { method: "PUT", body: JSON.stringify(app) }, daemon),
-  saveMcpPermissions: (daemon: string, id: string, permissions: McpPermissions) =>
-    json<McpApp>(mcpAppPath(id), { method: "PATCH", body: JSON.stringify(permissions) }, daemon),
+  saveMcpPermissions: (daemon: string, id: string, permission: McpPermission) =>
+    json<McpApp>(mcpAppPath(id), { method: "PATCH", body: JSON.stringify({ permission }) }, daemon),
   startMcpAuthorization: (daemon: string, app: string, connection: string | undefined, redirectUri: string | undefined, signal: AbortSignal) =>
     json<{ id: string; authorizationUrl: string }>(`${mcpAppPath(app)}/authorization`, {
       method: "POST", body: JSON.stringify({ connection, redirectUri }), signal,

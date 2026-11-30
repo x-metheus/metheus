@@ -104,18 +104,19 @@ fn read_connection() -> Result<Option<Connection>, String> {
         Err(keyring::Error::NoEntry) => return Ok(None),
         Err(error) => return Err(keychain_error(error)),
     };
-    decode_connection(&secret).map(Some)
+    decode_connection(&secret)
 }
 
-fn decode_connection(secret: &str) -> Result<Connection, String> {
+fn decode_connection(secret: &str) -> Result<Option<Connection>, String> {
     let connection: Connection = serde_json::from_str(secret)
         .map_err(|_| "The OS keychain connection is invalid. Remove the com.omarchy.bot / agent-daemon-connection entry to pair again.".to_string())?;
     let origin = service_origin(&connection.base_url)?;
     if origin.scheme() == "http" && connection.local_instance_id.is_none() {
-        return Err("Pair this local Daemon again so Metheus can verify its instance.".into());
+        // Leave the old keychain entry in place until a verified pairing can replace it.
+        return Ok(None);
     }
     if connection.token.is_empty() { return Err("The OS keychain device token is empty. Remove its agent-daemon-connection entry to pair again.".into()); }
-    Ok(connection)
+    Ok(Some(connection))
 }
 
 #[tauri::command]
@@ -506,13 +507,14 @@ fn main() {
 }
 
 #[test]
-fn saved_pairing_requires_an_instance_id_for_http() {
+fn saved_pairing_allows_repair_of_legacy_http_connection() {
     let unverified = r#"{"baseUrl":"http://127.0.0.1:8765","token":"fixture-token"}"#;
-    assert!(decode_connection(unverified).is_err());
+    assert!(matches!(decode_connection(unverified), Ok(None)));
     let verified = r#"{"baseUrl":"http://127.0.0.1:8765","token":"fixture-token","localInstanceId":"36a5fcd7-34b8-41f5-9487-82aff9ad6469"}"#;
-    assert!(decode_connection(verified).is_ok());
+    assert!(matches!(decode_connection(verified), Ok(Some(_))));
     let https = r#"{"baseUrl":"https://daemon.example","token":"fixture-token"}"#;
-    assert!(decode_connection(https).is_ok());
+    assert!(matches!(decode_connection(https), Ok(Some(_))));
+    assert!(decode_connection("{invalid").is_err());
 }
 
 #[test]

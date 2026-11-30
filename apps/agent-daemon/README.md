@@ -348,11 +348,11 @@ Run `cargo test --locked -j 3 --test conversation host_tools` from `apps/agent-d
 
 ## Connect Apps
 
-Use **Settings → Connect Apps** to add a Custom MCP with a Streamable HTTP endpoint reachable from the Agent Daemon. If the endpoint requires a bearer token, enter it in Settings. The Daemon encrypts it with the instance master key. A different endpoint or account requires its own authorization. Open the app detail to discover tools and choose **Read** and **Write and unclassified** permissions. All Bots on the instance can use the connection. In Chat, name the app and, if applicable, its account.
+Use **Settings → Connect Apps** to add a Custom MCP with a Streamable HTTP endpoint reachable from the Agent Daemon. If the endpoint requires a bearer token, enter it in Settings. The Daemon encrypts it with the instance master key. A different endpoint or account requires its own authorization. Open the app detail to discover tools and choose one permission mode for the app. All Bots on the instance can use the connection. In Chat, name the app and, if applicable, its account.
 
 Connect Apps shows the official catalog with links to each provider’s MCP documentation. Official OAuth connections remain unavailable by default pending approved real-account validation for each provider and callback path. Use a Custom MCP to configure an active connection.
 
-Both tool groups start in **Automatic review**. The Daemon evaluates **Always ask** and **Allow without asking** rules even when **Run all** is selected for Daemon-host tools. To classify a tool as **Read**, review what the tool does and record its endpoint, name, and exact input schema in the Daemon's `config.toml`. Restart the Daemon to load the definition.
+MCP apps start in **Automatic review**. The Daemon checks **Always ask** and **Allow without asking** rules and whether the current request authorizes the proposed MCP call. This review applies even when **Run all** is selected for Daemon-host tools. To classify a tool as a verified read for retry handling, review what the tool does and record its endpoint, name, and exact input schema in the Daemon's `config.toml`. Restart the Daemon to load the definition.
 
 ```toml
 [[mcp_read_tools]]
@@ -361,7 +361,7 @@ name = "find_item"
 input_schema = '{"type":"object","properties":{"item":{"type":"string"}},"required":["item"]}'
 ```
 
-Tools without a matching local definition use **Write and unclassified**. A call that requires approval appears in the originating Conversation. Any paired device can respond once. If a write or unclassified call loses its response, check the reported outcome in Conversation activity before confirming a retry. The retry uses the original connection and its current permissions.
+When no saved rule matches, automatic review allows an MCP call that clearly fits the request, including an explicitly requested write. A call beyond the request or with unclear effects requires manual approval. A call that requires approval appears in the originating Conversation. Any paired device can respond once. If a write or unclassified call loses its response, check the reported outcome in Conversation activity before confirming a retry. The retry uses the original connection and its current permissions.
 
 ### Official MCP OAuth validation settings
 
