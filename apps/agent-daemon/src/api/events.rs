@@ -4,6 +4,7 @@ use std::convert::Infallible;
 use std::time::Duration;
 use std::vec::IntoIter;
 
+use axum::Extension;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive};
@@ -13,8 +14,9 @@ use tokio::sync::watch;
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
+use super::pairing::PairedDevice;
 use super::{ApiError, BOT_NOT_FOUND, Daemon, Problem, store_error};
-use crate::store::{ConversationEvent, SharedMessage, Store};
+use crate::store::{ConversationEvent, Notification, SharedMessage, Store};
 
 // WebKitGTK can hold the tail of an SSE burst until the next network read.
 // Send a comment in a separate write after the burst, then resume the idle heartbeat.
@@ -75,22 +77,27 @@ pub(super) async fn read(
     Ok(Sse::new(events).keep_alive(KeepAlive::default()))
 }
 
-/// Send committed Message History for all Bots, followed by live messages.
+/// Send Message History for all Bots, followed by live messages and Device Notifications.
 pub(super) async fn sync(
     State(daemon): State<Daemon>,
+    device: Option<Extension<PairedDevice>>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
-    message_history(daemon.store, event_cursor(&headers)?)
+    message_history(daemon.store, event_cursor(&headers)?, device.is_some())
         .await
         .map_err(store_error)
 }
 
-async fn message_history(store: Store, after: i64) -> anyhow::Result<impl IntoResponse> {
+async fn message_history(
+    store: Store,
+    after: i64,
+    paired: bool,
+) -> anyhow::Result<impl IntoResponse> {
     let changes = store.watch_events();
     let deletions = *changes.borrow();
     // The watch is active before the replay boundary is captured. Commits after it
     // stay available in SQLite and are delivered after the catch-up marker.
-    let replay_through = store.message_history_through().await?;
+    let (replay_through, notification_boundary) = store.conversation_sync_boundary().await?;
     let history = MessageHistory {
         store,
         changes,
@@ -98,6 +105,8 @@ async fn message_history(store: Store, after: i64) -> anyhow::Result<impl IntoRe
         after,
         replay_through: Some(replay_through),
         page: IntoIter::default(),
+        notification_after: paired.then_some(notification_boundary),
+        notifications: IntoIter::default(),
         flush_at: None,
     };
     let events = stream::unfold(history, |mut history| async move {
@@ -114,6 +123,8 @@ struct MessageHistory {
     after: i64,
     replay_through: Option<i64>,
     page: IntoIter<SharedMessage>,
+    notification_after: Option<i64>,
+    notifications: IntoIter<Notification>,
     flush_at: Option<Instant>,
 }
 
@@ -124,6 +135,7 @@ impl MessageHistory {
             if deletions != self.deletions {
                 self.deletions = deletions;
                 self.page = IntoIter::default();
+                self.notifications = IntoIter::default();
             }
             if let Some(entry) = self.page.next() {
                 self.after = entry.message.id;
@@ -136,27 +148,36 @@ impl MessageHistory {
                         .expect("serialize shared Message History entry"),
                 );
             }
-            match self
+            if let Some(notification) = self.notifications.next() {
+                self.notification_after = Some(notification.sequence);
+                self.flush_at = Some(Instant::now() + BURST_FLUSH_DELAY);
+                // Keep Last-Event-ID reserved for committed messages.
+                return Some(
+                    Event::default()
+                        .event("device_notification")
+                        .json_data(serde_json::json!({
+                            "sequence": notification.sequence.to_string(),
+                            "botName": notification.bot_name,
+                            "kind": notification.kind,
+                        }))
+                        .expect("serialize Device Notification"),
+                );
+            }
+            let (messages, notifications) = self
                 .store
-                .shared_messages_after(self.after, self.replay_through.unwrap_or(i64::MAX))
+                .conversation_sync_page(self.after, self.replay_through, self.notification_after)
                 .await
-            {
-                Ok(entries) if !entries.is_empty() => self.page = entries.into_iter(),
-                Ok(_) if self.replay_through.take().is_some() => {
-                    self.flush_at = Some(Instant::now() + BURST_FLUSH_DELAY);
-                    return Some(Event::default().event("caught_up").data("null"));
-                }
-                Ok(_) => {
-                    if let WakeUp::Flush = wait_for_events(&mut self.changes, self.flush_at).await?
-                    {
-                        self.flush_at = None;
-                        return Some(Event::DEFAULT_KEEP_ALIVE);
-                    }
-                }
-                Err(error) => {
-                    store_error(error);
-                    return None;
-                }
+                .map_err(store_error)
+                .ok()?;
+            if !messages.is_empty() || !notifications.is_empty() {
+                self.page = messages.into_iter();
+                self.notifications = notifications.into_iter();
+            } else if self.replay_through.take().is_some() {
+                self.flush_at = Some(Instant::now() + BURST_FLUSH_DELAY);
+                return Some(Event::default().event("caught_up").data("null"));
+            } else if let WakeUp::Flush = wait_for_events(&mut self.changes, self.flush_at).await? {
+                self.flush_at = None;
+                return Some(Event::DEFAULT_KEEP_ALIVE);
             }
         }
     }
@@ -210,11 +231,25 @@ impl ConversationEvent {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use axum::body::BodyDataStream;
     use futures::StreamExt;
+    use tokio::sync::oneshot;
     use tokio::time::timeout;
 
     use super::*;
+    use crate::approvals::{self, Status};
     use crate::store::work::Settlement;
+
+    async fn next_frame(stream: &mut BodyDataStream) -> String {
+        let bytes = timeout(Duration::from_secs(5), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        str::from_utf8(&bytes).unwrap().to_owned()
+    }
 
     #[tokio::test]
     async fn a_commit_during_catch_up_is_delivered_after_the_marker() {
@@ -231,7 +266,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let mut response = message_history(store.clone(), 0)
+        let mut response = message_history(store.clone(), 0, true)
             .await
             .unwrap()
             .into_response()
@@ -249,12 +284,7 @@ mod tests {
 
         let mut frames = Vec::new();
         for _ in 0..3 {
-            let frame = timeout(Duration::from_secs(5), response.next())
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            let frame = str::from_utf8(&frame).unwrap();
+            let frame = next_frame(&mut response).await;
             frames.push(
                 frame
                     .lines()
@@ -271,5 +301,72 @@ mod tests {
                 format!("id: {live}\nevent: message"),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn pending_approval_during_replay_reaches_each_online_paired_stream_once() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let bot = store.create_bot("Reviewer".into()).await.unwrap().id;
+        let (_, replayed) = store
+            .commit_reply(bot, "History".into(), None, Settlement::default())
+            .await
+            .unwrap();
+        let stream = |paired| {
+            let store = store.clone();
+            async move {
+                message_history(store, 0, paired)
+                    .await
+                    .unwrap()
+                    .into_response()
+                    .into_body()
+                    .into_data_stream()
+            }
+        };
+        let (mut first, mut second, mut operator) =
+            (stream(true).await, stream(true).await, stream(false).await);
+        let (send, _decision) = oneshot::channel();
+        assert!(
+            store
+                .record_pending_approval(
+                    approvals::Event {
+                        id: Uuid::new_v4(),
+                        bot,
+                        bot_name: "Reviewer".into(),
+                        target: "Workspace".into(),
+                        tool: "write".into(),
+                        operation: "Change a file".into(),
+                        status: Status::Pending,
+                        reason: "Requires approval".into(),
+                    },
+                    None,
+                    Arc::new(|_| Ok(true)),
+                    send,
+                )
+                .await
+                .unwrap()
+        );
+        let mut returning = stream(true).await;
+
+        for connection in [&mut first, &mut second, &mut operator, &mut returning] {
+            assert!(
+                next_frame(connection)
+                    .await
+                    .starts_with(&format!("id: {replayed}\nevent: message\n"))
+            );
+            assert!(
+                next_frame(connection)
+                    .await
+                    .starts_with("event: caught_up\n")
+            );
+        }
+        let expected = next_frame(&mut first).await;
+        assert!(expected.starts_with("event: device_notification\n"));
+        assert!(expected.contains("\"kind\":\"approval_required\""));
+        assert!(expected.contains("\"botName\":\"Reviewer\""));
+        assert_eq!(next_frame(&mut second).await, expected);
+        for connection in [&mut first, &mut second, &mut operator, &mut returning] {
+            assert!(next_frame(connection).await.starts_with(':'));
+        }
     }
 }

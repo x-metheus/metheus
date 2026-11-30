@@ -1,3 +1,5 @@
+import type { DeviceNotification } from "./agentDaemon.ts";
+
 export interface PairingRequest { serviceUrl: string; code: string; localInstanceId?: string }
 export interface UpdateStatus { available: boolean; version?: string }
 
@@ -28,6 +30,7 @@ export interface Shell {
     receive(id: string): Promise<string>;
     cancel(id: string): Promise<void>;
   };
+  readonly notifications: { show(notification: Omit<DeviceNotification, "sequence">): Promise<void> };
   readonly attachments: { save(url: string, filename: string): Promise<string> };
   readonly updates: {
     check(): Promise<UpdateStatus>;

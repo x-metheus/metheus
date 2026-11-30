@@ -1,0 +1,120 @@
+//! Live Device Notifications share the Conversation event commit order.
+
+use anyhow::Result;
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::{Store, events};
+
+pub(super) const EVENT: &str = "device_notification";
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Kind {
+    BackgroundResult,
+    ActionableFailure,
+    ApprovalRequired,
+    DesktopApprovalRequired,
+}
+
+pub(crate) struct Notification {
+    pub(crate) sequence: i64,
+    pub(crate) bot_name: String,
+    pub(crate) kind: Kind,
+}
+
+pub(super) fn append(db: &Connection, bot: Uuid, kind: Kind) -> Result<()> {
+    events::append(db, bot, EVENT, serde_json::to_string(&kind)?)?;
+    Ok(())
+}
+
+pub(super) fn read_page(db: &Connection, after: i64) -> Result<Vec<Notification>> {
+    let mut select = db.prepare_cached(
+        "SELECT e.id, b.name, e.data FROM conversation_events e
+         JOIN bots b ON b.id = e.bot_id
+         WHERE e.name = ?1 AND e.id > ?2 ORDER BY e.id LIMIT 128",
+    )?;
+    let mut rows = select.query(params![EVENT, after])?;
+    let mut notifications = Vec::new();
+    while let Some(row) = rows.next()? {
+        notifications.push(Notification {
+            sequence: row.get(0)?,
+            bot_name: row.get(1)?,
+            kind: serde_json::from_str(row.get_ref(2)?.as_str()?)?,
+        });
+    }
+    Ok(notifications)
+}
+
+impl Store {
+    pub(crate) fn record_desktop_approval_notification(
+        &self,
+        bot: Uuid,
+        is_pending: impl FnOnce() -> bool,
+    ) -> Result<()> {
+        // Desktop dispatch runs on Bevy workers. Lock the store before checking the session,
+        // in the same order as retry confirmation.
+        let db = self.0.lock().expect("SQLite connection lock poisoned");
+        if is_pending() {
+            append(&db.connection, bot, Kind::DesktopApprovalRequired)?;
+            self.events_changed();
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{ReplyOrigin, insert_reply};
+
+    #[tokio::test]
+    async fn published_results_and_actionable_failures_create_one_notification_each() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let bot = store.create_bot("Reviewer".into()).await.unwrap().id;
+        store
+            .run(move |db| {
+                let tx = db.connection.transaction()?;
+                insert_reply(&tx, bot, "Chat reply".into(), ReplyOrigin::Chat)?;
+                insert_reply(
+                    &tx,
+                    bot,
+                    "Recovered Run".into(),
+                    ReplyOrigin::InterruptedScheduledTask,
+                )?;
+                // A quiet Run can update its schedule without publishing a message.
+                events::append(&tx, bot, "scheduled_tasks", "null".into())?;
+                events::append(&tx, bot, "tool", r#"{"status":"failed"}"#.into())?;
+                insert_reply(&tx, bot, "New finding".into(), ReplyOrigin::ScheduledTask)?;
+                insert_reply(
+                    &tx,
+                    bot,
+                    "Run needs attention".into(),
+                    ReplyOrigin::BackgroundFailure,
+                )?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let (_, entries) = store
+            .conversation_sync_page(0, None, Some(0))
+            .await
+            .unwrap();
+        assert_eq!(
+            entries.iter().map(|entry| entry.kind).collect::<Vec<_>>(),
+            [Kind::BackgroundResult, Kind::ActionableFailure],
+        );
+        assert!(
+            store
+                .conversation_sync_page(0, None, Some(entries[1].sequence))
+                .await
+                .unwrap()
+                .1
+                .is_empty()
+        );
+    }
+}

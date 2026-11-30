@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::{Admission, ConversationEvent, Store, events, restore_conversation};
+use super::{Admission, ConversationEvent, Store, events, notifications, restore_conversation};
 use crate::agent::conversation::UserMessageSource;
 use crate::attachments;
 use crate::desktop_tools::DesktopSource;
@@ -305,6 +305,7 @@ impl Store {
                 let tx = db.connection.transaction()?;
                 let event = events::append(&tx, bot, "error", problem)?;
                 settle(&tx, bot, work, "failed")?;
+                notifications::append(&tx, bot, notifications::Kind::ActionableFailure)?;
                 tx.commit()?;
                 Ok(event)
             })

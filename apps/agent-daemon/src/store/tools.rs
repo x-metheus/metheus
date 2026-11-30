@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    History, ReplyOrigin, RestoredConversation, Store, events, insert_reply, restore_conversation,
+    History, ReplyOrigin, RestoredConversation, Store, events, insert_reply, notifications,
+    restore_conversation,
 };
 use crate::agent::conversation::UserMessageSource;
 use crate::desktop_tools::{Desktops, Target, is_desktop_tool};
@@ -326,6 +327,11 @@ impl Store {
                     if removed == 0 {
                         return Ok(None);
                     }
+                    let origin = if failure.is_some() {
+                        ReplyOrigin::BackgroundFailure
+                    } else {
+                        ReplyOrigin::SubagentRetry
+                    };
                     if let Some(failure) = failure {
                         failure.apply(&mut event);
                         tx.execute(
@@ -343,12 +349,13 @@ impl Store {
                         &tx,
                         bot,
                         format!("Retry of Subagent **{}**\n\n{text}", event.name),
-                        ReplyOrigin::SubagentRetry,
+                        origin,
                     )?;
                     Some(message)
                 } else {
                     if let Some(failure) = failure {
                         offer_subagent(&tx, bot, failure)?;
+                        notifications::append(&tx, bot, notifications::Kind::ActionableFailure)?;
                     }
                     None
                 };
@@ -388,6 +395,11 @@ impl Store {
                         return Ok(false);
                     }
                     append_outcome(&tx, bot, &event)?;
+                    if event.retry.is_some()
+                        && matches!(event.status, ToolStatus::Failed | ToolStatus::Interrupted)
+                    {
+                        notifications::append(&tx, bot, notifications::Kind::ActionableFailure)?;
+                    }
                 }
                 tx.commit()?;
                 Ok(true)
@@ -451,7 +463,8 @@ impl Store {
                             |row| row.get(0),
                         )
                         .optional()?;
-                    let Some(target) = name.and_then(|name| desktops.retry_target(*original, name))
+                    let Some(target) =
+                        name.and_then(|name| desktops.retry_target(bot, *original, name))
                     else {
                         return Ok(ToolConfirmation::DesktopRequired);
                     };

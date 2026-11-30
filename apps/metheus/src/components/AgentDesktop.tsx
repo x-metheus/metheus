@@ -15,7 +15,7 @@ import { agentDaemon, followMessageHistory, type AgentBot } from "../lib/agentDa
 import { conversationFeed, receiveSharedMessage, type ConversationFeed } from "../lib/conversationSession.ts";
 import { syncConversations } from "../lib/conversationSync.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
-import type { LocalAgentDaemon } from "../lib/shell.ts";
+import { getShell, type LocalAgentDaemon } from "../lib/shell.ts";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
 import { ScheduledTasks, scheduledTasksKey } from "./ScheduledTasks.tsx";
@@ -57,7 +57,14 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
     void syncConversations(
       (cursor, signal, receive) => followMessageHistory(baseUrl, cursor, signal, receive),
       controller.signal,
-      ({ data }) => receiveSharedMessage(feeds.current, data),
+      {
+        receive: ({ data }) => receiveSharedMessage(feeds.current, data),
+        notify: ({ botName, kind }) => {
+          void getShell().notifications.show({ botName, kind }).catch(() => {
+            console.warn("Could not show a Device Notification.");
+          });
+        },
+      },
     );
     return () => controller.abort();
   }, [baseUrl]);

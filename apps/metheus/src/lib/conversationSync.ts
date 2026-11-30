@@ -1,4 +1,4 @@
-import { DaemonError, type MessageHistoryFrame } from "./agentDaemon.ts";
+import { DaemonError, type DeviceNotification, type MessageHistoryFrame } from "./agentDaemon.ts";
 
 type MessageDelivery = Extract<MessageHistoryFrame, { event: "message" }> & {
   phase: "replay" | "live";
@@ -14,10 +14,14 @@ type FollowMessageHistory = (
 export async function syncConversations(
   follow: FollowMessageHistory,
   signal: AbortSignal,
-  receive: (delivery: MessageDelivery) => void,
-  reconnectDelayMs = 1000,
+  { receive, notify, reconnectDelayMs = 1000 }: {
+    receive: (delivery: MessageDelivery) => void;
+    notify?: (notification: DeviceNotification) => void;
+    reconnectDelayMs?: number;
+  },
 ): Promise<void> {
   let cursor = "0";
+  let lastNotification = 0n;
   while (!signal.aborted) {
     let phase: MessageDelivery["phase"] = "replay";
     try {
@@ -25,6 +29,11 @@ export async function syncConversations(
         if (signal.aborted) return;
         if (frame.event === "caught_up") {
           phase = "live";
+        } else if (frame.event === "device_notification") {
+          const { sequence } = frame.data;
+          if (!/^\d+$/.test(sequence) || BigInt(sequence) <= lastNotification) return;
+          lastNotification = BigInt(sequence);
+          if (phase === "live") notify?.(frame.data);
         } else if (BigInt(frame.id) > BigInt(cursor)) {
           receive({ ...frame, phase });
           cursor = frame.id;

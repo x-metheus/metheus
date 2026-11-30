@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use super::{Store, events};
+use super::{Store, events, notifications};
 use crate::agent::conversation::UserMessageSource;
 use crate::approvals::{Check, Decision, EVENT, Event, Settings, Status};
 
@@ -246,6 +246,7 @@ impl Store {
                             serde_json::to_string(&event)?
                         ],
                     )?;
+                    notifications::append(&tx, event.bot, notifications::Kind::ApprovalRequired)?;
                 }
                 record(&tx, &event)?;
                 tx.commit()?;

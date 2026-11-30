@@ -254,8 +254,14 @@ export const agentDaemon = {
 
 export interface ConversationFrame { id: string; event: string; data: unknown }
 export interface SharedMessage { botId: string; message: AgentMessage }
+export interface DeviceNotification {
+  sequence: string;
+  botName: string;
+  kind: "background_result" | "actionable_failure" | "approval_required" | "desktop_approval_required";
+}
 export type MessageHistoryFrame =
   | { event: "message"; id: string; data: SharedMessage }
+  | { event: "device_notification"; data: DeviceNotification }
   | { event: "caught_up" };
 
 export async function followConversation(
@@ -282,14 +288,21 @@ export async function followMessageHistory(
   }, baseUrl);
   await readConversationEvents(response, cursor, ({ id, event, data }) => {
     if (event === "message") received({ event, id, data: data as SharedMessage });
-  }, { caughtUp: () => received({ event: "caught_up" }) });
+  }, {
+    caughtUp: () => received({ event: "caught_up" }),
+    notification: data => received({ event: "device_notification", data }),
+  });
 }
 
 async function readConversationEvents(
   response: Response,
   cursor: string,
   received: (frame: ConversationFrame) => void,
-  { connected, caughtUp }: { connected?: () => void; caughtUp?: () => void },
+  { connected, caughtUp, notification }: {
+    connected?: () => void;
+    caughtUp?: () => void;
+    notification?: (data: DeviceNotification) => void;
+  },
 ): Promise<void> {
   if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
     throw new Error("Expected a Conversation event stream.");
@@ -315,8 +328,12 @@ async function readConversationEvents(
           caughtUp?.();
           continue;
         }
-        if (!id || !event || !/^\d+$/.test(id) || BigInt(id) <= BigInt(cursor)) continue;
         const data = fields.filter(line => line.startsWith("data: ")).map(line => line.slice(6)).join("\n");
+        if (event === "device_notification" && !id) {
+          notification?.(JSON.parse(data));
+          continue;
+        }
+        if (!id || !event || !/^\d+$/.test(id) || BigInt(id) <= BigInt(cursor)) continue;
         received({ id, event, data: JSON.parse(data) });
         cursor = id;
       }

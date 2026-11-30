@@ -270,7 +270,7 @@ pub(super) fn restart(db: &mut Connection, now: DateTime<Utc>) -> Result<()> {
                     "Scheduled task **{}** was interrupted when the Agent Daemon restarted.",
                     plan.name
                 ),
-                ReplyOrigin::ScheduledTask,
+                ReplyOrigin::InterruptedScheduledTask,
             )?;
         }
         if !plan.running && plan.next_occurrence.is_none_or(|next| next > now) {
@@ -686,11 +686,16 @@ fn publish(tx: &Transaction<'_>, plan: &Plan, report: Report) -> Result<Option<P
         }
     };
     let name = &plan.name;
+    let origin = if failure.is_some() {
+        ReplyOrigin::BackgroundFailure
+    } else {
+        ReplyOrigin::ScheduledTask
+    };
     let (_, message) = insert_reply(
         tx,
         plan.bot,
         format!("Scheduled task **{name}**\n\n{text}"),
-        ReplyOrigin::ScheduledTask,
+        origin,
     )?;
     if let Some(failure) = failure {
         tools::offer_subagent(tx, plan.bot, failure)?;

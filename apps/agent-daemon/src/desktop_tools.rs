@@ -68,6 +68,7 @@ pub(crate) enum DesktopSource {
 
 #[derive(Clone, Debug, Component)]
 pub(crate) struct Target {
+    bot: Uuid,
     pub(crate) device: Uuid,
     pub(crate) name: String,
     session: Option<Uuid>,
@@ -93,6 +94,10 @@ impl DesktopApproval {
         }
         *state = ApprovalState::Approved;
         true
+    }
+
+    fn is_pending(&self) -> bool {
+        *self.0.lock().expect("desktop approval poisoned") == ApprovalState::Pending
     }
 
     fn approved(&self) -> bool {
@@ -221,8 +226,9 @@ impl Desktops {
             .map(|peer| (peer.id, peer.platform))
     }
 
-    pub(crate) fn retry_target(&self, device: Uuid, name: String) -> Option<Target> {
+    pub(crate) fn retry_target(&self, bot: Uuid, device: Uuid, name: String) -> Option<Target> {
         self.presence(device).map(|(session, _)| Target {
+            bot,
             device,
             name,
             session: Some(session),
@@ -320,6 +326,21 @@ impl Desktops {
             session,
             id,
         };
+        let notification = self
+            .store
+            .record_desktop_approval_notification(target.bot, || {
+                let sessions = self.sessions.lock().expect("desktop registry poisoned");
+                sessions
+                    .get(&target.device)
+                    .filter(|peer| peer.id == session)
+                    .and_then(|peer| peer.pending.get(&id))
+                    .is_some_and(|pending| {
+                        !pending.result.is_closed() && pending.approval.is_pending()
+                    })
+            });
+        if let Err(error) = notification {
+            tracing::warn!(%error, "Could not record desktop approval notification");
+        }
         receive.await.unwrap_or(Err(DispatchFailure::Interrupted))
     }
 }
@@ -1078,6 +1099,7 @@ fn route(
                     }
                 }
                 Target {
+                    bot: origin.bot,
                     session: desktops.presence(device.id).map(|(session, _)| session),
                     device: device.id,
                     name: device.name,

@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { followMessageHistory, type AgentBot, type AgentMessage } from "../src/lib/agentDaemon.ts";
+import { followMessageHistory, type AgentBot, type AgentMessage, type DeviceNotification } from "../src/lib/agentDaemon.ts";
 import { syncConversations } from "../src/lib/conversationSync.ts";
 import {
   applyConversationFrame,
@@ -32,6 +32,9 @@ test("startup and reconnect replay from the last processed message before live d
   const marker = "event: caught_up\ndata: null\n\n";
   const event = (botId: string, message: AgentMessage) =>
     `id: ${message.id}\nevent: message\ndata: ${JSON.stringify({ botId, message })}\n\n`;
+  const alert = (sequence: string, kind: DeviceNotification["kind"]) =>
+    `event: device_notification\ndata: ${JSON.stringify({ sequence, botName: "Another Bot", kind })}\n\n`;
+  const liveAlert = alert("120", "approval_required");
   const sse = (body: string) => new Response(body, { headers: { "content-type": "text/event-stream" } });
   const originalShell = globalThis.__METHEUS_SHELL__;
   globalThis.__METHEUS_SHELL__ = {
@@ -39,19 +42,27 @@ test("startup and reconnect replay from the last processed message before live d
   } as Shell;
   const fetcher = spyOn(globalThis, "fetch");
   fetcher.mockResolvedValue(sse(""))
-    .mockResolvedValueOnce(sse(event(bot.id, user) + marker))
-    .mockResolvedValueOnce(sse(event(bot.id, user) + event(bot.id, reply) + marker + event("another-bot", report)));
+    .mockResolvedValueOnce(sse(alert("100", "background_result") + event(bot.id, user) + marker + liveAlert))
+    .mockResolvedValueOnce(sse(
+      event(bot.id, user) + event(bot.id, reply) + alert("121", "actionable_failure")
+      + marker + liveAlert + alert("121", "actionable_failure")
+      + alert("122", "background_result") + event("another-bot", report),
+    ));
   const deliveries: [id: string, phase: string][] = [];
+  const notifications: DeviceNotification[] = [];
 
   try {
     await syncConversations(
       (cursor, signal, receive) => followMessageHistory(baseUrl, cursor, signal, receive),
       AbortSignal.any([controller.signal, AbortSignal.timeout(2000)]),
-      frame => {
-        deliveries.push([frame.id, frame.phase]);
-        if (frame.id === "12") controller.abort();
+      {
+        receive: frame => {
+          deliveries.push([frame.id, frame.phase]);
+          if (frame.id === "12") controller.abort();
+        },
+        notify: notification => notifications.push(notification),
+        reconnectDelayMs: 0,
       },
-      0,
     );
     expect(fetcher.mock.calls.map(([url, options]) => {
       const headers = new Headers(options?.headers);
@@ -61,6 +72,10 @@ test("startup and reconnect replay from the last processed message before live d
       [`${baseUrl}/conversations/events`, "Bearer fixture-pairing", "5"],
     ]);
     expect(deliveries).toEqual([["5", "replay"], ["9", "replay"], ["12", "live"]]);
+    expect(notifications).toEqual([
+      { sequence: "120", botName: "Another Bot", kind: "approval_required" },
+      { sequence: "122", botName: "Another Bot", kind: "background_result" },
+    ]);
   } finally {
     fetcher.mockRestore();
     globalThis.__METHEUS_SHELL__ = originalShell;

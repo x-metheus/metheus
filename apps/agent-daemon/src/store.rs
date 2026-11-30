@@ -4,6 +4,7 @@ mod deletion;
 mod devices;
 mod events;
 pub(crate) mod mcp;
+mod notifications;
 mod observations;
 mod recall_index;
 pub(crate) mod scheduled_tasks;
@@ -13,6 +14,7 @@ pub(crate) mod work;
 pub(crate) use conversation_sync::SharedMessage;
 pub(crate) use devices::Device;
 pub(crate) use events::ConversationEvent;
+pub(crate) use notifications::Notification;
 pub(crate) use tools::{
     SubagentFailure, SubagentInput, SubagentRetry, ToolConfirmation, ToolDestination, ToolInput,
     ToolOffer, ToolProgress, ToolRetry, ToolStatus,
@@ -588,6 +590,8 @@ enum ReplyOrigin {
     Chat,
     ScheduledTask,
     SubagentRetry,
+    BackgroundFailure,
+    InterruptedScheduledTask,
 }
 
 fn insert_reply(
@@ -610,16 +614,25 @@ fn insert_reply(
         message: &'a Message,
         background: bool,
     }
-    let data = match origin {
-        ReplyOrigin::Chat => serde_json::to_string(&message)?,
-        ReplyOrigin::ScheduledTask | ReplyOrigin::SubagentRetry => {
-            serde_json::to_string(&BackgroundReply {
-                message: &message,
-                background: true,
-            })?
-        }
+    let data = if matches!(origin, ReplyOrigin::Chat) {
+        serde_json::to_string(&message)?
+    } else {
+        serde_json::to_string(&BackgroundReply {
+            message: &message,
+            background: true,
+        })?
     };
     let event = events::append(db, bot, "committed", data)?;
+    let notification = match origin {
+        ReplyOrigin::Chat | ReplyOrigin::InterruptedScheduledTask => None,
+        ReplyOrigin::ScheduledTask | ReplyOrigin::SubagentRetry => {
+            Some(notifications::Kind::BackgroundResult)
+        }
+        ReplyOrigin::BackgroundFailure => Some(notifications::Kind::ActionableFailure),
+    };
+    if let Some(kind) = notification {
+        notifications::append(db, bot, kind)?;
+    }
     Ok((event, id))
 }
 
