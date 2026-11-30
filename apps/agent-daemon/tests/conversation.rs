@@ -31,6 +31,8 @@ mod desktop_tools;
 mod host_tools;
 #[path = "conversation/mcp.rs"]
 mod mcp;
+#[path = "conversation/mcp_oauth.rs"]
+mod mcp_oauth;
 #[path = "conversation/observational_memory.rs"]
 mod observational_memory;
 #[path = "conversation/pairing.rs"]
