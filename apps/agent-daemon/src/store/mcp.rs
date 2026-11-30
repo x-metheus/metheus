@@ -254,6 +254,14 @@ pub(crate) enum GrantSave {
     DifferentIdentity,
 }
 
+fn active_device(db: &Connection, device: Uuid) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM paired_devices WHERE id = ?1 AND revoked_at IS NULL)",
+        [device.as_bytes()],
+        |row| row.get(0),
+    )?)
+}
+
 impl Store {
     pub(crate) async fn record_mcp_refusal(
         &self,
@@ -388,6 +396,29 @@ impl Store {
         .await
     }
 
+    pub(crate) async fn mcp_authorization_current(
+        &self,
+        app: Uuid,
+        expected: Option<(Binding, i64)>,
+        device: Uuid,
+    ) -> Result<bool> {
+        self.run(move |db| {
+            if !active_device(&db.connection, device)? {
+                return Ok(false);
+            }
+            match expected {
+                Some((binding, revision)) => Ok(find(&db.connection, binding.connection)?
+                    .is_some_and(|entry| {
+                        entry.binding == binding
+                            && entry.revision == revision
+                            && entry.belongs_to(app)
+                    })),
+                None => Ok(official_connections(&db.connection, app)?.is_empty()),
+            }
+        })
+        .await
+    }
+
     pub(crate) async fn save_mcp_grant(
         &self,
         app: Uuid,
@@ -398,12 +429,7 @@ impl Store {
     ) -> Result<GrantSave> {
         let (result, notify) = self
             .run(move |db| {
-                if !db.connection.query_row(
-                        "SELECT EXISTS (SELECT 1 FROM paired_devices WHERE id = ?1 AND revoked_at IS NULL)",
-                        [device.as_bytes()],
-                        |row| row.get::<_, bool>(0),
-                    )?
-                {
+                if !active_device(&db.connection, device)? {
                     return Ok((GrantSave::Changed, false));
                 }
                 if let Some((binding, revision)) = expected {
@@ -412,9 +438,14 @@ impl Store {
                     }) else {
                         return Ok((GrantSave::Changed, false));
                     };
-                    let same_identity = old.configuration.identity.as_ref().is_some_and(|previous| {
-                        entry.configuration.identity.as_ref().is_some_and(|identity| previous.same_as(identity))
-                    });
+                    let same_identity =
+                        old.configuration.identity.as_ref().is_some_and(|previous| {
+                            entry
+                                .configuration
+                                .identity
+                                .as_ref()
+                                .is_some_and(|identity| previous.same_as(identity))
+                        });
                     if !same_identity {
                         return Ok((GrantSave::DifferentIdentity, false));
                     }
@@ -448,7 +479,7 @@ impl Store {
         replacement: Secret,
     ) -> Result<bool> {
         self.run(move |db| {
-            let Some(entry) = find(&db.connection, binding.connection)?
+            let Some(mut entry) = find(&db.connection, binding.connection)?
                 .filter(|entry| entry.binding == binding && entry.has_credential)
             else {
                 return Ok(false);
@@ -463,9 +494,17 @@ impl Store {
                 return Ok(false);
             }
             let replacement = db.settings.seal_credential(&identity, &replacement)?;
+            if entry.metadata.oauth_token_rejected {
+                entry.metadata.oauth_token_rejected = false;
+                entry.metadata.status = Status::NotConnected;
+            }
             db.connection.execute(
-                "UPDATE mcp_connections SET sealed = ?2 WHERE id = ?1",
-                params![binding.connection.as_bytes(), replacement],
+                "UPDATE mcp_connections SET sealed = ?2, metadata = ?3 WHERE id = ?1",
+                params![
+                    binding.connection.as_bytes(),
+                    replacement,
+                    serde_json::to_string(&entry.metadata)?
+                ],
             )?;
             Ok(true)
         })
@@ -579,6 +618,7 @@ impl Store {
         binding: Binding,
         status: Status,
         definitions: Option<Vec<Definition>>,
+        token_rejected: bool,
     ) -> Result<Option<Entry>> {
         let (refreshed, notify) = self
             .run(move |db| {
@@ -588,6 +628,7 @@ impl Store {
                     return Ok((None, false));
                 };
                 if entry.metadata.status == status
+                    && entry.metadata.oauth_token_rejected == token_rejected
                     && definitions
                         .as_ref()
                         .is_none_or(|tools| tools == &entry.metadata.tools)
@@ -595,6 +636,7 @@ impl Store {
                     return Ok((Some(entry), false));
                 }
                 entry.metadata.status = status;
+                entry.metadata.oauth_token_rejected = token_rejected;
                 if let Some(tools) = definitions {
                     entry.metadata.tools = tools;
                 }

@@ -99,6 +99,8 @@ pub(crate) struct Metadata {
     pub(crate) tools: Vec<Definition>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) oauth_grant: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) oauth_token_rejected: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) retry_scope_start: Option<i64>,
     /// Official app routing scopes that remain recognizable after removal.
@@ -117,6 +119,7 @@ impl Metadata {
             status,
             tools: Vec::new(),
             oauth_grant: false,
+            oauth_token_rejected: false,
             retry_scope_start: None,
             removed_identities: Vec::new(),
         }
@@ -439,7 +442,7 @@ impl Registry {
 
     async fn official_detail(&self, app: &CatalogEntry) -> Result<AppDetail, SettingsError> {
         let (permissions, mut connections) = self.0.store.official_mcp_app(app.id).await?;
-        if self.oauth_settings().app(app.service_id()).is_some() {
+        if self.oauth_settings().app(app).is_some() {
             let mut discovered = Vec::with_capacity(connections.len());
             for entry in connections {
                 if let Some((entry, _, _)) = self.discover(&entry).await? {
@@ -498,7 +501,7 @@ impl Registry {
         entries: Vec<Entry>,
     ) -> AppDetail {
         let mut detail = self.summary(app.default_entry());
-        let configured = self.oauth_settings().app(app.service_id()).is_some();
+        let configured = self.oauth_settings().app(app).is_some();
         detail.official = Some(app.info(configured.then(|| self.oauth_settings().mode())));
         if configured {
             detail.status = Status::NotConnected;
@@ -560,7 +563,24 @@ impl Registry {
         &self,
         entry: &Entry,
     ) -> Result<Option<(Entry, Option<Arc<Session>>, Option<Secret>)>> {
-        let expected = entry.binding;
+        let binding = entry.binding;
+        if entry.configuration.authentication == Authentication::OAuth {
+            let registry = self.clone();
+            // An issuer may consume a rotating refresh token before returning it.
+            // Keep discovery and durable rotation alive if the requesting client leaves.
+            return tokio::spawn(async move {
+                let _refresh = registry.refreshes().lock(binding.connection).await;
+                registry.discover_current(binding).await
+            })
+            .await?;
+        }
+        self.discover_current(binding).await
+    }
+
+    async fn discover_current(
+        &self,
+        expected: Binding,
+    ) -> Result<Option<(Entry, Option<Arc<Session>>, Option<Secret>)>> {
         let Some((entry, sealed)) = self.0.store.mcp_snapshot(expected.connection).await? else {
             return Ok(None);
         };
@@ -571,13 +591,8 @@ impl Registry {
         if entry.configuration.authentication != Authentication::None && sealed.is_none() {
             return Ok(Some((entry, None, None)));
         }
-        // Keep token rotation and session acquisition in order for the same grant.
-        let _refresh = if entry.configuration.authentication == Authentication::OAuth {
-            Some(self.refreshes().lock(binding.connection).await)
-        } else {
-            None
-        };
-        let credential = if entry.configuration.authentication == Authentication::OAuth {
+        let oauth = entry.configuration.authentication == Authentication::OAuth;
+        let credential = if oauth {
             self.oauth_access(&entry).await.map(Some)
         } else {
             Ok(sealed)
@@ -590,11 +605,22 @@ impl Registry {
             ),
             Err(error) => (Err(error), None),
         };
-        let (status, tools, session) = match discovered {
-            Ok((session, tools)) => (Status::Connected, Some(tools), Some(session)),
-            Err(error) => (http_status(error), None, None),
+        let (status, tools, session, token_rejected) = match discovered {
+            Ok((session, tools)) => (Status::Connected, Some(tools), Some(session), false),
+            Err(error) => {
+                let rejected = oauth
+                    && (error == HttpError::TokenRejected
+                        || (error == HttpError::Unavailable
+                            && credential.is_none()
+                            && entry.metadata.oauth_token_rejected));
+                (http_status(error, oauth), None, None, rejected)
+            }
         };
-        let refreshed = self.0.store.refresh_mcp(binding, status, tools).await?;
+        let refreshed = self
+            .0
+            .store
+            .refresh_mcp(binding, status, tools, token_rejected)
+            .await?;
         if refreshed.is_none() {
             self.0
                 .sessions
@@ -767,9 +793,13 @@ impl Registry {
         entry: &Entry,
         credential: &str,
     ) -> Result<Vec<Definition>, HttpError> {
-        let result = self.fetch_tools(entry, Some(credential)).await;
-        self.discard_transport(entry.binding);
-        result.map(|(_, tools)| tools)
+        let mut tools = self
+            .0
+            .sessions
+            .probe(&entry.configuration.endpoint, credential)
+            .await?;
+        redact_tools(&mut tools, credential);
+        Ok(tools)
     }
 
     pub(super) async fn mark_transport_failed(
@@ -777,7 +807,16 @@ impl Registry {
         binding: Binding,
         session: &Arc<Session>,
         error: HttpError,
+        oauth: bool,
     ) {
+        if oauth && error == HttpError::ScopeDenied {
+            return;
+        }
+        let _refresh = if oauth {
+            Some(self.refreshes().lock(binding.connection).await)
+        } else {
+            None
+        };
         if self
             .0
             .sessions
@@ -786,7 +825,12 @@ impl Registry {
             let _ = self
                 .0
                 .store
-                .refresh_mcp(binding, http_status(error), None)
+                .refresh_mcp(
+                    binding,
+                    http_status(error, oauth),
+                    None,
+                    oauth && error == HttpError::TokenRejected,
+                )
                 .await;
         }
     }
@@ -805,8 +849,10 @@ fn redact_tools(tools: &mut Vec<Definition>, key: &str) {
     }
 }
 
-fn http_status(error: HttpError) -> Status {
-    if matches!(error, HttpError::Authorization) {
+fn http_status(error: HttpError, oauth: bool) -> Status {
+    if matches!(error, HttpError::Authorization | HttpError::TokenRejected)
+        || (!oauth && error == HttpError::ScopeDenied)
+    {
         Status::AuthorizationRequired
     } else {
         Status::Unavailable

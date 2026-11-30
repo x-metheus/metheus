@@ -61,6 +61,37 @@ impl Network {
         }
     }
 
+    pub(super) async fn challenge(&self, url: &Url) -> Option<String> {
+        let response = timeout(CONNECT_TIMEOUT, async {
+            self.client(url)
+                .await?
+                .get(url.clone())
+                .header(
+                    reqwest::header::ACCEPT,
+                    "application/json, text/event-stream",
+                )
+                .send()
+                .await
+                .map_err(|_| Error::DiscoveryFailed)
+        })
+        .await
+        .ok()?
+        .ok()?;
+        if response.status() != StatusCode::UNAUTHORIZED {
+            return None;
+        }
+        response
+            .headers()
+            .get_all(reqwest::header::WWW_AUTHENTICATE)
+            .iter()
+            .find_map(|value| {
+                let value = value.to_str().ok()?;
+                let scheme = value.split_ascii_whitespace().next()?;
+                (value.len() <= 8 * 1024 && scheme.eq_ignore_ascii_case("bearer"))
+                    .then(|| value.to_owned())
+            })
+    }
+
     async fn client(&self, url: &Url) -> Result<Client, Error> {
         self.validate_url(url)?;
         let mut builder = Client::builder()

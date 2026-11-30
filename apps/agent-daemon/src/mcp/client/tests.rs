@@ -381,8 +381,8 @@ async fn authorization_and_redirect_failures_do_not_forward_bearer_credentials()
     let id = Uuid::new_v4();
     let endpoint = fixture.endpoint.clone();
     for (status, expected) in [
-        (StatusCode::UNAUTHORIZED, Error::Authorization),
-        (StatusCode::FORBIDDEN, Error::Authorization),
+        (StatusCode::UNAUTHORIZED, Error::TokenRejected),
+        (StatusCode::FORBIDDEN, Error::ScopeDenied),
         (StatusCode::TEMPORARY_REDIRECT, Error::Unavailable),
     ] {
         let (result, ()) = tokio::join!(

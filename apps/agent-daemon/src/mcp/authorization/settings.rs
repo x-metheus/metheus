@@ -45,6 +45,10 @@ impl OAuthSettings {
                 id == FIXTURE || app.fixture_endpoint.is_none(),
                 "official MCP endpoints cannot be overridden"
             );
+            ensure!(
+                id != FIXTURE || app.client_secret_env.is_none(),
+                "the controlled MCP fixture uses a public client"
+            );
         }
         Ok(Self {
             config,
@@ -53,12 +57,20 @@ impl OAuthSettings {
         })
     }
 
-    pub(in crate::mcp) fn app(&self, id: &str) -> Option<&McpOAuthApp> {
-        self.config.apps.get(id)
+    pub(in crate::mcp) fn app(
+        &self,
+        catalog: &crate::mcp::catalog::CatalogEntry,
+    ) -> Option<&McpOAuthApp> {
+        let id = catalog.service_id();
+        if id == FIXTURE || catalog.oauth_issuer().is_some() {
+            self.config.apps.get(id)
+        } else {
+            None
+        }
     }
 
     pub(in crate::mcp) fn fixture_endpoint(&self) -> Result<Option<Url>> {
-        let Some(app) = self.app(FIXTURE) else {
+        let Some(app) = self.config.apps.get(FIXTURE) else {
             return Ok(None);
         };
         let endpoint = app

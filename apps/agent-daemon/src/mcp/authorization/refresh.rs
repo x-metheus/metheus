@@ -41,10 +41,7 @@ impl Registry {
             .official_app()
             .and_then(|id| self.official_app(id))
             .ok_or(Error::Authorization)?;
-        let config = self
-            .oauth_settings()
-            .app(app.service_id())
-            .ok_or(Error::Authorization)?;
+        let config = self.oauth_settings().app(app).ok_or(Error::Authorization)?;
         if app.endpoint() != entry.configuration.endpoint {
             return Err(Error::Authorization);
         }
@@ -56,7 +53,9 @@ impl Registry {
             .map_err(|_| Error::Unavailable)?
             .filter(|(current, _)| current.binding == binding)
             .ok_or(Error::Unavailable)?;
-        if !current.metadata.oauth_grant || current.metadata.status == Status::AuthorizationRequired
+        if !current.metadata.oauth_grant
+            || (current.metadata.status == Status::AuthorizationRequired
+                && !current.metadata.oauth_token_rejected)
         {
             return Err(Error::Authorization);
         }
@@ -74,7 +73,9 @@ impl Registry {
             .elapsed()
             .map_err(|_| Error::Unavailable)?
             .as_secs();
-        if grant.expires_at().is_some_and(|expiry| expiry <= now) {
+        if current.metadata.oauth_token_rejected
+            || grant.expires_at().is_some_and(|expiry| expiry <= now)
+        {
             let endpoint = Url::parse(app.endpoint()).map_err(|_| Error::Unavailable)?;
             let network = network(config, &endpoint).map_err(|_| Error::Unavailable)?;
             grant = refresh(&grant, &network)

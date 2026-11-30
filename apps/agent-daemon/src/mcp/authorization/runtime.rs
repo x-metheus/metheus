@@ -10,12 +10,10 @@ use crate::mcp::{Binding, Entry, Registry, SettingsError, Status};
 use crate::store::mcp::GrantSave;
 
 use super::attempts::{
-    AuthorizationStart, AuthorizationStatus, AuthorizationTarget, PendingExchange,
+    AuthorizationStart, AuthorizationStatus, AuthorizationTarget, Ingress, PendingExchange,
 };
 use super::identity::from_token_fields;
-use super::{
-    CallbackMode, CallbackSource, Error, Grant, Initiator, Network, Registration, Start, Target,
-};
+use super::{CallbackMode, Error, Grant, Initiator, Network, Registration, Start, Target};
 
 const INVALID_RESPONSE: SettingsError =
     SettingsError::Invalid("Invalid or expired MCP authorization response.");
@@ -33,11 +31,9 @@ impl Registry {
         let device = device.ok_or(DEVICE_REQUIRED)?;
         let catalog = self.official_app(app).ok_or(SettingsError::Missing)?;
         let settings = self.oauth_settings();
-        let application = settings
-            .app(catalog.service_id())
-            .ok_or(SettingsError::Invalid(
-                "Set up OAuth for this app on the Agent Daemon before connecting.",
-            ))?;
+        let application = settings.app(catalog).ok_or(SettingsError::Invalid(
+            "Set up OAuth for this app on the Agent Daemon before connecting.",
+        ))?;
         let existing = if let Some(connection) = connection {
             let entry = self
                 .store()
@@ -68,30 +64,33 @@ impl Registry {
             endpoint: Url::parse(catalog.endpoint())
                 .map_err(|_| SettingsError::Invalid("Invalid MCP endpoint."))?,
         };
-        let flow = super::start(Start {
-            target: target.clone(),
-            initiator: Initiator { device, mode: if relay { CallbackMode::Relay } else { CallbackMode::Direct } },
-            redirect_uri: redirect,
-            registration: registration(application)?,
-            scopes: application.scopes.clone(),
-            challenge: None,
-            expected_issuer: catalog.oauth_issuer(),
-            network: network(application, &target.endpoint).map_err(|_| SettingsError::Invalid("Invalid MCP OAuth network configuration."))?,
-        }).await.map_err(|_| SettingsError::Invalid("Could not start authorization with the MCP provider. Check its registration and callback settings."))?;
-        let authorization_url = flow.authorization_url().as_str().to_owned();
         let target = AuthorizationTarget {
             flow_target: target,
             existing,
             device,
             relay,
         };
-        let id = self
-            .authorization_attempts()
-            .insert(target, flow)
-            .await
-            .ok_or(SettingsError::Invalid(
+        let attempts = self.authorization_attempts();
+        let _setup = attempts.setup.try_lock().map_err(|_| {
+            SettingsError::Invalid("Another MCP authorization is starting. Try again shortly.")
+        })?;
+        if !attempts.can_start(&target).await {
+            return Err(SettingsError::Invalid(
                 "An authorization is already pending or there are too many active attempts.",
-            ))?;
+            ));
+        }
+        let flow = super::start(Start {
+            target: target.flow_target.clone(),
+            initiator: Initiator { device, mode: if relay { CallbackMode::Relay } else { CallbackMode::Direct } },
+            redirect_uri: redirect,
+            registration: registration(application)?,
+            scopes: application.scopes.clone(),
+            challenge: None,
+            expected_issuer: catalog.oauth_issuer(),
+            network: network(application, &target.flow_target.endpoint).map_err(|_| SettingsError::Invalid("Invalid MCP OAuth network configuration."))?,
+        }).await.map_err(|_| SettingsError::Invalid("Could not start authorization with the MCP provider. Check its registration and callback settings."))?;
+        let authorization_url = flow.authorization_url().as_str().to_owned();
+        let id = attempts.insert(target, flow).await;
         Ok(AuthorizationStart {
             id,
             authorization_url,
@@ -121,8 +120,13 @@ impl Registry {
             .ok_or(SettingsError::Missing)
     }
 
-    pub(crate) async fn browser_callback(&self, query: String) -> Result<(), SettingsError> {
-        self.complete_authorization(&query, None).await
+    pub(crate) async fn browser_callback(
+        &self,
+        query: &str,
+        authority: &str,
+    ) -> Result<(), SettingsError> {
+        self.complete_authorization(query, Ingress::Browser { authority })
+            .await
     }
 
     pub(crate) async fn relay_callback(
@@ -131,14 +135,14 @@ impl Registry {
         device: Uuid,
         query: String,
     ) -> Result<(), SettingsError> {
-        self.complete_authorization(&query, Some((id, device)))
+        self.complete_authorization(&query, Ingress::Relay { id, device })
             .await
     }
 
     async fn complete_authorization(
         &self,
         query: &str,
-        relay: Option<(Uuid, Uuid)>,
+        ingress: Ingress<'_>,
     ) -> Result<(), SettingsError> {
         let PendingExchange {
             id,
@@ -149,20 +153,28 @@ impl Registry {
             callback,
         } = self
             .authorization_attempts()
-            .take(query, relay)
+            .take(query, ingress)
             .await
             .ok_or(INVALID_RESPONSE)?;
-        let source = relay.map_or(CallbackSource::Direct, |(_, device)| {
-            CallbackSource::Relay(device)
-        });
+        let source = ingress.source();
         let registry = self.clone();
         tokio::spawn(async move {
-            let prepared = match flow.complete(&target, source, callback).await {
-                Ok(grant) => registry.prepare_grant(&target, grant).await,
-                Err(Error::Denied) => Err(AuthorizationStatus::Denied {
-                    message: "Authorization was declined.",
-                }),
-                Err(_) => Err(failure("The MCP provider rejected authorization.")),
+            let prepared = match registry
+                .store()
+                .mcp_authorization_current(target.app, existing, device)
+                .await
+            {
+                Ok(true) => match flow.complete(&target, source, callback).await {
+                    Ok(grant) => registry.prepare_grant(&target, grant).await,
+                    Err(Error::Denied) => Err(AuthorizationStatus::Denied {
+                        message: "Authorization was declined.",
+                    }),
+                    Err(_) => Err(failure("The MCP provider rejected authorization.")),
+                },
+                Ok(false) => Err(failure(
+                    "The MCP connection or paired device changed. Start again from Connect Apps.",
+                )),
+                Err(_) => Err(failure("Could not verify the MCP authorization target.")),
             };
             registry
                 .authorization_attempts()

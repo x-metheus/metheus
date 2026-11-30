@@ -39,6 +39,8 @@ const LEGACY_VERSIONS: [ProtocolVersion; 3] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Error {
     Authorization,
+    TokenRejected,
+    ScopeDenied,
     ResponseLost,
     RemoteCallFailed,
     Unavailable,
@@ -47,7 +49,8 @@ pub(super) enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Authorization => "MCP authorization required",
+            Self::Authorization | Self::TokenRejected => "MCP authorization required",
+            Self::ScopeDenied => "MCP authorization lacks permission",
             Self::ResponseLost => "MCP call outcome unknown",
             Self::RemoteCallFailed => "MCP tool reported a failure",
             Self::Unavailable => "MCP connection unavailable",
@@ -60,7 +63,7 @@ impl std::error::Error for Error {}
 impl Error {
     fn during_discovery(self) -> Self {
         match self {
-            Self::Authorization => Self::Authorization,
+            Self::Authorization | Self::TokenRejected | Self::ScopeDenied => self,
             _ => Self::Unavailable,
         }
     }
@@ -138,6 +141,20 @@ impl Sessions {
             .map_err(|error| *error)?;
         session.touch();
         Ok(Arc::clone(session))
+    }
+
+    pub(super) async fn probe(
+        &self,
+        endpoint: &str,
+        token: &str,
+    ) -> Result<Vec<Definition>, Error> {
+        let session = timeout(
+            self.request_timeout,
+            Session::connect(endpoint, Some(token), self.request_timeout),
+        )
+        .await
+        .unwrap_or(Err(Error::Unavailable))?;
+        session.tools().await
     }
 
     pub(super) fn discard(&self, id: Uuid, revision: i64) {

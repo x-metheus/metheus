@@ -18,6 +18,10 @@ Official apps currently appear in the bundled catalog with authorization unavail
 | **Linear** | `https://mcp.linear.app/mcp` | Authorization code with PKCE and provider-supported client registration. | Planned. Verify each callback mode offered and workspace identity. Verify grant isolation separately before offering multiple workspaces. [Linear MCP guide](https://linear.app/docs/mcp) |
 | **GitHub** | `https://api.githubcopilot.com/mcp/` | Authorization code with PKCE and a pre-registered GitHub App or OAuth App. | Planned. Verify a Metheus registration, the shared token exchange, account identity, and tool permissions. [GitHub host integration guide](https://github.com/github/github-mcp-server/blob/main/docs/host-integration.md) |
 
+### Verification status
+
+The controlled OAuth and MCP tests cover same-host loopback, Desktop relay over a paired connection, and the Daemon's HTTPS callback route with simulated reverse-proxy forwarding. The Linux development App was also exercised against the controlled service for connection, reconnect, and disconnect. Real provider accounts and deployment callbacks for Notion, Linear, and GitHub still require validation. The default catalog keeps their authorization unavailable. [Phase-one functional validation](https://github.com/x-metheus/metheus/issues/67)
+
 ## Adding support
 
 Official apps use the shared `rmcp` client and OAuth flow. App entries can supply standard settings such as the MCP URL, OAuth registration, redirect URI and scopes. Apps that only offer static credentials can use a supported shared credential mode. A connection path that requires provider-specific code remains unavailable. [Authorization design](research/mcp-client-and-authorization.md#官方-mcp-授权规则)

@@ -373,7 +373,7 @@ Approved validation deployments can specify client registration in the Daemon In
 | `linear` | `dcr` | Use Linear’s advertised registration endpoint. Request the `read` scope for a read-only grant. [Linear MCP guide](https://linear.app/docs/mcp) |
 | `github` | `preregistered` | Supply a pre-registered GitHub App or OAuth App client ID and a reference to its client secret. Register the selected callback with GitHub. [GitHub host integration guide](https://github.com/github/github-mcp-server/blob/main/docs/host-integration.md) |
 
-For a browser on the Daemon host, the loopback callback uses `http://127.0.0.1:<daemon-port>/mcp/oauth/callback`. For a remote browser, set `mcp_oauth.https_callback_url` to the full browser-reachable HTTPS redirect URI and forward that path to the Daemon’s `/mcp/oauth/callback` handler. Configure the proxy to omit the callback query string from access logs. Register the exact URI with the issuer or list it in the client metadata when applicable. With no HTTPS callback configured, a Desktop client paired to a remote Daemon can receive the browser response on an ephemeral local port and relay it over its paired connection. Use that option only when the issuer and OAuth registration accept that loopback URI.
+For a browser on the Daemon host, the loopback callback uses `http://127.0.0.1:<daemon-port>/mcp/oauth/callback`. For a remote browser, set `mcp_oauth.https_callback_url` to the full browser-reachable HTTPS redirect URI and forward that path to the Daemon’s `/mcp/oauth/callback` handler while preserving the public `Host` header. Configure the proxy to omit the callback query string from access logs. Register the exact URI with the issuer or list it in the client metadata when applicable. With no HTTPS callback configured, a Desktop client paired to a remote Daemon can receive the browser response on an ephemeral local port and relay it over its paired connection. Use that option only when the issuer and OAuth registration accept that loopback URI.
 
 ```toml
 [mcp_oauth]
@@ -395,7 +395,7 @@ client_secret_env = "METHEUS_GITHUB_MCP_CLIENT_SECRET"
 
 `cimd_url` is the public HTTPS URL the issuer uses as the client ID. Its document must list the redirect URIs for that client. Supply `client_id` for an existing registration. If the client is confidential, set the secret in the Daemon process environment and put the variable’s name in `client_secret_env`. `scopes` is an optional list of OAuth scope strings.
 
-For developer validation with a controlled issuer and MCP server, use the separate `controlled-fixture` service ID. Set `fixture_endpoint` to the loopback MCP endpoint. When the fixture uses a pre-registered client, supply its `client_id` and, if applicable, a `client_secret_env` reference. The official catalog URLs are fixed.
+For developer validation with a controlled issuer and MCP server, use the separate `controlled-fixture` service ID. Set `fixture_endpoint` to the loopback MCP endpoint. Supply the fixture’s public `client_id`. The official catalog URLs are fixed.
 
 ```toml
 [mcp_oauth.apps.controlled-fixture]

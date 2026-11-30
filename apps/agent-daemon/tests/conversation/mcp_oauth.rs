@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use axum::body::Bytes;
-use axum::http::header::{LOCATION, WWW_AUTHENTICATE};
+use axum::http::header::{HOST, LOCATION, WWW_AUTHENTICATE};
 use axum::routing::get;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -53,6 +53,7 @@ struct Grant {
     refresh: String,
     identity: Identity,
     expires: Instant,
+    rejected: bool,
 }
 
 struct IssuerState {
@@ -67,6 +68,7 @@ struct IssuerState {
     last_discovery_identity: Option<Identity>,
     calls: usize,
     insufficient_scope: bool,
+    reject_next_access: bool,
 }
 
 #[derive(Clone)]
@@ -124,6 +126,7 @@ impl OAuthFixture {
                 last_discovery_identity: None,
                 calls: 0,
                 insufficient_scope: false,
+                reject_next_access: false,
             })),
         };
         let app = Router::new()
@@ -302,11 +305,13 @@ async fn exchange_token(State(issuer): State<Issuer>, body: Bytes) -> FixtureRes
     let refresh = format!("{SECRET_PREFIX}refresh-{}", Uuid::new_v4());
     let expires_in = state.lifetime.as_secs();
     let expires = Instant::now() + state.lifetime;
+    let rejected = std::mem::take(&mut state.reject_next_access);
     state.grants.push(Grant {
         access: access.clone(),
         refresh: refresh.clone(),
         identity,
         expires,
+        rejected,
     });
     Json(json!({
         "access_token": access, "refresh_token": refresh, "expires_in": expires_in,
@@ -329,11 +334,9 @@ async fn mcp(State(issuer): State<Issuer>, headers: HeaderMap, body: Bytes) -> F
         .get("authorization")
         .and_then(|header| header.to_str().ok())
         .and_then(|header| header.strip_prefix("Bearer "));
-    let Some(grant) = state
-        .grants
-        .iter()
-        .find(|grant| bearer == Some(grant.access.as_str()) && Instant::now() < grant.expires)
-    else {
+    let Some(grant) = state.grants.iter().find(|grant| {
+        !grant.rejected && bearer == Some(grant.access.as_str()) && Instant::now() < grant.expires
+    }) else {
         return challenge(&issuer);
     };
     let access = grant.access.clone();
@@ -500,7 +503,17 @@ impl Attempt {
 }
 
 async fn callback(issuer: &Issuer, url: Url) -> StatusCode {
-    let response = browser().get(url).send().await.unwrap();
+    let authority = url.authority().to_owned();
+    callback_host(issuer, url, &authority).await
+}
+
+async fn callback_host(issuer: &Issuer, url: Url, authority: &str) -> StatusCode {
+    let response = browser()
+        .get(url)
+        .header(HOST, authority)
+        .send()
+        .await
+        .unwrap();
     let status = response.status();
     issuer.assert_redacted(&response.bytes().await.unwrap());
     status
@@ -777,6 +790,7 @@ async fn https_callback_checks_issuer_and_preserves_the_original_identity() {
         internal
     };
 
+    let authority = Url::parse(HTTPS_CALLBACK).unwrap().authority().to_owned();
     let denied = settings.authorize(id, json!({})).await;
     let mut redirect = fixture.browser_redirect(&denied).await;
     let params = fields(redirect.query().unwrap());
@@ -786,7 +800,14 @@ async fn https_callback_checks_issuer_and_preserves_the_original_identity() {
         ("error", "access_denied"),
         ("error_description", "oauth-private-fixture-denied"),
     ]);
-    callback(&fixture.issuer, forward(&redirect)).await;
+    assert_eq!(
+        callback(&fixture.issuer, forward(&redirect)).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        callback_host(&fixture.issuer, forward(&redirect), &authority).await,
+        StatusCode::OK
+    );
     settings.outcome(&denied, "denied").await;
 
     let wrong_issuer = settings.authorize(id, json!({})).await;
@@ -798,7 +819,7 @@ async fn https_callback_checks_issuer_and_preserves_the_original_identity() {
         ("iss", "https://wrong-issuer.example.test"),
     ]);
     assert_eq!(
-        callback(&fixture.issuer, forward(&redirect)).await,
+        callback_host(&fixture.issuer, forward(&redirect), &authority).await,
         StatusCode::BAD_REQUEST
     );
     settings.outcome(&wrong_issuer, "pending").await;
@@ -820,7 +841,7 @@ async fn https_callback_checks_issuer_and_preserves_the_original_identity() {
         )
         .await;
     assert_eq!(
-        callback(&fixture.issuer, forward(&redirect)).await,
+        callback_host(&fixture.issuer, forward(&redirect), &authority).await,
         StatusCode::BAD_REQUEST
     );
     assert_eq!(fixture.issuer.state().exchanges, 0);
@@ -829,13 +850,24 @@ async fn https_callback_checks_issuer_and_preserves_the_original_identity() {
     let accepted = settings.authorize(id, json!({})).await;
     let redirect = fixture.browser_redirect(&accepted).await;
     assert!(
-        callback(&fixture.issuer, forward(&redirect))
+        callback_host(&fixture.issuer, forward(&redirect), &authority)
             .await
             .is_success()
     );
     settings.outcome(&accepted, "connected").await;
-    let connected = settings.app().await;
+    let connected = settings.json(Method::GET, &format!("/{id}"), None).await;
     let saved = connection(&connected)["id"].clone();
+    fixture.issuer.state().reject_next_access = true;
+    let rejected = settings.authorize(id, json!({"connection":saved})).await;
+    let redirect = fixture.browser_redirect(&rejected).await;
+    assert_eq!(
+        callback_host(&fixture.issuer, forward(&redirect), &authority).await,
+        StatusCode::OK
+    );
+    settings.outcome(&rejected, "failed").await;
+    let connected = settings.json(Method::GET, &format!("/{id}"), None).await;
+    assert_eq!(connection(&connected)["id"], saved);
+    assert_eq!(connection(&connected)["status"], "connected");
     for wrong in [
         Identity {
             account: "other-user",
@@ -849,14 +881,14 @@ async fn https_callback_checks_issuer_and_preserves_the_original_identity() {
         fixture.issuer.state().identity = wrong;
         let reconnect = settings.authorize(id, json!({"connection":saved})).await;
         let redirect = fixture.browser_redirect(&reconnect).await;
-        callback(&fixture.issuer, forward(&redirect)).await;
+        callback_host(&fixture.issuer, forward(&redirect), &authority).await;
         settings.outcome(&reconnect, "failed").await;
         let detail = settings.json(Method::GET, &format!("/{id}"), None).await;
         assert_eq!(connection(&detail)["id"], saved);
         assert_eq!(connection(&detail)["status"], "connected");
         assert_eq!(fixture.issuer.state().last_discovery_identity, Some(OWNER));
     }
-    assert_eq!(fixture.issuer.state().exchanges, 3);
+    assert_eq!(fixture.issuer.state().exchanges, 4);
     fixture.stop_daemon(daemon).await;
 }
 
@@ -919,5 +951,12 @@ async fn concurrent_discovery_rotates_the_refresh_token_once_and_persists_it() {
     assert_eq!(connection(&restored)["tools"][0]["name"], TOOL);
     assert_eq!(fixture.issuer.state().exchanges, 1);
     assert_eq!(fixture.issuer.state().refreshes, 2);
+
+    fixture.issuer.state().grants[0].rejected = true;
+    let rejected = settings.json(Method::GET, &detail, None).await;
+    assert_eq!(connection(&rejected)["status"], "authorization_required");
+    let recovered = settings.json(Method::GET, &detail, None).await;
+    assert_eq!(connection(&recovered)["status"], "connected");
+    assert_eq!(fixture.issuer.state().refreshes, 3);
     fixture.stop_daemon(daemon).await;
 }

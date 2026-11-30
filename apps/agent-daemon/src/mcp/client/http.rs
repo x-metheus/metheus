@@ -155,9 +155,8 @@ impl StreamableHttpClient for Http {
         };
         let status = response.status();
         match status {
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                return Err(HttpError::Client(Error::Authorization));
-            }
+            StatusCode::UNAUTHORIZED => return Err(HttpError::Client(Error::TokenRejected)),
+            StatusCode::FORBIDDEN => return Err(HttpError::Client(Error::ScopeDenied)),
             StatusCode::NOT_FOUND if session_id.is_some() => {
                 self.expired.store(true, Ordering::Relaxed);
                 return Err(HttpError::Client(Error::Unavailable));

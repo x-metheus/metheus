@@ -365,8 +365,12 @@ async fn start_inner(request: Start) -> Result<Flow, Error> {
     )
     .await
     .map_err(|_| Error::DiscoveryFailed)?;
+    let challenge = match request.challenge {
+        Some(challenge) => Some(challenge),
+        None => request.network.challenge(&request.target.endpoint).await,
+    };
     let resolution = manager
-        .resolve_metadata_from_challenge(request.challenge.as_deref())
+        .resolve_metadata_from_challenge(challenge.as_deref())
         .await
         .map_err(|_| Error::DiscoveryFailed)?;
     if !resolution.source.is_discovered() {

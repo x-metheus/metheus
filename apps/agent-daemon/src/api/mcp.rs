@@ -1,6 +1,6 @@
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Path, RawQuery};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Html;
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
@@ -117,14 +117,19 @@ async fn relay_callback(
 async fn browser_callback(
     Extension(registry): Extension<Registry>,
     RawQuery(query): RawQuery,
+    headers: HeaderMap,
 ) -> (
     StatusCode,
     [(header::HeaderName, &'static str); 3],
     Html<&'static str>,
 ) {
-    let (status, body) = match query {
-        Some(query) if query.len() <= CALLBACK_BODY_LIMIT => {
-            match registry.browser_callback(query).await {
+    let mut hosts = headers.get_all(header::HOST).iter();
+    let host = hosts.next().and_then(|host| host.to_str().ok());
+    let (status, body) = match (query, host) {
+        (Some(query), Some(host))
+            if query.len() <= CALLBACK_BODY_LIMIT && hosts.next().is_none() =>
+        {
+            match registry.browser_callback(&query, host).await {
                 Ok(()) => (
                     StatusCode::OK,
                     "Authorization response received. Return to Metheus to see the result.",

@@ -87,7 +87,7 @@ impl Registry {
         if let Some(app) = entry.official_app() {
             result["connection"] = json!(entry.binding.connection);
             if self.official_app(app).is_none_or(|catalog| {
-                self.oauth_settings().app(catalog.service_id()).is_none()
+                self.oauth_settings().app(catalog).is_none()
                     || !entry.metadata.oauth_grant
                     || entry.configuration.endpoint != catalog.endpoint()
             }) {
@@ -318,11 +318,16 @@ impl Registry {
         };
         // The committed start binds this request even if its connection is replaced in flight.
         let mut result = session.call(&tool.name, call.args.arguments).await;
-        if let Err(
-            error @ (HttpError::Authorization | HttpError::ResponseLost | HttpError::Unavailable),
-        ) = &result
+        if let Err(error) = result.as_ref()
+            && *error != HttpError::RemoteCallFailed
         {
-            self.mark_transport_failed(binding, &session, *error).await;
+            self.mark_transport_failed(
+                binding,
+                &session,
+                *error,
+                entry.configuration.authentication == Authentication::OAuth,
+            )
+            .await;
         }
         if let Ok(value) = &mut result
             && let Some(key) = credential.as_ref().map(Secret::expose)
@@ -443,6 +448,10 @@ impl Registry {
 fn http_failure(error: HttpError) -> Failure {
     match error {
         HttpError::Authorization => AUTHORIZATION,
+        HttpError::TokenRejected => Failure(
+            "The MCP server rejected the access token. Check the connection before trying again.",
+        ),
+        HttpError::ScopeDenied => Failure("The MCP grant lacks permission for this operation."),
         HttpError::RemoteCallFailed => {
             Failure("The MCP server reported that the tool call failed.")
         }

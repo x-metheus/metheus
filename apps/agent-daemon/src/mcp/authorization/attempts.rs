@@ -12,6 +12,7 @@ use crate::mcp::Binding;
 use super::{Callback, CallbackSource, Flow, Target};
 
 const MAX_ATTEMPTS: usize = 32;
+const MAX_COMPLETED: usize = 64;
 
 pub(super) struct AuthorizationTarget {
     pub(super) flow_target: Target,
@@ -34,6 +35,21 @@ pub(crate) enum AuthorizationStatus {
     Connected,
     Denied { message: &'static str },
     Failed { message: &'static str },
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Ingress<'a> {
+    Browser { authority: &'a str },
+    Relay { id: Uuid, device: Uuid },
+}
+
+impl Ingress<'_> {
+    pub(super) fn source(self) -> CallbackSource {
+        match self {
+            Self::Browser { .. } => CallbackSource::Direct,
+            Self::Relay { device, .. } => CallbackSource::Relay(device),
+        }
+    }
 }
 
 pub(super) struct PendingExchange {
@@ -59,21 +75,42 @@ enum Completion {
 
 /// Authorization state is only needed until the browser response is consumed.
 #[derive(Default)]
-pub(in crate::mcp) struct AuthorizationAttempts(Mutex<HashMap<Uuid, Attempt>>);
+pub(in crate::mcp) struct AuthorizationAttempts {
+    attempts: Mutex<HashMap<Uuid, Attempt>>,
+    pub(super) setup: Mutex<()>,
+}
 
 impl AuthorizationAttempts {
-    pub(super) async fn insert(&self, target: AuthorizationTarget, flow: Flow) -> Option<Uuid> {
-        let mut attempts = self.0.lock().await;
+    pub(super) async fn can_start(&self, target: &AuthorizationTarget) -> bool {
+        let mut attempts = self.attempts.lock().await;
         let now = Instant::now();
         attempts.retain(|_, attempt| attempt.expires > now);
-        if attempts.values().any(|attempt| {
-            attempt.target.flow_target.app == target.flow_target.app
-                && attempt.target.existing == target.existing
-                && attempt.target.device == target.device
-                && !matches!(attempt.completion, Completion::Finished(_))
-        }) || attempts.len() >= MAX_ATTEMPTS
+        let active = || {
+            attempts
+                .values()
+                .filter(|attempt| !matches!(attempt.completion, Completion::Finished(_)))
+        };
+        active().count() < MAX_ATTEMPTS
+            && !active().any(|attempt| {
+                attempt.target.flow_target.app == target.flow_target.app
+                    && attempt.target.existing == target.existing
+                    && attempt.target.device == target.device
+            })
+    }
+
+    pub(super) async fn insert(&self, target: AuthorizationTarget, flow: Flow) -> Uuid {
+        let mut attempts = self.attempts.lock().await;
+        let completed = || {
+            attempts
+                .iter()
+                .filter(|(_, attempt)| matches!(attempt.completion, Completion::Finished(_)))
+        };
+        if completed().count() >= MAX_COMPLETED
+            && let Some(oldest) = completed()
+                .min_by_key(|(_, attempt)| attempt.expires)
+                .map(|(id, _)| *id)
         {
-            return None;
+            attempts.remove(&oldest);
         }
         let id = Uuid::new_v4();
         attempts.insert(
@@ -84,11 +121,11 @@ impl AuthorizationAttempts {
                 completion: Completion::Awaiting(Box::new(flow)),
             },
         );
-        Some(id)
+        id
     }
 
     pub(super) async fn status(&self, id: Uuid, device: Uuid) -> Option<AuthorizationStatus> {
-        let mut attempts = self.0.lock().await;
+        let mut attempts = self.attempts.lock().await;
         let attempt = attempts
             .get_mut(&id)
             .filter(|attempt| attempt.target.device == device)?;
@@ -106,7 +143,7 @@ impl AuthorizationAttempts {
     }
 
     pub(super) async fn cancel(&self, id: Uuid, device: Uuid) -> bool {
-        let mut attempts = self.0.lock().await;
+        let mut attempts = self.attempts.lock().await;
         if !attempts
             .get(&id)
             .is_some_and(|attempt| attempt.target.device == device)
@@ -117,31 +154,26 @@ impl AuthorizationAttempts {
         true
     }
 
-    pub(super) async fn take(
-        &self,
-        query: &str,
-        relay: Option<(Uuid, Uuid)>,
-    ) -> Option<PendingExchange> {
+    pub(super) async fn take(&self, query: &str, ingress: Ingress<'_>) -> Option<PendingExchange> {
         if query.len() > 8 * 1024 || query.contains(['#', '\r', '\n']) {
             return None;
         }
         let state = url::form_urlencoded::parse(query.as_bytes())
             .find(|(key, _)| key == "state")?
             .1;
-        let mut attempts = self.0.lock().await;
-        let (id, attempt, source) = match relay {
-            Some((id, device)) => (
+        let mut attempts = self.attempts.lock().await;
+        let (id, attempt) = match ingress {
+            Ingress::Relay { id, device } => (
                 id,
                 attempts
                     .get_mut(&id)
                     .filter(|attempt| attempt.target.relay && attempt.target.device == device)?,
-                CallbackSource::Relay(device),
             ),
-            None => {
+            Ingress::Browser { .. } => {
                 let (id, attempt) = attempts.iter_mut().find(|(_, attempt)| {
                     !attempt.target.relay && matches!(&attempt.completion, Completion::Awaiting(flow) if flow.state() == state)
                 })?;
-                (*id, attempt, CallbackSource::Direct)
+                (*id, attempt)
             }
         };
         if attempt.expires <= Instant::now() {
@@ -150,10 +182,18 @@ impl AuthorizationAttempts {
         let Completion::Awaiting(flow) = &attempt.completion else {
             return None;
         };
+        if let Ingress::Browser { authority } = ingress
+            && !flow
+                .redirect_uri()
+                .authority()
+                .eq_ignore_ascii_case(authority)
+        {
+            return None;
+        }
         let mut callback_url = flow.redirect_uri().clone();
         callback_url.set_query(Some(query));
         let callback = Callback::parse(&callback_url).ok()?;
-        flow.validate(&attempt.target.flow_target, source, &callback)
+        flow.validate(&attempt.target.flow_target, ingress.source(), &callback)
             .ok()?;
         let Completion::Awaiting(flow) =
             std::mem::replace(&mut attempt.completion, Completion::Exchanging)
@@ -175,7 +215,7 @@ impl AuthorizationAttempts {
         id: Uuid,
         finalize: impl Future<Output = AuthorizationStatus>,
     ) {
-        let mut attempts = self.0.lock().await;
+        let mut attempts = self.attempts.lock().await;
         if let Some(attempt) = attempts.get_mut(&id)
             && matches!(attempt.completion, Completion::Exchanging)
             && attempt.expires > Instant::now()
