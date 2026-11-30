@@ -120,7 +120,7 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
 
   return <section aria-labelledby="settings-providers" className="flex flex-col gap-3">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 id="settings-providers" className="text-lg font-semibold tracking-tight">Provider configurations</h2>
+      <h2 id="settings-providers" tabIndex={-1} className="text-lg font-semibold tracking-tight">Provider configurations</h2>
       {writable && (canAddCustom || addableBuiltIns.length > 0) && <DropdownMenu>
         <DropdownMenuTrigger disabled={busy} render={<Button variant="outline" size="icon-sm" aria-label="Add provider" title="Add provider" />}>
           <PlusIcon />

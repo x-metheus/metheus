@@ -76,6 +76,9 @@ A summary of earlier messages in one **Conversation** that helps its **Agent** m
 
 A **Bot**'s on-demand retrieval of earlier original messages and their sources.
 
+**Desktop Settings**:
+The controls for preferences on the current desktop and for configuration shared by **Bots** on its connected **Agent Daemon**.
+
 **Provider Configuration**
 
 A saved pairing of a model provider and a selected model for an **Agent Daemon**. An **Agent Daemon** can keep configurations for multiple providers.
