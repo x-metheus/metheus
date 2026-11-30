@@ -20,7 +20,9 @@ use tokio::sync::Semaphore;
 use tokio::task::AbortHandle;
 use uuid::Uuid;
 
+use crate::agent::execution_permissions::ExecutionScope;
 use crate::approvals::{self, Event, Status};
+use crate::host_tools::READ;
 use crate::store::{Store, scheduled_tasks::prechecks};
 
 pub(crate) type Observation = Result<String, &'static str>;
@@ -193,10 +195,11 @@ impl Definition {
         self,
         store: &Store,
         bot: Uuid,
-        run: Uuid,
+        scope: ExecutionScope,
         workspace: Option<PathBuf>,
     ) -> Observation {
         self.validate()?;
+        scope.mode.check_precheck(READ)?;
         let workspace =
             workspace.ok_or("No Agent Workspace is configured for Daemon-host reads.")?;
         let (revision, settings, bot_name, _, _) = store
@@ -204,7 +207,7 @@ impl Definition {
             .await
             .map_err(|_| "Could not load the Bot's current permissions for the Precheck.")?;
         let active: approvals::Check =
-            Arc::new(move |db| Ok(prechecks::is_checking(db, run, Some(bot))?));
+            Arc::new(move |db| Ok(prechecks::is_checking(db, scope.run, Some(bot))?));
         if !settings.permits_precheck_read() {
             // User-authored rules need judgment. Keep the check model-free using manual approval.
             let event = Event {

@@ -10,7 +10,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 use uuid::Uuid;
 
-use super::conversation::{BotAgent, ConversationTools, ModelUserInput};
+use super::conversation::{BotAgent, ConversationTools, ModelUserInput, UserMessageSource};
+use super::execution_permissions::ExecutionScope;
 use super::recovery::Journal;
 use super::subagent_retry::{CommittedReport, Work};
 use super::work_control::authored_evidence;
@@ -112,7 +113,9 @@ pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<Conversatio
              Preserve any user instructions on what counts as a distinct finding. Use every_action \
              when asked to report each completed Action. Omit reportingMode to keep the plan's mode \
              on edit or default to every_action on create. Confirm the saved reporting mode, \
-             name, zone and nextLocalOccurrence if enabled. \
+             name, zone and nextLocalOccurrence if enabled. Set permissionMode to read_only when \
+             the user asks for read-only work, or normal for normal execution. Omit it to preserve \
+             the plan's mode on edit or default to normal on create. Confirm the saved permission mode. \
              Identify the plan from list and ask when the target is ambiguous. Use cancel for \
              one-time plans and enable, disable, or delete for recurring plans. Cancelling, \
              disabling, or deleting also stops the active Run. Edits affect future Runs. For a \
@@ -145,7 +148,7 @@ pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<Conversatio
 fn manage(
     called: On<ToolCalled<Arguments>>,
     bots: Query<(&BotAgent, &Conversation)>,
-    inputs: Query<&ModelUserInput>,
+    inputs: Query<(&ModelUserInput, &UserMessageSource)>,
     mut decisions: Query<&mut Decision>,
     writer: Res<Writer>,
     wake: Res<Wake>,
@@ -159,13 +162,15 @@ fn manage(
     if decision.is_decided() {
         return;
     }
-    if !matches!(called.args.action, Action::List)
-        && !inputs
-            .get(called.call)
-            .ok()
-            .zip(called.args.evidence.as_deref())
-            .is_some_and(|(input, evidence)| authored_evidence(*input, history, evidence))
-    {
+    let source = inputs
+        .get(called.call)
+        .ok()
+        .zip(called.args.evidence.as_deref())
+        .filter(|((input, source), evidence)| {
+            source.bot == bot.0 && authored_evidence(**input, history, evidence)
+        })
+        .map(|((_, source), _)| *source);
+    if !matches!(called.args.action, Action::List) && source.is_none() {
         decision.decide(
             Decider::plugin(TOOL),
             Outcome::refused(
@@ -180,6 +185,7 @@ fn manage(
         .send(ConversationCommand::ManageScheduled {
             bot: bot.0,
             args: called.args.clone(),
+            source,
             reply,
         })
         .is_err()
@@ -287,8 +293,9 @@ pub(super) fn check(world: &mut World, id: Uuid, bot: Uuid, task: Task, definiti
     let workspace = world
         .get_resource::<WorkspaceRoot>()
         .map(|root| root.0.clone());
+    let scope = task.execution(id);
     let worker = world.resource::<TokioRuntime>().0.spawn(async move {
-        let observation = definition.observe(&store, bot, id, workspace).await;
+        let observation = definition.observe(&store, bot, scope, workspace).await;
         if send.send(observation).is_ok() {
             wake.wake();
         }
@@ -364,10 +371,11 @@ pub(super) fn spawn(
     model: Connection,
 ) {
     let run = ScheduledRun::new(id, &task);
+    let scope = task.execution(id);
     let prechecked = finding.is_some();
     let mut request = SpawnSubagent::task(task.name, brief(task.instructions, finding));
     request.id = Some(agent_id(run.id));
-    let mut request = world.spawn((request, ForAgent(root), ScheduledSpawn(run), model));
+    let mut request = world.spawn((request, ForAgent(root), ScheduledSpawn(run), scope, model));
     if prechecked {
         request.insert(FromPrecheck);
     }
@@ -436,10 +444,12 @@ pub(super) fn failed(
     finding: Option<Finding>,
     reason: &str,
 ) {
+    let scope = task.execution(run);
     let failure = SubagentFailure::new(
         SpawnSubagent::task(task.name, brief(task.instructions, finding)),
         reason.to_owned(),
         false,
+        Some(scope),
     );
     if world
         .resource::<Writer>()
@@ -470,11 +480,14 @@ impl Writer {
 
 fn on_spawn_settled(
     settled: On<Add<Settled>>,
-    spawns: Query<(&ScheduledSpawn, &SpawnSubagent, &Outcome), Without<SpawnedAgent>>,
+    spawns: Query<
+        (&ScheduledSpawn, &SpawnSubagent, &ExecutionScope, &Outcome),
+        Without<SpawnedAgent>,
+    >,
     writer: Res<Writer>,
     mut commands: Commands,
 ) {
-    let Ok((scheduled, spawn, outcome)) = spawns.get(settled.entity) else {
+    let Ok((scheduled, spawn, scope, outcome)) = spawns.get(settled.entity) else {
         return;
     };
     let reason = outcome
@@ -482,7 +495,7 @@ fn on_spawn_settled(
         .as_ref()
         .err()
         .map_or("Rig did not start a Subagent.", |err| &err.message);
-    let failure = SubagentFailure::new(spawn.clone(), reason.to_owned(), false);
+    let failure = SubagentFailure::new(spawn.clone(), reason.to_owned(), false, Some(*scope));
     if writer
         .finish(scheduled.0.id, ScheduledReport::Failed(Box::new(failure)))
         .is_err()
@@ -499,7 +512,13 @@ fn on_report(
     added: On<Add<Report>>,
     mut reports: Query<(&mut Incoming, &ForAgent)>,
     roots: Query<&BotAgent>,
-    work: Query<(&AgentId, &Conversation, Option<&Work>, &ScheduledRun)>,
+    work: Query<(
+        &AgentId,
+        &Conversation,
+        Option<&Work>,
+        &ScheduledRun,
+        &ExecutionScope,
+    )>,
     writer: Res<Writer>,
     mut commands: Commands,
 ) {
@@ -513,10 +532,10 @@ fn on_report(
         return;
     };
     let execution = work.iter().find(|(agent, ..)| agent.0 == sender);
-    let failure = execution.and_then(|(_, conversation, work, _)| work?.failure(conversation));
+    let failure = execution.and_then(|(_, conversation, work, _, _)| work?.failure(conversation));
     let report = if let Some(failure) = failure {
         ScheduledReport::Failed(Box::new(failure))
-    } else if let Some((_, _, work, run)) = execution
+    } else if let Some((_, _, work, run, scope)) = execution
         && run.reporting_mode == ReportingMode::NewFindings
         && !matches!(incoming.author.kind, AuthorKind::Plugin(_))
     {
@@ -524,7 +543,7 @@ fn on_report(
             Some(work) => {
                 ScheduledReport::Failed(Box::new(work.failed(INVALID_FINDINGS.to_owned())))
             }
-            None => ScheduledReport::InvalidFindings,
+            None => ScheduledReport::InvalidFindings(*scope),
         })
     } else {
         ScheduledReport::Completed(incoming.text().to_owned())

@@ -153,7 +153,47 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
     else {
         panic!("the test reviewer model should make message admission possible");
     };
-    let source = Some(UserMessageSource { bot, message_id });
+    let original_request = Some(UserMessageSource { bot, message_id });
+    let (created, _) = store
+        .manage_scheduled(
+            bot,
+            serde_json::from_value(json!({
+                "action": "create", "name": "Eclipse maps", "instructions": "Search with Tavily",
+                "timeZone": "Etc/UTC", "recurrence": {"kind": "interval", "seconds": 3600},
+                "permissionMode": "read_only",
+            }))
+            .unwrap(),
+            original_request,
+        )
+        .await
+        .unwrap();
+    let id = created["plan"]["id"].as_str().unwrap().parse().unwrap();
+    store
+        .manage_scheduled(
+            bot,
+            serde_json::from_value(json!({
+                "action": "edit", "id": id, "name": "Solar eclipse maps",
+            }))
+            .unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+    let plan = store
+        .scheduled_plans(Some(bot))
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let run = store
+        .start_scheduled(bot, id, plan.next_occurrence.unwrap(), History::Live)
+        .await
+        .unwrap()
+        .run
+        .unwrap();
+    let scope = run.task.execution(run.id);
+    assert_eq!(scope.request, Some(message_id));
+    let source = scope.approval_source(bot);
     let providers = providers(&[Tavily], Tavily);
     let args = Args {
         query: "solar eclipse".into(),

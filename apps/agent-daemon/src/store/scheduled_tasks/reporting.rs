@@ -5,6 +5,7 @@ use rusqlite::{Transaction, params};
 use serde::Deserialize;
 use uuid::Uuid;
 
+use crate::agent::execution_permissions::ExecutionScope;
 use crate::store::SubagentFailure;
 
 pub(crate) const INVALID_FINDINGS: &str = "The Subagent returned an invalid findings report.";
@@ -14,7 +15,7 @@ pub(crate) enum Report {
     Completed(String),
     Findings(Vec<Finding>),
     Failed(Box<SubagentFailure>),
-    InvalidFindings,
+    InvalidFindings(ExecutionScope),
 }
 
 /// A stable source identity paired with the text the user should see.

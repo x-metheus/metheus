@@ -25,12 +25,13 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageSource};
+use crate::agent::execution_permissions::ExecutionScopes;
 use crate::agent::host_approval::RetryBot;
 use crate::agent::tool_progress::owning_bot;
 use crate::approvals::{self, Check, Policy, Proposal, ReviewArguments};
 use crate::store::Store;
 
-const NAME: &str = "web_search";
+pub(crate) const NAME: &str = "web_search";
 // Keep queries within Brave's documented limits for either provider.
 const MAX_QUERY_CHARS: usize = 600;
 const MAX_QUERY_WORDS: usize = 75;
@@ -94,12 +95,12 @@ fn called(
     called: On<ToolCalled<Args>>,
     search: Res<SearchTool>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    scope: Query<(Option<&UserMessageSource>, Option<&RetryBot>)>,
-    runtime: Res<TokioRuntime>,
-    wake: Res<Wake>,
+    context: Query<(Option<&UserMessageSource>, Option<&RetryBot>)>,
+    scopes: ExecutionScopes,
+    (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
-    let (source, retry) = scope.get(called.call).unwrap_or_default();
+    let (source, retry) = context.get(called.call).unwrap_or_default();
     let Some(bot) = owning_bot(called.agent, &agents).or_else(|| retry.map(|retry| retry.0)) else {
         commands.entity(called.call).insert(Outcome::refused(
             "Public Web search requires a Bot Conversation.",
@@ -107,7 +108,7 @@ fn called(
         return;
     };
     let args = called.args.clone();
-    let source = source.copied();
+    let source = scopes.approval_source(called.call, called.agent, bot, source);
     let search = search.clone();
     // Dropping the Rig call drops the join set and aborts pending approval or provider I/O.
     let mut work = JoinSet::new();

@@ -21,6 +21,8 @@ use super::{
     History, ReplyOrigin, RestoredConversation, Store, SubagentFailure, events, insert_reply,
     restore_conversation, tools,
 };
+use crate::agent::conversation::UserMessageSource;
+use crate::agent::execution_permissions::{ExecutionScope, PermissionMode};
 use crate::precheck::{Definition, Finding};
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
@@ -69,6 +71,8 @@ pub(crate) struct Arguments {
     time_zone: Option<String>,
     /// Omit to keep the saved mode on edit or report every completed Action on create.
     reporting_mode: Option<ReportingMode>,
+    /// Normal or read-only execution. Omit to keep the saved mode on edit or use normal on create.
+    permission_mode: Option<PermissionMode>,
     /// A verbatim quote of the latest explicit user request, required for any change.
     pub(crate) evidence: Option<String>,
 }
@@ -85,6 +89,9 @@ pub(crate) struct Plan {
     precheck: Option<Definition>,
     pub(crate) time_zone: String,
     pub(crate) reporting_mode: ReportingMode,
+    pub(crate) permission_mode: PermissionMode,
+    #[serde(skip)]
+    request: Option<i64>,
     #[serde(serialize_with = "serialize_occurrence")]
     pub(crate) next_occurrence: Option<DateTime<Utc>>,
     recurrence: Option<Recurrence>,
@@ -97,7 +104,7 @@ pub(crate) struct Plan {
 }
 
 pub(crate) enum Change {
-    Arm(Plan),
+    Arm(Box<Plan>),
     Disarm { task: Uuid, run: Option<Uuid> },
 }
 
@@ -127,6 +134,22 @@ pub(crate) struct Task {
     pub(crate) recurring: bool,
     #[serde(default)]
     pub(crate) reporting_mode: ReportingMode,
+    #[serde(default)]
+    pub(crate) permission_mode: PermissionMode,
+    #[serde(default)]
+    request: Option<i64>,
+}
+
+impl Task {
+    /// Bind the task snapshot to the admitted Run before dispatch.
+    pub(crate) fn execution(&self, run: Uuid) -> ExecutionScope {
+        ExecutionScope {
+            task: self.id,
+            run,
+            mode: self.permission_mode,
+            request: self.request,
+        }
+    }
 }
 
 pub(crate) enum Stage {
@@ -142,7 +165,8 @@ pub(crate) struct ActionRun {
 
 const COLUMNS: &str = "id, bot_id, name, instructions, time_zone, deadline, running, recurrence, anchor, enabled, active_run,
     EXISTS (SELECT 1 FROM scheduled_task_new_findings_mode WHERE task_id = scheduled_tasks.id),
-    (SELECT definition FROM scheduled_prechecks WHERE task_id = scheduled_tasks.id)";
+    (SELECT definition FROM scheduled_prechecks WHERE task_id = scheduled_tasks.id),
+    read_only, request_message_id";
 const ZONE_REQUIRED: &str = "Ask the user which IANA time zone to use, such as Europe/Paris.";
 
 pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
@@ -158,7 +182,9 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
              recurrence TEXT,
              anchor INTEGER,
              enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
-             active_run BLOB
+             active_run BLOB,
+             read_only INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
+             request_message_id INTEGER
          );
          CREATE INDEX IF NOT EXISTS scheduled_tasks_by_bot ON scheduled_tasks(bot_id, deadline, id);",
     )?;
@@ -173,6 +199,12 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
              ALTER TABLE scheduled_tasks ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1));
              ALTER TABLE scheduled_tasks ADD COLUMN active_run BLOB;
              UPDATE scheduled_tasks SET deadline = deadline * 1000;",
+        )?;
+    }
+    if !columns.iter().any(|column| column == "read_only") {
+        db.execute_batch(
+            "ALTER TABLE scheduled_tasks ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1));
+             ALTER TABLE scheduled_tasks ADD COLUMN request_message_id INTEGER;",
         )?;
     }
     db.execute_batch(
@@ -228,6 +260,12 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Plan> {
             rusqlite::types::ValueRef::Null => None,
             _ => Some(prechecks::from_column(row, 12)?),
         },
+        permission_mode: if row.get(13)? {
+            PermissionMode::ReadOnly
+        } else {
+            PermissionMode::Normal
+        },
+        request: row.get(14)?,
     })
 }
 
@@ -271,6 +309,8 @@ impl Plan {
             instructions: self.instructions.clone(),
             recurring: self.recurrence.is_some(),
             reporting_mode: self.reporting_mode,
+            permission_mode: self.permission_mode,
+            request: self.request,
         }
     }
 
@@ -413,7 +453,11 @@ impl Store {
                 changed(&tx, bot)?;
                 tx.commit()?;
                 let output = plan.response();
-                let change = if enabled { Change::Arm(plan) } else { disarm };
+                let change = if enabled {
+                    Change::Arm(Box::new(plan))
+                } else {
+                    disarm
+                };
                 Ok(Some((output, Some(change))))
             })
             .await?;
@@ -427,6 +471,7 @@ impl Store {
         &self,
         bot: Uuid,
         args: Arguments,
+        source: Option<UserMessageSource>,
     ) -> Result<(serde_json::Value, Option<Change>)> {
         use serde_json::json;
 
@@ -557,21 +602,33 @@ impl Store {
             let prior_precheck = previous.as_ref().and_then(|plan| plan.precheck.as_ref());
             let precheck = if clear_precheck { None } else { args.precheck.or_else(|| prior_precheck.cloned()) };
             let update_precheck = precheck.as_ref() != prior_precheck;
+            let permission_mode = args.permission_mode
+                .or_else(|| previous.as_ref().map(|plan| plan.permission_mode))
+                .unwrap_or_default();
+            // A schedule, name, or reporting edit does not replace the request that authorized the work.
+            let request = match &previous {
+                Some(plan) if plan.instructions == instructions
+                    && plan.permission_mode == permission_mode && !update_precheck => plan.request,
+                _ => source.filter(|source| source.bot == bot).map(|source| source.message_id),
+            };
             let plan = Plan {
                 id: previous.as_ref().map_or_else(Uuid::new_v4, |plan| plan.id), bot,
                 name, instructions, precheck, time_zone: zone.name().to_owned(), next_occurrence,
-                recurrence, enabled, anchor, reporting_mode,
+                recurrence, enabled, anchor, reporting_mode, permission_mode, request,
                 running: previous.as_ref().is_some_and(|plan| plan.running),
                 active_run: previous.and_then(|plan| plan.active_run),
             };
             let rule = plan.recurrence.as_ref().map(serde_json::to_string).transpose()?;
             tx.execute(
-                "INSERT INTO scheduled_tasks (id, bot_id, name, instructions, time_zone, deadline, recurrence, anchor)
-                 VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, 0), ?7, ?8)
+                "INSERT INTO scheduled_tasks (id, bot_id, name, instructions, time_zone, deadline, recurrence, anchor,
+                     read_only, request_message_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, 0), ?7, ?8, ?9, ?10)
                  ON CONFLICT(id) DO UPDATE SET name = excluded.name, instructions = excluded.instructions,
-                     time_zone = excluded.time_zone, deadline = COALESCE(?6, deadline), recurrence = excluded.recurrence",
+                     time_zone = excluded.time_zone, deadline = COALESCE(?6, deadline), recurrence = excluded.recurrence,
+                     read_only = excluded.read_only, request_message_id = excluded.request_message_id",
                 params![plan.id.as_bytes(), bot.as_bytes(), plan.name, plan.instructions, plan.time_zone,
-                    next_occurrence.map(|next| next.timestamp_millis()), rule, anchor],
+                    next_occurrence.map(|next| next.timestamp_millis()), rule, anchor,
+                    plan.permission_mode == PermissionMode::ReadOnly, plan.request],
             )?;
             match args.reporting_mode {
                 Some(ReportingMode::NewFindings) => {
@@ -594,7 +651,7 @@ impl Store {
             }
             changed(&tx, bot)?;
             tx.commit()?;
-            Ok((plan.response(), Some(Change::Arm(plan))))
+            Ok((plan.response(), Some(Change::Arm(Box::new(plan)))))
         }).await?;
         if change.is_some() {
             self.events_changed();
@@ -767,11 +824,12 @@ fn publish(
             (text, None)
         }
         Report::Failed(failure) => (format!("Failed: {}", failure.reason), Some(*failure)),
-        Report::InvalidFindings => {
+        Report::InvalidFindings(scope) => {
             let failure = SubagentFailure::new(
                 SpawnSubagent::task(task.name.clone(), task.instructions.clone()),
                 INVALID_FINDINGS.to_owned(),
-                true,
+                scope.mode == PermissionMode::Normal,
+                Some(scope),
             );
             (format!("Failed: {INVALID_FINDINGS}"), Some(failure))
         }
@@ -818,7 +876,7 @@ fn release_plan(db: &Connection, mut plan: Plan) -> Result<Option<Change>> {
         plan.next_occurrence = Some(next);
         plan.running = false;
         plan.active_run = None;
-        Change::Arm(plan)
+        Change::Arm(Box::new(plan))
     }))
 }
 
@@ -840,8 +898,8 @@ fn deadline(local: &str, zone: Tz) -> Result<DateTime<Utc>, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        History, Report, ReportingMode, SpawnSubagent, Store, SubagentFailure, deadline,
-        initialize, list,
+        History, PermissionMode, Report, ReportingMode, SpawnSubagent, Store, SubagentFailure,
+        deadline, initialize, list,
     };
     use chrono::DateTime;
     use chrono_tz::America::New_York;
@@ -863,6 +921,7 @@ mod tests {
         )
         .await;
         assert_eq!(created["plan"]["reportingMode"], "every_action");
+        assert_eq!(created["plan"]["permissionMode"], "normal");
         let id = &created["plan"]["id"];
         let edited = manage(
             &store,
@@ -1033,19 +1092,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn new_findings_mode_still_publishes_execution_failures_and_retry_offers() {
+    async fn action_failure_keeps_its_read_only_mode_after_plan_edit_and_restart() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let store = Store::open(file.path(), &[0; 32]).unwrap();
         let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
         let task = create_task(&store, bot).await;
-        let run = start_run(&store, bot, task).await;
+        let updated = manage(
+            &store,
+            bot,
+            serde_json::json!({
+                "action": "edit", "id": task, "permissionMode": "read_only",
+            }),
+        )
+        .await;
+        assert_eq!(updated["plan"]["permissionMode"], "read_only");
+        let plan = store
+            .scheduled_plans(Some(bot))
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        let run = store
+            .start_scheduled(bot, task, plan.next_occurrence.unwrap(), History::Live)
+            .await
+            .unwrap()
+            .run
+            .unwrap();
+        let scope = run.task.execution(run.id);
+        assert_eq!(scope.mode, PermissionMode::ReadOnly);
+        let updated = manage(&store, bot, serde_json::json!({
+            "action": "edit", "id": task, "permissionMode": "normal", "instructions": "New instructions",
+        })).await;
+        assert_eq!(updated["plan"]["permissionMode"], "normal");
         let failure = SubagentFailure::new(
-            SpawnSubagent::task("Releases", "Check for releases"),
+            SpawnSubagent::task(run.task.name, run.task.instructions),
             "The model request timed out.".to_owned(),
             false,
+            Some(scope),
         );
         let outcome = store
-            .finish_scheduled(run, Report::Failed(Box::new(failure)))
+            .finish_scheduled(run.id, Report::Failed(Box::new(failure)))
             .await
             .unwrap()
             .unwrap()
@@ -1057,6 +1143,37 @@ mod tests {
         let data: serde_json::Value = serde_json::from_str(&retry_event.data).unwrap();
         assert_eq!(data["status"], "failed");
         assert_eq!(data["retry"]["outcomeUnknown"], false);
+        assert!(store.delete_scheduled(bot, task).await.unwrap().is_some());
+        drop(store);
+
+        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let settings = serde_json::from_value(serde_json::json!({
+            "provider": "openai", "model": "gpt-4o", "apiKey": "unit-test-provider-key",
+        }))
+        .unwrap();
+        assert!(matches!(
+            store
+                .update_settings(settings, Default::default())
+                .await
+                .unwrap(),
+            crate::settings::Update::Saved(_)
+        ));
+        let offer = data["id"].as_str().unwrap().parse().unwrap();
+        let retry = store
+            .confirm_tool_retry(
+                bot,
+                offer,
+                None,
+                crate::desktop_tools::Desktops::new(store.clone()),
+                History::Live,
+            )
+            .await
+            .unwrap();
+        let crate::store::ToolConfirmation::Subagent(retry) = retry else {
+            panic!("expected an Action retry after the plan was deleted");
+        };
+        assert_eq!(retry.input.execution, Some(scope));
+        assert_eq!(retry.input.spawn.brief, "Check for releases");
     }
 
     async fn create_task(store: &Store, bot: Uuid) -> Uuid {
@@ -1100,7 +1217,7 @@ mod tests {
 
     async fn manage(store: &Store, bot: Uuid, request: serde_json::Value) -> serde_json::Value {
         let args = serde_json::from_value(request).unwrap();
-        store.manage_scheduled(bot, args).await.unwrap().0
+        store.manage_scheduled(bot, args, None).await.unwrap().0
     }
 
     #[test]
@@ -1137,5 +1254,6 @@ mod tests {
         );
         assert!(plans[0].enabled);
         assert!(plans[0].recurrence.is_none());
+        assert_eq!(plans[0].permission_mode, PermissionMode::Normal);
     }
 }

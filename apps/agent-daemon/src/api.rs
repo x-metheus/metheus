@@ -396,6 +396,7 @@ pub(crate) enum ConversationCommand {
     ManageScheduled {
         bot: Uuid,
         args: Arguments,
+        source: Option<UserMessageSource>,
         reply: oneshot::Sender<Result<serde_json::Value, ApiError>>,
     },
     DeleteScheduled {
@@ -516,7 +517,7 @@ fn send_schedule_change(
     change: Change,
 ) -> Result<(), ApiError> {
     let command = match change {
-        Change::Arm(plan) => AgentCommand::arm_scheduled(plan),
+        Change::Arm(plan) => AgentCommand::arm_scheduled(*plan),
         Change::Disarm { task, run } => AgentCommand::DisarmScheduled { task, run },
     };
     turns.send(command).map_err(|_| UNAVAILABLE)?;
@@ -563,9 +564,14 @@ pub(crate) async fn run_conversations(
     // Keep SQLite admission and reply commits in order with their runtime handoff.
     while let Some(command) = commands.recv().await {
         match command {
-            ConversationCommand::ManageScheduled { bot, args, reply } => {
+            ConversationCommand::ManageScheduled {
+                bot,
+                args,
+                source,
+                reply,
+            } => {
                 let result = store
-                    .manage_scheduled(bot, args)
+                    .manage_scheduled(bot, args, source)
                     .await
                     .map_err(store_error)
                     .and_then(|(value, change)| {

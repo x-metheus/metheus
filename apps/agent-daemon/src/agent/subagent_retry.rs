@@ -11,6 +11,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::conversation::{BotAgent, ConversationTools};
+use super::execution_permissions::{ExecutionScope, ExecutionScopes, PermissionMode};
 use super::observational_memory::ObservationalHistory;
 use super::tool_progress::owning_bot;
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
@@ -28,6 +29,7 @@ pub(super) struct CommittedReport(pub(super) i64);
 #[derive(Component)]
 pub(super) struct Work {
     spawn: SpawnSubagent,
+    execution: Option<ExecutionScope>,
     received_brief: bool,
     reported_turn: Option<u64>,
     awaiting_follow_up: bool,
@@ -56,7 +58,18 @@ pub(super) fn spawn(world: &mut World, root: Entity, input: SubagentInput, event
             shared.contains(&name.as_str()) && access.is_some_and(|access| access.keeps(name))
         });
     }
-    world.spawn((spawn, ForAgent(root), RetryAttempt(event)));
+    if input
+        .execution
+        .is_some_and(|scope| scope.mode == PermissionMode::ReadOnly)
+    {
+        // This retry starts beside other work under the Bot root. Keep Rig from sending
+        // automatic peer notifications outside its original Scheduled Task.
+        spawn.peers = false;
+    }
+    let mut request = world.spawn((spawn, ForAgent(root), RetryAttempt(event)));
+    if let Some(scope) = input.execution {
+        request.insert(scope);
+    }
 }
 
 impl Work {
@@ -89,18 +102,30 @@ impl Work {
     }
 
     pub(super) fn failed(&self, reason: String) -> SubagentFailure {
-        SubagentFailure::new(self.spawn.clone(), reason, self.outcome_unknown)
+        SubagentFailure::new(
+            self.spawn.clone(),
+            reason,
+            self.outcome_unknown,
+            self.execution,
+        )
     }
 }
 
 fn on_spawned(
     added: On<Add<SpawnedAgent>>,
-    requests: Query<(&SpawnSubagent, &SpawnedAgent, Option<&RetryAttempt>)>,
+    requests: Query<(
+        &SpawnSubagent,
+        &SpawnedAgent,
+        &ForAgent,
+        Option<&RetryAttempt>,
+    )>,
+    scopes: ExecutionScopes,
     agents: Query<(&ToolAccess, Option<&Environment>)>,
     tools: Res<ConversationTools>,
     mut commands: Commands,
 ) {
-    let Ok((spawn, &SpawnedAgent(agent), attempt)) = requests.get(added.entity) else {
+    let Ok((spawn, &SpawnedAgent(agent), &ForAgent(parent), attempt)) = requests.get(added.entity)
+    else {
         return;
     };
     if spawn.role != Role::Task {
@@ -124,6 +149,7 @@ fn on_spawned(
     spawn.environment = environment.map(|environment| environment.0.clone());
     commands.entity(agent).insert(Work {
         spawn,
+        execution: scopes.for_call(added.entity, parent),
         received_brief: false,
         reported_turn: None,
         awaiting_follow_up: false,
@@ -187,7 +213,11 @@ fn on_tool_started(
         return;
     }
     while let Ok(parent) = parents.get(agent) {
-        if let Ok(mut work) = work.get_mut(agent) {
+        if let Ok(mut work) = work.get_mut(agent)
+            && work
+                .execution
+                .is_none_or(|scope| scope.mode == PermissionMode::Normal)
+        {
             // A failed operation cannot guarantee that its external effects were undone.
             work.outcome_unknown = true;
         }
@@ -230,12 +260,20 @@ fn model_failure(error: &ErrorReport) -> String {
 
 fn on_spawn_settled(
     settled: On<Add<Settled>>,
-    spawns: Query<(&RetryAttempt, &SpawnSubagent, &ForAgent), Without<SpawnedAgent>>,
+    spawns: Query<
+        (
+            &RetryAttempt,
+            &SpawnSubagent,
+            &ForAgent,
+            Option<&ExecutionScope>,
+        ),
+        Without<SpawnedAgent>,
+    >,
     roots: Query<&BotAgent>,
     writer: Res<Writer>,
     mut commands: Commands,
 ) {
-    let Ok((attempt, spawn, &ForAgent(root))) = spawns.get(settled.entity) else {
+    let Ok((attempt, spawn, &ForAgent(root), scope)) = spawns.get(settled.entity) else {
         return;
     };
     let Ok(&BotAgent(bot)) = roots.get(root) else {
@@ -243,7 +281,7 @@ fn on_spawn_settled(
     };
     let reason = "Rig could not start the Subagent.".to_owned();
     let text = format!("Failed: {reason}");
-    let failure = SubagentFailure::new(spawn.clone(), reason, false);
+    let failure = SubagentFailure::new(spawn.clone(), reason, false, scope.copied());
     if writer
         .finish(bot, Some(attempt.0.clone()), text, Some(failure))
         .is_err()

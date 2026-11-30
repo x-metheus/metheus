@@ -1,4 +1,5 @@
 pub(crate) mod conversation;
+pub(crate) mod execution_permissions;
 pub(crate) mod host_approval;
 mod observational_memory;
 mod recovery;
@@ -58,6 +59,7 @@ pub(crate) fn headless_app(
     recovery::register(&mut app, store, conversations.clone());
     tool_progress::add(&mut app, conversations.clone());
     conversation::add(&mut app, pending, conversations.clone());
+    execution_permissions::install(&mut app);
     scheduled_tasks::install(&mut app, conversations.clone());
     subagent_retry::install(&mut app, conversations);
     work_control::install(&mut app);

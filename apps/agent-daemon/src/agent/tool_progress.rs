@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::conversation::{BotAgent, ConversationTools, TurnDelivery, UserMessageSource};
+use super::execution_permissions::ExecutionScopes;
 use crate::api::ConversationCommand;
 use crate::desktop_tools::{DesktopApproval, Target, is_desktop_tool};
 use crate::host_tools::WorkspaceRoot;
@@ -107,13 +108,18 @@ type JournalCalls<'w, 's> = Query<
         Option<&'static UserMessageSource>,
         Option<&'static CallOf>,
     ),
-    (With<Admitted>, Without<Started>, Without<Settled>, Without<Outcome>),
+    (
+        With<Admitted>,
+        Without<Started>,
+        Without<Settled>,
+        Without<Outcome>,
+    ),
 >;
 
 fn journal(
     calls: JournalCalls,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    deliveries: Query<&TurnDelivery>,
+    (deliveries, scopes): (Query<&TurnDelivery>, ExecutionScopes),
     access: Query<&ToolAccess>,
     tools: Res<ConversationTools>,
     mut progress: ResMut<Progress>,
@@ -158,6 +164,7 @@ fn journal(
             source: source.map(|source| source.message_id),
             recall_through,
             may_change_external_state: footprint.is_none_or(|footprint| !footprint.0.reads_only()),
+            execution: scopes.for_call(entity, agent),
         };
         let mut event = running(request);
         event.device = target.map(|target| target.name.clone());
@@ -285,6 +292,9 @@ pub(super) fn dispatch(world: &mut World, retry: ToolRetry, root: Option<Entity>
         ForAgent(agent),
         super::host_approval::RetryBot(bot),
     ));
+    if let Some(scope) = input.execution {
+        call.insert(scope);
+    }
     let desktop_approval = desktop.as_ref().map(|target| target.approval.clone());
     if let Some(target) = desktop {
         call.insert(target);

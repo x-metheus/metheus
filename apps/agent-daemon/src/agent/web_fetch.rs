@@ -20,13 +20,14 @@ use url::Url;
 use uuid::Uuid;
 
 use super::conversation::{BotAgent, ConversationTools, UserMessageSource};
+use super::execution_permissions::ExecutionScopes;
 use super::host_approval::RetryBot;
 use super::recovery::Journal;
 use super::tool_progress::owning_bot;
 use crate::approvals::{self, Check, Policy, Proposal, ReviewArguments};
 use crate::store::Store;
 
-const NAME: &str = "web_fetch";
+pub(super) const NAME: &str = "web_fetch";
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -52,9 +53,9 @@ fn called(
     called: On<ToolCalled<FetchArgs>>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     context: Query<(Option<&UserMessageSource>, Option<&RetryBot>)>,
+    scopes: ExecutionScopes,
     journal: Res<Journal>,
-    runtime: Res<TokioRuntime>,
-    wake: Res<Wake>,
+    (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
     static HTTP: LazyLock<Result<Client, reqwest::Error>> = LazyLock::new(network::client);
@@ -69,7 +70,7 @@ fn called(
     let call = Call {
         store: journal.store.clone(),
         bot,
-        source: source.copied(),
+        source: scopes.approval_source(called.call, called.agent, bot, source),
     };
     let url = called.args.url.clone();
     let work = runtime.0.spawn(async move {

@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use super::super::{History, Store, ToolConfirmation};
 use super::{ActionRun, Plan, Report, Run, Stage};
+use crate::agent::execution_permissions::PermissionMode;
 use crate::desktop_tools::Desktops;
 
 const INITIAL: &str = "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd";
@@ -44,7 +45,7 @@ impl Fixture {
             .extend(timing.as_object().unwrap().clone());
         let (response, _) = self
             .store
-            .manage_scheduled(self.bot, serde_json::from_value(args).unwrap())
+            .manage_scheduled(self.bot, serde_json::from_value(args).unwrap(), None)
             .await
             .unwrap();
         let id = response["plan"]["id"]
@@ -186,7 +187,12 @@ async fn script_tracks_selected_fields_and_passes_structured_changes_to_action()
             panic!("expected the scheduled script");
         };
         let observation = check
-            .observe(&fixture.store, fixture.bot, run.id, Some(path.clone()))
+            .observe(
+                &fixture.store,
+                fixture.bot,
+                run.task.execution(run.id),
+                Some(path.clone()),
+            )
             .await;
         assert!(observation.is_ok(), "{observation:?}");
         let completed = fixture
@@ -475,15 +481,24 @@ async fn confirmed_retry_restores_the_script_and_its_baseline() {
 
 async fn retry_removed_task(definition: Value, inputs: &[(&str, &str)]) -> Stage {
     let mut fixture = Fixture::new().await;
-    let plan = fixture.plan(once(), definition.clone()).await;
+    let mut timing = once();
+    timing["permissionMode"] = json!("read_only");
+    let plan = fixture.plan(timing, definition.clone()).await;
     let failed = fixture.start(&plan).await;
+    let original_scope = failed.task.execution(failed.id);
+    assert_eq!(original_scope.mode, PermissionMode::ReadOnly);
     let Stage::Precheck(first_check) = failed.stage else {
         panic!("expected the initial Precheck");
     };
     let workspace = tempfile::tempdir().unwrap();
     let path = workspace.path().canonicalize().unwrap();
     let observation = first_check
-        .observe(&fixture.store, fixture.bot, failed.id, Some(path.clone()))
+        .observe(
+            &fixture.store,
+            fixture.bot,
+            original_scope,
+            Some(path.clone()),
+        )
         .await;
     let reason = *observation.as_ref().unwrap_err();
     let completed = fixture
@@ -507,7 +522,9 @@ async fn retry_removed_task(definition: Value, inputs: &[(&str, &str)]) -> Stage
         panic!("expected confirmed Precheck retry")
     };
     assert_ne!(retry.id, failed.id);
-    assert_eq!(retry.task.id, plan.id);
+    let retry_scope = retry.task.execution(retry.id);
+    assert_eq!(retry_scope.task, plan.id);
+    assert_eq!(retry_scope.mode, original_scope.mode);
     let Stage::Precheck(check) = retry.stage else {
         panic!("retry skipped Precheck")
     };
@@ -520,7 +537,7 @@ async fn retry_removed_task(definition: Value, inputs: &[(&str, &str)]) -> Stage
         std::fs::write(path.join(name), content).unwrap();
     }
     let observation = check
-        .observe(&fixture.store, fixture.bot, retry.id, Some(path))
+        .observe(&fixture.store, fixture.bot, retry_scope, Some(path))
         .await;
     let action = fixture
         .store
@@ -531,18 +548,29 @@ async fn retry_removed_task(definition: Value, inputs: &[(&str, &str)]) -> Stage
         .action
         .unwrap();
     assert_eq!(action.id, retry.id);
+    assert_eq!(action.task.execution(action.id), retry_scope);
     assert!(
         fixture
             .store
             .finish_scheduled(
                 retry.id,
-                Report::Completed("The release changed.".to_owned())
+                Report::Completed(
+                    "The release changed. I suggest updating version.txt.".to_owned()
+                )
             )
             .await
             .unwrap()
             .is_some()
     );
-    assert_eq!(fixture.messages().await.len(), 2);
+    let messages = fixture.messages().await;
+    assert_eq!(messages.len(), 2);
+    assert!(messages[1].contains("I suggest updating version.txt."));
+    for (name, content) in inputs {
+        assert_eq!(
+            std::fs::read_to_string(workspace.path().join(name)).unwrap(),
+            *content
+        );
+    }
     assert!(fixture.plans().await.is_empty());
     action.stage
 }
@@ -564,7 +592,8 @@ async fn a_script_with_custom_rules_uses_existing_manual_approval_without_a_mode
     let store = fixture.store.clone();
     let bot = fixture.bot;
     let mut events = store.watch_events();
-    let worker = tokio::spawn(async move { check.observe(&store, bot, run.id, Some(path)).await });
+    let scope = run.task.execution(run.id);
+    let worker = tokio::spawn(async move { check.observe(&store, bot, scope, Some(path)).await });
     let approval = tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
             let pending = fixture

@@ -13,7 +13,7 @@ pub(crate) use registry::{
     AppDetail, Authentication, Binding, Configuration, Entry, Metadata, Permission, Registry,
     SaveInput, SettingsError, Status,
 };
-pub(crate) use tools::{CALL, register};
+pub(crate) use tools::{CALL, LIST, register};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

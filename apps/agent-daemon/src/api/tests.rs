@@ -121,6 +121,7 @@ impl Fixture {
             source: None,
             recall_through: None,
             may_change_external_state: true,
+            execution: None,
         };
         let mut event = ToolProgress {
             id: Uuid::new_v4(),

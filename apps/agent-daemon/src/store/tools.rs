@@ -17,6 +17,7 @@ use super::{
     restore_conversation,
 };
 use crate::agent::conversation::UserMessageSource;
+use crate::agent::execution_permissions::{ExecutionScope, PermissionMode};
 use crate::desktop_tools::{Desktops, Target, is_desktop_tool};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -62,6 +63,8 @@ pub(crate) struct ToolInput {
     pub(crate) source: Option<i64>,
     pub(crate) recall_through: Option<i64>,
     pub(crate) may_change_external_state: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) execution: Option<ExecutionScope>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -91,6 +94,8 @@ pub(crate) struct ToolRetry {
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct SubagentInput {
     pub(crate) spawn: SpawnSubagent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) execution: Option<ExecutionScope>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -108,13 +113,18 @@ pub(crate) struct SubagentFailure {
 }
 
 impl SubagentFailure {
-    pub(crate) fn new(mut spawn: SpawnSubagent, reason: String, outcome_unknown: bool) -> Self {
+    pub(crate) fn new(
+        mut spawn: SpawnSubagent,
+        reason: String,
+        outcome_unknown: bool,
+        execution: Option<ExecutionScope>,
+    ) -> Self {
         // The new attempt uses the active connection and gets its own Rig identity.
         spawn.id = None;
         spawn.model = None;
         spawn.extra.clear();
         Self {
-            input: SubagentInput { spawn },
+            input: SubagentInput { spawn, execution },
             reason,
             outcome_unknown,
         }
@@ -186,11 +196,13 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
                     "The Agent Daemon restarted during this call.",
                     input.offer(true),
                 ),
-                RetryInput::Subagent(_) => (
+                RetryInput::Subagent(input) => (
                     "The Agent Daemon restarted during this Subagent retry.",
                     ToolOffer {
                         desktop: false,
-                        outcome_unknown: true,
+                        outcome_unknown: input
+                            .execution
+                            .is_none_or(|scope| scope.mode == PermissionMode::Normal),
                     },
                 ),
                 RetryInput::Precheck(_) => (
@@ -615,5 +627,60 @@ impl Store {
             self.events_changed();
         }
         Ok(confirmation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rig_core::message::ToolName;
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_confirmed_tool_retry_restores_the_execution_scope_after_restart() {
+        let database = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(database.path(), &[0; 32]).unwrap();
+        let bot = store.create_bot("Watcher".to_owned()).await.unwrap().id;
+        let scope = ExecutionScope {
+            task: Uuid::new_v4(),
+            run: Uuid::new_v4(),
+            mode: PermissionMode::ReadOnly,
+            request: Some(42),
+        };
+        let arguments = json!({"path": "version.txt"});
+        let input = ToolInput {
+            function: ToolFunction::new(ToolName::new("read").unwrap(), arguments.clone()),
+            destination: ToolDestination::Daemon,
+            source: None,
+            recall_through: None,
+            may_change_external_state: false,
+            execution: Some(scope),
+        };
+        let call = Uuid::new_v4();
+        let event = ToolProgress {
+            id: call,
+            name: "read".to_owned(),
+            status: ToolStatus::Running,
+            device: None,
+            reason: None,
+            retry: None,
+            retry_of: None,
+            subagent: false,
+        };
+        assert!(store.record_tool(bot, event, Some(input)).await.unwrap());
+        drop(store);
+
+        let store = Store::open(database.path(), &[0; 32]).unwrap();
+        let confirmed = store
+            .confirm_tool_retry(bot, call, None, Desktops::new(store.clone()), History::Live)
+            .await
+            .unwrap();
+        let ToolConfirmation::Accepted(retry) = confirmed else {
+            panic!("expected the interrupted read to offer a retry");
+        };
+        assert_eq!(retry.input.execution, Some(scope));
+        assert_eq!(Value::Object(retry.input.function.arguments), arguments);
+        assert_eq!(retry.event.retry_of, Some(call));
     }
 }

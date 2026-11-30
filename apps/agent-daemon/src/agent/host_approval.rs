@@ -13,11 +13,12 @@ use tokio::task::AbortHandle;
 use uuid::Uuid;
 
 use super::conversation::{BotAgent, UserMessageSource};
+use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
 use super::tool_progress::owning_bot;
 use crate::approvals::{self, Policy, Proposal, ReviewArguments};
 use crate::desktop_tools::Target;
-use crate::host_tools::{NAMES, WorkspaceRoot};
+use crate::host_tools::{NAMES, READ, WorkspaceRoot};
 use crate::store::Store;
 
 #[derive(Resource)]
@@ -49,8 +50,8 @@ type Calls<'w, 's> = Query<
 fn guard(
     calls: Calls,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    host: Res<Host>,
-    workspace: Option<Res<WorkspaceRoot>>,
+    scopes: ExecutionScopes,
+    (host, workspace): (Res<Host>, Option<Res<WorkspaceRoot>>),
     journal: Res<Journal>,
     runtime: Res<TokioRuntime>,
     mut commands: Commands,
@@ -81,7 +82,7 @@ fn guard(
             runtime: runtime.0.clone(),
             host: host.0,
             bot,
-            source: source.copied(),
+            source: scopes.approval_source(entity, agent, bot, source),
             place: place.clone(),
         });
         commands.entity(entity).insert(handler);
@@ -158,7 +159,7 @@ impl Intercept for HostCall {
         };
         let policy = Policy {
             honor_run_all: true,
-            verified_read: name == "read",
+            verified_read: name == READ,
         };
         let store = self.store.clone();
         let (checked_place, checked_path, checked_target) =
