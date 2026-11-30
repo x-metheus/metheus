@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::scheduled_tasks::{
-    Run,
+    FindingScope, Published, Report as ScheduledReport, Run, new_finding_text,
     prechecks::{self, PrecheckInput},
 };
 use super::{
@@ -411,7 +411,8 @@ impl Store {
         attempt: Option<ToolProgress>,
         text: String,
         failure: Option<SubagentFailure>,
-    ) -> Result<Option<i64>> {
+        execution: Option<ExecutionScope>,
+    ) -> Result<Option<Published>> {
         let message = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
@@ -441,13 +442,39 @@ impl Store {
                         event.status = ToolStatus::Completed;
                     }
                     append_outcome(&tx, bot, &event)?;
-                    let (_, message) = insert_reply(
-                        &tx,
-                        bot,
-                        format!("Retry of Subagent **{}**\n\n{text}", event.name),
-                        origin,
-                    )?;
-                    Some(message)
+                    let text = if let Some(scope) = execution.filter(|scope| scope.autonomous)
+                        && matches!(origin, ReplyOrigin::SubagentRetry)
+                    {
+                        if matches!(event.status, ToolStatus::Cancelled) {
+                            None
+                        } else {
+                            let Some(ScheduledReport::Findings(findings)) =
+                                ScheduledReport::findings(&text)
+                            else {
+                                anyhow::bail!("autonomous retry did not provide a findings report");
+                            };
+                            new_finding_text(
+                                &tx,
+                                FindingScope::Autonomous {
+                                    bot,
+                                    task: scope.task,
+                                },
+                                findings,
+                            )?
+                        }
+                    } else {
+                        Some(text)
+                    };
+                    text.map(|text| {
+                        let (_, message) = insert_reply(
+                            &tx,
+                            bot,
+                            format!("Retry of Subagent **{}**\n\n{text}", event.name),
+                            origin,
+                        )?;
+                        Ok::<_, anyhow::Error>(Published { message, text })
+                    })
+                    .transpose()?
                 } else {
                     if let Some(failure) = failure {
                         offer_subagent(&tx, bot, failure)?;
@@ -647,6 +674,7 @@ mod tests {
             run: Uuid::new_v4(),
             mode: PermissionMode::ReadOnly,
             request: Some(42),
+            autonomous: false,
         };
         let arguments = json!({"path": "version.txt"});
         let input = ToolInput {

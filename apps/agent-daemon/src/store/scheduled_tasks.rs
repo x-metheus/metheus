@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod autonomous_tests;
+#[cfg(test)]
 mod event_tests;
 pub(crate) mod events;
 #[cfg(test)]
@@ -20,10 +22,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub(super) use reporting::{FindingScope, new_finding_text};
 pub(crate) use reporting::{INVALID_FINDINGS, Published, Report};
 
 use super::{
-    History, ReplyOrigin, RestoredConversation, Store, SubagentFailure,
+    History, ReplyOrigin, RestoredConversation, Store, SubagentFailure, autonomous_tasks,
     events as conversation_events, insert_reply, restore_conversation, tools,
 };
 use crate::agent::conversation::UserMessageSource;
@@ -102,6 +105,8 @@ pub(crate) struct Plan {
     pub(crate) permission_mode: PermissionMode,
     #[serde(skip)]
     request: Option<i64>,
+    #[serde(skip)]
+    autonomous: bool,
     #[serde(serialize_with = "serialize_occurrence")]
     pub(crate) next_occurrence: Option<DateTime<Utc>>,
     recurrence: Option<Recurrence>,
@@ -155,6 +160,8 @@ pub(crate) struct Task {
     pub(crate) permission_mode: PermissionMode,
     #[serde(default)]
     request: Option<i64>,
+    #[serde(default)]
+    autonomous: bool,
 }
 
 impl Task {
@@ -165,6 +172,7 @@ impl Task {
             run,
             mode: self.permission_mode,
             request: self.request,
+            autonomous: self.autonomous,
         }
     }
 }
@@ -183,7 +191,8 @@ pub(crate) struct ActionRun {
 const COLUMNS: &str = "id, bot_id, name, instructions, time_zone, deadline, running, recurrence, anchor, enabled, active_run,
     EXISTS (SELECT 1 FROM scheduled_task_new_findings_mode WHERE task_id = scheduled_tasks.id),
     (SELECT definition FROM scheduled_prechecks WHERE task_id = scheduled_tasks.id),
-    read_only, request_message_id, event_trigger, event_revision";
+    read_only, request_message_id, event_trigger, event_revision,
+    EXISTS (SELECT 1 FROM scheduled_autonomous_tasks WHERE task_id = scheduled_tasks.id)";
 const ZONE_REQUIRED: &str = "Ask the user which IANA time zone to use, such as Europe/Paris.";
 
 pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
@@ -240,6 +249,15 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
              task_id BLOB NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
              finding_key TEXT NOT NULL,
              PRIMARY KEY (task_id, finding_key)
+         );
+         CREATE TABLE IF NOT EXISTS scheduled_autonomous_tasks (
+             task_id BLOB PRIMARY KEY NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE
+         );
+         CREATE TABLE IF NOT EXISTS scheduled_autonomous_reported_findings (
+             bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+             task_id BLOB NOT NULL,
+             finding_key TEXT NOT NULL,
+             PRIMARY KEY (bot_id, task_id, finding_key)
          );",
     )?;
     webhooks::initialize(db)?;
@@ -249,6 +267,7 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
 fn read(row: &Row<'_>) -> rusqlite::Result<Plan> {
     let deadline = row.get(5)?;
     let enabled: bool = row.get(9)?;
+    let autonomous: bool = row.get(17)?;
     let next_occurrence = DateTime::from_timestamp_millis(deadline)
         .ok_or(rusqlite::Error::IntegralValueOutOfRange(5, deadline))?;
     let recurrence = row
@@ -287,7 +306,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Plan> {
         running: row.get(6)?,
         anchor: row.get(8)?,
         active_run: row.get(10)?,
-        reporting_mode: if row.get(11)? {
+        reporting_mode: if autonomous || row.get(11)? {
             ReportingMode::NewFindings
         } else {
             ReportingMode::EveryAction
@@ -296,12 +315,13 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Plan> {
             rusqlite::types::ValueRef::Null => None,
             _ => Some(prechecks::from_column(row, 12)?),
         },
-        permission_mode: if row.get(13)? {
+        permission_mode: if autonomous || row.get(13)? {
             PermissionMode::ReadOnly
         } else {
             PermissionMode::Normal
         },
         request: row.get(14)?,
+        autonomous,
     })
 }
 
@@ -361,6 +381,7 @@ impl Plan {
             reporting_mode: self.reporting_mode,
             permission_mode: self.permission_mode,
             request: self.request,
+            autonomous: self.autonomous,
         }
     }
 
@@ -539,6 +560,32 @@ impl Store {
         args: Arguments,
         source: Option<UserMessageSource>,
     ) -> Result<(serde_json::Value, Option<Change>)> {
+        self.save_scheduled(bot, args, source, None).await
+    }
+
+    /// Persist a proposal admitted from a claimed, still-current duty revision.
+    pub(crate) async fn create_autonomous_task(
+        &self,
+        bot: Uuid,
+        revision: i64,
+        args: Arguments,
+    ) -> Result<Option<Change>> {
+        if !matches!(args.action, Action::Create) || args.id.is_some() {
+            return Ok(None);
+        }
+        Ok(self
+            .save_scheduled(bot, args, None, Some(revision))
+            .await?
+            .1)
+    }
+
+    async fn save_scheduled(
+        &self,
+        bot: Uuid,
+        args: Arguments,
+        source: Option<UserMessageSource>,
+        autonomous_revision: Option<i64>,
+    ) -> Result<(serde_json::Value, Option<Change>)> {
         use serde_json::json;
 
         if matches!(
@@ -600,6 +647,14 @@ impl Store {
             } else {
                 None
             };
+            if let Some(revision) = autonomous_revision
+                && (!autonomous_tasks::eligible(&tx, bot)?
+                    || !matches!(autonomous_tasks::latest(&tx, bot)?, Some((current, _, 1)) if current == revision))
+            {
+                return error("Autonomous task creation is unavailable for this duty.");
+            }
+            let autonomous = autonomous_revision.is_some()
+                || previous.as_ref().is_some_and(|plan| plan.autonomous);
             let Timing { time_zone, next_occurrence, recurrence, anchor, event } =
                 match Timing::resolve(&args, previous.as_ref(), default_zone.as_deref(), now) {
                     Ok(timing) => timing,
@@ -614,9 +669,12 @@ impl Store {
             if name.trim().is_empty() || instructions.trim().is_empty() {
                 return error("The task name and instructions must be nonempty.");
             }
-            let reporting_mode = args.reporting_mode
-                .or_else(|| previous.as_ref().map(|plan| plan.reporting_mode))
-                .unwrap_or_default();
+            let reporting_mode = if autonomous {
+                ReportingMode::NewFindings
+            } else {
+                args.reporting_mode.or_else(|| previous.as_ref().map(|plan| plan.reporting_mode))
+                    .unwrap_or_default()
+            };
             let clear_precheck = args.clear_precheck.unwrap_or(false);
             if clear_precheck && (previous.is_none() || args.precheck.is_some()) {
                 return error("Use clearPrecheck on edit without supplying a replacement Precheck.");
@@ -627,11 +685,16 @@ impl Store {
             let prior_precheck = previous.as_ref().and_then(|plan| plan.precheck.as_ref());
             let precheck = if clear_precheck { None } else { args.precheck.or_else(|| prior_precheck.cloned()) };
             let update_precheck = precheck.as_ref() != prior_precheck;
-            let permission_mode = args.permission_mode
-                .or_else(|| previous.as_ref().map(|plan| plan.permission_mode))
-                .unwrap_or_default();
+            let permission_mode = if autonomous {
+                PermissionMode::ReadOnly
+            } else {
+                args.permission_mode.or_else(|| previous.as_ref().map(|plan| plan.permission_mode))
+                    .unwrap_or_default()
+            };
             // A schedule, name, or reporting edit does not replace the request that authorized the work.
             let request = match &previous {
+                _ if autonomous_revision.is_some() => autonomous_revision,
+                Some(plan) if plan.autonomous => plan.request,
                 Some(plan) if plan.instructions == instructions
                     && plan.permission_mode == permission_mode && !update_precheck => plan.request,
                 _ => source.filter(|source| source.bot == bot).map(|source| source.message_id),
@@ -639,7 +702,7 @@ impl Store {
             let plan = Plan {
                 id: previous.as_ref().map_or_else(Uuid::new_v4, |plan| plan.id), bot,
                 name, instructions, precheck, time_zone, next_occurrence,
-                recurrence, enabled, anchor, reporting_mode, permission_mode, request, event,
+                recurrence, enabled, anchor, reporting_mode, permission_mode, request, event, autonomous,
                 running: previous.as_ref().is_some_and(|plan| plan.running),
                 active_run: previous.and_then(|plan| plan.active_run),
             };
@@ -660,21 +723,25 @@ impl Store {
                     event_trigger, plan.event.as_ref().map(|event| *event.revision.as_bytes())],
             )?;
             webhooks::configure(&tx, &plan)?;
-            match args.reporting_mode {
-                Some(ReportingMode::NewFindings) => {
+            if let Some(revision) = autonomous_revision {
+                tx.execute("INSERT INTO scheduled_autonomous_tasks (task_id) VALUES (?1)", [plan.id.as_bytes()])?;
+                tx.execute("UPDATE bot_duty_revisions SET planning_state = 2 WHERE message_id = ?1", [revision])?;
+            }
+            match (autonomous, args.reporting_mode) {
+                (true, _) | (false, Some(ReportingMode::NewFindings)) => {
                     tx.execute(
                         "INSERT INTO scheduled_task_new_findings_mode (task_id) VALUES (?1)
                          ON CONFLICT(task_id) DO NOTHING",
                         [plan.id.as_bytes()],
                     )?;
                 }
-                Some(ReportingMode::EveryAction) => {
+                (false, Some(ReportingMode::EveryAction)) => {
                     tx.execute(
                         "DELETE FROM scheduled_task_new_findings_mode WHERE task_id = ?1",
                         [plan.id.as_bytes()],
                     )?;
                 }
-                None => {}
+                (false, None) => {}
             }
             if update_precheck {
                 prechecks::configure(&tx, plan.id, plan.precheck.as_ref())?;
@@ -831,7 +898,7 @@ impl Store {
                     return Ok(None);
                 };
                 let task_id = plan.as_ref().map(|plan| plan.id);
-                let published = publish(&tx, bot, &task, task_id, report)?;
+                let published = publish(&tx, bot, &task, task_id, run, report)?;
                 let change = plan
                     .map(|plan| release_plan(&tx, plan))
                     .transpose()?
@@ -897,12 +964,24 @@ fn publish(
     bot: Uuid,
     task: &Task,
     task_id: Option<Uuid>,
+    run: Uuid,
     report: Report,
 ) -> Result<Option<Published>> {
+    let report = match report {
+        Report::Completed(text) if task.autonomous => {
+            Report::findings(&text).unwrap_or_else(|| Report::InvalidFindings(task.execution(run)))
+        }
+        report => report,
+    };
     let (text, failure) = match report {
         Report::Completed(text) => (text, None),
         Report::Findings(findings) => {
-            let Some(text) = reporting::new_finding_text(tx, task_id, findings)? else {
+            let scope = if task.autonomous {
+                FindingScope::Autonomous { bot, task: task.id }
+            } else {
+                FindingScope::Plan(task_id)
+            };
+            let Some(text) = new_finding_text(tx, scope, findings)? else {
                 return Ok(None);
             };
             (text, None)

@@ -7,7 +7,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::conversation::UserMessageSource;
+use super::autonomous_tasks::{self, ACTION_OUTPUT_TOKENS, BUDGET_EXHAUSTED};
+use super::conversation::{BotAgent, UserMessageSource};
+use super::recovery::Journal;
+use super::tool_progress::owning_bot;
+use crate::approvals::Source;
 
 /// Model feedback for operations forbidden by the Run’s read-only mode.
 pub(crate) const READ_ONLY_REFUSAL: &str =
@@ -60,13 +64,22 @@ pub(crate) struct ExecutionScope {
     pub(crate) run: Uuid,
     pub(crate) mode: PermissionMode,
     pub(crate) request: Option<i64>,
+    #[serde(default)]
+    pub(crate) autonomous: bool,
 }
 
 impl ExecutionScope {
-    /// Use the authored request saved by the plan, when one is available.
-    pub(crate) fn approval_source(self, bot: Uuid) -> Option<UserMessageSource> {
-        self.request
-            .map(|message_id| UserMessageSource { bot, message_id })
+    /// Use the authored request or exact saved duty that authorized the plan.
+    pub(crate) fn approval_source(self, bot: Uuid) -> Option<Source> {
+        let source = UserMessageSource {
+            bot,
+            message_id: self.request?,
+        };
+        Some(if self.autonomous {
+            Source::Duties(source)
+        } else {
+            Source::User(source)
+        })
     }
 }
 
@@ -104,10 +117,14 @@ impl ExecutionScopes<'_, '_> {
         agent: Entity,
         bot: Uuid,
         source: Option<&UserMessageSource>,
-    ) -> Option<UserMessageSource> {
-        source
-            .copied()
-            .or_else(|| self.for_call(call, agent)?.approval_source(bot))
+    ) -> Option<Source> {
+        match self.for_call(call, agent) {
+            Some(scope) if scope.autonomous => scope.approval_source(bot),
+            scope => source
+                .copied()
+                .map(Source::User)
+                .or_else(|| scope?.approval_source(bot)),
+        }
     }
 }
 
@@ -119,6 +136,59 @@ pub(super) fn install(app: &mut App) {
             omit_writes.in_set(PrepareSystems::Edit),
         ),
     );
+}
+
+pub(super) fn install_budget(app: &mut App) {
+    app.add_systems(AgentPass, reserve_model.in_set(GateSystems::After));
+}
+
+#[derive(Component)]
+struct ReservedModelBudget;
+
+type UnreservedModelCalls = (ReadyToStart, Without<ReservedModelBudget>);
+
+fn reserve_model(
+    mut calls: Query<
+        (
+            Entity,
+            &ForAgent,
+            &Adapted,
+            &mut ModelRequest,
+            &mut Decision,
+        ),
+        UnreservedModelCalls,
+    >,
+    agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
+    scopes: ExecutionScopes,
+    journal: Res<Journal>,
+    mut commands: Commands,
+) {
+    for (call, &ForAgent(agent), adapted, mut model, mut decision) in &mut calls {
+        if decision.is_decided()
+            || !scopes
+                .for_agent(agent)
+                .is_some_and(|scope| scope.autonomous)
+        {
+            continue;
+        }
+        let request = model.request_mut();
+        request.max_tokens = Some(
+            request
+                .max_tokens
+                .unwrap_or(ACTION_OUTPUT_TOKENS)
+                .min(ACTION_OUTPUT_TOKENS),
+        );
+        if owning_bot(agent, &agents).is_some_and(|bot| {
+            autonomous_tasks::reserve(&journal.store, bot, &adapted.sent(&model)).is_ok()
+        }) {
+            commands.entity(call).insert(ReservedModelBudget);
+        } else {
+            decision.decide(
+                Decider::plugin("scheduled_tasks"),
+                Outcome::refused(BUDGET_EXHAUSTED),
+            );
+        }
+    }
 }
 
 fn on_spawned(
@@ -235,6 +305,7 @@ mod tests {
             run: Uuid::new_v4(),
             mode: PermissionMode::ReadOnly,
             request: Some(42),
+            autonomous: true,
         };
         let root = world.spawn(AgentId("chat-root".into())).id();
         let action = world.spawn((AgentId("action".into()), child_of(root))).id();

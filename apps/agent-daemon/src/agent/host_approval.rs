@@ -16,7 +16,7 @@ use super::conversation::{BotAgent, UserMessageSource};
 use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
 use super::tool_progress::owning_bot;
-use crate::approvals::{self, Policy, Proposal, ReviewArguments};
+use crate::approvals::{self, Policy, Proposal, ReviewArguments, Source};
 use crate::desktop_tools::Target;
 use crate::host_tools::{NAMES, READ, WorkspaceRoot};
 use crate::store::Store;
@@ -94,7 +94,7 @@ struct HostCall {
     runtime: Handle,
     host: Uuid,
     bot: Uuid,
-    source: Option<UserMessageSource>,
+    source: Option<Source>,
     place: CallPlace,
 }
 

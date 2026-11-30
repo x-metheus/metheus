@@ -5,7 +5,7 @@ use rig_harness::prelude::{
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::agent::conversation::{ConversationTools, ModelUserInput};
+use crate::agent::conversation::{ConversationTools, ModelUserInput, UserMessageSource};
 
 pub(crate) const SET_DUTIES: &str = "set_bot_duties";
 const MAX_DUTIES_BYTES: usize = 8192;
@@ -48,13 +48,19 @@ struct DutyArgs {
 
 #[derive(Component, Default)]
 pub(crate) struct DutyTurn {
-    pub(crate) replacement: Option<String>,
+    pub(crate) replacement: Option<Update>,
+}
+
+pub(crate) struct Update {
+    pub(crate) duties: String,
+    pub(crate) evidence: String,
+    pub(crate) source: UserMessageSource,
 }
 
 fn stage_update(
     called: On<ToolCalled<DutyArgs>>,
     mut decisions: Query<&mut Decision>,
-    inputs: Query<(&CallOf, &ModelUserInput)>,
+    inputs: Query<(&CallOf, &ModelUserInput, &UserMessageSource)>,
     conversations: Query<&Conversation>,
     mut turns: Query<&mut DutyTurn>,
 ) {
@@ -70,18 +76,27 @@ fn stage_update(
     let input = inputs
         .get(called.call)
         .ok()
-        .and_then(|(&CallOf(turn), &input)| {
-            Some((turn, input.text(conversations.get(called.agent).ok()?)?))
+        .and_then(|(&CallOf(turn), &input, &source)| {
+            Some((
+                turns.get_mut(turn).ok()?,
+                input.text(conversations.get(called.agent).ok()?)?,
+                source,
+            ))
         });
-    let result = match input.and_then(|(turn, text)| Some((turns.get_mut(turn).ok()?, text))) {
-        Some((mut turn, text))
+    let result = match input {
+        Some((mut turn, text, source))
             if turn.replacement.is_none()
                 && !duties.is_empty()
                 && duties.len() <= MAX_DUTIES_BYTES
                 && !evidence.is_empty()
+                && evidence.len() <= MAX_DUTIES_BYTES
                 && text.contains(evidence) =>
         {
-            turn.replacement = Some(duties.to_owned());
+            turn.replacement = Some(Update {
+                duties: duties.to_owned(),
+                evidence: evidence.to_owned(),
+                source,
+            });
             ToolResult::success("The duties will be saved with your completed reply.".into())
         }
         _ => ToolResult::failed(ToolExecutionError::refused(

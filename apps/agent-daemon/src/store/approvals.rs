@@ -9,7 +9,6 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::{Store, events, notifications};
-use crate::agent::conversation::UserMessageSource;
 use crate::approvals::{Check, Decision, EVENT, Event, Settings, Status};
 
 const SETTINGS_CHANGED: &str = "Bot permissions changed. Request this operation again.";
@@ -162,7 +161,7 @@ impl Store {
     pub(crate) async fn approval_context(
         &self,
         bot: Uuid,
-        source: Option<UserMessageSource>,
+        source: Option<crate::approvals::Source>,
     ) -> Result<(i64, Settings, String, Option<Model>, Option<String>)> {
         self.run(move |db| {
             let (revision, settings) = settings(&db.connection)?;
@@ -176,8 +175,8 @@ impl Store {
                 .optional()?
                 .context("Approval Conversation no longer exists")?;
             let request = source
-                .filter(|source| source.bot == bot)
-                .map(|source| super::user_message_text(&db.connection, source))
+                .filter(|source| source.message().bot == bot)
+                .map(|source| super::autonomous_tasks::approval_text(&db.connection, source))
                 .transpose()?
                 .flatten();
             Ok((

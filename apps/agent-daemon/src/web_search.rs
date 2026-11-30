@@ -150,7 +150,7 @@ async fn execute(
     store: &Store,
     providers: &Providers,
     bot: Uuid,
-    source: Option<UserMessageSource>,
+    source: Option<approvals::Source>,
     args: Args,
     send: impl AsyncFnOnce(Request) -> Result<Vec<u8>, ToolExecutionError>,
 ) -> Result<SearchReply, ToolExecutionError> {

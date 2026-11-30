@@ -28,7 +28,7 @@ use crate::store::{
 
 const TOOL: &str = "scheduled_tasks";
 const AGENT_SUFFIX: &str = "-scheduled";
-const FINDINGS_PROMPT: &str = r#"Return a JSON object as your final answer.
+pub(super) const FINDINGS_PROMPT: &str = r#"Return a JSON object as your final answer.
 Use this shape: {"findings":[{"key":"source:record-id","text":"User-facing finding in Markdown."}]}
 Return {"findings":[]} when there are no findings to report.
 Give each finding a stable key based on its source, such as a repository and release tag or a feed and entry ID.
@@ -598,15 +598,20 @@ fn on_report(
                 },
             });
         }
-        let sender = incoming.author.from.clone();
-        let entity = added.entity;
-        commands.queue(move |world: &mut World| {
-            if let Some(mut awaiting) = world.get_mut::<Awaiting>(root) {
-                awaiting
-                    .0
-                    .retain(|request| sender.as_deref() != Some(request.to.0.as_str()));
-            }
-            world.despawn(entity);
-        });
+        discard_report(&mut commands, root, added.entity, sender.to_owned());
     }
+}
+
+pub(super) fn discard_report(
+    commands: &mut Commands,
+    recipient: Entity,
+    report: Entity,
+    sender: String,
+) {
+    commands.queue(move |world: &mut World| {
+        if let Some(mut awaiting) = world.get_mut::<Awaiting>(recipient) {
+            awaiting.0.retain(|request| request.to.0 != sender);
+        }
+        world.despawn(report);
+    });
 }

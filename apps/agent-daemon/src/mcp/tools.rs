@@ -21,7 +21,7 @@ use crate::agent::execution_permissions::{
 };
 use crate::agent::host_approval::RetryBot;
 use crate::agent::tool_progress::owning_bot;
-use crate::approvals::{self, Check, Event, Policy, Proposal, ReviewArguments};
+use crate::approvals::{self, Check, Event, Policy, Proposal, ReviewArguments, Source};
 use crate::store::mcp::{Dispatch, current_scope};
 use crate::store::{ToolDestination, ToolInput, ToolProgress, ToolRetry, ToolStatus};
 
@@ -35,11 +35,7 @@ pub(crate) const CALL: &str = "mcp_call";
 pub(crate) const LIST: &str = "mcp_list";
 
 impl Registry {
-    async fn catalog(
-        &self,
-        args: ListArgs,
-        source: Option<UserMessageSource>,
-    ) -> Result<Value, Failure> {
+    async fn catalog(&self, args: ListArgs, source: Option<Source>) -> Result<Value, Failure> {
         if let Some(app) = args.app {
             let app = app_id(&app)?;
             let entry = self
@@ -304,7 +300,7 @@ impl Registry {
             let input = ToolInput {
                 function: call.function,
                 destination: ToolDestination::Mcp(binding),
-                source: call.source.map(|source| source.message_id),
+                source: call.source.map(|source| source.message().message_id),
                 recall_through: None,
                 may_change_external_state: !is_read,
                 execution: call.execution,
@@ -450,9 +446,12 @@ impl Registry {
                 .await;
             return;
         };
-        let source = input
-            .source
-            .map(|message_id| UserMessageSource { bot, message_id });
+        let source = match input.execution {
+            Some(scope) if scope.autonomous => scope.approval_source(bot),
+            _ => input
+                .source
+                .map(|message_id| Source::User(UserMessageSource { bot, message_id })),
+        };
         let call = Call {
             bot,
             source,
@@ -562,7 +561,7 @@ struct Authorized {
 
 struct Call {
     bot: Uuid,
-    source: Option<UserMessageSource>,
+    source: Option<Source>,
     function: ToolFunction,
     args: CallArgs,
     binding: Option<Binding>,
@@ -639,10 +638,8 @@ fn list_called(
     let registry = registry.clone();
     let args = called.args.clone();
     let (source, retry) = context.get(called.call).unwrap_or_default();
-    let source = source.copied().or_else(|| {
-        let bot = owning_bot(called.agent, &owners).or_else(|| retry.map(|retry| retry.0))?;
-        scopes.approval_source(called.call, called.agent, bot, None)
-    });
+    let bot = owning_bot(called.agent, &owners).or_else(|| retry.map(|retry| retry.0));
+    let source = bot.and_then(|bot| scopes.approval_source(called.call, called.agent, bot, source));
     let work = runtime
         .0
         .spawn(async move { registry.catalog(args, source).await });
@@ -770,6 +767,7 @@ mod tests {
             run: Uuid::new_v4(),
             mode: PermissionMode::ReadOnly,
             request: None,
+            autonomous: false,
         };
         assert!(
             registry

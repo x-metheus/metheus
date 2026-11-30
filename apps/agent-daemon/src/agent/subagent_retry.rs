@@ -10,11 +10,14 @@ use rig_harness::prelude::*;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use super::autonomous_tasks::BUDGET_EXHAUSTED;
 use super::conversation::{BotAgent, ConversationTools};
 use super::execution_permissions::{ExecutionScope, ExecutionScopes, PermissionMode};
 use super::observational_memory::ObservationalHistory;
+use super::scheduled_tasks::{FINDINGS_PROMPT, discard_report};
 use super::tool_progress::owning_bot;
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
+use crate::store::scheduled_tasks::{INVALID_FINDINGS, Published, Report as ScheduledReport};
 use crate::store::{SubagentFailure, SubagentInput, ToolProgress, ToolStatus};
 
 #[derive(Resource)]
@@ -147,9 +150,20 @@ fn on_spawned(
             .collect(),
     );
     spawn.environment = environment.map(|environment| environment.0.clone());
+    let execution = scopes.for_call(added.entity, parent);
+    if attempt.is_some() && execution.is_some_and(|scope| scope.autonomous) {
+        commands.spawn((
+            PromptSection::new(
+                PromptSection::ORDER_ROLE + 2,
+                "scheduled_findings",
+                FINDINGS_PROMPT,
+            ),
+            SectionOf(agent),
+        ));
+    }
     commands.entity(agent).insert(Work {
         spawn,
-        execution: scopes.for_call(added.entity, parent),
+        execution,
         received_brief: false,
         reported_turn: None,
         awaiting_follow_up: false,
@@ -241,6 +255,9 @@ fn on_model_failure(
 }
 
 fn model_failure(error: &ErrorReport) -> String {
+    if error.kind == ErrorKind::Denied && error.message == BUDGET_EXHAUSTED {
+        return BUDGET_EXHAUSTED.to_owned();
+    }
     if let Some(status) = error.http_status {
         return format!("The model provider returned HTTP {status}.");
     }
@@ -283,7 +300,13 @@ fn on_spawn_settled(
     let text = format!("Failed: {reason}");
     let failure = SubagentFailure::new(spawn.clone(), reason, false, scope.copied());
     if writer
-        .finish(bot, Some(attempt.0.clone()), text, Some(failure))
+        .finish(
+            bot,
+            Some(attempt.0.clone()),
+            text,
+            Some(failure),
+            scope.copied(),
+        )
         .is_err()
     {
         commands.write_message(rig_harness::AppExit::error());
@@ -321,7 +344,16 @@ fn on_report(
     }
     work.reported_turn = Some(turn.index);
     work.awaiting_follow_up = true;
-    let failure = work.failure(conversation);
+    let sender = sender.to_owned();
+    let execution = work.execution;
+    let autonomous_retry =
+        work.attempt.is_some() && execution.is_some_and(|scope| scope.autonomous);
+    let failure = work.failure(conversation).or_else(|| {
+        (autonomous_retry
+            && matches!(turn.end, Some(TurnEnd::Answered { .. }))
+            && ScheduledReport::findings(incoming.text()).is_none())
+        .then(|| work.failed(INVALID_FINDINGS.to_owned()))
+    });
     if let Some(failure) = &failure {
         *incoming.text_mut() = format!("Failed: {}", failure.reason);
     }
@@ -337,12 +369,16 @@ fn on_report(
     let Some(bot) = owning_bot(recipient, &owners) else {
         return;
     };
-    match writer.finish(bot, attempt, incoming.text().to_owned(), failure) {
-        Ok(Some(message)) => {
+    match writer.finish(bot, attempt, incoming.text().to_owned(), failure, execution) {
+        Ok(Some(published)) => {
+            *incoming.text_mut() = published.text;
             incoming.mode = DeliveryMode::Inform;
             commands
                 .entity(added.entity)
-                .insert(CommittedReport(message));
+                .insert(CommittedReport(published.message));
+        }
+        Ok(None) if autonomous_retry => {
+            discard_report(&mut commands, recipient, added.entity, sender)
         }
         Ok(None) => {}
         Err(_) => {
@@ -358,7 +394,8 @@ impl Writer {
         attempt: Option<ToolProgress>,
         text: String,
         failure: Option<SubagentFailure>,
-    ) -> Result<Option<i64>, ApiError> {
+        execution: Option<ExecutionScope>,
+    ) -> Result<Option<Published>, ApiError> {
         let (reply, result) = sync::sync_channel(1);
         self.0
             .send(ConversationCommand::FinishSubagent {
@@ -366,6 +403,7 @@ impl Writer {
                 attempt,
                 text,
                 failure: failure.map(Box::new),
+                execution,
                 reply,
             })
             .map_err(|_| UNAVAILABLE)?;

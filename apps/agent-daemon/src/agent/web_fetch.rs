@@ -114,7 +114,7 @@ fn failed(failure: Failure) -> ToolResult {
 struct Call {
     store: Store,
     bot: Uuid,
-    source: Option<UserMessageSource>,
+    source: Option<approvals::Source>,
 }
 
 impl Call {

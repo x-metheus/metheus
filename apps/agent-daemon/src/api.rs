@@ -26,11 +26,14 @@ use rig_harness::prelude::Wake;
 use ring::digest::Digest;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinSet;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
 
+use crate::agent::autonomous_tasks;
 use crate::agent::conversation::UserMessageSource;
+use crate::agent::execution_permissions::ExecutionScope;
 use crate::agent::{AgentCommand, ReplySink, TurnRequest};
 use crate::attachments::{Input as AttachmentInput, MAX_ATTACHMENTS, Submission};
 use crate::desktop_tools::{DesktopSource, Desktops};
@@ -46,8 +49,8 @@ use crate::store::scheduled_tasks::{
 };
 use crate::store::work::{Report, Retry, Settlement};
 use crate::store::{
-    Admission, Bot, Conversation, History, Store, SubagentFailure, ToolConfirmation, ToolInput,
-    ToolProgress,
+    Admission, Bot, BotUpdate, Conversation, History, Store, SubagentFailure, ToolConfirmation,
+    ToolInput, ToolProgress,
 };
 
 use pairing::{Access, PairedDevice, Pairing};
@@ -76,7 +79,7 @@ pub(crate) fn router(
         .route("/bots", get(list_bots).post(create_bot))
         .route(
             "/bots/{bot}",
-            get(read_bot).patch(rename_bot).delete(delete_bot),
+            get(read_bot).patch(update_bot).delete(delete_bot),
         )
         .route("/bots/{bot}/messages", post(send_message))
         .route("/bots/{bot}/work/{message}/retry", post(retry_work))
@@ -216,14 +219,31 @@ async fn create_bot(
     Ok((StatusCode::CREATED, Json(bot)))
 }
 
-async fn rename_bot(
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EditBot {
+    name: Option<String>,
+    allow_autonomous_task_creation: Option<bool>,
+}
+
+async fn update_bot(
     State(daemon): State<Daemon>,
     Path(bot): Path<Uuid>,
-    Json(input): Json<BotName>,
+    Json(input): Json<EditBot>,
 ) -> Result<Json<Bot>, ApiError> {
+    let name = input
+        .name
+        .map(|name| BotName { name }.into_name())
+        .transpose()?;
     daemon
         .store
-        .rename_bot(bot, input.into_name()?)
+        .update_bot(
+            bot,
+            BotUpdate {
+                name,
+                allow_autonomous_task_creation: input.allow_autonomous_task_creation,
+            },
+        )
         .await
         .map_err(store_error)?
         .map(Json)
@@ -455,7 +475,8 @@ pub(crate) enum ConversationCommand {
         attempt: Option<ToolProgress>,
         text: String,
         failure: Option<Box<SubagentFailure>>,
-        reply: std::sync::mpsc::SyncSender<Result<Option<i64>, ApiError>>,
+        execution: Option<ExecutionScope>,
+        reply: std::sync::mpsc::SyncSender<Result<Option<Published>, ApiError>>,
     },
     DeleteBot {
         bot: Uuid,
@@ -522,7 +543,7 @@ pub(crate) enum ConversationCommand {
         bot: Uuid,
         answer: Option<String>,
         reply: Option<MessageId>,
-        duties: Option<String>,
+        duties: Option<duties::Update>,
         work: Settlement,
         streams: Vec<ReplySink>,
     },
@@ -589,8 +610,23 @@ pub(crate) async fn run_conversations(
         }
     }
     wake.wake();
+    let mut proposals = JoinSet::<Option<(Uuid, i64, Arguments)>>::new();
     // Keep SQLite admission and reply commits in order with their runtime handoff.
-    while let Some(command) = commands.recv().await {
+    loop {
+        let command = tokio::select! {
+            command = commands.recv() => command,
+            proposal = proposals.join_next(), if !proposals.is_empty() => {
+                if let Some(Ok(Some((bot, revision, args)))) = proposal {
+                    match store.create_autonomous_task(bot, revision, args).await {
+                        Ok(Some(change)) => { let _ = send_schedule_change(&turns, &wake, change); }
+                        Ok(None) => {}
+                        Err(error) => { store_error(error); }
+                    }
+                }
+                continue;
+            }
+        };
+        let Some(command) = command else { break };
         match command {
             ConversationCommand::ManageScheduled {
                 bot,
@@ -766,10 +802,17 @@ pub(crate) async fn run_conversations(
                 attempt,
                 text,
                 failure,
+                execution,
                 reply,
             } => {
                 let message = store
-                    .finish_subagent(bot, attempt, text, failure.map(|failure| *failure))
+                    .finish_subagent(
+                        bot,
+                        attempt,
+                        text,
+                        failure.map(|failure| *failure),
+                        execution,
+                    )
                     .await
                     .map_err(store_error);
                 if matches!(message, Ok(Some(_))) {
@@ -1007,8 +1050,9 @@ pub(crate) async fn run_conversations(
                 let terminal = match answer {
                     Some(text) => {
                         let prompt = duties
-                            .as_deref()
-                            .map(|text| duties::system_prompt(Some(text)));
+                            .as_ref()
+                            .map(|update| duties::system_prompt(Some(&update.duties)));
+                        let authored_turn = !work.started.is_empty();
                         match store.commit_reply(bot, text, duties, work).await {
                             Ok((record, message_id)) => {
                                 let _ = turns.send(AgentCommand::ReplyCommitted {
@@ -1018,6 +1062,27 @@ pub(crate) async fn run_conversations(
                                     prompt,
                                 });
                                 recall.history_changed();
+                                if authored_turn {
+                                    match store.claim_autonomous_planning(bot).await {
+                                        Ok(Some(planning)) => {
+                                            let revision = planning.revision;
+                                            let store = store.clone();
+                                            proposals.spawn(async move {
+                                                match autonomous_tasks::propose(&store, planning).await {
+                                                    Ok(proposal) => proposal.map(|args| (bot, revision, args)),
+                                                    Err(_) => {
+                                                        tracing::warn!(%bot, "Could not propose a Scheduled Task from saved duties");
+                                                        None
+                                                    }
+                                                }
+                                            });
+                                        }
+                                        Ok(None) => {}
+                                        Err(error) => {
+                                            store_error(error);
+                                        }
+                                    }
+                                }
                                 record.sse()
                             }
                             Err(error) => event("error", store_error(error).1),

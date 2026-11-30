@@ -12,7 +12,7 @@ import {
 } from "../src/lib/conversationSession.ts";
 import type { Shell } from "../src/lib/shell.ts";
 
-const bot: AgentBot = { id: "bot", name: "Proofreader", duties: null };
+const bot: AgentBot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
 const user: AgentMessage = { id: 5, role: "user", text: "Check the draft." };
 const reply: AgentMessage = { id: 9, role: "assistant", text: "The draft reads well." };
 

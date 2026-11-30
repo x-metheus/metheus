@@ -58,24 +58,31 @@ impl Report {
     }
 }
 
+pub(in crate::store) enum FindingScope {
+    Plan(Option<Uuid>),
+    Autonomous { bot: Uuid, task: Uuid },
+}
+
 /// The caller commits the keys and the resulting Conversation message together.
-pub(super) fn new_finding_text(
+pub(in crate::store) fn new_finding_text(
     tx: &Transaction<'_>,
-    task: Option<Uuid>,
+    scope: FindingScope,
     findings: Vec<Finding>,
 ) -> Result<Option<String>> {
-    let mut record = tx.prepare_cached(
-        "INSERT INTO scheduled_task_reported_findings (task_id, finding_key) VALUES (?1, ?2)
-         ON CONFLICT(task_id, finding_key) DO NOTHING",
-    )?;
     let mut observed = HashSet::new();
     let mut new = Vec::new();
     for Finding { key, text } in findings {
-        let is_new = if let Some(task) = task {
-            record.execute(params![task.as_bytes(), key])? != 0
-        } else {
-            // A confirmed Precheck retry can finish after its one-time task was removed.
-            observed.insert(key)
+        let is_new = match scope {
+            FindingScope::Plan(Some(task)) => tx.prepare_cached(
+                "INSERT INTO scheduled_task_reported_findings (task_id, finding_key) VALUES (?1, ?2)
+                 ON CONFLICT(task_id, finding_key) DO NOTHING",
+            )?.execute(params![task.as_bytes(), key])? != 0,
+            // A confirmed retry can run after the plan was removed.
+            FindingScope::Plan(None) => observed.insert(key),
+            FindingScope::Autonomous { bot, task } => tx.prepare_cached(
+                "INSERT INTO scheduled_autonomous_reported_findings (bot_id, task_id, finding_key)
+                 VALUES (?1, ?2, ?3) ON CONFLICT(bot_id, task_id, finding_key) DO NOTHING",
+            )?.execute(params![bot.as_bytes(), task.as_bytes(), key])? != 0,
         };
         if is_new {
             new.push(text);

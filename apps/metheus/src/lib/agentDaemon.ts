@@ -2,7 +2,8 @@ import { AttachmentSelectionError, maxMessageBytes, prepareAttachment, type Agen
 import { deviceRevoked } from "./pairing.ts";
 import { getShell } from "./shell.ts";
 
-export interface AgentBot { id: string; name: string; duties: string | null }
+export interface AgentBot { id: string; name: string; duties: string | null; allowAutonomousTaskCreation: boolean }
+export type BotUpdate = Partial<Pick<AgentBot, "name" | "allowAutonomousTaskCreation">>;
 export interface AgentMessage { id: number; role: "user" | "assistant"; text: string; attachments?: AgentAttachment[]; background?: true }
 export interface AgentConversation { bot: AgentBot; messages: AgentMessage[] }
 export type ScheduleRecurrence =
@@ -162,7 +163,8 @@ export const agentDaemon = {
   bots: (signal?: AbortSignal) => json<AgentBot[]>("/bots", signal ? { signal } : {}),
   create: (name: string) => json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name }) }),
   conversation: (id: string, signal?: AbortSignal) => json<AgentConversation>(botPath(id), signal ? { signal } : {}),
-  rename: (id: string, name: string) => json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify({ name }) }),
+  updateBot: (id: string, update: BotUpdate) =>
+    json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify(update) }),
   async remove(id: string) { await request(botPath(id), { method: "DELETE" }); },
   async send(id: string, text: string, selected: readonly DraftAttachment[]) {
     let body: string;
