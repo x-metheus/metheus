@@ -105,8 +105,10 @@ impl ReviewArguments {
                 if let Some(replacements) = edits.as_array_mut() {
                     for replacement in replacements {
                         if let Some(edit) = replacement.as_object_mut() {
-                            edit.retain(|key, _| {
-                                matches!(key.as_str(), "old_text" | "new_text" | "replace_all")
+                            edit.retain(|key, value| match key.as_str() {
+                                "old_text" | "new_text" => true,
+                                "replace_all" => value.is_boolean(),
+                                _ => false,
                             });
                             omit_unauthored_text(edit, "old_text", "old_text_omitted", request);
                             omit_unauthored_text(edit, "new_text", "new_text_omitted", request);

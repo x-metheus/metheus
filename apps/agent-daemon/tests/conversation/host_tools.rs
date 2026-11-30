@@ -348,8 +348,27 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
             "could not reach a decision",
         ),
     ] {
-        tool(next, index, "read", json!({"path": "results.txt"})).await;
-        review(&mut provider, response).await;
+        if index == 2 {
+            tool(
+                next,
+                index,
+                "edit",
+                json!({"path": "results.txt", "edits": [{
+                    "old_text": "private existing text", "new_text": "verified",
+                    "replace_all": true
+                }]}),
+            )
+            .await;
+            let input = review(&mut provider, response).await;
+            let edit = &input["proposed_call"]["arguments"]["edits"][0];
+            assert_eq!(edit["old_text_omitted"], true);
+            assert_eq!(edit["new_text"], "verified");
+            assert_eq!(edit["replace_all"], true);
+            assert!(!input.to_string().contains("private"));
+        } else {
+            tool(next, index, "read", json!({"path": "results.txt"})).await;
+            review(&mut provider, response).await;
+        }
         let pending = approval(&mut events).await;
         assert_eq!(pending["status"], "pending", "{pending}");
         assert!(

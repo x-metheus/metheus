@@ -841,6 +841,22 @@ async fn isolated_pair(pair: Pair) {
         .await;
         assert!(result.contains("reconnect"), "{result}");
     }
+    let conflicting = converse(
+        &daemon,
+        &mut provider,
+        bot,
+        &format!("Use {} to find the item in {}.", pair.name(1), pair.name(0)),
+        "mcp_call",
+        call(
+            Some(pair.name(1)),
+            Some(b),
+            "find_item",
+            "conflicting scope",
+        ),
+        "Clarify or reconnect the requested account or workspace.",
+    )
+    .await;
+    assert!(conflicting.contains("reconnect"), "{conflicting}");
     assert_eq!(ledger.lock().unwrap().calls.len(), calls.len() + 1);
     let sole = converse(
         &daemon,

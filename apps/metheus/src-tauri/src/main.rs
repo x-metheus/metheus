@@ -103,11 +103,18 @@ fn read_connection() -> Result<Option<Connection>, String> {
         Err(keyring::Error::NoEntry) => return Ok(None),
         Err(error) => return Err(keychain_error(error)),
     };
-    let connection: Connection = serde_json::from_str(&secret)
+    decode_connection(&secret).map(Some)
+}
+
+fn decode_connection(secret: &str) -> Result<Connection, String> {
+    let connection: Connection = serde_json::from_str(secret)
         .map_err(|_| "The OS keychain connection is invalid. Remove the com.omarchy.bot / agent-daemon-connection entry to pair again.".to_string())?;
-    service_origin(&connection.base_url)?;
+    let origin = service_origin(&connection.base_url)?;
+    if origin.scheme() == "http" && connection.local_instance_id.is_none() {
+        return Err("Pair this local Daemon again so Metheus can verify its instance.".into());
+    }
     if connection.token.is_empty() { return Err("The OS keychain device token is empty. Remove its agent-daemon-connection entry to pair again.".into()); }
-    Ok(Some(connection))
+    Ok(connection)
 }
 
 #[tauri::command]
@@ -477,6 +484,16 @@ fn main() {
         restart_process(&environment);
     }
     std::process::exit(exit);
+}
+
+#[test]
+fn saved_pairing_requires_an_instance_id_for_http() {
+    let unverified = r#"{"baseUrl":"http://127.0.0.1:8765","token":"fixture-token"}"#;
+    assert!(decode_connection(unverified).is_err());
+    let verified = r#"{"baseUrl":"http://127.0.0.1:8765","token":"fixture-token","localInstanceId":"36a5fcd7-34b8-41f5-9487-82aff9ad6469"}"#;
+    assert!(decode_connection(verified).is_ok());
+    let https = r#"{"baseUrl":"https://daemon.example","token":"fixture-token"}"#;
+    assert!(decode_connection(https).is_ok());
 }
 
 #[test]

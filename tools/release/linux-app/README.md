@@ -17,9 +17,7 @@ The Agent Daemon smoke uses a temporary home, XDG directories, Xvfb, D-Bus, and 
 
 The shipped desktop runs the local file tool through its Tauri executor. The AppImage smoke checks the expected Agent Daemon executable is present before opening the WebView.
 
-The native app restarts once after pairing or unpairing to load its connection policy. The smoke reconnects after that restart. Before pairing, the WebView can call `/api/pairing/exchange` on `http://localhost:*`, `http://127.0.0.1:*`, and `https://*:*`. After pairing, it connects to the stored daemon origin. Both states allow local application IPC.
-
-For plaintext SSH tunnels, enter `localhost` or `127.0.0.1`. CSP host-source matching cannot express the entire `127/8` loopback range or bracketed IPv6 literals. Use a canonical loopback tunnel address or a trusted HTTPS hostname. [CSP issue 224](https://github.com/w3c/webappsec-csp/issues/224)
+The native app restarts once after pairing or unpairing to load its connection policy. The smoke reconnects after that restart. The native shell exchanges local HTTP pairing codes with the verified, selected instance at `localhost` or `127.0.0.1`. Other daemon origins require trusted HTTPS. After pairing, the WebView connects to the stored daemon origin. Both states allow local application IPC.
 
 The Tauri development and packaged applications install the native shell before rendering. A missing or malformed bridge shows a startup error.
 

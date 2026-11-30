@@ -825,11 +825,20 @@ impl Registry {
                             .as_ref()
                             .is_some_and(|current| current.same_as(identity))
                     })
-                    && account.is_none_or(|account| {
+                    && (account.is_none_or(|account| {
                         !names_account(text, account)
                             || identity.matches(account.trim())
                             || identity.label().eq_ignore_ascii_case(account.trim())
-                    })
+                    }) || identity.selectors().into_iter().any(|selector| {
+                        names_account(text, selector)
+                            && !entries.iter().any(|entry| {
+                                entry
+                                    .configuration
+                                    .identity
+                                    .as_ref()
+                                    .is_some_and(|current| current.matches(selector))
+                            })
+                    }))
             })
         {
             return Err(NO_ACCOUNT);

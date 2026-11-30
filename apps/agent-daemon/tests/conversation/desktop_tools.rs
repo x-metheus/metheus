@@ -618,7 +618,7 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
     }
 
     let mut reply = ReplyStream::new(
-        send("Read Documents/report.txt on Mac mini and Documents/notes.txt on this computer.")
+        send("Read East/report.txt on Mac mini and West/report.txt on this computer.")
             .await
             .unwrap(),
     );
@@ -629,19 +629,19 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
             (
                 "mac_report",
                 "desktop_read",
-                json!({"device":"Mac mini", "path":"Documents/report.txt"}),
+                json!({"device":"Mac mini", "path":"East/report.txt"}),
             ),
             (
                 "windows_notes",
                 "desktop_read",
-                json!({"device":"this computer", "path":"Documents/notes.txt"}),
+                json!({"device":"this computer", "path":"West/report.txt"}),
             ),
         ])
         .await;
     let report = mac_peer.expect("request").await;
     let notes = windows_peer.expect("request").await;
-    assert_eq!(report["arguments"]["path"], "Documents/report.txt");
-    assert_eq!(notes["arguments"]["path"], "Documents/notes.txt");
+    assert_eq!(report["arguments"]["path"], "East/report.txt");
+    assert_eq!(notes["arguments"]["path"], "West/report.txt");
     assert_ne!(report["id"], notes["id"]);
     for (request, session, token) in [
         (&report, mac_session, mac),
