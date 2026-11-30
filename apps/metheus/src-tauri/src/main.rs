@@ -4,6 +4,7 @@ mod agent_daemon;
 mod attachments;
 mod desktop_tools;
 mod logging;
+mod mcp_oauth_callback;
 
 #[cfg(target_os = "linux")]
 use gio::prelude::*;
@@ -412,8 +413,26 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .manage(desktop_tools::DesktopTools::default())
+        .manage(mcp_oauth_callback::McpOauthCallbacks::default())
         .manage(ShellState { origin, keychain: Mutex::new(()), pending_pairing: Mutex::new(None), restart_link: Mutex::new(None) })
-        .invoke_handler(tauri::generate_handler![store_connection, pair_local_connection, clear_connection, open_browser, certificate_untrusted, restart_app, take_pairing_request, save_attachment, check_update, install_update, agent_daemon::ensure_local_daemon, agent_daemon::set_daemon_autostart, agent_daemon::local_daemon_pairing_code])
+        .invoke_handler(tauri::generate_handler![
+            store_connection,
+            pair_local_connection,
+            clear_connection,
+            open_browser,
+            certificate_untrusted,
+            restart_app,
+            take_pairing_request,
+            save_attachment,
+            check_update,
+            install_update,
+            agent_daemon::ensure_local_daemon,
+            agent_daemon::set_daemon_autostart,
+            agent_daemon::local_daemon_pairing_code,
+            mcp_oauth_callback::prepare_mcp_oauth_callback,
+            mcp_oauth_callback::receive_mcp_oauth_callback,
+            mcp_oauth_callback::cancel_mcp_oauth_callback,
+        ])
         .setup(move |app| {
             let daemon = LocalDaemon::new(
                 app.path().app_local_data_dir()?.join("agent-daemon"),
