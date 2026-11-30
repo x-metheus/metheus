@@ -350,7 +350,7 @@ Run `cargo test --locked -j 3 --test conversation host_tools` from `apps/agent-d
 
 Use **Settings → Connect Apps** to add a Custom MCP with a Streamable HTTP endpoint reachable from the Agent Daemon. If the endpoint requires a bearer token, enter it in Settings. The Daemon encrypts it with the instance master key. A different endpoint or account requires its own authorization. Open the app detail to discover tools and choose **Read** and **Write and unclassified** permissions. All Bots on the instance can use the connection. In Chat, name the app and, if applicable, its account.
 
-Connect Apps shows the official catalog with links to each provider’s MCP documentation. Use a Custom MCP to configure an active connection.
+Connect Apps shows the official catalog with links to each provider’s MCP documentation. Official OAuth connections remain unavailable by default pending approved real-account validation for each provider and callback path. Use a Custom MCP to configure an active connection.
 
 Both tool groups start in **Automatic review**. The Daemon evaluates **Always ask** and **Allow without asking** rules even when **Run all** is selected for Daemon-host tools. To classify a tool as **Read**, review what the tool does and record its endpoint, name, and exact input schema in the Daemon's `config.toml`. Restart the Daemon to load the definition.
 
@@ -362,6 +362,47 @@ input_schema = '{"type":"object","properties":{"item":{"type":"string"}},"requir
 ```
 
 Tools without a matching local definition use **Write and unclassified**. A call that requires approval appears in the originating Conversation. Any paired device can respond once. If a write or unclassified call loses its response, check the reported outcome in Conversation activity before confirming a retry. The retry uses the original connection and its current permissions.
+
+### Official MCP OAuth validation settings
+
+Approved validation deployments can specify client registration in the Daemon Instance Root’s `config.toml`. The `mcp_oauth.apps` table is keyed by the catalog’s `serviceId`. Configure only the services under validation, then restart the Daemon. Include the provider-issued account ID and any applicable workspace ID in validation before enabling a connection path. [Phase-one validation](https://github.com/x-metheus/metheus/issues/67)
+
+| Service ID | Registration for validation | Provider setup |
+| --- | --- | --- |
+| `notion` | `cimd` or `dcr` | Use a publicly reachable HTTPS Client ID Metadata Document for `cimd`, or use Notion’s advertised registration endpoint for `dcr`. [Notion client guide](https://developers.notion.com/guides/mcp/build-mcp-client) |
+| `linear` | `dcr` | Use Linear’s advertised registration endpoint. Request the `read` scope for a read-only grant. [Linear MCP guide](https://linear.app/docs/mcp) |
+| `github` | `preregistered` | Supply a pre-registered GitHub App or OAuth App client ID and a reference to its client secret. Register the selected callback with GitHub. [GitHub host integration guide](https://github.com/github/github-mcp-server/blob/main/docs/host-integration.md) |
+
+For a browser on the Daemon host, the loopback callback uses `127.0.0.1` and the port bound by the Daemon. Confirm that the issuer accepts the loopback redirect URI. For a remote browser, set `mcp_oauth.https_callback_url` to the full browser-reachable HTTPS redirect URI, including its path. Route that path to the Daemon’s OAuth callback handler and register the exact HTTPS URI with the issuer or list it in the client metadata when applicable.
+
+```toml
+[mcp_oauth]
+https_callback_url = "https://daemon.example.com/mcp/oauth/callback"
+
+[mcp_oauth.apps.notion]
+registration = "cimd"
+cimd_url = "https://daemon.example.com/oauth/client-metadata.json"
+
+[mcp_oauth.apps.linear]
+registration = "dcr"
+scopes = ["read"]
+
+[mcp_oauth.apps.github]
+registration = "preregistered"
+client_id = "your-registered-client-id"
+client_secret_env = "METHEUS_GITHUB_MCP_CLIENT_SECRET"
+```
+
+`cimd_url` is the public HTTPS URL the issuer uses as the client ID. Its document must list the redirect URIs for that client. Supply `client_id` for an existing registration. If the client is confidential, set the secret in the Daemon process environment and put the variable’s name in `client_secret_env`. `scopes` is an optional list of OAuth scope strings.
+
+For developer validation with a controlled issuer and MCP server, use the separate `controlled-fixture` service ID. Set `fixture_endpoint` to the loopback MCP endpoint. When the fixture uses a pre-registered client, supply its `client_id` and, if applicable, a `client_secret_env` reference. The official catalog URLs are fixed.
+
+```toml
+[mcp_oauth.apps.controlled-fixture]
+registration = "controlled_fixture"
+fixture_endpoint = "http://127.0.0.1:9000/mcp"
+client_id = "fixture-client"
+```
 
 ## Desktop tools
 

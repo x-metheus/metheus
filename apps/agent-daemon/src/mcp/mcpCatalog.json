@@ -19,6 +19,12 @@
       "notion": { "id": "notion", "name": "Notion", "category": "Files and documents", "description": "Work with authorized workspace content through Notion MCP.", "mcpUrl": "https://mcp.notion.com/mcp" }
     }
   },
+  "linear": {
+    "documentationUrl": "https://linear.app/docs/mcp",
+    "services": {
+      "linear": { "id": "linear", "name": "Linear", "category": "Project management", "description": "Work with issues, projects, and teams in the authorized Linear workspace.", "mcpUrl": "https://mcp.linear.app/mcp" }
+    }
+  },
   "github": {
     "documentationUrl": "https://github.com/github/github-mcp-server/blob/main/docs/host-integration.md",
     "services": {
