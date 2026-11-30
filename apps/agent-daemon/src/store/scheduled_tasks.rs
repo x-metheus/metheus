@@ -62,36 +62,36 @@ pub(crate) enum ReportingMode {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Arguments {
     pub(crate) action: Action,
-    /// The plan ID from list, required for edit, cancel, delete, enable, and disable.
+    /// Plan ID from list for edit, cancel, delete, enable or disable.
     #[schemars(with = "Option<String>")]
     pub(crate) id: Option<Uuid>,
-    /// A short name for the work.
+    /// Short name. Required on create.
     name: Option<String>,
-    /// The work to do when the Trigger fires. Include the context needed to do it independently.
+    /// Self-contained Run brief. Required on create.
     instructions: Option<String>,
-    /// An optional model-free check to run before the Bot acts. Omit it on edit to keep the existing check.
+    /// Model-free change check. The first observation is a finding without a baseline. Omit on edit to keep.
     precheck: Option<Definition>,
-    /// Remove the existing Precheck on edit.
+    /// Remove the Precheck on edit.
     clear_precheck: Option<bool>,
-    /// An event Trigger. Omit it on edit to keep the saved Trigger, unless supplying a new time rule.
+    /// Omit time settings with an event Trigger. Omit Trigger and timing on edit to keep them.
     pub(crate) trigger: Option<EventTrigger>,
-    /// Select one listed MCP Connection when using list_mcp_resources.
+    /// MCP Connection ID for list_mcp_resources.
     #[schemars(with = "Option<String>")]
     pub(crate) connection: Option<Uuid>,
     #[serde(skip)]
     #[schemars(skip)]
     pub(crate) resource_authorization: Option<ResourceAuthorization>,
-    /// The scheduled date and time in YYYY-MM-DDTHH:MM:SS format, in the chosen zone.
+    /// One-time local date and time (YYYY-MM-DDTHH:MM:SS).
     local_time: Option<String>,
-    /// The recurring schedule for a new task or the replacement rule for a recurring task.
+    /// Use local HH:MM:SS for calendar rules. Intervals first fire one interval after creation.
     recurrence: Option<Recurrence>,
-    /// An IANA time zone explicitly requested by the user. Omit it to use the plan's saved zone or UserMemory default.
+    /// User-requested IANA zone. Defaults to the saved plan zone, then UserMemory.
     time_zone: Option<String>,
-    /// Omit to keep the saved mode on edit or report every completed Action on create.
+    /// Omit on edit to keep. Default on create is every_action. For new_findings, include the user's finding criteria in instructions.
     reporting_mode: Option<ReportingMode>,
-    /// Normal or read-only execution. Omit to keep the saved mode on edit or use normal on create.
+    /// Omit on edit to keep. Default on create is normal.
     permission_mode: Option<PermissionMode>,
-    /// A verbatim quote of the latest explicit user request, required for any change.
+    /// Verbatim quote of the current explicit user request. Required except for list.
     pub(crate) evidence: Option<String>,
 }
 

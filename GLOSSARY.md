@@ -18,7 +18,7 @@ An **Agent** that another **Agent** starts to carry out delegated work and repor
 
 **Scheduled Task**
 
-A saved plan for a **Bot** that defines when work can start and what to do.
+A saved plan for a **Bot** that specifies its **Trigger** and what work to do during a **Run**.
 
 **Trigger**
 

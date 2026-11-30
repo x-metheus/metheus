@@ -6,6 +6,8 @@ use chrono::{DateTime, Utc};
 use rig_basics::subagents::{Awaiting, Report, SpawnSubagent, SpawnedAgent};
 use rig_core::tool::ToolOutput;
 use rig_harness::prelude::*;
+use schemars::JsonSchema;
+use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 use uuid::Uuid;
@@ -28,6 +30,7 @@ use crate::store::{
     },
 };
 
+pub(super) const DISCOVER_TOOL: &str = "discover_scheduled_tasks";
 const TOOL: &str = "scheduled_tasks";
 const AGENT_SUFFIX: &str = "-scheduled";
 pub(super) const FINDINGS_PROMPT: &str = r#"Return a JSON object as your final answer.
@@ -100,60 +103,88 @@ pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<Conversatio
     app.world_mut()
         .resource_mut::<ConversationTools>()
         .root_only
-        .push(TOOL);
+        .extend([DISCOVER_TOOL, TOOL]);
     app.insert_resource(Writer(outgoing))
         .add_open_tool(
+            DISCOVER_TOOL,
+            "Load the tool to list, create, edit, enable, disable, cancel or delete this Bot's \
+             Scheduled Tasks, or select MCP resources for their Triggers.",
+            ToolOptions {
+                footprint: Some(Touches::Independent),
+            },
+            discover,
+        )
+        .add_open_tool(
             TOOL,
-            "List this Bot's Scheduled Tasks or create, edit, cancel, delete, enable, or disable one. \
-             Create only for a direct user request to execute work in the future. To start whenever \
-             one Agent Workspace file changes, supply trigger with kind file_change and its relative \
-             path. File Triggers cover creation, modification, and removal. For an incoming webhook, \
-             supply trigger with kind webhook. Direct the user to Webhook setup in the Scheduled Tasks \
-             drawer for the URL and scoped bearer credential. For an MCP resource Trigger, use \
-             the list_mcp_resources action of scheduled_tasks to list MCP Connections. Use the same \
-             action with the selected connection ID to list that connection's resources. Ask the \
-             user to choose when the connection or resource is ambiguous. Use trigger kind mcp_resource \
-             with the selected connection ID and exact uri. Omit time settings for event Triggers. \
-             To run at a specified time, supply localTime for a one-time task, or \
-             recurrence for a daily, weekdays, monthly, or elapsed interval schedule. Intervals \
-             are measured from creation and first run one interval later. For relative dates call \
-             list first to read localNow in the requested or saved IANA zone. For time Triggers use \
-             the zone the user explicitly requested, or omit timeZone to keep the plan's zone or \
-             use the saved default for a new task. If a usable zone is missing, ask the user. \
-             Set reportingMode to new_findings when the user asks to hear only about new findings. \
-             Preserve any user instructions on what counts as a distinct finding. Use every_action \
-             when asked to report each completed Action. Omit reportingMode to keep the plan's mode \
-             on edit or default to every_action on create. Confirm the saved name, Trigger, and reporting mode, \
-             plus the zone and nextLocalOccurrence when applicable. Set permissionMode to read_only when \
-             the user asks for read-only work, or normal for normal execution. Omit it to preserve \
-             the plan's mode on edit or default to normal on create. Confirm the saved permission mode. \
-             Identify the plan from list and ask when the target is ambiguous. Use cancel for \
-             one-time plans and enable, disable, or delete for ongoing plans. Cancelling, \
-             disabling, or deleting also stops the active Run. Edits affect future Runs. For a \
-             requested workspace check, write a precheck with kind script and one to four inputs, \
-             each with a relative file path and format json or text (UTF-8). The files are read \
-             under current Bot permissions and limited to 64 KiB each. Supply expression as a \
-             JSON-encoded string of up to 4 KiB returning only the data to track. For example, use \
-             {\"op\":\"input\",\"source\":0,\"pointer\":\"/version\"} to track a JSON version field. \
-             Input indexes are zero-based. Omit pointer for the whole value, and a missing JSON \
-             pointer target returns null. Other operations are literal (value), trim (value), \
-             contains (value, needle string), eq (left, right), if (condition, then, otherwise), \
-             and object (fields mapping names to expressions). Pass nested expressions for \
-             trim and contains value, eq operands, and all if operands. Output is limited to \
-             8 KiB. For a whole-file SHA-256 check, use kind file_sha256 with the relative path \
-             to a file up to 1 MiB. The first observation is a finding unless the supplied \
-             expectedJson (a JSON-encoded string) or expectedSha256 matches. Later unchanged \
-             observations end quietly. Instructions guide the Bot's decision after a finding. \
-             Use clearPrecheck to remove a saved check. \
-             Use work_status for progress, redirect_work to correct an active Action, and stop_work \
-             to stop one ongoing Run. Results are delivered into this Conversation.",
+            "List or manage this Bot's Scheduled Tasks. Create only on explicit user requests for \
+             future work. For relative dates, use list to get localNow in the intended zone. Ask \
+             if the plan is ambiguous or there is no usable IANA zone. For an MCP Trigger, call \
+             list_mcp_resources without connection, then with the chosen connection. Clarify \
+             ambiguous connections or resources. For a webhook, direct the user to Webhook setup \
+             in the Scheduled Tasks drawer. Cancel one-time plans. Enable, disable or delete \
+             ongoing plans. Cancelling, disabling or deleting stops active Runs. Edits apply to \
+             future Runs. Confirm the saved name, Trigger, reporting and permission modes, and \
+             any zone and nextLocalOccurrence.",
             ToolOptions::default(),
             manage,
         )
+        .add_systems(AgentPass, hide_until_discovered.in_set(PrepareSystems::Edit))
         .add_systems(AgentPass, gate_action.in_set(GateSystems::After))
         .add_observer(connect_spawned_run)
         .add_observer(on_spawn_settled)
         .add_observer(on_report);
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DiscoverArgs {}
+
+#[derive(Component)]
+struct ScheduledTasksDiscovered;
+
+fn discover(
+    called: On<ToolCalled<DiscoverArgs>>,
+    calls: Query<&CallOf>,
+    bots: Query<(&ActiveTurn, &ToolAccess), With<BotAgent>>,
+    mut decisions: Query<&mut Decision>,
+    mut commands: Commands,
+) {
+    let Ok(mut decision) = decisions.get_mut(called.call) else {
+        return;
+    };
+    if decision.is_decided() {
+        return;
+    }
+    let outcome = if let Ok(&CallOf(turn)) = calls.get(called.call)
+        && bots
+            .get(called.agent)
+            .is_ok_and(|(active, access)| active.turn() == turn && access.allows(TOOL))
+    {
+        commands.entity(turn).try_insert(ScheduledTasksDiscovered);
+        ToolResult::success("scheduled_tasks is available for this Turn.".into()).into()
+    } else {
+        Outcome::refused("Scheduled Task management is unavailable for this Turn.")
+    };
+    decision.decide(Decider::plugin(DISCOVER_TOOL), outcome);
+}
+
+fn hide_until_discovered(
+    mut requests: Query<(Option<&CallOf>, &mut ModelRequest), Added<ModelRequest>>,
+    discovered: Query<(), With<ScheduledTasksDiscovered>>,
+) {
+    for (turn, mut request) in &mut requests {
+        if turn.is_some_and(|turn| discovered.contains(turn.0)) {
+            continue;
+        }
+        if let Some(index) = request
+            .request
+            .tools
+            .iter()
+            .position(|tool| tool.name.as_str() == TOOL)
+        {
+            request.request_mut().tools.remove(index);
+        }
+    }
 }
 
 fn manage(

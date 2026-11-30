@@ -41,9 +41,9 @@ static READS: Semaphore = Semaphore::const_new(4);
 )]
 pub(crate) enum Definition {
     FileSha256 {
-        /// A regular file in the daemon's Agent Workspace, with slash-separated relative components.
+        /// Slash-separated path relative to the Agent Workspace. One regular file of up to 1 MiB.
         path: String,
-        /// Optional initial SHA-256 (64 lowercase hex characters). With no baseline, the first read is a finding.
+        /// Initial SHA-256 (64 lowercase hex characters).
         expected_sha256: Option<String>,
     },
     Script(Box<Script>),
@@ -52,11 +52,16 @@ pub(crate) enum Definition {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Script {
-    /// One to four regular workspace files of up to 64 KiB each.
+    /// One to four workspace files of up to 64 KiB each.
     inputs: Vec<script::Input>,
-    /// A JSON-encoded expression that returns the observation to compare between Runs.
+    /// JSON string (4 KiB max) yielding an observation (8 KiB max).
+    /// `{"op":"input","source":0,"pointer":"/version"}` uses a zero-based input and optional
+    /// JSON Pointer (JSON inputs only, null if no match). Omit pointer for the whole value.
+    /// Other ops and keys are `literal(value)`, `trim(value)`, `contains(value,needle)`,
+    /// `eq(left,right)`, `if(condition,then,otherwise)`, `object(fields)`. Use expressions
+    /// for operands and as values in the `fields` map. `literal` takes raw JSON. `needle` is a string.
     expression: String,
-    /// An optional initial observation encoded as JSON. Without it the first observation is a finding.
+    /// Initial observation as JSON text.
     expected_json: Option<String>,
 }
 

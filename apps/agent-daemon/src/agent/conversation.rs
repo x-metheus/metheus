@@ -23,9 +23,11 @@ use crate::store::{
     work::Settlement,
 };
 
-const DELEGATION_GUIDANCE: &str = "\n\nWhen you delegate independent work, acknowledge what is \
-    underway and end your turn so you can respond to new messages. Share relevant results as \
-    reports arrive, using earlier reports when they help answer the request.";
+const TASK_DESCRIPTION: &str = "Delegate substantial, separable work or work the user asks to \
+    delegate. The Subagent has a separate Conversation. Give it a self-contained brief and avoid \
+    overlapping edits. Returns an agent ID immediately. Use message for follow-ups and wait only \
+    if blocked on a report. Otherwise acknowledge the background work and end your turn. Use \
+    the reports as they arrive to answer the user.";
 
 pub(crate) enum AgentCommand {
     DeleteBot {
@@ -202,9 +204,7 @@ pub(super) fn add(
         .iter_mut(world)
         .find(|tool| tool.0.name.as_str() == TASK)
     {
-        Arc::make_mut(&mut task.0)
-            .description
-            .push_str(DELEGATION_GUIDANCE);
+        Arc::make_mut(&mut task.0).description = TASK_DESCRIPTION.into();
     }
     app.insert_resource(Conversations {
         roots: HashMap::new(),

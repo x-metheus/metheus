@@ -8,6 +8,7 @@ use axum::response::Response;
 use reqwest::Method;
 
 use super::host_tools::{approval, latest_result, pair, review, set_permissions, tool};
+use super::scheduled_tasks::{chat_tool, plans};
 use super::*;
 
 #[path = "mcp_registration.rs"]
@@ -100,7 +101,8 @@ async fn mcp_request(
         "initialize" => {
             let session = state.starts.fetch_add(1, Ordering::SeqCst) + 1;
             let result = json!({"protocolVersion":body["params"]["protocolVersion"],
-                "capabilities":{"tools":{}}, "serverInfo":{"name":state.name,"version":"1"}});
+                "capabilities":{"tools":{}, "resources":{"subscribe":true}},
+                "serverInfo":{"name":state.name,"version":"1"}});
             return (
                 [("mcp-session-id", session.to_string())],
                 Json(json!({"jsonrpc":"2.0", "id":body["id"], "result":result})),
@@ -108,6 +110,9 @@ async fn mcp_request(
                 .into_response();
         }
         "notifications/initialized" => return StatusCode::ACCEPTED.into_response(),
+        "resources/list" => json!({"resources":[{
+            "uri":"inventory://warehouse/status", "name":"Warehouse status"
+        }]}),
         "tools/list" => {
             state.discoveries.fetch_add(1, Ordering::SeqCst);
             if state.unavailable.load(Ordering::SeqCst) {
@@ -223,6 +228,40 @@ async fn tool_event(events: &mut ReplyStream, status: &str, retry_of: Option<&st
     })
     .await
     .expect("Conversation publishes tool activity")
+}
+
+#[tokio::test]
+async fn scheduled_task_discovery_rejects_an_unlisted_mcp_resource() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let server = Mcp::start("find_item").await;
+    let (daemon, _) = start(dir.path(), &provider, &server).await;
+    let client = http_client();
+    let connection = app(&daemon, Method::POST, "", Some(server.draft())).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let request = "Watch inventory://warehouse/missing for stock changes.";
+    let (mut stream, call, result) = chat_tool(
+        &daemon,
+        &client,
+        id,
+        &mut provider,
+        request,
+        json!({
+            "action":"create", "name":"Warehouse update", "evidence":request,
+            "instructions":"Report stock changes.", "trigger":{
+                "kind":"mcp_resource", "connection":connection["id"], "uri":"inventory://warehouse/missing"
+            },
+        }),
+    )
+    .await;
+    assert_eq!(
+        result["error"],
+        "Select an available resource from the chosen MCP Connection."
+    );
+    assert!(plans(&daemon, &client, id).await.is_empty());
+    chat_reply(call, &mut stream, "Which available resource should I watch?").await;
+    daemon.stop().await;
 }
 
 #[tokio::test]

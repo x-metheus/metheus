@@ -1,5 +1,6 @@
 use std::convert::Infallible;
 
+use super::scheduled_tasks::{DISCOVER_TOOL, TOOL, tool_definition};
 use super::{
     BOOTSTRAP_KEY, Daemon, MODEL, OPENAI_KEY, ObserverReplies, Provider, ProviderCall,
     REJECTED_API_KEY, REPLACEMENT_KEY, ReplyStream, SETTINGS_TOKEN, completion, http_client,
@@ -171,13 +172,13 @@ async fn responses_reply(call: ProviderCall, stream: &mut ReplyStream, text: &st
     assert!(stream.next().await.is_none());
 }
 
-async fn responses_inspect_memory(call: ProviderCall) {
+async fn responses_tool(call: ProviderCall, name: &str) {
     let tool = json!({"type": "function_call", "id": TOOL_ITEM_ID, "call_id": TOOL_CALL_ID,
-        "name": "inspect_user_memory", "arguments": "{}", "status": "completed"});
+        "name": name, "arguments": "{}", "status": "completed"});
     for frame in [
         json!({"type": "response.output_item.added", "output_index": 0, "item": {
             "type": "function_call", "id": TOOL_ITEM_ID, "call_id": TOOL_CALL_ID,
-            "name": "inspect_user_memory", "arguments": ""
+            "name": name, "arguments": ""
         }}),
         json!({"type": "response.function_call_arguments.delta", "output_index": 0, "delta": "{}"}),
         json!({"type": "response.output_item.done", "output_index": 0, "item": tool}),
@@ -227,6 +228,46 @@ async fn paired_device(client: &Client, daemon: &Daemon) -> Value {
         .json()
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn scheduled_task_discovery_offers_the_native_tool_in_custom_responses() {
+    let mut upstream = Upstream::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("settings/data/metheus.sqlite3");
+    let client = http_client();
+    let daemon = Daemon::launch(settings_command(&db, &upstream.provider)).await;
+    let save = request(&client, &daemon, Method::POST, "")
+        .bearer_auth(SETTINGS_TOKEN)
+        .json(
+            &json!({"name":"Fixture", "baseUrl":upstream.base_url("schedule"),
+            "authentication":"none", "model":MODEL}),
+        );
+    let (response, ()) = tokio::join!(save.send(), async {
+        upstream.list("schedule", None).await.reply(&[MODEL]);
+    });
+    settings_json(response.unwrap(), StatusCode::OK).await;
+
+    let bot = daemon.create(&client).await;
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, super::bot_id(&bot), "List my tasks.")
+            .await,
+    );
+    let call = upstream.turn("schedule", None, MODEL).await;
+    assert!(tool_definition(&call, DISCOVER_TOOL).is_some());
+    assert!(tool_definition(&call, TOOL).is_none());
+    responses_tool(call, DISCOVER_TOOL).await;
+    let continued = upstream.turn("schedule", None, MODEL).await;
+    let definition = tool_definition(&continued, TOOL).unwrap();
+    assert!(
+        definition["parameters"]["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("action"))
+    );
+    responses_reply(continued, &mut stream, "Scheduled Tasks are available.").await;
+    daemon.stop().await;
 }
 
 #[tokio::test]
@@ -369,7 +410,7 @@ async fn saves_and_switches_custom_providers_across_restart_and_turns() {
         "Anonymous reply.",
     )
     .await;
-    responses_inspect_memory(held_call).await;
+    responses_tool(held_call, "inspect_user_memory").await;
     let continuation = upstream.turn("first", Some(OPENAI_KEY), MODEL).await;
     let input = continuation.body["input"].as_array().unwrap();
     assert!(

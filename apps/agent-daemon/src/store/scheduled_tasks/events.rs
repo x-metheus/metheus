@@ -11,19 +11,19 @@ use crate::mcp::resources::Authorization;
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum EventTrigger {
-    /// Start on changes to one regular file in the Agent Workspace.
+    /// Creation, modification or removal of one Agent Workspace file.
     FileChange {
-        /// Slash-separated path relative to the Agent Workspace.
+        /// Slash-separated path to a regular file relative to the Agent Workspace.
         path: String,
     },
-    /// Start on an authenticated webhook sent to this Scheduled Task.
+    /// An authenticated webhook.
     Webhook {},
-    /// Start when a selected resource on one MCP Connection sends an update.
+    /// An update from one MCP resource.
     McpResource {
-        /// The exact MCP Connection ID from list_mcp_resources.
+        /// Connection ID from list_mcp_resources.
         #[schemars(with = "String")]
         connection: Uuid,
-        /// The exact URI from the selected MCP Connection's resource list.
+        /// Exact URI from the resource list.
         uri: String,
         #[schemars(skip)]
         #[serde(default, skip_serializing_if = "Option::is_none")]

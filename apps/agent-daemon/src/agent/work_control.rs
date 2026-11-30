@@ -17,15 +17,15 @@ const STOP_WORK: &str = "stop_work";
 
 const BOT_GUIDANCE: &str = "When the user asks about ongoing work, use work_status and the reports \
     you have received. Say what is running or waiting without interrupting it. If a progress, \
-    correction, or stop request could refer to more than one operation, ask which one and leave \
-    them running. For a clear correction, use redirect_work on the specific Subagent, including every \
-    dependent part it must update. Use message for ordinary coordination. Leave independent \
-    Subagents working. Acknowledge the change and let the corrected work report back. Use current \
-    results for the revised answer. When the user explicitly asks to stop one operation, use \
+    correction, or stop request could refer to several operations or to a saved plan and its \
+    active Run, ask which one before acting. For a clear correction, use redirect_work on the \
+    specific Subagent, including every dependent part it must update. Use message for ordinary \
+    coordination. Leave independent Subagents working. Acknowledge the correction and let the \
+    work report back. Use current results for the revised answer. When the user explicitly asks to stop one operation, use \
     stop_work on its Subagent or Precheck. For scheduled work, use the agent ID from work_status. \
     A Run correction is only for that occurrence. Stopping the current recurring Run keeps the \
-    schedule enabled. Use scheduled_tasks to edit or disable the saved plan. Explain any \
-    uncertainty about side effects already in flight.";
+    schedule enabled. Use discover_scheduled_tasks to load scheduled_tasks for saved plan changes. \
+    Explain any uncertainty about side effects already in flight.";
 
 const SUBAGENT_GUIDANCE: &str = "Follow corrections from your parent Agent before acting on or \
     reporting results. A result from earlier instructions can arrive after a correction. Treat \
@@ -224,7 +224,7 @@ fn stop_work(
                 )
             }
             Ok(false) if !run.recurring => ToolResult::failed(ToolExecutionError::refused(
-                "Use scheduled_tasks to cancel a one-time plan and its Run.",
+                "Call discover_scheduled_tasks, then cancel the one-time plan and its Run with scheduled_tasks.",
             )),
             Ok(false) => ToolResult::failed(ToolExecutionError::refused(
                 "That Run is no longer active. Use work_status to check ongoing work.",

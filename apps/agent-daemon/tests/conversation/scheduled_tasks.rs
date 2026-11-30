@@ -13,7 +13,35 @@ use super::{
     settings_json, transcript,
 };
 
-async fn plans(daemon: &Daemon, client: &Client, bot: &str) -> Vec<Value> {
+pub(super) const DISCOVER_TOOL: &str = "discover_scheduled_tasks";
+pub(super) const TOOL: &str = "scheduled_tasks";
+
+pub(super) fn tool_definition<'a>(call: &'a ProviderCall, name: &str) -> Option<&'a Value> {
+    call.body["tools"]
+        .as_array()?
+        .iter()
+        .map(|tool| tool.get("function").unwrap_or(tool))
+        .find(|tool| tool["name"] == name)
+}
+
+fn assert_discovery_offer(call: &ProviderCall) {
+    assert!(tool_definition(call, DISCOVER_TOOL).is_some());
+    assert!(tool_definition(call, TOOL).is_none());
+}
+
+async fn discover_in_chat(provider: &mut Provider, call: ProviderCall) -> ProviderCall {
+    assert_discovery_offer(&call);
+    call.tools(&[("discover", DISCOVER_TOOL, json!({}))]).await;
+    let continued = provider.next().await;
+    assert!(tool_definition(&continued, TOOL).is_some());
+    continued
+}
+
+fn tool_json(call: &ProviderCall) -> Value {
+    serde_json::from_str(call.last_message()["content"].as_str().unwrap()).unwrap()
+}
+
+pub(super) async fn plans(daemon: &Daemon, client: &Client, bot: &str) -> Vec<Value> {
     client
         .get(format!("{}/bots/{bot}/scheduled-tasks", daemon.url))
         .bearer_auth(SETTINGS_TOKEN)
@@ -27,7 +55,7 @@ async fn plans(daemon: &Daemon, client: &Client, bot: &str) -> Vec<Value> {
         .unwrap()
 }
 
-async fn chat_tool(
+pub(super) async fn chat_tool(
     daemon: &Daemon,
     client: &Client,
     bot: &str,
@@ -36,18 +64,11 @@ async fn chat_tool(
     args: Value,
 ) -> (ReplyStream, ProviderCall, Value) {
     let stream = ReplyStream::new(daemon.send(client, bot, text).await);
-    let call = provider.next().await;
-    assert!(
-        call.body["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool["function"]["name"] == "scheduled_tasks")
-    );
-    call.tools(&[("plan", "scheduled_tasks", args)]).await;
+    let first = provider.next().await;
+    let call = discover_in_chat(provider, first).await;
+    call.tools(&[("plan", TOOL, args)]).await;
     let continued = provider.next().await;
-    let output =
-        serde_json::from_str(continued.last_message()["content"].as_str().unwrap()).unwrap();
+    let output = tool_json(&continued);
     (stream, continued, output)
 }
 
@@ -115,6 +136,239 @@ async fn switch_model_while_busy(daemon: &Daemon, client: &Client, model: &str) 
 }
 
 #[tokio::test]
+async fn scheduled_task_discovery_is_scoped_to_a_bot_turn() {
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let db = directory.path().join("plans/data/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let other = daemon.create(&client).await;
+    let request = "Schedule a parcel check tomorrow at noon in Europe/Paris.";
+    let mut stream = ReplyStream::new(daemon.send(&client, id, request).await);
+    let first = provider.next().await;
+    assert!(
+        !first.body["messages"][0]
+            .to_string()
+            .contains("list_mcp_resources")
+    );
+    let call = discover_in_chat(&mut provider, first).await;
+    let result = call.last_message()["content"].as_str().unwrap();
+    assert!(result.contains(TOOL) && !result.contains("list_mcp_resources"));
+
+    let mut ordinary = ReplyStream::new(daemon.send(&client, bot_id(&other), "Hello.").await);
+    let unrelated = provider.next().await;
+    assert_discovery_offer(&unrelated);
+    chat_reply(unrelated, &mut ordinary, "Hello.").await;
+
+    call.tools(&[(
+        "list",
+        TOOL,
+        json!({"action":"list", "timeZone":"Europe/Paris"}),
+    )])
+    .await;
+    let call = provider.next().await;
+    assert!(tool_definition(&call, TOOL).is_some());
+    let listed = tool_json(&call);
+    assert_eq!(listed["plans"], json!([]));
+    assert_eq!(listed["timeZone"], "Europe/Paris");
+    let tomorrow = DateTime::parse_from_rfc3339(listed["localNow"].as_str().unwrap())
+        .unwrap()
+        .date_naive()
+        .succ_opt()
+        .unwrap();
+    let noon = format!("{tomorrow}T12:00:00");
+    let mut args = json!({"action":"create", "name":"Parcel check", "localTime": noon,
+        "timeZone":"Europe/Paris", "instructions":"Look up the parcel status.",
+        "evidence":"An earlier request does not authorize this plan."});
+    call.tools(&[("unverified", TOOL, args.clone())]).await;
+    let call = provider.next().await;
+    assert!(plans(&daemon, &client, id).await.is_empty());
+    args["evidence"] = json!(request);
+    call.tools(&[("create", TOOL, args)]).await;
+    let call = provider.next().await;
+    assert!(tool_definition(&call, TOOL).is_some());
+    let saved = tool_json(&call);
+    assert_eq!(saved["plan"]["timeZone"], "Europe/Paris");
+    assert!(
+        saved["nextLocalOccurrence"]
+            .as_str()
+            .unwrap()
+            .starts_with(&noon)
+    );
+    assert_eq!(plans(&daemon, &client, id).await, [saved["plan"].clone()]);
+    chat_reply(
+        call,
+        &mut stream,
+        "Scheduled for tomorrow at noon in Europe/Paris.",
+    )
+    .await;
+
+    let mut ordinary = ReplyStream::new(daemon.send(&client, id, "What is 3 times 4?").await);
+    let call = provider.next().await;
+    assert_discovery_offer(&call);
+    chat_reply(call, &mut ordinary, "12").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn scheduled_task_discovery_offers_the_native_tool_in_anthropic_messages() {
+    const MODEL: &str = "claude-haiku-4-5";
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let db = directory.path().join("plans/data/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    put_settings(
+        &client,
+        &daemon,
+        json!({"provider":"anthropic", "model":MODEL, "apiKey":super::ANTHROPIC_KEY}),
+        StatusCode::OK,
+    )
+    .await;
+    let bot = daemon.create(&client).await;
+    let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), "List my tasks.").await);
+    let call = provider.next().await;
+    call.assert_request(super::MESSAGES_PATH, MODEL, super::ANTHROPIC_KEY);
+    assert_discovery_offer(&call);
+    for frame in [
+        json!({"type":"message_start", "message":{"id":"msg_discovery", "type":"message",
+            "role":"assistant", "model":MODEL, "content":[], "stop_reason":null,
+            "stop_sequence":null, "usage":{"input_tokens":3, "output_tokens":1}}}),
+        json!({"type":"content_block_start", "index":0, "content_block":{
+            "type":"tool_use", "id":"toolu_discovery", "name":DISCOVER_TOOL, "input":{}}}),
+        json!({"type":"content_block_stop", "index":0}),
+        json!({"type":"message_delta", "delta":{"stop_reason":"tool_use", "stop_sequence":null},
+            "usage":{"output_tokens":2}}),
+        json!({"type":"message_stop"}),
+    ] {
+        call.frame(frame.to_string()).await;
+    }
+    drop(call);
+    let continued = provider.next().await;
+    assert!(
+        tool_definition(&continued, TOOL).unwrap()["input_schema"]["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("action"))
+    );
+    continued
+        .messages_reply("Scheduled Tasks are available.")
+        .await;
+    assert_eq!(stream.expect("delta").await, "Scheduled Tasks are available.");
+    assert_eq!(
+        stream.expect("committed").await["text"],
+        "Scheduled Tasks are available."
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn scheduled_task_discovery_can_configure_an_event_trigger_and_precheck() {
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let (daemon, workspace) = super::host_tools::start(directory.path(), &provider).await;
+    std::fs::write(workspace.join("release.json"), r#"{"version":"2.0"}"#).unwrap();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let request =
+        "Use a webhook to check release.json and report only new versions with read-only access.";
+    let precheck = json!({"kind":"script", "inputs":[{"path":"release.json", "format":"json"}],
+        "expression":r#"{"op":"input","source":0,"pointer":"/version"}"#,
+        "expectedJson":r#""1.0""#});
+    let (mut stream, call, saved) = chat_tool(
+        &daemon,
+        &client,
+        id,
+        &mut provider,
+        request,
+        json!({
+            "action":"create", "name":"Releases", "instructions":"Report new versions.",
+            "trigger":{"kind":"webhook"}, "precheck":precheck, "reportingMode":"new_findings",
+            "permissionMode":"read_only", "evidence":request,
+        }),
+    )
+    .await;
+    let plan = &saved["plan"];
+    assert_eq!(plan["trigger"], json!({"kind":"webhook"}));
+    assert_eq!(plan["precheck"], precheck);
+    assert_eq!(plan["reportingMode"], "new_findings");
+    assert_eq!(plan["permissionMode"], "read_only");
+    chat_reply(call, &mut stream, "The release webhook is ready.").await;
+
+    let task = plan["id"].as_str().unwrap();
+    let origin = &daemon.url;
+    let setup: Value = client
+        .get(format!("{origin}/bots/{id}/scheduled-tasks/{task}/webhook"))
+        .bearer_auth(SETTINGS_TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mut events = daemon.events(&client, id, 0).await;
+    let path = setup["path"].as_str().unwrap();
+    let webhook = || {
+        client
+            .post(format!("{origin}{path}"))
+            .bearer_auth(setup["token"].as_str().unwrap())
+            .json(&json!({"release":"2.0"}))
+            .send()
+    };
+    let response = webhook().await.unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let run = provider.next().await;
+    let brief = run.last_message()["content"].as_str().unwrap();
+    assert!(brief.contains(r#""current":"2.0""#));
+    assert!(brief.contains(r#""previous":"1.0""#));
+    assert!(tool_definition(&run, DISCOVER_TOOL).is_none());
+    assert!(tool_definition(&run, TOOL).is_none());
+    assert!(tool_definition(&run, "read").is_some());
+    assert!(tool_definition(&run, "write").is_none());
+    run.tools(&[(
+        "write",
+        "write",
+        json!({"path":"forbidden.txt", "content":"should not be written"}),
+    )])
+    .await;
+    let run = provider.next().await;
+    assert!(super::host_tools::latest_result(&run).contains("Scheduled Task is read-only"));
+    assert!(!workspace.join("forbidden.txt").exists());
+    reply(
+        run,
+        r#"{"findings":[{"key":"release:2.0","text":"Version 2.0 is out."}]}"#,
+    )
+    .await;
+    assert_eq!(
+        scheduled_result(&mut events).await["text"],
+        "Scheduled task **Releases**\n\nVersion 2.0 is out."
+    );
+
+    assert_eq!(webhook().await.unwrap().status(), StatusCode::ACCEPTED);
+    timeout(DEADLINE, async {
+        while plans(&daemon, &client, id).await[0]["running"].as_bool().unwrap() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the unchanged Precheck ends the Run");
+    assert!(provider.calls.try_recv().is_err());
+    assert_eq!(
+        transcript(&daemon.read(&client, id).await)
+            .iter()
+            .filter(|(_, text)| text.contains("Version 2.0 is out."))
+            .count(),
+        1
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn scheduled_task_restores_at_deadline_and_publishes_one_final_report_during_chat() {
     const REQUEST: &str = "Schedule a parcel check in eight seconds in Etc/UTC.";
     const FINAL: &str = "The parcel arrived at the north depot.";
@@ -166,11 +420,8 @@ async fn scheduled_task_restores_at_deadline_and_publishes_one_final_report_duri
             .to_string()
             .contains("Look up the parcel status.")
     );
-    assert!(
-        !scheduled.body["tools"]
-            .to_string()
-            .contains("scheduled_tasks")
-    );
+    assert!(tool_definition(&scheduled, TOOL).is_none());
+    assert!(tool_definition(&scheduled, DISCOVER_TOOL).is_none());
     scheduled
         .tools(&[(
             "lookup",
@@ -191,7 +442,20 @@ async fn scheduled_task_restores_at_deadline_and_publishes_one_final_report_duri
             .to_string()
             .contains("Check the depot manifest.")
     );
+    assert!(tool_definition(&lookup, DISCOVER_TOOL).is_none());
+    assert!(tool_definition(&lookup, TOOL).is_none());
     reply(continuation, "I have delegated the manifest lookup.").await;
+    lookup
+        .tools(&[("unavailable", DISCOVER_TOOL, json!({}))])
+        .await;
+    let lookup = provider.next().await;
+    assert_eq!(lookup.last_message()["role"], "tool");
+    assert!(
+        lookup.last_message()["content"]
+            .as_str()
+            .unwrap()
+            .contains("There is no tool named `discover_scheduled_tasks`")
+    );
 
     let mut ordinary = ReplyStream::new(daemon.send(&client, id, "Can we still chat?").await);
     let call = provider.next().await;
@@ -215,6 +479,11 @@ async fn scheduled_task_restores_at_deadline_and_publishes_one_final_report_duri
     let mut unrelated = ReplyStream::new(daemon.send(&client, id, "Tell me a short joke.").await);
     let root = provider.next().await;
     assert_eq!(root.body["model"], NEW_MODEL);
+    assert_discovery_offer(&root);
+    let task = tool_definition(&root, "task").unwrap();
+    let characters = task["description"].as_str().unwrap().chars().count()
+        + task["parameters"].to_string().chars().count();
+    assert!(characters <= 2_000, "task uses {characters} characters");
     root.text("A short joke").await;
     assert_eq!(unrelated.expect("delta").await, "A short joke");
     reply(lookup, "Manifest lists the arrival.").await;
@@ -413,6 +682,29 @@ async fn scheduled_tasks_validate_zone_edit_and_cancel_in_chat_and_protocol() {
     chat_reply(call, &mut stream, "Scheduled.").await;
     let run = provider.next().await;
     assert_eq!(plans(&daemon, &client, id).await[0]["running"], true);
+    let stop = "Stop the active parcel check.";
+    let mut stream = ReplyStream::new(daemon.send(&client, id, stop).await);
+    let call = provider.next().await;
+    assert_discovery_offer(&call);
+    call.tools(&[("status", "work_status", json!({}))]).await;
+    let call = provider.next().await;
+    let work = tool_json(&call);
+    assert_eq!(work[0]["scheduledTask"]["id"], output["plan"]["id"]);
+    call.tools(&[(
+        "stop",
+        "stop_work",
+        json!({"agent":work[0]["agent"], "evidence":stop}),
+    )])
+    .await;
+    let call = provider.next().await;
+    assert!(super::host_tools::latest_result(&call).contains(DISCOVER_TOOL));
+    chat_reply(
+        call,
+        &mut stream,
+        "Cancelling this Run also removes the one-time plan.",
+    )
+    .await;
+    assert!(!run.frames.is_closed());
     let other_bot = daemon.create(&client).await;
     let task = output["plan"]["id"].as_str().unwrap();
     let cancel =
@@ -802,17 +1094,25 @@ async fn recurring_scheduled_task_edits_future_runs_and_toggles_from_chat_and_dr
     );
 
     let edit = "On future parcel checks, inspect the sender.";
-    let (mut stream, call, edited) = chat_tool(
-        &daemon,
-        &client,
-        id,
-        &mut provider,
-        edit,
+    let mut stream = ReplyStream::new(daemon.send(&client, id, edit).await);
+    let first_call = provider.next().await;
+    let call = discover_in_chat(&mut provider, first_call).await;
+    call.tools(&[("list", TOOL, json!({"action":"list"}))]).await;
+    let call = provider.next().await;
+    let listed = tool_json(&call);
+    let listed_plan = &listed["plans"][0];
+    assert_eq!(listed_plan["id"], task);
+    call.tools(&[(
+        "edit",
+        TOOL,
         json!({
-            "action": "edit", "id": task, "evidence": edit, "instructions": "Inspect the sender.",
+            "action":"edit", "id":listed_plan["id"], "evidence":edit,
+            "instructions":"Inspect the sender.",
         }),
-    )
+    )])
     .await;
+    let call = provider.next().await;
+    let edited = tool_json(&call);
     assert_eq!(edited["plan"]["running"], true);
     assert_eq!(occurrence(&edited["plan"]), first + STEP);
     chat_reply(
