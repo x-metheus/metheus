@@ -211,7 +211,7 @@ async fn reflection_replaces_its_prefix_and_keeps_newer_observations() {
     let client = http_client();
     let mut command = Daemon::command(&db, &provider);
     command
-        .env("OMARCHY_AGENT_MODEL", MODEL)
+        .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
         .env("OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS", "250")
         .env("OMARCHY_AGENT_REFLECTION_OBSERVATION_TOKENS", "420");
@@ -302,7 +302,7 @@ async fn cadence_counts_pending_sources_before_limiting_the_transcript() {
     let client = http_client();
     let mut command = Daemon::command(&db, &provider);
     command
-        .env("OMARCHY_AGENT_MODEL", "gpt-4.1-mini")
+        .env("METHEUS_AGENT_MODEL", "gpt-4.1-mini")
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
         .env("OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS", "70000")
         .env("OMARCHY_AGENT_OBSERVATION_BATCH_TOKENS", "45000");
@@ -340,7 +340,7 @@ async fn prepared_observation_waits_for_activation_and_retains_the_raw_tail() {
     let client = http_client();
     let mut command = Daemon::command(&db, &provider);
     command
-        .env("OMARCHY_AGENT_MODEL", MODEL)
+        .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
         .env("OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS", "2500");
     let daemon = Daemon::launch(command).await;
@@ -399,7 +399,7 @@ async fn raw_backstop_waits_for_a_slow_observer_even_when_history_fits() {
     let client = http_client();
     let mut command = Daemon::command(&db, &provider);
     command
-        .env("OMARCHY_AGENT_MODEL", MODEL)
+        .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
         .env("OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS", "1000")
         .env("OMARCHY_AGENT_OBSERVATION_BATCH_TOKENS", "700");
@@ -1057,7 +1057,7 @@ async fn start_reflection_daemon(
 ) -> Daemon {
     let mut command = Daemon::command(db, provider);
     command
-        .env("OMARCHY_AGENT_MODEL", model)
+        .env("METHEUS_AGENT_MODEL", model)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
         .env("OMARCHY_AGENT_REFLECTION_OBSERVATION_TOKENS", threshold);
     Daemon::launch(command).await
@@ -1133,7 +1133,7 @@ async fn wait_for_staged_work(db: &Path, pending: &str) {
 async fn start_memory_daemon(db: &Path, provider: &Provider) -> Daemon {
     let mut command = Daemon::command(db, provider);
     command
-        .env("OMARCHY_AGENT_MODEL", MODEL)
+        .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
         .env("OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS", "1450");
     Daemon::launch(command).await
@@ -1171,9 +1171,9 @@ async fn a_committed_prefix_is_observed_without_blocking_chat_or_rewriting_histo
 }
 
 #[tokio::test]
-#[ignore = "requires the verified Recall model in OMARCHY_AGENT_RECALL_TEST_MODEL_DIR"]
+#[ignore = "requires the verified Recall model in METHEUS_AGENT_RECALL_TEST_MODEL_DIR"]
 async fn recall_returns_the_original_after_observation_and_restart() {
-    let model = std::env::var_os("OMARCHY_AGENT_RECALL_TEST_MODEL_DIR")
+    let model = std::env::var_os("METHEUS_AGENT_RECALL_TEST_MODEL_DIR")
         .expect("provide the pinned Recall model directory");
     observe_committed_prefix(Some(model)).await;
 }
@@ -1253,9 +1253,9 @@ async fn observe_committed_prefix(recall_model: Option<OsString>) {
     let daemon = if let Some(path) = recall_model {
         let mut command = Daemon::command(&db, &provider);
         command
-            .env("OMARCHY_AGENT_MODEL", MODEL)
+            .env("METHEUS_AGENT_MODEL", MODEL)
             .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-            .env("OMARCHY_AGENT_RECALL_MODEL_DIR", path);
+            .env("METHEUS_AGENT_RECALL_MODEL_DIR", path);
         let daemon = Daemon::launch(command).await;
         recall_status(&client, &daemon, "ready").await;
         daemon

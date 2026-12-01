@@ -375,15 +375,10 @@ fn bootstrap(endpoints: &Endpoints) -> Result<Option<ConfiguredModel>> {
         valid_header_token(&key),
         "OPENAI_API_KEY must be a nonempty HTTP token"
     );
-    let model_variable = if env::var_os("METHEUS_AGENT_MODEL").is_some() {
-        "METHEUS_AGENT_MODEL"
-    } else {
-        "OMARCHY_AGENT_MODEL"
-    };
-    let model = env_or(model_variable, "gpt-4.1-mini")?;
+    let model = env_or("METHEUS_AGENT_MODEL", "gpt-4.1-mini")?;
     ensure!(
         valid_model(&model),
-        "{model_variable} must be nonempty with no surrounding whitespace or control characters"
+        "METHEUS_AGENT_MODEL must be nonempty with no surrounding whitespace or control characters"
     );
     Ok(Some(endpoints.connect(
         Provider::OpenAi,

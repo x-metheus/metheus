@@ -354,11 +354,12 @@ def daemon(cfg, workload, provider, root):
     env = {name: os.environ[name] for name in ("PATH", "SystemRoot", "WINDIR", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
            if name in os.environ}
     env["RUST_LOG"] = "metheus_agent_daemon::memory_eval=debug"
+    prefix = "OMARCHY_AGENT" if cfg.legacy_daemon_env else "METHEUS_AGENT"
     if not workload.get("advertised_model_metadata"):
-        env.update(OPENAI_BASE_URL=provider_url(provider), OPENAI_API_KEY=LOOPBACK_KEY,
-                   OMARCHY_AGENT_MODEL=workload["model"])
+        env.update(OPENAI_BASE_URL=provider_url(provider), OPENAI_API_KEY=LOOPBACK_KEY)
+        env[f"{prefix}_MODEL"] = workload["model"]
     if cfg.recall_model:
-        env["OMARCHY_AGENT_RECALL_MODEL_DIR"] = str(cfg.recall_model)
+        env[f"{prefix}_RECALL_MODEL_DIR"] = str(cfg.recall_model)
     for argument, name in POLICY.items():
         if (value := getattr(cfg, argument)) is not None:
             env[name] = str(value)
@@ -705,6 +706,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run")
     run.add_argument("--daemon", type=Path, required=True)
+    run.add_argument("--legacy-daemon-env", action="store_true", help="use the original model and Recall environment names for historical daemon builds")
     run.add_argument("--revision", required=True)
     run.add_argument("--out", type=Path, required=True)
     run.add_argument("--fixtures", type=Path, default=FIXTURES)
@@ -788,7 +790,8 @@ def main():
               "python": platform.python_version(), "platform": platform.platform(),
               "fixture_sha256": hashlib.sha256(fixtures).hexdigest(),
               "samples": cfg.samples, "cache_condition": cfg.cache_condition, "workloads": workloads,
-              "prices": cfg.prices, "requested_thresholds": {name: getattr(cfg, name) for name in POLICY}, "runs": []}
+              "prices": cfg.prices, "legacy_daemon_env": cfg.legacy_daemon_env,
+              "requested_thresholds": {name: getattr(cfg, name) for name in POLICY}, "runs": []}
     with cfg.out.open("x", encoding="utf-8") as output:
         for workload in workloads:
             for sample in range(1, cfg.samples + 1):

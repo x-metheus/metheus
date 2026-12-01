@@ -18,9 +18,6 @@ fn daemon(cwd: &Path) -> Command {
         .env_remove("METHEUS_AGENT_RECALL_DOWNLOAD")
         .env_remove("METHEUS_AGENT_RECALL_BUNDLE_DIR")
         .env_remove("METHEUS_AGENT_RECALL_MODEL_DIR")
-        .env_remove("OMARCHY_AGENT_RECALL_DOWNLOAD")
-        .env_remove("OMARCHY_AGENT_RECALL_BUNDLE_DIR")
-        .env_remove("OMARCHY_AGENT_RECALL_MODEL_DIR")
         .stdin(Stdio::null());
     command
 }

@@ -45,7 +45,7 @@ async fn start_automatic(directory: &Path, provider: &Provider, model: &str) -> 
     .unwrap();
     let mut command = settings_command(&db, provider);
     command
-        .env("OMARCHY_AGENT_MODEL", model)
+        .env("METHEUS_AGENT_MODEL", model)
         .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY);
     (Daemon::launch(command).await, work)
 }

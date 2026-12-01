@@ -18,13 +18,13 @@ baseline_bin=/tmp/metheus-memory-baseline/target/debug/metheus-agent-daemon
 out=$(mktemp -d)
 
 python3 tools/memory-eval/evaluate.py run \
-  --daemon "$baseline_bin" --revision 36571c9 --out "$out/baseline.json"
+  --daemon "$baseline_bin" --revision 36571c9 --legacy-daemon-env --out "$out/baseline.json"
 python3 tools/memory-eval/evaluate.py run \
   --daemon "$candidate_bin" --revision "$candidate_rev" --out "$out/current.json"
 python3 tools/memory-eval/evaluate.py compare "$out/baseline.json" "$out/current.json"
 ```
 
-Use `.exe` on Windows. If a build uses `CARGO_TARGET_DIR`, point `--daemon` at the resulting binary and keep the baseline and candidate binaries at distinct paths. Run with `--case small-text` or repeat `--case` to select workloads. `--samples` repeats each workload with a fresh database. Exit `0` means every selected check passed, exit `1` means the report contains gate failures, and exit `2` means setup or execution failed. The rolling-summary run can exit `1` and still produce the baseline report. `compare` checks the fixture and runner hashes, models, workload parameters, provider, sample count, cache condition, and prices. It prints matching runs side by side and returns the candidate's gate status. Use new output paths for every run.
+Use `--legacy-daemon-env` for the historical rolling-summary binary and `.exe` paths on Windows. If a build uses `CARGO_TARGET_DIR`, point `--daemon` at the resulting binary and keep the baseline and candidate binaries at distinct paths. Run with `--case small-text` or repeat `--case` to select workloads. `--samples` repeats each workload with a fresh database. Exit `0` means every selected check passed, exit `1` means the report contains gate failures, and exit `2` means setup or execution failed. The rolling-summary run can exit `1` and still produce the baseline report. `compare` checks the fixture and runner hashes, models, workload parameters, provider, sample count, cache condition, and prices. It prints matching runs side by side and returns the candidate's gate status. Use new output paths for every run.
 
 Run the native Conversation tests alongside the replay. They cover durable source and delivery boundaries, failed work, restart, and concurrent operations in more detail than the serial evaluation workload.
 
@@ -64,7 +64,7 @@ python3 tools/memory-eval/evaluate.py run --mode live --case large-text \
   --cache-condition cold --samples 1 --out "$out/current-live-cold.json"
 ```
 
-Run the baseline with the same options and substitute its binary, revision, and output file. For `smaller-model-switch`, pass `--switch-model` and `--switch-input-budget` together to select the second model. For `small-text` and `oversized-tool`, pass the gateway's small model or alias as `--model` with the corresponding `--input-budget`.
+Run the baseline with the same workload options, add `--legacy-daemon-env`, and substitute its binary, revision, and output file. For `smaller-model-switch`, pass `--switch-model` and `--switch-input-budget` together to select the second model. For `small-text` and `oversized-tool`, pass the gateway's small model or alias as `--model` with the corresponding `--input-budget`.
 
 The upstream proxy buffers replies and emits them as daemon-compatible stream frames. Compare end-to-end Turn and full provider response latency with the same proxy configuration. For ordinary live Turns the proxy allows only current-Bot Recall. During a scripted tool sequence it asks the provider to call the named fixture tool, then supplies the fixture's arguments. This keeps paths, results, and tool-call IDs consistent across policies while measuring the real provider calls.
 

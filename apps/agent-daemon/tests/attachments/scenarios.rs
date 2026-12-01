@@ -16,7 +16,7 @@ const VISION_MODEL: &str = "gpt-4.1-mini";
 async fn start(db: &Path, provider: &Provider, model: &str) -> Daemon {
     let mut command = Daemon::command(db, provider);
     command
-        .env("OMARCHY_AGENT_MODEL", model)
+        .env("METHEUS_AGENT_MODEL", model)
         .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY);
     Daemon::launch(command).await
 }

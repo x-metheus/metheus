@@ -189,8 +189,8 @@ try {
   writeFileSync(path.join(standaloneRoot, "workspace/sample.txt"), readMarker);
   standalone = Bun.spawn([binary, "--instance-root", standaloneRoot], { cwd: root, stdout: "pipe", stderr: "inherit", env: {
     ...process.env,
-    OMARCHY_AGENT_RECALL_MODEL_DIR: undefined, OMARCHY_AGENT_RECALL_BUNDLE_DIR: undefined,
-    OMARCHY_AGENT_RECALL_MODEL_SOURCE: "http://127.0.0.1:1", OMARCHY_AGENT_RECALL_DOWNLOAD: "1",
+    METHEUS_AGENT_RECALL_MODEL_DIR: undefined, METHEUS_AGENT_RECALL_BUNDLE_DIR: undefined,
+    METHEUS_AGENT_RECALL_MODEL_SOURCE: "http://127.0.0.1:1", METHEUS_AGENT_RECALL_DOWNLOAD: "1",
     OPENAI_BASE_URL: `http://127.0.0.1:${provider.port}/v1`, OPENAI_API_KEY: undefined,
   } });
   assert.ok(standalone.stdout instanceof ReadableStream);

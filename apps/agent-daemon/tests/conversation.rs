@@ -79,12 +79,7 @@ impl Daemon {
             .env_remove("METHEUS_AGENT_RECALL_BUNDLE_DIR")
             .env_remove("METHEUS_AGENT_RECALL_DOWNLOAD")
             .env_remove("METHEUS_AGENT_RECALL_MODEL_SOURCE")
-            .env_remove("OMARCHY_AGENT_MODEL")
             .env_remove("OPENAI_API_KEY")
-            .env_remove("OMARCHY_AGENT_RECALL_MODEL_DIR")
-            .env_remove("OMARCHY_AGENT_RECALL_BUNDLE_DIR")
-            .env_remove("OMARCHY_AGENT_RECALL_DOWNLOAD")
-            .env_remove("OMARCHY_AGENT_RECALL_MODEL_SOURCE")
             .env("OPENAI_BASE_URL", format!("{}/v1", provider.url))
             .env("ANTHROPIC_BASE_URL", &provider.url)
             .env("NO_PROXY", "127.0.0.1")
@@ -99,7 +94,7 @@ impl Daemon {
     async fn start(db: &Path, provider: &Provider) -> Self {
         let mut command = Self::command(db, provider);
         command
-            .env("OMARCHY_AGENT_MODEL", MODEL)
+            .env("METHEUS_AGENT_MODEL", MODEL)
             .env("OPENAI_API_KEY", BOOTSTRAP_KEY);
         Self::launch(command).await
     }
@@ -582,22 +577,13 @@ fn transcript(conversation: &Value) -> Vec<(&str, &str)> {
 async fn recall_is_unavailable_without_model_artifacts_and_chat_still_commits() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let legacy_model = directory.path().join("corrupt-legacy-model");
-    std::fs::create_dir(&legacy_model).unwrap();
-    std::fs::write(
-        legacy_model.join("config.json"),
-        "invalid model configuration",
-    )
-    .unwrap();
     let mut command = Daemon::command(
         &directory.path().join("daemon/data/metheus.sqlite3"),
         &provider,
     );
     command
         .env("METHEUS_AGENT_MODEL", MODEL)
-        .env("OMARCHY_AGENT_MODEL", "legacy-model")
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("OMARCHY_AGENT_RECALL_MODEL_DIR", legacy_model)
         .env(
             "METHEUS_AGENT_RECALL_MODEL_DIR",
             directory.path().join("missing-model"),
@@ -644,7 +630,7 @@ async fn recall_rejects_a_corrupt_background_download_while_chat_commits() {
     let db = directory.path().join("daemon/data/metheus.sqlite3");
     let mut command = Daemon::command(&db, &provider);
     command
-        .env("OMARCHY_AGENT_MODEL", MODEL)
+        .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
         .env("METHEUS_AGENT_RECALL_DOWNLOAD", "1")
         .env("METHEUS_AGENT_RECALL_MODEL_SOURCE", endpoint);
@@ -667,12 +653,12 @@ async fn recall_rejects_a_corrupt_background_download_while_chat_commits() {
 }
 
 #[tokio::test]
-#[ignore = "requires the verified Recall model in OMARCHY_AGENT_RECALL_TEST_MODEL_DIR"]
+#[ignore = "requires the verified Recall model in METHEUS_AGENT_RECALL_TEST_MODEL_DIR"]
 async fn recall_retries_preparation_after_restart_and_reuses_verified_cache_offline() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    let model = std::env::var_os("OMARCHY_AGENT_RECALL_TEST_MODEL_DIR")
+    let model = std::env::var_os("METHEUS_AGENT_RECALL_TEST_MODEL_DIR")
         .map(PathBuf::from)
         .expect("provide the pinned Recall model directory");
     let corrupted = Arc::new(AtomicBool::new(true));
@@ -707,8 +693,8 @@ async fn recall_retries_preparation_after_restart_and_reuses_verified_cache_offl
     let command = || {
         let mut command = Daemon::command(&db, &provider);
         command
-            .env("OMARCHY_AGENT_RECALL_DOWNLOAD", "1")
-            .env("OMARCHY_AGENT_RECALL_MODEL_SOURCE", &endpoint);
+            .env("METHEUS_AGENT_RECALL_DOWNLOAD", "1")
+            .env("METHEUS_AGENT_RECALL_MODEL_SOURCE", &endpoint);
         command
     };
     let client = http_client();
@@ -755,9 +741,9 @@ async fn recall_status(client: &Client, daemon: &Daemon, expected: &str) -> Valu
 }
 
 #[tokio::test]
-#[ignore = "requires the verified Recall model in OMARCHY_AGENT_RECALL_TEST_MODEL_DIR"]
+#[ignore = "requires the verified Recall model in METHEUS_AGENT_RECALL_TEST_MODEL_DIR"]
 async fn recall_returns_original_messages_from_the_calling_bot_after_restart() {
-    let model_dir = std::env::var_os("OMARCHY_AGENT_RECALL_TEST_MODEL_DIR")
+    let model_dir = std::env::var_os("METHEUS_AGENT_RECALL_TEST_MODEL_DIR")
         .expect("provide the pinned Recall model directory");
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
@@ -793,9 +779,9 @@ async fn recall_returns_original_messages_from_the_calling_bot_after_restart() {
 
     let mut command = Daemon::command(&db, &provider);
     command
-        .env("OMARCHY_AGENT_MODEL", MODEL)
+        .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("OMARCHY_AGENT_RECALL_MODEL_DIR", model_dir);
+        .env("METHEUS_AGENT_RECALL_MODEL_DIR", model_dir);
     let daemon = Daemon::launch(command).await;
     recall_status(&client, &daemon, "ready").await;
     let query = fixture["queries"][1]["text"].as_str().unwrap();
@@ -891,7 +877,7 @@ async fn a_bot_streams_replies_and_keeps_one_conversation_across_restart() {
     let daemon = Daemon::launch({
         let mut command = settings_command(&db, &provider);
         command
-            .env("OMARCHY_AGENT_MODEL", MODEL)
+            .env("METHEUS_AGENT_MODEL", MODEL)
             .env("OPENAI_API_KEY", BOOTSTRAP_KEY);
         command
     })
@@ -1464,7 +1450,7 @@ async fn settings_select_rotate_switch_and_restore_provider_credentials() {
     let mut command = settings_command(&db, &provider);
     command
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("OMARCHY_AGENT_MODEL", "bootstrap-model");
+        .env("METHEUS_AGENT_MODEL", "bootstrap-model");
     let daemon = Daemon::launch(command).await;
     assert_eq!(settings(&client, &daemon).await, switched);
     assert_eq!(daemon.read(&client, id).await, history);
