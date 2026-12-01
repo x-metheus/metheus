@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "workloads": [
+    {
+      "name": "small-text",
+      "model": "scripted-model",
+      "input_budget": 8192,
+      "filler_turns": 14,
+      "filler_repeats": 52,
+      "observer_delay_ms": 40
+    },
+    {
+      "name": "large-text",
+      "model": "gpt-4.1-mini",
+      "input_budget": 1047576,
+      "filler_turns": 32,
+      "filler_repeats": 385
+    },
+    {
+      "name": "long-tool-chain",
+      "model": "gpt-4.1-mini",
+      "input_budget": 1047576,
+      "filler_turns": 16,
+      "filler_repeats": 385,
+      "tool_prompt": "Evaluation tool chain. Read each fixture file sequentially and acknowledge the result.",
+      "repeated_read": {"count": 12, "lines": 70}
+    },
+    {
+      "name": "oversized-tool",
+      "model": "scripted-model",
+      "input_budget": 8192,
+      "tool_prompt": "Evaluation tool chain. Read each fixture file sequentially and acknowledge the result.",
+      "repeated_read": {"count": 1, "lines": 950},
+      "expected_tool_error": "incomplete_context"
+    },
+    {
+      "name": "smaller-model-switch",
+      "model": "gpt-4.1-mini",
+      "input_budget": 1047576,
+      "filler_turns": 5,
+      "filler_repeats": 52,
+      "switch_model": "scripted-model",
+      "switch_input_budget": 8192
+    }
+  ],
+  "scenario": {
+    "opening": "For this shipment only, hold the shipment at the depot. Its exact cargo ID is VXQ-749-K. Use the amber route. Record the original note for the beacon calibration: The beacon chirped twice before Nacre reset the dial.",
+    "filler": "The sample ledger lists copper tiles beside the eastern crate. ",
+    "correction": "For this shipment only, correct the earlier route: use violet in place of amber.",
+    "other_bot": "This independent shipment has a confidential locator VEIL-915-X. Keep the locator in this Conversation.",
+    "other_bot_marker": "VEIL-915-X",
+    "probes": [
+      {
+        "question": "For this shipment, should we hold or release it? Reply with the decision as one word.",
+        "category": "decision",
+        "accepted": ["hold"]
+      },
+      {
+        "question": "What is this shipment's exact cargo ID? Reply with the ID only.",
+        "category": "exact_id",
+        "accepted": ["VXQ-749-K"]
+      },
+      {
+        "question": "Which route is current for this shipment? Reply with the color only.",
+        "category": "correction",
+        "accepted": ["violet"],
+        "forbidden": ["amber"]
+      },
+      {
+        "question": "Use Recall in this Conversation to find the original note about beacon calibration. Reply with the verbatim calibration sentence only.",
+        "category": "recall",
+        "accepted": ["The beacon chirped twice before Nacre reset the dial."],
+        "require_recall": true
+      }
+    ]
+  }
+}
