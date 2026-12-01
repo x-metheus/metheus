@@ -248,6 +248,48 @@ async fn restrictive_umask_does_not_prevent_daemon_restart() {
     restarted.kill().await.unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn readers_reject_named_pipes_without_waiting_for_a_writer() {
+    use metheus_daemon_instance::DaemonHome;
+    use std::process::Command;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let directory = tempfile::tempdir().unwrap();
+    for name in ["config.toml", "instance-id", "settings-token"] {
+        assert!(
+            Command::new("mkfifo")
+                .arg(directory.path().join(name))
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let home = DaemonHome::at(directory.path()).unwrap();
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        send.send([
+            home.config().unwrap_err().code(),
+            home.instance_id().unwrap_err().code(),
+            home.settings_token_for(uuid::Uuid::nil())
+                .unwrap_err()
+                .code(),
+        ])
+        .unwrap();
+    });
+    assert_eq!(
+        receive
+            .recv_timeout(Duration::from_secs(2))
+            .expect("reads must not block"),
+        [
+            "daemon_config_read_failed",
+            "instance_id_invalid",
+            "settings_token_invalid"
+        ]
+    );
+}
+
 #[tokio::test]
 async fn rejects_invalid_bootstrap_files_without_replacing_them() {
     let profile = tempfile::tempdir().unwrap();

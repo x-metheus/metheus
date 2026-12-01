@@ -523,45 +523,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn readers_reject_named_pipes_without_waiting_for_a_writer() {
-        use std::process::Command;
-        use std::sync::mpsc;
-        use std::time::Duration;
-
-        let directory = tempfile::tempdir().unwrap();
-        for name in ["config.toml", INSTANCE_ID, SETTINGS_TOKEN] {
-            assert!(
-                Command::new("mkfifo")
-                    .arg(directory.path().join(name))
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-        }
-        let home = DaemonHome::at(directory.path()).unwrap();
-        let (send, receive) = mpsc::channel();
-        std::thread::spawn(move || {
-            send.send([
-                home.config().unwrap_err().code(),
-                home.instance_id().unwrap_err().code(),
-                home.settings_token().unwrap_err().code(),
-            ])
-            .unwrap();
-        });
-        assert_eq!(
-            receive
-                .recv_timeout(Duration::from_secs(2))
-                .expect("reads must not block"),
-            [
-                "daemon_config_read_failed",
-                "instance_id_invalid",
-                "settings_token_invalid"
-            ]
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn startup_tightens_existing_permissions_before_sqlite_opens_any_files() {
         use std::os::unix::fs::PermissionsExt;
 
