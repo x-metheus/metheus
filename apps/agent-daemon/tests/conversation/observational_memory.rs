@@ -5,8 +5,8 @@ use serde_json::json;
 use tokio::time::timeout;
 
 use super::{
-    BOOTSTRAP_KEY, DEADLINE, Daemon, MODEL, ObserverReplies, Provider, ProviderCall, ReplyStream,
-    bot_id, chat_reply, http_client, put_settings, recall_status, transcript,
+    BOOTSTRAP_KEY, CHAT_PATH, DEADLINE, Daemon, MODEL, ObserverReplies, Provider, ProviderCall,
+    ReplyStream, bot_id, chat_reply, http_client, put_settings, recall_status, transcript,
 };
 
 const CATALOG_ID: &str = "BUD-917-X";
@@ -22,7 +22,7 @@ async fn an_oversized_active_turn_fails_before_dispatch() {
     )
     .await;
     let bot = daemon.create(&client).await;
-    let input = "active context ".repeat(2_000);
+    let input = "active context ".repeat(2_000).trim_end().to_owned();
     let bot = bot_id(&bot);
     let response = daemon.send(&client, bot, &input).await;
     let mut stream = ReplyStream::new(response);
@@ -46,7 +46,15 @@ async fn an_oversized_active_turn_fails_before_dispatch() {
         .unwrap();
     assert_eq!(retry.status(), reqwest::StatusCode::ACCEPTED);
     let call = provider.next().await;
-    call.assert_messages(&[("user", &input)]);
+    call.assert_request(CHAT_PATH, "gpt-4.1-mini", BOOTSTRAP_KEY);
+    let messages = call.chat_messages();
+    assert_eq!(
+        messages.len(),
+        1,
+        "retry contains one copy of the durable input"
+    );
+    assert_eq!(messages[0]["role"], "user");
+    assert!(messages[0]["content"].as_str() == Some(input.as_str()));
     call.text("Accepted after switching models").await;
     call.finish().await;
     daemon.stop().await;

@@ -102,7 +102,8 @@ The 30,000 raw and 40,000 observation targets come from Mastra's documented defa
 | `peak_wire_input_tokens_estimate` | One token per four UTF-8 JSON bytes, rounded up. It includes framing and serialized tools. It is a relative size measure. When available, provider-reported prompt tokens take precedence for the input ceiling assertion. |
 | `raw_history_bytes`, `observation_section_bytes`, `observation_ranges` | Sizes and committed ID ranges on each request. The raw count excludes the system prompt and active Turn. Range starts are exclusive and ends are inclusive. |
 | `main_latency_ms`, `turn_latency_ms` | Nearest-rank p50 and p95. Main latency covers each provider call from loopback receipt to reply completion. Turn latency covers message submission through commit or failure. |
-| `main_calls_during_background` | Count of measured main requests that arrived while an Observer or Reflector request was in flight. `blocking_frequency` and exact `effective_thresholds` remain `null` because the provider boundary cannot see when the daemon waited for catch-up or the daemon's exact projected fit budget. |
+| `main_calls_during_background` | Count of measured main requests that arrived while an Observer or Reflector request was in flight. |
+| `blocking_frequency`, `effective_thresholds` | Share of traced root preparations that waited for catch-up, and per-preparation effective message target, reflection target, and history budget. Read from the isolated daemon's numeric debug records. The legacy baseline returns `null`. |
 
 Provider and model IDs, fixture and runner hashes, revision, Python and host platform, requested thresholds, cache label, and sample counts are in the report. Archive both reports and the exact run commands for each accepted comparison.
 
@@ -120,7 +121,20 @@ The rolling-summary reference used `36571c9` on Linux with one scripted sample p
 
 The background call counts can vary with scheduling. The two-model case reports the maximum across both models.
 
-The reference documents the baseline failure behavior. An accepted sizing decision still requires repeated live retention, provider usage, cache, and cost measurements for both revisions. Record the chosen thresholds, model/workload effective clamps where available, the passing safety gates, and the cost and latency trade-offs in the verification record.
+### Cutover comparison
+
+One Linux scripted sample per workload passed all five cases on the cutover at `d2ee5b6`. The table uses the same wire-size estimate as the baseline. The thresholds are requested targets before the model-relative clamps.
+
+| Raw / reflection target | Large-text peak | Long-tool-chain peak | Long-tool-chain Observer calls |
+| --- | ---: | ---: | ---: |
+| 8k / 6k | 17,573 | 17,528 | 16 |
+| 16k / 12k | 17,573 | 23,552 | 16 |
+| 30k / 40k | 23,525 | 29,576 | 16 |
+| 70k / 40k, long tool chain only | — | 41,234 | 8 |
+
+The 16k / 12k provisional defaults preserve more raw context than the 8k / 6k candidate on the tool workload and use a smaller peak than 30k / 40k. At 16k / 12k the small-window fixture waited on 13 of 21 traced preparations. Its raw-message target fell to 786 tokens for some requests. Large text and long tools had no waits in that sample. A 30k / 256-token run exercised 15 reflections and passed the scripted coverage checks.
+
+Use repeated live retention, provider-usage, cache, and cost measurements for both revisions before accepting production sizing. Record the resulting effective clamps, safety and retention gates, and the cost and latency trade-offs. The scripted comparison measures request shape and coverage with known sentinels. Real-model fact retention and provider-reported usage still need live evaluation.
 
 ## Add a workload and rerun
 
