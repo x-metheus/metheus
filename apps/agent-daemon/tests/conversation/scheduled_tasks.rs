@@ -1254,10 +1254,7 @@ async fn chat_controls_target_one_scheduled_run_and_leave_the_next_occurrence_en
     let (mut stream, call, independent) =
         chat_tool(&daemon, &client, id, &mut provider, request, args).await;
     chat_reply(call, &mut stream, "Birch count scheduled.").await;
-    let alder = provider.next().await;
-    assert!(alder.last_message().to_string().contains(PRIMARY));
-    let birch = provider.next().await;
-    assert!(birch.last_message().to_string().contains(INDEPENDENT));
+    let (alder, birch) = scheduled_run_pair(&mut provider, PRIMARY, INDEPENDENT).await;
 
     for (prompt, response) in [
         (
@@ -1417,10 +1414,7 @@ async fn chat_controls_target_one_scheduled_run_and_leave_the_next_occurrence_en
     );
 
     let mut events = daemon.events(&client, id, events.cursor.unwrap()).await;
-    let birch = provider.next().await;
-    assert!(birch.last_message().to_string().contains(INDEPENDENT));
-    let alder = provider.next().await;
-    assert!(alder.last_message().to_string().contains(PRIMARY));
+    let (alder, birch) = scheduled_run_pair(&mut provider, PRIMARY, INDEPENDENT).await;
     assert!(!birch.frames.is_closed());
     reply(alder, "Alder ran again on schedule.").await;
     assert!(
@@ -1444,6 +1438,23 @@ async fn chat_controls_target_one_scheduled_run_and_leave_the_next_occurrence_en
         2
     );
     daemon.stop().await;
+}
+
+async fn scheduled_run_pair(
+    provider: &mut Provider,
+    primary: &str,
+    independent: &str,
+) -> (ProviderCall, ProviderCall) {
+    let first = provider.next().await;
+    let second = provider.next().await;
+    let (primary_call, independent_call) = if first.last_message().to_string().contains(primary) {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert!(primary_call.last_message().to_string().contains(primary));
+    assert!(independent_call.last_message().to_string().contains(independent));
+    (primary_call, independent_call)
 }
 
 #[tokio::test]

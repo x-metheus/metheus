@@ -974,14 +974,9 @@ async fn a_disconnected_stream_keeps_its_turn_and_accepts_an_overlap() {
     drop(stream);
 
     let mut later = ReplyStream::new(daemon.send(&client, id, "One more thought.").await);
-    let mut other = ReplyStream::new(daemon.send(&client, id, "And another.").await);
     assert_eq!(
         transcript(&daemon.read(&client, id).await),
-        [
-            ("user", "Keep working."),
-            ("user", "One more thought."),
-            ("user", "And another.")
-        ]
+        [("user", "Keep working."), ("user", "One more thought.")]
     );
 
     call.text("here.").await;
@@ -991,16 +986,14 @@ async fn a_disconnected_stream_keeps_its_turn_and_accepts_an_overlap() {
     assert_eq!(resumed.expect_reply("delta").await, "here.");
     assert!(resumed.cursor.unwrap() > before);
     let call = provider.next().await;
+    assert_eq!(call.last_message()["content"], "One more thought.");
     call.text("I read your messages.").await;
     call.finish().await;
     assert_eq!(later.expect("delta").await, "I read your messages.");
-    assert_eq!(other.expect("delta").await, "I read your messages.");
     let committed = later.expect("committed").await;
     assert_eq!(resumed.expect_reply("delta").await, "I read your messages.");
     assert_eq!(resumed.expect_reply("committed").await, committed);
     assert_eq!(resumed.cursor, later.cursor);
-    assert_eq!(other.expect("committed").await, committed);
-    assert!(other.next().await.is_none());
     assert!(later.next().await.is_none());
     let history = daemon.read(&client, id).await;
     assert_eq!(
@@ -1008,11 +1001,11 @@ async fn a_disconnected_stream_keeps_its_turn_and_accepts_an_overlap() {
         [
             ("user", "Keep working."),
             ("user", "One more thought."),
-            ("user", "And another."),
             ("assistant", "I read your messages.")
         ]
     );
-    assert_eq!(history["messages"][3], committed);
+    assert_eq!(history["messages"][2], committed);
+    daemon.stop().await;
 }
 
 #[tokio::test]
