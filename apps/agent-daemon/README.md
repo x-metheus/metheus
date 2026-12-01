@@ -30,6 +30,10 @@ host_tools_enabled = false
 
 The daemon prints `LISTENING http://127.0.0.1:<port>` when ready. Use `listen_port = 0` to get an available port for standalone tests. Desktop launch and attach require a fixed port. Use `--file-logs` to write `~/.metheus/logs/agent-daemon.log`. With an empty provider configuration, an authenticated desktop can create Bots and read Conversations. Sending a message requires an active provider.
 
+<a id="replace-a-stopped-instance"></a>
+
+To start fresh, stop the daemon and disable any automatic launcher. Move `~/.metheus` to an unused, protected sibling path. Run `metheus-agent-daemon` to create a new Daemon Home, then pair desktop clients to its new identity.
+
 ## Offline backup and restore
 
 Use a Daemon build that supports the flat Daemon Home at both ends. This procedure preserves the instance ID, Conversations, Settings, device pairing, and Scheduled Tasks as of the snapshot. The shell examples use a POSIX shell, the `sqlite3` CLI, and OpenSSL for optional token rotation. On Windows, use the same file layout and SQLite `.backup` operation with access restricted to the destination account and authorized backup operators.
@@ -66,8 +70,6 @@ SQLite's `.backup` incorporates committed data still in the WAL. Leave SQLite re
 
 The Workspace copy preserves symlinks. Back up any data they reference outside the Workspace if you depend on it. Keep `instance-id` with the snapshot to preserve daemon identity. Preserve `settings-token` to keep the operator credential and webhook tokens valid. You can omit it from a recovery copy to have startup generate a replacement. Reinstall package assets with the daemon. The lock file, cache, logs, and temporary files are outside the recovery set.
 
-<a id="replace-a-stopped-instance"></a>
-
 ### Stage the restore
 
 Stop the destination daemon and disable its launchers. As the destination account, set `restore_home="$HOME/.metheus"` on Unix or use the destination account's corresponding Daemon Home on Windows. If that path already exists, move it to a protected sibling path while stopped. If restoring onto the source host under the same account, this also moves the old source out of its launch path. Keep automatic launch disabled throughout staging.
@@ -95,7 +97,7 @@ If the source used an external Workspace, set `workspace = "workspace"` in the r
 
 #### Rotate the operator token
 
-To replace a restored operator token before startup, run the following against the staged Daemon Home. Update operator clients to use the new token and replace any affected Scheduled Task webhook credentials. Paired devices use their own credentials.
+To replace a restored operator token before startup, run the following against the staged Daemon Home.
 
 ```sh
 (
@@ -111,9 +113,11 @@ To replace a restored operator token before startup, run the following against t
 
 ### Activate the restored deployment
 
-For a cutover, keep the source stopped from snapshot through activation. If you resumed it after the snapshot, account for later writes and stop it and disable its launchers again before activating the restore. Keep automatic startup disabled on any host retaining a copy of the old deployment.
+For a cutover, keep the source stopped from snapshot through activation. If you resumed it after the snapshot, account for later writes and stop it and disable its launchers again before activating the restore. Keep automatic startup disabled on any host retaining a copy of the old deployment. Moving a retired source Daemon Home to a protected sibling path keeps a later manual start from using that copy.
 
-On the destination, run `metheus-agent-daemon` as the destination account or start it through that account's desktop launcher. Startup recreates the lock file. Confirm `GET /health` reports the recorded `instanceId`. Open the known Conversation and check its Message History. Check `GET /settings` using the restored operator token and send a new Conversation message to verify that the saved Provider Configuration works.
+On the destination, run `metheus-agent-daemon` directly as the destination account. Startup recreates the lock file. Confirm `GET /health` reports the recorded `instanceId`. Open the known Conversation and check its Message History. Check `GET /settings` using `settings-token` from the destination Daemon Home after startup. Send a new Conversation message to verify that the saved Provider Configuration works.
+
+If startup generated a new operator token or you rotated it before startup, update operator clients and replace affected Scheduled Task webhook credentials. Paired devices use their own credentials.
 
 For a scheduled verification, start the restored daemon before the test task's deadline and check that its result appears exactly once in the restored Conversation. Check that the completed one-time plan is absent from `GET /bots/{id}/scheduled-tasks` and the old deployment stays down. The daemon skips occurrences missed while offline. The local lock protects one Daemon Home. Keeping the old deployment offline prevents duplicate work across separate copies.
 
@@ -345,7 +349,9 @@ The `web_search` tool is available to Bots at startup. Configure Brave, Tavily, 
 }
 ```
 
-Omit `braveApiKey` or `tavilyApiKey` to keep its saved value, send `null` or an empty string to remove it, or supply a printable ASCII key without whitespace to replace it. An explicit `defaultProvider` must be `brave` or `tavily` and have a saved key after the update. Omit the field or send `null` to retain the current saved default while its key exists. Otherwise the daemon chooses the first provider with a saved key, in Brave then Tavily order. Invalid fields or values leave Settings unchanged.
+Omit `braveApiKey` or `tavilyApiKey` to keep its saved value, send `null` or an empty string to remove it, or supply a printable ASCII key without whitespace to replace it. An explicit `defaultProvider` must be `brave` or `tavily` and have a saved key after the update. Omit the field or send `null` to retain the current saved default while its key exists. Otherwise the daemon chooses the first provider with a saved key, in Brave then Tavily order.
+
+An invalid key returns HTTP `400 invalid_api_key`. Selecting a default provider without a saved key returns HTTP `400 invalid_default_provider`. Invalid fields or values leave Settings unchanged.
 
 `GET /settings/web-search` and successful `PUT` requests return the same status. The response reports key presence and never includes key values. A saved Brave key alone yields the following response.
 

@@ -47,7 +47,7 @@ Metheus 现有模块中已包含若干专项配置或外连能力，梳理其边
 | **自定义模型 Provider** | [src/settings/providers.rs](../../apps/agent-daemon/src/settings/providers.rs) · [specs/provider-settings.md](../specs/provider-settings.md) | 目前仅支持 OpenAI / Anthropic 与 OpenAI-compatible Responses 协议；缺少通过 Daemon 插件扩展非标准模型协议或私有鉴权适配器的入口。 |
 | **Scheduled Tasks（定时与后台工作）** | [src/agent/scheduled_tasks.rs](../../apps/agent-daemon/src/agent/scheduled_tasks.rs) · [specs/scheduled-tasks.md](../specs/scheduled-tasks.md) · [ADR 0020](../agents/adr/0020-pass-precheck-findings-to-the-bot.md) | 已基于 Rig `WakeAt` / `SpawnSubagent::task` 驱动定时 Run，并规划了外部事件 Trigger 与无模型 Precheck，但尚无插件化的 Trigger / Precheck 注册与运行接口。 |
 | **Paired Desktop Tools（本机工具）** | [apps/agent-daemon/src/desktop_tools.rs](../../apps/agent-daemon/src/desktop_tools.rs) · [apps/metheus/src-tauri/src/desktop_tools.rs](../../apps/metheus/src-tauri/src/desktop_tools.rs) | 能力在 `src-tauri` 编译期固定；Client 侧尚无任何运行时 UI 扩展点（消息/Artifact 渲染器、侧边栏/抽屉面板、Composer 命令、主题等）。 |
-| **Daemon 实例目录契约** | [crates/daemon-instance/src/lib.rs](../../crates/daemon-instance/src/lib.rs) · [specs/daemon-directory-layout.md](../specs/daemon-directory-layout.md) | 单根实例目录 + SQLite 独占锁 + `master.key` 密封凭据已就位，但尚未定义 `plugins/` 包目录及按插件隔离的数据/缓存/日志子树。 |
+| **Daemon 实例目录契约** | [旧版 daemon-instance](https://github.com/x-metheus/metheus/blob/36571c9b82450adfe858de1da0dfc8891e8398f6/crates/daemon-instance/src/lib.rs) · [旧版目录规范](https://github.com/x-metheus/metheus/blob/36571c9b82450adfe858de1da0dfc8891e8398f6/docs/specs/daemon-directory-layout.md) | 单根实例目录 + SQLite 独占锁 + `master.key` 密封凭据已就位，但尚未定义 `plugins/` 包目录及按插件隔离的数据/缓存/日志子树。 |
 
 ### 1.3 必须遵守的架构不变量与安全边界
 
@@ -55,7 +55,7 @@ Metheus 现有模块中已包含若干专项配置或外连能力，梳理其边
 
 1. **Daemon 与 Client 严格分离（[ADR 0017](../agents/adr/0017-rig-agent-daemon.md)）**：Agent 执行、Conversation 持久化、Memory、Scheduled Task 与所有上游凭据全部归属 Agent Daemon。Desktop 客户端可随时关闭或切换，重连后通过 per-Bot SSE（`GET /bots/{bot}/events` + `Last-Event-ID`，[src/api/events.rs](../../apps/agent-daemon/src/api/events.rs)）恢复状态。
 2. **工具统一经由 Daemon 路由与审批（[ADR 0018](../agents/adr/0018-route-tools-through-agent-daemon.md)）**：Agent 始终运行在 Daemon 上；跨设备操作通过 Target Device 的已配对通道下发并在目标端本地审批。客户端插件**不得**绕过 Daemon 直接驱动 LLM 或私自持有服务凭据。
-3. **每实例单一根目录与单一写入者（[ADR 0019](../agents/adr/0019-use-one-root-per-daemon-instance.md) · [daemon-directory-layout.md](../specs/daemon-directory-layout.md)）**：所有 Daemon 持久化资产归属 `<instance-root>`，客户端永远不直接修改 Daemon 的 SQLite 或根目录文件；远程配对更不能假设客户端能直接访问 Daemon 文件系统。
+3. **每实例单一根目录与单一写入者（[ADR 0019](../agents/adr/0019-use-one-root-per-daemon-instance.md) · [旧版目录规范](https://github.com/x-metheus/metheus/blob/36571c9b82450adfe858de1da0dfc8891e8398f6/docs/specs/daemon-directory-layout.md)）**：所有 Daemon 持久化资产归属 `<instance-root>`，客户端永远不直接修改 Daemon 的 SQLite 或根目录文件；远程配对更不能假设客户端能直接访问 Daemon 文件系统。
 4. **Rig 0.47.1 基于 Bevy ECS 的事件与拦截模型（[src/agent.rs](../../apps/agent-daemon/src/agent.rs) · [src/agent/conversation.rs](../../apps/agent-daemon/src/agent/conversation.rs)）**：Daemon 运行在 Bevy ECS `App` 主循环之上，HTTP / SQLite / 外部 I/O 运行在独立的 Tokio `Runtime`（通过 `TokioRuntime` Resource 与 `AsyncComputeTaskPool` + `Wake` 桥接，见 [src/main.rs](../../apps/agent-daemon/src/main.rs#L122-L196)）。因此，**Daemon 插件执行绝不能阻塞 ECS 调度线程**，必须通过 Tokio 异步任务或独立工作线程执行，再经 `Running::answering`、`Decision::decide`、`AgentCommand` 等通道回传 ECS。
 5. **Tauri v2 与 Daemon 现有的网络/DOM 安全护栏**：
    - [apps/metheus/src-tauri/tauri.conf.json](../../apps/metheus/src-tauri/tauri.conf.json#L16) 强制实施严格 CSP：`frame-src 'none'`、`object-src 'none'`、`base-uri 'none'`、`form-action 'none'`，`connect-src` 仅在 [src-tauri/src/main.rs](../../apps/metheus/src-tauri/src/main.rs#L394-L398) 运行时动态追加当前已配对的 Daemon Origin。
@@ -124,7 +124,7 @@ Metheus 现有模块中已包含若干专项配置或外连能力，梳理其边
 
 ### 2.4 遵循 ADR 0019 的 Daemon 目录扩展布局
 
-在 [specs/daemon-directory-layout.md](../specs/daemon-directory-layout.md) 现有 `layout_version = 1` 基础上，向 `<instance-root>` 增量扩展插件目录契约，确保备份/恢复与单一写入者语义不变：
+这个提案以 `layout_version = 1` 为基础，向 `<instance-root>` 扩展插件目录。备份和恢复沿用同一目录契约，并保持单一写入者。 [旧版目录规范](https://github.com/x-metheus/metheus/blob/36571c9b82450adfe858de1da0dfc8891e8398f6/docs/specs/daemon-directory-layout.md#configuration-and-workspace)
 
 ```text
 <instance-root>/
