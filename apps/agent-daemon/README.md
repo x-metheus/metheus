@@ -1,157 +1,137 @@
 # Agent Daemon
 
-The standalone Metheus Daemon hosts one Rig 0.47.1 root Agent per Bot Conversation. The Bot ID also identifies its single Conversation. The HTTP listener binds to IPv4 loopback. Use one daemon per instance root and a distinct listener port for each running instance.
+The standalone Agent Daemon hosts one Rig 0.47.1 root Agent per Bot Conversation. The Bot ID also identifies its single Conversation. The daemon uses one **Daemon Home** at `~/.metheus` and listens on IPv4 loopback.
 
 ## Headless startup
 
-Extract the standalone archive and keep the `recall-model` directory beside the executable. Run `metheus-agent-daemon --init` once to create a fresh instance for the process account. Then run `metheus-agent-daemon` to start it. The executable is `metheus-agent-daemon.exe` on Windows. From a source checkout with Rust 1.97.1, run `cargo run --locked -p metheus-agent-daemon -- --init` and `cargo run --locked -p metheus-agent-daemon` from the repository root.
+Extract the standalone archive, keep the `recall-model` directory beside the executable, and run `metheus-agent-daemon`. On Windows, run `metheus-agent-daemon.exe`. From a source checkout with Rust 1.97.1, run `cargo run --locked -p metheus-agent-daemon` from the repository root.
 
-| Platform | Default instance root |
+The Daemon Home is under the running account's home directory. On Linux and macOS it is `$HOME/.metheus`. On Windows it is `%USERPROFILE%\.metheus`. Use a local filesystem that supports file locking and durable SQLite writes.
+
+| Path in the Daemon Home | Contents |
 | --- | --- |
-| Linux | `$XDG_DATA_HOME/metheus/daemon/default`, with `$HOME/.local/share` as the fallback data base |
-| macOS | `~/Library/Application Support/Metheus/Daemon/default` |
-| Windows | `Metheus\Daemon\default` under the Local AppData Known Folder |
+| `config.toml` | Optional startup settings. Omitted fields use defaults. |
+| `metheus.sqlite3` | Bots, Conversations, Settings, device pairing, and Scheduled Tasks. Provider, MCP, and Web Search credentials are stored here without application-level encryption. |
+| `settings-token` | Persistent operator Bearer token used for HTTP authorization and to derive Scheduled Task webhook credentials. |
+| `instance-id` | Stable UUID reported by `GET /health` and used by the desktop to detect a reset. |
+| `daemon.lock` | OS lock held for the lifetime of the process. A second launch using the same home fails with `daemon_already_running`. |
+| `workspace/` | Default Agent Workspace, shared by all Bots on the daemon. |
+| `cache/` and `logs/` | Created on demand for rebuildable Recall downloads and optional file logs. |
 
-For a service account or a second instance, pass the same absolute `--instance-root` to initialization and every start. For example, provision `/var/lib/metheus/research` for the service account and run these commands as that account.
+Startup creates missing state under the lock and reuses valid existing files. Invalid identity or token files fail startup with `instance_id_invalid` or `settings_token_invalid`. On Unix, the daemon sets `0700` on the Daemon Home and managed subdirectories and `0600` on the database, its SQLite sidecars, the ID, and the token. On Windows it relies on the account's home directory permissions. Treat copies of the database and its sidecars as credentials. The earlier directory layout requires fresh setup, including Settings and device pairing. [Daemon Home specification](../../docs/specs/daemon-directory-layout.md)
 
-```sh
-metheus-agent-daemon --init --instance-root /var/lib/metheus/research
-metheus-agent-daemon --instance-root /var/lib/metheus/research
-```
-
-Initialization requires an empty root. It creates `config.toml`, `data/metheus.sqlite3`, `secrets/instance-id`, `secrets/settings-token`, and `workspace/`. The daemon initializes the SQLite schema when it starts. SQLite stores Provider Configuration and MCP Connection credentials directly, so restrict access to the database, its SQLite sidecar files, and backups. The `instance-id` file holds the UUID reported by `GET /health`. Startup fails with `instance_id_invalid` if that file is missing or corrupt. Rotate the operator token independently by replacing its file and restarting. Start with a fresh root when upgrading from a release that encrypted credentials with a separate key file.
-
-Edit `config.toml` while the daemon is stopped. Changes apply on restart. The default configuration is shown below.
+Create or edit `config.toml` while the daemon is stopped. Changes apply on restart. These are the default values for basic startup.
 
 ```toml
-layout_version = 1
 listen_port = 8765
 workspace = "workspace"
 host_tools_enabled = false
 ```
 
-The daemon prints its loopback address when ready. Use `listen_port = 0` to get an available port for standalone tests. Desktop launch and attach require a fixed port. Use `--file-logs` to write optional logs to `logs/agent-daemon.log`. Rebuildable Recall downloads use `cache/`. With an empty provider configuration, an authenticated desktop can create Bots and read Conversations. Sending a message requires an active provider.
-
-### Replace a stopped instance
-
-Stop the old daemon and disable any service restart before moving its root aside or removing it. Initialize an empty root and start the daemon with that root. The replacement starts with a fresh instance ID, operator token, and empty application state. Configure Providers and pair the desktop again. Keep any retained old state and credentials protected. Existing data, config, and pairing are outside this release's migration scope. An external Workspace remains under the operator's control.
+The daemon prints `LISTENING http://127.0.0.1:<port>` when ready. Use `listen_port = 0` to get an available port for standalone tests. Desktop launch and attach require a fixed port. Use `--file-logs` to write `~/.metheus/logs/agent-daemon.log`. With an empty provider configuration, an authenticated desktop can create Bots and read Conversations. Sending a message requires an active provider.
 
 ## Offline backup and restore
 
-Use this procedure for an initialized instance with `secrets/instance-id`. It preserves the instance ID, Conversations, Settings, device pairing, and Scheduled Tasks as of the snapshot. Use a Daemon build that supports this layout at the destination. The shell examples use a POSIX shell, the `sqlite3` CLI, and OpenSSL for optional token rotation. On Windows, use the same file layout and SQLite `.backup` operation, with filesystem ACLs that grant the Daemon account access to the restored files and restrict access to the credentials.
+Use a Daemon build that supports the flat Daemon Home at both ends. This procedure preserves the instance ID, Conversations, Settings, device pairing, and Scheduled Tasks as of the snapshot. The shell examples use a POSIX shell, the `sqlite3` CLI, and OpenSSL for optional token rotation. On Windows, use the same file layout and SQLite `.backup` operation with access restricted to the destination account and authorized backup operators.
 
 ### Snapshot the stopped instance
 
-1. Record the source's instance ID from `GET /health` and a known Bot ID and message from `GET /bots/{id}` or the desktop Conversation. If verifying a Scheduled Task, use a harmless one-time task whose deadline leaves time to complete the cutover. Let active Turns and Runs settle before stopping.
-2. Disable automatic launch at the source. For a desktop-managed Daemon, turn off **Start the local daemon on launch** and quit the desktop. For a service, disable the service and any restart policy, timer, or other launcher. Stop the Daemon itself and confirm its process has exited and the source listener is down. Keep configuration and Workspace writers stopped for the duration of the copy.
-3. Set `source_root` to the absolute Daemon Instance Root and `source_workspace` to the resolved absolute Workspace directory. For the default configuration, use `source_workspace="$source_root/workspace"`. If `config.toml` specifies an absolute `workspace`, use that external directory. Set `backup_root` to a new absolute path on encrypted, access-controlled backup storage, disjoint from both source paths. Run the copy as an account authorized to read those paths.
-
-For a cutover, keep the source stopped from snapshot through activation. If you resume the source after taking a backup, account for any later writes and stop and disable the source again before activating that snapshot.
+1. Record the source's `instanceId` from `GET /health` and a known Bot ID and message from `GET /bots/{id}` or the desktop Conversation. To verify scheduling, use a harmless one-time task with enough time to finish the restore. Let active Turns and Runs settle before stopping.
+2. Turn off **Start the local daemon on launch** and quit the desktop. Disable any other automatic launcher or restart policy. Stop the daemon and confirm its process has exited and its listener is down. Keep configuration and Workspace writers stopped during the copy.
+3. Set `source_home` to the absolute source Daemon Home and `source_workspace` to the resolved absolute Agent Workspace. Use `source_workspace="$source_home/workspace"` for the default, or use the external directory specified in `config.toml`. Set `backup_dir` to a new absolute path on encrypted, access-controlled backup storage, disjoint from the source paths.
 
 ```sh
 (
   set -eu
   umask 077
-  : "${source_root:?}" "${source_workspace:?}" "${backup_root:?}"
-  test -f "$source_root/config.toml"
-  test -f "$source_root/data/metheus.sqlite3"
+  : "${source_home:?}" "${source_workspace:?}" "${backup_dir:?}"
+  test -f "$source_home/metheus.sqlite3"
   source_workspace=$(cd "$source_workspace" && pwd -P)
-  mkdir -m 700 "$backup_root"
-  mkdir -m 700 "$backup_root/data" "$backup_root/secrets"
-  cp "$source_root/config.toml" "$backup_root/config.toml"
-  cd "$backup_root"
-  sqlite3 -batch -bail -init /dev/null "$source_root/data/metheus.sqlite3" \
-    '.backup data/metheus.sqlite3'
-  test "$(sqlite3 -batch -bail -init /dev/null data/metheus.sqlite3 'PRAGMA quick_check;')" = ok
-  chmod 600 data/metheus.sqlite3
-  cp "$source_root/secrets/instance-id" secrets/instance-id
-  chmod 600 secrets/instance-id
-  cp "$source_root/secrets/settings-token" secrets/settings-token
-  chmod 600 secrets/settings-token
+  mkdir -m 700 "$backup_dir"
+  cd "$backup_dir"
+  if [ -f "$source_home/config.toml" ]; then
+    cp "$source_home/config.toml" config.toml
+  fi
+  sqlite3 -batch -bail -init /dev/null "$source_home/metheus.sqlite3" \
+    '.backup metheus.sqlite3'
+  test "$(sqlite3 -batch -bail -init /dev/null metheus.sqlite3 'PRAGMA quick_check;')" = ok
+  cp "$source_home/instance-id" instance-id
+  cp "$source_home/settings-token" settings-token
+  chmod 600 metheus.sqlite3 instance-id settings-token
   cp -RPp "$source_workspace" workspace
 )
 ```
 
-SQLite incorporates committed data that still resides in a WAL into the standalone snapshot. Leave any recovery files beside the source database so SQLite can perform recovery if needed. If a copy or check fails, retry into a new backup directory. The copied Workspace preserves symlinks as links. Include any data they reference outside the Workspace separately if you depend on it.
+SQLite's `.backup` incorporates committed data still in the WAL. Leave SQLite recovery files beside the source database until the snapshot completes. `VACUUM INTO` can also produce a standalone SQLite snapshot. For a raw copy, keep the daemon stopped and copy `metheus.sqlite3` together with any matching `metheus.sqlite3-wal`, `metheus.sqlite3-shm`, and `metheus.sqlite3-journal` files that are present. Keep those files together and restrict access to all of them. If a copy or check fails, retry into a new backup directory.
 
-Keep `instance-id` with the database snapshot to preserve the daemon identity. Restrict access to the snapshot because it contains credentials. Keep the `settings-token` copy if the restored deployment should accept the existing operator credential. To rotate it at restore, you may omit the two `settings-token` lines from the snapshot procedure and generate a fresh token before starting the destination. Reinstall package assets with the Daemon. Handle `cache/`, optional `logs/`, and temporary files separately from the restore set.
+The Workspace copy preserves symlinks. Back up any data they reference outside the Workspace if you depend on it. Keep `instance-id` with the snapshot to preserve daemon identity. Preserve `settings-token` to keep the operator credential and webhook tokens valid. You can omit it from a recovery copy to have startup generate a replacement. Reinstall package assets with the daemon. The lock file, cache, logs, and temporary files are outside the recovery set.
+
+<a id="replace-a-stopped-instance"></a>
 
 ### Stage the restore
 
-Use a different absolute `restore_root` that does not yet exist. Keep its launcher disabled and run the restore as the destination Daemon account, with access to the protected backup. Copy the saved instance directly into place. `--init` generates a new instance ID and operator token for an empty root. The `data/daemon.lock` file is recreated empty for the new root.
+Stop the destination daemon and disable its launchers. As the destination account, set `restore_home="$HOME/.metheus"` on Unix or use the destination account's corresponding Daemon Home on Windows. If that path already exists, move it to a protected sibling path while stopped. If restoring onto the source host under the same account, this also moves the old source out of its launch path. Keep automatic launch disabled throughout staging.
 
 ```sh
 (
   set -eu
   umask 077
-  : "${backup_root:?}" "${restore_root:?}"
-  mkdir -m 700 "$restore_root"
-  mkdir -m 700 "$restore_root/data" "$restore_root/secrets"
-  cp "$backup_root/config.toml" "$restore_root/config.toml"
-  cp "$backup_root/data/metheus.sqlite3" "$restore_root/data/metheus.sqlite3"
-  chmod 600 "$restore_root/data/metheus.sqlite3"
-  cp "$backup_root/secrets/instance-id" "$restore_root/secrets/instance-id"
-  chmod 600 "$restore_root/secrets/instance-id"
-  if [ -f "$backup_root/secrets/settings-token" ]; then
-    cp "$backup_root/secrets/settings-token" "$restore_root/secrets/settings-token"
-    chmod 600 "$restore_root/secrets/settings-token"
-  fi
-  : > "$restore_root/data/daemon.lock"
-  cp -RPp "$backup_root/workspace" "$restore_root/workspace"
+  : "${backup_dir:?}" "${restore_home:?}"
+  test -f "$backup_dir/metheus.sqlite3"
+  test -f "$backup_dir/instance-id"
+  mkdir -m 700 "$restore_home"
+  for name in config.toml metheus.sqlite3 metheus.sqlite3-wal metheus.sqlite3-shm \
+    metheus.sqlite3-journal instance-id settings-token; do
+    if [ -f "$backup_dir/$name" ]; then
+      cp "$backup_dir/$name" "$restore_home/$name"
+      chmod 600 "$restore_home/$name"
+    fi
+  done
+  cp -RPp "$backup_dir/workspace" "$restore_home/workspace"
 )
 ```
 
-Edit the destination `config.toml` offline. Set `workspace = "workspace"` to use the restored copy under the new root, even if the source Workspace was external. To keep it external, place the restored copy in a new directory disjoint from the destination root and set `workspace` to that absolute path. Review the listener port, host-tool setting, and ownership. The destination service needs any provider endpoint overrides or environment-only credentials supplied separately by the operator.
+If the source used an external Workspace, set `workspace = "workspace"` in the restored `config.toml` to use the restored copy under the Daemon Home. To keep it external, copy the Workspace to a directory disjoint from the destination Daemon Home and configure its absolute path. Review the listener port, host-tool setting, and file ownership. Supply any provider endpoint overrides or environment-only credentials on the destination separately.
 
 #### Rotate the operator token
 
-Run this against the staged destination if you omitted the old token or want to replace it. Install the new token in operator clients that use it. Paired devices use their own credentials, which are stored in the instance database and on those devices.
+To replace a restored operator token before startup, run the following against the staged Daemon Home. Update operator clients to use the new token and replace any affected Scheduled Task webhook credentials. Paired devices use their own credentials.
 
 ```sh
 (
   set -eu
   umask 077
-  : "${restore_root:?}"
-  token_tmp=$(mktemp "$restore_root/secrets/.settings-token.XXXXXX")
+  : "${restore_home:?}"
+  token_tmp=$(mktemp "$restore_home/.settings-token.XXXXXX")
   trap 'rm -f "$token_tmp"' EXIT
   openssl rand -hex 32 > "$token_tmp"
-  mv -f "$token_tmp" "$restore_root/secrets/settings-token"
+  mv -f "$token_tmp" "$restore_home/settings-token"
 )
 ```
 
 ### Activate the restored deployment
 
-Before starting the destination, confirm on the source host that the process and listener are still down and that service, desktop, and manual launchers cannot restart the old deployment. For a filesystem safeguard, keep the old root offline at a new sibling path `retired_root` on the source host. Keep this retained copy protected and remove the old launch entry or root selection. The old root path now fails ordinary startup. Keep launchers disabled because they may initialize an empty path or be pointed at the retained copy.
+For a cutover, keep the source stopped from snapshot through activation. If you resumed it after the snapshot, account for later writes and stop it and disable its launchers again before activating the restore. Keep automatic startup disabled on any host retaining a copy of the old deployment.
 
-```sh
-(
-  set -eu
-  : "${source_root:?}" "${retired_root:?}"
-  test ! -e "$retired_root"
-  test ! -L "$retired_root"
-  mv "$source_root" "$retired_root"
-)
-```
+On the destination, run `metheus-agent-daemon` as the destination account or start it through that account's desktop launcher. Startup recreates the lock file. Confirm `GET /health` reports the recorded `instanceId`. Open the known Conversation and check its Message History. Check `GET /settings` using the restored operator token and send a new Conversation message to verify that the saved Provider Configuration works.
 
-Start only the destination with `metheus-agent-daemon --instance-root "$restore_root"` or through the desktop launcher for that root. Confirm `GET /health` reports the recorded `instanceId`, open the known Conversation and check its Message History, and check `GET /settings` using the chosen operator token. Exercise a Provider Configuration using its saved credential, for example by sending a new Conversation message, to verify the Daemon can decrypt and use it. The status response alone reports only that a credential is stored.
-
-For a scheduled verification, start the restored Daemon before the test task's deadline and check that the result appears exactly once in the restored Conversation. Check that the completed one-time plan is absent from `GET /bots/{id}/scheduled-tasks` and the old deployment stays down. The Daemon skips occurrences missed while offline. A per-root lock prevents concurrent access to one root. Keeping the old deployment offline prevents duplicate work from separate restored copies.
+For a scheduled verification, start the restored daemon before the test task's deadline and check that its result appears exactly once in the restored Conversation. Check that the completed one-time plan is absent from `GET /bots/{id}/scheduled-tasks` and the old deployment stays down. The daemon skips occurrences missed while offline. The local lock protects one Daemon Home. Keeping the old deployment offline prevents duplicate work across separate copies.
 
 ### Clear disposable data
 
-With the restored Daemon stopped, remove its cache and optional file logs if you no longer need them. After starting it again, check the same instance ID and Conversation, including the Scheduled Task result.
+With the restored daemon stopped, remove its cache and optional file logs if you no longer need them. After startup, check the same instance ID and Conversation, including the Scheduled Task result.
 
 ```sh
 (
   set -eu
-  : "${restore_root:?}"
-  cd "$restore_root"
-  test -f config.toml
+  : "${restore_home:?}"
+  cd "$restore_home"
+  test -f instance-id
   rm -rf ./cache ./logs
 )
 ```
 
-To exercise these commands with disposable instances and loopback providers, run this check from the repository root.
+The Linux and macOS Conversation suite exercises a stopped database copy including its WAL with disposable Daemon Homes and loopback providers. Run this check from the repository root.
 
 ```sh
 cargo test --locked -p metheus-agent-daemon --test conversation \
@@ -161,17 +141,17 @@ cargo test --locked -p metheus-agent-daemon --test conversation \
 
 ## Desktop connection
 
-Desktop release packages include the daemon executable and verified Recall model. For source builds, place the executable beside the desktop binary, add it to the desktop process's `PATH`, or set `METHEUS_AGENT_DAEMON_BIN` to its absolute path. Both launch modes use the same instance root and `config.toml`. To use another root, start the desktop executable with `--instance-root <absolute-path>`.
+Desktop release packages include the daemon executable and verified Recall model. For source builds, place the executable beside the desktop binary, add it to the desktop process's `PATH`, or set `METHEUS_AGENT_DAEMON_BIN` to its absolute path. Desktop-managed and standalone launches use the same Daemon Home for the account.
 
-Choose **Start or check local daemon** to initialize and start a fresh instance. Choose **Pair local daemon** after the desktop verifies the running daemon. A standalone daemon under the same selected root can be paired this way too. The desktop verifies a fresh challenge bound to that instance ID before attaching or requesting a pairing code. A previously paired local instance can start when Metheus opens. Use **Start the local daemon on launch** to control this preference. A launched daemon can keep working after the desktop closes.
+Choose **Start or check local daemon** to start the daemon when needed. Then choose **Pair local daemon** to connect to the verified listener, including a daemon already started from the terminal. The desktop checks `GET /health` on the configured loopback address for the `omarchy-agent-daemon` service and an `instanceId` matching `~/.metheus/instance-id` before requesting a pairing code with the local operator token. A previously paired local daemon can start when Metheus opens. Use **Start the local daemon on launch** to control this preference. A launched daemon can keep working after the desktop closes.
 
-To pair manually, enter the operator's pairing code and the selected local instance's `http://127.0.0.1` or `http://localhost` address with its configured port. Select the same instance root when starting the desktop and the standalone daemon. The desktop verifies the listener before submitting the code. For a remote instance, enter its HTTPS address and pairing code.
+To pair manually, enter the operator's pairing code and the local daemon's `http://127.0.0.1` or `http://localhost` address with the configured port. The desktop verifies the listener before submitting the code. For a remote daemon, enter its HTTPS address and pairing code.
 
-On the daemon host, set `instance_root` to the selected root and `base` to the loopback address printed by that Daemon at startup. Mint a code using the operator token from the same root.
+On the daemon host, set `base` to the loopback URL printed at startup. Mint a code using the operator token in the Daemon Home. The POSIX example uses `curl` and `jq`.
 
 ```sh
-: "${instance_root:?Set the selected Daemon Instance Root}" "${base:?Set the matching Daemon loopback URL}"
-token_file="$instance_root/secrets/settings-token"
+: "${base:?Set the Daemon loopback URL}"
+token_file="$HOME/.metheus/settings-token"
 printf 'Authorization: Bearer %s\n' "$(cat "$token_file")" |
   curl -fsS "$base/api/pairing/codes" -H @- -H 'Content-Type: application/json' \
     -d '{"name":"Work desktop"}' | jq -r .code
@@ -228,11 +208,11 @@ The first save activates its configuration when no model is current. Other creat
 
 ## Live smoke for both protocols
 
-Start the daemon as above with the official endpoints or authorized gateway overrides. In a second terminal, set `instance_root` and `base` for that instance as described under [Desktop connection](#desktop-connection). Use `curl`, `jq`, and Python 3. The helper prompts for provider keys without echo and sends them directly to loopback. The model names below can be replaced with IDs enabled for your account.
+Start the daemon as above with the official endpoints or authorized gateway overrides. In a second terminal on the daemon host, set `base` as described under [Desktop connection](#desktop-connection). Use `curl`, `jq`, and Python 3. The helper prompts for provider keys without echo and sends them directly to loopback. The model names below can be replaced with IDs enabled for your account.
 
 ```sh
-: "${instance_root:?Set the selected Daemon Instance Root}" "${base:?Set the matching Daemon loopback URL}"
-token_file="$instance_root/secrets/settings-token"
+: "${base:?Set the Daemon loopback URL}"
+token_file="$HOME/.metheus/settings-token"
 
 select_provider() {
   python3 - "$base" "$token_file" "$1" "$2" "${3:-}" <<'PY'
@@ -270,7 +250,7 @@ operator_header | curl -fsSN "$base/bots/$bot/messages" -H @- -H 'Content-Type: 
 operator_header | curl -fsS "$base/bots/$bot" -H @- | jq .
 ```
 
-Expect ordered `delta` events followed by `committed` for both replies. The follow-up should answer `amber`. Restart the daemon with the same database and key files and use the same Bot ID to read its Conversation. Send another follow-up to exercise the restored Anthropic selection. Run `select_provider openai gpt-4.1-mini` to switch back using the stored OpenAI key, or add `replace` to rotate it before the next Turn.
+Expect ordered `delta` events followed by `committed` for both replies. The follow-up should answer `amber`. Restart the daemon with the same Daemon Home and use the same Bot ID to read its Conversation. Send another follow-up to exercise the restored Anthropic selection. Run `select_provider openai gpt-4.1-mini` to switch back using the stored OpenAI key, or add `replace` to rotate it before the next Turn.
 
 ## HTTP behavior
 
@@ -351,7 +331,7 @@ The Observer uses the selected chat connection to prepare observations for settl
 
 A prepared observation becomes active when it can replace its raw sources in a model request. The Reflector condenses older active ranges and preserves newer records. Failure retains the previous active observations and uncovered originals. The daemon reserves output space using the selected model's limits and an 8,192-token fallback window for unknown aliases. Catch-up pauses only the affected request. If the full request still cannot fit by the deadline, the daemon returns `incomplete_context` before dispatch to the main model. Explicit whole-Turn retry is available when the refusal occurred before tool execution.
 
-The [rolling-summary baseline](../../docs/observational-memory-baseline.md) and [verification guide](observational-memory-verification.md) describe scripted replay, live evaluation, and threshold tuning.
+The [verification guide](observational-memory-verification.md) covers scripted replay, live evaluation, and threshold tuning. The [rolling-summary baseline](../../docs/observational-memory-baseline.md) records historical behavior.
 
 ## Public Web search
 
@@ -365,9 +345,20 @@ The `web_search` tool is available to Bots at startup. Configure Brave, Tavily, 
 }
 ```
 
-Omit a key field to keep its saved value, send `null` or an empty string to remove it, or send a new printable ASCII key to replace it. `defaultProvider` can name a provider with a saved key after the update. With no explicit selection, the daemon keeps the current saved default while its key exists and otherwise chooses the remaining provider. If both keys are saved at once with no prior default, Brave is selected.
+Omit `braveApiKey` or `tavilyApiKey` to keep its saved value, send `null` or an empty string to remove it, or supply a printable ASCII key without whitespace to replace it. An explicit `defaultProvider` must be `brave` or `tavily` and have a saved key after the update. Omit the field or send `null` to retain the current saved default while its key exists. Otherwise the daemon chooses the first provider with a saved key, in Brave then Tavily order. Invalid fields or values leave Settings unchanged.
 
-`GET /settings/web-search` and successful updates return the effective `defaultProvider` and `source`, plus `hasApiKey` and `source` for each provider under `brave` and `tavily`. A source is `saved`, `environment`, or `null` when unavailable. When the database has no saved search keys, the daemon uses `BRAVE_API_KEY` and `TAVILY_API_KEY` from its environment, with Brave as the default if both are set. Remove any old `[web_search]` section from `config.toml` before starting this version and supply those keys through the Settings API or the environment. [Brave Search API](https://api-dashboard.search.brave.com/api-reference/web/search/get) · [Tavily Search API](https://docs.tavily.com/documentation/api-reference/endpoint/search)
+`GET /settings/web-search` and successful `PUT` requests return the same status. The response reports key presence and never includes key values. A saved Brave key alone yields the following response.
+
+```json
+{
+  "defaultProvider": "brave",
+  "source": "saved",
+  "brave": {"hasApiKey": true, "source": "saved"},
+  "tavily": {"hasApiKey": false, "source": null}
+}
+```
+
+When there are no saved search keys, the daemon falls back to `BRAVE_API_KEY` and `TAVILY_API_KEY` from its environment. Status then reports `source: "environment"` for the default and each available provider. Brave is the default when both environment keys are set. With no effective keys, `defaultProvider` and all `source` fields are `null`, and both `hasApiKey` fields are `false`. [Brave Search API](https://api-dashboard.search.brave.com/api-reference/web/search/get) · [Tavily Search API](https://docs.tavily.com/documentation/api-reference/endpoint/search)
 
 Ask a Bot with a tool-capable model to search the public Web and cite its sources. Name a provider in Chat to select it, or let the tool use the current default. Each call returns up to five ranked results with source URLs and available snippets.
 
@@ -375,9 +366,9 @@ The daemon sends the selected search provider the query after **Automatic review
 
 ## Daemon-host tools
 
-Set `host_tools_enabled = true` in `config.toml` and restart to enable `read`, `edit`, `write`, and `shell` on the daemon host. All Bots share the instance's Workspace. Use `workspace = "workspace"` for the default directory, or specify an existing absolute directory disjoint from the instance root. Every Bot, Conversation, attachment, and message request requires an operator or paired-device `Authorization: Bearer <token>` header. The daemon returns `401 conversation_unauthorized` before admitting unauthorized work.
+Set `host_tools_enabled = true` in `config.toml` and restart to enable `read`, `edit`, `write`, and `shell` on the daemon host. All Bots share the Agent Workspace. Use `workspace = "workspace"` for the default directory, or specify an existing absolute directory disjoint from the Daemon Home. Every Bot, Conversation, attachment, and message request requires an operator or paired-device `Authorization: Bearer <token>` header. The daemon returns `401 conversation_unauthorized` before admitting unauthorized work.
 
-Describe the file or directory in Chat. **Settings → Bot → Permissions** saves the approval mode and the **Always ask** and **Allow without asking** rules for this Daemon. New instances use **Automatic review**. A separate request to the configured model checks each proposed call against the user's request and the saved rules. An unmatched `read` can proceed. Other unmatched calls, conflicting rules, and inconclusive reviews ask for approval in the originating Conversation. Any paired client can answer once, and the decision and reason appear in Conversation activity. **Run all** lets authenticated Daemon-host calls proceed under the same Workspace and OS checks.
+Describe the file or directory in Chat. **Settings → Bot → Permissions** saves the approval mode and the **Always ask** and **Allow without asking** rules for this Daemon. New Daemon Homes use **Automatic review**. A separate request to the configured model checks each proposed call against the user's request and the saved rules. An unmatched `read` can proceed. Other unmatched calls, conflicting rules, and inconclusive reviews ask for approval in the originating Conversation. Any paired client can answer once, and the decision and reason appear in Conversation activity. **Run all** lets authenticated Daemon-host calls proceed under the same Workspace and OS checks.
 
 `read` returns UTF-8 text or a supported PNG, JPEG, GIF, or WebP image. Images are sent to the selected model when its provider and model support image input. `edit` applies the requested replacements together. `write` creates a file or replaces a text version observed by the calling Agent during the current daemon run. If the file changes after observation, read it again before replacing it. File tools resolve paths within the configured workspace.
 
@@ -387,7 +378,7 @@ Run `cargo test --locked -j 3 --test conversation host_tools` from `apps/agent-d
 
 ## Connect Apps
 
-Use **Settings → Connect Apps** to add a Custom MCP with a Streamable HTTP endpoint reachable from the Agent Daemon. If the endpoint requires a bearer token, enter it in Settings. The Daemon saves it in SQLite under the same filesystem permissions as provider credentials. A different endpoint or account requires its own authorization. Open the app detail to discover tools and choose one permission mode for the app. All Bots on the instance can use the connection. In Chat, name the app and, if applicable, its account.
+Use **Settings → Connect Apps** to add a Custom MCP with a Streamable HTTP endpoint reachable from the Agent Daemon. If the endpoint requires a bearer token, enter it in Settings. The Daemon saves it in SQLite under the same filesystem permissions as provider credentials. A different endpoint or account requires its own authorization. Open the app detail to discover tools and choose one permission mode for the app. All Bots on the daemon can use the connection. In Chat, name the app and, if applicable, its account.
 
 Connect Apps shows the official catalog with links to each provider’s MCP documentation. Official OAuth connections remain unavailable by default pending approved real-account validation for each provider and callback path. Use a Custom MCP to configure an active connection.
 
@@ -404,7 +395,7 @@ When no saved rule matches, automatic review allows an MCP call that clearly fit
 
 ### Official MCP OAuth validation settings
 
-Approved validation deployments can specify client registration in the Daemon Instance Root’s `config.toml`. The `mcp_oauth.apps` table is keyed by the catalog’s `serviceId`. Configure only the services under validation, then restart the Daemon. Include the provider-issued account ID and any applicable workspace ID in validation before enabling a connection path. [Phase-one validation](https://github.com/x-metheus/metheus/issues/67)
+Approved validation deployments can specify client registration in the Daemon Home’s `config.toml`. The `mcp_oauth.apps` table is keyed by the catalog’s `serviceId`. Configure only the services under validation, then restart the Daemon. Include the provider-issued account ID and any applicable workspace ID in validation before enabling a connection path. [Phase-one validation](https://github.com/x-metheus/metheus/issues/67)
 
 | Service ID | Registration for validation | Provider setup |
 | --- | --- | --- |
@@ -506,13 +497,21 @@ OpenAI Chat Completions and Anthropic Messages accept text attachments as text p
 Use a disposable daemon database, an authorized credential, and a vision-capable model that supports streaming on the selected endpoint. For an authorized Chat Completions gateway, set `OPENAI_BASE_URL` to its API root and select its vision-capable model ID in Settings or through `METHEUS_AGENT_MODEL`. Start a fresh Bot as in the smoke test above. Put a neutral text sample that says `Calibration sample: cobalt.` in `sample.txt` and prepare a static red PNG named `pixel.png` within the stated limits. Run this with `curl` and `jq`.
 
 ```sh
-jq -n --rawfile note sample.txt --arg image "$(base64 -w0 pixel.png)" '{
-  text: "Which calibration sample does the text name, and what color is the PNG?",
-  attachments: [
-    {type:"inline",name:"sample.txt",mediaType:"text/plain",content:$note},
-    {type:"inline",name:"pixel.png",mediaType:"image/png",content:$image}
-  ]
-}' | curl -fsSN "$base/bots/$bot/messages" -H 'Content-Type: application/json' --data-binary @-
+(
+  set -eu
+  attachment_request=$(mktemp)
+  trap 'rm -f "$attachment_request"' EXIT
+  base64 < pixel.png | tr -d '\r\n' |
+    jq -Rs --rawfile note sample.txt '{
+      text: "Which calibration sample does the text name, and what color is the PNG?",
+      attachments: [
+        {type:"inline",name:"sample.txt",mediaType:"text/plain",content:$note},
+        {type:"inline",name:"pixel.png",mediaType:"image/png",content:.}
+      ]
+    }' > "$attachment_request"
+  operator_header | curl -fsSN "$base/bots/$bot/messages" -H @- \
+    -H 'Content-Type: application/json' --data-binary @"$attachment_request"
+)
 ```
 
 Expect a committed reply identifying cobalt and red and a Conversation with both attachment IDs on the submitted message.
@@ -539,7 +538,7 @@ recall_manifest="$PWD/recall-model.sha256"
 (cd "$recall_dir" && sha256sum -c "$recall_manifest")
 ```
 
-The daemon first uses `METHEUS_AGENT_RECALL_MODEL_DIR`, when set, then the model included with the desktop or standalone executable. Operators can override the bundled directory with `METHEUS_AGENT_RECALL_BUNDLE_DIR`. For a deployment without bundled assets, set `METHEUS_AGENT_RECALL_DOWNLOAD=1` to download in the background to `cache/recall-model` under the instance root. Desktop-managed startup enables this fallback by default. The daemon verifies the five files against [recall-model.sha256](recall-model.sha256), loads them through Rig FastEmbed, and runs a CPU inference check. It publishes a new cache after the checks pass. Use `--verify-recall-model /path/to/recall-model` for an offline check without starting the daemon. To override the download source, set `METHEUS_AGENT_RECALL_MODEL_SOURCE`.
+The daemon first uses `METHEUS_AGENT_RECALL_MODEL_DIR`, when set, then the model included with the desktop or standalone executable. Operators can override the bundled directory with `METHEUS_AGENT_RECALL_BUNDLE_DIR`. For a deployment without bundled assets, set `METHEUS_AGENT_RECALL_DOWNLOAD=1` to download in the background to `cache/recall-model` under the Daemon Home. Desktop-managed startup enables this fallback by default. The daemon verifies the five files against [recall-model.sha256](recall-model.sha256), loads them through Rig FastEmbed, and runs a CPU inference check. It publishes a new cache after the checks pass. Use `--verify-recall-model /path/to/recall-model` for an offline check without starting the daemon. To override the download source, set `METHEUS_AGENT_RECALL_MODEL_SOURCE`.
 
 `GET /recall/status` reports `loading`, `ready`, or `unavailable` with a reason. Chat remains available during preparation and failure. Reasons include `not_configured`, `model_missing`, `model_unreadable`, `download_failed`, `verification_failed`, and `initialization_failed`. To retry a failed download, restore access and restart the daemon. For a rejected existing directory, replace the files with verified copies before restarting. A failed download never publishes an incomplete model directory.
 
@@ -578,4 +577,4 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked
 ```
 
-Integration tests launch the actual daemon binary with temporary SQLite databases and scripted loopback OpenAI Chat Completions, Anthropic Messages, and custom OpenAI Responses endpoints. The tests use fixture credentials. Run `cargo test --locked --test conversation provider_settings` for the custom Provider Settings scenarios.
+Integration tests launch the actual daemon binary with temporary Daemon Homes and scripted loopback OpenAI Chat Completions, Anthropic Messages, and custom OpenAI Responses endpoints. The tests use fixture credentials. Run `cargo test --locked --test conversation provider_settings` for the custom Provider Settings scenarios.

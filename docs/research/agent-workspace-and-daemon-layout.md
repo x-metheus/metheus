@@ -1,5 +1,7 @@
 # Agent Workspace and Daemon storage
 
+> **Historical research.** The path, startup, and credential findings describe an earlier revision. See [ADR 0021](../agents/adr/0021-simplify-daemon-home-and-startup.md) and the [Daemon Home specification](../specs/daemon-directory-layout.md) for the current contract.
+
 Research note for design discussion. Current behavior below comes from the working tree based on `66fa7cb`, including the in-progress glossary, spec, and ADR 0018. The options are proposals. The [glossary](../../GLOSSARY.md) calls Agent Workspace the Daemon-host root for Agent file operations. [Accepted ADR 0017](../agents/adr/0017-rig-agent-daemon.md) assigns durable Conversation and execution state to the Daemon. The [proposed spec](../specs/mcp-and-cross-device-execution.md) and [proposed ADR 0018](../agents/adr/0018-route-tools-through-agent-daemon.md) add operation-specific routing, remove the Chat directory picker, and rename `OMARCHY_AGENT_WORK_DIR` directly to `METHEUS_AGENT_WORKSPACE`.
 
 ## What Agent Workspace means today
