@@ -5,16 +5,117 @@ use serde_json::json;
 use tokio::time::timeout;
 
 use super::{
-    BOOTSTRAP_KEY, DEADLINE, Daemon, MODEL, ObserverReplies, Provider, ProviderCall, ReplyStream,
-    bot_id, chat_reply, http_client, recall_status, transcript,
+    BOOTSTRAP_KEY, CHAT_PATH, DEADLINE, Daemon, MODEL, ObserverReplies, Provider, ProviderCall,
+    ReplyStream, bot_id, chat_reply, http_client, put_settings, recall_status, transcript,
 };
 
 const CATALOG_ID: &str = "BUD-917-X";
+
+#[tokio::test]
+async fn an_oversized_active_turn_fails_before_dispatch() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let daemon = Daemon::start(
+        &directory.path().join("daemon/data/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
+    let bot = daemon.create(&client).await;
+    let input = "active context ".repeat(2_000).trim_end().to_owned();
+    let bot = bot_id(&bot);
+    let response = daemon.send(&client, bot, &input).await;
+    let mut stream = ReplyStream::new(response);
+    tokio::select! {
+        error = stream.expect("error") => assert_eq!(error["code"], "incomplete_context"),
+        _ = provider.next() => panic!("an oversized active Turn must not reach the provider"),
+    }
+    let history = daemon.read(&client, bot).await;
+    let source = &history["messages"][0]["id"];
+    let mut follow_up = ReplyStream::new(daemon.send(&client, bot, "Hello").await);
+    let chat = tokio::select! {
+        call = provider.next() => call,
+        error = follow_up.expect("error") => panic!("independent input was refused: {error}"),
+    };
+    chat.assert_messages(&[("user", "Hello")]);
+    chat_reply(chat, &mut follow_up, "Hi").await;
+    put_settings(
+        &client,
+        &daemon,
+        json!({"provider": "openai", "model": "gpt-4.1-mini", "apiKey": BOOTSTRAP_KEY}),
+        reqwest::StatusCode::OK,
+    )
+    .await;
+    let retry = client
+        .post(format!("{}/bots/{bot}/work/{source}/retry", daemon.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(retry.status(), reqwest::StatusCode::ACCEPTED);
+    let call = provider.next().await;
+    call.assert_request(CHAT_PATH, "gpt-4.1-mini", BOOTSTRAP_KEY);
+    let messages = call.chat_messages();
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|message| message["content"].as_str() == Some(input.as_str()))
+            .count(),
+        1
+    );
+    assert!(call.last_message()["content"].as_str() == Some(input.as_str()));
+    call.text("Accepted after switching models").await;
+    call.finish().await;
+    daemon.stop().await;
+}
 
 fn system_prompt(call: &ProviderCall) -> &str {
     call.body["messages"][0]["content"][0]["text"]
         .as_str()
         .expect("Chat Completions system text block")
+}
+
+#[tokio::test]
+async fn dense_tool_result_is_refused_without_replaying_a_completed_write() {
+    use super::host_tools::{latest_result, start, tool};
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let (daemon, workspace) = start(directory.path(), &provider).await;
+    std::fs::write(workspace.join("dense.txt"), "🫠".repeat(4_000)).unwrap();
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let bot = bot_id(&bot);
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, bot, "Write note.txt, then read dense.txt.")
+            .await,
+    );
+    tool(
+        provider.next().await,
+        1,
+        "write",
+        json!({"path":"note.txt", "content":"saved"}),
+    )
+    .await;
+    let chat = provider.next().await;
+    assert!(latest_result(&chat).contains("note.txt"));
+    tool(chat, 2, "read", json!({"path":"dense.txt"})).await;
+    tokio::select! {
+        error = stream.expect("error") => assert_eq!(error["code"], "incomplete_context"),
+        _ = provider.next() => panic!("dense tool output must not reach the provider"),
+    }
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("note.txt")).unwrap(),
+        "saved"
+    );
+    let history = daemon.read(&client, bot).await;
+    let source = &history["messages"][0]["id"];
+    let retry = client
+        .post(format!("{}/bots/{bot}/work/{source}/retry", daemon.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(retry.status(), reqwest::StatusCode::CONFLICT);
+    daemon.stop().await;
 }
 
 async fn observation_and_chat(provider: &mut Provider) -> (ProviderCall, ProviderCall) {
@@ -50,11 +151,145 @@ async fn record_catalog(
 ) -> String {
     let text = format!(
         "Original catalog label {label}. {}",
-        "sample notes ".repeat(780)
+        "sample notes ".repeat(240)
     );
     let mut stream = ReplyStream::new(daemon.send(client, bot, &text).await);
     chat_reply(provider.next().await, &mut stream, "Catalog label saved").await;
     text
+}
+
+#[tokio::test]
+async fn a_legacy_summary_keeps_its_coverage_after_upgrade() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let client = http_client();
+    let daemon = Daemon::start(&db, &provider).await;
+    let created = daemon.create(&client).await;
+    let bot = bot_id(&created);
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, "Notebook marker D-122").await);
+    chat_reply(provider.next().await, &mut stream, "Notebook stored").await;
+    let original = daemon.read(&client, bot).await;
+    daemon.stop().await;
+    {
+        let fixture = rusqlite::Connection::open(&db).unwrap();
+        let through = original["messages"][1]["id"].as_i64().unwrap();
+        fixture
+            .execute(
+                "INSERT INTO observations SELECT id, ?1, 'Legacy notebook decision' FROM bots",
+                [through],
+            )
+            .unwrap();
+    }
+    let daemon = Daemon::start(&db, &provider).await;
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, "Continue").await);
+    let chat = provider.next().await;
+    assert!(system_prompt(&chat).contains("Legacy notebook decision"));
+    chat.assert_messages(&[("user", "Continue")]);
+    chat_reply(chat, &mut stream, "Ready").await;
+    let history = daemon.read(&client, bot).await;
+    assert_eq!(history["messages"][0], original["messages"][0]);
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn reflection_replaces_its_prefix_and_keeps_newer_observations() {
+    let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let client = http_client();
+    let mut command = Daemon::command(&db, &provider);
+    command
+        .env("OMARCHY_AGENT_MODEL", MODEL)
+        .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
+        .env("OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS", "250")
+        .env("OMARCHY_AGENT_REFLECTION_OBSERVATION_TOKENS", "250");
+    let daemon = Daemon::launch(command).await;
+    let created = daemon.create(&client).await;
+    let bot = bot_id(&created);
+    let mut reflector = None;
+    let mut started_reflection = false;
+    let mut observed = 0;
+    let mut saw_reflection = false;
+    for index in 0..10 {
+        let text = format!("Notebook {index}. {}", "sample ".repeat(90));
+        let mut reply = ReplyStream::new(daemon.send(&client, bot, &text).await);
+        loop {
+            let call = provider.next().await;
+            if call.is_observation() {
+                observed += 1;
+                call.text(&format!("Observation {observed}. {}", "detail ".repeat(27)))
+                    .await;
+                call.finish().await;
+            } else if system_prompt(&call)
+                .starts_with("Condense historical Conversation observations")
+            {
+                if !started_reflection {
+                    started_reflection = true;
+                    let source = call.chat_messages().last().unwrap()["content"]
+                        .as_str()
+                        .unwrap();
+                    assert!(source.contains("Observation 1."));
+                    assert!(source.contains("Observation 2."));
+                    reflector = Some((call, observed));
+                } else {
+                    call.finish().await;
+                }
+            } else {
+                let system = system_prompt(&call);
+                if system.contains("Reflected notebooks one and two") {
+                    assert!(!system.contains("Observation 1."));
+                    assert!(!system.contains("Observation 2."));
+                    assert!(system.contains("Observation 3."));
+                    saw_reflection = true;
+                }
+                chat_reply(call, &mut reply, "Notebook recorded").await;
+                break;
+            }
+        }
+        if let Some((held, at)) = reflector.take() {
+            if observed > at {
+                held.text("Reflected notebooks one and two").await;
+                held.finish().await;
+            } else {
+                reflector = Some((held, at));
+            }
+        }
+        if saw_reflection {
+            break;
+        }
+    }
+    assert!(
+        saw_reflection,
+        "the reflection and its newer tail reach the provider"
+    );
+    daemon.stop().await;
+    let daemon = start_memory_daemon(&db, &provider).await;
+    let mut reply = ReplyStream::new(daemon.send(&client, bot, "Read the notebook.").await);
+    let chat = loop {
+        let call = provider.next().await;
+        if call.frames.is_closed() {
+            continue;
+        }
+        if call.is_observation() || call.is_reflection() {
+            call.finish().await;
+        } else {
+            break call;
+        }
+    };
+    assert!(system_prompt(&chat).contains("Reflected notebooks one and two"));
+    assert!(system_prompt(&chat).contains("Observation 3."));
+    chat_reply(chat, &mut reply, "Ready").await;
+    daemon.stop().await;
+}
+
+async fn start_memory_daemon(db: &std::path::Path, provider: &Provider) -> Daemon {
+    let mut command = Daemon::command(db, provider);
+    command
+        .env("OMARCHY_AGENT_MODEL", MODEL)
+        .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
+        .env("OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS", "1450");
+    Daemon::launch(command).await
 }
 
 async fn request_with_summary(
@@ -70,7 +305,8 @@ async fn request_with_summary(
             let chat = provider.next().await;
             assert!(
                 !chat.is_observation(),
-                "a pending observation is single-flight per Bot"
+                "unexpected second observation before activation: {:?}",
+                chat.chat_messages()
             );
             if system_prompt(&chat).contains(summary) {
                 return (stream, chat);
@@ -100,7 +336,7 @@ async fn observe_committed_prefix(recall_model: Option<OsString>) {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("daemon/data/metheus.sqlite3");
     let client = http_client();
-    let daemon = Daemon::start(&db, &provider).await;
+    let daemon = start_memory_daemon(&db, &provider).await;
     let bot = daemon.create(&client).await;
     let bot = bot_id(&bot);
     let oldest = record_catalog(&daemon, &client, &mut provider, bot, CATALOG_ID).await;
@@ -119,13 +355,19 @@ async fn observe_committed_prefix(recall_model: Option<OsString>) {
         ),
     );
     assert!(!observed.contains(recent));
-    chat.assert_messages(&[("user", recent)]);
+    chat.assert_messages(&[
+        ("user", &oldest),
+        ("assistant", "Catalog label saved"),
+        ("user", recent),
+    ]);
     chat_reply(chat, &mut stream, "Envelope saved").await;
 
     let during = "Check the envelope again";
     let mut stream = ReplyStream::new(daemon.send(&client, bot, during).await);
     let chat = provider.next().await;
     chat.assert_messages(&[
+        ("user", &oldest),
+        ("assistant", "Catalog label saved"),
         ("user", recent),
         ("assistant", "Envelope saved"),
         ("user", during),
@@ -137,7 +379,7 @@ async fn observe_committed_prefix(recall_model: Option<OsString>) {
     observation.finish().await;
     let (mut stream, chat) =
         request_with_summary(&daemon, &client, &mut provider, bot, summary).await;
-    assert!(system_prompt(&chat).contains(&format!("through committed message {through}.")));
+    assert!(system_prompt(&chat).contains(&format!("through committed message {through} (")));
     let request = chat.body["messages"].to_string();
     assert!(request.contains(recent));
     assert!(request.contains("Envelope saved"));
@@ -171,14 +413,14 @@ async fn observe_committed_prefix(recall_model: Option<OsString>) {
         recall_status(&client, &daemon, "ready").await;
         daemon
     } else {
-        Daemon::start(&db, &provider).await
+        start_memory_daemon(&db, &provider).await
     };
     assert_eq!(daemon.read(&client, bot).await, displayed);
     let query = format!("Find original catalog label {CATALOG_ID}");
     let mut stream = ReplyStream::new(daemon.send(&client, bot, &query).await);
     let chat = provider.next().await;
     assert!(system_prompt(&chat).contains(summary));
-    assert!(system_prompt(&chat).contains(&format!("through committed message {through}.")));
+    assert!(system_prompt(&chat).contains(&format!("through committed message {through} (")));
     assert!(
         chat.chat_messages()
             .iter()
@@ -213,7 +455,11 @@ async fn bots_observe_independently_and_chat_continues_after_a_failed_observatio
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let daemon = Daemon::start(&directory.path().join("daemon/data/metheus.sqlite3"), &provider).await;
+    let daemon = start_memory_daemon(
+        &directory.path().join("daemon/data/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
     let first = daemon.create(&client).await;
     let second = daemon.create(&client).await;
     let first = bot_id(&first);
@@ -267,7 +513,7 @@ async fn bots_observe_independently_and_chat_continues_after_a_failed_observatio
             };
             let request = chat.body["messages"].to_string();
             assert!(request.contains("Opal tray labeled"));
-            assert!(!request.contains("opal-517-A"));
+            assert!(request.contains("opal-517-A"));
             assert!(!request.contains(partial));
             assert!(!request.contains(second_summary));
             chat_reply(chat, &mut stream, "Opal checked").await;
@@ -278,7 +524,7 @@ async fn bots_observe_independently_and_chat_continues_after_a_failed_observatio
     })
     .await
     .expect("a later chat request can retry the failed observation");
-    assert_eq!(transcript_sent_to_observer(&retry), first_input);
+    assert!(transcript_sent_to_observer(&retry).starts_with(&first_input));
     let first_summary = "Historical opal catalog";
     retry.text(first_summary).await;
     retry.finish().await;
@@ -292,39 +538,100 @@ async fn bots_observe_independently_and_chat_continues_after_a_failed_observatio
 }
 
 #[tokio::test]
+async fn a_waiting_observation_does_not_block_another_bot() {
+    let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let client = http_client();
+    let daemon = start_memory_daemon(&db, &provider).await;
+    let first = daemon.create(&client).await;
+    let second = daemon.create(&client).await;
+    let first = bot_id(&first);
+    let second = bot_id(&second);
+    record_catalog(&daemon, &client, &mut provider, first, CATALOG_ID).await;
+    let mut stream = ReplyStream::new(daemon.send(&client, first, "Confirm the label").await);
+    let (observer, chat) = observation_and_chat(&mut provider).await;
+    chat_reply(chat, &mut stream, "Label confirmed").await;
+
+    let pending_text = "More background for the catalog. ".repeat(99);
+    let mut pending = ReplyStream::new(daemon.send(&client, first, &pending_text).await);
+    let mut other = ReplyStream::new(daemon.send(&client, second, "Independent request").await);
+    let chat = tokio::select! {
+        call = provider.next() => call,
+        error = pending.expect("error") => panic!("the first Bot was refused before the independent request: {error}"),
+    };
+    chat.assert_messages(&[("user", "Independent request")]);
+    chat_reply(chat, &mut other, "Independent reply").await;
+    assert_eq!(
+        timeout(std::time::Duration::from_secs(2), pending.expect("error"))
+            .await
+            .expect("the held request settles at its deadline without another Turn")["code"],
+        "incomplete_context"
+    );
+
+    let mut pending = ReplyStream::new(daemon.send(&client, first, &pending_text).await);
+    observer.text("The historical catalog was confirmed.").await;
+    observer.finish().await;
+    let chat = provider.next().await;
+    assert!(
+        chat.last_message()["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("More background")
+    );
+    assert!(system_prompt(&chat).contains("The historical catalog was confirmed."));
+    chat_reply(chat, &mut pending, "Catalog reply").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn observation_stops_before_interrupted_work_after_restart() {
     const INTERRUPTED: &str = "Check the unfinished swatch";
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("daemon/data/metheus.sqlite3");
     let client = http_client();
-    let daemon = Daemon::start(&db, &provider).await;
+    let daemon = start_memory_daemon(&db, &provider).await;
     let bot = daemon.create(&client).await;
     let bot = bot_id(&bot);
     let oldest = record_catalog(&daemon, &client, &mut provider, bot, CATALOG_ID).await;
 
     let interrupted = daemon.send(&client, bot, INTERRUPTED).await;
     let (observation, chat) = observation_and_chat(&mut provider).await;
-    chat.assert_messages(&[("user", INTERRUPTED)]);
+    chat.assert_messages(&[
+        ("user", &oldest),
+        ("assistant", "Catalog label saved"),
+        ("user", INTERRUPTED),
+    ]);
     daemon.stop().await;
     drop((interrupted, observation, chat));
 
-    let daemon = Daemon::start(&db, &provider).await;
-    let later = format!("Later catalog label G7.{}", " sample notes".repeat(780));
+    let daemon = start_memory_daemon(&db, &provider).await;
+    let later = "Later catalog label G7.".to_owned();
     let mut stream = ReplyStream::new(daemon.send(&client, bot, &later).await);
     let (observation, chat) = observation_and_chat(&mut provider).await;
-    chat.assert_messages(&[("user", &later)]);
+    chat.assert_messages(&[
+        ("user", &oldest),
+        ("assistant", "Catalog label saved"),
+        ("user", &later),
+    ]);
     chat_reply(chat, &mut stream, "G7 recorded").await;
     daemon.stop().await;
     drop(observation);
 
-    let daemon = Daemon::start(&db, &provider).await;
+    let daemon = start_memory_daemon(&db, &provider).await;
     let history = daemon.read(&client, bot).await;
     assert_eq!(history["messages"][2]["text"], INTERRUPTED);
     let recent = "Check the current catalog";
     let mut stream = ReplyStream::new(daemon.send(&client, bot, recent).await);
     let (observation, chat) = observation_and_chat(&mut provider).await;
-    chat.assert_messages(&[("user", recent)]);
+    chat.assert_messages(&[
+        ("user", &oldest),
+        ("assistant", "Catalog label saved"),
+        ("user", &later),
+        ("assistant", "G7 recorded"),
+        ("user", recent),
+    ]);
     let input = transcript_sent_to_observer(&observation);
     assert!(input.contains(&oldest));
     assert!(input.contains("Catalog label saved"));
@@ -338,7 +645,40 @@ async fn observation_stops_before_interrupted_work_after_restart() {
     let (mut stream, chat) =
         request_with_summary(&daemon, &client, &mut provider, bot, summary).await;
     let through = &history["messages"][1]["id"];
-    assert!(system_prompt(&chat).contains(&format!("through committed message {through}.")));
+    assert!(system_prompt(&chat).contains(&format!("through committed message {through} (")));
+    chat_reply(chat, &mut stream, "Ready").await;
+
+    let notes = format!("Settled notes after the gap. {}", "catalog ".repeat(375));
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, &notes).await);
+    chat_reply(provider.next().await, &mut stream, "Notes saved").await;
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, "Check settled notes").await);
+    let (observation, chat) = observation_and_chat(&mut provider).await;
+    let input = transcript_sent_to_observer(&observation);
+    assert!(input.contains(notes.trim_end()));
+    assert!(input.contains(&later));
+    assert!(!input.contains(INTERRUPTED));
+    assert!(!input.contains(CATALOG_ID));
+    chat_reply(chat, &mut stream, "Checked settled notes").await;
+    observation
+        .text("Historical notes after the interrupted work")
+        .await;
+    observation.finish().await;
+    let (mut stream, chat) = request_with_summary(
+        &daemon,
+        &client,
+        &mut provider,
+        bot,
+        "Historical notes after the interrupted work",
+    )
+    .await;
+    let gap = &history["messages"][2]["id"];
+    assert!(system_prompt(&chat).contains(&format!("(after {gap})")));
+    assert!(!chat.body["messages"].to_string().contains(INTERRUPTED));
+    assert!(
+        !chat.body["messages"]
+            .to_string()
+            .contains("Settled notes after the gap.")
+    );
     chat_reply(chat, &mut stream, "Ready").await;
     daemon.stop().await;
 }
@@ -349,7 +689,7 @@ async fn deleting_bots_cancels_pending_observation_and_removes_saved_observation
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("daemon/data/metheus.sqlite3");
     let client = http_client();
-    let daemon = Daemon::start(&db, &provider).await;
+    let daemon = start_memory_daemon(&db, &provider).await;
     let saved = daemon.create(&client).await;
     let saved = bot_id(&saved);
     let pending = daemon.create(&client).await;
@@ -393,7 +733,9 @@ async fn deleting_bots_cancels_pending_observation_and_removes_saved_observation
 
     let fixture = rusqlite::Connection::open(&db).unwrap();
     let count: i64 = fixture
-        .query_row("SELECT count(*) FROM observations", [], |row| row.get(0))
+        .query_row("SELECT count(*) FROM memory_observations", [], |row| {
+            row.get(0)
+        })
         .unwrap();
     assert_eq!(count, 0, "both Bots' derived data was removed");
 }

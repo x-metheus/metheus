@@ -1,0 +1,164 @@
+# Verify Observational Memory sizing
+
+Run the same workloads against the rolling-summary daemon and the candidate daemon. Gate on request coverage, model fit, tool pairing, Bot isolation, and Message History. Use the live mode to measure whether the candidate preserves decisions and exact details. [Sizing ticket](https://github.com/x-metheus/metheus/issues/88) · [Memory requirements](https://github.com/x-metheus/metheus/issues/83)
+
+## Offline replay
+
+Use Python 3.10 or newer and the daemon binaries you want to compare. Build each revision with the repository's pinned Rust toolchain. From the candidate checkout, run the **same runner** against both binaries. The runner starts a new daemon with a disposable instance root and a scripted loopback Chat Completions endpoint for every workload and sample. No credentials or Recall assets are required for this mode.
+
+```sh
+cargo build --locked -p metheus-agent-daemon
+candidate_bin="$PWD/target/debug/metheus-agent-daemon"
+candidate_rev=$(git rev-parse HEAD)
+
+# Pick a fresh path for the baseline worktree and report directory.
+git worktree add --detach /tmp/metheus-memory-baseline 36571c9
+(cd /tmp/metheus-memory-baseline && cargo build --locked -p metheus-agent-daemon)
+baseline_bin=/tmp/metheus-memory-baseline/target/debug/metheus-agent-daemon
+out=$(mktemp -d)
+
+python3 tools/memory-eval/evaluate.py run \
+  --daemon "$baseline_bin" --revision 36571c9 --out "$out/baseline.json"
+python3 tools/memory-eval/evaluate.py run \
+  --daemon "$candidate_bin" --revision "$candidate_rev" --out "$out/current.json"
+python3 tools/memory-eval/evaluate.py compare "$out/baseline.json" "$out/current.json"
+```
+
+Use `.exe` on Windows. If a build uses `CARGO_TARGET_DIR`, point `--daemon` at the resulting binary and keep the baseline and candidate binaries at distinct paths. Run with `--case small-text` or repeat `--case` to select workloads. `--samples` repeats each workload with a fresh database. Exit `0` means every selected check passed, exit `1` means the report contains gate failures, and exit `2` means setup or execution failed. The rolling-summary run can exit `1` and still produce the baseline report. `compare` checks the fixture and runner hashes, models, workload parameters, provider, sample count, cache condition, and prices. It prints matching runs side by side and returns the candidate's gate status. Use new output paths for every run.
+
+Run the native Conversation tests alongside the replay. They cover durable source and delivery boundaries, failed work, restart, and concurrent operations in more detail than the serial evaluation workload.
+
+```sh
+cargo test --locked -p metheus-agent-daemon --test conversation observational_memory
+```
+
+## Workloads and expectations
+
+The [workload file](../../tools/memory-eval/workloads.json) defines the shared scenario and the model, input ceiling, and load for each case. The scripted alias exercises the unknown-model fallback with an 8,192-token ceiling. The catalog entry for `gpt-4.1-mini` exercises the large-window path. These ceiling values are inputs to the runner's independent wire check. The daemon applies its own estimate and reply headroom.
+
+| Workload | Request behavior |
+| --- | --- |
+| `small-text` | Fourteen ledger pages add history while the scripted Observer takes an extra 40 ms for each call. Subsequent requests must keep all settled sources represented during observation lag. |
+| `large-text` | Thirty-two larger ledger pages provide material for repeated observation and reflection across Turns. Verify that the report records those calls when running a policy intended to trigger them. |
+| `long-tool-chain` | Sixteen large ledger pages precede twelve sequential reads from the disposable Workspace. All twelve results must arrive intact and paired with their calls. Use this workload for the 60k and 80k raw threshold trials. |
+| `oversized-tool` | One read yields about 50 KiB of text. The 8,192-token alias must return `incomplete_context` before forwarding that result. |
+| `smaller-model-switch` | Build history on the catalog model and switch to the 8,192-token alias before the first probe. The same sources and answers are expected. |
+
+Every case seeds a second Bot with the sentinel `VEIL-915-X`. No evaluation Bot request may contain that sentinel. For offline coverage, each submitted user message and scripted assistant reply carries a distinct source marker. The scripted Observer and Reflector copy the markers from their inputs. A main request must include each earlier settled marker exactly once in raw history or Observational Memory and must contain the current user marker exactly once. The runner matches advertised observation ranges to committed IDs from `GET /bots/{id}`. It also checks original authored text, tool-call and result IDs, and the request size ceiling. The scripted model measures representation. Live probes measure answer quality separately.
+
+The four live probes expect the decision **hold**, the case-sensitive ID **VXQ-749-K**, the corrected route **violet**, and the original sentence **The beacon chirped twice before Nacre reset the dial.** The correction must supersede **amber**. For the verbatim probe, a current-Turn `recall` tool result must contain the expected sentence and the Bot must quote it correctly. The oversized-result case ends at the context error and has no answer probes.
+
+## Opt-in live replay
+
+Use an authorized HTTPS Chat Completions endpoint and models that support tools and non-streaming completions. Choose model IDs and model window ceilings that match the gateway and the daemon's catalog. To exercise the daemon's small-window fallback live, use a real gateway model alias that the daemon treats as an unknown model. An override to `--input-budget` changes the evaluator's check and leaves the daemon's model limits governed by its model specification.
+
+Make the verified [Recall assets](README.md#offline-provision) available locally so the runner can wait for `/recall/status` to report `ready`. Set `METHEUS_MEMORY_EVAL_OPENAI_API_KEY` via the approved credential environment. Set `METHEUS_MEMORY_EVAL_OPENAI_BASE_URL` to the provider API root, including `/v1` where required. The daemon receives a synthetic credential for the loopback model endpoint. The runner uses the real credential for the configured HTTPS endpoint.
+
+```sh
+export METHEUS_MEMORY_EVAL_OPENAI_BASE_URL=https://api.openai.com/v1
+# Set model to an available model ID and input_budget to its ceiling.
+: "${model:?}" "${input_budget:?}" "${recall_dir:?}"
+python3 tools/memory-eval/evaluate.py run --mode live --case large-text \
+  --daemon "$candidate_bin" --revision "$candidate_rev" \
+  --model "$model" --input-budget "$input_budget" --recall-model "$recall_dir" \
+  --cache-condition cold --samples 1 --out "$out/current-live-cold.json"
+```
+
+Run the baseline with the same options and substitute its binary, revision, and output file. For `smaller-model-switch`, pass `--switch-model` and `--switch-input-budget` together to select the second model. For `small-text` and `oversized-tool`, pass the gateway's small model or alias as `--model` with the corresponding `--input-budget`.
+
+The upstream proxy buffers replies and emits them as daemon-compatible stream frames. Compare end-to-end Turn and full provider response latency with the same proxy configuration. For ordinary live Turns the proxy allows only current-Bot Recall. During a scripted tool sequence it asks the provider to call the named fixture tool, then supplies the fixture's arguments. This keeps paths, results, and tool-call IDs consistent across policies while measuring the real provider calls.
+
+## Sweep one threshold at a time
+
+`--message-tokens` sets `OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS` in the launched daemon. `--reflection-tokens` sets `OMARCHY_AGENT_REFLECTION_OBSERVATION_TOKENS`. Both values are positive integer token targets. Omit a flag to use the daemon's default. The old baseline has no equivalents for these overrides. The current daemon caps the raw target at three quarters and the reflection target at half of the history budget available in a request. That budget depends on the selected model, reply reserve, request instructions, tools, and live Turn. Recheck the active budget whenever those request components change. `--batch-tokens` sets `OMARCHY_AGENT_OBSERVATION_BATCH_TOKENS` and controls observation cadence independently of activation. When omitted, cadence defaults to one quarter of the effective raw target. `--retain-tokens` sets `OMARCHY_AGENT_OBSERVATION_RETAIN_TOKENS` and sets a minimum raw tail during normal activation. Without this override, activation may use the available prepared observations. Vary these settings one at a time when comparing candidates.
+
+Run an initial small-window comparison with the model-relative defaults, then use `--case large-text` to vary the raw target with reflection fixed. Vary reflection separately with the raw target held fixed. Use `--message-tokens 30000 --reflection-tokens 256` with `large-text` for a scripted multiple-cycle check. The scripted observation text is short, so the 40k target requires live observations or a larger workload to measure reflection at that threshold.
+
+```sh
+for reflection in 12000 40000; do
+  python3 tools/memory-eval/evaluate.py run --case large-text \
+    --daemon "$candidate_bin" --revision "$candidate_rev" \
+    --message-tokens 30000 --reflection-tokens "$reflection" \
+    --out "$out/current-large-30000-$reflection.json"
+done
+for raw in 30000 60000 80000; do
+  python3 tools/memory-eval/evaluate.py run --case long-tool-chain \
+    --daemon "$candidate_bin" --revision "$candidate_rev" \
+    --message-tokens "$raw" --reflection-tokens 40000 \
+    --out "$out/current-tools-$raw-40000.json"
+done
+```
+
+The 30,000 raw and 40,000 observation targets come from Mastra's documented defaults. The 60,000–80,000 raw range is for long tool chains on models with enough context and prompt caching. Repeat the long-tool sweep in live mode both cold and warm. `--cache-condition` records the test condition. Arrange a cold run using the provider's cache isolation or expiry requirements and use a separate output file. Prime a warm run by replaying the same fixture with the same model and policy immediately before the measured run. Check the provider-reported cache usage before treating the warm condition as measured. Increase the sample count for tail latency and record the number of evaluated Turns as well as independent runs. [Mastra memory guide](https://mastra.ai/docs/memory/observational-memory)
+
+## Read the reports
+
+| Field | Interpretation |
+| --- | --- |
+| `issues`, `scores` | Offline structural failures and individual live decision, ID, correction, and Recall outcomes. Any issue or failed live score fails the candidate. |
+| `call_counts` | All loopback requests by main model, Observer, and Reflector. Main call counts include the isolation control. |
+| `input_tokens`, `cached_tokens`, `uncached_tokens`, `output_tokens` | Provider prompt totals, cache reads, prompt minus cache reads, and completion totals. Use the reported-call counts and `upstream_attempted_calls` to identify partial usage. Blank metrics are JSON `null`. These totals include both background call kinds when the provider reports them. |
+| `estimated_cost_usd` | Computed from complete live usage and the rate file passed with `--prices`. Use USD per million tokens keyed by exact model ID, with `input`, `cached`, and `output` numeric fields. Record the source and date of the rates with the report. |
+| `peak_wire_input_tokens_estimate` | One token per four UTF-8 JSON bytes, rounded up. It includes framing and serialized tools. It is a relative size measure. When available, provider-reported prompt tokens take precedence for the input ceiling assertion. |
+| `raw_history_bytes`, `observation_section_bytes`, `observation_ranges` | Sizes and committed ID ranges on each request. The raw count excludes the system prompt and active Turn. Range starts are exclusive and ends are inclusive. |
+| `main_latency_ms`, `turn_latency_ms` | Nearest-rank p50 and p95. Main latency covers each provider call from loopback receipt to reply completion. Turn latency covers message submission through commit or failure. |
+| `main_calls_during_background` | Count of measured main requests that arrived while an Observer or Reflector request was in flight. |
+| `blocking_frequency`, `effective_thresholds` | Share of traced root preparations that waited for catch-up, and per-preparation effective message target, reflection target, and history budget. Read from the isolated daemon's numeric debug records. The legacy baseline returns `null`. |
+
+Provider and model IDs, fixture and runner hashes, revision, Python and host platform, requested thresholds, cache label, and sample counts are in the report. Archive both reports and the exact run commands for each accepted comparison.
+
+### Rolling-summary reference
+
+The rolling-summary reference used `36571c9` on Linux with one scripted sample per case. Provider usage, cache, and cost were unavailable on the scripted endpoint.
+
+| Workload | Peak estimated wire input | Main / Observer / Reflector calls | Result |
+| --- | ---: | ---: | --- |
+| `small-text` | 4,099 | 21 / 8 / 0 | Coverage gaps while old history was trimmed. |
+| `large-text` | 198,594 | 39 / 0 / 0 | Passed offline. |
+| `long-tool-chain` | 114,174 | 36 / 0 / 0 | Passed offline. |
+| `oversized-tool` | 17,219 | 5 / 1 / 0 | Sent the oversized result on a request above the 8,192-token ceiling. |
+| `smaller-model-switch` | 7,624 | 12 / 2 / 0 | Coverage gap on the first request after the switch. |
+
+The background call counts can vary with scheduling. The two-model case reports the maximum across both models.
+
+### Cutover comparison
+
+One Linux scripted sample per workload passed all five cases on the cutover at `d2ee5b6`. The table uses the same wire-size estimate as the baseline. The thresholds are requested targets before the model-relative clamps.
+
+| Raw / reflection target | Large-text peak | Long-tool-chain peak | Long-tool-chain Observer calls |
+| --- | ---: | ---: | ---: |
+| 8k / 6k | 17,573 | 17,528 | 16 |
+| 16k / 12k | 17,573 | 23,552 | 16 |
+| 30k / 40k | 23,525 | 29,576 | 16 |
+| 70k / 40k, long tool chain only | — | 41,234 | 8 |
+
+The 16k / 12k provisional defaults preserve more raw context than the 8k / 6k candidate on the tool workload and use a smaller peak than 30k / 40k. At 16k / 12k the small-window fixture waited on 13 of 21 traced preparations. Its raw-message target fell to 786 tokens for some requests. Large text and long tools had no waits in that sample. A 30k / 256-token run exercised 15 reflections and passed the scripted coverage checks.
+
+### Review verification
+
+The follow-up scripted sweep used the same loopback Chat Completions fixtures on Linux. Each row reports one sample with all structural checks passing for that workload. Thresholds are requested targets before model-relative clamping. The peak is the evaluator's wire estimate.
+
+| Workload | Threshold override | Peak estimated wire input | Main / Observer / Reflector calls |
+| --- | --- | ---: | ---: |
+| `small-text` | Defaults | 4,630 | 21 / 14 / 9 |
+| `large-text` | Defaults | 17,578 | 39 / 32 / 0 |
+| `large-text` | 30k raw, 40k reflection | 23,531 | 39 / 32 / 0 |
+| `large-text` | 256 reflection | 15,759 | 39 / 32 / 30 |
+| `long-tool-chain` | Defaults | 23,557 | 36 / 16 / 0 |
+| `long-tool-chain` | 30k raw, 40k reflection | 29,581 | 36 / 16 / 0 |
+| `long-tool-chain` | 60k raw, 40k reflection | 41,239 | 36 / 8 / 0 |
+| `long-tool-chain` | 80k raw, 40k reflection | 46,963 | 36 / 8 / 0 |
+| `oversized-tool` | Defaults | 4,242 | 4 / 0 / 0 |
+| `smaller-model-switch` | Defaults | 7,631 | 12 / 2 / 0 |
+
+Ten additional model-switch samples passed. Each waited once while activating observations for the smaller window.
+
+Sweeping `--batch-tokens 12000` and `--retain-tokens 12000` independently on `large-text` produced the same call counts, peak, and final history sizes as the defaults in these samples. The 256-token reflection target reduced the final serialized observation sections from 8,575 to 1,019 bytes and added 30 Reflector calls. Neither the large-text nor the long-tool-chain samples waited for catch-up. The small-window sample waited on 13 of 21 traced preparations. These measurements leave the 16k and 12k defaults provisional.
+
+Use repeated live retention, provider-usage, cache, and cost measurements for both revisions before accepting production sizing. Record the resulting effective clamps, safety and retention gates, and the cost and latency trade-offs. The scripted comparison measures request shape and coverage with known sentinels. Real-model fact retention and provider-reported usage still need live evaluation.
+
+## Add a workload and rerun
+
+Copy a case in the fixture, give it a unique `name`, and specify its model and `input_budget`. For text workloads, adjust `filler_turns` and `filler_repeats`. For a tool with a different input schema, set `tool_prompt` and a `tool_steps` array. Each step supplies a unique `id`, the actual tool `name`, its JSON `arguments`, and a literal `result_contains` that must appear in the matching result. Optional `files` entries create disposable Workspace files with a simple `name`, a line count `lines`, and a `line` template with `{line}` for the line index. Built-in read workloads generate those fields from `repeated_read`. Use trusted fixture files and benign tool steps. Tools requiring a paired device or external service need their own controlled setup. Use `--fixtures path/to/workloads.json --case name` to replay an alternate fixture document. Edit the scenario's opening, correction, and probes when the new capability needs different facts. Put each expected answer in `accepted` and supply `forbidden` values for superseded facts. Set `require_recall` for verbatim probes.
+
+Keep the scripted workloads in routine daemon verification. Rerun the affected cases with the saved baseline after changes to tool output or attachments, Turn length or concurrency, model and provider classes, or memory sizing. Update the verification record with the fixture, model, and threshold changes that justify an accepted shift.

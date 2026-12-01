@@ -298,13 +298,15 @@ impl Store {
         bot: Uuid,
         work: Settlement,
         problem: impl Serialize,
+        retryable: bool,
     ) -> Result<ConversationEvent> {
         let problem = serde_json::to_string(&problem)?;
         let event = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
                 let event = events::append(&tx, bot, "error", problem)?;
-                settle(&tx, bot, work, "failed")?;
+                let status = if retryable { "interrupted" } else { "failed" };
+                settle(&tx, bot, work, status)?;
                 notifications::append(&tx, bot, notifications::Kind::ActionableFailure)?;
                 tx.commit()?;
                 Ok(event)

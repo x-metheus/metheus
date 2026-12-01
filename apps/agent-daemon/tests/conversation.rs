@@ -37,6 +37,8 @@ mod mcp_oauth;
 mod observational_memory;
 #[path = "conversation/pairing.rs"]
 mod pairing;
+#[path = "conversation/provider_capture.rs"]
+mod provider_capture;
 #[path = "conversation/provider_settings.rs"]
 mod provider_settings;
 #[path = "conversation/recovery.rs"]
@@ -209,6 +211,14 @@ struct ProviderCall {
 
 impl ProviderCall {
     fn is_observation(&self) -> bool {
+        self.system_starts_with("Summarize the committed Conversation")
+    }
+
+    fn is_reflection(&self) -> bool {
+        self.system_starts_with("Condense historical Conversation observations")
+    }
+
+    fn system_starts_with(&self, prefix: &str) -> bool {
         let system = if self.uri.path() == MESSAGES_PATH {
             &self.body["system"][0]["text"]
         } else {
@@ -220,7 +230,7 @@ impl ProviderCall {
         };
         system
             .as_str()
-            .is_some_and(|text| text.starts_with("Summarize the committed Conversation"))
+            .is_some_and(|text| text.starts_with(prefix))
     }
 
     fn assert_request(&self, path: &str, model: &str, key: &str) {
@@ -353,6 +363,13 @@ enum ObserverReplies {
     Scripted,
 }
 
+#[derive(Clone)]
+struct ProviderState {
+    calls: mpsc::Sender<ProviderCall>,
+    observers: ObserverReplies,
+    capture: Option<provider_capture::ProviderCapture>,
+}
+
 impl Provider {
     async fn start() -> Self {
         Self::start_with_observers(ObserverReplies::Automatic).await
@@ -361,9 +378,13 @@ impl Provider {
     async fn start_with_observers(observers: ObserverReplies) -> Self {
         let (tx, calls) = mpsc::channel(8);
         let app = Router::new()
-            .route("/v1/chat/completions", post(completion))
-            .route("/v1/messages", post(completion))
-            .with_state((tx, observers));
+            .route("/v1/chat/completions", post(captured_completion))
+            .route("/v1/messages", post(captured_completion))
+            .with_state(ProviderState {
+                calls: tx,
+                observers,
+                capture: provider_capture::ProviderCapture::open(),
+            });
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind scripted provider");
@@ -390,6 +411,29 @@ impl Drop for Provider {
 
 async fn completion(
     State((calls, observers)): State<(mpsc::Sender<ProviderCall>, ObserverReplies)>,
+    uri: OriginalUri,
+    headers: HeaderMap,
+    body: Json<Value>,
+) -> FixtureResponse {
+    captured_completion(
+        State(ProviderState {
+            calls,
+            observers,
+            capture: None,
+        }),
+        uri,
+        headers,
+        body,
+    )
+    .await
+}
+
+async fn captured_completion(
+    State(ProviderState {
+        calls,
+        observers,
+        capture,
+    }): State<ProviderState>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     Json(body): Json<Value>,
@@ -409,7 +453,10 @@ async fn completion(
         headers,
         frames,
     };
-    if matches!(observers, ObserverReplies::Automatic) && call.is_observation() {
+    if let Some(capture) = capture {
+        capture.record(&call);
+    }
+    if matches!(observers, ObserverReplies::Automatic) && (call.is_observation() || call.is_reflection()) {
         if !rejected {
             let summary = "Fixture summary of older Conversation messages.";
             if call.uri.path() == MESSAGES_PATH {
@@ -1112,6 +1159,19 @@ async fn independent_subagents_report_to_the_same_conversation_after_a_new_reque
         daemon.read(&client, bot_id(&other_bot)).await["messages"],
         json!([])
     );
+    daemon.stop().await;
+    let daemon = Daemon::launch(settings_command(&db, &provider)).await;
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, id, "What did the readers report?")
+            .await,
+    );
+    let chat = provider.next().await;
+    let sent = chat.body["messages"].to_string();
+    assert_eq!(sent.matches("Tile A is green.").count(), 1);
+    assert_eq!(sent.matches("Tile B is violet.").count(), 1);
+    chat_reply(chat, &mut stream, "Both reports are available.").await;
+    daemon.stop().await;
 }
 
 #[tokio::test]

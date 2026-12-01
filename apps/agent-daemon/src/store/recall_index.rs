@@ -28,7 +28,7 @@ impl Store {
     ) -> Result<Vec<PendingMessage>> {
         self.run(move |db| {
             let mut statement = db.connection.prepare_cached(
-                "SELECT m.id, m.bot_id, m.text FROM messages AS m
+                "SELECT m.id, m.bot_id, m.text FROM conversation_messages AS m
                  LEFT JOIN recall_vectors AS r ON r.message_id = m.id
                  WHERE m.id > ?1 AND (r.revision IS NULL OR r.revision <> ?2)
                  AND (?3 IS NULL OR (m.id <= ?4 AND (m.bot_id = ?3) = ?5))
@@ -62,7 +62,7 @@ impl Store {
             {
                 let mut write = transaction.prepare_cached(
                     "INSERT INTO recall_vectors (message_id, revision, embedding)
-                     SELECT id, ?3, ?4 FROM messages WHERE id = ?1 AND bot_id = ?2
+                     SELECT id, ?3, ?4 FROM conversation_messages WHERE id = ?1 AND bot_id = ?2
                      ON CONFLICT(message_id) DO UPDATE SET
                          revision = excluded.revision, embedding = excluded.embedding",
                 )?;
@@ -89,14 +89,14 @@ impl Store {
             let (sql, limit) = match lookup {
                 LookupScope::CurrentBot => (
                     "SELECT m.id, m.role, m.text, r.embedding, m.bot_id, NULL
-                     FROM messages AS m JOIN recall_vectors AS r ON r.message_id = m.id
+                     FROM conversation_messages AS m JOIN recall_vectors AS r ON r.message_id = m.id
                      WHERE m.bot_id = ?1 AND m.id <= ?2 AND r.revision = ?3",
                     RESULT_LIMIT,
                 ),
                 LookupScope::SourceBot => (
                     // The loopback daemon serves one owner. Resolve live Bots within this store.
                     "SELECT m.id, m.role, m.text, r.embedding, m.bot_id, source.name
-                     FROM messages AS m JOIN recall_vectors AS r ON r.message_id = m.id
+                     FROM conversation_messages AS m JOIN recall_vectors AS r ON r.message_id = m.id
                      JOIN bots AS source ON source.id = m.bot_id
                      JOIN bots AS caller ON caller.id = ?1
                      WHERE m.bot_id <> ?1 AND m.id <= ?2 AND r.revision = ?3",

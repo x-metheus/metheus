@@ -43,7 +43,7 @@ use crate::settings::providers::{
 use crate::settings::{Settings, SettingsStatus, SettingsUpdate, Update};
 use crate::user_memory::{self, CurrentMemory, MemoryWrite, Proposal};
 
-pub(crate) use observations::{OBSERVATION_MESSAGE_OVERHEAD, Observation};
+pub(crate) use observations::{HistoricalMessage, MemorySnapshot, Observation};
 
 use crate::desktop_tools::DesktopSource;
 
@@ -94,8 +94,7 @@ pub(crate) enum History {
 }
 
 pub(crate) struct RestoredConversation {
-    pub(crate) conversation: Conversation,
-    pub(crate) observation: Option<Box<Observation>>,
+    pub(crate) bot: Bot,
 }
 
 pub(crate) enum Admission {
@@ -204,6 +203,7 @@ impl Store {
         devices::initialize(connection).context("initialize device pairing storage")?;
         tools::initialize(connection).context("recover Conversation tool progress")?;
         work::initialize(connection).context("initialize Conversation work storage")?;
+        observations::initialize(connection).context("initialize Observational Memory")?;
         providers::initialize(connection).context("initialize provider configurations")?;
         mcp::initialize(connection).context("initialize Custom MCP settings")?;
         scheduled_tasks::initialize(connection).context("initialize Scheduled Tasks")?;
@@ -559,14 +559,14 @@ fn restore_conversation(
     connection: &Connection,
     bot: Uuid,
 ) -> Result<Option<RestoredConversation>> {
-    let Some(conversation) = load_conversation(connection, bot, History::Restore)? else {
-        return Ok(None);
-    };
-    let observation = observations::load(connection, bot)?.map(Box::new);
-    Ok(Some(RestoredConversation {
-        conversation,
-        observation,
-    }))
+    let bot = connection
+        .query_row(
+            &format!("SELECT {BOT_COLUMNS} FROM bots WHERE id = ?1"),
+            [bot.as_bytes().as_slice()],
+            read_bot,
+        )
+        .optional()?;
+    Ok(bot.map(|bot| RestoredConversation { bot }))
 }
 
 pub(crate) struct BotUpdate {
@@ -604,7 +604,8 @@ fn load_conversation(
     };
     // Pending inputs are delivered by Rig once. Interrupted inputs require an explicit retry.
     let mut statement = connection.prepare_cached(
-        "SELECT id, role, text FROM messages m WHERE bot_id = ?1 AND (?2 OR NOT EXISTS (
+        "SELECT id, role, text FROM conversation_messages m WHERE bot_id = ?1
+         AND (?2 OR NOT EXISTS (
              SELECT 1 FROM conversation_work w
              WHERE w.message_id = m.id AND w.status IN ('queued', 'interrupted')
          )) ORDER BY id",
