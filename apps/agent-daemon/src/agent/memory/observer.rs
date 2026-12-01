@@ -1,15 +1,15 @@
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use rig_core::completion::CompletionRequest;
 use rig_core::effect::{Answered, EffectId, EffectKind};
 use rig_core::message::StopReason;
 use rig_core::serve::Dispatch;
 use rig_harness::prelude::Connection;
 use rig_harness::rig_memory::summary_text;
-use tokio::time::timeout;
+use tokio::time::{sleep_until, timeout};
 use uuid::Uuid;
 
 use crate::store::{HistoricalMessage, Observation, Role, Store};
@@ -19,7 +19,6 @@ use super::context::observation_tokens;
 
 const OBSERVER_OUTPUT_TOKENS: u64 = 512;
 const REFLECTOR_OUTPUT_TOKENS: u64 = 4_096;
-const MAX_SUMMARY_BYTES: usize = 2_048;
 const MAX_TRANSCRIPT_TOKENS: u64 = 32_768;
 const WORK_DEADLINE: Duration = Duration::from_secs(60);
 const SUMMARY_PROMPT: &str = "Summarize the committed Conversation as historical context for the Bot. \
@@ -42,6 +41,7 @@ pub(super) enum Work {
     Reflect {
         sources: Vec<Observation>,
         revision: i64,
+        chunk_deadline: Option<Instant>,
     },
 }
 
@@ -54,6 +54,17 @@ impl Work {
     }
 
     pub(super) async fn run(self, store: &Store, bot: Uuid, model: &Connection) -> Result<bool> {
+        if let Self::Reflect {
+            chunk_deadline: Some(deadline),
+            ..
+        } = self
+        {
+            return tokio::select! {
+                biased;
+                _ = sleep_until(deadline.into()) => bail!("oversized reflection catch-up expired"),
+                result = self.prepare(store, bot, model) => result,
+            };
+        }
         timeout(WORK_DEADLINE, self.prepare(store, bot, model)).await?
     }
 
@@ -77,7 +88,14 @@ impl Work {
                         message.id, message.text
                     )?;
                 }
-                let text = observe_transcript(model, &transcript).await?;
+                let text = summarize_transcript(
+                    model,
+                    SUMMARY_PROMPT,
+                    "New committed messages",
+                    &transcript,
+                    observer_output(model),
+                )
+                .await?;
                 store
                     .prepare_observation(
                         bot,
@@ -91,7 +109,11 @@ impl Work {
                     )
                     .await
             }
-            Self::Reflect { sources, revision } => {
+            Self::Reflect {
+                sources,
+                revision,
+                chunk_deadline,
+            } => {
                 let mut transcript = String::new();
                 for item in &sources {
                     writeln!(
@@ -109,14 +131,16 @@ impl Work {
                 let output = reflector_output(model)
                     .min(source_tokens.div_ceil(2))
                     .max(1);
-                let text = summarize(
-                    model,
-                    REFLECTION_PROMPT,
-                    "Historical observations",
-                    &transcript,
-                    output,
-                )
-                .await?;
+                let heading = "Historical observations";
+                let text = if chunk_deadline.is_some() {
+                    let instructions = format!(
+                        "{REFLECTION_PROMPT} Merge any prior notes with the source continuation \
+                         into one updated summary, retaining facts from both."
+                    );
+                    summarize_transcript(model, &instructions, heading, &transcript, output).await?
+                } else {
+                    summarize(model, REFLECTION_PROMPT, heading, &transcript, output).await?
+                };
                 let replacement = Observation {
                     after: first.after,
                     through: last.through,
@@ -137,38 +161,29 @@ impl Work {
     }
 }
 
-async fn observe_transcript(model: &Connection, transcript: &str) -> Result<String> {
-    let output = observer_output(model);
-    let bytes = usize::try_from(observation_budget(model) * 2)?;
+async fn summarize_transcript(
+    model: &Connection,
+    instructions: &str,
+    heading: &str,
+    transcript: &str,
+    output: u64,
+) -> Result<String> {
+    let bytes = usize::try_from(transcript_budget(model, instructions, output) * 2)?;
     if transcript.len() <= bytes {
-        return summarize(
-            model,
-            SUMMARY_PROMPT,
-            "New committed messages",
-            transcript,
-            output,
-        )
-        .await;
+        return summarize(model, instructions, heading, transcript, output).await;
     }
-    ensure!(
-        bytes > MAX_SUMMARY_BYTES + 128,
-        "insufficient observer context"
-    );
+    // Reserve space for the largest permitted prior summary and the labels
+    // around it. The remaining space must fit even a four-byte UTF-8 character.
+    let fragment_bytes = bytes.saturating_sub(usize::try_from(output * 4)? + 64);
+    ensure!(fragment_bytes >= 4, "insufficient memory transcript budget");
     let mut remaining = transcript;
     let mut summary = String::new();
     while !remaining.is_empty() {
-        let end = remaining.floor_char_boundary(bytes - MAX_SUMMARY_BYTES - 64);
+        let end = remaining.floor_char_boundary(fragment_bytes);
         let (part, tail) = remaining.split_at(end);
         let input =
             format!("Prior notes from this source:\n{summary}\n\nSource continuation:\n{part}");
-        summary = summarize(
-            model,
-            SUMMARY_PROMPT,
-            "New committed messages",
-            &input,
-            output,
-        )
-        .await?;
+        summary = summarize(model, instructions, heading, &input, output).await?;
         remaining = tail;
     }
     Ok(summary)

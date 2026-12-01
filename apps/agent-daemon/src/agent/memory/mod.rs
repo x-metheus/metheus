@@ -11,6 +11,7 @@ use bevy_ecs::query::QueryFilter;
 use rig_core::completion::Message;
 use rig_harness::prelude::*;
 use rig_harness::rig_memory::request_tokens;
+use tokio::task::JoinHandle;
 
 use crate::store::Store;
 
@@ -63,14 +64,23 @@ pub(super) fn install(app: &mut App, store: &Store) {
         );
 }
 
-const CATCH_UP: Duration = Duration::from_millis(500);
+// Provisional allowance for inference. Live Observer calls took up to
+// 9.79 seconds at p95 across 162 completed calls.
+const CATCH_UP: Duration = Duration::from_secs(15);
 
 #[derive(Component)]
 struct ContextWait {
     hold: Entity,
     deadline: Instant,
+    deadline_wake: JoinHandle<()>,
     past: usize,
     waited_for: WorkWait,
+}
+
+impl Drop for ContextWait {
+    fn drop(&mut self) {
+        self.deadline_wake.abort();
+    }
 }
 
 type RootCalls = (
@@ -193,15 +203,16 @@ fn prepare<F: QueryFilter + 'static>(
                 .iter()
                 .map(|entry| message_tokens(&entry.message))
                 .sum::<u64>();
+        let deadline = waiting
+            .as_deref()
+            .map_or_else(|| Instant::now() + CATCH_UP, |pending| pending.deadline);
         let projection = RequestHistory {
             reserved: &reserved,
             superseded: &superseded,
             budget: input.saturating_sub(fixed),
             input_limit: input,
             fixed_fits: fixed <= input,
-            may_wait: waiting
-                .as_deref()
-                .is_none_or(|pending| Instant::now() < pending.deadline),
+            deadline,
             waited_for: waiting
                 .as_deref()
                 .map_or_else(WorkWait::default, |pending| pending.waited_for),
@@ -235,17 +246,17 @@ fn prepare<F: QueryFilter + 'static>(
                 waiting.waited_for.include(work);
             } else {
                 let hold = commands.spawn(HoldOf(entity)).id();
-                let deadline = Instant::now() + CATCH_UP;
+                let wake = wake.clone();
+                let deadline_wake = runtime.0.spawn(async move {
+                    tokio::time::sleep_until(deadline.into()).await;
+                    wake.wake();
+                });
                 commands.entity(entity).insert(ContextWait {
                     hold,
                     deadline,
+                    deadline_wake,
                     past,
                     waited_for: work,
-                });
-                let wake = wake.clone();
-                runtime.0.spawn(async move {
-                    tokio::time::sleep_until(deadline.into()).await;
-                    wake.wake();
                 });
             }
             continue;

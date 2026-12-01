@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::time::Instant;
 
 use rig_core::completion::{Message, Section};
 use rig_core::conversation::Entry;
@@ -88,7 +89,7 @@ pub(super) struct RequestHistory<'a> {
     pub(super) budget: u64,
     pub(super) input_limit: u64,
     pub(super) fixed_fits: bool,
-    pub(super) may_wait: bool,
+    pub(super) deadline: Instant,
     pub(super) waited_for: WorkWait,
 }
 
@@ -263,7 +264,7 @@ impl Memory {
         let hard_pressure = usage.exceeds(projection.budget);
         let log_fits = usage.log <= projection.budget;
         let observe_now = usage.raw >= policy.raw_backstop() || (hard_pressure && log_fits);
-        if projection.may_wait {
+        if Instant::now() < projection.deadline {
             let mut observation_active = observing == JobState::Running;
             if sources.observation.ready(
                 turn,
@@ -300,7 +301,7 @@ impl Memory {
                     &snapshot,
                     usage.log,
                     model,
-                    reflect_now,
+                    reflect_now.then_some(projection.deadline),
                     sources
                         .reflection
                         .reflected_through(turn, projection.waited_for.reflection),
@@ -356,10 +357,11 @@ fn choose_reflection(
     snapshot: &MemorySnapshot,
     log_size: u64,
     model: &Connection,
-    foreground: bool,
+    catch_up_until: Option<Instant>,
     after: i64,
 ) -> Option<Work> {
     let limit = observer::reflection_budget(model);
+    let foreground = catch_up_until.is_some();
     // Foreground catch-up can continue with the untouched tail. A later Turn
     // can reflect the compacted prefix again as the active log accumulates.
     let active: Vec<_> = snapshot
@@ -367,8 +369,22 @@ fn choose_reflection(
         .iter()
         .filter(|item| item.active && item.after >= after)
         .collect();
-    let mut single = None;
     let transcript_tokens = |item: &Observation| text_tokens(&item.text) + 64;
+    // Work on the oversized range itself before considering later ranges.
+    // Reflecting a later range would advance the catch-up cursor past it.
+    if let Some(deadline) = catch_up_until
+        && let Some(item) = active
+            .iter()
+            .copied()
+            .find(|item| transcript_tokens(item) > limit)
+    {
+        return Some(Work::Reflect {
+            sources: vec![item.clone()],
+            revision: snapshot.correction_revision,
+            chunk_deadline: Some(deadline),
+        });
+    }
+    let mut single = None;
     for range in active.chunk_by(|left, right| left.through == right.after) {
         let minimum = range
             .iter()
@@ -392,6 +408,7 @@ fn choose_reflection(
             return Some(Work::Reflect {
                 sources: range[..count].iter().map(|item| (*item).clone()).collect(),
                 revision: snapshot.correction_revision,
+                chunk_deadline: None,
             });
         }
         if foreground && single.is_none() {
@@ -404,6 +421,7 @@ fn choose_reflection(
     single.map(|item| Work::Reflect {
         sources: vec![item.clone()],
         revision: snapshot.correction_revision,
+        chunk_deadline: None,
     })
 }
 

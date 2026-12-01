@@ -214,7 +214,7 @@ async fn reflection_replaces_its_prefix_and_keeps_newer_observations() {
         .env("OMARCHY_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
         .env("OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS", "250")
-        .env("OMARCHY_AGENT_REFLECTION_OBSERVATION_TOKENS", "250");
+        .env("OMARCHY_AGENT_REFLECTION_OBSERVATION_TOKENS", "420");
     let daemon = Daemon::launch(command).await;
     let created = daemon.create(&client).await;
     let bot = bot_id(&created);
@@ -242,7 +242,7 @@ async fn reflection_replaces_its_prefix_and_keeps_newer_observations() {
                         .unwrap();
                     assert!(source.contains("Observation 1."));
                     assert!(source.contains("Observation 2."));
-                    reflector = Some((call, observed));
+                    reflector = Some(call);
                 } else {
                     call.finish().await;
                 }
@@ -257,13 +257,13 @@ async fn reflection_replaces_its_prefix_and_keeps_newer_observations() {
                 chat_reply(call, &mut reply, "Notebook recorded").await;
                 break;
             }
-        }
-        if let Some((held, at)) = reflector.take() {
-            if observed > at {
+            // The actor can be held while the newer observation arrives.
+            // Release the reflector when the newer batch has replied.
+            if observed >= 3
+                && let Some(held) = reflector.take()
+            {
                 held.text("Reflected notebooks one and two").await;
                 held.finish().await;
-            } else {
-                reflector = Some((held, at));
             }
         }
         if saw_reflection {
@@ -668,6 +668,7 @@ async fn smaller_model_reflects_a_fitting_prefix_with_its_own_output_budget() {
     assert!(!input.contains("Observation DELTA."));
     let condensed = format!("Condensed ALPHA, BETA, GAMMA. {}", "facts ".repeat(360));
     assert!(condensed.len() > 2048);
+    assert_waits_for_slow_worker(&mut provider, &mut stream).await;
     reflector.text(&condensed).await;
     reflector.finish().await;
 
@@ -682,6 +683,170 @@ async fn smaller_model_reflects_a_fitting_prefix_with_its_own_output_budget() {
     assert!(!system.contains("Observation ALPHA."));
     chat_reply(chat, &mut stream, "Ready on the smaller model").await;
     daemon.stop().await;
+}
+
+#[tokio::test]
+async fn smaller_model_compacts_one_oversized_active_reflection_atomically() {
+    let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let client = http_client();
+    let daemon = start_reflection_daemon(&db, &provider, "gpt-4.1-mini", "9000").await;
+    let created = daemon.create(&client).await;
+    let bot = bot_id(&created);
+    let source = "Original notebook page";
+    let notes = "Notebook details. ".repeat(250);
+    seed_history(&db, bot, &[(source, Some(notes.as_str())); 7]);
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, "Read the notebook").await);
+    let reflector = provider.next().await;
+    assert!(reflector.is_reflection());
+    assert_eq!(
+        transcript_sent_to_observer(&reflector)
+            .matches(&notes)
+            .count(),
+        7
+    );
+    let oversized = format!(
+        "First notebook fact. {} Final notebook fact.",
+        "🗃".repeat(3475)
+    );
+    reflector.text(&oversized).await;
+    reflector.finish().await;
+    let chat = provider.next().await;
+    assert!(system_prompt(&chat).contains(&oversized));
+    chat_reply(chat, &mut stream, "Ready on the large model").await;
+
+    let tail = "Separate active tail observation.";
+    seed_history(&db, bot, &[("Original tail", Some(tail))]);
+    let active = || {
+        let fixture = rusqlite::Connection::open(&db).unwrap();
+        let mut query = fixture
+            .prepare("SELECT after_id, through_id, text, active FROM memory_observations ORDER BY through_id")
+            .unwrap();
+        query
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, bool>(3)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    };
+    let original = active();
+    assert_eq!(original.len(), 2);
+    assert_eq!(original[0].2, oversized);
+    let (after, through, _, _) = original[0];
+    let whole = format!("After committed message {after} through {through}:\n{oversized}\n\n");
+    put_settings(
+        &client,
+        &daemon,
+        json!({"provider":"openai", "model":MODEL, "apiKey":BOOTSTRAP_KEY}),
+        reqwest::StatusCode::OK,
+    )
+    .await;
+
+    for succeeds in [false, true] {
+        let live = if succeeds {
+            "Recheck the notebook"
+        } else {
+            "Read with the smaller model"
+        };
+        let mut stream = ReplyStream::new(daemon.send(&client, bot, live).await);
+        let first = next_reflection_fragment(&mut provider, &mut stream).await;
+        let first_input = transcript_sent_to_observer(&first);
+        let (_, prefix) = first_input
+            .split_once("\n\nSource continuation:\n")
+            .expect("the oversized range must reach the Reflector as fragments");
+        assert!(whole.starts_with(prefix) && whole.len() > prefix.len());
+        let prefix_len = prefix.len();
+        first.text("First notebook fact.").await;
+        first.finish().await;
+
+        let last = next_reflection_fragment(&mut provider, &mut stream).await;
+        let input = transcript_sent_to_observer(&last);
+        let (prior, suffix) = input.split_once("\n\nSource continuation:\n").unwrap();
+        assert!(prior.ends_with("First notebook fact."));
+        assert_eq!(suffix, &whole[prefix_len..]);
+        assert_eq!(active(), original);
+        if !succeeds {
+            last.text("Partial result must stay private.").await;
+            last.chunk(json!({}), Some("length")).await;
+            last.frame("[DONE]").await;
+            drop(last);
+            tokio::select! {
+                error = stream.expect("error") => assert_eq!(error["code"], "incomplete_context"),
+                _ = provider.next() => panic!("a failed fragment must not allow actor dispatch or retry"),
+            }
+            assert_eq!(active(), original);
+            let staged: i64 = rusqlite::Connection::open(&db)
+                .unwrap()
+                .query_row(
+                    "SELECT count(*) FROM memory_staged_reflections",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(staged, 0);
+            continue;
+        }
+
+        let condensed = "First notebook fact. Final notebook fact.";
+        last.text(condensed).await;
+        last.finish().await;
+        let chat = provider.next().await;
+        chat.assert_request(CHAT_PATH, MODEL, BOOTSTRAP_KEY);
+        let system = system_prompt(&chat);
+        assert_eq!(system.matches(condensed).count(), 1);
+        assert_eq!(system.matches(tail).count(), 1);
+        assert!(!system.contains("Partial result"));
+        assert!(!system.contains(&oversized));
+        let raw = chat.body["messages"].to_string();
+        assert_eq!(raw.matches(live).count(), 1);
+        assert!(!raw.contains(source));
+        assert!(!raw.contains("Original tail"));
+        assert_eq!(
+            active(),
+            [
+                (after, through, condensed.to_owned(), true),
+                original[1].clone()
+            ]
+        );
+        chat_reply(chat, &mut stream, "Ready on the smaller model").await;
+    }
+    let history = daemon.read(&client, bot).await;
+    assert_eq!(
+        transcript(&history)
+            .iter()
+            .filter(|(_, text)| *text == source)
+            .count(),
+        7
+    );
+    assert_eq!(
+        transcript(&history)
+            .iter()
+            .filter(|(_, text)| *text == "Original tail")
+            .count(),
+        1
+    );
+    daemon.stop().await;
+}
+
+async fn next_reflection_fragment(
+    provider: &mut Provider,
+    stream: &mut ReplyStream,
+) -> ProviderCall {
+    let call = tokio::select! {
+        error = stream.expect("error") => panic!("request failed before reflection completed: {error}"),
+        call = provider.next() => call,
+    };
+    assert!(call.is_reflection());
+    call.assert_request(CHAT_PATH, MODEL, BOOTSTRAP_KEY);
+    assert!(transcript_sent_to_observer(&call).len() < 12_000);
+    call
 }
 
 async fn start_reflection_daemon(
@@ -1006,7 +1171,7 @@ async fn bots_observe_independently_and_chat_continues_after_a_failed_observatio
 }
 
 #[tokio::test]
-async fn a_waiting_observation_does_not_block_another_bot() {
+async fn a_slow_observation_resumes_the_request_without_blocking_another_bot() {
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("daemon/data/metheus.sqlite3");
@@ -1030,14 +1195,7 @@ async fn a_waiting_observation_does_not_block_another_bot() {
     };
     chat.assert_messages(&[("user", "Independent request")]);
     chat_reply(chat, &mut other, "Independent reply").await;
-    assert_eq!(
-        timeout(std::time::Duration::from_secs(2), pending.expect("error"))
-            .await
-            .expect("the held request settles at its deadline without another Turn")["code"],
-        "incomplete_context"
-    );
-
-    let mut pending = ReplyStream::new(daemon.send(&client, first, &pending_text).await);
+    assert_waits_for_slow_worker(&mut provider, &mut pending).await;
     observer.text("The historical catalog was confirmed.").await;
     observer.finish().await;
     let chat = provider.next().await;
@@ -1049,6 +1207,59 @@ async fn a_waiting_observation_does_not_block_another_bot() {
     );
     assert!(system_prompt(&chat).contains("The historical catalog was confirmed."));
     chat_reply(chat, &mut pending, "Catalog reply").await;
+    daemon.stop().await;
+}
+
+async fn assert_waits_for_slow_worker(provider: &mut Provider, stream: &mut ReplyStream) {
+    assert!(
+        timeout(Duration::from_millis(700), async {
+            tokio::select! {
+                error = stream.expect("error") => panic!("held request failed before the worker replied: {error}"),
+                _ = provider.next() => panic!("actor dispatched before the worker replied"),
+            }
+        })
+        .await
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_stuck_observer_cannot_extend_the_deadline_for_a_later_batch() {
+    let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let client = http_client();
+    let daemon = Daemon::start(&db, &provider).await;
+    let created = daemon.create(&client).await;
+    let bot = bot_id(&created);
+    let page = "An original shelf page. ".repeat(400);
+    seed_history(&db, bot, &[(page.as_str(), None); 2]);
+
+    let request_client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(25))
+        .build()
+        .unwrap();
+    let started = tokio::time::Instant::now();
+    let mut stream = ReplyStream::new(daemon.send(&request_client, bot, "Read both pages").await);
+    let first = provider.next().await;
+    assert!(first.is_observation());
+    tokio::select! {
+        error = stream.expect("error") => panic!("held request failed before a valid batch replied: {error}"),
+        _ = tokio::time::sleep(Duration::from_secs(4)) => {},
+    }
+    first.text("First page was recorded.").await;
+    first.finish().await;
+    let stuck = provider.next().await;
+    assert!(stuck.is_observation());
+    let error = tokio::select! {
+        result = tokio::time::timeout_at(started + Duration::from_secs(18), stream.expect("error")) => {
+            result.expect("the original deadline should release the held request")
+        }
+        _ = provider.next() => panic!("a partially covered request must not dispatch"),
+    };
+    assert_eq!(error["code"], "incomplete_context");
+    assert!(started.elapsed() >= Duration::from_secs(14));
     daemon.stop().await;
 }
 
