@@ -1,49 +1,44 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 
 use chrono::Utc;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tokio::process::Command;
 use tokio::time::{Duration, timeout};
 
 use super::super::unauthenticated_client;
 use super::{
-    DEADLINE, Daemon, MODEL, OPENAI_KEY, Provider, SETTINGS_TOKEN, bot_id, chat_reply, chat_tool,
-    create, http_client, occurrence, plans, provision_settings, put_settings, reply,
-    scheduled_result, settings, settings_json, transcript,
+    Daemon, MODEL, OPENAI_KEY, Provider, SETTINGS_TOKEN, bot_id, chat_reply, chat_tool, create,
+    http_client, occurrence, plans, provision_settings, put_settings, reply, scheduled_result,
+    settings, settings_json, transcript,
 };
 
-async fn recipe<const N: usize>(heading: &str, paths: [(&str, &Path); N]) {
-    let guide = include_str!("../../README.md");
-    let (_, section) = guide.split_once(heading).expect("workflow section exists");
-    let (_, code) = section
-        .split_once("```sh\n")
-        .expect("section has a shell recipe");
-    let (code, _) = code.split_once("\n```").expect("shell recipe ends");
-    let output = timeout(
-        DEADLINE,
-        Command::new("sh")
-            .args(["-c", code])
-            .envs(paths)
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .expect("offline recipe finishes")
-    .expect("run offline recipe");
-    assert!(
-        output.status.success(),
-        "{heading}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+fn copy_snapshot(home: &Path, workspace: &Path, destination: &Path, fixture_file: &str) {
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(destination)
+        .unwrap();
+    for name in [
+        "config.toml",
+        "instance-id",
+        "settings-token",
+        "metheus.sqlite3",
+        "metheus.sqlite3-wal",
+        "metheus.sqlite3-shm",
+    ] {
+        fs::copy(home.join(name), destination.join(name)).unwrap();
+    }
+    let file = destination.join("workspace").join(fixture_file);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::copy(workspace.join(fixture_file), file).unwrap();
 }
 
 #[tokio::test]
-#[ignore = "operator workflow requires the POSIX shell, sqlite3 and openssl"]
+#[ignore = "exercises the timed offline backup and restore workflow"]
 async fn offline_backup_restores_only_one_active_deployment() {
-    const CONFIG: &str = "layout_version = 1\nlisten_port = 0\n";
+    const CONFIG: &str = "listen_port = 0\n";
     const REQUEST: &str = "Schedule a parcel check in six seconds in Etc/UTC.";
     const ACK: &str = "Parcel check scheduled.";
     const REPORT: &str = "The parcel arrived at the depot.";
@@ -53,13 +48,13 @@ async fn offline_backup_restores_only_one_active_deployment() {
     const CONTENT: &str = "Parcel manifest\n";
 
     let directory = tempfile::tempdir().unwrap();
-    let source = directory.path().join("source instance");
+    let source = directory.path().join("source profile/.metheus");
     let backup = directory.path().join("offline backup");
-    let retired = directory.path().join("retired instance");
-    let restored = directory.path().join("restored instance");
+    let retired = directory.path().join("retired home");
+    let restored = directory.path().join("restored profile/.metheus");
     let workspace = directory.path().join("external workspace");
-    let source_db = source.join("data/metheus.sqlite3");
-    let restored_db = restored.join("data/metheus.sqlite3");
+    let source_db = source.join("metheus.sqlite3");
+    let restored_db = restored.join("metheus.sqlite3");
     provision_settings(&source_db);
     rusqlite::Connection::open(&source_db)
         .unwrap()
@@ -108,7 +103,6 @@ async fn offline_backup_restores_only_one_active_deployment() {
         transcript(&original_conversation),
         [("user", REQUEST), ("assistant", ACK)]
     );
-    let mut blocked_restart = Daemon::command(&source_db, &source_provider);
     source_daemon.stop().await;
     assert!(
         client
@@ -118,44 +112,22 @@ async fn offline_backup_restores_only_one_active_deployment() {
             .is_err()
     );
     assert!(source.join(LOG).is_file());
-    assert!(
-        source
-            .join("data/metheus.sqlite3-wal")
-            .metadata()
-            .unwrap()
-            .len()
-            > 32
-    );
+    assert!(source.join("metheus.sqlite3-wal").metadata().unwrap().len() > 32);
 
-    recipe(
-        "### Snapshot the stopped instance",
-        [
-            ("source_root", source.as_path()),
-            ("source_workspace", workspace.as_path()),
-            ("backup_root", backup.as_path()),
-        ],
-    )
-    .await;
+    copy_snapshot(&source, &workspace, &backup, FILE);
     assert_eq!(
         fs::read_to_string(backup.join("config.toml")).unwrap(),
         source_config
     );
     assert!(!backup.join("cache").exists());
     assert!(!backup.join("logs").exists());
-    recipe(
-        "### Stage the restore",
-        [
-            ("backup_root", backup.as_path()),
-            ("restore_root", restored.as_path()),
-        ],
-    )
-    .await;
+    copy_snapshot(&backup, &backup.join("workspace"), &restored, FILE);
     for root in [&backup, &restored] {
         assert_eq!(
             fs::metadata(root).unwrap().permissions().mode() & 0o777,
             0o700
         );
-        for file in ["secrets/instance-id", "data/metheus.sqlite3"] {
+        for file in ["instance-id", "settings-token", "metheus.sqlite3"] {
             assert_eq!(
                 fs::metadata(root.join(file)).unwrap().permissions().mode() & 0o777,
                 0o600,
@@ -174,23 +146,8 @@ async fn offline_backup_restores_only_one_active_deployment() {
     );
     assert!(!restored.join("cache").exists());
     assert!(!restored.join("logs").exists());
-    recipe(
-        "### Activate the restored deployment",
-        [
-            ("source_root", source.as_path()),
-            ("retired_root", retired.as_path()),
-        ],
-    )
-    .await;
-    let blocked = timeout(DEADLINE, blocked_restart.output())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(!blocked.status.success() && blocked.stdout.is_empty());
-    assert!(
-        String::from_utf8_lossy(&blocked.stderr)
-            .contains("instance_data_directory_missing_or_invalid")
-    );
+    fs::rename(&source, &retired).unwrap();
+    assert!(!source.exists());
 
     let mut restore_provider = Provider::start().await;
     let mut restore_command = Daemon::command(&restored_db, &restore_provider);
@@ -234,31 +191,27 @@ async fn offline_backup_restores_only_one_active_deployment() {
     fs::write(restored.join(CACHE), "rebuildable").unwrap();
     daemon.stop().await;
     assert!(restored.join(LOG).is_file());
-    recipe(
-        "### Clear disposable data",
-        [("restore_root", restored.as_path())],
-    )
-    .await;
-    assert!(!restored.join("cache").exists());
-    assert!(!restored.join("logs").exists());
-    recipe(
-        "#### Rotate the operator token",
-        [("restore_root", restored.as_path())],
-    )
-    .await;
-    let token = fs::read_to_string(restored.join("secrets/settings-token")).unwrap();
+    fs::remove_dir_all(restored.join("cache")).unwrap();
+    fs::remove_dir_all(restored.join("logs")).unwrap();
+    let token = "rotated-operator-token";
+    fs::write(restored.join("settings-token"), token).unwrap();
     let daemon = Daemon::launch(Daemon::command(&restored_db, &restore_provider)).await;
     assert_eq!(instance_id(&daemon).await, original_id);
     let endpoint = format!("{}/bots/{id}", daemon.url);
     assert_eq!(
-        client.get(&endpoint).send().await.unwrap().status(),
+        client
+            .get(&endpoint)
+            .bearer_auth(SETTINGS_TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .status(),
         StatusCode::UNAUTHORIZED
     );
-    assert_ne!(token.trim(), SETTINGS_TOKEN);
     let rotated_client = unauthenticated_client();
     let conversation: Value = rotated_client
         .get(&endpoint)
-        .bearer_auth(token.trim())
+        .bearer_auth(token)
         .send()
         .await
         .unwrap()
@@ -270,7 +223,7 @@ async fn offline_backup_restores_only_one_active_deployment() {
     assert_eq!(conversation, restored_conversation);
     let saved_settings = rotated_client
         .get(format!("{}/settings", daemon.url))
-        .bearer_auth(token.trim())
+        .bearer_auth(token)
         .send()
         .await
         .unwrap();

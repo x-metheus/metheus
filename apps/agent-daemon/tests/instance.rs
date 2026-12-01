@@ -1,18 +1,25 @@
 use std::fs;
-use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use reqwest::Client;
+use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Child;
+use tokio::process::{Child, Command};
+use tokio::time::timeout;
 
-fn daemon(cwd: &Path) -> Command {
+const DEADLINE: Duration = Duration::from_secs(10);
+
+fn daemon(profile: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_metheus-agent-daemon"));
     command
-        .current_dir(cwd)
+        .kill_on_drop(true)
+        .current_dir(profile)
+        .env("HOME", profile)
+        .env("USERPROFILE", profile)
+        .env("RUST_LOG", "metheus_agent_daemon=info")
         .env_remove("OPENAI_API_KEY")
         .env_remove("OPENAI_BASE_URL")
         .env_remove("ANTHROPIC_BASE_URL")
@@ -23,99 +30,34 @@ fn daemon(cwd: &Path) -> Command {
     command
 }
 
-fn init(root: &Path, cwd: &Path) -> Output {
-    daemon(cwd)
-        .args(["--init", "--instance-root"])
-        .arg(root)
-        .output()
-        .unwrap()
+fn configured_home(profile: &Path) -> PathBuf {
+    let home = profile.join(".metheus");
+    fs::create_dir(&home).unwrap();
+    fs::write(home.join("config.toml"), "listen_port = 0\n").unwrap();
+    home
 }
 
-#[test]
-fn initializes_only_empty_roots_with_private_managed_data() {
-    let fixture = tempfile::tempdir().unwrap();
-    let cwd = fixture.path();
-    let root = cwd.join("instance");
-    std::fs::create_dir(&root).unwrap();
-    let output = init(&root, cwd);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let config = std::fs::read_to_string(root.join("config.toml")).unwrap();
-    assert_eq!(
-        config,
-        "layout_version = 1\nlisten_port = 8765\nworkspace = \"workspace\"\nhost_tools_enabled = false\n"
-    );
-    for file in [
-        "data/metheus.sqlite3",
-        "secrets/instance-id",
-        "secrets/settings-token",
-    ] {
-        let metadata = std::fs::metadata(root.join(file)).unwrap();
-        assert!(metadata.is_file());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(metadata.permissions().mode() & 0o777, 0o600, "{file}");
-        }
-    }
-    let token = fs::read_to_string(root.join("secrets/settings-token")).unwrap();
-    let token_bytes = URL_SAFE_NO_PAD
-        .decode(token)
-        .expect("URL-safe settings token");
-    assert_eq!(token_bytes.len(), 32, "settings token length in bytes");
-    let id = fs::read_to_string(root.join("secrets/instance-id")).unwrap();
-    assert_eq!(uuid::Uuid::parse_str(&id).unwrap().get_version_num(), 4);
-    assert!(!root.join("secrets/master.key").exists());
-    assert_eq!(
-        fs::metadata(root.join("data/metheus.sqlite3"))
-            .unwrap()
-            .len(),
-        0
-    );
-    assert!(root.join("workspace").is_dir());
-    assert!(!root.join("cache").exists());
-    assert!(!root.join("logs").exists());
-    assert!(!init(&root, cwd).status.success());
-    assert!(!init(Path::new("relative"), cwd).status.success());
-    assert!(!cwd.join("relative").exists());
-    let occupied = cwd.join("occupied");
-    std::fs::create_dir(&occupied).unwrap();
-    std::fs::write(occupied.join("keep"), b"old data").unwrap();
-    assert!(!init(&occupied, cwd).status.success());
-    assert_eq!(std::fs::read(occupied.join("keep")).unwrap(), b"old data");
-}
-
-fn start(root: &Path, cwd: &Path) -> Command {
-    let mut command = daemon(cwd);
-    command.arg("--instance-root").arg(root);
-    command
-}
-
-async fn listening(command: Command) -> (Child, String) {
-    let mut command = tokio::process::Command::from(command);
-    let mut child = command
-        .kill_on_drop(true)
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+async fn listening(mut command: Command) -> (Child, String) {
+    let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
     let mut line = String::new();
-    tokio::time::timeout(Duration::from_secs(5), stdout.read_line(&mut line))
+    timeout(DEADLINE, stdout.read_line(&mut line))
         .await
-        .unwrap()
+        .expect("daemon startup deadline")
         .unwrap();
     let endpoint = line
         .trim_end()
         .strip_prefix("LISTENING ")
         .expect("daemon listener endpoint");
+    assert!(endpoint.starts_with("http://127.0.0.1:"));
     (child, endpoint.to_owned())
 }
 
-fn failed(mut command: Command, diagnostic: &str) {
-    let output = command.output().unwrap();
+async fn failed(mut command: Command, diagnostic: &str) {
+    let output = timeout(DEADLINE, command.output())
+        .await
+        .expect("daemon should exit before listening")
+        .unwrap();
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -123,17 +65,51 @@ fn failed(mut command: Command, diagnostic: &str) {
 }
 
 #[tokio::test]
-async fn starts_with_a_retired_setting_in_existing_config() {
+async fn ordinary_start_bootstraps_a_flat_daemon_home() {
     let profile = tempfile::tempdir().unwrap();
-    let cwd = profile.path();
-    let root = cwd.join("instance");
-    assert!(init(&root, cwd).status.success());
-    fs::write(
-        root.join("config.toml"),
-        "listen_port = 0\nlinear_staging_broker_origin = \"http://retired.invalid\"\n",
-    )
-    .unwrap();
-    let (mut child, _) = listening(start(&root, cwd)).await;
+    let home = configured_home(profile.path());
+    for name in ["settings-token", "instance-id"] {
+        fs::write(
+            home.join(format!(".{name}.00000000-0000-4000-8000-000000000000.tmp")),
+            b"interrupted write",
+        )
+        .unwrap();
+    }
+    let mut command = daemon(profile.path());
+    let unused = profile.path().join("unused-data");
+    command
+        .env("XDG_DATA_HOME", &unused)
+        .env("METHEUS_HOME", &unused);
+    let (mut child, _) = listening(command).await;
+    for file in [
+        "settings-token",
+        "instance-id",
+        "metheus.sqlite3",
+        "daemon.lock",
+    ] {
+        assert!(home.join(file).is_file(), "missing {file}");
+    }
+    let token = fs::read_to_string(home.join("settings-token")).unwrap();
+    assert_eq!(URL_SAFE_NO_PAD.decode(token).unwrap().len(), 32);
+    let id = fs::read_to_string(home.join("instance-id")).unwrap();
+    assert_eq!(uuid::Uuid::parse_str(&id).unwrap().get_version_num(), 4);
+    assert!(home.join("workspace").is_dir());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode = |name| fs::metadata(home.join(name)).unwrap().permissions().mode() & 0o777;
+        for name in [".", "workspace"] {
+            assert_eq!(mode(name), 0o700, "{name}");
+        }
+        for name in ["settings-token", "instance-id", "metheus.sqlite3"] {
+            assert_eq!(mode(name), 0o600, "{name}");
+        }
+    }
+    for name in ["data", "secrets", "cache", "logs", "master.key"] {
+        assert!(!home.join(name).exists(), "unexpected {name}");
+    }
+    assert!(!unused.exists());
     child.kill().await.unwrap();
 }
 
@@ -152,250 +128,249 @@ async fn instance_id(client: &Client, endpoint: &str) -> String {
 }
 
 #[tokio::test]
-async fn locks_the_selected_root_and_keeps_disjoint_instances_isolated() {
+async fn the_startup_lock_survives_until_exit_and_restart_preserves_state() {
     let profile = tempfile::tempdir().unwrap();
-    let first = profile.path().join("first");
-    let second = profile.path().join("second");
-    for root in [&first, &second] {
-        assert!(init(root, profile.path()).status.success());
-        fs::write(root.join("config.toml"), "listen_port = 0\n").unwrap();
-    }
-    let (mut left, first_endpoint) = listening(start(&first, profile.path())).await;
-    let (mut right, second_endpoint) = listening(start(&second, profile.path())).await;
-    assert_ne!(first_endpoint, second_endpoint);
-    assert!(first_endpoint.starts_with("http://127.0.0.1:"));
-    assert!(second_endpoint.starts_with("http://127.0.0.1:"));
-    failed(
-        start(&first, &second),
-        "instance_already_in_use_or_lock_unavailable",
-    );
+    let home = configured_home(profile.path());
+    let (mut first, endpoint) = listening(daemon(profile.path())).await;
+    let other_cwd = profile.path().join("other-cwd");
+    fs::create_dir(&other_cwd).unwrap();
+    let mut duplicate = daemon(profile.path());
+    duplicate.current_dir(&other_cwd).arg("--file-logs");
+    failed(duplicate, "daemon_already_running").await;
+    assert!(!home.join("logs").exists());
     #[cfg(unix)]
     {
-        let alias = profile.path().join("first-alias");
-        std::os::unix::fs::symlink(&first, &alias).unwrap();
-        failed(
-            start(&alias, &second),
-            "instance_already_in_use_or_lock_unavailable",
-        );
+        let alias = profile.path().join("profile-alias");
+        std::os::unix::fs::symlink(profile.path(), &alias).unwrap();
+        failed(daemon(&alias), "daemon_already_running").await;
     }
 
     let client = Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(2))
+        .timeout(DEADLINE)
         .build()
         .unwrap();
-    let old_id = instance_id(&client, &first_endpoint).await;
-    assert_ne!(old_id, instance_id(&client, &second_endpoint).await);
-    let old_token = fs::read_to_string(first.join("secrets/settings-token")).unwrap();
-    assert_eq!(
-        fs::read_to_string(first.join("secrets/instance-id")).unwrap(),
-        old_id
-    );
-    let response = client
-        .post(format!("{first_endpoint}/bots"))
-        .bearer_auth(&old_token)
-        .json(&json!({"name": "Old Bot"}))
+    let id = instance_id(&client, &endpoint).await;
+    assert_eq!(fs::read_to_string(home.join("instance-id")).unwrap(), id);
+    let token = fs::read_to_string(home.join("settings-token")).unwrap();
+    let bot: Value = client
+        .post(format!("{endpoint}/bots"))
+        .bearer_auth(&token)
+        .json(&json!({"name": "Saved Bot"}))
         .send()
         .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
         .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::CREATED);
+    first.kill().await.unwrap();
+
+    let mut restart = daemon(profile.path());
+    restart.current_dir(&other_cwd);
+    let (mut restarted, endpoint) = listening(restart).await;
+    assert_eq!(instance_id(&client, &endpoint).await, id);
+    assert_eq!(
+        fs::read_to_string(home.join("settings-token")).unwrap(),
+        token
+    );
     assert_eq!(
         client
-            .get(format!("{second_endpoint}/bots"))
-            .bearer_auth(&old_token)
+            .get(format!("{endpoint}/settings"))
             .send()
             .await
             .unwrap()
             .status(),
-        reqwest::StatusCode::UNAUTHORIZED
+        StatusCode::UNAUTHORIZED
     );
-    left.kill().await.unwrap();
-    right.kill().await.unwrap();
-
-    #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt;
-    #[cfg(unix)]
-    let wal_sidecar = first.join("data/metheus.sqlite3-wal");
-    #[cfg(unix)]
-    fs::write(&wal_sidecar, []).unwrap();
-    #[cfg(unix)]
-    let private_files = [
-        first.join("data/metheus.sqlite3"),
-        wal_sidecar,
-        first.join("secrets/instance-id"),
-    ];
-    #[cfg(unix)]
-    for file in &private_files {
-        fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
-    }
-    let (mut restarted, endpoint) = listening(start(&first, &second)).await;
-    assert_eq!(instance_id(&client, &endpoint).await, old_id);
-    #[cfg(unix)]
-    for file in private_files {
-        assert_eq!(
-            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
-            0o600,
-            "{}",
-            file.display()
-        );
-    }
-    restarted.kill().await.unwrap();
-
-    fs::rename(&first, profile.path().join("old")).unwrap();
-    assert!(init(&first, &second).status.success());
-    fs::write(first.join("config.toml"), "listen_port = 0\n").unwrap();
-    let (mut replacement, endpoint) = listening(start(&first, &second)).await;
-    let new_token = fs::read_to_string(first.join("secrets/settings-token")).unwrap();
-    assert_ne!(new_token, old_token);
-    assert_ne!(instance_id(&client, &endpoint).await, old_id);
     assert_eq!(
         client
-            .get(format!("{endpoint}/bots"))
-            .bearer_auth(new_token)
+            .get(format!("{endpoint}/settings"))
+            .bearer_auth(&token)
             .send()
             .await
             .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json::<Value>()
-            .await
-            .unwrap(),
-        json!([])
+            .status(),
+        StatusCode::OK
     );
-    replacement.kill().await.unwrap();
+    let bots: Value = client
+        .get(format!("{endpoint}/bots"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(bots[0]["id"], bot["id"]);
+    restarted.kill().await.unwrap();
 }
 
-#[test]
-fn ordinary_start_rejects_incomplete_instances_and_invalid_ids() {
-    let profile = tempfile::tempdir().unwrap();
-    let cwd = profile.path();
-    let root = cwd.join("instance");
-    fs::create_dir(&root).unwrap();
-    failed(
-        start(&root, cwd),
-        "instance_data_directory_missing_or_invalid",
-    );
-    assert!(fs::read_dir(&root).unwrap().next().is_none());
-    assert!(init(&root, cwd).status.success());
-    let config_path = root.join("config.toml");
-    let config = fs::read(&config_path).unwrap();
-    fs::write(&config_path, "layout_version = 2\n").unwrap();
-    failed(start(&root, cwd), "unsupported_instance_layout_version");
-    fs::write(&config_path, &config).unwrap();
-
-    let id_path = root.join("secrets/instance-id");
-    for invalid in [b"invalid UUID".as_slice(), b"\xff", b""] {
-        fs::write(&id_path, invalid).unwrap();
-        failed(start(&root, cwd), "instance_id_invalid");
-        assert_eq!(fs::read(&id_path).unwrap(), invalid);
-    }
-    fs::remove_file(id_path).unwrap();
-    failed(start(&root, cwd), "instance_id_invalid");
-}
-
-#[cfg(target_os = "linux")]
 #[tokio::test]
-async fn resolves_the_same_account_root_across_working_directories_and_supports_headless_override()
-{
+async fn rejects_invalid_bootstrap_files_without_replacing_them() {
     let profile = tempfile::tempdir().unwrap();
-    let cwd = profile.path();
-    let other = cwd.join("other-cwd");
-    let data_base = cwd.join("local-data");
-    fs::create_dir(&other).unwrap();
-    let first = daemon(cwd)
-        .env("XDG_DATA_HOME", &data_base)
-        .arg("--init")
-        .output()
-        .unwrap();
-    assert!(first.status.success());
-    let root = data_base.join("metheus/daemon/default");
-    let (socket, port) = {
-        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = socket.local_addr().unwrap().port();
-        (socket, port)
-    };
-    fs::write(root.join("config.toml"), format!("listen_port = {port}\n")).unwrap();
-    drop(socket);
-    let mut command = daemon(&other);
-    command.env("XDG_DATA_HOME", &data_base);
-    let (mut instance, endpoint) = listening(command).await;
-    assert_eq!(endpoint, format!("http://127.0.0.1:{port}"));
-    instance.kill().await.unwrap();
-    let client = Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .unwrap();
+    let home = configured_home(profile.path());
+    for (name, code, values) in [
+        (
+            "settings-token",
+            "settings_token_invalid",
+            [b"contains a space".as_slice(), b"\xff", b""],
+        ),
+        (
+            "instance-id",
+            "instance_id_invalid",
+            [b"invalid UUID".as_slice(), b"\xff", b""],
+        ),
+    ] {
+        let path = home.join(name);
+        for bytes in values {
+            fs::write(&path, bytes).unwrap();
+            failed(daemon(profile.path()), code).await;
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+        fs::remove_file(path).unwrap();
+    }
+}
 
-    let fallback = cwd.join("account-home");
-    let fallback_init = daemon(&other)
-        .env("XDG_DATA_HOME", "relative-xdg")
-        .env("HOME", &fallback)
-        .arg("--init")
-        .output()
-        .unwrap();
-    assert!(fallback_init.status.success());
-    assert!(
-        fallback
-            .join(".local/share/metheus/daemon/default/config.toml")
-            .is_file()
-    );
+#[tokio::test]
+async fn rejects_a_relative_account_home_and_retired_launcher_flags() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut relative = daemon(profile.path());
+    relative
+        .env("HOME", "relative-profile")
+        .env("USERPROFILE", "relative-profile");
+    failed(relative, "daemon_home_unavailable").await;
+    for args in [&["--init"][..], &["--instance-root", "old-location"]] {
+        let mut command = daemon(profile.path());
+        command.args(args);
+        failed(command, "unknown_or_duplicate_argument").await;
+    }
+    assert!(fs::read_dir(profile.path()).unwrap().next().is_none());
+}
 
-    let headless = |mut command: Command| {
-        command
-            .env("XDG_DATA_HOME", "relative-xdg")
-            .env("HOME", "relative-home");
-        command
+#[tokio::test]
+async fn rejects_unknown_and_retired_daemon_config() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = configured_home(profile.path());
+    for config in [
+        "layout_version = 1",
+        "[web_search]",
+        "linear_staging_broker_origin = 'http://retired.invalid'",
+        "unknown_setting = true",
+        "unclosed = [",
+    ] {
+        fs::write(
+            home.join("config.toml"),
+            format!("listen_port = 0\n{config}\n"),
+        )
+        .unwrap();
+        failed(daemon(profile.path()), "daemon_config_invalid_toml").await;
+    }
+}
+
+#[tokio::test]
+async fn accepts_only_the_default_relative_workspace() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = configured_home(profile.path());
+    for escape in [
+        "../workspace",
+        "workspace/../workspace",
+        "other",
+        "workspace/child",
+    ] {
+        fs::write(
+            home.join("config.toml"),
+            format!("listen_port = 0\nworkspace = '{escape}'\n"),
+        )
+        .unwrap();
+        failed(
+            daemon(profile.path()),
+            "workspace_must_be_workspace_or_an_absolute_path",
+        )
+        .await;
+    }
+    fs::write(
+        home.join("config.toml"),
+        "listen_port = 0\nworkspace = './workspace/./'\n",
+    )
+    .unwrap();
+    let (mut child, _) = listening(daemon(profile.path())).await;
+    assert!(home.join("workspace").is_dir());
+    child.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn external_workspace_must_be_an_existing_disjoint_directory() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = configured_home(profile.path());
+    let configure = |workspace: &Path| {
+        let workspace = serde_json::to_string(workspace).unwrap();
+        fs::write(
+            home.join("config.toml"),
+            format!("listen_port = 0\nworkspace = {workspace}\n"),
+        )
+        .unwrap();
     };
-    failed(
-        headless(daemon(cwd)),
-        "account_data_directory_unavailable_supply_instance_root",
-    );
-    let (mut explicit, selected) = listening(headless(start(&root, &other))).await;
-    assert_eq!(selected, endpoint);
-    assert!(!instance_id(&client, &selected).await.is_empty());
-    assert!(!other.join("metheus.sqlite3").exists());
-    explicit.kill().await.unwrap();
+    let child_path = home.join("child");
+    fs::create_dir(&child_path).unwrap();
+    for overlap in [profile.path(), home.as_path(), child_path.as_path()] {
+        configure(overlap);
+        failed(
+            daemon(profile.path()),
+            "external_workspace_must_be_disjoint_from_daemon_home",
+        )
+        .await;
+    }
+    #[cfg(unix)]
+    {
+        let alias = profile.path().join("alias");
+        std::os::unix::fs::symlink(&child_path, &alias).unwrap();
+        configure(&alias);
+        failed(
+            daemon(profile.path()),
+            "external_workspace_must_be_disjoint_from_daemon_home",
+        )
+        .await;
+    }
+    let external = profile.path().join(".metheus-external");
+    configure(&external);
+    failed(daemon(profile.path()), "external_workspace_unavailable").await;
+    fs::write(&external, "a file").unwrap();
+    failed(daemon(profile.path()), "workspace_must_be_a_directory").await;
+    fs::remove_file(&external).unwrap();
+    fs::create_dir(&external).unwrap();
+    let (mut child, _) = listening(daemon(profile.path())).await;
+    child.kill().await.unwrap();
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn external_workspace_is_resolved_before_start_and_must_be_disjoint() {
+async fn sqlite_wal_sidecars_inherit_private_database_permissions() {
     use std::os::unix::fs::PermissionsExt;
 
     let profile = tempfile::tempdir().unwrap();
-    let cwd = profile.path();
-    let root = cwd.join("instance");
-    assert!(init(&root, cwd).status.success());
-    let workspace_link = cwd.join("alias");
-    std::os::unix::fs::symlink(root.join("workspace"), &workspace_link).unwrap();
-    let configure = |workspace: &Path| {
-        fs::write(
-            root.join("config.toml"),
-            format!(
-                "listen_port = 0\nworkspace = {}\n",
-                serde_json::to_string(workspace).unwrap()
-            ),
-        )
+    let home = configured_home(profile.path());
+    let database = home.join("metheus.sqlite3");
+    let connection = rusqlite::Connection::open(&database).unwrap();
+    connection
+        .pragma_update(None, "journal_mode", "WAL")
         .unwrap();
-    };
-    configure(&workspace_link);
-    failed(
-        start(&root, cwd),
-        "external_workspace_must_be_disjoint_from_instance_root",
-    );
-    configure(cwd);
-    failed(
-        start(&root, cwd),
-        "external_workspace_must_be_disjoint_from_instance_root",
-    );
-    let parent = cwd.join("traverse-only");
-    fs::create_dir(&parent).unwrap();
-    let workspace = parent.join("external-workspace");
-    fs::create_dir(&workspace).unwrap();
-    fs::set_permissions(&parent, fs::Permissions::from_mode(0o100)).unwrap();
-    configure(&workspace);
-    let (mut daemon, _) = listening(start(&root, cwd)).await;
-    daemon.kill().await.unwrap();
-    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+    drop(connection);
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o644)).unwrap();
+    let (mut child, _) = listening(daemon(profile.path())).await;
+    for name in [
+        "metheus.sqlite3",
+        "metheus.sqlite3-wal",
+        "metheus.sqlite3-shm",
+    ] {
+        assert_eq!(
+            fs::metadata(home.join(name)).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "{name}"
+        );
+    }
+    child.kill().await.unwrap();
 }

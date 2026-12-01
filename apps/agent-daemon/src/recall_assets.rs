@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use metheus_daemon_instance::Root;
+use metheus_daemon_instance::LockedDaemonHome;
 use ring::digest::{self, SHA256};
 use tokio::io::AsyncWriteExt;
 use url::Url;
@@ -22,7 +22,7 @@ pub(crate) struct ModelLocation {
     pub(crate) download: bool,
 }
 
-pub(crate) fn location(root: &Root) -> Option<ModelLocation> {
+pub(crate) fn location(home: &LockedDaemonHome) -> Option<ModelLocation> {
     if let Some(directory) = env::var_os("METHEUS_AGENT_RECALL_MODEL_DIR") {
         return Some(ModelLocation {
             directory: directory.into(),
@@ -48,7 +48,7 @@ pub(crate) fn location(root: &Root) -> Option<ModelLocation> {
     if env::var("METHEUS_AGENT_RECALL_DOWNLOAD").as_deref() != Ok("1") {
         return None;
     }
-    match root.cache_dir() {
+    match home.cache_dir() {
         Ok(cache) => Some(ModelLocation {
             directory: cache.join(MODEL_DIRECTORY),
             download: true,

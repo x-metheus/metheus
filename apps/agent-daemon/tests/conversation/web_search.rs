@@ -16,7 +16,7 @@ const ENV_TAVILY: &str = "private-tavily-environment-key";
 #[tokio::test]
 async fn web_search_settings_are_authenticated_atomic_and_durable() {
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("search/data/metheus.sqlite3");
+    let db = directory.path().join("search/.metheus/metheus.sqlite3");
     let provider = Provider::start().await;
     let command = || {
         let mut command = Daemon::command(&db, &provider);
@@ -124,7 +124,7 @@ async fn web_search_settings_are_authenticated_atomic_and_durable() {
 #[tokio::test]
 async fn an_existing_bot_turn_uses_live_web_search_settings() {
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("bot/data/metheus.sqlite3");
+    let db = directory.path().join("bot/.metheus/metheus.sqlite3");
     let mut provider = Provider::start().await;
     let mut command = Daemon::command(&db, &provider);
     command

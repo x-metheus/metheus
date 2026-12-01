@@ -2,22 +2,22 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use ring::{
-    digest,
-    rand::{SecureRandom, SystemRandom},
-};
+use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+mod home;
 #[cfg(windows)]
 mod windows;
+
+pub use home::{DaemonHome, DaemonHomeError, LockedDaemonHome};
 
 const DATABASE: &str = "data/metheus.sqlite3";
 const INSTANCE_ID: &str = "secrets/instance-id";
@@ -30,7 +30,6 @@ const WORKSPACE: &str = "workspace";
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    pub layout_version: u32,
     pub listen_port: u16,
     pub workspace: PathBuf,
     pub host_tools_enabled: bool,
@@ -44,7 +43,6 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            layout_version: 1,
             listen_port: 8765,
             workspace: WORKSPACE.into(),
             host_tools_enabled: false,
@@ -112,10 +110,11 @@ pub struct McpReadTool {
     pub input_schema: String,
 }
 
+/// Temporary compatibility for the desktop launcher until #96 migrates it to Daemon Home.
 #[derive(Debug)]
 pub struct Root(PathBuf);
 
-/// The selected root's canonical workspace and credentials.
+/// The daemon's startup settings, resolved workspace, and credentials.
 pub struct Instance {
     pub config: Config,
     pub workspace: PathBuf,
@@ -159,7 +158,7 @@ impl Root {
         &self.0
     }
 
-    pub fn database(&self) -> PathBuf {
+    fn database(&self) -> PathBuf {
         self.0.join(DATABASE)
     }
 
@@ -186,11 +185,14 @@ impl Root {
             toml::from_str(&config).context("instance_config_invalid_toml")?;
         // Old instances may still have this retired setting.
         table.remove("linear_staging_broker_origin");
+        let layout_version = table
+            .remove("layout_version")
+            .map(|value| value.try_into::<u32>())
+            .transpose()
+            .context("instance_config_invalid_toml")?
+            .unwrap_or(1);
         let config: Config = table.try_into().context("instance_config_invalid_toml")?;
-        ensure!(
-            config.layout_version == 1,
-            "unsupported_instance_layout_version"
-        );
+        ensure!(layout_version == 1, "unsupported_instance_layout_version");
         Ok(config)
     }
 
@@ -221,62 +223,12 @@ impl Root {
             &self.0.join(INSTANCE_ID),
             Uuid::new_v4().to_string().as_bytes(),
         )?;
+        let defaults = toml::to_string(&Config::default())?;
         write_private(
             &self.0.join(CONFIG),
-            toml::to_string(&Config::default())?.as_bytes(),
+            format!("layout_version = 1\n{defaults}").as_bytes(),
         )?;
         Ok(())
-    }
-
-    /// Acquires the exclusive startup lock and loads the selected instance.
-    ///
-    /// Keep the returned file open for as long as the Daemon uses the instance.
-    /// Dropping it releases the lock.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the lock cannot be acquired or the instance's
-    /// configuration, paths, database, or credentials fail validation.
-    pub fn start(&self) -> Result<(File, Instance)> {
-        let lock = self.lock()?;
-        let instance = self.open()?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-
-            let database = self.database();
-            fs::set_permissions(&database, fs::Permissions::from_mode(0o600))
-                .context("instance_database_permissions_failed")?;
-            for suffix in ["-wal", "-shm", "-journal"] {
-                let mut sidecar = database.as_os_str().to_os_string();
-                sidecar.push(suffix);
-                let sidecar = PathBuf::from(sidecar);
-                match managed_path(&sidecar, false) {
-                    Ok(()) => {
-                        fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o600))
-                            .context("instance_database_permissions_failed")?;
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => {
-                        return Err(error).context("instance_database_missing_or_invalid");
-                    }
-                }
-            }
-            fs::set_permissions(self.0.join(INSTANCE_ID), fs::Permissions::from_mode(0o600))
-                .context("instance_id_permissions_failed")?;
-        }
-        Ok((lock, instance))
-    }
-
-    fn lock(&self) -> Result<File> {
-        managed_path(&self.0.join("data"), true)
-            .context("instance_data_directory_missing_or_invalid")?;
-        let path = self.0.join(LOCK);
-        managed_path(&path, false).context("instance_lock_missing_or_invalid")?;
-        let file = File::options().read(true).write(true).open(path)?;
-        file.try_lock()
-            .context("instance_already_in_use_or_lock_unavailable")?;
-        Ok(file)
     }
 
     /// Reads the local instance identity and credentials without opening SQLite.
@@ -341,27 +293,6 @@ impl Root {
             Ok(workspace)
         }
     }
-
-    pub fn cache_dir(&self) -> io::Result<PathBuf> {
-        self.disposable_dir("cache")
-    }
-
-    pub fn log_dir(&self) -> io::Result<PathBuf> {
-        managed_path(&self.0.join(CONFIG), false)?;
-        self.disposable_dir("logs")
-    }
-
-    fn disposable_dir(&self, name: &str) -> io::Result<PathBuf> {
-        let path = self.0.join(name);
-        match create_private_dir(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                managed_path(&path, true)?
-            }
-            Err(error) => return Err(error),
-        }
-        Ok(path)
-    }
 }
 
 fn random_bytes() -> Result<[u8; 32]> {
@@ -385,10 +316,6 @@ pub struct Health {
 }
 
 pub const SERVICE: &str = "omarchy-agent-daemon";
-
-pub fn token_digest(token: &str) -> digest::Digest {
-    digest::digest(&digest::SHA256, token.as_bytes())
-}
 
 fn contains(directory: &Path, entry: &Path) -> Result<bool> {
     #[cfg(unix)]
