@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { followMessageHistory, type AgentBot, type AgentMessage, type DeviceNotification } from "../src/lib/agentDaemon.ts";
+import { followMessageHistory, type AgentBot, type AgentMessage, type DeviceNotification, type ToolProgress } from "../src/lib/agentDaemon.ts";
 import { syncConversations } from "../src/lib/conversationSync.ts";
 import {
   applyConversationFrame,
@@ -7,6 +7,7 @@ import {
   conversationFeed,
   receiveSharedMessage,
   reconcileConversationSnapshot,
+  selectConversationTimeline,
   selectOrderedMessages,
   type ConversationFeed,
 } from "../src/lib/conversationSession.ts";
@@ -23,6 +24,43 @@ test("overlapping history and reply deliveries show each message once in commit 
   reconcileConversationSnapshot(feed, { bot, messages: [user] });
 
   expect(selectOrderedMessages(feed)).toEqual([user, reply]);
+});
+
+test("a failed tool stays before its original reply when later messages arrive", () => {
+  const feed = createConversationFeed();
+  const later: AgentMessage = { id: 12, role: "user", text: "What is scheduled for today?" };
+  const laterReply: AgentMessage = { id: 13, role: "assistant", text: "Nothing yet." };
+  const tool: ToolProgress = { id: "attempt", name: "web_fetch", status: "running" };
+  const failure: ToolProgress = { ...tool, status: "failed", retry: { desktop: false, outcomeUnknown: false } };
+
+  // Global sync can populate Message History before the Conversation event stream replays.
+  reconcileConversationSnapshot(feed, { bot, messages: [user, reply, later, laterReply] });
+  applyConversationFrame(feed, { id: "15", event: "work", data: { messageId: user.id, status: "queued" } });
+  applyConversationFrame(feed, { id: "17", event: "tool", data: tool });
+  applyConversationFrame(feed, { id: "21", event: "committed", data: reply });
+  applyConversationFrame(feed, { id: "22", event: "work", data: { messageId: later.id, status: "queued" } });
+  applyConversationFrame(feed, { id: "24", event: "committed", data: laterReply });
+  applyConversationFrame(feed, { id: "25", event: "tool", data: failure });
+
+  expect(selectConversationTimeline(feed)).toEqual([
+    { kind: "message", message: user },
+    { kind: "tools", tools: [failure] },
+    { kind: "message", message: reply },
+    { kind: "message", message: later },
+    { kind: "message", message: laterReply },
+  ]);
+});
+
+test("new tools remain visible while waiting for their reply", () => {
+  const feed = createConversationFeed();
+  const tool: ToolProgress = { id: "attempt", name: "scheduled_tasks", status: "running" };
+  applyConversationFrame(feed, { id: "21", event: "committed", data: reply });
+  applyConversationFrame(feed, { id: "23", event: "tool", data: tool });
+
+  expect(selectConversationTimeline(feed)).toEqual([
+    { kind: "message", message: reply },
+    { kind: "tools", tools: [tool] },
+  ]);
 });
 
 test("startup and reconnect replay from the last processed message before live delivery", async () => {

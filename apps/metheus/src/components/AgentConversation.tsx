@@ -47,9 +47,8 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
   const session = useConversationSession(bot.id, feed, { onMissing, onScheduledTasksChanged });
   const [viewing, setViewing] = useState<AgentAttachment>();
   const picker = useRef<HTMLInputElement>(null);
-  const { messages, delta, visibleTools, connection, composerDisabled, attachments } = session;
+  const { timeline, delta, connection, composerDisabled, attachments } = session;
   const working = [...session.work.values()].some(work => work.status === "running");
-  const retryCount = visibleTools.filter(tool => tool.retry).length;
   const readyForMessage = !composerDisabled && session.draft.trim().length > 0;
   const duties = session.bot ? session.bot.duties : bot.duties;
   const pendingApprovals = session.approvals.filter(approval => approval.status === "pending");
@@ -66,7 +65,7 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
             {duties && <MessageScrollerItem messageId="duties">
               <Marker><MarkerIcon><BotIcon /></MarkerIcon><MarkerContent className="wrap-break-word">{duties}</MarkerContent></Marker>
             </MessageScrollerItem>}
-            {messages.length === 0 && !delta && <MessageScrollerItem messageId="empty" className="flex flex-1 items-center">
+            {timeline.length === 0 && !delta && <MessageScrollerItem messageId="empty" className="flex flex-1 items-center">
               {session.hasHistory ? <Empty className="border-0">
                 <EmptyHeader>
                   <EmptyMedia variant="icon"><BotIcon /></EmptyMedia>
@@ -77,7 +76,17 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
                 {connection !== "offline" && <Spinner />} {connection === "offline" ? "Waiting for a connection…" : "Loading Conversation…"}
               </p>}
             </MessageScrollerItem>}
-            {messages.map(message => {
+            {timeline.map(part => {
+              if (part.kind === "tools") {
+                const id = `tools-${part.tools[0]?.id}`;
+                return <MessageScrollerItem key={id} messageId={id}>
+                  <Trace aria-label="Tool activity">
+                    {part.tools.map(tool => <ToolActivity key={tool.id} tool={tool}
+                      disabled={connection !== "connected"} retry={() => session.retryTool(tool)} />)}
+                  </Trace>
+                </MessageScrollerItem>;
+              }
+              const { message } = part;
               const work = session.work.get(message.id);
               return <MessageScrollerItem key={message.id} messageId={String(message.id)}>
                 <ConversationMessage role={message.role} text={message.text}>
@@ -100,11 +109,8 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
                 </ConversationMessage>
               </MessageScrollerItem>;
             })}
-            {(visibleTools.length > 0 || pastApprovals.length > 0) && <MessageScrollerItem messageId="tool-activity">
-              <Trace aria-label="Conversation activity">
-                {retryCount > 1 && <p className="text-sm text-muted-foreground">Which operation would you like to retry?</p>}
-                {visibleTools.map(tool => <ToolActivity key={tool.id} tool={tool}
-                  disabled={connection !== "connected"} retry={() => session.retryTool(tool)} />)}
+            {pastApprovals.length > 0 && <MessageScrollerItem messageId="approval-history">
+              <Trace aria-label="Approval history">
                 {pastApprovals.map(approval => <div key={approval.id} className="flex min-w-0 flex-col gap-1">
                   <TraceLine>
                     <TraceIcon>{approval.status === "allowed" ? <CheckIcon /> : <CircleAlertIcon />}</TraceIcon>

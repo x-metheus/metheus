@@ -22,12 +22,17 @@ import {
 export type ConversationConnection = "connecting" | "connected" | "offline";
 export type TraceStatus = "running" | "error" | "pending" | undefined;
 
+type ConversationTimelinePart =
+  | { kind: "message"; message: AgentMessage }
+  | { kind: "tools"; tools: ToolProgress[] };
+
 export interface ConversationFeed {
   cursor: string;
   bot?: AgentBot;
   messages: Map<number, AgentMessage>;
+  messagePositions: Map<number, bigint>;
   work: Map<number, AgentWork>;
-  tools: Map<string, ToolProgress>;
+  tools: Map<string, { position: bigint; tool: ToolProgress }>;
   approvals: Map<string, BotApproval>;
   delta: string;
   error: string;
@@ -62,6 +67,7 @@ export function createConversationFeed(): ConversationFeed {
   return {
     cursor: "0",
     messages: new Map(),
+    messagePositions: new Map(),
     work: new Map(),
     tools: new Map(),
     approvals: new Map(),
@@ -107,6 +113,9 @@ export function applyConversationFrame(feed: ConversationFeed, frame: Conversati
   switch (frame.event) {
     case "work": {
       const work = frame.data as AgentWork;
+      if (!feed.messagePositions.has(work.messageId)) {
+        feed.messagePositions.set(work.messageId, BigInt(frame.id));
+      }
       feed.work.set(work.messageId, work);
       if (work.status === "interrupted") feed.delta = "";
       return { needsRefresh: work.status === "queued", changed: true };
@@ -117,6 +126,7 @@ export function applyConversationFrame(feed: ConversationFeed, frame: Conversati
       return { needsRefresh: false, changed: true };
     case "committed": {
       const reply = frame.data as AgentMessage;
+      feed.messagePositions.set(reply.id, BigInt(frame.id));
       if (!feed.messages.has(reply.id)) feed.messages.set(reply.id, reply);
       if (!reply.background) {
         feed.delta = "";
@@ -136,7 +146,8 @@ export function applyConversationFrame(feed: ConversationFeed, frame: Conversati
       return { needsRefresh: false, changed: true };
     case "tool": {
       const tool = frame.data as ToolProgress;
-      feed.tools.set(tool.id, tool);
+      const position = feed.tools.get(tool.id)?.position ?? BigInt(frame.id);
+      feed.tools.set(tool.id, { position, tool });
       return { needsRefresh: false, changed: true };
     }
     case "approval": {
@@ -158,9 +169,29 @@ export function selectOrderedMessages(feed: ConversationFeed): AgentMessage[] {
   return [...feed.messages.values()].sort((a, b) => a.id - b.id);
 }
 
-export function selectVisibleTools(feed: ConversationFeed, maxCompleted = 5): ToolProgress[] {
-  const tools = [...feed.tools.values()];
-  return tools.filter((tool, index) => tool.retry || tool.status === "running" || index >= tools.length - maxCompleted);
+export function selectConversationTimeline(feed: ConversationFeed): ConversationTimelinePart[] {
+  const records = [...feed.tools.values()];
+  const tools = records.filter(({ tool }, index) => tool.retry || tool.status === "running" || index >= records.length - 5);
+  const timeline: ConversationTimelinePart[] = [];
+  let toolIndex = 0;
+
+  // Message IDs and Conversation event IDs are separate sequences. Snapshots can
+  // supply messages before replay supplies their corresponding event positions.
+  for (const message of selectOrderedMessages(feed)) {
+    const position = feed.messagePositions.get(message.id);
+    const precedingTools: ToolProgress[] = [];
+    let nextTool = tools[toolIndex];
+    while (position !== undefined && nextTool && nextTool.position < position) {
+      precedingTools.push(nextTool.tool);
+      nextTool = tools[++toolIndex];
+    }
+    if (precedingTools.length) timeline.push({ kind: "tools", tools: precedingTools });
+    timeline.push({ kind: "message", message });
+  }
+  if (toolIndex < tools.length) {
+    timeline.push({ kind: "tools", tools: tools.slice(toolIndex).map(({ tool }) => tool) });
+  }
+  return timeline;
 }
 
 export function mapToolStatusToTrace(status: ToolProgress["status"]): TraceStatus {
@@ -385,10 +416,9 @@ export function useConversationSession(
 
   return {
     bot: feed.bot,
-    messages: selectOrderedMessages(feed),
+    timeline: selectConversationTimeline(feed),
     work: feed.work,
     delta: feed.delta,
-    visibleTools: selectVisibleTools(feed),
     approvals: [...feed.approvals.values()],
     connection,
     submitting: feed.submitting,
