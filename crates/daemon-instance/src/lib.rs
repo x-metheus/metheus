@@ -278,8 +278,24 @@ impl Root {
         {
             use std::os::unix::fs::PermissionsExt;
 
-            fs::set_permissions(self.database(), fs::Permissions::from_mode(0o600))
+            let database = self.database();
+            fs::set_permissions(&database, fs::Permissions::from_mode(0o600))
                 .context("instance_database_permissions_failed")?;
+            for suffix in ["-wal", "-shm", "-journal"] {
+                let mut sidecar = database.as_os_str().to_os_string();
+                sidecar.push(suffix);
+                let sidecar = PathBuf::from(sidecar);
+                match managed_path(&sidecar, false) {
+                    Ok(()) => {
+                        fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o600))
+                            .context("instance_database_permissions_failed")?;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(error).context("instance_database_missing_or_invalid");
+                    }
+                }
+            }
             fs::set_permissions(self.0.join(INSTANCE_ID), fs::Permissions::from_mode(0o600))
                 .context("instance_id_permissions_failed")?;
         }

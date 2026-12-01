@@ -215,8 +215,13 @@ async fn locks_the_selected_root_and_keeps_disjoint_instances_isolated() {
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     #[cfg(unix)]
+    let wal_sidecar = first.join("data/metheus.sqlite3-wal");
+    #[cfg(unix)]
+    fs::write(&wal_sidecar, []).unwrap();
+    #[cfg(unix)]
     let private_files = [
         first.join("data/metheus.sqlite3"),
+        wal_sidecar,
         first.join("secrets/instance-id"),
     ];
     #[cfg(unix)]

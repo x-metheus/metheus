@@ -1,4 +1,4 @@
-//! Join OAuth, the connection registry, and the existing encrypted Store.
+//! Join OAuth, the connection registry, and the SQLite Store protected by OS permissions.
 
 use metheus_daemon_instance::{McpOAuthApp, McpOAuthRegistration};
 use rig_core::wire::Secret;
