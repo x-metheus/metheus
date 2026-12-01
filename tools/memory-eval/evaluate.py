@@ -28,6 +28,8 @@ COVERAGE = re.compile(r"Historical Conversation summary through committed messag
 POLICY = {
     "message_tokens": "OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS",
     "reflection_tokens": "OMARCHY_AGENT_REFLECTION_OBSERVATION_TOKENS",
+    "batch_tokens": "OMARCHY_AGENT_OBSERVATION_BATCH_TOKENS",
+    "retain_tokens": "OMARCHY_AGENT_OBSERVATION_RETAIN_TOKENS",
 }
 
 
@@ -525,6 +527,8 @@ def main():
     run.add_argument("--switch-model", help="override the fixture's second model")
     run.add_argument("--switch-input-budget", type=positive, help="override the fixture's second wire token limit")
     run.add_argument("--message-tokens", type=positive)
+    run.add_argument("--batch-tokens", type=positive, help="set observation cadence independently of activation")
+    run.add_argument("--retain-tokens", type=positive, help="set the minimum raw tail after normal activation")
     run.add_argument("--reflection-tokens", type=positive)
     run.add_argument("--samples", type=positive, default=1)
     run.add_argument("--cache-condition", choices=("cold", "warm", "unspecified"), default="unspecified")

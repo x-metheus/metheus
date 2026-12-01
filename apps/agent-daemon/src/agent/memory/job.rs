@@ -1,6 +1,5 @@
-use std::sync::{Mutex, mpsc};
-
-use rig_harness::prelude::Connection;
+use rig_harness::prelude::{Connection, TokioRuntime, Wake};
+use tokio::{sync::oneshot, task::JoinHandle};
 use uuid::Uuid;
 
 use crate::store::Store;
@@ -9,33 +8,13 @@ use super::observer::Work;
 
 #[derive(Default)]
 pub(super) struct Job {
-    pending: Option<PendingWork>,
+    pending: Option<(JoinHandle<()>, oneshot::Receiver<()>)>,
     attempted: Option<u64>,
 }
 
-struct PendingWork {
-    done: Mutex<mpsc::Receiver<()>>,
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for PendingWork {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
 impl Job {
-    pub(super) fn ready(&mut self, turn: u64) -> bool {
-        if self.attempted == Some(turn)
-            || self
-                .pending
-                .as_ref()
-                .is_some_and(|work| !work.task.is_finished())
-        {
-            return false;
-        }
-        self.pending = None;
-        true
+    pub(super) fn ready(&self, turn: u64) -> bool {
+        self.attempted != Some(turn) && !self.running()
     }
 
     pub(super) fn start(
@@ -45,11 +24,13 @@ impl Job {
         store: Store,
         bot: Uuid,
         model: Connection,
-        runtime: &tokio::runtime::Handle,
+        worker: (&TokioRuntime, &Wake),
     ) {
-        let (send, done) = mpsc::channel();
+        let (runtime, wake) = worker;
+        let wake = wake.clone();
+        let (done, finished) = oneshot::channel();
         self.attempted = Some(turn);
-        let task = runtime.spawn(async move {
+        let task = runtime.0.spawn(async move {
             if let Err(error) = work.run(&store, bot, &model).await {
                 crate::logging::failure(
                     "memory_work_failed",
@@ -57,28 +38,23 @@ impl Job {
                     &error,
                 );
             }
-            let _ = send.send(());
+            let _ = done.send(());
+            wake.wake();
         });
-        self.pending = Some(PendingWork {
-            done: Mutex::new(done),
-            task,
-        });
+        self.pending = Some((task, finished));
     }
 
     pub(super) fn running(&self) -> bool {
         self.pending
             .as_ref()
-            .is_some_and(|work| !work.task.is_finished())
+            .is_some_and(|(task, finished)| finished.is_empty() && !task.is_finished())
     }
+}
 
-    pub(super) fn wait(&mut self, until: std::time::Instant) {
-        if let Some(pending) = &mut self.pending {
-            let remaining = until.saturating_duration_since(std::time::Instant::now());
-            let _ = pending
-                .done
-                .get_mut()
-                .expect("memory wait lock poisoned")
-                .recv_timeout(remaining);
+impl Drop for Job {
+    fn drop(&mut self) {
+        if let Some((task, _)) = &self.pending {
+            task.abort();
         }
     }
 }

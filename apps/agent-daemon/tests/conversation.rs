@@ -1159,6 +1159,19 @@ async fn independent_subagents_report_to_the_same_conversation_after_a_new_reque
         daemon.read(&client, bot_id(&other_bot)).await["messages"],
         json!([])
     );
+    daemon.stop().await;
+    let daemon = Daemon::launch(settings_command(&db, &provider)).await;
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, id, "What did the readers report?")
+            .await,
+    );
+    let chat = provider.next().await;
+    let sent = chat.body["messages"].to_string();
+    assert_eq!(sent.matches("Tile A is green.").count(), 1);
+    assert_eq!(sent.matches("Tile B is violet.").count(), 1);
+    chat_reply(chat, &mut stream, "Both reports are available.").await;
+    daemon.stop().await;
 }
 
 #[tokio::test]

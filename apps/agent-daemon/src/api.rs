@@ -476,6 +476,7 @@ pub(crate) enum ConversationCommand {
         text: String,
         failure: Option<Box<SubagentFailure>>,
         execution: Option<ExecutionScope>,
+        source: Option<Report>,
         reply: std::sync::mpsc::SyncSender<Result<Option<Published>, ApiError>>,
     },
     DeleteBot {
@@ -542,7 +543,7 @@ pub(crate) enum ConversationCommand {
     Settled {
         bot: Uuid,
         answer: Option<String>,
-        incomplete_context: bool,
+        incomplete_context: Option<crate::agent::memory::IncompleteContext>,
         reply: Option<MessageId>,
         duties: Option<duties::Update>,
         work: Settlement,
@@ -804,6 +805,7 @@ pub(crate) async fn run_conversations(
                 text,
                 failure,
                 execution,
+                source,
                 reply,
             } => {
                 let message = store
@@ -813,6 +815,7 @@ pub(crate) async fn run_conversations(
                         text,
                         failure.map(|failure| *failure),
                         execution,
+                        source,
                     )
                     .await
                     .map_err(store_error);
@@ -1091,8 +1094,13 @@ pub(crate) async fn run_conversations(
                         }
                     }
                     None => {
-                        let problem = if incomplete_context {
-                            Problem::new("incomplete_context", crate::agent::memory::INCOMPLETE_CONTEXT)
+                        let problem = if let Some(failure) = incomplete_context {
+                            let help = if failure.retryable {
+                                crate::agent::memory::INCOMPLETE_CONTEXT
+                            } else {
+                                "The current Turn exceeded the model context after tool execution. Check the completed tool results and continue with a shorter input or a larger model."
+                            };
+                            Problem::new("incomplete_context", help)
                         } else {
                             Problem::new(
                                 "turn_failed",
@@ -1100,7 +1108,8 @@ pub(crate) async fn run_conversations(
                             )
                         };
                         tracing::warn!(code = problem.code, "Agent Turn did not complete a reply");
-                        match store.fail_work(bot, work, problem, incomplete_context).await {
+                        let retryable = incomplete_context.is_some_and(|failure| failure.retryable);
+                        match store.fail_work(bot, work, problem, retryable).await {
                             Ok(record) => record.sse(),
                             Err(error) => event("error", store_error(error).1),
                         }

@@ -604,7 +604,8 @@ fn load_conversation(
     };
     // Pending inputs are delivered by Rig once. Interrupted inputs require an explicit retry.
     let mut statement = connection.prepare_cached(
-        "SELECT id, role, text FROM messages m WHERE bot_id = ?1 AND (?2 OR NOT EXISTS (
+        "SELECT id, role, text FROM conversation_messages m WHERE bot_id = ?1
+         AND (?2 OR NOT EXISTS (
              SELECT 1 FROM conversation_work w
              WHERE w.message_id = m.id AND w.status IN ('queued', 'interrupted')
          )) ORDER BY id",

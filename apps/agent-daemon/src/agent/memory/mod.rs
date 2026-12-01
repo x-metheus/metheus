@@ -5,7 +5,9 @@ mod observer;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use bevy_ecs::query::QueryFilter;
 use rig_core::completion::Message;
 use rig_harness::prelude::*;
 use rig_harness::rig_memory::request_tokens;
@@ -16,13 +18,15 @@ use super::conversation::BotAgent;
 use super::redirect::SupersededEntries;
 use super::subagent_retry::CommittedReport;
 use budget::{input_limit, message_tokens, output_reserve};
-use context::{Memory, RequestHistory, observation_section};
+use context::{Memory, Preparation, RequestHistory, observation_section};
 use job::Job;
 
 pub(crate) const INCOMPLETE_CONTEXT: &str = "The Conversation and current Turn do not fit the model context. Choose a model with a larger context window, shorten the input, or retry after observation finishes.";
 
-#[derive(Component)]
-pub(super) struct IncompleteContext;
+#[derive(Component, Clone, Copy)]
+pub(crate) struct IncompleteContext {
+    pub(crate) retryable: bool,
+}
 
 #[derive(Component, Default)]
 pub(super) struct LiveSources {
@@ -44,10 +48,36 @@ impl LiveSources {
 
 pub(super) fn install(app: &mut App, store: &Store) {
     app.insert_resource(Memory::new(store.clone()))
-        .add_systems(AgentPass, prepare.in_set(PrepareSystems::Fit));
+        .add_systems(
+            AgentPass,
+            prepare::<Added<Admitted>>.in_set(PrepareSystems::Fit),
+        )
+        .add_systems(
+            AgentPass,
+            // Rig skips Prepare after a quiet pass. A worker wake runs this
+            // system and releasing its hold records movement for the kernel.
+            (prepare::<With<ContextWait>>, release_finished_waits)
+                .chain()
+                .after(Stage::Arrive)
+                .before(Stage::Review),
+        );
 }
 
-type RootCalls = (Added<Admitted>, With<TurnCall>);
+const CATCH_UP: Duration = Duration::from_millis(500);
+
+#[derive(Component)]
+struct ContextWait {
+    hold: Entity,
+    deadline: Instant,
+    past: usize,
+}
+
+type RootCalls = (
+    With<TurnCall>,
+    Without<Outcome>,
+    Without<Started>,
+    Without<SupersededBy>,
+);
 type MemoryRequest<'a> = (
     Entity,
     &'a ForAgent,
@@ -55,19 +85,27 @@ type MemoryRequest<'a> = (
     &'a Adapted,
     &'a mut ModelRequest,
     Option<&'a SupersededEntries>,
+    Option<&'a ContextWait>,
 );
 
-fn prepare(
-    mut calls: Query<MemoryRequest, RootCalls>,
+fn prepare<F: QueryFilter + 'static>(
+    mut calls: Query<MemoryRequest, (RootCalls, F)>,
     turns: Query<&Turn>,
     mut bots: Query<(&BotAgent, &mut LiveSources)>,
     pending_reports: Query<(&ForAgent, &CommittedReport), Without<DeliveredAs>>,
     memory: Res<Memory>,
-    runtime: Res<TokioRuntime>,
+    (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
-    for (entity, &ForAgent(agent), &CallOf(turn_entity), Adapted(model), mut call, masked) in
-        &mut calls
+    for (
+        entity,
+        &ForAgent(agent),
+        &CallOf(turn_entity),
+        Adapted(model),
+        mut call,
+        masked,
+        waiting,
+    ) in &mut calls
     {
         let (Ok(turn), Ok((&BotAgent(bot), mut sources))) =
             (turns.get(turn_entity), bots.get_mut(agent))
@@ -83,7 +121,7 @@ fn prepare(
         else {
             continue;
         };
-        let mut past = history.start_of(turn.start);
+        let mut past = waiting.map_or_else(|| history.start_of(turn.start), |waiting| waiting.past);
         let mut live = HashSet::new();
         let obsolete: Vec<_> = history
             .entries()
@@ -137,7 +175,9 @@ fn prepare(
         let tools = (model.spec.tools && !request.tools.is_empty()).then(|| {
             serde_json::to_string(&request.tools).expect("serialize Rig tool definitions")
         });
-        let input = input_limit(&model.spec, output_reserve(&model.spec, request.max_tokens));
+        let reserve = output_reserve(&model.spec, request.max_tokens);
+        Arc::make_mut(request).max_tokens = Some(reserve);
+        let input = input_limit(&model.spec, reserve);
         let fixed = request_tokens(
             (Some(&prompt.text()), tools.as_deref()),
             &[] as &[Arc<Message>],
@@ -155,6 +195,8 @@ fn prepare(
             superseded: &superseded,
             budget: input.saturating_sub(fixed),
             fixed_fits: fixed <= input,
+            may_wait: waiting.is_none_or(|pending| Instant::now() < pending.deadline),
+            waited: waiting.is_some(),
         };
 
         let context = match memory.for_request(
@@ -163,10 +205,11 @@ fn prepare(
             &mut sources,
             turn.index,
             model,
-            &runtime.0,
+            (&runtime, &wake),
         ) {
             Ok(context) => context,
             Err(error) => {
+                release_context_wait(&mut commands, entity, waiting);
                 crate::logging::failure(
                     "memory_snapshot_failed",
                     "Could not load the Conversation memory snapshot",
@@ -178,7 +221,25 @@ fn prepare(
                 continue;
             }
         };
-        if let Some(context) = context {
+        if matches!(context, Preparation::Waiting) {
+            if waiting.is_none() {
+                let hold = commands.spawn(HoldOf(entity)).id();
+                let deadline = Instant::now() + CATCH_UP;
+                commands.entity(entity).insert(ContextWait {
+                    hold,
+                    deadline,
+                    past,
+                });
+                let wake = wake.clone();
+                runtime.0.spawn(async move {
+                    tokio::time::sleep_until(deadline.into()).await;
+                    wake.wake();
+                });
+            }
+            continue;
+        }
+        release_context_wait(&mut commands, entity, waiting);
+        if let Preparation::Ready(context) = context {
             for observation in context.observations {
                 prompt.sections.push(observation_section(&observation));
             }
@@ -224,10 +285,40 @@ fn prepare(
                 input_limit = input,
                 "Model request refused before dispatch"
             );
-            commands.entity(turn_entity).insert(IncompleteContext);
+            let dispatched_tools = turn.reply.is_some()
+                || history.messages()[past..]
+                    .iter()
+                    .any(|message| match &**message {
+                        Message::Assistant(reply) => reply.tool_calls().next().is_some(),
+                        Message::User { content } => {
+                            content.iter().any(|part| part.as_tool_result().is_some())
+                        }
+                        Message::System { .. } => false,
+                    });
+            commands.entity(turn_entity).insert(IncompleteContext {
+                retryable: !dispatched_tools,
+            });
             commands
                 .entity(entity)
                 .try_insert_if_new(Outcome::refused(INCOMPLETE_CONTEXT));
         }
+    }
+}
+
+type FinishedWait = Or<(With<Outcome>, With<SupersededBy>)>;
+
+fn release_finished_waits(
+    pending: Query<(Entity, &ContextWait), FinishedWait>,
+    mut commands: Commands,
+) {
+    for (call, wait) in &pending {
+        release_context_wait(&mut commands, call, Some(wait));
+    }
+}
+
+fn release_context_wait(commands: &mut Commands, call: Entity, pending: Option<&ContextWait>) {
+    if let Some(pending) = pending {
+        commands.entity(pending.hold).try_despawn();
+        commands.entity(call).remove::<ContextWait>();
     }
 }

@@ -70,7 +70,7 @@ The upstream proxy buffers replies and emits them as daemon-compatible stream fr
 
 ## Sweep one threshold at a time
 
-`--message-tokens` sets `OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS` in the launched daemon. `--reflection-tokens` sets `OMARCHY_AGENT_REFLECTION_OBSERVATION_TOKENS`. Both values are positive integer token targets. Omit a flag to use the daemon's default. The old baseline has no equivalents for these overrides. The current daemon caps the raw target at three quarters and the reflection target at half of the history budget available in a request. That budget depends on the selected model, reply reserve, request instructions, tools, and live Turn. Recheck the active budget whenever those request components change. Lowering the raw target also advances observation cadence in the current policy.
+`--message-tokens` sets `OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS` in the launched daemon. `--reflection-tokens` sets `OMARCHY_AGENT_REFLECTION_OBSERVATION_TOKENS`. Both values are positive integer token targets. Omit a flag to use the daemon's default. The old baseline has no equivalents for these overrides. The current daemon caps the raw target at three quarters and the reflection target at half of the history budget available in a request. That budget depends on the selected model, reply reserve, request instructions, tools, and live Turn. Recheck the active budget whenever those request components change. `--batch-tokens` sets `OMARCHY_AGENT_OBSERVATION_BATCH_TOKENS` and controls observation cadence independently of activation. When omitted, cadence defaults to one quarter of the effective raw target. `--retain-tokens` sets `OMARCHY_AGENT_OBSERVATION_RETAIN_TOKENS` and sets a minimum raw tail during normal activation. Without this override, activation may use the available prepared observations. Vary these settings one at a time when comparing candidates.
 
 Run an initial small-window comparison with the model-relative defaults, then use `--case large-text` to vary the raw target with reflection fixed. Vary reflection separately with the raw target held fixed. Use `--message-tokens 30000 --reflection-tokens 256` with `large-text` for a scripted multiple-cycle check. The scripted observation text is short, so the 40k target requires live observations or a larger workload to measure reflection at that threshold.
 
@@ -133,6 +133,27 @@ One Linux scripted sample per workload passed all five cases on the cutover at `
 | 70k / 40k, long tool chain only | — | 41,234 | 8 |
 
 The 16k / 12k provisional defaults preserve more raw context than the 8k / 6k candidate on the tool workload and use a smaller peak than 30k / 40k. At 16k / 12k the small-window fixture waited on 13 of 21 traced preparations. Its raw-message target fell to 786 tokens for some requests. Large text and long tools had no waits in that sample. A 30k / 256-token run exercised 15 reflections and passed the scripted coverage checks.
+
+### Review verification
+
+The follow-up scripted sweep used the same loopback Chat Completions fixtures on Linux. Each row reports one sample with all structural checks passing for that workload. Thresholds are requested targets before model-relative clamping. The peak is the evaluator's wire estimate.
+
+| Workload | Threshold override | Peak estimated wire input | Main / Observer / Reflector calls |
+| --- | --- | ---: | ---: |
+| `small-text` | Defaults | 4,630 | 21 / 14 / 9 |
+| `large-text` | Defaults | 17,578 | 39 / 32 / 0 |
+| `large-text` | 30k raw, 40k reflection | 23,531 | 39 / 32 / 0 |
+| `large-text` | 256 reflection | 15,759 | 39 / 32 / 30 |
+| `long-tool-chain` | Defaults | 23,557 | 36 / 16 / 0 |
+| `long-tool-chain` | 30k raw, 40k reflection | 29,581 | 36 / 16 / 0 |
+| `long-tool-chain` | 60k raw, 40k reflection | 41,239 | 36 / 8 / 0 |
+| `long-tool-chain` | 80k raw, 40k reflection | 46,963 | 36 / 8 / 0 |
+| `oversized-tool` | Defaults | 4,242 | 4 / 0 / 0 |
+| `smaller-model-switch` | Defaults | 7,631 | 12 / 2 / 0 |
+
+Ten additional model-switch samples passed. Each waited once while activating observations for the smaller window.
+
+Sweeping `--batch-tokens 12000` and `--retain-tokens 12000` independently on `large-text` produced the same call counts, peak, and final history sizes as the defaults in these samples. The 256-token reflection target reduced the final serialized observation sections from 8,575 to 1,019 bytes and added 30 Reflector calls. Neither the large-text nor the long-tool-chain samples waited for catch-up. The small-window sample waited on 13 of 21 traced preparations. These measurements leave the 16k and 12k defaults provisional.
 
 Use repeated live retention, provider-usage, cache, and cost measurements for both revisions before accepting production sizing. Record the resulting effective clamps, safety and retention gates, and the cost and latency trade-offs. The scripted comparison measures request shape and coverage with known sentinels. Real-model fact retention and provider-reported usage still need live evaluation.
 

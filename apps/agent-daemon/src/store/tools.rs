@@ -412,6 +412,7 @@ impl Store {
         text: String,
         failure: Option<SubagentFailure>,
         execution: Option<ExecutionScope>,
+        source: Option<super::work::Report>,
     ) -> Result<Option<Published>> {
         let message = self
             .run(move |db| {
@@ -484,7 +485,10 @@ impl Store {
                         offer_subagent(&tx, bot, failure)?;
                         notifications::append(&tx, bot, notifications::Kind::ActionableFailure)?;
                     }
-                    None
+                    source.map(|report| {
+                        let message = super::observations::insert_report(&tx, bot, report, &text)?;
+                        Ok::<_, rusqlite::Error>(Published { message, text })
+                    }).transpose()?
                 };
                 tx.commit()?;
                 Ok(message)
@@ -729,7 +733,8 @@ mod tests {
                     Some(event),
                     render("A new v1 release."),
                     None,
-                    Some(scope)
+                    Some(scope),
+                    None,
                 )
                 .await
                 .unwrap()

@@ -759,13 +759,14 @@ fn on_settled(
     added: On<Add<Settled>>,
     settled: Query<&ForAgent, ReplySettlement>,
     mut deliveries: Query<&mut TurnDelivery>,
-    mut roots: Query<&mut Conversation, With<BotAgent>>,
+    mut roots: Query<(&mut Conversation, &mut LiveSources), With<BotAgent>>,
+    incomplete: Query<&IncompleteContext>,
     mut conversations: ResMut<Conversations>,
 ) {
     let Ok(&ForAgent(agent)) = settled.get(added.entity) else {
         return;
     };
-    let Ok(mut conversation) = roots.get_mut(agent) else {
+    let Ok((mut conversation, mut sources)) = roots.get_mut(agent) else {
         return;
     };
     let mut started = Vec::new();
@@ -775,9 +776,14 @@ fn on_settled(
                 .iter()
                 .map(|user| user.source.message_id),
         );
-        // Keep committed inputs after Rig recalls failed text, and retire attachment payloads
-        // before a subsequent Turn can reuse this Conversation.
+        let context_refused = incomplete.get(added.entity).is_ok();
+        // Keep durable input identity across settlement. Context refusals must
+        // never feed the failed live entry into a later, independent Turn.
         for user in delivery.messages.drain(..) {
+            if context_refused {
+                sources.retire([user.id]);
+                continue;
+            }
             let range = match conversation.index_of(user.id) {
                 Some(index) if user.had_attachments => index..index + 1,
                 Some(_) => continue,
@@ -856,14 +862,7 @@ fn finish_turns(world: &mut World) {
             } else {
                 None
             };
-            if world.get::<IncompleteContext>(settled).is_some() {
-                let entries = world.get::<TurnDelivery>(settled).map_or_else(Vec::new, |delivery| {
-                    delivery.messages.iter().map(|message| message.id).collect()
-                });
-                if let Some(mut sources) = world.get_mut::<LiveSources>(agent) {
-                    sources.retire(entries);
-                }
-            }
+
             let mut settled = world.entity_mut(settled);
             let answer = match settled.get::<TurnOutcome>() {
                 Some(TurnOutcome::Answered(Message::Assistant(message))) => {
@@ -872,7 +871,7 @@ fn finish_turns(world: &mut World) {
                 }
                 _ => None,
             };
-            let incomplete_context = settled.contains::<IncompleteContext>();
+            let incomplete_context = settled.get::<IncompleteContext>().copied();
             let duties = settled.take::<DutyTurn>().and_then(|turn| turn.replacement);
             let mut streams = settled
                 .take::<TurnDelivery>()
