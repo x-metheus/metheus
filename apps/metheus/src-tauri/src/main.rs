@@ -445,7 +445,15 @@ fn main() {
                 home,
                 saved_instance.clone(),
             );
-            let local = serde_json::json!({ "baseUrl": daemon.origin(), "autostart": daemon.autostart().unwrap_or(false), "paired": saved_instance.is_some() });
+            let local_origin = match &connection {
+                Some(stored) if stored.local_instance_id.is_none() => LocalDaemon::default_origin(),
+                _ => daemon.origin(),
+            };
+            let local = serde_json::json!({
+                "baseUrl": local_origin,
+                "autostart": daemon.autostart().unwrap_or(false),
+                "paired": saved_instance.is_some(),
+            });
             app.manage(daemon);
             let revoked = if connection.is_none() {
                 std::fs::read_to_string(app.path().app_config_dir()?.join("revoked-agent-daemon")).ok()

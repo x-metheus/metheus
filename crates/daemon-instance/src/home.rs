@@ -94,7 +94,7 @@ impl DaemonHome {
     ///
     /// Returns an error if the configuration cannot be read or parsed.
     pub fn config(&self) -> Result<Config, DaemonHomeError> {
-        let config = match fs::read_to_string(self.path.join("config.toml")) {
+        let config = match read_regular_file(&self.path.join("config.toml")) {
             Ok(config) => config,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Config::default()),
             Err(error) if error.kind() == io::ErrorKind::InvalidData => {
@@ -125,12 +125,20 @@ impl DaemonHome {
             .map_err(|error| DaemonHomeError::caused_by("instance_id_invalid", error))
     }
 
-    /// Reads the persisted operator bearer token for an authenticated local request.
+    /// Reads the operator token only while the home still has the verified identity.
     ///
     /// # Errors
     ///
-    /// Returns `settings_token_invalid` if the file is unreadable or lacks a valid token.
-    pub fn settings_token(&self) -> Result<Zeroizing<String>, DaemonHomeError> {
+    /// Returns an error if the token or identity is invalid, or the identity has changed.
+    pub fn settings_token_for(&self, id: Uuid) -> Result<Zeroizing<String>, DaemonHomeError> {
+        let token = self.settings_token()?;
+        if self.instance_id()? != id {
+            return Err(DaemonHomeError::new("instance_id_changed"));
+        }
+        Ok(token)
+    }
+
+    fn settings_token(&self) -> Result<Zeroizing<String>, DaemonHomeError> {
         let token = self.read_bootstrap_file(SETTINGS_TOKEN, "settings_token_invalid")?;
         if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err(DaemonHomeError::new("settings_token_invalid"));
@@ -188,7 +196,7 @@ impl DaemonHome {
         invalid_code: &'static str,
     ) -> Result<Zeroizing<String>, DaemonHomeError> {
         let mut value = Zeroizing::new(
-            fs::read_to_string(self.path.join(name))
+            read_regular_file(&self.path.join(name))
                 .map_err(|error| DaemonHomeError::caused_by(invalid_code, error))?,
         );
         let length = value.trim_end_matches(['\r', '\n']).len();
@@ -411,10 +419,23 @@ fn private_directory(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn private_file(path: &Path) -> io::Result<()> {
+fn require_regular_file(path: &Path) -> io::Result<()> {
     if !fs::metadata(path)?.is_file() {
-        return Err(io::ErrorKind::InvalidInput.into());
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a regular file",
+        ));
     }
+    Ok(())
+}
+
+fn read_regular_file(path: &Path) -> io::Result<String> {
+    require_regular_file(path)?;
+    fs::read_to_string(path)
+}
+
+fn private_file(path: &Path) -> io::Result<()> {
+    require_regular_file(path)?;
     #[cfg(unix)]
     set_mode(path, 0o600)?;
     Ok(())
@@ -470,6 +491,73 @@ mod tests {
             .unwrap();
         assert_eq!(restarted.id, instance.id);
         assert_eq!(restarted.token.as_str(), instance.token.as_str());
+    }
+
+    #[test]
+    fn a_replaced_home_cannot_supply_the_token_for_a_verified_identity() {
+        let profile = tempfile::tempdir().unwrap();
+        let path = profile.path().join(".metheus");
+        let home = DaemonHome::at(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join(INSTANCE_ID), Uuid::new_v4().to_string()).unwrap();
+        fs::write(path.join(SETTINGS_TOKEN), "original-token").unwrap();
+        let verified = home.instance_id().unwrap();
+        assert_eq!(
+            home.settings_token_for(verified).unwrap().as_str(),
+            "original-token"
+        );
+
+        fs::rename(&path, profile.path().join("old-home")).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join(SETTINGS_TOKEN), "replacement-token").unwrap();
+        assert_eq!(
+            home.settings_token_for(verified).unwrap_err().code(),
+            "instance_id_invalid"
+        );
+        fs::write(path.join(INSTANCE_ID), Uuid::new_v4().to_string()).unwrap();
+        assert_eq!(
+            home.settings_token_for(verified).unwrap_err().code(),
+            "instance_id_changed"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn readers_reject_named_pipes_without_waiting_for_a_writer() {
+        use std::process::Command;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let directory = tempfile::tempdir().unwrap();
+        for name in ["config.toml", INSTANCE_ID, SETTINGS_TOKEN] {
+            assert!(
+                Command::new("mkfifo")
+                    .arg(directory.path().join(name))
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let home = DaemonHome::at(directory.path()).unwrap();
+        let (send, receive) = mpsc::channel();
+        std::thread::spawn(move || {
+            send.send([
+                home.config().unwrap_err().code(),
+                home.instance_id().unwrap_err().code(),
+                home.settings_token().unwrap_err().code(),
+            ])
+            .unwrap();
+        });
+        assert_eq!(
+            receive
+                .recv_timeout(Duration::from_secs(2))
+                .expect("reads must not block"),
+            [
+                "daemon_config_read_failed",
+                "instance_id_invalid",
+                "settings_token_invalid"
+            ]
+        );
     }
 
     #[cfg(unix)]

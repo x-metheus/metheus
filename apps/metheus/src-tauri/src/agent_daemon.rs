@@ -58,12 +58,16 @@ impl LocalDaemon {
     }
 
     pub(super) fn origin(&self) -> String {
-        let config = self
-            .home()
+        self.home()
             .ok()
             .and_then(|home| home.config().ok())
-            .unwrap_or_default();
-        local_origin(address(&config))
+            .map_or_else(Self::default_origin, |config| {
+                local_origin(address(&config))
+            })
+    }
+
+    pub(super) fn default_origin() -> String {
+        local_origin(address(&Config::default()))
     }
 
     pub(super) fn autostart(&self) -> Result<bool, String> {
@@ -88,20 +92,25 @@ impl LocalDaemon {
         .map_err(|error| format!("Could not save the local launch setting: {error}"))
     }
 
-    fn start_if_needed(&self, allow_unpaired: bool) -> Result<Option<SocketAddr>, String> {
-        if !allow_unpaired && self.saved_instance.is_none() {
-            return Ok(None);
-        }
-        let address = configured_address(self.home()?)?;
-        if !allow_unpaired
-            && self
-                .saved_instance
-                .as_ref()
-                .is_some_and(|(_, origin)| origin != &local_origin(address))
-        {
-            return Err(
-                "The local Agent Daemon address has changed. Pair this desktop again.".into(),
-            );
+    fn start_if_needed(&self, intent: LaunchIntent) -> Result<Option<SocketAddr>, String> {
+        let saved = match intent {
+            LaunchIntent::Reconnect => match &self.saved_instance {
+                Some(saved) => Some(saved),
+                None => return Ok(None),
+            },
+            LaunchIntent::Pair => None,
+        };
+        let home = self.home()?;
+        let address = configured_address(home)?;
+        if let Some((saved_id, saved_origin)) = saved {
+            if saved_origin != &local_origin(address) {
+                return Err(
+                    "The local Agent Daemon address has changed. Pair this desktop again.".into(),
+                );
+            }
+            if home.instance_id().is_ok_and(|id| id != *saved_id) {
+                return Err("The local Agent Daemon has changed. Pair this desktop again.".into());
+            }
         }
         let mut child = self
             .child
@@ -201,7 +210,7 @@ impl LocalDaemon {
     async fn readiness(
         &self,
         address: SocketAddr,
-        allow_unpaired: bool,
+        intent: LaunchIntent,
     ) -> Result<Option<LocalReadiness>, String> {
         let Some(id) = self.wait_for_daemon(address).await? else {
             return Ok(None);
@@ -210,7 +219,7 @@ impl LocalDaemon {
             .saved_instance
             .as_ref()
             .is_some_and(|(saved, origin)| *saved == id && *origin == local_origin(address));
-        if !allow_unpaired && self.saved_instance.is_some() && !attached {
+        if intent == LaunchIntent::Reconnect && !attached {
             return Err("The local Agent Daemon has changed. Pair this desktop again.".into());
         }
         Ok(Some(LocalReadiness { attached }))
@@ -281,8 +290,8 @@ impl LocalDaemon {
         let address = configured_address(home)?;
         let origin = local_origin(address);
         let (client, id) = self.verified_instance(address).await?;
-        let token = home.settings_token().map_err(|error| {
-            format!("Could not read the local Agent Daemon settings token: {error}")
+        let token = home.settings_token_for(id).map_err(|error| {
+            format!("Could not read the verified local Agent Daemon settings token: {error}")
         })?;
         let input = serde_json::json!({"name": format!("{app_name} ({})", std::env::consts::OS)});
         #[derive(Deserialize)]
@@ -467,6 +476,12 @@ async fn read_json<T: DeserializeOwned>(
     serde_json::from_slice(&body).map_err(|_| INVALID_RESPONSE.into())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LaunchIntent {
+    Reconnect,
+    Pair,
+}
+
 enum HealthProbe {
     Ready(Uuid),
     NotListening,
@@ -484,16 +499,20 @@ pub(super) async fn ensure_local_daemon(
     state: tauri::State<'_, LocalDaemon>,
     initialize: bool,
 ) -> Result<Option<LocalReadiness>, String> {
-    let allow_unpaired = initialize;
+    let intent = if initialize {
+        LaunchIntent::Pair
+    } else {
+        LaunchIntent::Reconnect
+    };
     let address = tauri::async_runtime::spawn_blocking(move || {
-        app.state::<LocalDaemon>().start_if_needed(allow_unpaired)
+        app.state::<LocalDaemon>().start_if_needed(intent)
     })
     .await
     .map_err(|_| "Local launch is unavailable.")??;
     let Some(address) = address else {
         return Ok(None);
     };
-    state.readiness(address, allow_unpaired).await
+    state.readiness(address, intent).await
 }
 
 #[tauri::command]

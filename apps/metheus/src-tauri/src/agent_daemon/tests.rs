@@ -38,13 +38,19 @@ fn an_unselected_or_disabled_local_launch_leaves_the_daemon_home_alone() {
     let profile = tempfile::tempdir().unwrap();
     let home = profile.path().join(".metheus");
     let daemon = launcher(profile.path(), &home);
-    assert!(daemon.start_if_needed(false).unwrap().is_none());
+    assert!(daemon
+        .start_if_needed(LaunchIntent::Reconnect)
+        .unwrap()
+        .is_none());
     assert!(!home.exists());
 
     fs::create_dir(&home).unwrap();
     configure(&home, available_port());
     daemon.set_autostart(false).unwrap();
-    assert!(daemon.start_if_needed(true).unwrap().is_none());
+    assert!(daemon
+        .start_if_needed(LaunchIntent::Pair)
+        .unwrap()
+        .is_none());
     assert_eq!(fs::read_dir(home).unwrap().count(), 1);
 }
 
@@ -56,7 +62,7 @@ fn local_launch_rejects_an_unknown_config_setting() {
     fs::create_dir(&directory).unwrap();
     fs::write(directory.join("config.toml"), "unknown_setting = true\n").unwrap();
     assert!(daemon
-        .start_if_needed(true)
+        .start_if_needed(LaunchIntent::Pair)
         .unwrap_err()
         .contains("daemon_config_invalid_toml"));
     assert!(daemon.child.lock().unwrap().is_none());
@@ -154,6 +160,26 @@ fn a_listener_with_a_mismatched_health_identity_receives_no_settings_token() {
 }
 
 #[test]
+fn an_offline_replacement_is_detected_with_autostart_disabled() {
+    let fixture = tempfile::tempdir().unwrap();
+    let home = fixture.path().join(".metheus");
+    fs::create_dir(&home).unwrap();
+    fs::write(home.join("instance-id"), Uuid::new_v4().to_string()).unwrap();
+    let port = available_port();
+    configure(&home, port);
+    let daemon = LocalDaemon::new(
+        fixture.path().into(),
+        None,
+        DaemonHome::at(home),
+        Some((Uuid::nil(), format!("http://127.0.0.1:{port}"))),
+    );
+    daemon.set_autostart(false).unwrap();
+
+    let error = daemon.start_if_needed(LaunchIntent::Reconnect).unwrap_err();
+    assert!(error.contains("Pair this desktop again"));
+}
+
+#[test]
 fn a_reinitialized_local_instance_prompts_the_desktop_to_pair_again() {
     let fixture = tempfile::tempdir().unwrap();
     let directory = fixture.path().join("instance");
@@ -180,13 +206,13 @@ fn a_reinitialized_local_instance_prompts_the_desktop_to_pair_again() {
             report_health(&listener, SERVICE, replacement).await;
             report_health(&listener, SERVICE, replacement).await;
         });
-        let Err(error) = daemon.readiness(address, false).await else {
+        let Err(error) = daemon.readiness(address, LaunchIntent::Reconnect).await else {
             panic!("the replacement instance was accepted as the saved instance")
         };
         assert!(error.contains("Pair this desktop again"));
         assert!(
             !daemon
-                .readiness(address, true)
+                .readiness(address, LaunchIntent::Pair)
                 .await
                 .unwrap()
                 .unwrap()
@@ -209,7 +235,7 @@ fn daemon_stderr_reaches_the_original_sink_after_the_launcher_exits() {
     if let Some(profile) = std::env::var_os(PROFILE) {
         let profile = PathBuf::from(profile);
         launcher(&profile, &profile.join(".metheus"))
-            .start_if_needed(true)
+            .start_if_needed(LaunchIntent::Pair)
             .unwrap();
         return;
     }
@@ -296,7 +322,11 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
     )
     .unwrap();
     tauri::async_runtime::block_on(async {
-        let address = owner.0.start_if_needed(true).unwrap().unwrap();
+        let address = owner
+            .0
+            .start_if_needed(LaunchIntent::Pair)
+            .unwrap()
+            .unwrap();
         let id = owner.0.wait_for_daemon(address).await.unwrap().unwrap();
         assert_eq!(address.port(), port);
         assert_eq!(
@@ -311,7 +341,10 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
 
         let attached = launcher(&profile.join("attached"), &directory);
         attached.set_autostart(false).unwrap();
-        assert_eq!(attached.start_if_needed(true).unwrap(), Some(address));
+        assert_eq!(
+            attached.start_if_needed(LaunchIntent::Pair).unwrap(),
+            Some(address)
+        );
         assert_eq!(attached.wait_for_daemon(address).await.unwrap(), Some(id));
         assert!(attached.child.lock().unwrap().is_none());
         let origin = format!("http://{address}");
