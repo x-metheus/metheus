@@ -9,10 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use http_body_util::BodyExt;
-use hyper::body::{Bytes, Incoming};
-use hyper::{header, Method, StatusCode};
-use reqwest::Client;
+use reqwest::{Client, Method, Response, StatusCode};
 use rig_core::tool::{ToolErrorKind, ToolOutput};
 use rig_tools::Seen;
 use serde::{Deserialize, Serialize};
@@ -26,7 +23,7 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use self::executor::Name;
-use crate::agent_daemon::LocalDaemon;
+use crate::agent_daemon::{http_client_builder, LocalDaemon};
 use crate::Connection;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -344,33 +341,16 @@ async fn send(
     path: &str,
     result: Option<&Execution>,
 ) -> Result<Response, ConnectError> {
-    if let Some(id) = connection.local_instance_id {
-        // A new local socket must prove ownership before it can carry the device bearer.
-        let mut session = local
-            .connect_saved_listener(id, &connection.base_url)
+    let local_client;
+    let client = if let Some(id) = connection.local_instance_id {
+        local_client = local
+            .verified_client(id, &connection.base_url)
             .await
             .map_err(|_| ConnectError::Unavailable)?;
-        let mut authorization =
-            header::HeaderValue::from_str(&format!("Bearer {}", connection.token))
-                .map_err(|_| ConnectError::Unavailable)?;
-        authorization.set_sensitive(true);
-        let mut request = hyper::Request::builder()
-            .method(method)
-            .uri(path)
-            .header(header::AUTHORIZATION, authorization);
-        let mut body = Bytes::new();
-        if let Some(result) = result {
-            request = request.header(header::CONTENT_TYPE, "application/json");
-            body = serde_json::to_vec(result)
-                .map_err(|_| ConnectError::Unavailable)?
-                .into();
-        }
-        return session
-            .send(request, body)
-            .await
-            .map(Response::Local)
-            .map_err(|_| ConnectError::Unavailable);
-    }
+        &local_client
+    } else {
+        client
+    };
 
     let mut request = client
         .request(method, format!("{}{path}", connection.base_url))
@@ -378,39 +358,7 @@ async fn send(
     if let Some(result) = result {
         request = request.json(result);
     }
-    request
-        .send()
-        .await
-        .map(Response::Remote)
-        .map_err(|_| ConnectError::Unavailable)
-}
-
-enum Response {
-    Local(hyper::Response<Incoming>),
-    Remote(reqwest::Response),
-}
-
-impl Response {
-    fn status(&self) -> StatusCode {
-        match self {
-            Self::Local(response) => response.status(),
-            Self::Remote(response) => response.status(),
-        }
-    }
-
-    async fn chunk(&mut self) -> Option<Bytes> {
-        match self {
-            Self::Local(response) => {
-                while let Some(frame) = response.body_mut().frame().await {
-                    if let Ok(bytes) = frame.ok()?.into_data() {
-                        return Some(bytes);
-                    }
-                }
-                None
-            }
-            Self::Remote(response) => response.chunk().await.ok()?,
-        }
-    }
+    request.send().await.map_err(|_| ConnectError::Unavailable)
 }
 
 struct Events {
@@ -433,7 +381,7 @@ impl Events {
                 let data = frame.lines().find_map(|line| line.strip_prefix("data: "))?;
                 return Some((name.into(), data.into()));
             }
-            let chunk = self.response.chunk().await?;
+            let chunk = self.response.chunk().await.ok()??;
             if self.buffer.len() + chunk.len() > MAX_EVENT_BYTES {
                 return None;
             }
@@ -445,17 +393,8 @@ impl Events {
 fn client() -> Result<Client, Box<dyn std::error::Error + Send + Sync>> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
-    Ok(Client::builder()
-        .tls_backend_preconfigured(tls)
+    Ok(http_client_builder(roots)?
         .https_only(true)
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
         .build()?)
 }

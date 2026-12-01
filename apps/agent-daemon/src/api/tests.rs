@@ -44,7 +44,6 @@ impl Fixture {
             outgoing.clone(),
             token_digest(&instance.token),
             instance.id,
-            address.port(),
             recall.clone(),
             desktops.clone(),
         );

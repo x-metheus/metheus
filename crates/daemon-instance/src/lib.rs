@@ -1,4 +1,4 @@
-//! Filesystem contract and local ownership proof shared by the daemon and desktop.
+//! Filesystem and health response contracts shared by the daemon and desktop.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -247,7 +247,7 @@ impl Root {
         create_private_dir(&self.0.join("secrets"))?;
         create_private_dir(&self.0.join(WORKSPACE))?;
         let master_key = Zeroizing::new(random_bytes()?);
-        let token = Zeroizing::new(random_challenge()?);
+        let token = Zeroizing::new(random_settings_token()?);
         write_private(&self.0.join(MASTER_KEY), master_key.as_ref())?;
         write_private(&self.0.join(TOKEN), token.as_bytes())?;
         write_private(&self.0.join(LOCK), &[])?;
@@ -431,60 +431,22 @@ fn random_bytes() -> Result<[u8; 32]> {
     Ok(bytes)
 }
 
-pub fn random_challenge() -> Result<String> {
+fn random_settings_token() -> Result<String> {
     Ok(URL_SAFE_NO_PAD.encode(random_bytes()?))
 }
 
+/// Identity reported by the Agent Daemon’s unauthenticated health endpoint.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Health {
     pub service: String,
     #[serde(rename = "instanceId")]
     pub instance_id: Uuid,
-    pub proof: Option<String>,
 }
 
 pub const SERVICE: &str = "omarchy-agent-daemon";
 
 pub fn token_digest(token: &str) -> digest::Digest {
     digest::digest(&digest::SHA256, token.as_bytes())
-}
-
-pub fn health_proof(token: digest::Digest, id: Uuid, port: u16, challenge: &str) -> Option<String> {
-    let message = health_message(id, port, challenge)?;
-    let key = hmac::Key::new(hmac::HMAC_SHA256, token.as_ref());
-    Some(URL_SAFE_NO_PAD.encode(hmac::sign(&key, &message)))
-}
-
-pub fn verify_health(instance: &Instance, challenge: &str, health: &Health) -> bool {
-    if health.service != SERVICE || health.instance_id != instance.id {
-        return false;
-    }
-    let Some(message) = health_message(instance.id, instance.config.listen_port, challenge) else {
-        return false;
-    };
-    let mut proof = [0; 32];
-    if health
-        .proof
-        .as_deref()
-        .and_then(|value| URL_SAFE_NO_PAD.decode_slice(value, &mut proof).ok())
-        != Some(proof.len())
-    {
-        return false;
-    }
-    let key = hmac::Key::new(hmac::HMAC_SHA256, token_digest(&instance.token).as_ref());
-    hmac::verify(&key, &message, &proof).is_ok()
-}
-
-fn health_message(id: Uuid, port: u16, challenge: &str) -> Option<[u8; 77]> {
-    let mut message = [0; 77];
-    message[..27].copy_from_slice(b"metheus-instance-health-v1\0");
-    message[27..43].copy_from_slice(id.as_bytes());
-    message[43..45].copy_from_slice(&port.to_be_bytes());
-    (URL_SAFE_NO_PAD
-        .decode_slice(challenge, &mut message[45..])
-        .ok()?
-        == 32)
-        .then_some(message)
 }
 
 fn contains(directory: &Path, entry: &Path) -> Result<bool> {

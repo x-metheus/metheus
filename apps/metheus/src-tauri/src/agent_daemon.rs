@@ -6,28 +6,25 @@ use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-use http_body_util::{BodyExt, Full, Limited};
-use hyper::body::{Bytes, Incoming};
-use hyper::client::conn::http1;
-use hyper::http::request::Builder;
-use hyper::{header, Request, Response};
-use hyper_util::rt::TokioIo;
-use metheus_daemon_instance::{random_challenge, verify_health, Config, Health, Instance, Root};
+use metheus_daemon_instance::{Config, Health, Instance, Root, SERVICE};
+use reqwest::{Client, ClientBuilder, RequestBuilder, Response};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tauri::Manager;
-use tokio::net::TcpStream;
 use uuid::Uuid;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_RESPONSE_BYTES: usize = 16 * 1024;
 const NO_AUTOSTART: &str = "disable-autostart";
 const UNVERIFIED: &str =
-    "The listener did not prove ownership of the selected Metheus Daemon instance.";
+    "The listener could not be verified as the selected local Metheus Daemon instance.";
+const INVALID_RESPONSE: &str = "The Agent Daemon sent an invalid response.";
+const NO_RESPONSE: &str = "The local Agent Daemon did not respond.";
 const LOCAL_PAIRING_ORIGIN: &str = concat!(
     "Use the selected local Daemon's 127.0.0.1 or localhost address and configured port. ",
     "For a different local instance, start Metheus with its absolute --instance-root. ",
@@ -171,9 +168,9 @@ impl LocalDaemon {
     }
 
     async fn wait_for_daemon(&self, address: SocketAddr) -> Result<Option<Uuid>, String> {
+        let client = local_client()?;
         for _ in 0..100 {
-            if let Ok(stream) = TcpStream::connect(address).await {
-                let (_, instance) = verified_connection(stream, address, self.root()?).await?;
+            if let Some(instance) = self.live_instance(address, &client).await? {
                 return Ok(Some(instance.id));
             }
             {
@@ -196,62 +193,108 @@ impl LocalDaemon {
         Err("The local Agent Daemon did not become ready.".into())
     }
 
-    /// Returns the HTTP session that proved ownership of the saved local instance.
-    pub(super) async fn connect_saved_listener(
+    async fn readiness(
         &self,
-        id: Uuid,
-        origin: &str,
-    ) -> Result<Session, String> {
+        address: SocketAddr,
+        initialize: bool,
+    ) -> Result<Option<LocalReadiness>, String> {
+        let Some(id) = self.wait_for_daemon(address).await? else {
+            return Ok(None);
+        };
+        let attached = self
+            .saved_instance
+            .as_ref()
+            .is_some_and(|(saved, origin)| *saved == id && *origin == local_origin(address));
+        if !initialize && self.saved_instance.is_some() && !attached {
+            return Err(
+                "The local Metheus Daemon instance has changed. Pair this desktop again.".into(),
+            );
+        }
+        Ok(Some(LocalReadiness { attached }))
+    }
+
+    /// Checks the saved origin and instance ID before the client can send device credentials.
+    pub(super) async fn verified_client(&self, id: Uuid, origin: &str) -> Result<Client, String> {
         let address = configured_address(self.root()?)?;
         if origin != local_origin(address) {
             return Err(UNVERIFIED.into());
         }
-        let (session, instance) = self.connect_verified(address).await?;
+        let (client, instance) = self.verified_instance(address).await?;
         if instance.id != id {
             return Err(UNVERIFIED.into());
         }
-        Ok(session)
+        Ok(client)
     }
 
-    async fn connect_verified(&self, address: SocketAddr) -> Result<(Session, Instance), String> {
-        let stream = tokio::time::timeout(REQUEST_TIMEOUT, TcpStream::connect(address))
+    async fn verified_instance(&self, address: SocketAddr) -> Result<(Client, Instance), String> {
+        let client = local_client()?;
+        let instance = self
+            .live_instance(address, &client)
+            .await?
+            .ok_or(UNVERIFIED)?;
+        Ok((client, instance))
+    }
+
+    async fn live_instance(
+        &self,
+        address: SocketAddr,
+        client: &Client,
+    ) -> Result<Option<Instance>, String> {
+        if !address.ip().is_loopback() {
+            return Err(UNVERIFIED.into());
+        }
+        let response = match client
+            .get(format!("{}/health", local_origin(address)))
+            .timeout(REQUEST_TIMEOUT)
+            .send()
             .await
-            .map_err(|_| UNVERIFIED)?
+        {
+            Ok(response) => response,
+            Err(error) if error.is_connect() => return Ok(None),
+            Err(_) => return Err(UNVERIFIED.into()),
+        };
+        let health: Health = read_json(response, UNVERIFIED)
+            .await
             .map_err(|_| UNVERIFIED)?;
-        verified_connection(stream, address, self.root()?).await
+        let instance = self
+            .root()?
+            .open()
+            .map_err(|error| format!("Could not load the local daemon instance: {error}"))?;
+        if health.service != SERVICE
+            || health.instance_id != instance.id
+            || instance.config.listen_port != address.port()
+        {
+            return Err(UNVERIFIED.into());
+        }
+        Ok(Some(instance))
     }
 
     async fn pairing_code(&self, app_name: &str) -> Result<super::PairingRequest, String> {
         let address = configured_address(self.root()?)?;
-        let (mut session, instance) = self.connect_verified(address).await?;
+        let origin = local_origin(address);
+        let (client, instance) = self.verified_instance(address).await?;
         let input = serde_json::json!({"name": format!("{app_name} ({})", std::env::consts::OS)});
         #[derive(Deserialize)]
         struct Code {
             code: String,
         }
-        // This session uses the same socket that proved ownership and never reconnects.
-        let mut authorization =
-            header::HeaderValue::from_str(&format!("Bearer {}", instance.token.as_str()))
-                .map_err(|_| "The local instance has an invalid operator token.")?;
-        authorization.set_sensitive(true);
-        let request = Request::post("/api/pairing/codes")
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::AUTHORIZATION, authorization);
-        let result: Code = session
-            .request(
-                request,
-                input.to_string().into(),
-                "The local Agent Daemon refused to issue a pairing code.",
-            )
-            .await?;
+        let request = client
+            .post(format!("{origin}/api/pairing/codes"))
+            .bearer_auth(instance.token.as_str())
+            .json(&input);
+        let result: Code = request_json(
+            request,
+            "The local Agent Daemon refused to issue a pairing code.",
+        )
+        .await?;
         Ok(super::PairingRequest {
             code: result.code,
-            service_url: local_origin(address),
+            service_url: origin,
             local_instance_id: Some(instance.id),
         })
     }
 
-    /// Exchanges a manual or generated code on the socket that proved the selected instance.
+    /// Exchanges a manual or generated code with the verified local Agent Daemon.
     pub(super) async fn exchange_pairing_code(
         &self,
         origin: &str,
@@ -270,7 +313,8 @@ impl LocalDaemon {
         {
             return Err(LOCAL_PAIRING_ORIGIN.into());
         }
-        let (mut session, instance) = self.connect_verified(address).await?;
+        let origin = local_origin(address);
+        let (client, instance) = self.verified_instance(address).await?;
         if expected_id.is_some_and(|id| id != instance.id) {
             return Err("The selected local Metheus Daemon instance changed while pairing.".into());
         }
@@ -278,18 +322,16 @@ impl LocalDaemon {
         struct Paired {
             token: String,
         }
-        let request =
-            Request::post("/api/pairing/exchange").header(header::CONTENT_TYPE, "application/json");
-        let body = serde_json::json!({"code": code}).to_string().into();
-        let paired: Paired = session
-            .request(
-                request,
-                body,
-                "The local Agent Daemon refused the pairing code. Check the code or ask for a new one.",
-            )
-            .await?;
+        let request = client
+            .post(format!("{origin}/api/pairing/exchange"))
+            .json(&serde_json::json!({"code": code}));
+        let paired: Paired = request_json(
+            request,
+            "The local Agent Daemon refused the pairing code. Check the code or ask for a new one.",
+        )
+        .await?;
         Ok(super::Connection {
-            base_url: local_origin(address),
+            base_url: origin,
             token: paired.token,
             local_instance_id: Some(instance.id),
         })
@@ -366,83 +408,70 @@ fn daemon_binary() -> Result<PathBuf, String> {
         .ok_or_else(|| "Install the Agent Daemon or enter the address of a running daemon.".into())
 }
 
-/// A single HTTP/1 connection to the local Agent Daemon.
-pub(super) struct Session {
-    sender: http1::SendRequest<Full<Bytes>>,
-    address: SocketAddr,
+fn local_client() -> Result<Client, String> {
+    const ERROR: &str = "Could not create the local Agent Daemon HTTP client.";
+    http_client_builder(rustls::RootCertStore::empty())
+        .map_err(|_| ERROR)?
+        .connect_timeout(REQUEST_TIMEOUT)
+        .build()
+        .map_err(|_| ERROR.into())
 }
 
-impl Session {
-    /// Sends a request without reconnecting, redirecting, or using a proxy.
-    pub(super) async fn send(
-        &mut self,
-        request: Builder,
-        body: Bytes,
-    ) -> Result<Response<Incoming>, &'static str> {
-        let request = request
-            .header(header::HOST, self.address.to_string())
-            .body(Full::new(body))
-            .map_err(|_| "Could not build local daemon request.")?;
-        self.sender
-            .send_request(request)
-            .await
-            .map_err(|_| "Could not reach the local Agent Daemon.")
-    }
+pub(super) fn http_client_builder(
+    roots: rustls::RootCertStore,
+) -> Result<ClientBuilder, rustls::Error> {
+    // Reqwest needs an explicit crypto provider even when the requests use HTTP.
+    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    Ok(Client::builder()
+        .tls_backend_preconfigured(tls)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none()))
+}
 
-    async fn request<T: DeserializeOwned>(
-        &mut self,
-        request: Builder,
-        body: Bytes,
-        refused: &'static str,
-    ) -> Result<T, String> {
-        tokio::time::timeout(REQUEST_TIMEOUT, async {
-            let response = self.send(request, body).await?;
-            if !response.status().is_success() {
-                return Err(refused);
+async fn request_json<T: DeserializeOwned>(
+    request: RequestBuilder,
+    refused: &'static str,
+) -> Result<T, String> {
+    let response = request
+        .timeout(REQUEST_TIMEOUT)
+        .send()
+        .await
+        .map_err(|error| {
+            if error.is_timeout() {
+                NO_RESPONSE
+            } else {
+                "Could not reach the local Agent Daemon."
             }
-            let body = Limited::new(response.into_body(), 16 * 1024)
-                .collect()
-                .await
-                .map_err(|_| "The Agent Daemon sent an invalid response.")?
-                .to_bytes();
-            serde_json::from_slice(&body).map_err(|_| "The Agent Daemon sent an invalid response.")
-        })
-        .await
-        .map_err(|_| "The local Agent Daemon did not respond.")?
-        .map_err(Into::into)
-    }
+        })?;
+    read_json(response, refused).await
 }
 
-async fn verified_connection(
-    stream: TcpStream,
-    address: SocketAddr,
-    root: &Root,
-) -> Result<(Session, Instance), String> {
-    let (sender, connection) = http1::handshake(TokioIo::new(stream))
-        .await
-        .map_err(|_| UNVERIFIED)?;
-    tokio::spawn(async move {
-        let _ = connection.await;
-    });
-    let mut session = Session { sender, address };
-    let challenge = random_challenge().map_err(|error| error.to_string())?;
-    let health: Health = session
-        .request(
-            Request::get(format!("/health?challenge={challenge}")),
-            Bytes::new(),
-            UNVERIFIED,
-        )
-        .await
-        .map_err(|_| UNVERIFIED)?;
-    let instance = root
-        .open()
-        .map_err(|error| format!("Could not load the local daemon instance: {error}"))?;
-    if instance.config.listen_port != address.port()
-        || !verify_health(&instance, &challenge, &health)
-    {
-        return Err(UNVERIFIED.into());
+async fn read_json<T: DeserializeOwned>(
+    mut response: Response,
+    refused: &'static str,
+) -> Result<T, String> {
+    if !response.status().is_success() {
+        return Err(refused.into());
     }
-    Ok((session, instance))
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        if error.is_timeout() {
+            NO_RESPONSE
+        } else {
+            INVALID_RESPONSE
+        }
+    })? {
+        if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
+            return Err(INVALID_RESPONSE.into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|_| INVALID_RESPONSE.into())
 }
 
 #[derive(Serialize)]
@@ -464,19 +493,7 @@ pub(super) async fn ensure_local_daemon(
     let Some(address) = address else {
         return Ok(None);
     };
-    let Some(id) = state.wait_for_daemon(address).await? else {
-        return Ok(None);
-    };
-    let attached = state
-        .saved_instance
-        .as_ref()
-        .is_some_and(|(saved, origin)| *saved == id && *origin == local_origin(address));
-    if !initialize && state.saved_instance.is_some() && !attached {
-        return Err(
-            "The local Metheus Daemon instance has changed. Pair this desktop again.".into(),
-        );
-    }
-    Ok(Some(LocalReadiness { attached }))
+    state.readiness(address, initialize).await
 }
 
 #[tauri::command]
