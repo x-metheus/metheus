@@ -1,4 +1,5 @@
 use std::net::TcpListener;
+use std::path::Path;
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener as AsyncTcpListener;
@@ -16,23 +17,35 @@ impl Drop for StopOnDrop {
     }
 }
 
-fn launcher(profile: &Path, root: &Path) -> LocalDaemon {
-    LocalDaemon::new(profile.into(), None, Ok(Some(root.into())), None)
+fn launcher(profile: &Path, home: &Path) -> LocalDaemon {
+    LocalDaemon::new(profile.into(), None, DaemonHome::at(home), None)
 }
 
-fn configure(root: &Path, port: u16) {
-    fs::write(root.join("config.toml"), format!("listen_port = {port}\n")).unwrap();
+fn configure(home: &Path, port: u16) {
+    fs::write(home.join("config.toml"), format!("listen_port = {port}\n")).unwrap();
+}
+
+fn available_port() -> u16 {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }
 
 #[test]
-fn an_unselected_or_disabled_local_launch_leaves_an_empty_root_alone() {
+fn an_unselected_or_disabled_local_launch_leaves_the_daemon_home_alone() {
     let profile = tempfile::tempdir().unwrap();
-    let root = profile.path().join("instance");
-    let daemon = launcher(profile.path(), &root);
+    let home = profile.path().join(".metheus");
+    let daemon = launcher(profile.path(), &home);
     assert!(daemon.start_if_needed(false).unwrap().is_none());
+    assert!(!home.exists());
+
+    fs::create_dir(&home).unwrap();
+    configure(&home, available_port());
     daemon.set_autostart(false).unwrap();
     assert!(daemon.start_if_needed(true).unwrap().is_none());
-    assert!(!root.exists());
+    assert_eq!(fs::read_dir(home).unwrap().count(), 1);
 }
 
 #[test]
@@ -40,12 +53,12 @@ fn local_launch_rejects_an_unknown_config_setting() {
     let fixture = tempfile::tempdir().unwrap();
     let directory = fixture.path().join("instance");
     let daemon = launcher(fixture.path(), &directory);
-    daemon.root().unwrap().initialize().unwrap();
+    fs::create_dir(&directory).unwrap();
     fs::write(directory.join("config.toml"), "unknown_setting = true\n").unwrap();
     assert!(daemon
         .start_if_needed(true)
         .unwrap_err()
-        .contains("instance_config_invalid_toml"));
+        .contains("daemon_config_invalid_toml"));
     assert!(daemon.child.lock().unwrap().is_none());
 }
 
@@ -93,9 +106,10 @@ fn a_listener_with_a_mismatched_health_identity_receives_no_settings_token() {
     let fixture = tempfile::tempdir().unwrap();
     let directory = fixture.path().join("instance");
     let daemon = launcher(fixture.path(), &directory);
-    let root = daemon.root().unwrap();
-    root.initialize().unwrap();
-    let id = root.open().unwrap().id;
+    fs::create_dir(&directory).unwrap();
+    let id = Uuid::new_v4();
+    fs::write(directory.join("instance-id"), id.to_string()).unwrap();
+    fs::write(directory.join("settings-token"), "fixture-token").unwrap();
     tauri::async_runtime::block_on(async {
         let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
@@ -143,13 +157,13 @@ fn a_listener_with_a_mismatched_health_identity_receives_no_settings_token() {
 fn a_reinitialized_local_instance_prompts_the_desktop_to_pair_again() {
     let fixture = tempfile::tempdir().unwrap();
     let directory = fixture.path().join("instance");
-    let root = Root::resolve(Some(&directory)).unwrap();
-    root.initialize().unwrap();
-    let saved = root.open().unwrap().id;
+    fs::create_dir(&directory).unwrap();
+    let saved = Uuid::new_v4();
+    fs::write(directory.join("instance-id"), saved.to_string()).unwrap();
     fs::rename(&directory, fixture.path().join("old")).unwrap();
-    root.initialize().unwrap();
-    let replacement = root.open().unwrap().id;
-    assert_ne!(saved, replacement);
+    fs::create_dir(&directory).unwrap();
+    let replacement = Uuid::new_v4();
+    fs::write(directory.join("instance-id"), replacement.to_string()).unwrap();
     tauri::async_runtime::block_on(async {
         let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
@@ -159,7 +173,7 @@ fn a_reinitialized_local_instance_prompts_the_desktop_to_pair_again() {
         let daemon = LocalDaemon::new(
             fixture.path().into(),
             None,
-            Ok(Some(directory)),
+            DaemonHome::at(directory),
             Some((saved, local_origin(address))),
         );
         let server = tokio::spawn(async move {
@@ -194,23 +208,15 @@ fn daemon_stderr_reaches_the_original_sink_after_the_launcher_exits() {
     const PROFILE: &str = "METHEUS_TEST_DAEMON_STDERR_PROFILE";
     if let Some(profile) = std::env::var_os(PROFILE) {
         let profile = PathBuf::from(profile);
-        launcher(&profile, &profile.join("instance"))
-            .start_if_needed(false)
+        launcher(&profile, &profile.join(".metheus"))
+            .start_if_needed(true)
             .unwrap();
         return;
     }
     let profile = tempfile::tempdir().unwrap();
-    let directory = profile.path().join("instance");
-    Root::resolve(Some(&directory))
-        .unwrap()
-        .initialize()
-        .unwrap();
-    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    configure(&directory, port);
+    let directory = profile.path().join(".metheus");
+    fs::create_dir(&directory).unwrap();
+    configure(&directory, available_port());
     let fixture = profile.path().join("stderr-fixture");
     fs::write(
         &fixture,
@@ -250,23 +256,36 @@ printf 'daemon fallback after launcher exit\n' >&2
 #[test]
 #[ignore = "set METHEUS_AGENT_DAEMON_BIN to a locally built daemon"]
 fn native_launcher_starts_and_attaches_to_the_selected_instance() {
-    let fixture = tempfile::tempdir().unwrap();
-    let directory = fixture.path().join("instance");
-    let owner = StopOnDrop(launcher(&fixture.path().join("owner"), &directory));
-    assert!(owner
-        .0
-        .command(&directory)
-        .unwrap()
-        .arg("--init")
-        .status()
-        .unwrap()
-        .success());
-    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let workspace = fixture.path().join("shared-workspace");
+    const PROFILE: &str = "METHEUS_TEST_NATIVE_LAUNCHER_PROFILE";
+    let Some(profile) = std::env::var_os(PROFILE).map(PathBuf::from) else {
+        let profile = tempfile::tempdir().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "agent_daemon::tests::native_launcher_starts_and_attaches_to_the_selected_instance",
+            ])
+            .env(PROFILE, profile.path())
+            .env("HOME", profile.path())
+            .env("USERPROFILE", profile.path())
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "isolated native launcher test failed: {status}"
+        );
+        return;
+    };
+    let directory = profile.join(".metheus");
+    fs::create_dir(&directory).unwrap();
+    let owner = StopOnDrop(LocalDaemon::new(
+        profile.join("owner"),
+        None,
+        DaemonHome::default_home(),
+        None,
+    ));
+    let port = available_port();
+    let workspace = profile.join("shared-workspace");
     fs::create_dir(&workspace).unwrap();
     fs::write(
         directory.join("config.toml"),
@@ -280,17 +299,17 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
         let address = owner.0.start_if_needed(true).unwrap().unwrap();
         let id = owner.0.wait_for_daemon(address).await.unwrap().unwrap();
         assert_eq!(address.port(), port);
+        assert_eq!(
+            fs::read_to_string(directory.join("instance-id")).unwrap(),
+            id.to_string()
+        );
+        let settings_token = fs::read_to_string(directory.join("settings-token")).unwrap();
+        assert!(directory.join("metheus.sqlite3").is_file());
         assert!(fs::read_to_string(directory.join("logs/agent-daemon.log"))
             .unwrap()
             .contains("Agent Daemon ready"));
 
-        let args = ["--instance-root".into(), directory.as_os_str().to_owned()];
-        let attached = LocalDaemon::new(
-            fixture.path().join("attached"),
-            None,
-            explicit_root(&args),
-            None,
-        );
+        let attached = launcher(&profile.join("attached"), &directory);
         attached.set_autostart(false).unwrap();
         assert_eq!(attached.start_if_needed(true).unwrap(), Some(address));
         assert_eq!(attached.wait_for_daemon(address).await.unwrap(), Some(id));
@@ -314,11 +333,10 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
             .unwrap();
         assert_eq!(paired.local_instance_id, Some(id));
         let client = attached.verified_client(id, &origin).await.unwrap();
-        let instance = attached.root().unwrap().open().unwrap();
         let devices: serde_json::Value = request_json(
             client
                 .get(format!("{origin}/api/devices/paired"))
-                .bearer_auth(instance.token.as_str()),
+                .bearer_auth(settings_token),
             "the daemon refused to list paired devices",
         )
         .await
@@ -352,11 +370,9 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
         child.kill().unwrap();
         child.wait().unwrap();
         *owner.0.child.lock().unwrap() = Some(
-            owner
-                .0
-                .command(&directory)
+            LocalDaemon::command()
                 .unwrap()
-                .current_dir(fixture.path())
+                .current_dir(&profile)
                 .spawn()
                 .unwrap(),
         );

@@ -10,6 +10,7 @@ mod notifications;
 #[cfg(target_os = "linux")]
 use gio::prelude::*;
 use agent_daemon::LocalDaemon;
+use metheus_daemon_instance::DaemonHome;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
@@ -373,10 +374,10 @@ fn main() {
     let log_directory = logging::directory(&context.config().identifier);
     let close_log_file = logging::init(log_directory.as_deref());
     tracing::info!(pid = std::process::id(), "startup");
-    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
-    let instance_root = agent_daemon::explicit_root(&arguments);
-    let restart_root = instance_root.as_ref().ok().and_then(Option::as_ref).cloned();
-    let incoming = arguments.iter().filter_map(|argument| argument.to_str()).find_map(pairing_request);
+    let home = DaemonHome::default_home();
+    let incoming = std::env::args_os()
+        .skip(1)
+        .find_map(|argument| pairing_request(argument.to_str()?));
     let loaded = read_connection();
     let error = loaded.as_ref().err().cloned();
     if error.is_some() {
@@ -441,7 +442,7 @@ fn main() {
             let daemon = LocalDaemon::new(
                 app.path().app_local_data_dir()?.join("agent-daemon"),
                 app.path().resource_dir().ok(),
-                instance_root,
+                home,
                 saved_instance.clone(),
             );
             let local = serde_json::json!({ "baseUrl": daemon.origin(), "autostart": daemon.autostart().unwrap_or(false), "paired": saved_instance.is_some() });
@@ -480,9 +481,6 @@ fn main() {
     let mut environment = handle.env();
     // Rebuild argv at the process boundary so consumed pairing codes are never replayed.
     environment.args_os.truncate(1);
-    if let Some(root) = restart_root {
-        environment.args_os.extend(["--instance-root".into(), root.into_os_string()]);
-    }
     let exit = application.run_return(|app, event| {
         // Apple Events arrive after setup; the native queue retains links until the WebView subscribes.
         #[cfg(target_os = "macos")]

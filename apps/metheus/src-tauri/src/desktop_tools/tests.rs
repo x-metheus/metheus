@@ -1,6 +1,6 @@
 use std::net::{Ipv4Addr, SocketAddr};
 
-use metheus_daemon_instance::{Root, SERVICE};
+use metheus_daemon_instance::{DaemonHome, SERVICE};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
@@ -23,17 +23,17 @@ struct Fixture {
 impl Fixture {
     fn new(address: SocketAddr) -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("instance");
-        let root = Root::resolve(Some(&path)).unwrap();
-        root.initialize().unwrap();
+        let path = directory.path().join(".metheus");
+        std::fs::create_dir(&path).unwrap();
+        let instance_id = Uuid::new_v4();
+        std::fs::write(path.join("instance-id"), instance_id.to_string()).unwrap();
         std::fs::write(
             path.join("config.toml"),
             format!("listen_port = {}\n", address.port()),
         )
         .unwrap();
-        let instance_id = root.open().unwrap().id;
         Self {
-            local: LocalDaemon::new(directory.path().into(), None, Ok(Some(path)), None),
+            local: LocalDaemon::new(directory.path().into(), None, DaemonHome::at(path), None),
             connection: Connection {
                 base_url: format!("http://{address}"),
                 local_instance_id: Some(instance_id),
@@ -339,7 +339,8 @@ async fn manual_pairing_requires_the_selected_local_origin() {
         let Err(error) = pairing else {
             panic!("unrelated origin accepted: {origin}")
         };
-        assert!(error.contains("--instance-root") && error.contains("HTTPS"));
+        assert!(error.contains("~/.metheus/config.toml"));
+        assert!(error.contains("HTTPS"));
     }
     assert!(
         matches!(unrelated.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
