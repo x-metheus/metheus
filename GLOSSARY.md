@@ -40,9 +40,10 @@ One execution of a **Scheduled Task**, beginning when a **Trigger** is accepted 
 
 The service that runs **Agents** and connects them to desktop clients. It can run on the same computer as a client or on a remote host.
 
-**Daemon Instance Root**
+**Daemon Home**
 
-The directory on the host that holds one **Agent Daemon** instance’s configuration and managed files.
+The single directory on the host that holds the **Agent Daemon**’s configuration, state, and default **Agent Workspace**.
+_Avoid_: Daemon Instance Root, instance root
 
 **Agent Workspace**
 

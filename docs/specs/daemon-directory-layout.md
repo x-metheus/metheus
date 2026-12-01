@@ -1,82 +1,74 @@
-# Metheus Daemon directory layout
+# Metheus Daemon Home and Startup
 
-The Metheus Agent Daemon uses one instance root on its host. Desktop-managed and standalone Daemons use the same resolver and file ownership rules. A remote desktop uses the instance on the daemon host. Each instance has one Agent Workspace shared by all its Bots.
+The **Agent Daemon** uses a single fixed **Daemon Home** on its host at `~/.metheus`. Desktop-managed and standalone launches share the same home directory, configuration, and locking contract. A remote desktop connects to the daemon over HTTPS through the paired device flow without touching local daemon files. Each host runs one **Agent Daemon** with one shared **Agent Workspace** for all its **Bots**.
 
-## Instance root
+## Daemon Home
 
-An absolute `--instance-root <path>` selects the instance. Without it, resolve the default from the daemon process account's local application data directory.
+Resolve the **Daemon Home** in binary entrypoints from the running account's home directory via Rust's `std::env::home_dir()` joined with `.metheus`, rejecting missing or relative home paths with `daemon_home_unavailable`:
 
-| Platform | Default instance root |
+| Platform | Default Daemon Home |
 | --- | --- |
-| Linux | `$XDG_DATA_HOME/metheus/daemon/default`, with `~/.local/share` as the fallback data base |
-| macOS | `~/Library/Application Support/Metheus/Daemon/default` |
-| Windows | The Local AppData Known Folder followed by `Metheus\Daemon\default` |
+| Linux | `$HOME/.metheus` |
+| macOS | `$HOME/.metheus` |
+| Windows | `%USERPROFILE%\.metheus` |
 
-Resolve platform paths on the daemon host. Use an absolute XDG data base when supplied. On Windows use the operating system's Known Folder resolution. A service without a usable account data directory supplies an explicit root. For example, a Linux system service can select `/var/lib/metheus/research`. The process working directory, binary installation path, and desktop profile have no role in root selection.
-
-The root identifies a writable instance for startup. Its stored instance identity survives an offline move or restore. Run one daemon per root. A separate instance uses a separate root, workspace, and reachable listener endpoint. A desktop launcher uses the same root selection as a standalone launch. Before the desktop attaches to an existing local listener or sends the selected instance’s operator token, verify a fresh challenge response bound to the selected instance ID and authenticated by the selected instance’s operator credential. A reported instance ID alone is insufficient. Remote pairing uses the existing paired connection flow and does not initialize or reconfigure a local instance.
+No public `--instance-root` flag or `METHEUS_HOME` environment variable is exposed. Spawned-process tests isolate their **Daemon Home** across platforms by passing an explicit absolute temporary directory in `HOME` (Unix) or `USERPROFILE` (Windows); in-process library tests pass a temporary path directly to an internal path-accepting constructor without mutating process environment variables. The process working directory, binary installation path, and desktop client profile play no role in resolving the **Daemon Home**. Use a local filesystem that supports OS file locking and durable SQLite writes (not a network filesystem).
 
 ## Directory layout
 
+Single files live flat at the root of `~/.metheus/`. Subdirectories exist only for multi-file trees:
+
 ```text
-<instance-root>/
-  config.toml
-  data/
-    metheus.sqlite3
-  secrets/
-    master.key
-    settings-token
-  workspace/
-  cache/
-  logs/
+~/.metheus/
+  config.toml          # optional operator startup settings (defaults apply when absent)
+  metheus.sqlite3      # durable daemon state, settings, and API keys (0600 on Unix)
+  settings-token       # persistent operator bearer token & webhook signing key (0600 on Unix)
+  instance-id          # stable UUID text identifying this Daemon Home (0600 on Unix)
+  daemon.lock          # single-instance startup and initialization lock
+  workspace/           # default shared Agent Workspace
+  cache/               # rebuildable data such as downloaded Recall model assets (on demand)
+  logs/                # optional daemon file logs (on demand)
 ```
 
 | Path | Owner and contents |
 | --- | --- |
-| `config.toml` | Operator-owned startup settings. Read at startup and apply changes on restart. |
-| `data/metheus.sqlite3` | Daemon-owned durable state, including instance identity, Bots, Conversations, attachments, work, schedules, pairing records and Settings. Settings include Provider and MCP connections, encrypted credentials, and Bot approval rules. SQLite may create recovery files alongside the database. |
-| `secrets/master.key` | The key required to decrypt credentials held in the database. |
-| `secrets/settings-token` | The operator authentication token. It can rotate independently of the master key. |
-| `workspace/` | Default Agent Workspace. Contains user files shared by all Bots on the instance. |
-| `cache/` | Rebuildable data, such as downloaded model assets. Create on demand. |
-| `logs/` | Optional Daemon file logs. Create on demand. A service can collect stderr instead. |
+| `config.toml` | Optional operator-owned startup settings (`listen_port`, `workspace`, `host_tools_enabled`, `mcp_read_tools`, `mcp_oauth`). Read once at startup; defaults apply when the file is absent or omits fields. |
+| `metheus.sqlite3` | Daemon-owned durable state: **Bots**, **Conversations**, attachments, work, **Scheduled Tasks**, pairing records, **Provider Configurations**, **MCP Connections**, **Bot Approval Rules**, and Web Search provider settings and API keys. Pre-created and maintained at `0600` on Unix so SQLite journal/WAL siblings inherit `0600`. |
+| `settings-token` | Persistent 32-byte random operator Bearer token (`0600` on Unix). Authorizes operator HTTP routes, guards loopback requests against browser CSRF/DNS rebinding, and derives **Scheduled Task** webhook signing keys. |
+| `instance-id` | Plain-text UUID (`0600` on Unix) generated on first startup so the local desktop client can detect when `~/.metheus` was wiped and recreated. |
+| `daemon.lock` | OS advisory lock file opened read+write and locked with `std::fs::File::try_lock()` for the lifetime of the running daemon. |
+| `workspace/` | Default **Agent Workspace**, shared by all **Bots** on the host. |
+| `cache/` | Rebuildable data such as downloaded model assets. Created on demand, independent of `config.toml`. |
+| `logs/` | Optional daemon file logs. Created on demand, independent of `config.toml`. |
 
-The daemon process owns its data writes. The desktop sends authenticated Settings requests to the daemon and stores client preferences and device credentials on the client. Package resources are read from the installation. Temporary files use a private temp location. A Bot rename or deletion affects Bot state. Workspace files follow the user's file operations and backup policy.
+## Startup and auto-initialization
+
+There is no separate `--init` command or completion-marker file. Starting the **Agent Daemon** performs idempotent initialization inside the startup lock:
+
+1. Resolve `~/.metheus` via `std::env::home_dir()`, verify it is absolute, create it if missing, and enforce `0700` on Unix.
+2. Open or create `~/.metheus/daemon.lock` with read+write access (required for Windows `LockFileEx`) and acquire a non-blocking exclusive OS lock (`File::try_lock()`). Exit immediately with `daemon_already_running` if another process holds the lock.
+3. Inside the lock, atomically create any missing `settings-token` (`0600` on Unix) and `instance-id` (`0600` on Unix) using a temporary file, `sync_all`, and rename so interrupted first runs never leave truncated credential files. Validate existing files on read (failing with `settings_token_invalid` or `instance_id_invalid` instead of silently rotating) and tighten permissions to `0600` on Unix. Ensure `workspace/` exists (`0700` on Unix). Read `config.toml` if present; otherwise apply defaults (`listen_port = 8765`, `workspace = "workspace"`, `host_tools_enabled = false`).
+4. Pre-create `metheus.sqlite3` at `0600` on Unix if missing (or tighten to `0600` if present), open and migrate it via the store, bind the loopback HTTP listener, and start serving.
+
+Because the kernel releases `File::try_lock()` automatically when a process exits or is killed, crashes leave no stale lock state.
+
+## Security and credentials
+
+- **Filesystem permissions**: Enforce directory mode `0700` and sensitive file mode `0600` on Unix (`settings-token`, `instance-id`, `metheus.sqlite3`) on every startup. On Windows, rely on the default user-profile ACL without custom SDDL descriptors. Do not perform per-path symlink or reparse-point checks on managed files.
+- **No co-located master key**: Provider, MCP, and Web Search credentials are stored directly in `metheus.sqlite3` under OS file permissions rather than encrypted with a sibling `master.key` file or checked against a SQLite `instance` HMAC table.
+- **Local desktop attachment**: The desktop launcher resolves `~/.metheus`, starts the daemon directly when needed (without a separate `--init` step), checks `GET /health` on loopback for a matching `service` and `instanceId` before sending `Authorization: Bearer <settings-token>`, refuses non-loopback origins, and communicates over ordinary loopback HTTP requests without a `/health?challenge=` HMAC handshake or single-socket pinning.
+- **Unified API key management**: Web Search providers (Brave, Tavily) store their configuration, default provider, and API keys in SQLite through the Settings API—matching **Provider Configurations**—with environment-variable fallback (`BRAVE_API_KEY`, `TAVILY_API_KEY`) and live updates without restarting. `config.toml` holds no Web Search settings or API key files.
 
 ## Configuration and Workspace
 
-The root override is resolved before loading `config.toml`. Startup reads that file and applies defaults for omitted fields. The operator edits `config.toml`. The daemon commits application Settings to SQLite. Store credential values in the designated secret files or as encrypted records in SQLite. The initial configuration includes these fields:
+When `config.toml` exists, startup parses it strictly (`deny_unknown_fields`, rejecting retired keys such as `layout_version`, `[web_search]`, and `linear_staging_broker_origin` with `daemon_config_invalid_toml`) and applies defaults for omitted keys.
 
-```toml
-layout_version = 1
-listen_port = 8765
-workspace = "workspace"
-host_tools_enabled = false
-```
+A relative `workspace` value must resolve to the default `workspace` directory inside `~/.metheus` (no `..` components or outside-home relative escapes). An external **Agent Workspace** must be an absolute path to an existing directory; after canonicalizing both `~/.metheus` and the external workspace, neither path may be a prefix of the other (`!workspace.starts_with(&home) && !home.starts_with(&workspace)`), ensuring host file tools cannot traverse into daemon state or `settings-token`.
 
-Both launch modes use the same initialization operation to create the config, database, secrets, and default Workspace in an empty root. Invoke initialization when creating a new instance. Ordinary startup requires an initialized root and validates the instance before serving. An incomplete or damaged instance requires recovery.
+`host_tools_enabled` defaults to `false` in both desktop-managed and standalone launches. When enabled, daemon-host tools require authenticated requests and use **Bot** approval. [Tool and approval behavior](mcp-and-cross-device-execution.md)
 
-Relative configuration paths resolve from the instance root, with `workspace/` as the in-root Workspace. An external Workspace uses an absolute path on the daemon host. Its resolved directory must be disjoint from the instance root. Validate path identities at startup, including aliases. The operator provisions any external Workspace.
+## Clean break and recovery
 
-The initial default for `host_tools_enabled` is `false` in both launch modes. When enabled, Daemon-host tools require authenticated requests and use Bot approval. Host file operations resolve relative task paths from the Agent Workspace and enforce the workspace boundary. Chat supplies a target and file scope for an individual operation. On paired devices, paths resolve there and desktop tool approval occurs there. The Workspace is a file-tool root. The operating system controls the full access of a launched shell process. [Tool and approval behavior](mcp-and-cross-device-execution.md)
+This layout is a clean break from the previous multi-root, explicit `--init`, and `master.key`-encrypted layout, with no automatic migration. Because `metheus.sqlite3` now holds provider, MCP, and Web Search credentials directly, treat database snapshots as sensitive material. To back up a **Daemon Home**, copy `config.toml` (if present), a consistent SQLite snapshot (via SQLite backup/`VACUUM INTO` or while stopped including `-wal`/`-shm` sidecars), `settings-token`, `instance-id`, and the **Agent Workspace**. `cache/`, `logs/`, and `daemon.lock` are disposable.
 
-## Clean initialization and recovery
-
-This release starts with a fresh instance. Remove the legacy startup inputs. When replacing an older instance, the operator stops it, explicitly removes its instance data, and initializes an empty root. Initialization generates a new instance identity and credentials. Set up Providers, MCP Connections, and device pairing again. Startup reads only the current layout, and initialization refuses to overwrite an occupied root. An external Workspace is user-managed content.
-
-For instances created under this layout, back up `config.toml`, a consistent SQLite snapshot, the matching master key in protected storage, and the Workspace, including an external Workspace. Keep or rotate the operator token according to restore policy. Logs, caches, package resources, and temporary files can be recovered or recreated separately. Restore a copy of the same instance at an inactive destination. Before starting it or enabling work and schedules, confirm that the original deployment is stopped and cannot restart. Only one deployment of that instance may be active. A user-facing content export has its own scope and excludes daemon credentials.
-
-## Long-term contract
-
-The root selection, platform defaults, configuration path and path interpretation, directory purposes, and backup requirements are stable. New configuration fields can extend the versioned schema. Cache contents, log rotation, temporary paths, locking implementation and the internal database schema can evolve while preserving the directory and recovery contract.
-
-## Development acceptance
-
-Run these checks on the development platform with a local Daemon. Defer native permission checks on other platforms and remote Daemon verification.
-
-1. Under the same OS account, start desktop-managed and standalone Daemons and verify that they resolve the same default root, config, and Workspace from different process working directories. Verify an explicit absolute root, rejection of a relative root, and headless startup with an explicit root. Verify path resolution and permissions on the development platform.
-2. Check same-root contention and disjoint instances. Verify that a listener that reports the expected instance ID but fails the ownership challenge cannot be attached and receives no operator token. Verify that an incomplete instance or a missing or mismatched key produces an error before serving.
-3. In both launch modes, verify the same default host-tool behavior and enable host tools through the same configuration key. Verify that two Bots can read the same Workspace file from a request in Chat, accept an external Workspace, and reject file operations that resolve outside it. Run the separate cross-device text and local approval scenario from the [MCP specification](mcp-and-cross-device-execution.md).
-4. Verify clean initialization of both desktop-managed and standalone instances, including initialization after explicitly removing an old instance. Verify that an occupied root is rejected and that the new instance has a fresh identity, key, token, and empty application data. Restore a current-layout snapshot at a new root. Keep the destination inactive until the source is stopped and prevented from restarting. Then verify the preserved instance ID, data, and credentials, and verify that a scheduled action runs only from the restored deployment. Purge cache and file logs and verify that durable data remains available.
-
-[Architecture decision](../agents/adr/0019-use-one-root-per-daemon-instance.md) · [Research and platform sources](../research/daemon-directory-contract.md)
+[Architecture decision](../agents/adr/0021-simplify-daemon-home-and-startup.md) · [Superseded ADR 0019](../agents/adr/0019-use-one-root-per-daemon-instance.md)

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted.
+Superseded by [ADR 0021](0021-simplify-daemon-home-and-startup.md).
 
 ## Decision
 
