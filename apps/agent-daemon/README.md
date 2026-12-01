@@ -343,11 +343,13 @@ The fixture prints the lookup and report route, the short Rig Agent IDs, and the
 
 ## Observational Memory
 
-As a Bot approaches its selected model's history budget, the daemon starts a separate model request to summarize an older prefix of committed messages. Each Bot has one observation in SQLite with the exact committed message ID it covers. Later requests can include that historical summary with recent original messages. The Conversation returned by `GET /bots/{id}` and the original text available to Recall remain complete.
+The Agent Daemon builds each Bot's historical context from the same SQLite view of its active observations and remaining eligible Message History. A historical source is represented once by raw text or by an observation that covers it. Rig supplies the active Turn, including current attachments and paired tool calls and results. Published reports hand off by their committed message ID. `GET /bots/{id}` and Recall retain access to the original messages.
 
-The daemon uses the pinned Rig catalog's input limits and Rig's token estimate for the prompt and tool schemas. It reserves reply space and keeps the active Turn intact, including tool calls and results. Model aliases without catalog limits use an 8,192-token window estimate. While an observation is pending or after it fails, the Agent can continue with the recent history that fits and any previously saved observation. The observer uses the selected chat provider and receives committed message text as historical data. The observed prefix stops before queued, running, waiting, or interrupted work until that work settles.
+The Observer uses the selected chat connection to prepare observations for settled committed text. System instructions, live tool payloads, retry records, and attachment bytes stay outside the Observer transcript. Tool outcomes in committed replies and reports can be observed. Superseded report text is masked in model history. A queued, running, waiting, or interrupted message can block the observation prefix. Later eligible messages remain raw until that blocker settles. Existing rolling summaries are rebuilt from the preserved originals.
 
-The [rolling-summary history baseline](../../docs/observational-memory-baseline.md) captures provider requests during observation, overlapping work, and restart for comparison with future Memory changes.
+A prepared observation becomes active when it can replace its raw sources in a model request. The Reflector condenses older active ranges and preserves newer records. Failure retains the previous active observations and uncovered originals. The daemon reserves output space using the selected model's limits and an 8,192-token fallback window for unknown aliases. If bounded catch-up cannot make the full request fit, the daemon returns `incomplete_context` before dispatch to the main model.
+
+The [rolling-summary baseline](../../docs/observational-memory-baseline.md) and [verification guide](observational-memory-verification.md) describe scripted replay, live evaluation, and threshold tuning.
 
 ## Public Web search
 

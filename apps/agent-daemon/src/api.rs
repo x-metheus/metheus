@@ -542,6 +542,7 @@ pub(crate) enum ConversationCommand {
     Settled {
         bot: Uuid,
         answer: Option<String>,
+        incomplete_context: bool,
         reply: Option<MessageId>,
         duties: Option<duties::Update>,
         work: Settlement,
@@ -1042,6 +1043,7 @@ pub(crate) async fn run_conversations(
             ConversationCommand::Settled {
                 bot,
                 answer,
+                incomplete_context,
                 reply,
                 duties,
                 work,
@@ -1089,10 +1091,14 @@ pub(crate) async fn run_conversations(
                         }
                     }
                     None => {
-                        let problem = Problem::new(
-                            "turn_failed",
-                            "Rig did not complete a text reply; check the model and provider configuration",
-                        );
+                        let problem = if incomplete_context {
+                            Problem::new("incomplete_context", crate::agent::memory::INCOMPLETE_CONTEXT)
+                        } else {
+                            Problem::new(
+                                "turn_failed",
+                                "Rig did not complete a text reply; check the model and provider configuration",
+                            )
+                        };
                         tracing::warn!(code = problem.code, "Agent Turn did not complete a reply");
                         match store.fail_work(bot, work, problem).await {
                             Ok(record) => record.sse(),

@@ -9,7 +9,7 @@ use rig_harness::prelude::*;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-use super::observational_memory::ObservationalHistory;
+use super::memory::{IncompleteContext, LiveSources};
 use super::recovery::{DeliveredReports, Journal};
 use super::scheduled_tasks::{self, Alarm};
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
@@ -18,7 +18,7 @@ use crate::desktop_tools::DesktopSource;
 use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
 use crate::store::{
-    Admission, History, RestoredConversation, Role, SubagentRetry, ToolRetry,
+    Admission, History, RestoredConversation, SubagentRetry, ToolRetry,
     scheduled_tasks::{Plan, Run, Stage, events::Event as TriggerEvent},
     work::Settlement,
 };
@@ -399,7 +399,7 @@ fn deliver(world: &mut World) {
                     if let Some(&agent) = conversations.roots.get(&bot) {
                         let mut root = world.entity_mut(agent);
                         if let Some(entry) = entry {
-                            root.get_mut::<ObservationalHistory>()
+                            root.get_mut::<LiveSources>()
                                 .expect("a Bot root has its committed history mapping")
                                 .committed(entry, message_id);
                         }
@@ -501,21 +501,7 @@ impl Conversations {
             }
             return agent;
         }
-        let restored = history.expect("admission restores the Conversation for a new root");
-        let mut history = restored.conversation;
-        let mut observation =
-            ObservationalHistory::new(restored.observation.map(|observation| *observation));
-        let mut conversation = Conversation::default();
-        conversation.extend(history.messages.iter_mut().map(|message| {
-            let text = std::mem::take(&mut message.text);
-            match message.role {
-                Role::User => Message::user(text),
-                Role::Assistant => Message::assistant(text),
-            }
-        }));
-        for (entry, original) in conversation.entries().zip(history.messages) {
-            observation.committed(entry.id, original.id);
-        }
+        let profile = history.expect("admission restores the profile for a new root").bot;
         let tools = world.resource::<ConversationTools>();
         let tools = ToolAccess::only(tools.shared.iter().chain(&tools.root_only).copied());
         let choice = ModelChoice(model.spec.reference());
@@ -526,11 +512,11 @@ impl Conversations {
             world,
             (
                 AgentId(bot.to_string()),
-                Name::new(history.bot.name),
-                duties::system_prompt(history.bot.duties.as_deref()),
+                Name::new(profile.name),
+                duties::system_prompt(profile.duties.as_deref()),
                 BotAgent(bot),
-                conversation,
-                observation,
+                Conversation::default(),
+                LiveSources::default(),
                 model,
                 choice,
                 tools,
@@ -646,7 +632,7 @@ fn on_delivery(
     commands.queue(move |world: &mut World| {
         let stream = world.entity_mut(entity).take::<ReplySink>();
         let desktop = world.get::<DesktopSource>(entity).copied();
-        if let Some(mut observation) = world.get_mut::<ObservationalHistory>(agent) {
+        if let Some(mut observation) = world.get_mut::<LiveSources>(agent) {
             observation.committed(entry, source.message_id);
         }
         let conversation = world
@@ -878,6 +864,7 @@ fn finish_turns(world: &mut World) {
                 }
                 _ => None,
             };
+            let incomplete_context = settled.contains::<IncompleteContext>();
             let duties = settled.take::<DutyTurn>().and_then(|turn| turn.replacement);
             let mut streams = settled
                 .take::<TurnDelivery>()
@@ -897,6 +884,7 @@ fn finish_turns(world: &mut World) {
                 let _ = conversations.outgoing.send(ConversationCommand::Settled {
                     bot,
                     answer,
+                    incomplete_context,
                     reply,
                     duties,
                     work: Settlement {

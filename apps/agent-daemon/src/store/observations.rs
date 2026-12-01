@@ -1,94 +1,201 @@
+use std::collections::HashSet;
+
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use uuid::Uuid;
 
-use super::{Message, Store};
+use super::{Role, Store};
 
-// Room for the committed ID, role and delimiters in the observer's transcript.
-pub(crate) const OBSERVATION_MESSAGE_OVERHEAD: usize = 64;
-
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Observation {
+    pub(crate) after: i64,
     pub(crate) through: i64,
     pub(crate) text: String,
+    pub(crate) active: bool,
 }
 
-pub(super) fn load(connection: &Connection, bot: Uuid) -> Result<Option<Observation>> {
-    Ok(connection
-        .query_row(
-            "SELECT through, summary FROM observations WHERE bot_id = ?1",
-            [bot.as_bytes().as_slice()],
-            |row| {
-                Ok(Observation {
-                    through: row.get(0)?,
-                    text: row.get(1)?,
-                })
-            },
-        )
-        .optional()?)
+#[derive(Clone)]
+pub(crate) struct HistoricalMessage {
+    pub(crate) id: i64,
+    pub(crate) role: Role,
+    pub(crate) text: String,
+    pub(crate) settled: bool,
+    pub(crate) eligible: bool,
+}
+
+pub(crate) struct MemorySnapshot {
+    pub(crate) observations: Vec<Observation>,
+    pub(crate) messages: Vec<HistoricalMessage>,
+    pub(crate) correction_revision: i64,
+}
+
+pub(super) fn initialize(connection: &Connection) -> Result<()> {
+    // Re-observe legacy coverage from the retained originals. The flat legacy text
+    // cannot identify the details lost by its previous rewrites.
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS memory_observations (
+             bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+             after_id INTEGER NOT NULL,
+             through_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+             text TEXT NOT NULL,
+             active INTEGER NOT NULL CHECK(active IN (0, 1)),
+             PRIMARY KEY (bot_id, through_id),
+             CHECK(after_id < through_id)
+         );
+         CREATE TABLE IF NOT EXISTS memory_superseded_reports (
+             message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE
+         );",
+    )?;
+    Ok(())
+}
+
+fn correction_revision(connection: &Connection, bot: Uuid) -> rusqlite::Result<i64> {
+    connection.query_row(
+        "SELECT count(*) FROM memory_superseded_reports r
+         JOIN messages m ON m.id = r.message_id WHERE m.bot_id = ?1",
+        [bot.as_bytes().as_slice()],
+        |row| row.get(0),
+    )
+}
+
+fn observations(connection: &Connection, bot: Uuid) -> Result<Vec<Observation>> {
+    let mut query = connection.prepare_cached(
+        "SELECT after_id, through_id, text, active FROM memory_observations
+         WHERE bot_id = ?1 ORDER BY through_id",
+    )?;
+    let rows = query.query_map([bot.as_bytes().as_slice()], |row| {
+        Ok(Observation {
+            after: row.get(0)?,
+            through: row.get(1)?,
+            text: row.get(2)?,
+            active: row.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 impl Store {
-    pub(crate) async fn observation_batch(
+    // Request preparation runs on the dedicated Agent thread. The same lock
+    // protects the observation generation and the history it represents.
+    pub(crate) fn memory_snapshot(
         &self,
         bot: Uuid,
-        after: i64,
-        through: i64,
-        capacity: usize,
-    ) -> Result<Vec<Message>> {
-        self.run(move |db| {
-            // Work that can be retried must settle before its text enters a historical summary.
-            // Stop at its ID so the saved watermark always describes a contiguous prefix.
-            let mut statement = db.connection.prepare_cached(
-                "SELECT id, role, text FROM messages
-                 WHERE bot_id = ?1 AND id > ?2 AND id <= coalesce((
-                     SELECT first.id - 1 FROM messages first
-                     JOIN conversation_work w ON w.message_id = first.id
-                     WHERE first.bot_id = ?1 AND first.id > ?2 AND first.id <= ?3
-                       AND w.status IN ('queued', 'running', 'waiting', 'interrupted')
-                     ORDER BY first.id LIMIT 1
-                 ), ?3) ORDER BY id",
+        activate_through: Option<i64>,
+        superseded: &HashSet<i64>,
+    ) -> Result<MemorySnapshot> {
+        let mut db = self.0.lock().expect("SQLite connection lock poisoned");
+        let tx = db.connection.transaction()?;
+        let key = bot.as_bytes().as_slice();
+        for id in superseded {
+            let changed = tx.execute(
+                "INSERT OR IGNORE INTO memory_superseded_reports (message_id)
+                 SELECT id FROM messages WHERE bot_id = ?1 AND id = ?2",
+                params![key, id],
             )?;
-            let mut rows = statement.query(params![bot.as_bytes().as_slice(), after, through])?;
-            let mut batch = Vec::new();
-            let mut used = 0;
-            while let Some(row) = rows.next()? {
-                let size = row.get_ref(2)?.as_bytes()?.len() + OBSERVATION_MESSAGE_OVERHEAD;
-                if used + size > capacity && !batch.is_empty() {
-                    break;
-                }
-                batch.push(Message {
+            if changed > 0 {
+                tx.execute(
+                    "DELETE FROM memory_observations WHERE bot_id = ?1 AND through_id >= ?2",
+                    params![key, id],
+                )?;
+            }
+        }
+        if let Some(through) = activate_through {
+            tx.execute(
+                "UPDATE memory_observations SET active = 1
+                 WHERE bot_id = ?1 AND active = 0 AND through_id <= ?2",
+                params![key, through],
+            )?;
+        }
+        let observations = observations(&tx, bot)?;
+        let boundary = observations
+            .iter()
+            .rev()
+            .find(|item| item.active)
+            .map_or(0, |item| item.through);
+        let messages = {
+            let mut query = tx.prepare_cached(
+                "SELECT m.id, m.role,
+                    CASE WHEN r.message_id IS NULL THEN m.text
+                         ELSE 'Result superseded by the user''s correction.' END,
+                    w.status IS NULL OR w.status NOT IN ('queued', 'running', 'waiting', 'interrupted'),
+                    w.status IS NULL OR w.status NOT IN ('queued', 'interrupted')
+                 FROM messages m
+                 LEFT JOIN conversation_work w ON w.message_id = m.id
+                 LEFT JOIN memory_superseded_reports r ON r.message_id = m.id
+                 WHERE m.bot_id = ?1 AND m.id > ?2
+                 ORDER BY m.id",
+            )?;
+            let rows = query.query_map(params![key, boundary], |row| {
+                Ok(HistoricalMessage {
                     id: row.get(0)?,
                     role: row.get(1)?,
                     text: row.get(2)?,
-                    attachments: Vec::new(),
-                });
-                used += size;
-                if used >= capacity {
-                    break;
-                }
-            }
-            Ok(batch)
+                    settled: row.get(3)?,
+                    eligible: row.get(4)?,
+                })
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let correction_revision = correction_revision(&tx, bot)?;
+        tx.commit()?;
+        Ok(MemorySnapshot {
+            observations,
+            messages,
+            correction_revision,
         })
-        .await
     }
 
-    pub(crate) async fn save_observation(
+    pub(crate) async fn prepare_observation(
         &self,
         bot: Uuid,
-        expected: i64,
-        observation: Observation,
-    ) -> Result<Option<Observation>> {
+        item: Observation,
+        revision: i64,
+    ) -> Result<()> {
         self.run(move |db| {
-            let written = db.connection.execute(
-                "INSERT INTO observations (bot_id, through, summary)
-                 SELECT ?1, ?2, ?3
-                 WHERE EXISTS (SELECT 1 FROM messages WHERE bot_id = ?1 AND id = ?2)
-                   AND coalesce((SELECT through FROM observations WHERE bot_id = ?1), 0) = ?4
-                 ON CONFLICT(bot_id) DO UPDATE SET through = excluded.through, summary = excluded.summary",
-                params![bot.as_bytes().as_slice(), observation.through, observation.text, expected],
+            if correction_revision(&db.connection, bot)? != revision {
+                return Ok(());
+            }
+            db.connection.execute(
+                "INSERT INTO memory_observations (bot_id, after_id, through_id, text, active)
+                 SELECT ?1, ?2, ?3, ?4, 0
+                 WHERE EXISTS (SELECT 1 FROM messages WHERE id = ?3 AND bot_id = ?1)
+                   AND coalesce((SELECT max(through_id) FROM memory_observations WHERE bot_id = ?1), 0) = ?2
+                   AND NOT EXISTS (
+                       SELECT 1 FROM conversation_work
+                       WHERE bot_id = ?1 AND message_id > ?2 AND message_id <= ?3
+                         AND status IN ('queued', 'running', 'waiting', 'interrupted')
+                   )",
+                params![bot.as_bytes().as_slice(), item.after, item.through, item.text],
             )?;
-            Ok((written != 0).then_some(observation))
+            Ok(())
+        }).await
+    }
+
+    pub(crate) async fn reflect_observations(
+        &self,
+        bot: Uuid,
+        prefix: Vec<Observation>,
+        text: String,
+    ) -> Result<()> {
+        self.run(move |db| {
+            let tx = db.connection.transaction()?;
+            let current = observations(&tx, bot)?;
+            if current.starts_with(&prefix) {
+                let first = prefix.first().expect("reflection covers a nonempty prefix");
+                let last = prefix.last().expect("reflection covers a nonempty prefix");
+                let key = bot.as_bytes().as_slice();
+                tx.execute(
+                    "DELETE FROM memory_observations WHERE bot_id = ?1 AND through_id <= ?2",
+                    params![key, last.through],
+                )?;
+                tx.execute(
+                    "INSERT INTO memory_observations (bot_id, after_id, through_id, text, active)
+                     VALUES (?1, ?2, ?3, ?4, 1)",
+                    params![key, first.after, last.through, text],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
         })
         .await
     }

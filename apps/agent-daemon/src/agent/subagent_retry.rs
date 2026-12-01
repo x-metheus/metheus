@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::autonomous_tasks::BUDGET_EXHAUSTED;
 use super::conversation::{BotAgent, ConversationTools};
 use super::execution_permissions::{ExecutionScope, ExecutionScopes, PermissionMode};
-use super::observational_memory::ObservationalHistory;
+use super::memory::LiveSources;
 use super::scheduled_tasks::{FINDINGS_PROMPT, discard_report};
 use super::tool_progress::owning_bot;
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
@@ -414,7 +414,7 @@ impl Writer {
 fn record_delivery(
     delivered: On<Add<DeliveredAs>>,
     reports: Query<(&CommittedReport, &DeliveredAs, &ForAgent)>,
-    mut histories: Query<&mut ObservationalHistory>,
+    mut histories: Query<&mut LiveSources>,
 ) {
     if let Ok((report, entry, agent)) = reports.get(delivered.entity)
         && let Ok(mut history) = histories.get_mut(agent.0)
