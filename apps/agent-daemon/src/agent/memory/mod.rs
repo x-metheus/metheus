@@ -48,19 +48,17 @@ pub(super) fn install(app: &mut App, store: &Store) {
 }
 
 type RootCalls = (Added<Admitted>, With<TurnCall>);
+type MemoryRequest<'a> = (
+    Entity,
+    &'a ForAgent,
+    &'a CallOf,
+    &'a Adapted,
+    &'a mut ModelRequest,
+    Option<&'a SupersededEntries>,
+);
 
 fn prepare(
-    mut calls: Query<
-        (
-            Entity,
-            &ForAgent,
-            &CallOf,
-            &Adapted,
-            &mut ModelRequest,
-            Option<&SupersededEntries>,
-        ),
-        RootCalls,
-    >,
+    mut calls: Query<MemoryRequest, RootCalls>,
     turns: Query<&Turn>,
     mut bots: Query<(&BotAgent, &mut LiveSources)>,
     pending_reports: Query<(&ForAgent, &CommittedReport), Without<DeliveredAs>>,
