@@ -18,7 +18,7 @@ use super::conversation::BotAgent;
 use super::redirect::SupersededEntries;
 use super::subagent_retry::CommittedReport;
 use budget::{input_limit, message_tokens, output_reserve};
-use context::{Memory, Preparation, RequestHistory, observation_section};
+use context::{Memory, Preparation, RequestHistory, WorkWait, observation_section};
 use job::Job;
 
 pub(crate) const INCOMPLETE_CONTEXT: &str = "The Conversation and current Turn do not fit the model context. Choose a model with a larger context window, shorten the input, or retry after observation finishes.";
@@ -70,6 +70,7 @@ struct ContextWait {
     hold: Entity,
     deadline: Instant,
     past: usize,
+    waited_for: WorkWait,
 }
 
 type RootCalls = (
@@ -85,7 +86,7 @@ type MemoryRequest<'a> = (
     &'a Adapted,
     &'a mut ModelRequest,
     Option<&'a SupersededEntries>,
-    Option<&'a ContextWait>,
+    Option<&'a mut ContextWait>,
 );
 
 fn prepare<F: QueryFilter + 'static>(
@@ -104,7 +105,7 @@ fn prepare<F: QueryFilter + 'static>(
         Adapted(model),
         mut call,
         masked,
-        waiting,
+        mut waiting,
     ) in &mut calls
     {
         let (Ok(turn), Ok((&BotAgent(bot), mut sources))) =
@@ -121,7 +122,9 @@ fn prepare<F: QueryFilter + 'static>(
         else {
             continue;
         };
-        let mut past = waiting.map_or_else(|| history.start_of(turn.start), |waiting| waiting.past);
+        let mut past = waiting
+            .as_deref()
+            .map_or_else(|| history.start_of(turn.start), |waiting| waiting.past);
         let mut live = HashSet::new();
         let obsolete: Vec<_> = history
             .entries()
@@ -194,9 +197,14 @@ fn prepare<F: QueryFilter + 'static>(
             reserved: &reserved,
             superseded: &superseded,
             budget: input.saturating_sub(fixed),
+            input_limit: input,
             fixed_fits: fixed <= input,
-            may_wait: waiting.is_none_or(|pending| Instant::now() < pending.deadline),
-            waited: waiting.is_some(),
+            may_wait: waiting
+                .as_deref()
+                .is_none_or(|pending| Instant::now() < pending.deadline),
+            waited_for: waiting
+                .as_deref()
+                .map_or_else(WorkWait::default, |pending| pending.waited_for),
         };
 
         let context = match memory.for_request(
@@ -209,7 +217,7 @@ fn prepare<F: QueryFilter + 'static>(
         ) {
             Ok(context) => context,
             Err(error) => {
-                release_context_wait(&mut commands, entity, waiting);
+                release_context_wait(&mut commands, entity, waiting.as_deref());
                 crate::logging::failure(
                     "memory_snapshot_failed",
                     "Could not load the Conversation memory snapshot",
@@ -221,14 +229,18 @@ fn prepare<F: QueryFilter + 'static>(
                 continue;
             }
         };
-        if matches!(context, Preparation::Waiting) {
-            if waiting.is_none() {
+        if let Preparation::Waiting(work) = context {
+            if let Some(waiting) = &mut waiting {
+                waiting.past = past;
+                waiting.waited_for.include(work);
+            } else {
                 let hold = commands.spawn(HoldOf(entity)).id();
                 let deadline = Instant::now() + CATCH_UP;
                 commands.entity(entity).insert(ContextWait {
                     hold,
                     deadline,
                     past,
+                    waited_for: work,
                 });
                 let wake = wake.clone();
                 runtime.0.spawn(async move {
@@ -238,7 +250,7 @@ fn prepare<F: QueryFilter + 'static>(
             }
             continue;
         }
-        release_context_wait(&mut commands, entity, waiting);
+        release_context_wait(&mut commands, entity, waiting.as_deref());
         if let Preparation::Ready(context) = context {
             for observation in context.observations {
                 prompt.sections.push(observation_section(&observation));

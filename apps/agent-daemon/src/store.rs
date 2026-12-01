@@ -43,7 +43,7 @@ use crate::settings::providers::{
 use crate::settings::{Settings, SettingsStatus, SettingsUpdate, Update};
 use crate::user_memory::{self, CurrentMemory, MemoryWrite, Proposal};
 
-pub(crate) use observations::{HistoricalMessage, MemorySnapshot, Observation};
+pub(crate) use observations::{HistoricalMessage, MemoryActivation, MemorySnapshot, Observation};
 
 use crate::desktop_tools::DesktopSource;
 

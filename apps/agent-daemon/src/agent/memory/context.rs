@@ -5,10 +5,11 @@ use rig_core::conversation::Entry;
 use rig_harness::prelude::{Connection, Resource, TokioRuntime, Wake};
 use uuid::Uuid;
 
-use crate::store::{HistoricalMessage, MemorySnapshot, Observation, Role, Store};
+use crate::store::{HistoricalMessage, MemoryActivation, MemorySnapshot, Observation, Role, Store};
 
 use super::LiveSources;
-use super::budget::{message_tokens, text_tokens};
+use super::budget::text_tokens;
+use super::job::JobState;
 use super::observer::{self, Work};
 
 const DEFAULT_MESSAGE_TOKENS: u64 = 16_000;
@@ -20,7 +21,7 @@ pub(super) struct Memory {
     message_tokens: u64,
     reflection_tokens: u64,
     batch_tokens: Option<u64>,
-    retain_tokens: u64,
+    retain_tokens: Option<u64>,
 }
 
 impl Memory {
@@ -36,7 +37,7 @@ impl Memory {
                 DEFAULT_REFLECTION_TOKENS,
             ),
             batch_tokens: positive_setting("OMARCHY_AGENT_OBSERVATION_BATCH_TOKENS"),
-            retain_tokens: tuning("OMARCHY_AGENT_OBSERVATION_RETAIN_TOKENS", 0),
+            retain_tokens: positive_setting("OMARCHY_AGENT_OBSERVATION_RETAIN_TOKENS"),
         }
     }
 }
@@ -60,66 +61,176 @@ pub(super) struct HistoricalContext {
 
 pub(super) enum Preparation {
     Ready(HistoricalContext),
-    Waiting,
+    Waiting(WorkWait),
     Incomplete,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct WorkWait {
+    observation: bool,
+    reflection: bool,
+}
+
+impl WorkWait {
+    fn any(self) -> bool {
+        self.observation || self.reflection
+    }
+
+    pub(super) fn include(&mut self, other: Self) {
+        self.observation |= other.observation;
+        self.reflection |= other.reflection;
+    }
 }
 
 pub(super) struct RequestHistory<'a> {
     pub(super) reserved: &'a HashSet<i64>,
     pub(super) superseded: &'a HashSet<i64>,
     pub(super) budget: u64,
+    pub(super) input_limit: u64,
     pub(super) fixed_fits: bool,
     pub(super) may_wait: bool,
-    pub(super) waited: bool,
+    pub(super) waited_for: WorkWait,
 }
 
 impl RequestHistory<'_> {
-    fn compile(
-        &self,
-        snapshot: &MemorySnapshot,
-        activate_through: Option<i64>,
-    ) -> Option<HistoricalContext> {
-        let observations: Vec<_> = snapshot
-            .observations
+    fn covers_live(&self, item: &Observation) -> bool {
+        self.reserved
             .iter()
-            .filter(|item| {
-                item.active || activate_through.is_some_and(|through| item.through <= through)
-            })
-            .cloned()
-            .collect();
+            .any(|id| *id > item.after && *id <= item.through)
+    }
+
+    fn includes(&self, item: &HistoricalMessage) -> bool {
+        item.eligible && !self.reserved.contains(&item.id)
+    }
+
+    fn usage(&self, snapshot: &MemorySnapshot) -> Option<HistoryUsage> {
+        let mut usage = HistoryUsage { raw: 0, log: 0 };
         let mut cursor = 0;
-        for item in &observations {
-            if item.after < cursor
-                || item.through <= cursor
-                || self
-                    .reserved
-                    .iter()
-                    .any(|id| *id > item.after && *id <= item.through)
-            {
+        for item in &snapshot.observations {
+            if item.after < cursor || item.through <= item.after {
                 return None;
             }
             cursor = item.through;
+            if item.active {
+                if self.covers_live(item) {
+                    return None;
+                }
+                usage.log += observation_tokens(item);
+            }
         }
-        let raw = snapshot
-            .messages
-            .iter()
-            .filter(|item| {
-                item.eligible
-                    && !covers(&observations, item.id)
-                    && !self.reserved.contains(&item.id)
-            })
-            .map(|source| (source.id, raw_entry(source)))
-            .collect::<Vec<_>>();
-        let used = raw
-            .iter()
-            .map(|(_, entry)| message_tokens(&entry.message))
-            .sum::<u64>()
-            + observations.iter().map(observation_tokens).sum::<u64>();
-        (self.fixed_fits && used <= self.budget).then_some(HistoricalContext {
-            raw,
-            observations,
-            remaining: self.budget.saturating_sub(used),
+        usage.raw = self.raw(snapshot).map(raw_tokens).sum();
+        Some(usage)
+    }
+
+    fn raw<'a>(
+        &'a self,
+        snapshot: &'a MemorySnapshot,
+    ) -> impl Iterator<Item = &'a HistoricalMessage> {
+        snapshot.messages.iter().filter(|item| {
+            self.includes(item)
+                && !covering(&snapshot.observations, item.id).is_some_and(|item| item.active)
         })
+    }
+
+    fn compile(&self, snapshot: MemorySnapshot, usage: HistoryUsage) -> Option<HistoricalContext> {
+        (!usage.exceeds(self.budget)).then(|| HistoricalContext {
+            raw: self
+                .raw(&snapshot)
+                .map(|source| (source.id, raw_entry(source)))
+                .collect(),
+            observations: snapshot
+                .observations
+                .into_iter()
+                .filter(|item| item.active)
+                .collect(),
+            remaining: self.budget - usage.total(),
+        })
+    }
+}
+
+struct HistoryUsage {
+    raw: u64,
+    log: u64,
+}
+
+impl HistoryUsage {
+    fn total(&self) -> u64 {
+        self.raw.saturating_add(self.log)
+    }
+
+    fn exceeds(&self, budget: u64) -> bool {
+        self.total() > budget
+    }
+}
+
+struct Policy {
+    cadence: u64,
+    raw: u64,
+    retain: u64,
+    reflection: u64,
+}
+
+impl Policy {
+    fn raw_backstop(&self) -> u64 {
+        self.raw + self.raw.div_ceil(5)
+    }
+
+    fn reflection_backstop(&self) -> u64 {
+        self.reflection + self.reflection.div_ceil(5)
+    }
+
+    fn activation(
+        &self,
+        history: &RequestHistory<'_>,
+        snapshot: &MemorySnapshot,
+    ) -> Option<MemoryActivation> {
+        let usage = history.usage(snapshot)?;
+        let hard_pressure = usage.exceeds(history.budget);
+        if snapshot.reflection.is_some() && (hard_pressure || usage.log >= self.reflection) {
+            return Some(MemoryActivation::Reflection);
+        }
+        if !hard_pressure && usage.raw < self.raw {
+            return None;
+        }
+        let mut remaining = usage.raw;
+        let mut log = usage.log;
+        let mut retained = None;
+        let mut reduced = None;
+        let mut smallest = usage.total();
+        for item in snapshot.observations.iter().filter(|item| !item.active) {
+            if history.covers_live(item) {
+                break;
+            }
+            let start = snapshot
+                .messages
+                .partition_point(|message| message.id <= item.after);
+            let end = snapshot
+                .messages
+                .partition_point(|message| message.id <= item.through);
+            remaining -= snapshot.messages[start..end]
+                .iter()
+                .filter(|message| history.includes(message))
+                .map(raw_tokens)
+                .sum::<u64>();
+            log += observation_tokens(item);
+            let total = remaining + log;
+            if total < usage.total() && remaining >= self.retain {
+                retained = Some(item.through);
+            }
+            if total < smallest {
+                smallest = total;
+                reduced = Some(item.through);
+                if hard_pressure && total <= history.budget {
+                    break;
+                }
+            }
+        }
+        let through = if hard_pressure || (retained.is_none() && usage.raw >= self.raw_backstop()) {
+            reduced
+        } else {
+            retained
+        };
+        through.map(MemoryActivation::ObservationsThrough)
     }
 }
 
@@ -136,132 +247,164 @@ impl Memory {
         if !projection.fixed_fits {
             return Ok(Preparation::Incomplete);
         }
-        let threshold = self
-            .message_tokens
-            .min(projection.budget.saturating_mul(3) / 4)
-            .max(1);
-        let reflection = self.reflection_tokens.min(projection.budget / 2).max(1);
-        let batch = self
-            .batch_tokens
-            .unwrap_or_else(|| threshold.div_ceil(4))
-            .min(threshold);
-        // Read worker state before SQLite. A worker may finish after the
-        // snapshot, so this pass must wait for a fresh view of its result.
-        let observing = sources.observation.running();
-        let reflecting = sources.reflection.running();
-        let mut work_in_flight = observing || reflecting;
-        let snapshot = self.snapshot(bot, projection, threshold)?;
-        let history = projection.compile(&snapshot, None);
-        if !observing
-            && sources.observation.ready(turn)
-            && let Some(work) =
-                choose_observation(&snapshot, projection, batch, model, history.is_none())
-        {
-            sources
-                .observation
-                .start(turn, work, self.store.clone(), bot, model.clone(), worker);
-            work_in_flight = true;
+        let policy = self.policy(projection.input_limit);
+        // A running worker may finish immediately after this read. Its wake
+        // will recompute the projection against a fresh SQLite snapshot.
+        let observing = sources.observation.state();
+        let reflecting = sources.reflection.state();
+        let snapshot = self
+            .store
+            .memory_snapshot(bot, projection.superseded, |snapshot| {
+                policy.activation(projection, snapshot)
+            })?;
+        let Some(usage) = projection.usage(&snapshot) else {
+            return Ok(Preparation::Incomplete);
+        };
+        let hard_pressure = usage.exceeds(projection.budget);
+        let log_fits = usage.log <= projection.budget;
+        let observe_now = usage.raw >= policy.raw_backstop() || (hard_pressure && log_fits);
+        if projection.may_wait {
+            let mut observation_active = observing == JobState::Running;
+            if sources.observation.ready(
+                turn,
+                observe_now,
+                projection.waited_for.observation,
+                observing,
+            ) && let Some(work) =
+                choose_observation(&snapshot, projection, policy.cadence, model, observe_now)
+            {
+                sources.observation.start(
+                    turn,
+                    work,
+                    self.store.clone(),
+                    bot,
+                    model.clone(),
+                    worker,
+                );
+                observation_active = true;
+            }
+            // Under hard pressure, try reducing raw history first when it can
+            // make room for the log. An oversized log needs its own catch-up.
+            let reflect_now = usage.log >= policy.reflection_backstop()
+                || (hard_pressure && (!observation_active || !log_fits));
+            let mut reflection_active = reflecting == JobState::Running;
+            if snapshot.reflection.is_none()
+                && (reflect_now || usage.log >= policy.reflection.div_ceil(2))
+                && sources.reflection.ready(
+                    turn,
+                    reflect_now,
+                    projection.waited_for.reflection,
+                    reflecting,
+                )
+                && let Some(work) = choose_reflection(
+                    &snapshot,
+                    usage.log,
+                    model,
+                    reflect_now,
+                    sources
+                        .reflection
+                        .reflected_through(turn, projection.waited_for.reflection),
+                )
+            {
+                sources.reflection.start(
+                    turn,
+                    work,
+                    self.store.clone(),
+                    bot,
+                    model.clone(),
+                    worker,
+                );
+                reflection_active = true;
+            }
+            let waiting = WorkWait {
+                observation: observe_now && observation_active,
+                reflection: reflect_now && reflection_active,
+            };
+            if waiting.any() {
+                return Ok(Preparation::Waiting(waiting));
+            }
         }
-        if !reflecting
-            && sources.reflection.ready(turn)
-            && let Some(work) = choose_reflection(&snapshot, reflection, model)
-        {
-            sources
-                .reflection
-                .start(turn, work, self.store.clone(), bot, model.clone(), worker);
-            work_in_flight = true;
-        }
-        if history.is_none() && projection.may_wait && work_in_flight {
-            return Ok(Preparation::Waiting);
-        }
-        tracing::debug!(target: "metheus_agent_daemon::memory_eval", message_tokens = threshold,
-            reflection_tokens = reflection, history_budget = projection.budget,
-            waited = projection.waited, complete = history.is_some(), "memory_request");
+        let history = projection.compile(snapshot, usage);
+        tracing::debug!(target: "metheus_agent_daemon::memory_eval", message_tokens = policy.raw,
+            reflection_tokens = policy.reflection, history_budget = projection.budget,
+            waited = projection.waited_for.any(), complete = history.is_some(),
+            batch_tokens = policy.cadence, retain_tokens = policy.retain, "memory_request");
         Ok(history.map_or(Preparation::Incomplete, Preparation::Ready))
     }
 
-    fn snapshot(
-        &self,
-        bot: Uuid,
-        projection: &RequestHistory<'_>,
-        threshold: u64,
-    ) -> anyhow::Result<MemorySnapshot> {
-        self.store
-            .memory_snapshot(bot, projection.superseded, |snapshot| {
-                let eligible = || {
-                    snapshot
-                        .messages
-                        .iter()
-                        .filter(|item| item.eligible && !projection.reserved.contains(&item.id))
-                };
-                let used = eligible().map(raw_tokens).sum::<u64>();
-                let pressure = projection.compile(snapshot, None).is_none();
-                if !pressure && used < threshold {
-                    return None;
-                }
-                snapshot
-                    .observations
-                    .iter()
-                    .rev()
-                    .filter(|item| !item.active)
-                    .find_map(|item| {
-                        let through = item.through;
-                        let boundary = snapshot
-                            .observations
-                            .partition_point(|range| range.through <= through);
-                        let remaining = eligible()
-                            .filter(|message| {
-                                !covers(&snapshot.observations[..boundary], message.id)
-                            })
-                            .map(raw_tokens)
-                            .sum::<u64>();
-                        ((pressure || remaining >= self.retain_tokens.min(threshold))
-                            && projection.compile(snapshot, Some(through)).is_some())
-                        .then_some(through)
-                    })
-            })
+    fn policy(&self, input_limit: u64) -> Policy {
+        let raw = self
+            .message_tokens
+            .min(input_limit.saturating_mul(3) / 4)
+            .max(1);
+        Policy {
+            raw,
+            cadence: self
+                .batch_tokens
+                .unwrap_or_else(|| raw.div_ceil(5))
+                .min(raw),
+            retain: self
+                .retain_tokens
+                .unwrap_or_else(|| raw.div_ceil(5))
+                .min(raw),
+            reflection: self.reflection_tokens.min(input_limit / 2).max(1),
+        }
     }
 }
 
 fn choose_reflection(
     snapshot: &MemorySnapshot,
-    threshold: u64,
+    log_size: u64,
     model: &Connection,
+    foreground: bool,
+    after: i64,
 ) -> Option<Work> {
-    let limit = observer::transcript_budget(model);
+    let limit = observer::reflection_budget(model);
+    // Foreground catch-up can continue with the untouched tail. A later Turn
+    // can reflect the compacted prefix again as the active log accumulates.
     let active: Vec<_> = snapshot
         .observations
         .iter()
-        .filter(|item| item.active)
+        .filter(|item| item.active && item.after >= after)
         .collect();
-    let log_size = active
-        .iter()
-        .map(|item| observation_tokens(item))
-        .sum::<u64>();
-    if log_size >= threshold && active.len() >= 2 {
-        for range in active.chunk_by(|left, right| left.through == right.after) {
-            if range.len() < 2 {
-                continue;
-            }
-            let target = (log_size / 2)
-                .max(observation_tokens(range[0]) + observation_tokens(range[1]))
-                .min(limit);
-            let mut size = 0;
-            let prefix = range
+    let mut single = None;
+    let transcript_tokens = |item: &Observation| text_tokens(&item.text) + 64;
+    for range in active.chunk_by(|left, right| left.through == right.after) {
+        let minimum = range
+            .iter()
+            .take(2)
+            .map(|item| transcript_tokens(item))
+            .sum();
+        let target = if foreground {
+            limit
+        } else {
+            (log_size / 2).max(minimum).min(limit)
+        };
+        let mut size = 0;
+        let count = range
+            .iter()
+            .take_while(|item| {
+                size += transcript_tokens(item);
+                size <= target
+            })
+            .count();
+        if count >= 2 {
+            return Some(Work::Reflect {
+                sources: range[..count].iter().map(|item| (*item).clone()).collect(),
+                revision: snapshot.correction_revision,
+            });
+        }
+        if foreground && single.is_none() {
+            single = range
                 .iter()
                 .copied()
-                .take_while(|item| {
-                    size += observation_tokens(item);
-                    size <= target
-                })
-                .cloned()
-                .collect::<Vec<_>>();
-            if prefix.len() >= 2 {
-                return Some(Work::Reflect(prefix));
-            }
+                .find(|item| transcript_tokens(item) <= limit && text_tokens(&item.text) > 1);
         }
     }
-    None
+    single.map(|item| Work::Reflect {
+        sources: vec![item.clone()],
+        revision: snapshot.correction_revision,
+    })
 }
 
 fn choose_observation(
@@ -271,12 +414,26 @@ fn choose_observation(
     model: &Connection,
     under_pressure: bool,
 ) -> Option<Work> {
-    let limit = observer::transcript_budget(model);
+    let limit = observer::observation_budget(model);
     let free = |item: &HistoricalMessage| {
         item.settled
-            && !projection.reserved.contains(&item.id)
-            && !covers(&snapshot.observations, item.id)
+            && projection.includes(item)
+            && covering(&snapshot.observations, item.id).is_none()
     };
+    // Cadence applies to the whole pending backlog. Each inference only
+    // receives one contiguous range that fits its own transcript budget.
+    if limit == 0
+        || (!under_pressure
+            && snapshot
+                .messages
+                .iter()
+                .filter(|item| free(item))
+                .map(raw_tokens)
+                .sum::<u64>()
+                < threshold)
+    {
+        return None;
+    }
     for run in snapshot
         .messages
         .chunk_by(|left, right| left.id == right.previous_id && free(left) && free(right))
@@ -295,25 +452,37 @@ fn choose_observation(
             })
             .cloned()
             .collect();
-        let count = messages.iter().map(raw_tokens).sum::<u64>();
-        if under_pressure || count >= threshold {
-            return Some(Work::Observe {
-                after: first.previous_id,
-                messages,
-                revision: snapshot.correction_revision,
-            });
+        let after = first.previous_id;
+        let through = messages.last()?.id;
+        if under_pressure
+            && messages.iter().map(raw_tokens).sum::<u64>()
+                <= observation_tokens(&Observation {
+                    after,
+                    through,
+                    text: String::new(),
+                    active: false,
+                })
+        {
+            continue;
         }
+        return Some(Work::Observe {
+            after,
+            messages,
+            revision: snapshot.correction_revision,
+        });
     }
     None
 }
 
-fn covers(observations: &[Observation], id: i64) -> bool {
+fn covering(observations: &[Observation], id: i64) -> Option<&Observation> {
     observations
         .get(observations.partition_point(|item| item.through < id))
-        .is_some_and(|item| item.after < id)
+        .filter(|item| item.after < id)
 }
 
 fn raw_tokens(item: &HistoricalMessage) -> u64 {
+    // The raw projection contains one plain text part, so the conservative
+    // byte count in the request estimator dominates its provider estimate.
     text_tokens(&item.text) + 12
 }
 
@@ -325,7 +494,7 @@ fn raw_entry(item: &HistoricalMessage) -> Entry {
     Entry::new(message)
 }
 
-fn observation_tokens(item: &Observation) -> u64 {
+pub(super) fn observation_tokens(item: &Observation) -> u64 {
     text_tokens(&observation_section(item).text) + 12
 }
 

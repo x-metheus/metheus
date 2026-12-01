@@ -1,8 +1,12 @@
 use std::ffi::OsString;
+use std::path::Path;
+use std::time::Duration;
 
 use reqwest::Client;
+use rusqlite::params;
 use serde_json::json;
 use tokio::time::timeout;
+use uuid::Uuid;
 
 use super::{
     BOOTSTRAP_KEY, CHAT_PATH, DEADLINE, Daemon, MODEL, ObserverReplies, Provider, ProviderCall,
@@ -119,14 +123,21 @@ async fn dense_tool_result_is_refused_without_replaying_a_completed_write() {
 }
 
 async fn observation_and_chat(provider: &mut Provider) -> (ProviderCall, ProviderCall) {
+    memory_and_chat(provider, ProviderCall::is_observation).await
+}
+
+async fn memory_and_chat(
+    provider: &mut Provider,
+    is_worker: impl Fn(&ProviderCall) -> bool,
+) -> (ProviderCall, ProviderCall) {
     let first = provider.next().await;
     let second = provider.next().await;
     assert_ne!(
-        first.is_observation(),
-        second.is_observation(),
-        "expected one observer request and one chat request"
+        is_worker(&first),
+        is_worker(&second),
+        "expected one worker request and one chat request"
     );
-    if first.is_observation() {
+    if is_worker(&first) {
         (first, second)
     } else {
         (second, first)
@@ -283,7 +294,464 @@ async fn reflection_replaces_its_prefix_and_keeps_newer_observations() {
     daemon.stop().await;
 }
 
-async fn start_memory_daemon(db: &std::path::Path, provider: &Provider) -> Daemon {
+#[tokio::test]
+async fn cadence_counts_pending_sources_before_limiting_the_transcript() {
+    let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let client = http_client();
+    let mut command = Daemon::command(&db, &provider);
+    command
+        .env("OMARCHY_AGENT_MODEL", "gpt-4.1-mini")
+        .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
+        .env("OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS", "70000")
+        .env("OMARCHY_AGENT_OBSERVATION_BATCH_TOKENS", "45000");
+    let daemon = Daemon::launch(command).await;
+    let created = daemon.create(&client).await;
+    let bot = bot_id(&created);
+    let pages = ["ALPHA", "BETA", "GAMMA", "DELTA"]
+        .map(|label| format!("Shelf {label}: {}", "shelf datum ".repeat(2500)));
+    seed_history(
+        &db,
+        bot,
+        &pages.each_ref().map(|text| (text.as_str(), None)),
+    );
+
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, "Check the shelves").await);
+    let (observer, chat) = observation_and_chat(&mut provider).await;
+    let transcript = transcript_sent_to_observer(&observer);
+    assert!(transcript.len() <= 64 * 1024);
+    assert!(transcript.contains(&pages[0]));
+    assert!(transcript.contains(&pages[1]));
+    assert!(!transcript.contains("GAMMA"));
+    let raw = chat.body["messages"].to_string();
+    for page in &pages {
+        assert_eq!(raw.matches(page.trim_end()).count(), 1);
+    }
+    chat_reply(chat, &mut stream, "Shelves checked").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn prepared_observation_waits_for_activation_and_retains_the_raw_tail() {
+    let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let client = http_client();
+    let mut command = Daemon::command(&db, &provider);
+    command
+        .env("OMARCHY_AGENT_MODEL", MODEL)
+        .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
+        .env("OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS", "2500");
+    let daemon = Daemon::launch(command).await;
+    let created = daemon.create(&client).await;
+    let bot = bot_id(&created);
+    let oldest = format!("Original ledger A41. {}", "note ".repeat(220));
+    seed_history(&db, bot, &[(&oldest, None)]);
+
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, "Check the ledger").await);
+    let (observer, chat) = observation_and_chat(&mut provider).await;
+    let raw = chat.body["messages"].to_string();
+    assert_eq!(raw.matches(oldest.trim_end()).count(), 1);
+    assert_eq!(raw.matches("Check the ledger").count(), 1);
+    chat_reply(chat, &mut stream, "Checked").await;
+    observer.text("Ledger A41 was recorded.").await;
+    observer.finish().await;
+    wait_for_staged_work(
+        &db,
+        "SELECT count(*) FROM memory_observations WHERE active = 0",
+    )
+    .await;
+
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, "Still below activation").await);
+    let chat = provider.next().await;
+    assert!(!system_prompt(&chat).contains("Ledger A41 was recorded."));
+    assert_eq!(
+        chat.body["messages"]
+            .to_string()
+            .matches(oldest.trim_end())
+            .count(),
+        1
+    );
+    chat_reply(chat, &mut stream, "Ready").await;
+
+    let tail = format!("Exact ledger Z59. {}", "detail ".repeat(600));
+    seed_history(&db, bot, &[(&tail, None)]);
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, "Continue the ledger").await);
+    let (_observer, chat) = observation_and_chat(&mut provider).await;
+    assert!(system_prompt(&chat).contains("Ledger A41 was recorded."));
+    let raw = chat.body["messages"].to_string();
+    assert_eq!(raw.matches(tail.trim_end()).count(), 1);
+    assert!(!raw.contains(oldest.trim_end()));
+    chat_reply(chat, &mut stream, "Continued").await;
+    assert_eq!(
+        daemon.read(&client, bot).await["messages"][0]["text"],
+        oldest
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn raw_backstop_waits_for_a_slow_observer_even_when_history_fits() {
+    let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let client = http_client();
+    let mut command = Daemon::command(&db, &provider);
+    command
+        .env("OMARCHY_AGENT_MODEL", MODEL)
+        .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
+        .env("OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS", "1000")
+        .env("OMARCHY_AGENT_OBSERVATION_BATCH_TOKENS", "700");
+    let daemon = Daemon::launch(command).await;
+    let created = daemon.create(&client).await;
+    let bot = bot_id(&created);
+    let oldest = format!("Original label G-17. {}", "notes ".repeat(240));
+    seed_history(&db, bot, &[(&oldest, None)]);
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, "Below the raw backstop").await);
+    let (observer, chat) = observation_and_chat(&mut provider).await;
+    let raw = chat.body["messages"].to_string();
+    assert_eq!(raw.matches(oldest.trim_end()).count(), 1);
+    assert_eq!(raw.matches("Below the raw backstop").count(), 1);
+    chat_reply(chat, &mut stream, "Checked").await;
+
+    let tail = format!("Recent label F-19. {}", "notes ".repeat(175));
+    seed_history(&db, bot, &[(&tail, None)]);
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, "Above the raw backstop").await);
+    assert!(
+        timeout(Duration::from_millis(80), provider.next())
+            .await
+            .is_err()
+    );
+    observer.text("Recorded label G-17.").await;
+    observer.finish().await;
+    let chat = provider.next().await;
+    assert!(system_prompt(&chat).contains("Recorded label G-17."));
+    let raw = chat.body["messages"].to_string();
+    assert_eq!(raw.matches(tail.trim_end()).count(), 1);
+    assert!(!raw.contains(oldest.trim_end()));
+    chat_reply(chat, &mut stream, "Ready").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn catch_up_commits_multiple_disjoint_batches_before_dispatch() {
+    let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let client = http_client();
+    let daemon = Daemon::start(&db, &provider).await;
+    let created = daemon.create(&client).await;
+    let bot = bot_id(&created);
+    let pages = ["ALPHA", "BETA", "GAMMA", "DELTA"]
+        .map(|label| format!("Shelf {label}: {}", "shelf datum ".repeat(750)));
+    seed_history(
+        &db,
+        bot,
+        &pages.each_ref().map(|text| (text.as_str(), None)),
+    );
+
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, "Check the shelves").await);
+    let labels = ["ALPHA", "BETA", "GAMMA", "DELTA"];
+    for (index, label) in labels.iter().enumerate() {
+        let observer = provider.next().await;
+        assert!(observer.is_observation());
+        let input = transcript_sent_to_observer(&observer);
+        for (page_index, page) in pages.iter().enumerate() {
+            assert_eq!(input.contains(page), page_index == index);
+        }
+        observer.text(&format!("Recorded shelf {label}.")).await;
+        observer.finish().await;
+    }
+    let chat = provider.next().await;
+    let raw = chat.body["messages"].to_string();
+    assert_eq!(raw.matches("Check the shelves").count(), 1);
+    assert!(pages.iter().all(|page| !raw.contains(page.trim_end())));
+    for label in labels {
+        assert_eq!(
+            system_prompt(&chat)
+                .matches(&format!("Recorded shelf {label}."))
+                .count(),
+            1
+        );
+    }
+    chat_reply(chat, &mut stream, "Shelves checked").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn staged_reflection_survives_restart_and_waits_for_activation() {
+    let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let client = http_client();
+    let daemon = start_reflection_daemon(&db, &provider, MODEL, "1500").await;
+    let created = daemon.create(&client).await;
+    let bot = bot_id(&created);
+    let notes = ["ALPHA", "BETA", "GAMMA", "DELTA"]
+        .map(|label| format!("Observation {label}. {}", "fact ".repeat(120)));
+    seed_history(
+        &db,
+        bot,
+        &[
+            ("Original ALPHA", Some(&notes[0])),
+            ("Original BETA", Some(&notes[1])),
+        ],
+    );
+
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, "Start the notebook").await);
+    let (reflector, chat) = memory_and_chat(&mut provider, ProviderCall::is_reflection).await;
+    assert!(system_prompt(&chat).contains("Observation ALPHA."));
+    assert!(system_prompt(&chat).contains("Observation BETA."));
+    let input = transcript_sent_to_observer(&reflector);
+    assert!(input.contains(&notes[0]));
+    assert!(input.contains(&notes[1]));
+    chat_reply(chat, &mut stream, "Started").await;
+
+    seed_history(&db, bot, &[("Original GAMMA", Some(&notes[2]))]);
+    let candidate = "Condensed facts for ALPHA and BETA.";
+    reflector.text(candidate).await;
+    reflector.finish().await;
+    wait_for_staged_work(&db, "SELECT count(*) FROM memory_staged_reflections").await;
+    daemon.stop().await;
+
+    let daemon = start_reflection_daemon(&db, &provider, MODEL, "1500").await;
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, "Read below activation").await);
+    let chat = provider.next().await;
+    assert!(!chat.is_reflection());
+    let system = system_prompt(&chat);
+    for label in ["ALPHA", "BETA", "GAMMA"] {
+        assert_eq!(system.matches(&format!("Observation {label}.")).count(), 1);
+    }
+    assert!(!system.contains(candidate));
+    chat_reply(chat, &mut stream, "Read").await;
+
+    seed_history(&db, bot, &[("Original DELTA", Some(&notes[3]))]);
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, "Read after activation").await);
+    let chat = provider.next().await;
+    let system = system_prompt(&chat);
+    assert_eq!(system.matches(candidate).count(), 1);
+    assert!(!system.contains("Observation ALPHA."));
+    assert!(!system.contains("Observation BETA."));
+    for label in ["GAMMA", "DELTA"] {
+        assert_eq!(system.matches(&format!("Observation {label}.")).count(), 1);
+    }
+    chat_reply(chat, &mut stream, "Read again").await;
+    let history = daemon.read(&client, bot).await;
+    for label in ["ALPHA", "BETA", "GAMMA", "DELTA"] {
+        assert_eq!(
+            transcript(&history)
+                .iter()
+                .filter(|(_, text)| *text == format!("Original {label}"))
+                .count(),
+            1
+        );
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn reflection_backstop_waits_and_a_failed_reflector_keeps_the_complete_log() {
+    let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let client = http_client();
+    let daemon = start_reflection_daemon(&db, &provider, MODEL, "1500").await;
+    let created = daemon.create(&client).await;
+    let bot = bot_id(&created);
+    let notes = ["ALPHA", "BETA", "GAMMA", "DELTA", "EPSILON"]
+        .map(|label| format!("Observation {label}. {}", "fact ".repeat(120)));
+    seed_history(
+        &db,
+        bot,
+        &[
+            ("Original ALPHA", Some(&notes[0])),
+            ("Original BETA", Some(&notes[1])),
+        ],
+    );
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, "Begin reflection").await);
+    let (reflector, chat) = memory_and_chat(&mut provider, ProviderCall::is_reflection).await;
+    chat_reply(chat, &mut stream, "Ready").await;
+
+    seed_history(
+        &db,
+        bot,
+        &[
+            ("Original GAMMA", Some(&notes[2])),
+            ("Original DELTA", Some(&notes[3])),
+        ],
+    );
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, bot, "Below the reflection backstop")
+            .await,
+    );
+    let chat = provider.next().await;
+    assert!(!chat.is_reflection());
+    assert!(system_prompt(&chat).contains("Observation DELTA."));
+    chat_reply(chat, &mut stream, "Read").await;
+
+    seed_history(&db, bot, &[("Original EPSILON", Some(&notes[4]))]);
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, bot, "Above the reflection backstop")
+            .await,
+    );
+    assert!(
+        timeout(Duration::from_millis(80), provider.next())
+            .await
+            .is_err()
+    );
+    let invalid_label = "Unchanged-size reflection";
+    let padding = notes[0].len() + notes[1].len() - invalid_label.len();
+    let invalid_result = format!("{invalid_label}{}", "x".repeat(padding));
+    reflector.text(&invalid_result).await;
+    reflector.finish().await;
+    let chat = provider.next().await;
+    let system = system_prompt(&chat);
+    assert!(!system.contains("Unchanged-size reflection"));
+    for label in ["ALPHA", "BETA", "GAMMA", "DELTA", "EPSILON"] {
+        assert_eq!(system.matches(&format!("Observation {label}.")).count(), 1);
+    }
+    chat_reply(chat, &mut stream, "Complete log retained").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn smaller_model_reflects_a_fitting_prefix_with_its_own_output_budget() {
+    let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let client = http_client();
+    let daemon = start_reflection_daemon(&db, &provider, "gpt-4.1-mini", "25000").await;
+    let created = daemon.create(&client).await;
+    let bot = bot_id(&created);
+    let notes = ["ALPHA", "BETA", "GAMMA", "DELTA"].map(|label| {
+        let repeats = if label == "DELTA" { 365 } else { 490 };
+        format!("Observation {label}. {}", "detail ".repeat(repeats))
+    });
+    seed_history(
+        &db,
+        bot,
+        &notes
+            .each_ref()
+            .map(|text| ("Original notebook page", Some(text.as_str()))),
+    );
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, "Read with the large model").await);
+    let chat = provider.next().await;
+    assert!(system_prompt(&chat).contains("Observation DELTA."));
+    chat_reply(chat, &mut stream, "Ready").await;
+    put_settings(
+        &client,
+        &daemon,
+        json!({"provider":"openai", "model":MODEL, "apiKey":BOOTSTRAP_KEY}),
+        reqwest::StatusCode::OK,
+    )
+    .await;
+
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, bot, "Read with the smaller model")
+            .await,
+    );
+    let reflector = provider.next().await;
+    assert!(
+        reflector.is_reflection(),
+        "unexpected model {} with instructions {:.100}",
+        reflector.body["model"],
+        system_prompt(&reflector)
+    );
+    assert!(reflector.body["max_tokens"].as_u64().unwrap() > 512);
+    let input = transcript_sent_to_observer(&reflector);
+    assert!(input.contains("Observation ALPHA."));
+    assert!(input.contains("Observation GAMMA."));
+    assert!(!input.contains("Observation DELTA."));
+    let condensed = format!("Condensed ALPHA, BETA, GAMMA. {}", "facts ".repeat(360));
+    assert!(condensed.len() > 2048);
+    reflector.text(&condensed).await;
+    reflector.finish().await;
+
+    let chat = provider.next().await;
+    assert!(
+        !chat.is_observation() && !chat.is_reflection(),
+        "unexpected additional Memory inference after catch-up"
+    );
+    let system = system_prompt(&chat);
+    assert!(system.contains(condensed.trim_end()));
+    assert!(system.contains("Observation DELTA."));
+    assert!(!system.contains("Observation ALPHA."));
+    chat_reply(chat, &mut stream, "Ready on the smaller model").await;
+    daemon.stop().await;
+}
+
+async fn start_reflection_daemon(
+    db: &Path,
+    provider: &Provider,
+    model: &str,
+    threshold: &str,
+) -> Daemon {
+    let mut command = Daemon::command(db, provider);
+    command
+        .env("OMARCHY_AGENT_MODEL", model)
+        .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
+        .env("OMARCHY_AGENT_REFLECTION_OBSERVATION_TOKENS", threshold);
+    Daemon::launch(command).await
+}
+
+// Seed settled history and optional active observations without having to
+// script inference for every historical Turn in the pressure fixtures.
+fn seed_history(db: &Path, bot: &str, entries: &[(&str, Option<&str>)]) {
+    let mut fixture = rusqlite::Connection::open(db).unwrap();
+    let tx = fixture.transaction().unwrap();
+    let bot = Uuid::parse_str(bot).unwrap();
+    let key = bot.as_bytes().as_slice();
+    let mut after = tx
+        .query_row(
+            "SELECT coalesce(max(id), 0) FROM messages WHERE bot_id = ?1",
+            [key],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap();
+    for (source, observation) in entries {
+        let through = tx
+            .query_row(
+                "INSERT INTO messages (id, bot_id, role, text)
+             SELECT high_water + 1, ?1, 0, ?2 FROM message_order WHERE one = 1 RETURNING id",
+                params![key, source],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap();
+        if let Some(text) = observation {
+            tx.execute(
+                "INSERT INTO memory_observations (bot_id, after_id, through_id, text, active)
+                 VALUES (?1, ?2, ?3, ?4, 1)",
+                params![key, after, through, text],
+            )
+            .unwrap();
+        }
+        after = through;
+    }
+    tx.commit().unwrap();
+}
+
+async fn wait_for_staged_work(db: &Path, pending: &str) {
+    timeout(DEADLINE, async {
+        loop {
+            let count = rusqlite::Connection::open(db)
+                .unwrap()
+                .query_row(pending, [], |row| row.get::<_, i64>(0))
+                .unwrap();
+            if count == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the worker persisted a staged result");
+}
+
+async fn start_memory_daemon(db: &Path, provider: &Provider) -> Daemon {
     let mut command = Daemon::command(db, provider);
     command
         .env("OMARCHY_AGENT_MODEL", MODEL)
@@ -718,6 +1186,13 @@ async fn deleting_bots_cancels_pending_observation_and_removes_saved_observation
     );
     let (held_observation, chat) = observation_and_chat(&mut provider).await;
     chat_reply(chat, &mut stream, "Checked.").await;
+    let pressure = "More background for the catalog. ".repeat(99);
+    let _held = daemon.send(&client, pending, &pressure).await;
+    assert!(
+        timeout(Duration::from_millis(80), provider.next())
+            .await
+            .is_err()
+    );
     for id in [pending, saved] {
         let result = client
             .delete(format!("{}/bots/{id}", daemon.url))
