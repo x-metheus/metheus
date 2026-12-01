@@ -8,7 +8,6 @@ mkdir -p /src/.lane/linux-app/evidence
 # tauri-driver owns WebKitWebDriver; all processes share only this private bus.
 export OPENAI_BASE_URL=http://127.0.0.1:18443/v1
 export METHEUS_AGENT_RECALL_MODEL_SOURCE=http://127.0.0.1:1
-export METHEUS_SMOKE_AGENT_PROFILE=$XDG_DATA_HOME/com.omarchy.bot/agent-daemon
 export METHEUS_SMOKE_AGENT_ARCHIVE=/artifact/agent-daemon.tar.gz
 export METHEUS_SMOKE_EVIDENCE=/src/.lane/linux-app/evidence
 /usr/local/cargo/bin/tauri-driver --native-driver /usr/bin/WebKitWebDriver > "$METHEUS_SMOKE_DIR/driver.log" 2>&1 &

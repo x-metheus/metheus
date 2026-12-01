@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay Observational Memory workloads through disposable daemon instances."""
+"""Replay Observational Memory workloads with a disposable Daemon Home per sample."""
 
 import argparse
 from collections import Counter
@@ -349,11 +349,10 @@ def provider_url(provider):
 
 
 @contextmanager
-def daemon(cfg, workload, provider, root):
-    command = [str(cfg.daemon), "--instance-root", str(root)]
+def daemon(cfg, workload, provider, home):
     env = {name: os.environ[name] for name in ("PATH", "SystemRoot", "WINDIR", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
            if name in os.environ}
-    env["RUST_LOG"] = "metheus_agent_daemon::memory_eval=debug"
+    env.update(HOME=str(home), USERPROFILE=str(home), RUST_LOG="metheus_agent_daemon::memory_eval=debug")
     prefix = "OMARCHY_AGENT" if cfg.legacy_daemon_env else "METHEUS_AGENT"
     if not workload.get("advertised_model_metadata"):
         env.update(OPENAI_BASE_URL=provider_url(provider), OPENAI_API_KEY=LOOPBACK_KEY)
@@ -363,11 +362,11 @@ def daemon(cfg, workload, provider, root):
     for argument, name in POLICY.items():
         if (value := getattr(cfg, argument)) is not None:
             env[name] = str(value)
-    subprocess.run(command + ["--init"], env=env, check=True, timeout=30, stdout=subprocess.DEVNULL)
-    (root / "config.toml").write_text(
-        f'layout_version = 1\nlisten_port = 0\nworkspace = "workspace"\nhost_tools_enabled = {str(bool(workload.get("tool_steps"))).lower()}\n'
-    )
-    with subprocess.Popen([*command, "--file-logs"], env=env, stdout=subprocess.PIPE, text=True) as process:
+    daemon_home = home / ".metheus"
+    daemon_home.mkdir(mode=0o700)
+    host_tools = str(bool(workload.get("tool_steps"))).lower()
+    (daemon_home / "config.toml").write_text(f"listen_port = 0\nhost_tools_enabled = {host_tools}\n", encoding="utf-8")
+    with subprocess.Popen([str(cfg.daemon), "--file-logs"], env=env, stdout=subprocess.PIPE, text=True) as process:
         try:
             # Read the readiness line on a thread to enforce a startup timeout.
             ready = []
@@ -376,7 +375,8 @@ def daemon(cfg, workload, provider, root):
             reader.join(30)
             if not ready or not ready[0].startswith("LISTENING http://127.0.0.1:"):
                 raise RuntimeError("daemon failed to announce a loopback address within 30 seconds")
-            yield ready[0].split()[1], (root / "secrets/settings-token").read_text().strip()
+            key = (daemon_home / "settings-token").read_text(encoding="utf-8").strip()
+            yield ready[0].split()[1], key, daemon_home
         finally:
             process.terminate()
             try:
@@ -492,8 +492,7 @@ def run_workload(cfg, workload, scenario, sample):
     before_switch = None
     try:
         with tempfile.TemporaryDirectory(prefix="metheus-memory-eval-") as directory:
-            root = Path(directory) / "daemon"
-            with daemon(cfg, workload, provider, root) as (base, key):
+            with daemon(cfg, workload, provider, Path(directory).resolve()) as (base, key, root):
                 if metadata:
                     activate_custom_provider(base, key, provider, workload["model"])
                 if cfg.mode == "live":

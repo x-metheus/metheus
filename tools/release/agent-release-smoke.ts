@@ -2,14 +2,21 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 const nativeScript = path.join(import.meta.dirname, "windows-app/native.ps1");
 const archive = process.env.METHEUS_SMOKE_AGENT_ARCHIVE;
 assert.ok(archive, "Set METHEUS_SMOKE_AGENT_ARCHIVE to the native daemon archive");
 const app = process.env.METHEUS_SMOKE_APP;
 const evidence = process.env.METHEUS_SMOKE_EVIDENCE;
-const root = mkdtempSync(path.join(os.tmpdir(), "agent-release-"));
-const key = "release-smoke-key";
+const profile = process.env.METHEUS_SMOKE_DIR;
+const root = mkdtempSync(path.resolve(os.tmpdir(), "agent-release-"));
+const home = path.join(app && profile ? profile : root, "home");
+const daemonHome = path.join(home, ".metheus");
+const configPath = path.join(daemonHome, "config.toml");
+const tokenPath = path.join(daemonHome, "settings-token");
+const instanceIdPath = path.join(daemonHome, "instance-id");
+const settings = { provider: "openai", model: "gpt-4.1-mini", apiKey: "release-smoke-key" };
 const marker = "The fixture swatch is cobalt. Reference QN-731.";
 const readMarker = "Fixture file contains cobalt.";
 const looseFile = path.join(root, "sample.txt");
@@ -19,9 +26,9 @@ const failures: string[] = [];
 const provider = Bun.serve({ hostname: "127.0.0.1", port: app ? 18443 : 0, async fetch(request) {
   try {
     assert.equal(new URL(request.url).pathname, "/v1/chat/completions");
-    assert.equal(request.headers.get("authorization"), `Bearer ${key}`);
+    assert.equal(request.headers.get("authorization"), `Bearer ${settings.apiKey}`);
     const { messages, model } = await request.json();
-    assert.equal(model, "release-smoke-model");
+    assert.equal(model, settings.model);
     const user = [...messages].reverse().find(message => message.role === "user");
     const input = JSON.stringify(user.content);
     const last = messages.at(-1);
@@ -98,7 +105,10 @@ async function request(origin: string, route: string, token?: string, body?: obj
   return response;
 }
 async function ready(origin: string) {
-  await until("Agent Daemon listener", async () => (await (await request(origin, "/health")).json()).service === "omarchy-agent-daemon");
+  return until("Agent Daemon listener", async () => {
+    const health = await (await request(origin, "/health")).json();
+    return health.service === "omarchy-agent-daemon" && health;
+  });
 }
 async function recallReady(origin: string, token: string) {
   await until("offline bundled Recall", async () => {
@@ -108,6 +118,27 @@ async function recallReady(origin: string, token: string) {
   });
 }
 let standalone: Bun.Subprocess<"ignore", "pipe", "inherit"> | undefined;
+async function listeningAddress(stdout: ReadableStream<Uint8Array>) {
+  const decoder = new TextDecoder();
+  let output = "";
+  for await (const chunk of stdout) {
+    output += decoder.decode(chunk, { stream: true });
+    const origin = output.match(/^LISTENING (http:\/\/127\.0\.0\.1:\d+)\r?\n/m)?.[1];
+    if (origin) return origin;
+  }
+  throw new Error("Standalone Agent Daemon exited without announcing a loopback address");
+}
+async function stopStandalone() {
+  if (!standalone) return;
+  standalone.kill();
+  if (await Promise.race([standalone.exited, delay(5000, null, { ref: false })]) === null) {
+    standalone.kill("SIGKILL");
+    await standalone.exited;
+    standalone = undefined;
+    throw new Error("Standalone Agent Daemon did not stop within five seconds");
+  }
+  standalone = undefined;
+}
 let session = "";
 const driver = "http://127.0.0.1:4444";
 const elementKey = "element-6066-11e4-a52e-4f735466cecf";
@@ -144,18 +175,14 @@ async function closeSettings() {
     return !document.querySelector('button[aria-label="Close Settings"]');
   `));
 }
-async function closeDesktop() {
-  if (!session) return;
-  await browser("DELETE", "").catch(() => {});
-  session = "";
-  const profile = process.env.METHEUS_SMOKE_DIR;
-  assert.ok(profile && app);
-  await until("previous smoke app exits", () => {
+async function stopDesktopProcess(executable: string) {
+  assert.ok(profile);
+  await until(`${executable} exits`, () => {
     const pids = process.platform === "win32"
-      ? JSON.parse(command(["pwsh", "-NoProfile", "-File", nativeScript, "processes", app])) as number[]
+      ? JSON.parse(command(["pwsh", "-NoProfile", "-File", nativeScript, "processes", executable])) as number[]
       : readdirSync("/proc").filter(entry => /^\d+$/.test(entry)).flatMap(entry => {
         try {
-          return path.basename(readlinkSync(`/proc/${entry}/exe`)) === "metheus" &&
+          return path.basename(readlinkSync(`/proc/${entry}/exe`)) === executable &&
             readFileSync(`/proc/${entry}/environ`, "utf8").split("\0").includes(`METHEUS_SMOKE_DIR=${profile}`) ? [Number(entry)] : [];
         } catch { return []; }
       });
@@ -163,9 +190,15 @@ async function closeDesktop() {
     return pids.length === 0;
   });
 }
-async function openDesktop(instanceRoot: string) {
-  const args = ["--instance-root", instanceRoot];
-  session = (await wd("POST", "/session", { capabilities: { alwaysMatch: { "tauri:options": { application: app, args } } } })).sessionId;
+async function closeDesktop() {
+  if (!session) return;
+  assert.ok(app);
+  await browser("DELETE", "").catch(() => {});
+  session = "";
+  await stopDesktopProcess(process.platform === "win32" ? app : "metheus");
+}
+async function openDesktop() {
+  session = (await wd("POST", "/session", { capabilities: { alwaysMatch: { "tauri:options": { application: app } } } })).sessionId;
   await browser("POST", "/window/rect", { width: 1320, height: 900 });
   const engine = await script("return { origin: location.origin, agent: navigator.userAgent }");
   assert.match(engine.origin, /^(tauri:\/\/localhost|https?:\/\/tauri\.localhost)$/);
@@ -178,35 +211,37 @@ async function nativeWindow(title: string) {
 }
 
 try {
+  if (app) {
+    // The platform entrypoint sets the home before starting WebDriver and this harness.
+    const homeVariable = process.platform === "win32" ? "USERPROFILE" : "HOME";
+    assert.ok(profile && path.isAbsolute(profile), "Desktop smoke requires an isolated native profile");
+    assert.equal(process.env[homeVariable], home, `Start the native driver with ${homeVariable} set to the smoke home`);
+  }
+  mkdirSync(home, { recursive: true });
+  mkdirSync(daemonHome, { mode: 0o700 });
+  writeFileSync(configPath, "listen_port = 0\nhost_tools_enabled = true\n");
   const unpacked = path.join(root, "standalone");
   mkdirSync(unpacked);
   command(["tar", "-xzf", archive, "-C", unpacked]);
   const binary = path.join(unpacked, `metheus-agent-daemon${process.platform === "win32" ? ".exe" : ""}`);
-  const standaloneRoot = path.join(root, "standalone-instance");
-  command([binary, "--init", "--instance-root", standaloneRoot]);
-  const operator = readFileSync(path.join(standaloneRoot, "secrets/settings-token"), "utf8").trim();
-  writeFileSync(path.join(standaloneRoot, "config.toml"), "listen_port = 0\nhost_tools_enabled = true\n");
-  writeFileSync(path.join(standaloneRoot, "workspace/sample.txt"), readMarker);
-  standalone = Bun.spawn([binary, "--instance-root", standaloneRoot], { cwd: root, stdout: "pipe", stderr: "inherit", env: {
-    ...process.env,
+  standalone = Bun.spawn([binary], { cwd: root, stdin: "ignore", stdout: "pipe", stderr: "inherit", env: {
+    ...process.env, HOME: home, USERPROFILE: home,
     METHEUS_AGENT_RECALL_MODEL_DIR: undefined, METHEUS_AGENT_RECALL_BUNDLE_DIR: undefined,
     METHEUS_AGENT_RECALL_MODEL_SOURCE: "http://127.0.0.1:1", METHEUS_AGENT_RECALL_DOWNLOAD: "1",
     OPENAI_BASE_URL: `http://127.0.0.1:${provider.port}/v1`, OPENAI_API_KEY: undefined,
   } });
-  assert.ok(standalone.stdout instanceof ReadableStream);
-  const reader = standalone.stdout.getReader();
-  let output = "";
-  const origin = await until("standalone listener address", async () => {
-    const { value } = await reader.read();
-    output += new TextDecoder().decode(value);
-    return output.match(/LISTENING (http:\/\/127\.0\.0\.1:\d+)/)?.[1];
-  });
-  reader.releaseLock();
-  await ready(origin);
+  const origin = await Promise.race([
+    listeningAddress(standalone.stdout),
+    delay(35_000, undefined, { ref: false }).then(() => { throw new Error("Standalone Agent Daemon listener timed out"); }),
+  ]);
+  const health = await ready(origin);
+  const instanceId = readFileSync(instanceIdPath, "utf8").trim();
+  assert.equal(health.instanceId, instanceId);
+  const operator = readFileSync(tokenPath, "utf8").trim();
+  writeFileSync(path.join(daemonHome, "workspace/sample.txt"), readMarker);
   await recallReady(origin, operator);
   assert.deepEqual(await (await request(origin, "/bots", operator)).json(), []);
   pass("Standalone Agent Daemon starts with an empty Bot list");
-  const settings = { provider: "openai", model: "release-smoke-model", apiKey: key };
   const status = await (await request(origin, "/settings", operator, settings, "PUT")).json();
   assert.deepEqual(status.active, { provider: "openai", model: settings.model, source: "saved" });
   assert.equal(status.storedCredentials.openai, true);
@@ -217,36 +252,36 @@ try {
   const turn = async (text: string, attachments?: object[]) => (await request(origin, `/bots/${id}/messages`, token, { text, attachments })).text();
   assert.match(await turn(marker), /event: committed/);
   assert.match(await turn("Read the attachment", [{ type: "inline", name: "sample.txt", mediaType: "text/plain", content: readMarker }]), /event: committed/);
+  const rules = { alwaysAsk: [], allowWithoutAsking: [] };
+  // The standalone fixture has no desktop to approve the host read.
+  await request(origin, "/settings/bot-permissions", operator, { ...rules, mode: "run_all" }, "PUT");
   assert.match(await turn("Read the host fixture"), /The host file contains cobalt/);
+  await request(origin, "/settings/bot-permissions", operator, { ...rules, mode: "automatic_review" }, "PUT");
   assert.match(await turn("Recall QN-731"), /Recalled cobalt from QN-731/);
   const history = await (await request(origin, `/bots/${id}`, token)).json();
   assert.equal(history.messages[0].text, marker);
   pass("Standalone archive launches, pairs, configures a provider, persists Conversation and attachments, runs a host tool, and recalls offline");
 
+  await stopStandalone();
   if (app) {
     const port = 18444;
     const local = `http://127.0.0.1:${port}`;
-    const profile = process.env.METHEUS_SMOKE_AGENT_PROFILE;
     assert.ok(profile);
     const disabled = path.join(profile, "disable-autostart");
-    mkdirSync(profile, { recursive: true });
-    const desktopRoot = mkdtempSync(path.join(path.dirname(profile), "instance-"));
-    command([binary, "--init", "--instance-root", desktopRoot]);
-    writeFileSync(path.join(desktopRoot, "config.toml"), `listen_port = ${port}\n`);
-    const localTokenPath = path.join(desktopRoot, "secrets/settings-token");
+    writeFileSync(configPath, `listen_port = ${port}\n`);
     writeFileSync(disabled, "");
     await until("native driver", async () => (await fetch(`${driver}/status`)).ok);
-    await openDesktop(desktopRoot);
+    await openDesktop();
     await visible("Connect to an Agent Daemon");
     await click("Check local daemon");
     assert.equal(await fetch(`${local}/health`, { signal: AbortSignal.timeout(1000) }).then(() => true, () => false), false);
     await closeDesktop();
     rmSync(disabled);
-    await openDesktop(desktopRoot);
+    await openDesktop();
     await click("Start or check local daemon");
-    await ready(local);
-    const localToken = readFileSync(localTokenPath, "utf8").trim();
-    await recallReady(local, localToken);
+    assert.equal((await ready(local)).instanceId, instanceId);
+    assert.ok(readFileSync(tokenPath, "utf8").trim() === operator, "desktop launch preserves the settings token");
+    await recallReady(local, operator);
     await click("Pair local daemon");
     await until("paired device stored by the native shell", () => {
       const credential = process.platform === "win32"
@@ -255,11 +290,10 @@ try {
       return JSON.parse(credential)?.baseUrl === local;
     });
     await closeDesktop();
-    await openDesktop(desktopRoot);
-    await visible("Create your first Bot");
-    assert.equal(readFileSync(localTokenPath, "utf8").trim(), localToken);
-    assert.equal((await (await request(local, "/api/devices/paired", localToken)).json()).devices.length, 1);
-    pass("Packaged WebView honors disabled launch, starts the bundled daemon with the instance config, and verifies the existing instance after reopen");
+    await openDesktop();
+    await visible("Standalone fixture");
+    assert.equal((await (await request(local, "/api/devices/paired", operator)).json()).devices.length, 2);
+    pass("Packaged WebView honors disabled launch, starts the bundled daemon in the shared Daemon Home, and reopens the paired desktop with the standalone Bot");
     await click("Settings");
     await visible("Start the local daemon on launch");
     await until("Settings content scrolls from below the close button at the right edge", () => script(`
@@ -280,11 +314,9 @@ try {
     await until("Providers is highlighted", () => script(`
       return document.querySelector('nav[aria-label="Settings sections"] button[aria-current]')?.textContent.trim() === 'Providers';
     `));
-    await visible("No providers configured.");
-    await click("Add provider");
-    await click("OpenAI");
-    await field("Model ID", settings.model);
-    await field("API key", key);
+    await visible(settings.model);
+    await click("Edit OpenAI");
+    await field("Replacement API key", settings.apiKey);
     await click("Save daemon Settings");
     await visible("Daemon Settings saved.");
     await closeSettings();
@@ -319,7 +351,7 @@ try {
     await click("Close");
     await send("Recall QN-731");
     await visible("Recalled cobalt from QN-731.");
-    pass("Packaged WebView configures its provider in Settings, preserves a draft and attachment when returning to its Bot, and invokes offline Recall");
+    pass("Packaged WebView edits the shared provider in Settings, preserves a draft and attachment when returning to its Bot, and invokes offline Recall");
     if (process.platform === "linux") {
       assert.ok(await script(`
         const composer = document.querySelector('form[aria-label="Message composer"]');
@@ -345,22 +377,26 @@ try {
   }
   assert.deepEqual(failures, []);
 } finally {
-  if (evidence) {
-    mkdirSync(evidence, { recursive: true });
-    if (session) {
-      const screenshot = await browser("GET", "/screenshot").catch(() => undefined);
-      if (screenshot) writeFileSync(path.join(evidence, "agent-release.png"), Buffer.from(screenshot, "base64"));
-    }
-    writeFileSync(path.join(evidence, "agent-release-results.json"), JSON.stringify({ checks, providerFailures: failures }, null, 2));
-  }
   try {
-    await closeDesktop();
-  } finally {
-    if (standalone) {
-      standalone.kill();
-      await standalone.exited;
+    if (evidence) {
+      mkdirSync(evidence, { recursive: true });
+      if (session) {
+        const screenshot = await browser("GET", "/screenshot").catch(() => undefined);
+        if (screenshot) writeFileSync(path.join(evidence, "agent-release.png"), Buffer.from(screenshot, "base64"));
+      }
+      writeFileSync(path.join(evidence, "agent-release-results.json"), JSON.stringify({ checks, providerFailures: failures }, null, 2));
     }
-    provider.stop(true);
-    rmSync(root, { recursive: true, force: true });
+  } finally {
+    try {
+      await stopStandalone();
+      await closeDesktop();
+    } finally {
+      try {
+        if (app && profile && process.platform === "linux") await stopDesktopProcess("metheus-agent-daemon");
+      } finally {
+        provider.stop(true);
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
   }
 }
