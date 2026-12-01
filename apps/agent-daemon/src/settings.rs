@@ -156,9 +156,13 @@ impl Endpoints {
             }
         };
         ConfiguredModel {
-            connection: model_connection(provider, &model_id, accepts, |label| {
-                ModelAdapter::<Completion>::new(label, model)
-            }),
+            connection: model_connection(
+                provider,
+                &model_id,
+                accepts,
+                ModelTokenLimits::default(),
+                |label| ModelAdapter::<Completion>::new(label, model),
+            ),
             selection: Selection {
                 provider: provider.name(),
                 name: None,
@@ -169,10 +173,18 @@ impl Endpoints {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ModelTokenLimits {
+    context_window: Option<u32>,
+    max_input_tokens: Option<u32>,
+    max_output_tokens: Option<u32>,
+}
+
 fn model_connection<H: Serve + 'static>(
     provider: Provider,
     model_id: &str,
     accepts: Accepts,
+    limits: ModelTokenLimits,
     handler: impl FnOnce(String) -> H,
 ) -> RigConnection {
     let provider = ProviderId::catalog(provider.name()).expect("built-in Rig provider");
@@ -188,6 +200,12 @@ fn model_connection<H: Serve + 'static>(
         spec.max_input_tokens = known.spec.max_input_tokens;
         spec.max_output_tokens = known.spec.max_output_tokens;
     }
+    // An advertised input capacity describes this connection, even if an alias matches the catalog.
+    if limits.context_window.is_some() || limits.max_input_tokens.is_some() {
+        spec.context_window = limits.context_window;
+        spec.max_input_tokens = limits.max_input_tokens;
+    }
+    spec.max_output_tokens = limits.max_output_tokens.or(spec.max_output_tokens);
     let handler = handler(spec.reference());
     RigConnection {
         spec: spec.into(),
@@ -282,7 +300,13 @@ impl Settings {
                 model: model.into(),
                 source: Source::Environment,
             },
-            connection: model_connection(provider, model, Accepts::TEXT, |_| handler),
+            connection: model_connection(
+                provider,
+                model,
+                Accepts::TEXT,
+                ModelTokenLimits::default(),
+                |_| handler,
+            ),
         });
     }
 

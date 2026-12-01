@@ -34,6 +34,10 @@ struct ModelsCall {
 impl ModelsCall {
     fn reply(self, models: &[&str]) {
         let data: Vec<_> = models.iter().map(|id| json!({"id": id})).collect();
+        self.reply_entries(&data);
+    }
+
+    fn reply_entries(self, data: &[Value]) {
         self.reply
             .send(Json(json!({"data": data})).into_response())
             .unwrap();
@@ -300,7 +304,15 @@ async fn saves_and_switches_custom_providers_across_restart_and_turns() {
         upstream
             .list("first", Some(OPENAI_KEY))
             .await
-            .reply(&[MODEL]);
+            .reply_entries(&[json!({
+                "id": MODEL,
+                "context_window": -1,
+                "context_length": 4_294_967_296u64,
+                "max_input_tokens": "unknown",
+                "max_output_tokens": 0,
+                "max_completion_tokens": {},
+                "top_provider": {"max_completion_tokens": "unknown"}
+            })]);
     });
     assert_eq!(
         settings_json(response.unwrap(), StatusCode::OK).await,
@@ -317,7 +329,10 @@ async fn saves_and_switches_custom_providers_across_restart_and_turns() {
         upstream
             .list("first", Some(OPENAI_KEY))
             .await
-            .reply(&[MODEL]);
+            .reply_entries(&[json!({
+                "id": MODEL, "context_window": 196_608, "max_input_tokens": 131_072,
+                "max_output_tokens": 32_768
+            })]);
     });
     let first_saved = settings_json(response.unwrap(), StatusCode::OK).await;
     let first_id = first_saved["currentId"].as_str().unwrap();
@@ -362,7 +377,10 @@ async fn saves_and_switches_custom_providers_across_restart_and_turns() {
         .bearer_auth(SETTINGS_TOKEN)
         .json(&second);
     let (response, ()) = tokio::join!(save.send(), async {
-        upstream.list("second", None).await.reply(&[MODEL]);
+        upstream.list("second", None).await.reply_entries(&[json!({
+            "id": MODEL, "context_length": 65_536, "max_input_tokens": 32_768,
+            "max_output_tokens": 8_192
+        })]);
     });
     let second_saved = settings_json(response.unwrap(), StatusCode::OK).await;
     let second_id = second_saved["configurations"]
