@@ -333,6 +333,68 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
             }
         }
     }
+
+    // Removing the provider's key while approval is pending refuses dispatch after approval.
+    let (sent, mut sent_request) = tokio::sync::oneshot::channel();
+    let search = execute(
+        &store,
+        &client,
+        bot,
+        source,
+        args.clone(),
+        async move |request| {
+            let _ = sent.send(request);
+            Ok(TAVILY.to_vec())
+        },
+    );
+    let remove_then_approve = async {
+        let approval = tokio::time::timeout(Duration::from_secs(5), async {
+            'pending: loop {
+                for event in store
+                    .events_after(bot, after)
+                    .await
+                    .expect("read Conversation events")
+                {
+                    after = event.id;
+                    if event.name == approvals::EVENT {
+                        let approval: Value =
+                            serde_json::from_str(&event.data).expect("approval event");
+                        if approval["status"] == "pending" {
+                            break 'pending approval;
+                        }
+                    }
+                }
+                events.changed().await.expect("listen for approval event");
+            }
+        })
+        .await
+        .expect("search requests approval");
+        let id = serde_json::from_value(approval["id"].clone()).expect("approval ID");
+        assert!(matches!(
+            store
+                .update_web_search(
+                    serde_json::from_value(json!({"tavilyApiKey": null})).expect("remove input")
+                )
+                .await
+                .expect("remove Tavily key"),
+            crate::store::web_search::Update::Saved(_)
+        ));
+        assert!(
+            store
+                .resolve_approval(bot, id, approvals::Decision::Approve, None)
+                .await
+                .expect("approve after removal")
+        );
+    };
+    let (result, ()) = tokio::join!(search, remove_then_approve);
+    assert!(
+        ToolResult::failed(result.expect_err("removed key refuses dispatch")).is_refused(),
+        "removing a provider key during approval must refuse dispatch"
+    );
+    assert!(
+        sent_request.try_recv().is_err(),
+        "removed provider must never receive a request"
+    );
 }
 
 struct Reviewer;

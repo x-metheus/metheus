@@ -153,10 +153,11 @@ async fn execute(
             "No Web search provider is configured. Configure one in daemon Settings.",
         )
     })?;
-    let key = config.key(kind).ok_or_else(|| {
-        ToolExecutionError::refused("The chosen Web search provider is not configured.")
-    })?;
-    let provider = Provider { kind, key, client };
+    if config.key(kind).is_none() {
+        return Err(ToolExecutionError::refused(
+            "The chosen Web search provider is not configured.",
+        ));
+    }
     let query = args.query.trim();
     if query.is_empty()
         || query.chars().count() > MAX_QUERY_CHARS
@@ -172,10 +173,10 @@ async fn execute(
     let proposal = Proposal {
         bot,
         source,
-        target: format!("Public Web · {}", provider.kind.id()),
+        target: format!("Public Web · {}", kind.id()),
         tool: NAME.into(),
         operation: query.into(),
-        arguments: ReviewArguments::PublicWeb(json!({"query":query, "provider":provider.kind})),
+        arguments: ReviewArguments::PublicWeb(json!({"query":query, "provider":kind})),
     };
     let check: Check = Arc::new(move |db| {
         Ok(db.query_row(
@@ -199,6 +200,17 @@ async fn execute(
             "The Web search was denied or its approval expired.",
         ));
     }
+    // Re-read the reviewed provider's effective credential after approval so a removed or rotated key takes effect immediately.
+    let current = store.web_search_configuration().await.map_err(|_| {
+        ToolExecutionError::new(
+            ToolErrorKind::Other,
+            "The daemon could not read Web search settings.",
+        )
+    })?;
+    let key = current.key(kind).ok_or_else(|| {
+        ToolExecutionError::refused("The chosen Web search provider is not configured.")
+    })?;
+    let provider = Provider { kind, key, client };
     provider.search(query, send).await
 }
 

@@ -192,7 +192,7 @@ impl Configuration {
 }
 
 fn valid_key(key: &str) -> bool {
-    !key.is_empty() && key.bytes().all(|byte| matches!(byte, b' '..=b'~'))
+    !key.is_empty() && key.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
 pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {

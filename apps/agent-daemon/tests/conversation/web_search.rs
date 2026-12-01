@@ -69,7 +69,11 @@ async fn web_search_settings_are_authenticated_atomic_and_durable() {
             "tavily": {"hasApiKey": true, "source": "saved"},
         })
     );
-    for key in [format!("{SAVED_TAVILY}\n"), format!("{SAVED_TAVILY}é")] {
+    for key in [
+        format!("{SAVED_TAVILY}\n"),
+        format!("{SAVED_TAVILY} "),
+        format!("{SAVED_TAVILY}é"),
+    ] {
         let error = put(
             &daemon,
             &client,
