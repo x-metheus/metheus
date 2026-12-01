@@ -16,12 +16,15 @@ use super::observer::{self, Work};
 
 const DEFAULT_MESSAGE_TOKENS: u64 = 16_000;
 const DEFAULT_REFLECTION_TOKENS: u64 = 12_000;
+const LARGE_INPUT_LIMIT: u64 = 150_000;
+const LARGE_MESSAGE_TOKENS: u64 = 60_000;
+const LARGE_BATCH_TOKENS: u64 = 16_000;
 
 #[derive(Resource)]
 pub(super) struct Memory {
     store: Store,
-    message_tokens: u64,
-    reflection_tokens: u64,
+    message_tokens: Option<u64>,
+    reflection_tokens: Option<u64>,
     batch_tokens: Option<u64>,
     retain_tokens: Option<u64>,
 }
@@ -30,22 +33,12 @@ impl Memory {
     pub(super) fn new(store: Store) -> Self {
         Self {
             store,
-            message_tokens: tuning(
-                "OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS",
-                DEFAULT_MESSAGE_TOKENS,
-            ),
-            reflection_tokens: tuning(
-                "OMARCHY_AGENT_REFLECTION_OBSERVATION_TOKENS",
-                DEFAULT_REFLECTION_TOKENS,
-            ),
+            message_tokens: positive_setting("OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS"),
+            reflection_tokens: positive_setting("OMARCHY_AGENT_REFLECTION_OBSERVATION_TOKENS"),
             batch_tokens: positive_setting("OMARCHY_AGENT_OBSERVATION_BATCH_TOKENS"),
             retain_tokens: positive_setting("OMARCHY_AGENT_OBSERVATION_RETAIN_TOKENS"),
         }
     }
-}
-
-fn tuning(name: &str, default: u64) -> u64 {
-    positive_setting(name).unwrap_or(default)
 }
 
 fn positive_setting(name: &str) -> Option<u64> {
@@ -355,21 +348,29 @@ impl Memory {
     }
 
     fn policy(&self, input_limit: u64) -> Policy {
-        let raw = self
-            .message_tokens
-            .min(input_limit.saturating_mul(3) / 4)
-            .max(1);
+        let (message_tokens, default_batch) = match self.message_tokens {
+            // A manual raw target keeps the existing relative cadence by default.
+            Some(tokens) => (tokens, None),
+            None if input_limit >= LARGE_INPUT_LIMIT => {
+                (LARGE_MESSAGE_TOKENS, Some(LARGE_BATCH_TOKENS))
+            }
+            None => (DEFAULT_MESSAGE_TOKENS, None),
+        };
+        let raw = message_tokens.min(input_limit.saturating_mul(3) / 4).max(1);
+        let relative = raw.div_ceil(5);
         Policy {
             raw,
             cadence: self
                 .batch_tokens
-                .unwrap_or_else(|| raw.div_ceil(5))
+                .or(default_batch)
+                .unwrap_or(relative)
                 .min(raw),
-            retain: self
-                .retain_tokens
-                .unwrap_or_else(|| raw.div_ceil(5))
-                .min(raw),
-            reflection: self.reflection_tokens.min(input_limit / 2).max(1),
+            retain: self.retain_tokens.unwrap_or(relative).min(raw),
+            reflection: self
+                .reflection_tokens
+                .unwrap_or(DEFAULT_REFLECTION_TOKENS)
+                .min(input_limit / 2)
+                .max(1),
         }
     }
 }
@@ -551,4 +552,69 @@ pub(super) fn observation_section(item: &Observation) -> Section {
             item.through, item.after,
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Memory, Policy, Store};
+
+    fn memory(file: &tempfile::NamedTempFile) -> Memory {
+        Memory {
+            store: Store::open(file.path(), &[0; 32]).expect("open test store"),
+            message_tokens: None,
+            reflection_tokens: None,
+            batch_tokens: None,
+            retain_tokens: None,
+        }
+    }
+
+    fn thresholds(policy: Policy) -> [u64; 4] {
+        [policy.raw, policy.reflection, policy.cadence, policy.retain]
+    }
+
+    #[test]
+    fn defaults_follow_the_usable_input_limit() {
+        let file = tempfile::NamedTempFile::new().expect("create test database");
+        let memory = memory(&file);
+        for (input_limit, expected) in [
+            (6_144, [4_608, 3_072, 922, 922]),
+            (149_999, [16_000, 12_000, 3_200, 3_200]),
+            (150_000, [60_000, 12_000, 16_000, 12_000]),
+            (150_001, [60_000, 12_000, 16_000, 12_000]),
+            (1_000_000, [60_000, 12_000, 16_000, 12_000]),
+        ] {
+            assert_eq!(
+                thresholds(memory.policy(input_limit)),
+                expected,
+                "input limit {input_limit}"
+            );
+        }
+    }
+
+    #[test]
+    fn overrides_preserve_relative_defaults_and_fit_clamps() {
+        let file = tempfile::NamedTempFile::new().expect("create test database");
+        let mut memory = memory(&file);
+        memory.message_tokens = Some(60_000);
+        assert_eq!(
+            thresholds(memory.policy(200_000)),
+            [60_000, 12_000, 12_000, 12_000]
+        );
+
+        memory.message_tokens = None;
+        memory.reflection_tokens = Some(4_000);
+        memory.batch_tokens = Some(5_000);
+        memory.retain_tokens = Some(3_000);
+        assert_eq!(
+            thresholds(memory.policy(200_000)),
+            [60_000, 4_000, 5_000, 3_000]
+        );
+
+        memory.message_tokens = Some(2_000);
+        assert_eq!(
+            thresholds(memory.policy(200_000)),
+            [2_000, 4_000, 2_000, 2_000]
+        );
+        assert_eq!(thresholds(memory.policy(1_000)), [750, 500, 750, 750]);
+    }
 }

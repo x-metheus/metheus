@@ -549,6 +549,149 @@ async fn saves_and_switches_custom_providers_across_restart_and_turns() {
 }
 
 #[tokio::test]
+async fn saved_custom_model_limits_select_observational_memory_defaults() {
+    let mut upstream = Upstream::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("settings/data/metheus.sqlite3");
+    let client = http_client();
+    let flags = [
+        "OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS",
+        "OMARCHY_AGENT_REFLECTION_OBSERVATION_TOKENS",
+        "OMARCHY_AGENT_OBSERVATION_BATCH_TOKENS",
+        "OMARCHY_AGENT_OBSERVATION_RETAIN_TOKENS",
+    ];
+    let memory_command = |upstream: &Upstream| {
+        let mut command = settings_command(&db, &upstream.provider);
+        command
+            .arg("--file-logs")
+            .env("RUST_LOG", "metheus_agent_daemon::memory_eval=debug");
+        command
+    };
+    let mut command = memory_command(&upstream);
+    for flag in flags {
+        command.env_remove(flag);
+    }
+    let daemon = Daemon::launch(command).await;
+    let bot = daemon.create(&client).await;
+    let cases = [
+        // After the safety margin, exactly 150,000 tokens are usable before the Turn is counted.
+        (
+            "wide-input",
+            json!({"id": MODEL, "context_window": 1_048_576, "max_input_tokens": 158_192,
+                   "max_output_tokens": 32_768}),
+            [60_000, 12_000, 16_000, 12_000],
+        ),
+        (
+            "output-reserve",
+            json!({"id": MODEL, "context_window": 196_608, "max_input_tokens": 190_000,
+                   "max_output_tokens": 40_000}),
+            [16_000, 12_000, 3_200, 3_200],
+        ),
+        (
+            "unknown-limits",
+            json!({"id": MODEL}),
+            [4_608, 3_072, 922, 922],
+        ),
+        (
+            "narrow-input",
+            json!({"id": MODEL, "context_window": 1_048_576, "max_input_tokens": 156_000,
+                   "max_output_tokens": 32_768}),
+            [16_000, 12_000, 3_200, 3_200],
+        ),
+    ];
+    for (service, model, _) in &cases {
+        let save = request(&client, &daemon, Method::POST, "")
+            .bearer_auth(SETTINGS_TOKEN)
+            .json(
+                &json!({"name": service, "baseUrl": upstream.base_url(service),
+                          "authentication": "none", "model": MODEL}),
+            );
+        let (response, ()) = tokio::join!(save.send(), async {
+            upstream
+                .list(service, None)
+                .await
+                .reply_entries(std::slice::from_ref(model));
+        });
+        let saved = settings_json(response.unwrap(), StatusCode::OK).await;
+        let id = saved["configurations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == *service)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap();
+        if saved["currentId"] != id {
+            let response = request(
+                &client,
+                &daemon,
+                Method::POST,
+                &format!("/{id}/activate?confirmSwitch=true"),
+            )
+            .bearer_auth(SETTINGS_TOKEN)
+            .send()
+            .await
+            .unwrap();
+            settings_json(response, StatusCode::OK).await;
+        }
+        let mut reply =
+            ReplyStream::new(daemon.send(&client, super::bot_id(&bot), "Continue.").await);
+        responses_reply(
+            upstream.turn(service, None, MODEL).await,
+            &mut reply,
+            "Ready.",
+        )
+        .await;
+    }
+    daemon.stop().await;
+
+    let fixture = [60_000, 12_000, 16_000, 12_000];
+    let mut command = memory_command(&upstream);
+    command.envs(
+        flags
+            .into_iter()
+            .zip(fixture.map(|value| value.to_string())),
+    );
+    let daemon = Daemon::launch(command).await;
+    let mut reply = ReplyStream::new(daemon.send(&client, super::bot_id(&bot), "Continue.").await);
+    responses_reply(
+        upstream.turn("narrow-input", None, MODEL).await,
+        &mut reply,
+        "Ready with overrides.",
+    )
+    .await;
+    daemon.stop().await;
+
+    let logs = std::fs::read_to_string(instance_root(&db).join("logs/agent-daemon.log")).unwrap();
+    let policies: Vec<_> = logs
+        .lines()
+        .filter(|line| line.contains("memory_request"))
+        .collect();
+    assert_eq!(policies.len(), cases.len() + 1, "{logs}");
+    let expected = cases
+        .into_iter()
+        .map(|(service, _, policy)| (service, policy))
+        .chain([("fixture overrides", fixture)]);
+    for (line, (service, expected)) in policies.into_iter().zip(expected) {
+        for (field, value) in [
+            "message_tokens",
+            "reflection_tokens",
+            "batch_tokens",
+            "retain_tokens",
+        ]
+        .into_iter()
+        .zip(expected)
+        {
+            let setting = format!("{field}={value}");
+            assert!(
+                line.split_whitespace().any(|word| word == setting),
+                "{service}: expected {setting} in {line}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn validates_edits_against_the_exact_connection_and_preserves_committed_settings() {
     let mut upstream = Upstream::start().await;
     let directory = tempfile::tempdir().unwrap();
