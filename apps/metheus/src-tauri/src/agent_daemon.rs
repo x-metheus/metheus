@@ -339,7 +339,10 @@ pub(super) fn explicit_root(args: &[OsString]) -> Result<Option<PathBuf>, String
 }
 
 fn daemon_binary() -> Result<PathBuf, String> {
-    if let Some(path) = std::env::var_os("METHEUS_AGENT_DAEMON_BIN").map(PathBuf::from) {
+    if let Some(path) = std::env::var_os("METHEUS_AGENT_DAEMON_BIN")
+        .or_else(|| std::env::var_os("OMARCHY_BOT_AGENT_DAEMON_BIN"))
+        .map(PathBuf::from)
+    {
         if path.is_absolute() && path.is_file() {
             return Ok(path);
         }

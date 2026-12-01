@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::autonomous_tasks::BUDGET_EXHAUSTED;
 use super::conversation::{BotAgent, ConversationTools};
 use super::execution_permissions::{ExecutionScope, ExecutionScopes, PermissionMode};
-use super::observational_memory::ObservationalHistory;
+use super::memory::LiveSources;
 use super::scheduled_tasks::{FINDINGS_PROMPT, discard_report};
 use super::tool_progress::owning_bot;
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
@@ -306,6 +306,7 @@ fn on_spawn_settled(
             text,
             Some(failure),
             scope.copied(),
+            None,
         )
         .is_err()
     {
@@ -363,16 +364,33 @@ fn on_report(
     {
         event.status = ToolStatus::Cancelled;
     }
-    if attempt.is_none() && failure.is_none() {
+    let ordinary = attempt.is_none();
+    let source = match (owners.get(recipient), &incoming.author.request) {
+        (Ok((Some(_), _)), Some(request)) if ordinary => Some(crate::store::work::Report {
+            agent: sender.clone(),
+            request: request.0.clone(),
+        }),
+        _ => None,
+    };
+    if ordinary && failure.is_none() && source.is_none() {
         return;
     }
     let Some(bot) = owning_bot(recipient, &owners) else {
         return;
     };
-    match writer.finish(bot, attempt, incoming.text().to_owned(), failure, execution) {
+    match writer.finish(
+        bot,
+        attempt,
+        incoming.text().to_owned(),
+        failure,
+        execution,
+        source,
+    ) {
         Ok(Some(published)) => {
             *incoming.text_mut() = published.text;
-            incoming.mode = DeliveryMode::Inform;
+            if !ordinary {
+                incoming.mode = DeliveryMode::Inform;
+            }
             commands
                 .entity(added.entity)
                 .insert(CommittedReport(published.message));
@@ -395,6 +413,7 @@ impl Writer {
         text: String,
         failure: Option<SubagentFailure>,
         execution: Option<ExecutionScope>,
+        source: Option<crate::store::work::Report>,
     ) -> Result<Option<Published>, ApiError> {
         let (reply, result) = sync::sync_channel(1);
         self.0
@@ -404,6 +423,7 @@ impl Writer {
                 text,
                 failure: failure.map(Box::new),
                 execution,
+                source,
                 reply,
             })
             .map_err(|_| UNAVAILABLE)?;
@@ -414,7 +434,7 @@ impl Writer {
 fn record_delivery(
     delivered: On<Add<DeliveredAs>>,
     reports: Query<(&CommittedReport, &DeliveredAs, &ForAgent)>,
-    mut histories: Query<&mut ObservationalHistory>,
+    mut histories: Query<&mut LiveSources>,
 ) {
     if let Ok((report, entry, agent)) = reports.get(delivered.entity)
         && let Ok(mut history) = histories.get_mut(agent.0)

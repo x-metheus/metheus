@@ -269,7 +269,7 @@ async fn scheduled_task_discovery_can_configure_an_event_trigger_and_precheck() 
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
-    let (daemon, workspace) = super::host_tools::start(directory.path(), &provider).await;
+    let (daemon, workspace) = super::host_tools::start_for_model(directory.path(), &provider, "gpt-4.1-mini").await;
     std::fs::write(workspace.join("release.json"), r#"{"version":"2.0"}"#).unwrap();
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);

@@ -53,8 +53,9 @@ impl Store {
 
 fn read_page(db: &Connection, after: i64, through: i64) -> rusqlite::Result<Vec<SharedMessage>> {
     let mut select = db.prepare_cached(
-        "SELECT id, bot_id, role, text FROM messages
-         WHERE id > ?1 AND id <= ?2 ORDER BY id LIMIT 128",
+        "SELECT id, bot_id, role, text FROM conversation_messages
+         WHERE id > ?1 AND id <= ?2
+         ORDER BY id LIMIT 128",
     )?;
     let mut entries = select
         .query_map(params![after, through], |row| {
@@ -118,6 +119,18 @@ mod tests {
         )
         .unwrap();
         attachments::associate(&db, user_id, 0, attachment).unwrap();
+        let tx = db.unchecked_transaction().unwrap();
+        crate::store::observations::insert_report(
+            &tx,
+            first,
+            crate::store::work::Report {
+                agent: "Reader".into(),
+                request: "lookup".into(),
+            },
+            "Internal Subagent result.",
+        )
+        .unwrap();
+        tx.commit().unwrap();
         let (_, report_id) = insert_reply(
             &db,
             second,

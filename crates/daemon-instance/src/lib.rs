@@ -443,7 +443,7 @@ pub struct Health {
     pub proof: Option<String>,
 }
 
-pub const SERVICE: &str = "metheus-agent-daemon";
+pub const SERVICE: &str = "omarchy-agent-daemon";
 
 pub fn token_digest(token: &str) -> digest::Digest {
     digest::digest(&digest::SHA256, token.as_bytes())

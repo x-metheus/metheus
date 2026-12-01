@@ -162,17 +162,22 @@ fn report_request<'a>(author: &'a Author, recipient: &AgentId) -> Option<(&'a st
 
 type NewTurnCall = (Added<Admitted>, With<TurnCall>);
 
+#[derive(Component)]
+pub(super) struct SupersededEntries(pub(super) Vec<MessageId>);
+
 fn mask_superseded(
-    mut requests: Query<(&ForAgent, &mut ModelRequest), NewTurnCall>,
+    mut requests: Query<(Entity, &ForAgent, &mut ModelRequest), NewTurnCall>,
     agents: Query<(&AgentId, &Revisions)>,
+    mut commands: Commands,
 ) {
-    for (&ForAgent(agent), mut request) in &mut requests {
+    for (call, &ForAgent(agent), mut request) in &mut requests {
         let (Ok((recipient, revisions)), Some(history)) = (agents.get(agent), &mut request.history)
         else {
             continue;
         };
         let mut prior_call = false;
         let mut edits = Vec::new();
+        let mut superseded = Vec::new();
         for entry in history.entries() {
             let content = match entry.message {
                 Message::Assistant(_) => {
@@ -197,6 +202,7 @@ fn mask_superseded(
                         .is_some_and(|cutoff| at < *cutoff)
             });
             let replacement = if obsolete_report {
+                superseded.push(entry.id);
                 let header = entry.author.and_then(Author::header).unwrap_or_default();
                 Some((Message::user(format!("{header}\n{SUPERSEDED}")), false))
             } else if prior_call && content.iter().any(stale_tool_result) {
@@ -225,6 +231,9 @@ fn mask_superseded(
         }
         for (index, entry) in edits {
             history.restore(index..index + 1, [entry], Author::plugin(REDIRECT_WORK));
+        }
+        if !superseded.is_empty() {
+            commands.entity(call).insert(SupersededEntries(superseded));
         }
     }
 }

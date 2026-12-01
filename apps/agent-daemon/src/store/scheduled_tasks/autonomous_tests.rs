@@ -334,7 +334,7 @@ async fn editing_disabling_and_retrying_preserve_permissions_and_findings() {
     assert_eq!(retry.input.execution, Some(scope));
     assert!(
         store
-            .finish_subagent(bot, Some(retry.event), finding, None, Some(scope))
+            .finish_subagent(bot, Some(retry.event), finding, None, Some(scope), None)
             .await
             .unwrap()
             .is_none()

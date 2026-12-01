@@ -58,7 +58,7 @@ export function BotPermissions({ baseUrl }: { baseUrl: string }) {
     }}>
       <FieldGroup>
         <Field data-disabled={save.isPending}>
-          <FieldLabel id="bot-approval-mode">Daemon-host tools</FieldLabel>
+          <FieldLabel id="bot-approval-mode" tabIndex={-1}>Daemon-host tools</FieldLabel>
           <ToggleGroup aria-labelledby="bot-approval-mode" size="sm" variant="outline" spacing={0}
             value={[current.mode]} disabled={save.isPending} onValueChange={([mode]) => {
               if (mode === "automatic_review" || mode === "run_all") change({ ...current, mode });

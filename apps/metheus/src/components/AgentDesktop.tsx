@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BotIcon, CircleAlertIcon, ClockIcon, EllipsisIcon, MessageSquareIcon, PencilIcon, PlusIcon, RefreshCwIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -20,7 +20,7 @@ import { getShell, type LocalAgentDaemon } from "../lib/shell.ts";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
 import { ScheduledTasks, scheduledTasksKey } from "./ScheduledTasks.tsx";
-import { SettingsContent, SettingsHeading, settingsHref, useSettingsRoute } from "./settings/Settings.tsx";
+import { SettingsDialog, useSettingsDialog } from "./settings/Settings.tsx";
 
 export function AgentDesktop({ daemon, paired, baseUrl }: {
   daemon: LocalAgentDaemon;
@@ -38,12 +38,13 @@ type BotAction = { kind: "create" } | { kind: "edit" | "delete"; bot: AgentBot }
 function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemonController }) {
   const queryClient = useQueryClient();
   const bots = useQuery({ queryKey: ["agent-bots", baseUrl], queryFn: ({ signal }) => agentDaemon.bots(signal) });
-  const selectedKey = `metheus.selected-bot:${baseUrl}`;
+  const selectedKey = `omarchy-bot.agent-bot:${baseUrl}`;
   const [selected, setSelected] = useState(() => {
     try { return localStorage.getItem(selectedKey) ?? ""; } catch { return ""; }
   });
-  const settingsRoute = useSettingsRoute();
-  const settingsOpen = settingsRoute !== null;
+  const settings = useSettingsDialog();
+  const settingsButton = useRef<HTMLButtonElement>(null);
+  const sidebarButton = useRef<HTMLButtonElement>(null);
   const [tasksOpen, setTasksOpen] = useState(false);
   const tasksButton = useRef<HTMLButtonElement>(null);
   const refreshTasks = useCallback((botId: string) => {
@@ -73,7 +74,6 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
 
   function select(id: string) {
     setSelected(id);
-    if (settingsOpen) window.location.hash = "";
     try { localStorage.setItem(selectedKey, id); } catch { /* Selection is still available this session. */ }
   }
 
@@ -86,12 +86,12 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
   const create = () => setAction({ kind: "create" });
 
   return <SidebarProvider className="h-dvh overflow-hidden">
-    <AgentBotNav bots={bots.data ?? []} selected={settingsOpen ? undefined : bot?.id} select={select} baseUrl={baseUrl}
-      settingsOpen={settingsOpen} create={create} />
+    <AgentBotNav bots={bots.data ?? []} selected={bot?.id} select={select} baseUrl={baseUrl}
+      settingsButton={settingsButton} settingsOpen={settings.open} showSettings={settings.show} create={create} />
     <SidebarInset className="min-w-0 overflow-hidden">
       <header className="flex min-h-16 shrink-0 items-center gap-3 border-b px-4 sm:px-6">
-        <SidebarTrigger />
-        {settingsRoute ? <SettingsHeading route={settingsRoute} /> : bot ? <>
+        <SidebarTrigger ref={sidebarButton} />
+        {bot ? <>
           <h1 className="min-w-0 flex-1 truncate text-base font-semibold" title={bot.name}>{bot.name}</h1>
           <Button ref={tasksButton} variant="ghost" size="icon" aria-label="Scheduled Tasks" title="Scheduled Tasks"
             aria-expanded={tasksOpen} aria-controls={tasksOpen ? "scheduled-tasks" : undefined}
@@ -112,8 +112,7 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
           </DropdownMenu>
         </> : <h1 className="text-base font-semibold">Bots</h1>}
       </header>
-      {/* Settings shares the main area with the mounted Conversation and its live event stream. */}
-      <div hidden={settingsOpen} className="min-h-0 flex-1 not-[hidden]:flex">
+      <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1">
         {bot && feed ? <AgentConversationView key={bot.id} bot={bot} feed={feed} onMissing={forget} onScheduledTasksChanged={refreshTasks} /> :
           <div className="grid h-full place-items-center overflow-auto p-4">
@@ -130,13 +129,15 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
               </Empty>}
           </div>}
         </div>
-        {bot && tasksOpen && !settingsOpen && <ScheduledTasks key={bot.id} baseUrl={baseUrl} botId={bot.id} close={() => {
+        {bot && tasksOpen && <ScheduledTasks key={bot.id} baseUrl={baseUrl} botId={bot.id} close={() => {
           setTasksOpen(false);
           tasksButton.current?.focus();
         }} />}
       </div>
-      {settingsRoute && <SettingsContent route={settingsRoute} baseUrl={baseUrl} local={local} />}
     </SidebarInset>
+    <SettingsDialog baseUrl={baseUrl} local={local} settings={settings} returnFocus={() =>
+      settingsButton.current?.getClientRects().length ? settingsButton.current : sidebarButton.current
+    } />
     {action && <BotDialog action={action} close={() => setAction(undefined)} submit={async (name, update) => {
       if (action.kind === "delete") {
         await agentDaemon.remove(action.bot.id);
@@ -155,9 +156,9 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
   </SidebarProvider>;
 }
 
-function AgentBotNav({ bots, selected, select, create, settingsOpen, baseUrl }: {
+function AgentBotNav({ bots, selected, select, create, settingsButton, settingsOpen, showSettings, baseUrl }: {
   bots: AgentBot[]; selected: string | undefined; select: (id: string) => void; create: () => void;
-  settingsOpen: boolean; baseUrl: string;
+  settingsButton: RefObject<HTMLButtonElement | null>; settingsOpen: boolean; showSettings: () => void; baseUrl: string;
 }) {
   const { setOpenMobile } = useSidebar();
   function navigate(action: () => void) {
@@ -200,8 +201,8 @@ function AgentBotNav({ bots, selected, select, create, settingsOpen, baseUrl }: 
     </SidebarContent>
     <SidebarFooter>
       <SidebarMenu><SidebarMenuItem>
-        <SidebarMenuButton render={<a href={settingsHref} />} isActive={settingsOpen} aria-current={settingsOpen ? "location" : undefined}
-          aria-label="Settings" tooltip="Settings" onClick={() => setOpenMobile(false)}>
+        <SidebarMenuButton ref={settingsButton} type="button" isActive={settingsOpen} aria-haspopup="dialog" aria-expanded={settingsOpen}
+          aria-label="Settings" tooltip="Settings" onClick={() => navigate(showSettings)}>
           <SettingsIcon /><span>Settings</span>
         </SidebarMenuButton>
       </SidebarMenuItem></SidebarMenu>

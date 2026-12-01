@@ -173,9 +173,10 @@ impl Endpoints {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct ModelTokenLimits {
     context_window: Option<u32>,
+    max_input_tokens: Option<u32>,
     max_output_tokens: Option<u32>,
 }
 
@@ -199,13 +200,12 @@ fn model_connection<H: Serve + 'static>(
         spec.max_input_tokens = known.spec.max_input_tokens;
         spec.max_output_tokens = known.spec.max_output_tokens;
     }
-    if let Some(window) = limits.context_window {
-        spec.context_window = Some(window);
-        spec.max_input_tokens = None;
+    // An advertised input capacity describes this connection, even if an alias matches the catalog.
+    if limits.context_window.is_some() || limits.max_input_tokens.is_some() {
+        spec.context_window = limits.context_window;
+        spec.max_input_tokens = limits.max_input_tokens;
     }
-    if let Some(output) = limits.max_output_tokens {
-        spec.max_output_tokens = Some(output);
-    }
+    spec.max_output_tokens = limits.max_output_tokens.or(spec.max_output_tokens);
     let handler = handler(spec.reference());
     RigConnection {
         spec: spec.into(),

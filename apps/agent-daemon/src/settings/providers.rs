@@ -3,7 +3,7 @@
 mod responses;
 
 use std::fmt;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -23,6 +23,7 @@ use rig_reqwest::ReqwestClient;
 use ring::aead;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use self::responses::ResponsesHandler;
@@ -42,23 +43,34 @@ static HTTP: LazyLock<Result<ProviderHttp, reqwest::Error>> = LazyLock::new(|| {
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(DISCOVERY_TIMEOUT)
         .build()?;
-    Ok(ProviderHttp(ReqwestClient::from(client)))
+    Ok(ProviderHttp {
+        client: ReqwestClient::from(client),
+        discovery: None,
+    })
 });
 
 #[derive(Clone)]
-struct ProviderHttp(ReqwestClient);
+struct ProviderHttp {
+    client: ReqwestClient,
+    discovery: Option<Arc<ModelLimitDiscovery>>,
+}
+
+struct ModelLimitDiscovery {
+    model: String,
+    limits: OnceLock<ModelTokenLimits>,
+}
 
 impl HttpClientExt for ProviderHttp {
     fn send(
         &self,
         request: Request<Bytes>,
     ) -> impl Future<Output = http_client::Result<Response<LazyBody>>> + Send + 'static {
-        let http = self.0.clone();
+        let Self { client, discovery } = self.clone();
         async move {
             if request.method() != Method::GET {
-                return http.send(request).await;
+                return client.send(request).await;
             }
-            let (parts, mut stream) = http.send_streaming(request).await?.into_parts();
+            let (parts, mut stream) = client.send_streaming(request).await?.into_parts();
             let success = parts.status.is_success();
             let body: LazyBody = Box::pin(async move {
                 let mut body = Vec::new();
@@ -69,7 +81,9 @@ impl HttpClientExt for ProviderHttp {
                     }
                     body.extend_from_slice(&chunk);
                 }
-                if success && let Some(normalized) = normalize_model_list(&body) {
+                if success
+                    && let Some(normalized) = normalize_model_list(&body, discovery.as_deref())
+                {
                     return Ok(Bytes::from(normalized));
                 }
                 Ok(Bytes::from(body))
@@ -82,38 +96,85 @@ impl HttpClientExt for ProviderHttp {
         &self,
         request: Request<MultipartForm>,
     ) -> impl Future<Output = http_client::Result<Response<LazyBody>>> + Send + 'static {
-        self.0.send_multipart(request)
+        self.client.send_multipart(request)
     }
 
     async fn send_streaming(
         &self,
         request: Request<Bytes>,
     ) -> http_client::Result<StreamingResponse> {
-        self.0.send_streaming(request).await
+        self.client.send_streaming(request).await
     }
 }
 
-// Rig 0.47.1 reads the output ceiling under max_completion_tokens.
-fn normalize_model_list(body: &[u8]) -> Option<Vec<u8>> {
-    let mut reply: serde_json::Value = serde_json::from_slice(body).ok()?;
-    let mut changed = false;
-    for entry in reply.get_mut("data")?.as_array_mut()? {
-        let Some(entry) = entry.as_object_mut() else {
-            continue;
+// Rig 0.47.1 drops max_input_tokens and max_output_tokens from the wire reply,
+// and rejects the whole list when a token field it does read has the wrong type.
+fn normalize_model_list(body: &[u8], discovery: Option<&ModelLimitDiscovery>) -> Option<Vec<u8>> {
+    let mut reply: Value = serde_json::from_slice(body).ok()?;
+    let entries = reply.get_mut("data")?.as_array_mut()?;
+    if let Some(discovery) = discovery
+        && let Some(entry) = entries
+            .iter()
+            .find(|entry| entry.get("id").and_then(Value::as_str) == Some(discovery.model.as_str()))
+    {
+        let read = |field| entry.get(field).and_then(positive_tokens);
+        let limits = ModelTokenLimits {
+            context_window: read("context_window")
+                .or_else(|| read("context_length"))
+                .or_else(|| read("max_context_length")),
+            max_input_tokens: read("max_input_tokens"),
+            max_output_tokens: read("max_output_tokens")
+                .or_else(|| read("max_completion_tokens"))
+                .or_else(|| {
+                    entry
+                        .pointer("/top_provider/max_completion_tokens")
+                        .and_then(positive_tokens)
+                }),
         };
-        if entry
-            .get("max_completion_tokens")
-            .is_none_or(serde_json::Value::is_null)
-            && let Some(output) = entry
-                .get("max_output_tokens")
-                .and_then(serde_json::Value::as_u64)
-            && let Ok(output @ 1..) = u32::try_from(output)
-        {
-            entry.insert("max_completion_tokens".into(), output.into());
-            changed = true;
+        let _ = discovery.limits.set(limits);
+    }
+
+    let mut changed = false;
+    for entry in entries.iter_mut().filter_map(Value::as_object_mut) {
+        changed |= remove_invalid_counts(
+            entry,
+            &[
+                "context_window",
+                "context_length",
+                "max_context_length",
+                "max_completion_tokens",
+            ],
+        );
+        if let Some(provider) = entry.get_mut("top_provider") {
+            if let Some(provider) = provider.as_object_mut() {
+                changed |= remove_invalid_counts(provider, &["max_completion_tokens"]);
+            } else if !provider.is_null() {
+                entry.remove("top_provider");
+                changed = true;
+            }
         }
     }
     changed.then(|| serde_json::to_vec(&reply).ok()).flatten()
+}
+
+fn positive_tokens(value: &Value) -> Option<u32> {
+    u32::try_from(value.as_u64()?)
+        .ok()
+        .filter(|&tokens| tokens > 0)
+}
+
+fn remove_invalid_counts(entry: &mut Map<String, Value>, fields: &[&str]) -> bool {
+    let mut changed = false;
+    for field in fields {
+        if entry
+            .get(*field)
+            .is_some_and(|value| !value.is_null() && positive_tokens(value).is_none())
+        {
+            entry.remove(*field);
+            changed = true;
+        }
+    }
+    changed
 }
 
 #[derive(Debug)]
@@ -219,20 +280,33 @@ pub(crate) enum Mutation {
     Activate(Uuid),
 }
 
-pub(crate) struct ValidatedSave(PreparedSave, ModelTokenLimits);
+pub(crate) struct ValidatedSave {
+    prepared: PreparedSave,
+    limits: ModelTokenLimits,
+}
 
 impl PreparedSave {
     pub(crate) async fn validate(self) -> Result<Mutation, Error> {
-        let model = list_models(&self.client)
-            .await?
-            .into_iter()
-            .find(|model| model.id == self.model)
-            .ok_or(Error::ModelUnavailable)?;
-        let limits = ModelTokenLimits {
-            context_window: model.context_length.filter(|&tokens| tokens > 0),
-            max_output_tokens: model.max_output_tokens.filter(|&tokens| tokens > 0),
+        let discovery = Arc::new(ModelLimitDiscovery {
+            model: self.model.clone(),
+            limits: OnceLock::new(),
+        });
+        let http = ProviderHttp {
+            discovery: Some(Arc::clone(&discovery)),
+            ..provider_http()?
         };
-        Ok(Mutation::Save(Box::new(ValidatedSave(self, limits))))
+        let client = self.client.config().clone().connect(http);
+        if !list_models(&client)
+            .await?
+            .iter()
+            .any(|model| model.id == self.model)
+        {
+            return Err(Error::ModelUnavailable);
+        }
+        Ok(Mutation::Save(Box::new(ValidatedSave {
+            prepared: self,
+            limits: discovery.limits.get().copied().unwrap_or_default(),
+        })))
     }
 }
 
@@ -248,21 +322,26 @@ struct Saved {
 impl Saved {
     fn read(db: &Connection, id: Uuid) -> rusqlite::Result<Option<Self>> {
         db.query_row(
-            "SELECT name, base_url, model, sealed_key, revision, context_window, max_output_tokens
+            "SELECT name, base_url, model, sealed_key, revision,
+                    context_window, max_input_tokens, max_output_tokens
              FROM provider_configurations WHERE id = ?1",
             [id.as_bytes()],
-            |row| Ok(Self {
-                name: row.get(0)?,
-                base_url: row.get(1)?,
-                model: row.get(2)?,
-                sealed_key: row.get(3)?,
-                revision: row.get(4)?,
-                limits: ModelTokenLimits {
-                    context_window: row.get(5)?,
-                    max_output_tokens: row.get(6)?,
-                },
-            }),
-        ).optional()
+            |row| {
+                Ok(Self {
+                    name: row.get(0)?,
+                    base_url: row.get(1)?,
+                    model: row.get(2)?,
+                    sealed_key: row.get(3)?,
+                    revision: row.get(4)?,
+                    limits: ModelTokenLimits {
+                        context_window: row.get(5)?,
+                        max_input_tokens: row.get(6)?,
+                        max_output_tokens: row.get(7)?,
+                    },
+                })
+            },
+        )
+        .optional()
     }
 
     fn credential(
@@ -303,15 +382,30 @@ pub(crate) fn initialize(db: &Connection) -> rusqlite::Result<()> {
             base_url TEXT NOT NULL,
             model TEXT NOT NULL,
             sealed_key BLOB,
+            revision INTEGER NOT NULL DEFAULT 0,
             context_window INTEGER,
-            max_output_tokens INTEGER,
-            revision INTEGER NOT NULL DEFAULT 0
+            max_input_tokens INTEGER,
+            max_output_tokens INTEGER
         );
         CREATE TABLE IF NOT EXISTS current_provider_configuration (
             slot INTEGER PRIMARY KEY CHECK (slot = 1),
             configuration_id BLOB NOT NULL REFERENCES provider_configurations(id)
         );",
-    )
+    )?;
+    for column in ["context_window", "max_input_tokens", "max_output_tokens"] {
+        let exists: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('provider_configurations') WHERE name = ?1)",
+            [column],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            db.execute(
+                &format!("ALTER TABLE provider_configurations ADD COLUMN {column} INTEGER"),
+                [],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn current_id(db: &Connection) -> rusqlite::Result<Option<Uuid>> {
@@ -468,15 +562,16 @@ impl Settings {
         let previous_id = current_id(&transaction)?;
         let active = match mutation {
             Mutation::Save(save) => {
-                let ValidatedSave(
-                    PreparedSave {
-                        edit,
-                        name,
-                        model,
-                        client,
-                    },
+                let ValidatedSave {
+                    prepared:
+                        PreparedSave {
+                            edit,
+                            name,
+                            model,
+                            client,
+                        },
                     limits,
-                ) = *save;
+                } = *save;
                 let id = edit.map_or_else(Uuid::new_v4, |(id, _)| id);
                 let config = client.config();
                 let sealed_key = if config.api_key.is_empty() {
@@ -496,7 +591,7 @@ impl Settings {
                     let changed = transaction.execute(
                         "UPDATE provider_configurations
                          SET name = ?2, base_url = ?3, model = ?4, sealed_key = ?5, revision = ?7,
-                             context_window = ?8, max_output_tokens = ?9
+                             context_window = ?8, max_input_tokens = ?9, max_output_tokens = ?10
                          WHERE id = ?1 AND revision = ?6",
                         params![
                             id.as_bytes(),
@@ -507,6 +602,7 @@ impl Settings {
                             revision,
                             next_revision,
                             limits.context_window,
+                            limits.max_input_tokens,
                             limits.max_output_tokens,
                         ],
                     )?;
@@ -517,11 +613,11 @@ impl Settings {
                 } else {
                     transaction.execute(
                         "INSERT INTO provider_configurations
-                         (id, name, base_url, model, sealed_key, context_window, max_output_tokens)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                         (id, name, base_url, model, sealed_key, context_window, max_input_tokens, max_output_tokens)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                         params![
                             id.as_bytes(), name, config.base_url, model, sealed_key,
-                            limits.context_window, limits.max_output_tokens,
+                            limits.context_window, limits.max_input_tokens, limits.max_output_tokens,
                         ],
                     )?;
                     if self.active.is_none() {
@@ -571,15 +667,18 @@ fn credential_identity(id: Uuid, base_url: &str) -> String {
     format!("custom:{id}:{base_url}")
 }
 
+fn provider_http() -> anyhow::Result<ProviderHttp> {
+    HTTP.as_ref()
+        .cloned()
+        .map_err(|_| anyhow::anyhow!("could not initialize custom provider transport"))
+}
+
 fn client(base_url: String, key: Option<Secret>) -> anyhow::Result<OpenAI> {
-    let http = HTTP
-        .as_ref()
-        .map_err(|_| anyhow::anyhow!("could not initialize custom provider transport"))?;
     let config = match key {
         Some(key) => OpenAIConfig::new(key),
         None => OpenAIConfig::new("").with_auth(Auth::OptionalBearer),
     };
-    Ok(config.with_base_url(base_url).connect(http.clone()))
+    Ok(config.with_base_url(base_url).connect(provider_http()?))
 }
 
 async fn list_models(client: &OpenAI) -> Result<ModelList, Error> {
@@ -671,54 +770,154 @@ fn responses_connection(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Authentication, ModelTokenLimits, Mutation, SaveInput};
+    use crate::settings::{Settings, seal_key};
+    use crate::store::Store;
+    use axum::{Json, Router, extract::Path, http::HeaderMap, routing::get};
+    use rig_core::wire::Secret;
+    use ring::aead;
+    use rusqlite::{Connection, params};
+    use serde_json::json;
+    use uuid::Uuid;
+
+    fn assert_limits(settings: &Settings, model: &str, limits: ModelTokenLimits) {
+        let spec = settings.connection().expect("active model").spec;
+        assert_eq!(spec.id, model);
+        assert_eq!(spec.context_window, limits.context_window);
+        assert_eq!(spec.max_input_tokens, limits.max_input_tokens);
+        assert_eq!(spec.max_output_tokens, limits.max_output_tokens);
+        assert_eq!(
+            spec.input_limit(),
+            limits.max_input_tokens.or(limits.context_window)
+        );
+        assert_eq!(spec.output_limit(), limits.max_output_tokens);
+    }
 
     #[tokio::test]
-    async fn advertised_token_limits_survive_saving_and_restoring_custom_providers() {
-        use axum::{Json, Router, routing::get};
-        use serde_json::json;
-
+    async fn custom_limits_follow_saved_models_across_schema_upgrade_and_restart() {
+        const LEGACY_MODEL: &str = "legacy-alias";
+        const FRESH_MODEL: &str = "new-alias";
+        const KEY: &str = "test-fixture-provider-key";
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let legacy_base_url = format!("{base_url}/legacy");
         let app = Router::new().route(
-            "/models",
-            get(|| async {
+            "/{service}/models",
+            get(|Path(service): Path<String>, headers: HeaderMap| async move {
+                let auth = headers.get("authorization").map(|value| value.to_str().unwrap());
+                match service.as_str() {
+                    "legacy" => assert_eq!(auth, Some(format!("Bearer {KEY}").as_str())),
+                    "fresh" => assert_eq!(auth, None),
+                    _ => panic!("unexpected fixture provider: {service}"),
+                }
                 Json(json!({"data": [
-                    {"id": "gateway-alias", "context_window": 196_608, "max_output_tokens": 32_768}
+                    {"id": LEGACY_MODEL, "context_window": "invalid", "context_length": 114_688,
+                     "max_input_tokens": -5, "max_output_tokens": 0, "max_completion_tokens": 4_096},
+                    {"id": FRESH_MODEL, "context_window": 196_608, "context_length": 300_000,
+                     "max_input_tokens": 131_072, "max_output_tokens": 32_768, "max_completion_tokens": 8_192}
                 ]}))
             }),
         );
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let mut db = Connection::open_in_memory().unwrap();
-        crate::store::Store::initialize(&db).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("metheus.sqlite3");
+        let mut db = Connection::open(&path).unwrap();
         let key = [7; 32];
+        let master_key =
+            aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, &key).unwrap());
+        let legacy_id = Uuid::new_v4();
+        let sealed = seal_key(
+            &master_key,
+            &super::credential_identity(legacy_id, &legacy_base_url),
+            &Secret::from(KEY),
+        )
+        .unwrap();
+        db.execute_batch(
+            "CREATE TABLE provider_configurations (
+                id BLOB PRIMARY KEY NOT NULL, name TEXT NOT NULL, base_url TEXT NOT NULL,
+                model TEXT NOT NULL, sealed_key BLOB, revision INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE current_provider_configuration (
+                slot INTEGER PRIMARY KEY CHECK (slot = 1),
+                configuration_id BLOB NOT NULL REFERENCES provider_configurations(id)
+            );",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO provider_configurations (id, name, base_url, model, sealed_key)
+             VALUES (?1, 'Legacy provider', ?2, ?3, ?4)",
+            params![legacy_id.as_bytes(), legacy_base_url, LEGACY_MODEL, sealed],
+        )
+        .unwrap();
+        super::select(&db, legacy_id).unwrap();
+        Store::initialize(&db).unwrap();
         let mut settings = Settings::load(&db, &key).unwrap();
-        settings.active = None;
-        let prepared = settings
-            .prepare_save(
-                &db,
-                None,
-                SaveInput {
-                    name: "Gateway".into(),
-                    model: "gateway-alias".into(),
-                    base_url,
-                    authentication: Authentication::None,
-                    api_key: None,
-                    revision: None,
-                },
+        assert_limits(&settings, LEGACY_MODEL, ModelTokenLimits::default());
+
+        let legacy_edit = SaveInput {
+            name: "Legacy provider".into(),
+            model: LEGACY_MODEL.into(),
+            base_url: legacy_base_url,
+            authentication: Authentication::ApiKey,
+            api_key: None,
+            revision: Some(0),
+        };
+        let edit = settings
+            .prepare_save(&db, Some(legacy_id), legacy_edit)
+            .unwrap();
+        settings
+            .mutate_provider(&mut db, edit.validate().await.unwrap(), Default::default())
+            .unwrap();
+        let legacy_limits = ModelTokenLimits {
+            context_window: Some(114_688),
+            max_input_tokens: None,
+            max_output_tokens: Some(4_096),
+        };
+        assert_limits(&settings, LEGACY_MODEL, legacy_limits);
+
+        let fresh = SaveInput {
+            name: "New provider".into(),
+            model: FRESH_MODEL.into(),
+            base_url: format!("{base_url}/fresh"),
+            authentication: Authentication::None,
+            api_key: None,
+            revision: None,
+        };
+        let create = settings.prepare_save(&db, None, fresh).unwrap();
+        let saved = settings
+            .mutate_provider(
+                &mut db,
+                create.validate().await.unwrap(),
+                Default::default(),
             )
             .unwrap();
-        let mutation = prepared.validate().await.unwrap();
+        let fresh_id = saved
+            .configurations
+            .iter()
+            .find(|config| config.model == FRESH_MODEL)
+            .unwrap()
+            .id;
+        assert_limits(&settings, LEGACY_MODEL, legacy_limits);
         settings
-            .mutate_provider(&mut db, mutation, Default::default())
+            .mutate_provider(&mut db, Mutation::Activate(fresh_id), Default::default())
             .unwrap();
+        let fresh_limits = ModelTokenLimits {
+            context_window: Some(196_608),
+            max_input_tokens: Some(131_072),
+            max_output_tokens: Some(32_768),
+        };
+        assert_limits(&settings, FRESH_MODEL, fresh_limits);
 
         server.abort();
-        let restored = Settings::load(&db, &key).unwrap();
-        for settings in [settings, restored] {
-            let spec = settings.connection().unwrap().spec;
-            assert_eq!(spec.input_limit(), Some(196_608));
-            assert_eq!(spec.output_limit(), Some(32_768));
-        }
+        drop(settings);
+        drop(db);
+        let mut db = Connection::open(path).unwrap();
+        Store::initialize(&db).unwrap();
+        let mut restored = Settings::load(&db, &key).unwrap();
+        assert_limits(&restored, FRESH_MODEL, fresh_limits);
+        restored
+            .mutate_provider(&mut db, Mutation::Activate(legacy_id), Default::default())
+            .unwrap();
+        assert_limits(&restored, LEGACY_MODEL, legacy_limits);
     }
 }
