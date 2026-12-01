@@ -1,6 +1,7 @@
 //! Resolve and prepare the pinned FastEmbed assets without touching Conversation data.
 
 use std::env;
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -22,21 +23,24 @@ pub(crate) struct ModelLocation {
     pub(crate) download: bool,
 }
 
+fn recall_env(suffix: &str) -> Option<OsString> {
+    env::var_os(format!("METHEUS_AGENT_RECALL_{suffix}"))
+        .or_else(|| env::var_os(format!("OMARCHY_AGENT_RECALL_{suffix}")))
+}
+
 pub(crate) fn location(root: &Root) -> Option<ModelLocation> {
-    if let Some(directory) = env::var_os("OMARCHY_AGENT_RECALL_MODEL_DIR") {
+    if let Some(directory) = recall_env("MODEL_DIR") {
         return Some(ModelLocation {
             directory: directory.into(),
             download: false,
         });
     }
-    let bundled = env::var_os("OMARCHY_AGENT_RECALL_BUNDLE_DIR")
-        .map(PathBuf::from)
-        .or_else(|| {
-            env::current_exe()
-                .ok()?
-                .parent()
-                .map(|parent| parent.join(MODEL_DIRECTORY))
-        });
+    let bundled = recall_env("BUNDLE_DIR").map(PathBuf::from).or_else(|| {
+        env::current_exe()
+            .ok()?
+            .parent()
+            .map(|parent| parent.join(MODEL_DIRECTORY))
+    });
     if let Some(directory) =
         bundled.filter(|directory| !matches!(directory.try_exists(), Ok(false)))
     {
@@ -45,7 +49,7 @@ pub(crate) fn location(root: &Root) -> Option<ModelLocation> {
             download: false,
         });
     }
-    if env::var("OMARCHY_AGENT_RECALL_DOWNLOAD").as_deref() != Ok("1") {
+    if !recall_env("DOWNLOAD").is_some_and(|value| value == "1") {
         return None;
     }
     match root.cache_dir() {
@@ -118,8 +122,9 @@ impl Asset {
 }
 
 pub(crate) async fn download(destination: &Path) -> Result<tempfile::TempDir, Unavailable> {
-    let source =
-        env::var("OMARCHY_AGENT_RECALL_MODEL_SOURCE").unwrap_or_else(|_| PINNED_SOURCE.into());
+    let source = recall_env("MODEL_SOURCE")
+        .and_then(|value| value.into_string().ok())
+        .unwrap_or_else(|| PINNED_SOURCE.into());
     let url = Url::parse(&source).map_err(|_| Unavailable::DownloadFailed)?;
     let https = url.scheme() == "https";
     if !https && !(url.scheme() == "http" && url.host_str() == Some("127.0.0.1")) {

@@ -204,7 +204,7 @@ A successful `PUT` commits the selection and any key replacement together. Inval
 
 Set overrides in the daemon environment before startup. Use a trusted endpoint that implements the selected protocol and use HTTPS for network deployments. Rig supplies Anthropic output limits for known models. The daemon supplies a 1,024-token limit for Messages aliases without a Rig default.
 
-For headless deployments, `OPENAI_API_KEY` and `OMARCHY_AGENT_MODEL` optionally bootstrap OpenAI Chat Completions. The default bootstrap model is `gpt-4.1-mini`. A saved selection takes precedence. The environment key stays in the host bootstrap and does not count as a stored Settings credential.
+For headless deployments, `OPENAI_API_KEY` and `METHEUS_AGENT_MODEL` optionally bootstrap OpenAI Chat Completions. `OMARCHY_AGENT_MODEL` still works when `METHEUS_AGENT_MODEL` is unset. The default bootstrap model is `gpt-4.1-mini`. A saved selection takes precedence. The environment key stays in the host bootstrap and does not count as a stored Settings credential.
 
 ### Custom Responses providers
 
@@ -538,7 +538,7 @@ recall_manifest="$PWD/recall-model.sha256"
 (cd "$recall_dir" && sha256sum -c "$recall_manifest")
 ```
 
-The daemon first uses `OMARCHY_AGENT_RECALL_MODEL_DIR`, when set, then the model included with the desktop or standalone executable. For a deployment without bundled assets, set `OMARCHY_AGENT_RECALL_DOWNLOAD=1` to download in the background to `cache/recall-model` under the instance root. Desktop-managed startup enables this fallback by default. The daemon verifies the five files against [recall-model.sha256](recall-model.sha256), loads them through Rig FastEmbed, and runs a CPU inference check. It publishes a new cache after the checks pass. Use `--verify-recall-model /path/to/recall-model` for an offline check without starting the daemon.
+The daemon first uses `METHEUS_AGENT_RECALL_MODEL_DIR`, when set, then the model included with the desktop or standalone executable. Operators can override the bundled directory with `METHEUS_AGENT_RECALL_BUNDLE_DIR`. For a deployment without bundled assets, set `METHEUS_AGENT_RECALL_DOWNLOAD=1` to download in the background to `cache/recall-model` under the instance root. Desktop-managed startup enables this fallback by default. The daemon verifies the five files against [recall-model.sha256](recall-model.sha256), loads them through Rig FastEmbed, and runs a CPU inference check. It publishes a new cache after the checks pass. Use `--verify-recall-model /path/to/recall-model` for an offline check without starting the daemon. Existing `OMARCHY_AGENT_RECALL_*` settings work when the corresponding `METHEUS_AGENT_RECALL_*` setting is unset, including `METHEUS_AGENT_RECALL_MODEL_SOURCE` for the download source.
 
 `GET /recall/status` reports `loading`, `ready`, or `unavailable` with a reason. Chat remains available during preparation and failure. Reasons include `not_configured`, `model_missing`, `model_unreadable`, `download_failed`, `verification_failed`, and `initialization_failed`. To retry a failed download, restore access and restart the daemon. For a rejected existing directory, replace the files with verified copies before restarting. A failed download never publishes an incomplete model directory.
 

@@ -74,6 +74,11 @@ impl Daemon {
         command
             .arg("--instance-root")
             .arg(root)
+            .env_remove("METHEUS_AGENT_MODEL")
+            .env_remove("METHEUS_AGENT_RECALL_MODEL_DIR")
+            .env_remove("METHEUS_AGENT_RECALL_BUNDLE_DIR")
+            .env_remove("METHEUS_AGENT_RECALL_DOWNLOAD")
+            .env_remove("METHEUS_AGENT_RECALL_MODEL_SOURCE")
             .env_remove("OMARCHY_AGENT_MODEL")
             .env_remove("OPENAI_API_KEY")
             .env_remove("OMARCHY_AGENT_RECALL_MODEL_DIR")
@@ -577,19 +582,33 @@ fn transcript(conversation: &Value) -> Vec<(&str, &str)> {
 async fn recall_is_unavailable_without_model_artifacts_and_chat_still_commits() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let mut command = Daemon::command(&directory.path().join("daemon/data/metheus.sqlite3"), &provider);
+    let legacy_model = directory.path().join("corrupt-legacy-model");
+    std::fs::create_dir(&legacy_model).unwrap();
+    std::fs::write(
+        legacy_model.join("config.json"),
+        "invalid model configuration",
+    )
+    .unwrap();
+    let mut command = Daemon::command(
+        &directory.path().join("daemon/data/metheus.sqlite3"),
+        &provider,
+    );
     command
-        .env("OMARCHY_AGENT_MODEL", MODEL)
+        .env("METHEUS_AGENT_MODEL", MODEL)
+        .env("OMARCHY_AGENT_MODEL", "legacy-model")
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
+        .env("OMARCHY_AGENT_RECALL_MODEL_DIR", legacy_model)
         .env(
-            "OMARCHY_AGENT_RECALL_MODEL_DIR",
+            "METHEUS_AGENT_RECALL_MODEL_DIR",
             directory.path().join("missing-model"),
         );
     let daemon = Daemon::launch(command).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
     let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), "Say hello").await);
-    chat_reply(provider.next().await, &mut stream, "Hello").await;
+    let call = provider.next().await;
+    call.assert_request(CHAT_PATH, MODEL, BOOTSTRAP_KEY);
+    chat_reply(call, &mut stream, "Hello").await;
 
     let status = recall_status(&client, &daemon, "unavailable").await;
     assert_eq!(status["reason"], "model_missing");
@@ -627,8 +646,8 @@ async fn recall_rejects_a_corrupt_background_download_while_chat_commits() {
     command
         .env("OMARCHY_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("OMARCHY_AGENT_RECALL_DOWNLOAD", "1")
-        .env("OMARCHY_AGENT_RECALL_MODEL_SOURCE", endpoint);
+        .env("METHEUS_AGENT_RECALL_DOWNLOAD", "1")
+        .env("METHEUS_AGENT_RECALL_MODEL_SOURCE", endpoint);
     let daemon = Daemon::launch(command).await;
     timeout(DEADLINE, requested.notified())
         .await
