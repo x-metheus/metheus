@@ -20,10 +20,14 @@ import time
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from uuid import uuid4
 
 
 FIXTURES = Path(__file__).with_name("workloads.json")
 SOURCE = re.compile(r"\bOMFIX-[UA]-\d+\b")
+USER_SOURCE = re.compile(r"OMFIX-U-(\d+)\b")
+MODEL_LIMITS = ("context_window", "max_input_tokens", "max_output_tokens")
+LOOPBACK_KEY = "memory-eval-loopback-key"
 COVERAGE = re.compile(r"Historical Conversation summary through committed message (\d+)(?: \(after (\d+)\))?")
 POLICY = {
     "message_tokens": "OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS",
@@ -99,7 +103,7 @@ def active_marker(messages):
     index = active_user(messages)
     if index < 0:
         return None
-    match = re.match(r"OMFIX-U-(\d+)\b", text(messages[index].get("content")))
+    match = USER_SOURCE.match(text(messages[index].get("content")))
     return match[1] if match else None
 
 
@@ -110,6 +114,53 @@ def kind_of(messages):
     if system.startswith("Summarize the committed Conversation"):
         return "observer"
     return "main"
+
+
+def raw_sources(mode, transcript, messages):
+    if mode == "live":
+        return Counter(match[0] for line, message in zip(transcript, messages)
+                       if message["role"] == "user" and (match := USER_SOURCE.match(line)))
+    return Counter(source for line, message in zip(transcript, messages)
+                   if message["role"] in {"user", "assistant"} for source in SOURCE.findall(line))
+
+
+def committed_sources(mode, history):
+    pattern = USER_SOURCE if mode == "live" else SOURCE
+    return {match[0]: message["id"] for message in history
+            if (mode == "offline" or message["role"] == "user") and (match := pattern.match(message["text"]))}
+
+
+def responses_as_chat(request):
+    """Translate the text and function items used by the benchmark to Chat Completions."""
+    messages = []
+    if request.get("instructions"):
+        messages.append({"role": "system", "content": request["instructions"]})
+    for item in request["input"]:
+        kind = item.get("type", "message")
+        if kind == "message":
+            role = "system" if item["role"] == "developer" else item["role"]
+            messages.append({"role": role, "content": text(item["content"])})
+        elif kind == "function_call":
+            if not messages or messages[-1]["role"] != "assistant":
+                messages.append({"role": "assistant", "content": None})
+            messages[-1].setdefault("tool_calls", []).append({
+                "id": item["call_id"], "type": "function",
+                "function": {"name": item["name"], "arguments": item["arguments"]},
+            })
+        elif kind == "function_call_output":
+            messages.append({"role": "tool", "tool_call_id": item["call_id"], "content": text(item["output"])})
+        else:
+            raise ValueError(f"unsupported benchmark Responses input item: {kind}")
+    tools = [{"type": "function", "function": {field: tool[field] for field in ("name", "description", "parameters", "strict")
+                                                if field in tool}}
+             for tool in request.get("tools", []) if tool["type"] == "function"]
+    chat = {"model": request["model"], "messages": messages, "tools": tools}
+    for field in ("temperature", "top_p", "prompt_cache_key", "prompt_cache_retention"):
+        if field in request:
+            chat[field] = request[field]
+    if "max_output_tokens" in request:
+        chat["max_completion_tokens"] = request["max_output_tokens"]
+    return chat
 
 
 def upstream_reply(cfg, request, tool_step):
@@ -148,6 +199,36 @@ def upstream_reply(cfg, request, tool_step):
     return delta, finish, answer.get("usage"), estimated_tokens(upstream)
 
 
+def responses_frames(model, delta, finish, usage):
+    response_id = uuid4().hex
+    output = []
+    if content := delta.get("content"):
+        output.append({"type": "message", "id": f"msg_{response_id}", "role": "assistant",
+                       "content": [{"type": "output_text", "text": content, "annotations": []}], "status": "completed"})
+    for call in delta.get("tool_calls", []):
+        function = call["function"]
+        output.append({"type": "function_call", "id": f"fc_{response_id}_{len(output)}", "call_id": call["id"],
+                       "name": function["name"], "arguments": function["arguments"], "status": "completed"})
+    for index, item in enumerate(output):
+        if item["type"] == "message":
+            yield {"type": "response.output_item.added", "output_index": index, "item": dict(item, content=[])}
+            yield {"type": "response.output_text.delta", "output_index": index, "content_index": 0,
+                   "item_id": item["id"], "delta": item["content"][0]["text"]}
+        else:
+            yield {"type": "response.output_item.added", "output_index": index, "item": dict(item, arguments="")}
+            yield {"type": "response.function_call_arguments.delta", "output_index": index, "delta": item["arguments"]}
+        yield {"type": "response.output_item.done", "output_index": index, "item": item}
+    incomplete = {"length": "max_output_tokens", "content_filter": "content_filter"}.get(finish)
+    status = "incomplete" if incomplete else "completed"
+    response = {"id": f"resp_{response_id}", "object": "response", "model": model, "status": status, "output": output}
+    if incomplete:
+        response["incomplete_details"] = {"reason": incomplete}
+    if usage:
+        response["usage"] = {"input_tokens": usage.get("prompt_tokens"), "output_tokens": usage.get("completion_tokens"),
+                             "total_tokens": usage.get("total_tokens"), "input_tokens_details": usage.get("prompt_tokens_details")}
+    yield {"type": f"response.{status}", "response": response}
+
+
 class Provider(ThreadingHTTPServer):
     def __init__(self, cfg, workload, foreign_marker):
         super().__init__(("127.0.0.1", 0), CompletionHandler)
@@ -162,11 +243,33 @@ class CompletionHandler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
-    def do_POST(self):
-        if self.path != "/v1/chat/completions":
+    def send_json(self, body):
+        encoded = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.end_headers()
+        self.wfile.write(encoded)
+
+    def do_GET(self):
+        metadata = self.server.workload.get("advertised_model_metadata")
+        if self.path != "/v1/models" or not metadata:
             self.send_error(404)
             return
-        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.send_json({"object": "list", "data": [{"id": model, "object": "model", **limits}
+                                                     for model, limits in metadata.items()]})
+
+    def do_POST(self):
+        responses = self.path == "/v1/responses"
+        if self.path != "/v1/chat/completions" and not (responses and self.server.workload.get("advertised_model_metadata")):
+            self.send_error(404)
+            return
+        wire = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        try:
+            request = responses_as_chat(wire) if responses else wire
+        except (KeyError, TypeError, ValueError):
+            self.send_error(400)
+            return
         messages = request["messages"]
         kind = kind_of(messages)
         transcript = [text(message.get("content")) for message in messages]
@@ -180,8 +283,7 @@ class CompletionHandler(BaseHTTPRequestHandler):
         tool_step = next((step for step in tool_steps if step["id"] not in tool_results), None)
         recall_ids = {tool["id"] for prior in live_messages for tool in prior.get("tool_calls") or []
                       if tool["function"]["name"] == "recall"}
-        raw = Counter(SOURCE.findall("\n".join(line for line, msg in zip(transcript, messages)
-                                              if msg["role"] in {"user", "assistant"})))
+        raw = raw_sources(self.server.cfg.mode, transcript, messages)
         system = "\n".join(line for line, msg in zip(transcript, messages) if msg["role"] == "system")
         observations = Counter(SOURCE.findall(system))
         sections = re.findall(r"<observational_memory(?:\s[^>]*)?>.*?</observational_memory>", system, re.S)
@@ -189,7 +291,7 @@ class CompletionHandler(BaseHTTPRequestHandler):
         started = time.monotonic()
         call = {
             "kind": kind, "model": request["model"], "turn": marker,
-            "started": started, "wire_input_tokens_estimate": estimated_tokens(request),
+            "started": started, "wire_input_tokens_estimate": estimated_tokens(wire),
             "raw": dict(raw), "observations": dict(observations),
             "raw_history_bytes": sum(len(line.encode()) for line, msg in zip(transcript[:user_index], messages[:user_index])
                                      if msg["role"] != "system"),
@@ -214,6 +316,17 @@ class CompletionHandler(BaseHTTPRequestHandler):
                 delta, finish, call["usage"], call["upstream_input_tokens_estimate"] = upstream_reply(self.server.cfg, request, tool_step)
             else:
                 delta, finish = script_reply(transcript, kind, marker, tool_step)
+            if responses:
+                frames = responses_frames(request["model"], delta, finish, call["usage"])
+                if not wire.get("stream"):
+                    self.send_json(list(frames)[-1]["response"])
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                for frame in frames:
+                    self.wfile.write(f"event: {frame['type']}\ndata: {json.dumps(frame)}\n\n".encode())
+                return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
@@ -231,14 +344,19 @@ class CompletionHandler(BaseHTTPRequestHandler):
             call["finished"] = time.monotonic()
 
 
+def provider_url(provider):
+    return f"http://127.0.0.1:{provider.server_port}/v1"
+
+
 @contextmanager
 def daemon(cfg, workload, provider, root):
     command = [str(cfg.daemon), "--instance-root", str(root)]
     env = {name: os.environ[name] for name in ("PATH", "SystemRoot", "WINDIR", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
            if name in os.environ}
-    env.update(RUST_LOG="metheus_agent_daemon::memory_eval=debug",
-               OPENAI_BASE_URL=f"http://127.0.0.1:{provider.server_port}/v1",
-               OPENAI_API_KEY="memory-eval-loopback-key", OMARCHY_AGENT_MODEL=workload["model"])
+    env["RUST_LOG"] = "metheus_agent_daemon::memory_eval=debug"
+    if not workload.get("advertised_model_metadata"):
+        env.update(OPENAI_BASE_URL=provider_url(provider), OPENAI_API_KEY=LOOPBACK_KEY,
+                   OMARCHY_AGENT_MODEL=workload["model"])
     if cfg.recall_model:
         env["OMARCHY_AGENT_RECALL_MODEL_DIR"] = str(cfg.recall_model)
     for argument, name in POLICY.items():
@@ -269,13 +387,60 @@ def daemon(cfg, workload, provider, root):
 
 def memory_measurements(root):
     pattern = re.compile(r"memory_request message_tokens=(\d+) reflection_tokens=(\d+) history_budget=(\d+) "
-                         r"waited=(true|false) complete=(true|false)")
+                         r"waited=(true|false) complete=(true|false)(?: batch_tokens=(\d+))?(?: retain_tokens=(\d+))?")
     rows = []
-    for log in sorted((root / "logs").glob("agent-daemon.log*")):
-        for message, reflection, budget, waited, complete in pattern.findall(log.read_text()):
-            rows.append({"message_tokens": int(message), "reflection_tokens": int(reflection),
-                         "history_budget": int(budget), "waited": waited == "true", "complete": complete == "true"})
+    for log in sorted((root / "logs").glob("agent-daemon.log*"), reverse=True):
+        for message, reflection, budget, waited, complete, batch, retain in pattern.findall(log.read_text()):
+            row = {"message_tokens": int(message), "reflection_tokens": int(reflection),
+                   "history_budget": int(budget), "waited": waited == "true", "complete": complete == "true"}
+            if batch:
+                row["batch_tokens"] = int(batch)
+            if retain:
+                row["retain_tokens"] = int(retain)
+            rows.append(row)
     return rows
+
+
+def model_budget_checks(workload, measurements, before_switch, issues):
+    if before_switch is None:
+        phases = {workload["model"]: measurements}
+    elif measurements[:len(before_switch)] == before_switch:
+        phases = {workload["model"]: measurements[:len(before_switch)],
+                  workload["switch_model"]: measurements[len(before_switch):]}
+    else:
+        # Rolled traces may no longer contain the complete first phase.
+        phases = {workload["model"]: before_switch}
+    checks = {}
+    for model, limits in workload["advertised_model_metadata"].items():
+        rows = phases.get(model, [])
+        for row in rows:
+            row["model"] = model
+        ceiling = min((limits[name] for name in ("context_window", "max_input_tokens") if name in limits), default=None)
+        peak = max((row["history_budget"] for row in rows), default=None)
+        if peak is None:
+            status = "unmeasured"
+        elif ceiling is None:
+            status = "no_advertised_input_ceiling"
+        elif peak > ceiling:
+            status = "exceeds_advertised_ceiling"
+            issues.append(f"{model}: measured history budget {peak} exceeds advertised input ceiling {ceiling}")
+        else:
+            status = "within_advertised_ceiling"
+        checks[model] = {"advertised_input_ceiling": ceiling, "peak_history_budget": peak, "status": status}
+    return checks
+
+
+def activate_custom_provider(base, key, provider, model):
+    path = base + "/settings/providers"
+    name = f"Memory evaluation {model}"
+    with post(path, {"name": name, "baseUrl": provider_url(provider), "authentication": "none", "model": model}, key) as response:
+        saved = json.load(response)
+    provider_id = next((entry["id"] for entry in saved.get("configurations", []) if entry["name"] == name), None)
+    if not provider_id:
+        raise RuntimeError(f"daemon did not save the custom provider for {model}")
+    with post(f"{path}/{provider_id}/activate?confirmSwitch=true", {}, key) as response:
+        if json.load(response).get("currentId") != provider_id:
+            raise RuntimeError(f"daemon did not activate the custom provider for {model}")
 
 
 def get_json(base, path, key):
@@ -322,10 +487,14 @@ def run_workload(cfg, workload, scenario, sample):
     thread.start()
     issues, turns, scores = [], [], []
     eligible = []
+    metadata = workload.get("advertised_model_metadata")
+    before_switch = None
     try:
         with tempfile.TemporaryDirectory(prefix="metheus-memory-eval-") as directory:
             root = Path(directory) / "daemon"
             with daemon(cfg, workload, provider, root) as (base, key):
+                if metadata:
+                    activate_custom_provider(base, key, provider, workload["model"])
                 if cfg.mode == "live":
                     deadline = time.monotonic() + 30
                     while get_json(base, "/recall/status", key)["status"] != "ready":
@@ -358,9 +527,12 @@ def run_workload(cfg, workload, scenario, sample):
                 for index, (prompt, probe, expected_error) in enumerate(prompts, 1):
                     if probe and workload.get("switch_model") and model != workload["switch_model"]:
                         model, budget = workload["switch_model"], workload["switch_input_budget"]
-                        with post(base + "/settings", {"provider": "openai", "model": model,
-                                                       "apiKey": "memory-eval-loopback-key"}, key, "PUT"):
-                            pass
+                        if metadata:
+                            before_switch = memory_measurements(root)
+                            activate_custom_provider(base, key, provider, model)
+                        else:
+                            with post(base + "/settings", {"provider": "openai", "model": model, "apiKey": LOOPBACK_KEY}, key, "PUT"):
+                                pass
                     marker = f"{index:03d}"
                     user_marker = f"OMFIX-U-{marker}"
                     result = send_turn(base, bot, key, f"{user_marker} {prompt}")
@@ -399,7 +571,7 @@ def run_workload(cfg, workload, scenario, sample):
                         if cfg.mode == "offline":
                             eligible.append(f"OMFIX-A-{marker}")
                 history = get_json(base, f"/bots/{bot}", key)["messages"]
-                source_ids = {message["text"].split()[0]: message["id"] for message in history if SOURCE.match(message["text"])}
+                source_ids = committed_sources(cfg.mode, history)
                 with provider.lock:
                     for call in provider.calls:
                         marker = call["turn"]
@@ -434,6 +606,8 @@ def run_workload(cfg, workload, scenario, sample):
         call["start_offset_ms"] = (started - origin) * 1000
         call["latency_ms"] = (finished - started) * 1000 if finished is not None else None
     summary = summarize(calls, main, turns, cfg.prices)
+    if metadata:
+        summary["model_budget_checks"] = model_budget_checks(workload, measurements, before_switch, issues)
     if measurements:
         summary["blocking_frequency"] = sum(row["waited"] for row in measurements) / len(measurements)
         summary["effective_thresholds"] = measurements
@@ -512,6 +686,20 @@ def positive(value):
     return number
 
 
+def positive_model_limit(value):
+    number = positive(value)
+    if number > 2**32 - 1:
+        raise argparse.ArgumentTypeError("expected a token limit that fits in an unsigned 32-bit integer")
+    return number
+
+
+def model_limits(cfg, parser, prefix):
+    limits = {name: value for name in MODEL_LIMITS if (value := getattr(cfg, prefix + name)) is not None}
+    if "context_window" in limits and any(value > limits["context_window"] for value in limits.values()):
+        parser.error(f"advertised {'switch model' if prefix else 'model'} input and output limits must fit within its context window")
+    return limits
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -526,6 +714,12 @@ def main():
     run.add_argument("--input-budget", type=positive, help="override the fixture's first wire token limit")
     run.add_argument("--switch-model", help="override the fixture's second model")
     run.add_argument("--switch-input-budget", type=positive, help="override the fixture's second wire token limit")
+    run.add_argument("--context-window", type=positive_model_limit, help="advertise a context window for the first model via /v1/models")
+    run.add_argument("--max-input-tokens", type=positive_model_limit, help="advertise a maximum input size for the first model")
+    run.add_argument("--max-output-tokens", type=positive_model_limit, help="advertise a maximum output size for the first model")
+    run.add_argument("--switch-context-window", type=positive_model_limit, help="advertise a context window for the second model")
+    run.add_argument("--switch-max-input-tokens", type=positive_model_limit, help="advertise a maximum input size for the second model")
+    run.add_argument("--switch-max-output-tokens", type=positive_model_limit, help="advertise a maximum output size for the second model")
     run.add_argument("--message-tokens", type=positive)
     run.add_argument("--batch-tokens", type=positive, help="set observation cadence independently of activation")
     run.add_argument("--retain-tokens", type=positive, help="set the minimum raw tail after normal activation")
@@ -540,9 +734,11 @@ def main():
     cfg = parser.parse_args()
     if cfg.command == "compare":
         return compare(cfg)
+    first_limits = model_limits(cfg, parser, "")
+    switch_limits = model_limits(cfg, parser, "switch_")
     cfg.daemon = cfg.daemon.resolve(strict=True)
     cfg.live_url, cfg.live_key = None, None
-    provider = "scripted Chat Completions"
+    provider = "scripted Responses" if first_limits or switch_limits else "scripted Chat Completions"
     if cfg.mode == "live":
         cfg.live_key = os.environ.get("METHEUS_MEMORY_EVAL_OPENAI_API_KEY")
         base = os.environ.get("METHEUS_MEMORY_EVAL_OPENAI_BASE_URL", "")
@@ -580,6 +776,13 @@ def main():
             parser.error("a switch requires a second model and its input budget")
         if cfg.mode == "live" and "scripted-model" in {workload["model"], workload.get("switch_model")}:
             parser.error("provide real model IDs for live workloads")
+        if first_limits or switch_limits:
+            model, switch_model = workload["model"], workload.get("switch_model")
+            if switch_limits and (not switch_model or switch_model == model):
+                parser.error("switch model metadata requires a distinct second model with an input budget in each selected workload")
+            workload["advertised_model_metadata"] = {model: first_limits}
+            if switch_model and switch_model != model:
+                workload["advertised_model_metadata"][switch_model] = switch_limits
     report = {"version": 1, "revision": cfg.revision, "mode": cfg.mode, "provider": provider,
               "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
               "python": platform.python_version(), "platform": platform.platform(),

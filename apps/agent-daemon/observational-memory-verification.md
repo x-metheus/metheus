@@ -44,7 +44,7 @@ The [workload file](../../tools/memory-eval/workloads.json) defines the shared s
 | `oversized-tool` | One read yields about 50 KiB of text. The 8,192-token alias must return `incomplete_context` before forwarding that result. |
 | `smaller-model-switch` | Build history on the catalog model and switch to the 8,192-token alias before the first probe. The same sources and answers are expected. |
 
-Every case seeds a second Bot with the sentinel `VEIL-915-X`. No evaluation Bot request may contain that sentinel. For offline coverage, each submitted user message and scripted assistant reply carries a distinct source marker. The scripted Observer and Reflector copy the markers from their inputs. A main request must include each earlier settled marker exactly once in raw history or Observational Memory and must contain the current user marker exactly once. The runner matches advertised observation ranges to committed IDs from `GET /bots/{id}`. It also checks original authored text, tool-call and result IDs, and the request size ceiling. The scripted model measures representation. Live probes measure answer quality separately.
+Every case seeds a second Bot with the sentinel `VEIL-915-X`. No evaluation Bot request may contain that sentinel. For offline coverage, each submitted user message and scripted assistant reply carries a distinct source marker. The scripted Observer and Reflector copy the markers from their inputs. A main request must include each earlier settled marker exactly once in raw history or Observational Memory and must contain the current user marker exactly once. The runner matches advertised observation ranges to committed IDs from `GET /bots/{id}`. It also checks original authored text, tool-call and result IDs, and the request size ceiling. For live coverage, only a marker at the start of an authored user message counts as a source. Live probes measure answer quality separately.
 
 The four live probes expect the decision **hold**, the case-sensitive ID **VXQ-749-K**, the corrected route **violet**, and the original sentence **The beacon chirped twice before Nacre reset the dial.** The correction must supersede **amber**. For the verbatim probe, a current-Turn `recall` tool result must contain the expected sentence and the Bot must quote it correctly. The oversized-result case ends at the context error and has no answer probes.
 
@@ -52,7 +52,7 @@ The four live probes expect the decision **hold**, the case-sensitive ID **VXQ-7
 
 Use an authorized HTTPS Chat Completions endpoint and models that support tools and non-streaming completions. Choose model IDs and model window ceilings that match the gateway and the daemon's catalog. To exercise the daemon's small-window fallback live, use a real gateway model alias that the daemon treats as an unknown model. An override to `--input-budget` changes the evaluator's check and leaves the daemon's model limits governed by its model specification.
 
-Make the verified [Recall assets](README.md#offline-provision) available locally so the runner can wait for `/recall/status` to report `ready`. Set `METHEUS_MEMORY_EVAL_OPENAI_API_KEY` via the approved credential environment. Set `METHEUS_MEMORY_EVAL_OPENAI_BASE_URL` to the provider API root, including `/v1` where required. The daemon receives a synthetic credential for the loopback model endpoint. The runner uses the real credential for the configured HTTPS endpoint.
+Make the verified [Recall assets](README.md#offline-provision) available locally so the runner can wait for `/recall/status` to report `ready`. Set `METHEUS_MEMORY_EVAL_OPENAI_API_KEY` via the approved credential environment. Set `METHEUS_MEMORY_EVAL_OPENAI_BASE_URL` to the provider API root, including `/v1` where required. For catalog runs the daemon receives a synthetic credential for the loopback endpoint. The runner uses the real credential for the configured HTTPS endpoint.
 
 ```sh
 export METHEUS_MEMORY_EVAL_OPENAI_BASE_URL=https://api.openai.com/v1
@@ -67,6 +67,26 @@ python3 tools/memory-eval/evaluate.py run --mode live --case large-text \
 Run the baseline with the same options and substitute its binary, revision, and output file. For `smaller-model-switch`, pass `--switch-model` and `--switch-input-budget` together to select the second model. For `small-text` and `oversized-tool`, pass the gateway's small model or alias as `--model` with the corresponding `--input-budget`.
 
 The upstream proxy buffers replies and emits them as daemon-compatible stream frames. Compare end-to-end Turn and full provider response latency with the same proxy configuration. For ordinary live Turns the proxy allows only current-Bot Recall. During a scripted tool sequence it asks the provider to call the named fixture tool, then supplies the fixture's arguments. This keeps paths, results, and tool-call IDs consistent across policies while measuring the real provider calls.
+
+## Simulate advertised model limits
+
+Use `--context-window`, `--max-input-tokens`, or `--max-output-tokens` to opt in. The loopback `/v1/models` endpoint advertises those values as `context_window`, `max_input_tokens`, and `max_output_tokens`. The runner saves and activates a custom Provider Configuration in the disposable daemon through `/settings/providers`. For a model switch, `--switch-context-window`, `--switch-max-input-tokens`, and `--switch-max-output-tokens` set the second model's advertised limits. Supply positive integers and keep each input or output limit within its advertised window when both are supplied.
+
+Hold the model and independent wire ceiling constant to compare automatic policy for two advertised windows. Leave the policy override flags unset to test the daemon defaults.
+
+```sh
+for window in 12000 120000; do
+  python3 tools/memory-eval/evaluate.py run --case small-text \
+    --daemon "$candidate_bin" --revision "$candidate_rev" \
+    --model gpt-4.1-mini --input-budget 120000 \
+    --context-window "$window" --max-output-tokens 2048 \
+    --out "$out/current-context-$window.json"
+done
+```
+
+Use a daemon build that applies discovered model limits to its ModelSpec. The rolling-summary baseline can replay through the same custom provider, but it ignores the advertised limits and has no memory-budget traces. Use matching flags for baseline and candidate reports passed to `compare`. Use `model_budget_checks` and `effective_thresholds` to confirm that measured history budgets and clamps change between window trials. A budget within the advertised ceiling alone can also occur with an older build that uses a smaller fallback. A measured history budget above the advertised input ceiling fails the run.
+
+For live simulation, add the usual `--mode live`, real model ID, and Recall assets. The loopback custom provider uses no authentication. The runner translates its Responses requests for the same configured HTTPS Chat Completions upstream. Choose simulated limits within the upstream model's actual capacity. The assertion flags `--input-budget` and `--switch-input-budget` still set the independent ceilings used for request checks.
 
 ## Sweep one threshold at a time
 
@@ -111,7 +131,8 @@ The 30,000 raw and 40,000 observation targets come from Mastra's documented defa
 | `raw_history_bytes`, `observation_section_bytes`, `observation_ranges` | Sizes and committed ID ranges on each request. The raw count excludes the system prompt and active Turn. Range starts are exclusive and ends are inclusive. |
 | `main_latency_ms`, `turn_latency_ms` | Nearest-rank p50 and p95. Main latency covers each provider call from loopback receipt to reply completion. Turn latency covers message submission through commit or failure. |
 | `main_calls_during_background` | Count of measured main requests that arrived while an Observer or Reflector request was in flight. |
-| `blocking_frequency`, `effective_thresholds` | Share of traced root preparations that waited for catch-up, and per-preparation effective message target, reflection target, and history budget. Read from the isolated daemon's numeric debug records. The legacy baseline returns `null`. |
+| `blocking_frequency`, `effective_thresholds` | Share of traced root preparations that waited for catch-up, and per-preparation message target, reflection target, history budget, batch cadence, and retain minimum where available. Read from the disposable daemon's numeric debug records. The legacy baseline returns `null`. |
+| `advertised_model_metadata`, `model_budget_checks` | Opt-in limits per workload and model, with each model's peak measured history budget and its check against the advertised input ceiling. The status is `unmeasured` when no trace is available for that model. |
 
 Provider and model IDs, fixture and runner hashes, revision, Python and host platform, requested thresholds, cache label, and sample counts are in the report. Archive both reports and the exact run commands for each accepted comparison.
 
