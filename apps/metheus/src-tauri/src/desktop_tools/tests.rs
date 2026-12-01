@@ -25,7 +25,7 @@ impl Fixture {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("instance");
         let root = Root::resolve(Some(&path)).unwrap();
-        root.initialize(|_| Ok(())).unwrap();
+        root.initialize().unwrap();
         std::fs::write(
             path.join("config.toml"),
             format!("listen_port = {}\n", address.port()),

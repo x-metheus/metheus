@@ -102,7 +102,7 @@ fn command() -> Result<Command> {
 
 fn run(command: Command) -> Result<AppExit> {
     match command {
-        Command::Init(root) => root.initialize(Store::initialize)?,
+        Command::Init(root) => root.initialize()?,
         Command::Recall {
             directory,
             download,
@@ -131,9 +131,7 @@ fn serve(root: Root) -> Result<AppExit> {
         )))
         .context("http_bind_failed")?;
     let address = listener.local_addr().context("http_address_failed")?;
-    let store =
-        Store::open(&root.database(), &instance.master_key).context("database_open_failed")?;
-    drop(instance.master_key);
+    let store = Store::open(&root.database()).context("database_open_failed")?;
     let mcp = mcp::Registry::new(
         store.clone(),
         instance.config.mcp_read_tools,

@@ -654,7 +654,7 @@ impl Store {
                 }) else {
                     return error("Select an available resource from the chosen MCP Connection.");
                 };
-                if !super::mcp::resource_authorized(&tx, &db.settings, authorization)? {
+                if !super::mcp::resource_authorized(&tx, authorization)? {
                     return error("The MCP Connection changed. Select the resource again.");
                 }
             }
@@ -839,7 +839,7 @@ impl Store {
                     ..
                 } = &event.data
                     && (live.strong_count() == 0
-                        || !super::mcp::resource_authorized(&tx, &db.settings, authorization)?)
+                        || !super::mcp::resource_authorized(&tx, authorization)?)
                 {
                     return Ok(None);
                 }
@@ -1211,7 +1211,7 @@ mod tests {
     #[tokio::test]
     async fn task_reporting_defaults_and_can_be_edited() {
         let file = tempfile::NamedTempFile::new().unwrap();
-        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let store = Store::open(file.path()).unwrap();
         let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
         let created = manage(
             &store,
@@ -1273,7 +1273,7 @@ mod tests {
     #[tokio::test]
     async fn repeated_findings_stay_quiet_across_daemon_restarts() {
         let file = tempfile::NamedTempFile::new().unwrap();
-        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let store = Store::open(file.path()).unwrap();
         let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
         let task = create_task(&store, bot).await;
         let run = start_run(&store, bot, task).await;
@@ -1296,7 +1296,7 @@ mod tests {
         assert_eq!(first.text, "Version 1 is out.");
         drop(store);
 
-        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let store = Store::open(file.path()).unwrap();
         assert_eq!(
             store.scheduled_plans(Some(bot)).await.unwrap()[0].reporting_mode,
             ReportingMode::NewFindings,
@@ -1345,7 +1345,7 @@ mod tests {
     #[tokio::test]
     async fn failed_publication_leaves_finding_eligible() {
         let file = tempfile::NamedTempFile::new().unwrap();
-        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let store = Store::open(file.path()).unwrap();
         let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
         let task = create_task(&store, bot).await;
         let run = start_run(&store, bot, task).await;
@@ -1396,7 +1396,7 @@ mod tests {
     #[tokio::test]
     async fn action_failure_keeps_its_read_only_mode_after_plan_edit_and_restart() {
         let file = tempfile::NamedTempFile::new().unwrap();
-        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let store = Store::open(file.path()).unwrap();
         let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
         let task = create_task(&store, bot).await;
         let updated = manage(
@@ -1448,7 +1448,7 @@ mod tests {
         assert!(store.delete_scheduled(bot, task).await.unwrap().is_some());
         drop(store);
 
-        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let store = Store::open(file.path()).unwrap();
         let settings = serde_json::from_value(serde_json::json!({
             "provider": "openai", "model": "gpt-4o", "apiKey": "unit-test-provider-key",
         }))

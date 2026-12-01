@@ -87,7 +87,7 @@ mod tests {
     #[tokio::test]
     async fn webhook_admission_uses_the_existing_stages_and_reporting_policy() {
         let file = tempfile::NamedTempFile::new().unwrap();
-        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let store = Store::open(file.path()).unwrap();
         let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
         let created = manage(
             &store,
@@ -210,7 +210,7 @@ mod tests {
     #[tokio::test]
     async fn replacing_the_webhook_rotates_the_scope_and_clears_the_old_registration() {
         let file = tempfile::NamedTempFile::new().unwrap();
-        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let store = Store::open(file.path()).unwrap();
         let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
         let created = manage(
             &store,
@@ -225,7 +225,7 @@ mod tests {
         let original = store.webhook_target(bot, task).await.unwrap().unwrap();
         drop(store);
 
-        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let store = Store::open(file.path()).unwrap();
         let restored = store.webhook_target(bot, task).await.unwrap().unwrap();
         assert_eq!(restored.scope, original.scope);
         assert_eq!(restored.registration, original.registration);

@@ -10,7 +10,6 @@ anyhow = "1"
 base64 = "0.23"
 dirs = "7"
 ring = "0.17"
-rusqlite = { version = "0.32.1", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 uuid = { version = "1", features = ["serde", "v4"] }

@@ -290,7 +290,7 @@ async fn mcp_settings_two_bots_restore_and_replace_connection() {
     let bots = [daemon.create(&client).await, daemon.create(&client).await];
     daemon.stop().await;
     assert!(
-        !std::fs::read(&db)
+        std::fs::read(&db)
             .unwrap()
             .windows(CREDENTIAL.len())
             .any(|bytes| bytes == CREDENTIAL.as_bytes())

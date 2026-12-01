@@ -143,7 +143,7 @@ fn dns_answers_must_all_be_public() {
 #[tokio::test]
 async fn approval_controls_each_http_request_including_redirects() {
     let database = tempfile::NamedTempFile::new().expect("temporary database");
-    let store = Store::open(database.path(), &[0; 32]).expect("initialized Store");
+    let store = Store::open(database.path()).expect("initialized Store");
     let bot = store
         .create_bot("Release watcher".into())
         .await

@@ -1438,7 +1438,14 @@ async fn settings_select_rotate_switch_and_restore_provider_credentials() {
     assert_eq!(messages.expect("committed").await["text"], "Amber.");
     let history = daemon.read(&client, id).await;
     daemon.stop().await;
-    assert_secret_free(&std::fs::read(&db).unwrap());
+    let database = std::fs::read(&db).unwrap();
+    for key in [REPLACEMENT_KEY, ANTHROPIC_KEY] {
+        assert!(
+            database
+                .windows(key.len())
+                .any(|bytes| bytes == key.as_bytes())
+        );
+    }
 
     let mut command = settings_command(&db, &provider);
     command
@@ -1496,7 +1503,6 @@ async fn settings_select_rotate_switch_and_restore_provider_credentials() {
         Some(&("user", "Check upstream auth."))
     );
     daemon.stop().await;
-    assert_secret_free(&std::fs::read(&db).unwrap());
 }
 
 #[tokio::test]
@@ -1504,7 +1510,10 @@ async fn settings_preserve_existing_conversations_and_roll_back_storage_failure(
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("legacy/data/metheus.sqlite3");
-    provision_settings(&db);
+    Daemon::launch(settings_command(&db, &provider))
+        .await
+        .stop()
+        .await;
     let bot = uuid::Uuid::new_v4();
     let id = bot.to_string();
     {

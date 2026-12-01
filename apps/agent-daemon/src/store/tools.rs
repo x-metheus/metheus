@@ -677,7 +677,7 @@ mod tests {
         use crate::store::scheduled_tasks::ReportingMode;
 
         let database = tempfile::NamedTempFile::new().unwrap();
-        let store = Store::open(database.path(), &[0; 32]).unwrap();
+        let store = Store::open(database.path()).unwrap();
         let bot = store.create_bot("Watcher".into()).await.unwrap().id;
         let args = serde_json::from_value(json!({
             "action": "create", "name": "Releases", "instructions": "Look for releases",
@@ -745,7 +745,7 @@ mod tests {
     #[tokio::test]
     async fn a_confirmed_tool_retry_restores_the_execution_scope_after_restart() {
         let database = tempfile::NamedTempFile::new().unwrap();
-        let store = Store::open(database.path(), &[0; 32]).unwrap();
+        let store = Store::open(database.path()).unwrap();
         let bot = store.create_bot("Watcher".to_owned()).await.unwrap().id;
         let scope = ExecutionScope {
             task: Uuid::new_v4(),
@@ -778,7 +778,7 @@ mod tests {
         assert!(store.record_tool(bot, event, Some(input)).await.unwrap());
         drop(store);
 
-        let store = Store::open(database.path(), &[0; 32]).unwrap();
+        let store = Store::open(database.path()).unwrap();
         let confirmed = store
             .confirm_tool_retry(bot, call, None, Desktops::new(store.clone()), History::Live)
             .await

@@ -31,9 +31,9 @@ impl Fixture {
     async fn start() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let root = Root::resolve(Some(directory.path())).unwrap();
-        root.initialize(Store::initialize).unwrap();
+        root.initialize().unwrap();
         let (_lock, instance) = root.start().unwrap();
-        let store = Store::open(&root.database(), &instance.master_key).unwrap();
+        let store = Store::open(&root.database()).unwrap();
         let (outgoing, commands) = mpsc::unbounded_channel();
         let desktops = Desktops::new(store.clone());
         let recall = Recall::start(&tokio::runtime::Handle::current(), None, store.clone());

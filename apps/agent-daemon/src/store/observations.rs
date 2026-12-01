@@ -359,7 +359,7 @@ mod tests {
     #[tokio::test]
     async fn correction_invalidates_staged_and_in_flight_reflection_of_that_range() {
         let file = tempfile::NamedTempFile::new().unwrap();
-        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let store = Store::open(file.path()).unwrap();
         let bot = store.create_bot("Notebook".to_owned()).await.unwrap().id;
         let original = "Obsolete report";
         let first = store

@@ -155,14 +155,13 @@ async fn offline_backup_restores_only_one_active_deployment() {
             fs::metadata(root).unwrap().permissions().mode() & 0o777,
             0o700
         );
-        assert_eq!(
-            fs::metadata(root.join("secrets/master.key"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
+        for file in ["secrets/instance-id", "data/metheus.sqlite3"] {
+            assert_eq!(
+                fs::metadata(root.join(file)).unwrap().permissions().mode() & 0o777,
+                0o600,
+                "{file}"
+            );
+        }
     }
     fs::write(
         restored.join("config.toml"),

@@ -17,7 +17,7 @@ struct Task {
 impl Task {
     async fn new(precheck: Option<Value>) -> Self {
         let file = tempfile::NamedTempFile::new().unwrap();
-        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let store = Store::open(file.path()).unwrap();
         let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
         let authorization = save_connection(&store, None, ENDPOINT, "first-token").await;
         let input = json!({

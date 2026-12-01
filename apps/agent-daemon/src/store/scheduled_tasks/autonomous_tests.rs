@@ -7,7 +7,7 @@ use crate::store::{BotUpdate, Role, ToolConfirmation, insert_message, work::Sett
 
 async fn setup() -> (tempfile::NamedTempFile, Store, Uuid) {
     let file = tempfile::NamedTempFile::new().unwrap();
-    let store = Store::open(file.path(), &[0; 32]).unwrap();
+    let store = Store::open(file.path()).unwrap();
     let bot = store.create_bot("Release Bot".to_owned()).await.unwrap();
     assert!(bot.allow_autonomous_task_creation);
     assert_eq!(
@@ -165,7 +165,7 @@ async fn creation_requires_a_claimed_current_authored_duty_and_an_enabled_bot() 
             .is_some()
     );
     drop(store);
-    let reopened = Store::open(file.path(), &[0; 32]).unwrap();
+    let reopened = Store::open(file.path()).unwrap();
     assert!(
         !reopened
             .conversation(bot)

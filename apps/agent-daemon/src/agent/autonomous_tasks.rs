@@ -104,7 +104,7 @@ mod tests {
     #[tokio::test]
     async fn planner_only_receives_authored_duty_context() {
         let file = tempfile::NamedTempFile::new().unwrap();
-        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let store = Store::open(file.path()).unwrap();
         let bot = store.create_bot("Release Bot".into()).await.unwrap().id;
         store.install_test_model(Planner).await.unwrap();
         let crate::store::Admission::Accepted { model, .. } = store
