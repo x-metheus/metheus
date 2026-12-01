@@ -10,6 +10,7 @@ assert.ok(archive, "Set METHEUS_SMOKE_AGENT_ARCHIVE to the native daemon archive
 const app = process.env.METHEUS_SMOKE_APP;
 const evidence = process.env.METHEUS_SMOKE_EVIDENCE;
 const profile = process.env.METHEUS_SMOKE_DIR;
+const desktopPreferences = process.env.METHEUS_SMOKE_AGENT_PROFILE;
 const root = mkdtempSync(path.resolve(os.tmpdir(), "agent-release-"));
 const home = path.join(app && profile ? profile : root, "home");
 const daemonHome = path.join(home, ".metheus");
@@ -130,12 +131,15 @@ async function listeningAddress(stdout: ReadableStream<Uint8Array>) {
 }
 async function stopStandalone() {
   if (!standalone) return;
-  standalone.kill();
-  if (await Promise.race([standalone.exited, delay(5000, null, { ref: false })]) === null) {
-    standalone.kill("SIGKILL");
-    await standalone.exited;
+  const child = standalone;
+  child.kill();
+  if (await Promise.race([child.exited, delay(5000, null, { ref: false })]) === null) {
+    child.kill("SIGKILL");
+    if (await Promise.race([child.exited, delay(5000, null, { ref: false })]) === null) {
+      throw new Error(`Standalone Agent Daemon (PID ${child.pid}) did not exit after SIGKILL`);
+    }
     standalone = undefined;
-    throw new Error("Standalone Agent Daemon did not stop within five seconds");
+    throw new Error(`Standalone Agent Daemon (PID ${child.pid}) did not stop within five seconds`);
   }
   standalone = undefined;
 }
@@ -215,6 +219,7 @@ try {
     // The platform entrypoint sets the home before starting WebDriver and this harness.
     const homeVariable = process.platform === "win32" ? "USERPROFILE" : "HOME";
     assert.ok(profile && path.isAbsolute(profile), "Desktop smoke requires an isolated native profile");
+    assert.ok(desktopPreferences && path.isAbsolute(desktopPreferences), "Desktop smoke requires an isolated desktop preferences directory");
     assert.equal(process.env[homeVariable], home, `Start the native driver with ${homeVariable} set to the smoke home`);
   }
   mkdirSync(home, { recursive: true });
@@ -266,17 +271,21 @@ try {
   if (app) {
     const port = 18444;
     const local = `http://127.0.0.1:${port}`;
-    assert.ok(profile);
-    const disabled = path.join(profile, "disable-autostart");
+    assert.ok(desktopPreferences);
+    mkdirSync(desktopPreferences, { recursive: true });
+    const disabled = path.join(desktopPreferences, "disable-autostart");
     writeFileSync(configPath, `listen_port = ${port}\n`);
-    writeFileSync(disabled, "");
-    await until("native driver", async () => (await fetch(`${driver}/status`)).ok);
-    await openDesktop();
-    await visible("Connect to an Agent Daemon");
-    await click("Check local daemon");
-    assert.equal(await fetch(`${local}/health`, { signal: AbortSignal.timeout(1000) }).then(() => true, () => false), false);
-    await closeDesktop();
-    rmSync(disabled);
+    writeFileSync(disabled, "", { flag: "wx" });
+    try {
+      await until("native driver", async () => (await fetch(`${driver}/status`)).ok);
+      await openDesktop();
+      await visible("Connect to an Agent Daemon");
+      await click("Check local daemon");
+      assert.equal(await fetch(`${local}/health`, { signal: AbortSignal.timeout(1000) }).then(() => true, () => false), false);
+      await closeDesktop();
+    } finally {
+      rmSync(disabled);
+    }
     await openDesktop();
     await click("Start or check local daemon");
     assert.equal((await ready(local)).instanceId, instanceId);
@@ -315,10 +324,19 @@ try {
       return document.querySelector('nav[aria-label="Settings sections"] button[aria-current]')?.textContent.trim() === 'Providers';
     `));
     await visible(settings.model);
-    await click("Edit OpenAI");
-    await field("Replacement API key", settings.apiKey);
+    await click("Add provider");
+    await click("Anthropic");
+    await field("Model ID", "claude-sonnet-4-6");
+    await field("API key", "release-smoke-anthropic-key");
     await click("Save daemon Settings");
     await visible("Daemon Settings saved.");
+    await click("Configure OpenAI");
+    await field("Model ID", settings.model);
+    await click("Save daemon Settings");
+    await visible("Daemon Settings saved.");
+    const restoredSettings = await (await request(local, "/settings", operator)).json();
+    assert.equal(restoredSettings.active.provider, "openai");
+    assert.equal(restoredSettings.storedCredentials.anthropic, true);
     await closeSettings();
     await click("New Bot");
     await field("Bot name", "Desktop fixture");
@@ -351,7 +369,7 @@ try {
     await click("Close");
     await send("Recall QN-731");
     await visible("Recalled cobalt from QN-731.");
-    pass("Packaged WebView edits the shared provider in Settings, preserves a draft and attachment when returning to its Bot, and invokes offline Recall");
+    pass("Packaged WebView adds a provider in Settings, preserves a draft and attachment when returning to its Bot, and invokes offline Recall");
     if (process.platform === "linux") {
       assert.ok(await script(`
         const composer = document.querySelector('form[aria-label="Message composer"]');

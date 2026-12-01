@@ -48,6 +48,7 @@ try {
     $smokeHome = (New-Item -ItemType Directory (Join-Path $env:METHEUS_SMOKE_DIR 'home')).FullName
     $env:USERPROFILE = $smokeHome
     $env:OPENAI_BASE_URL = 'http://127.0.0.1:18443/v1'
+    $env:METHEUS_SMOKE_AGENT_PROFILE = "$env:METHEUS_SMOKE_DIR/agent-daemon"
     $env:METHEUS_SMOKE_AGENT_ARCHIVE = "$root/.lane/dist/metheus-agent-daemon_$($build.version)_x86_64-pc-windows-msvc.tar.gz"
     $env:METHEUS_SMOKE_EVIDENCE = $evidence
     $env:METHEUS_AGENT_RECALL_MODEL_SOURCE = 'http://127.0.0.1:1'
@@ -58,28 +59,37 @@ try {
   }
 } finally {
   $env:USERPROFILE = $previousUserProfile
-  if ($driver -and -not $driver.HasExited) { Stop-Process -Id $driver.Id -Force }
-  if ($ownsCredential) {
-    foreach ($process in @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $daemon })) {
-      $running = Get-Process -Id $process.ProcessId -ErrorAction SilentlyContinue
-      if ($running) {
-        Stop-Process -InputObject $running -Force -ErrorAction SilentlyContinue
-        if (-not $running.WaitForExit(5000)) { throw 'Packaged Agent Daemon did not stop.' }
+  try {
+    if ($driver -and -not $driver.HasExited) { Stop-Process -Id $driver.Id -Force }
+    if ($ownsCredential) {
+      foreach ($process in @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $daemon })) {
+        $running = Get-Process -Id $process.ProcessId -ErrorAction SilentlyContinue
+        if ($running) {
+          Stop-Process -InputObject $running -Force -ErrorAction SilentlyContinue
+          if (-not $running.WaitForExit(5000)) { throw 'Packaged Agent Daemon did not stop.' }
+        }
       }
+      if ($smokeHome) { Remove-Item -LiteralPath $smokeHome -Recurse -Force }
     }
-    if ($smokeHome) { Remove-Item -LiteralPath $smokeHome -Recurse -Force }
-    & pwsh -NoProfile -File "$PSScriptRoot/native.ps1" clear-credential -CredentialTarget $target
-    if ($LASTEXITCODE) { throw 'Disposable Agent Daemon credential cleanup failed.' }
-  }
-  if ($installed) {
-    $uninstaller = "$installDir/uninstall.exe"
-    if (-not (Test-Path $uninstaller)) { throw 'NSIS uninstaller missing.' }
-    $uninstall = Start-Process -FilePath $uninstaller -ArgumentList @('/S', "_?=$installDir") -Wait -PassThru
-    if ($uninstall.ExitCode -ne 0) { throw 'NSIS uninstall failed.' }
-    foreach ($scheme in $schemeKeys) {
-      if (Test-Path $scheme) { throw 'Uninstall left the URL scheme registered.' }
+  } finally {
+    try {
+      if ($ownsCredential) {
+        & pwsh -NoProfile -File "$PSScriptRoot/native.ps1" clear-credential -CredentialTarget $target
+        if ($LASTEXITCODE) { throw 'Disposable Agent Daemon credential cleanup failed.' }
+      }
+    } finally {
+      try {
+        if ($installed) {
+          $uninstaller = "$installDir/uninstall.exe"
+          if (-not (Test-Path $uninstaller)) { throw 'NSIS uninstaller missing.' }
+          $uninstall = Start-Process -FilePath $uninstaller -ArgumentList @('/S', "_?=$installDir") -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0) { throw 'NSIS uninstall failed.' }
+          foreach ($scheme in $schemeKeys) {
+            if (Test-Path $scheme) { throw 'Uninstall left the URL scheme registered.' }
+          }
+          @{ schemeRemoved = $true } | ConvertTo-Json | Set-Content "$evidence/uninstall.json"
+        }
+      } finally { Pop-Location }
     }
-    @{ schemeRemoved = $true } | ConvertTo-Json | Set-Content "$evidence/uninstall.json"
   }
-  Pop-Location
 }
