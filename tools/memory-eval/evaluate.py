@@ -362,11 +362,22 @@ def daemon(cfg, workload, provider, home):
     for argument, name in POLICY.items():
         if (value := getattr(cfg, argument)) is not None:
             env[name] = str(value)
-    daemon_home = home / ".metheus"
-    daemon_home.mkdir(mode=0o700)
+    command = [str(cfg.daemon)]
     host_tools = str(bool(workload.get("tool_steps"))).lower()
-    (daemon_home / "config.toml").write_text(f"listen_port = 0\nhost_tools_enabled = {host_tools}\n", encoding="utf-8")
-    with subprocess.Popen([str(cfg.daemon), "--file-logs"], env=env, stdout=subprocess.PIPE, text=True) as process:
+    config = f"listen_port = 0\nhost_tools_enabled = {host_tools}\n"
+    if cfg.legacy_daemon_env:
+        # Historical comparison binaries use the predecessor's instance layout.
+        daemon_home = home / "daemon"
+        command += ["--instance-root", str(daemon_home)]
+        subprocess.run([*command, "--init"], env=env, check=True, timeout=30, stdout=subprocess.DEVNULL)
+        config = 'layout_version = 1\nworkspace = "workspace"\n' + config
+        token_path = daemon_home / "secrets/settings-token"
+    else:
+        daemon_home = home / ".metheus"
+        daemon_home.mkdir(mode=0o700)
+        token_path = daemon_home / "settings-token"
+    (daemon_home / "config.toml").write_text(config, encoding="utf-8")
+    with subprocess.Popen([*command, "--file-logs"], env=env, stdout=subprocess.PIPE, text=True) as process:
         try:
             # Read the readiness line on a thread to enforce a startup timeout.
             ready = []
@@ -375,7 +386,7 @@ def daemon(cfg, workload, provider, home):
             reader.join(30)
             if not ready or not ready[0].startswith("LISTENING http://127.0.0.1:"):
                 raise RuntimeError("daemon failed to announce a loopback address within 30 seconds")
-            key = (daemon_home / "settings-token").read_text(encoding="utf-8").strip()
+            key = token_path.read_text(encoding="utf-8").strip()
             yield ready[0].split()[1], key, daemon_home
         finally:
             process.terminate()
@@ -705,7 +716,8 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run")
     run.add_argument("--daemon", type=Path, required=True)
-    run.add_argument("--legacy-daemon-env", action="store_true", help="use the original model and Recall environment names for historical daemon builds")
+    run.add_argument("--legacy-daemon-env", action="store_true",
+                     help="use the original startup layout and environment names for historical daemon builds")
     run.add_argument("--revision", required=True)
     run.add_argument("--out", type=Path, required=True)
     run.add_argument("--fixtures", type=Path, default=FIXTURES)
