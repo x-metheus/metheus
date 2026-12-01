@@ -4,17 +4,17 @@ Run the same workloads against the rolling-summary daemon and the candidate daem
 
 ## Offline replay
 
-Use Python 3.10 or newer and the daemon binaries you want to compare. Build each revision with the repository's pinned Rust toolchain. From the candidate checkout, run the **same runner** against both binaries. The runner starts a new daemon with a disposable instance root and a scripted loopback Chat Completions endpoint for every workload and sample. No credentials or Recall assets are required for this mode.
+Use Python 3.10 or newer and build each daemon with its revision’s pinned Rust toolchain. Run these commands from the candidate checkout. Use the **same runner** for both binaries so the reports can be compared. Each workload and sample uses a separate temporary account home and a scripted loopback Chat Completions endpoint. The candidate daemon starts directly and initializes its `~/.metheus` Daemon Home. No live credentials or Recall assets are required.
 
 ```sh
 cargo build --locked -p metheus-agent-daemon
 candidate_bin="$PWD/target/debug/metheus-agent-daemon"
 candidate_rev=$(git rev-parse HEAD)
 
-# Pick a fresh path for the baseline worktree and report directory.
-git worktree add --detach /tmp/metheus-memory-baseline 36571c9
-(cd /tmp/metheus-memory-baseline && cargo build --locked -p metheus-agent-daemon)
-baseline_bin=/tmp/metheus-memory-baseline/target/debug/metheus-agent-daemon
+baseline_checkout=$(mktemp -d)
+git worktree add --detach "$baseline_checkout" 36571c9
+(cd "$baseline_checkout" && cargo build --locked -p metheus-agent-daemon)
+baseline_bin="$baseline_checkout/target/debug/metheus-agent-daemon"
 out=$(mktemp -d)
 
 python3 tools/memory-eval/evaluate.py run \
@@ -24,7 +24,7 @@ python3 tools/memory-eval/evaluate.py run \
 python3 tools/memory-eval/evaluate.py compare "$out/baseline.json" "$out/current.json"
 ```
 
-Use `--legacy-daemon-env` for the historical rolling-summary binary and `.exe` paths on Windows. If a build uses `CARGO_TARGET_DIR`, point `--daemon` at the resulting binary and keep the baseline and candidate binaries at distinct paths. Run with `--case small-text` or repeat `--case` to select workloads. `--samples` repeats each workload with a fresh database. Exit `0` means every selected check passed, exit `1` means the report contains gate failures, and exit `2` means setup or execution failed. The rolling-summary run can exit `1` and still produce the baseline report. `compare` checks the fixture and runner hashes, models, workload parameters, provider, sample count, cache condition, and prices. It prints matching runs side by side and returns the candidate's gate status. Use new output paths for every run.
+Use `--legacy-daemon-env` for the historical `36571c9` binary. It enables the predecessor layout’s initialization and token lookup inside the temporary home and uses the original model and Recall environment names. Use `.exe` paths on Windows. If you set `CARGO_TARGET_DIR`, build each revision into a distinct target directory and point `--daemon` at its binary. Run with `--case small-text` or repeat `--case` to select workloads. `--samples` repeats each workload with a fresh database. Exit `0` means every selected check passed, exit `1` means the report contains gate failures, and exit `2` means setup or execution failed. The rolling-summary run can exit `1` and still produce the baseline report. `compare` checks the fixture and runner hashes, models, workload parameters, provider, sample count, cache condition, and prices. It prints matching runs side by side and returns the candidate's gate status. Use new output paths for every run.
 
 Run the native Conversation tests alongside the replay. They cover durable source and delivery boundaries, failed work, restart, and concurrent operations in more detail than the serial evaluation workload.
 
@@ -167,7 +167,7 @@ Provider and model IDs, fixture and runner hashes, revision, Python and host pla
 
 ### Rolling-summary reference
 
-The rolling-summary reference used `36571c9` on Linux with one scripted sample per case. Provider usage, cache, and cost were unavailable on the scripted endpoint.
+The rolling-summary reference used `36571c9` on Linux with one scripted sample per case. That revision used the predecessor directory layout. Provider usage, cache, and cost were unavailable on the scripted endpoint. [Historical Bot history capture](../../docs/observational-memory-baseline.md)
 
 | Workload | Peak estimated wire input | Main / Observer / Reflector calls | Result |
 | --- | ---: | ---: | --- |

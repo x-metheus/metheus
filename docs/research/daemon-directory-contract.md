@@ -1,5 +1,7 @@
 # Metheus Daemon directory contract
 
+> **Historical research.** This note led to the layout in [ADR 0019](../agents/adr/0019-use-one-root-per-daemon-instance.md). The current startup, filesystem, and credential contracts are in [ADR 0021](../agents/adr/0021-simplify-daemon-home-and-startup.md) and the [Daemon Home specification](../specs/daemon-directory-layout.md).
+
 **Recommendation.** Give each Daemon one explicit instance root with fixed locations for operator configuration, durable data, bootstrap secrets, and disposable files. Resolve the default root from the running account’s native local application data directory. Give each instance one shared Agent Workspace, defaulting to `workspace/` with an operator-selectable external path. The Daemon resolves, initializes, and owns the instance in every launch mode. Keep the desktop’s profile and credentials on the client.
 
 The routing requirements are settled for this review. Every Bot shares its Daemon’s Agent Workspace. An operation gets its target and path from Chat text, with clarification in Chat when needed. The Chat picker is removed. Desktop-managed, independently started, and remote Daemons use the same host contract. The existing draft’s `METHEUS_AGENT_WORKSPACE` is a candidate input. The recommendation below uses a field in the instance configuration instead. [Cross-device proposal](../specs/mcp-and-cross-device-execution.md#daemon-host-and-cross-device-execution-from-chat) · [Accepted Daemon architecture](../agents/adr/0017-rig-agent-daemon.md)
