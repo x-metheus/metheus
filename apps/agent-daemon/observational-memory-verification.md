@@ -88,11 +88,40 @@ Use a daemon build that applies discovered model limits to its ModelSpec. The ro
 
 For live simulation, add the usual `--mode live`, real model ID, and Recall assets. The loopback custom provider uses no authentication. The runner translates its Responses requests for the same configured HTTPS Chat Completions upstream. Choose simulated limits within the upstream model's actual capacity. The assertion flags `--input-budget` and `--switch-input-budget` still set the independent ceilings used for request checks.
 
+## Automatic defaults
+
+The daemon chooses defaults from the selected model's usable input limit after reserving output and an input safety margin. It uses discovered limits for saved custom Providers and the model catalog when available. A legacy custom Provider can pick up advertised limits on a successful save. An unknown model with no limits still uses the conservative fallback. The selected profile changes when the model or its usable input budget changes. Each request still accounts separately for its system instructions, tools, and active Turn.
+
+| Usable input | Raw activation target | Reflection activation target | Observer cadence | Recent raw target |
+| --- | ---: | ---: | ---: | ---: |
+| Below 150,000 tokens | 16,000 | 12,000 | 20% of effective raw target | 20% of effective raw target |
+| At least 150,000 tokens | 60,000 | 12,000 | 16,000 | 20% of effective raw target |
+
+The existing model-relative clamps still apply. An explicit threshold override takes precedence. When raw activation is explicitly overridden and cadence is left unset, cadence defaults to 20% of the effective raw target.
+
+### Live screening for the expanded default
+
+The lifecycle candidate `b1a811f` was screened with `group/deepseek-v4.1-flash` against a simulated 225k window and 1,048,576-token window. The evaluator used one loopback Chat Completions proxy and a shared 38-Turn long-text fixture with four strict memory probes. The fixture explicitly referred to a simulated shipment within the Conversation. The temporary daemon simulated the window used for budget calculation. Each setting had at least one sample. Cache conditions were controlled by the gateway. `Waited` measures request preparations that waited, including preparations within tool steps. The expanded setting uses a 16k observation cadence. The 30k/40k setting uses normal relative cadence and retention.
+
+| Window | Raw / reflection | Probes | Waited | Turn p95 | Cached input | Uncached input tokens |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 225k | 16k / 12k | 4/4 | 45.0% | 27.10 s | 35.21% | 401,521 |
+| 225k | 30k / 40k | 3/4 | 17.1% | 14.99 s | 44.21% | 414,452 |
+| 225k | 60k / 12k | 4/4 | 4.9% | 15.34 s | 49.70% | 476,416 |
+| 1M | 16k / 12k | 3/4 | 42.9% | 17.79 s | 36.12% | 396,572 |
+| 1M | 30k / 40k | 4/4 | 22.5% | 15.39 s | 36.23%† | 446,583† |
+| 1M | 60k / 12k | 4/4 | 7.3% | 14.25 s | 49.29% | 475,185 |
+| 1M | 120k / 12k | 4/4 | 0.0% | 14.17 s | 65.98% | 484,473 |
+
+† One request did not have complete provider usage in the 1M 30k/40k sample. The 3/4 samples recovered the original sentence and added attribution text or quotation marks, which failed the exact-answer Recall probe. All seven rows completed all 38 Turns with zero history coverage issues.
+
+The 60k profile reduced waiting and tail latency in this workload. The 225k repeat again passed all four probes at 60k. Waiting fell from 41.9% to 4.7% and p95 from 22.01 to 21.00 seconds in that repeat. The 60k profile increased uncached input by approximately 19–22% across the two 225k comparisons. The 1M 120k sample used 52% more total input than 60k, had the same background call counts, and recorded similar tail latency. These measurements support an initial expanded profile and retaining a single cap across the tested large windows. Actual usage and latency still depend on workload, model and gateway caching. Keep both profiles in future comparisons and use the saved-Provider runner options to check what the daemon actually applies.
+
 ## Sweep one threshold at a time
 
-`--message-tokens` sets `OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS` in the launched daemon. `--reflection-tokens` sets `OMARCHY_AGENT_REFLECTION_OBSERVATION_TOKENS`. Both overrides accept positive integers. The provisional defaults are 16,000 raw-history tokens and 12,000 active-observation tokens. The daemon caps them at three quarters and one half of the model's usable input limit, respectively, after reply reserve. The hard history budget also accounts for request instructions, tools, and the live Turn. The rolling-summary baseline has no equivalents for these overrides.
+`--message-tokens` sets `OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS` in the launched daemon. `--reflection-tokens` sets `OMARCHY_AGENT_REFLECTION_OBSERVATION_TOKENS`. Both overrides accept positive integers. The daemon caps the raw and reflection targets at three quarters and one half of the model's usable input limit, respectively. The hard history budget also accounts for request instructions, tools, and the live Turn. The rolling-summary baseline has no equivalents for these overrides.
 
-`--batch-tokens` sets `OMARCHY_AGENT_OBSERVATION_BATCH_TOKENS`. Cadence defaults to 20% of the effective raw target and counts all unprepared settled sources before choosing a bounded Observer transcript. `--retain-tokens` sets `OMARCHY_AGENT_OBSERVATION_RETAIN_TOKENS`. The default minimum raw tail for normal activation is 20% of the effective raw target. Both settings are capped at that raw target. The daemon activates prepared observations at the raw target when the selected ranges leave the requested tail. Catch-up can leave a smaller tail.
+`--batch-tokens` sets `OMARCHY_AGENT_OBSERVATION_BATCH_TOKENS`. Cadence counts all unprepared settled sources before choosing a bounded Observer transcript. `--retain-tokens` sets `OMARCHY_AGENT_OBSERVATION_RETAIN_TOKENS`. The default minimum raw tail for normal activation is 20% of the effective raw target. Both settings are capped at that raw target. The daemon activates prepared observations at the raw target when the selected ranges leave the requested tail. Catch-up can leave a smaller tail.
 
 The Reflector prepares a candidate at 50% of the effective reflection target and can activate it at 100%. Its output budget depends on the model and source size, up to 4,096 output tokens. It reflects a contiguous set of observations that fits its input budget. The observation and reflection backstops each start at 120% of their activation target. Hard request pressure can trigger earlier activation and catch-up. An individual request can wait up to 15 seconds for worker progress. The same deadline applies across successive batches. The provisional allowance reflects live Observer timings of 3.15 seconds at p50 and 9.79 seconds at p95 across 162 completed calls. Other Bots can continue while the request waits. At the deadline, a complete request that fits can proceed. A request whose full context still exceeds the hard budget returns `incomplete_context` before dispatch.
 
@@ -184,7 +213,7 @@ Ten additional model-switch samples passed. Each waited once while activating ob
 
 Sweeping `--batch-tokens 12000` and `--retain-tokens 12000` independently on `large-text` produced the same call counts, peak, and final history sizes as the defaults in these samples. The 256-token reflection target reduced the final serialized observation sections from 8,575 to 1,019 bytes and added 30 Reflector calls. Neither the large-text nor the long-tool-chain samples waited for catch-up. The small-window sample waited on 13 of 21 traced preparations. These measurements leave the 16k and 12k defaults provisional.
 
-Use repeated live retention, provider-usage, cache, and cost measurements for both revisions before accepting production sizing. Record the resulting effective clamps, safety and retention gates, and the cost and latency trade-offs. The scripted comparison measures request shape and coverage with known sentinels. Real-model fact retention and provider-reported usage still need live evaluation.
+These scripted results measure request shape and coverage against known source markers. Record the effective thresholds, safety and retention checks, and the cost and latency trade-offs when revisiting the initial policy. Use repeated live samples to compare cold and warm cache conditions and to check semantic retention on the intended provider and model.
 
 ## Add a workload and rerun
 
