@@ -370,21 +370,6 @@ fn choose_reflection(
         .filter(|item| item.active && item.after >= after)
         .collect();
     let transcript_tokens = |item: &Observation| text_tokens(&item.text) + 64;
-    // Work on the oversized range itself before considering later ranges.
-    // Reflecting a later range would advance the catch-up cursor past it.
-    if let Some(deadline) = catch_up_until
-        && let Some(item) = active
-            .iter()
-            .copied()
-            .find(|item| transcript_tokens(item) > limit)
-    {
-        return Some(Work::Reflect {
-            sources: vec![item.clone()],
-            revision: snapshot.correction_revision,
-            chunk_deadline: Some(deadline),
-        });
-    }
-    let mut single = None;
     for range in active.chunk_by(|left, right| left.through == right.after) {
         let minimum = range
             .iter()
@@ -411,18 +396,22 @@ fn choose_reflection(
                 chunk_deadline: None,
             });
         }
-        if foreground && single.is_none() {
-            single = range
+        // The catch-up cursor advances through the selected work. Handle a
+        // compressible single observation here before moving to a later range.
+        if let Some(deadline) = catch_up_until
+            && let Some(item) = range
                 .iter()
                 .copied()
-                .find(|item| transcript_tokens(item) <= limit && text_tokens(&item.text) > 1);
+                .find(|item| text_tokens(&item.text) > 1)
+        {
+            return Some(Work::Reflect {
+                sources: vec![item.clone()],
+                revision: snapshot.correction_revision,
+                chunk_deadline: (transcript_tokens(item) > limit).then_some(deadline),
+            });
         }
     }
-    single.map(|item| Work::Reflect {
-        sources: vec![item.clone()],
-        revision: snapshot.correction_revision,
-        chunk_deadline: None,
-    })
+    None
 }
 
 fn choose_observation(

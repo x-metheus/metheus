@@ -835,6 +835,72 @@ async fn smaller_model_compacts_one_oversized_active_reflection_atomically() {
     daemon.stop().await;
 }
 
+#[tokio::test]
+async fn smaller_model_compacts_older_ranges_before_a_later_oversized_reflection() {
+    let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let client = http_client();
+    let daemon = start_reflection_daemon(&db, &provider, "gpt-4.1-mini", "25000").await;
+    let created = daemon.create(&client).await;
+    let bot = bot_id(&created);
+    let older = ["Alpha", "Beta", "Gamma"]
+        .map(|name| format!("{name} observation. {}", "detail ".repeat(300)));
+    let oversized = format!("First late fact. {} Last late fact.", "🗃".repeat(3475));
+    seed_history(
+        &db,
+        bot,
+        &[
+            ("Original Alpha", Some(&older[0])),
+            ("Original Beta", Some(&older[1])),
+            ("Original Gamma", Some(&older[2])),
+            ("Original late source", Some(&oversized)),
+        ],
+    );
+    put_settings(
+        &client,
+        &daemon,
+        json!({"provider":"openai", "model":MODEL, "apiKey":BOOTSTRAP_KEY}),
+        reqwest::StatusCode::OK,
+    )
+    .await;
+
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, "Read all ranges").await);
+    let prefix = next_reflection_fragment(&mut provider, &mut stream).await;
+    let input = transcript_sent_to_observer(&prefix);
+    for notes in &older {
+        assert!(input.contains(notes.trim_end()));
+    }
+    assert!(!input.contains("First late fact."));
+    let old_summary = "Alpha, Beta, and Gamma observations retained.";
+    prefix.text(old_summary).await;
+    prefix.finish().await;
+
+    let first = next_reflection_fragment(&mut provider, &mut stream).await;
+    let input = transcript_sent_to_observer(&first);
+    assert!(input.contains("First late fact."));
+    assert!(!input.contains("Last late fact."));
+    first.text("First late fact.").await;
+    first.finish().await;
+    let last = next_reflection_fragment(&mut provider, &mut stream).await;
+    let input = transcript_sent_to_observer(&last);
+    assert!(input.contains("Last late fact."));
+    let late_summary = "First late fact and last late fact retained.";
+    last.text(late_summary).await;
+    last.finish().await;
+
+    let chat = tokio::select! {
+        error = stream.expect("error") => panic!("request failed after both ranges were compacted: {error}"),
+        call = provider.next() => call,
+    };
+    chat.assert_messages(&[("user", "Read all ranges")]);
+    let system = system_prompt(&chat);
+    assert_eq!(system.matches(old_summary).count(), 1);
+    assert_eq!(system.matches(late_summary).count(), 1);
+    chat_reply(chat, &mut stream, "All ranges retained").await;
+    daemon.stop().await;
+}
+
 async fn next_reflection_fragment(
     provider: &mut Provider,
     stream: &mut ReplyStream,
