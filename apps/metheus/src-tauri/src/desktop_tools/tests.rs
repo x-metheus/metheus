@@ -8,7 +8,6 @@ use super::*;
 
 fn listen(address: SocketAddr) -> TcpListener {
     let socket = TcpSocket::new_v4().unwrap();
-    socket.set_reuseaddr(true).unwrap();
     socket.bind(address).unwrap();
     socket.listen(8).unwrap()
 }
@@ -145,17 +144,16 @@ async fn local_channel_never_sends_a_bearer_to_a_replacement_with_the_wrong_id()
             report_health(&listener, fixture.instance_id),
         );
         assert!(verified.is_ok());
-        drop(listener);
 
-        let replacement = listen(address);
+        // Serve the replacement identity at the same address without releasing the port.
         let client = client().unwrap();
         let approval = Arc::default();
         let (channel, ()) = tokio::join!(
             Peer::connect(&client, &fixture.local, &fixture.connection, &approval),
-            report_health(&replacement, Uuid::nil()),
+            report_health(&listener, Uuid::nil()),
         );
         assert!(channel.is_err());
-        assert_no_pending_connections(replacement);
+        assert_no_pending_connections(listener);
     })
     .await
     .expect("the loopback fixture should finish without a timeout");
@@ -169,9 +167,7 @@ async fn local_submissions_never_send_a_bearer_to_a_replacement_with_the_wrong_i
         let fixture = Fixture::new(address);
         let (peer, _events, _socket) =
             open_channel(&fixture, &listener, &client().unwrap(), &Arc::default()).await;
-        drop(listener);
 
-        let replacement = listen(address);
         let id = Uuid::new_v4();
         let ((approved, submitted), ()) = tokio::join!(
             async {
@@ -182,12 +178,12 @@ async fn local_submissions_never_send_a_bearer_to_a_replacement_with_the_wrong_i
             },
             async {
                 for _ in 0..3 {
-                    report_health(&replacement, Uuid::nil()).await;
+                    report_health(&listener, Uuid::nil()).await;
                 }
             }
         );
         assert!(!approved && !submitted);
-        assert_no_pending_connections(replacement);
+        assert_no_pending_connections(listener);
     })
     .await
     .expect("the loopback fixture should finish without a timeout");
