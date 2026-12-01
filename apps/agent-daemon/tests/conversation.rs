@@ -967,7 +967,13 @@ async fn a_disconnected_stream_keeps_its_turn_and_accepts_an_overlap() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let daemon = Daemon::start(&directory.path().join("conversation/.metheus/metheus.sqlite3"), &provider).await;
+    let daemon = Daemon::start(
+        &directory
+            .path()
+            .join("conversation/.metheus/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Keep working.").await);

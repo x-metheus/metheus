@@ -582,7 +582,11 @@ async fn scheduled_tasks_validate_zone_edit_and_cancel_in_chat_and_protocol() {
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
-    let daemon = Daemon::start(&directory.path().join("plans/.metheus/metheus.sqlite3"), &provider).await;
+    let daemon = Daemon::start(
+        &directory.path().join("plans/.metheus/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let request = "Run the parcel check in the future.";
