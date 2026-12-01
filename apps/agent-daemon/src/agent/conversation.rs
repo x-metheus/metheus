@@ -9,7 +9,7 @@ use rig_harness::prelude::*;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-use super::observational_memory::ObservationalHistory;
+use super::memory::{IncompleteContext, LiveSources};
 use super::recovery::{DeliveredReports, Journal};
 use super::scheduled_tasks::{self, Alarm};
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
@@ -18,13 +18,16 @@ use crate::desktop_tools::DesktopSource;
 use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
 use crate::store::{
-    Admission, History, RestoredConversation, Role, SubagentRetry, ToolRetry,
-    scheduled_tasks::Plan, work::Settlement,
+    Admission, History, RestoredConversation, SubagentRetry, ToolRetry,
+    scheduled_tasks::{Plan, Run, Stage, events::Event as TriggerEvent},
+    work::Settlement,
 };
 
-const DELEGATION_GUIDANCE: &str = "\n\nWhen you delegate independent work, acknowledge what is \
-    underway and end your turn so you can respond to new messages. Share relevant results as \
-    reports arrive, using earlier reports when they help answer the request.";
+const TASK_DESCRIPTION: &str = "Delegate substantial, separable work or work the user asks to \
+    delegate. The Subagent has a separate Conversation. Give it a self-contained brief and avoid \
+    overlapping edits. Returns an agent ID immediately. Use message for follow-ups and wait only \
+    if blocked on a report. Otherwise acknowledge the background work and end your turn. Use \
+    the reports as they arrive to answer the user.";
 
 pub(crate) enum AgentCommand {
     DeleteBot {
@@ -42,8 +45,13 @@ pub(crate) enum AgentCommand {
         task: Uuid,
         run: Option<Uuid>,
     },
+    ScheduledEvents {
+        events: Vec<TriggerEvent>,
+        observed: oneshot::Sender<()>,
+    },
     RetryTool(Box<ToolRetry>),
     RetrySubagent(Box<SubagentRetry>),
+    RetryPrecheck(Box<Run>),
     ReplyCommitted {
         bot: Uuid,
         entry: Option<MessageId>,
@@ -66,11 +74,14 @@ impl AgentCommand {
             Self::DeleteBot { bot, .. } | Self::ReplyCommitted { bot, .. } => *bot,
             Self::Message(request) => request.bot,
             Self::Recover(source) => source.bot,
-            Self::ArmScheduled { .. } | Self::DisarmScheduled { .. } => {
+            Self::ArmScheduled { .. }
+            | Self::DisarmScheduled { .. }
+            | Self::ScheduledEvents { .. } => {
                 unreachable!("schedule controls are applied immediately")
             }
             Self::RetryTool(retry) => retry.bot,
             Self::RetrySubagent(retry) => retry.bot,
+            Self::RetryPrecheck(run) => run.bot,
         }
     }
 }
@@ -154,7 +165,12 @@ pub(crate) struct TurnDelivery {
     streams: Vec<ReplySink>,
     messages: Vec<DeliveredUser>,
     started: usize,
-    source: Option<(EffectId, UserMessageSource, ModelUserInput, Option<DesktopSource>)>,
+    source: Option<(
+        EffectId,
+        UserMessageSource,
+        ModelUserInput,
+        Option<DesktopSource>,
+    )>,
 }
 
 impl TurnDelivery {
@@ -188,9 +204,7 @@ pub(super) fn add(
         .iter_mut(world)
         .find(|tool| tool.0.name.as_str() == TASK)
     {
-        Arc::make_mut(&mut task.0)
-            .description
-            .push_str(DELEGATION_GUIDANCE);
+        Arc::make_mut(&mut task.0).description = TASK_DESCRIPTION.into();
     }
     app.insert_resource(Conversations {
         roots: HashMap::new(),
@@ -233,7 +247,7 @@ fn delete_bot(
         // Rig's linked entities own Subagents, Inbox entries, and cancellable calls.
         world.despawn(root);
     }
-    scheduled_tasks::discard_alarms(world, bot);
+    scheduled_tasks::discard_bot(world, bot);
     super::tool_progress::discard_bot(world, bot);
     world.resource_mut::<Journal>().discard_bot(bot);
     Ok(true)
@@ -241,6 +255,7 @@ fn delete_bot(
 
 fn deliver(world: &mut World) {
     let mut stopped = Vec::new();
+    let mut event_batches = Vec::new();
     let mut first = HashSet::new();
     world.resource_scope(|world, mut conversations: Mut<Conversations>| {
         let mut deleted = HashSet::new();
@@ -265,6 +280,9 @@ fn deliver(world: &mut World) {
                     scheduled_tasks::remove_alarm(world, task);
                     stopped.extend(run);
                 }
+                AgentCommand::ScheduledEvents { events, observed } => {
+                    event_batches.push((events, observed));
+                }
                 command => conversations.deferred.push_back(command),
             }
         }
@@ -283,7 +301,8 @@ fn deliver(world: &mut World) {
             let request = match command {
                 AgentCommand::DeleteBot { .. }
                 | AgentCommand::ArmScheduled { .. }
-                | AgentCommand::DisarmScheduled { .. } => {
+                | AgentCommand::DisarmScheduled { .. }
+                | AgentCommand::ScheduledEvents { .. } => {
                     unreachable!("applied before Inbox delivery")
                 }
                 AgentCommand::Message(request) => {
@@ -355,6 +374,10 @@ fn deliver(world: &mut World) {
                     super::tool_progress::dispatch(world, *retry, root);
                     continue;
                 }
+                AgentCommand::RetryPrecheck(run) => {
+                    conversations.start_scheduled(world, *run, &mut first);
+                    continue;
+                }
                 AgentCommand::RetrySubagent(retry) => {
                     let SubagentRetry {
                         bot,
@@ -376,7 +399,7 @@ fn deliver(world: &mut World) {
                     if let Some(&agent) = conversations.roots.get(&bot) {
                         let mut root = world.entity_mut(agent);
                         if let Some(entry) = entry {
-                            root.get_mut::<ObservationalHistory>()
+                            root.get_mut::<LiveSources>()
                                 .expect("a Bot root has its committed history mapping")
                                 .committed(entry, message_id);
                         }
@@ -437,6 +460,21 @@ fn deliver(world: &mut World) {
         world.flush();
     }
     world.resource_scope(|world, mut conversations: Mut<Conversations>| {
+        for (events, observed) in event_batches {
+            for event in events {
+                let history = conversations.scheduled_history(event.registration.bot);
+                match scheduled_tasks::admit_event(&conversations.outgoing, event, history) {
+                    Ok(Some(run)) => conversations.start_scheduled(world, run, &mut first),
+                    Ok(None) => {}
+                    Err(_) => {
+                        world.write_message(rig_harness::AppExit::error());
+                        return;
+                    }
+                }
+            }
+            let _ = observed.send(());
+        }
+        conversations.complete_prechecks(world, &mut first);
         conversations.start_due(world, &mut first);
     });
 }
@@ -463,21 +501,7 @@ impl Conversations {
             }
             return agent;
         }
-        let restored = history.expect("admission restores the Conversation for a new root");
-        let mut history = restored.conversation;
-        let mut observation =
-            ObservationalHistory::new(restored.observation.map(|observation| *observation));
-        let mut conversation = Conversation::default();
-        conversation.extend(history.messages.iter_mut().map(|message| {
-            let text = std::mem::take(&mut message.text);
-            match message.role {
-                Role::User => Message::user(text),
-                Role::Assistant => Message::assistant(text),
-            }
-        }));
-        for (entry, original) in conversation.entries().zip(history.messages) {
-            observation.committed(entry.id, original.id);
-        }
+        let profile = history.expect("admission restores the profile for a new root").bot;
         let tools = world.resource::<ConversationTools>();
         let tools = ToolAccess::only(tools.shared.iter().chain(&tools.root_only).copied());
         let choice = ModelChoice(model.spec.reference());
@@ -488,11 +512,11 @@ impl Conversations {
             world,
             (
                 AgentId(bot.to_string()),
-                Name::new(history.bot.name),
-                duties::system_prompt(history.bot.duties.as_deref()),
+                Name::new(profile.name),
+                duties::system_prompt(profile.duties.as_deref()),
                 BotAgent(bot),
-                conversation,
-                observation,
+                Conversation::default(),
+                LiveSources::default(),
                 model,
                 choice,
                 tools,
@@ -507,6 +531,54 @@ impl Conversations {
         agent
     }
 
+    fn start_scheduled(&mut self, world: &mut World, run: Run, first: &mut HashSet<Uuid>) {
+        let Run {
+            id,
+            bot,
+            task,
+            stage,
+        } = run;
+        match stage {
+            Stage::Precheck(definition) => scheduled_tasks::check(world, id, bot, task, definition),
+            Stage::Action(action) => {
+                if let Some(model) = action.model {
+                    let root = self.root(world, bot, action.history, model.clone(), first);
+                    scheduled_tasks::spawn(world, root, id, task, action.finding, model);
+                } else {
+                    scheduled_tasks::failed(
+                        world,
+                        id,
+                        task,
+                        action.finding,
+                        "No model provider is configured on the Agent Daemon.",
+                    );
+                }
+            }
+        }
+    }
+
+    fn complete_prechecks(&mut self, world: &mut World, first: &mut HashSet<Uuid>) {
+        for (bot, id, observation) in scheduled_tasks::completed_checks(world) {
+            let history = self.scheduled_history(bot);
+            match scheduled_tasks::complete(&self.outgoing, id, observation, history) {
+                Ok(Some(run)) => self.start_scheduled(world, run, first),
+                Ok(None) => {}
+                Err(_) => {
+                    world.write_message(rig_harness::AppExit::error());
+                    return;
+                }
+            }
+        }
+    }
+
+    fn scheduled_history(&self, bot: Uuid) -> History {
+        if self.roots.contains_key(&bot) {
+            History::Live
+        } else {
+            History::Restore
+        }
+    }
+
     fn start_due(&mut self, world: &mut World, first: &mut HashSet<Uuid>) {
         let mut alarms = world.query_filtered::<Entity, (With<Alarm>, With<Due>)>();
         let due: Vec<_> = alarms.iter(world).collect();
@@ -516,25 +588,9 @@ impl Conversations {
                 .take::<Alarm>()
                 .expect("due alarm is present");
             world.despawn(entity);
-            let history = if self.roots.contains_key(&alarm.bot) {
-                History::Live
-            } else {
-                History::Restore
-            };
+            let history = self.scheduled_history(alarm.bot);
             match scheduled_tasks::admit(&self.outgoing, &alarm, history) {
-                Ok(Some(run)) => {
-                    if let Some(model) = run.model {
-                        let root = self.root(world, alarm.bot, run.history, model.clone(), first);
-                        scheduled_tasks::spawn(world, root, run.id, run.plan, model);
-                    } else {
-                        scheduled_tasks::failed(
-                            world,
-                            run.id,
-                            run.plan,
-                            "No model provider is configured on the Agent Daemon.",
-                        );
-                    }
-                }
+                Ok(Some(run)) => self.start_scheduled(world, run, first),
                 Ok(None) => {}
                 Err(_) => {
                     world.write_message(rig_harness::AppExit::error());
@@ -576,7 +632,7 @@ fn on_delivery(
     commands.queue(move |world: &mut World| {
         let stream = world.entity_mut(entity).take::<ReplySink>();
         let desktop = world.get::<DesktopSource>(entity).copied();
-        if let Some(mut observation) = world.get_mut::<ObservationalHistory>(agent) {
+        if let Some(mut observation) = world.get_mut::<LiveSources>(agent) {
             observation.committed(entry, source.message_id);
         }
         let conversation = world
@@ -703,13 +759,14 @@ fn on_settled(
     added: On<Add<Settled>>,
     settled: Query<&ForAgent, ReplySettlement>,
     mut deliveries: Query<&mut TurnDelivery>,
-    mut roots: Query<&mut Conversation, With<BotAgent>>,
+    mut roots: Query<(&mut Conversation, &mut LiveSources), With<BotAgent>>,
+    incomplete: Query<&IncompleteContext>,
     mut conversations: ResMut<Conversations>,
 ) {
     let Ok(&ForAgent(agent)) = settled.get(added.entity) else {
         return;
     };
-    let Ok(mut conversation) = roots.get_mut(agent) else {
+    let Ok((mut conversation, mut sources)) = roots.get_mut(agent) else {
         return;
     };
     let mut started = Vec::new();
@@ -719,9 +776,14 @@ fn on_settled(
                 .iter()
                 .map(|user| user.source.message_id),
         );
-        // Keep committed inputs after Rig recalls failed text, and retire attachment payloads
-        // before a subsequent Turn can reuse this Conversation.
+        let context_refused = incomplete.get(added.entity).is_ok();
+        // Keep durable input identity across settlement. Context refusals must
+        // never feed the failed live entry into a later, independent Turn.
         for user in delivery.messages.drain(..) {
+            if context_refused {
+                sources.retire([user.id]);
+                continue;
+            }
             let range = match conversation.index_of(user.id) {
                 Some(index) if user.had_attachments => index..index + 1,
                 Some(_) => continue,
@@ -733,7 +795,7 @@ fn on_settled(
                     index..index
                 }
             };
-            conversation.restore(range, [user.original], Author::plugin("omarchy-daemon"));
+            conversation.restore(range, [user.original], Author::plugin("metheus-daemon"));
         }
     }
     conversations.settled.push((added.entity, started));
@@ -800,6 +862,7 @@ fn finish_turns(world: &mut World) {
             } else {
                 None
             };
+
             let mut settled = world.entity_mut(settled);
             let answer = match settled.get::<TurnOutcome>() {
                 Some(TurnOutcome::Answered(Message::Assistant(message))) => {
@@ -808,6 +871,7 @@ fn finish_turns(world: &mut World) {
                 }
                 _ => None,
             };
+            let incomplete_context = settled.get::<IncompleteContext>().copied();
             let duties = settled.take::<DutyTurn>().and_then(|turn| turn.replacement);
             let mut streams = settled
                 .take::<TurnDelivery>()
@@ -827,6 +891,7 @@ fn finish_turns(world: &mut World) {
                 let _ = conversations.outgoing.send(ConversationCommand::Settled {
                     bot,
                     answer,
+                    incomplete_context,
                     reply,
                     duties,
                     work: Settlement {

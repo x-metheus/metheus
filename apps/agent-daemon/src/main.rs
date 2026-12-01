@@ -4,14 +4,18 @@ mod approvals;
 mod attachments;
 mod desktop_tools;
 mod duties;
+mod file_changes;
 mod host_tools;
 mod logging;
 mod mcp;
+mod precheck;
 mod recall;
 mod recall_assets;
 mod settings;
 mod store;
 mod user_memory;
+mod web_search;
+mod workspace_path;
 
 use std::env;
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -153,11 +157,13 @@ fn serve(root: Root) -> Result<AppExit> {
     app.insert_resource(recall.clone());
     recall::register(&mut app);
     mcp::register(&mut app, mcp.clone());
+    web_search::register(&mut app, &root, instance.config.web_search, &store)?;
     let desktops = desktop_tools::Desktops::new(store.clone());
     let workspace = instance
         .config
         .host_tools_enabled
         .then_some(host_tools::WorkspaceRoot(instance.workspace));
+    let watched_workspace = workspace.as_ref().map(|root| root.0.clone());
     host_tools::register(&mut app, workspace);
     agent::host_approval::install(&mut app, instance.id);
     desktop_tools::install(&mut app, desktops.clone());
@@ -170,14 +176,17 @@ fn serve(root: Root) -> Result<AppExit> {
         recall.clone(),
         desktops.clone(),
     )
-    .layer(axum::Extension(mcp));
+    .layer(axum::Extension(mcp.clone()));
+    let wake = app.world().resource::<Wake>().clone();
+    let subscriptions = runtime.spawn(mcp::resources::watch(mcp, turns.clone(), wake.clone()));
     let conversation_loop = runtime.spawn(api::run_conversations(
         store,
         turns,
-        app.world().resource::<Wake>().clone(),
+        wake,
         commands,
         recall,
         desktops,
+        watched_workspace,
     ));
     tracing::info!(port = address.port(), "Agent Daemon ready");
     let http = runtime.spawn(async move {
@@ -191,6 +200,7 @@ fn serve(root: Root) -> Result<AppExit> {
     println!("LISTENING http://{address}");
     let exit = app.run();
     http.abort();
+    subscriptions.abort();
     conversation_loop.abort();
     tracing::info!(?exit, "Agent Daemon exit");
     Ok(exit)

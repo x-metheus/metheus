@@ -5,6 +5,7 @@ mod attachments;
 mod desktop_tools;
 mod logging;
 mod mcp_oauth_callback;
+mod notifications;
 
 #[cfg(target_os = "linux")]
 use gio::prelude::*;
@@ -412,6 +413,7 @@ fn main() {
     let application = builder
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .manage(desktop_tools::DesktopTools::default())
         .manage(mcp_oauth_callback::McpOauthCallbacks::default())
@@ -433,6 +435,7 @@ fn main() {
             mcp_oauth_callback::prepare_mcp_oauth_callback,
             mcp_oauth_callback::receive_mcp_oauth_callback,
             mcp_oauth_callback::cancel_mcp_oauth_callback,
+            notifications::show_device_notification,
         ])
         .setup(move |app| {
             let daemon = LocalDaemon::new(

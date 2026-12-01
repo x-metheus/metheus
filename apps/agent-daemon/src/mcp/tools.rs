@@ -16,8 +16,12 @@ use tokio::task::AbortHandle;
 use uuid::Uuid;
 
 use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageSource};
+use crate::agent::execution_permissions::{
+    ExecutionScope, ExecutionScopes, PermissionMode, READ_ONLY_REFUSAL,
+};
+use crate::agent::host_approval::RetryBot;
 use crate::agent::tool_progress::owning_bot;
-use crate::approvals::{self, Check, Event, Proposal, ReviewArguments};
+use crate::approvals::{self, Check, Event, Proposal, ReviewArguments, Source};
 use crate::store::mcp::{Dispatch, current_scope};
 use crate::store::{ToolDestination, ToolInput, ToolProgress, ToolRetry, ToolStatus};
 
@@ -28,14 +32,10 @@ use super::{
 };
 
 pub(crate) const CALL: &str = "mcp_call";
-const LIST: &str = "mcp_list";
+pub(crate) const LIST: &str = "mcp_list";
 
 impl Registry {
-    async fn catalog(
-        &self,
-        args: ListArgs,
-        source: Option<UserMessageSource>,
-    ) -> Result<Value, Failure> {
+    async fn catalog(&self, args: ListArgs, source: Option<Source>) -> Result<Value, Failure> {
         if let Some(app) = args.app {
             let app = app_id(&app)?;
             let entry = self
@@ -148,7 +148,7 @@ impl Registry {
         }
         let (entry, _, credential) = self.discover(&entry).await?.ok_or(CHANGED)?;
         let tool = select_tool(&entry, &call.args.tool)?;
-        let is_read = self.is_read(&entry.configuration.endpoint, tool);
+        let is_read = self.check_execution(call.execution, &entry, tool)?;
         let permission = entry.configuration.permission;
         if permission == Permission::Blocked {
             return Err(Failure("This app is Blocked in Connect Apps."));
@@ -198,7 +198,10 @@ impl Registry {
                     target,
                     tool: tool.name.clone(),
                     operation,
-                    arguments: ReviewArguments::Mcp { arguments, description },
+                    arguments: ReviewArguments::Mcp {
+                        arguments,
+                        description,
+                    },
                 };
                 Some(
                     approvals::authorize(self.store(), proposal, check.clone())
@@ -233,6 +236,19 @@ impl Registry {
         })
     }
 
+    fn check_execution(
+        &self,
+        execution: Option<ExecutionScope>,
+        entry: &Entry,
+        tool: &Definition,
+    ) -> Result<bool, Failure> {
+        let is_read = self.is_read(&entry.configuration.endpoint, tool);
+        if !is_read && execution.is_some_and(|scope| scope.mode == PermissionMode::ReadOnly) {
+            return Err(Failure(READ_ONLY_REFUSAL));
+        }
+        Ok(is_read)
+    }
+
     async fn dispatch(
         &self,
         call: Call,
@@ -259,6 +275,7 @@ impl Registry {
             if select_tool(&current, &tool.name)? != &tool {
                 return Err(CHANGED);
             }
+            self.check_execution(call.execution, &current, &tool)?;
             let session = session.ok_or(UNAVAILABLE)?;
             let event = retry.clone().unwrap_or_else(|| ToolProgress {
                 id: Uuid::new_v4(),
@@ -281,9 +298,10 @@ impl Registry {
             let input = ToolInput {
                 function: call.function,
                 destination: ToolDestination::Mcp(binding),
-                source: call.source.map(|source| source.message_id),
+                source: call.source.map(|source| source.message().message_id),
                 recall_through: None,
                 may_change_external_state: !is_read,
+                execution: call.execution,
             };
             match self
                 .store()
@@ -426,15 +444,19 @@ impl Registry {
                 .await;
             return;
         };
-        let source = input
-            .source
-            .map(|message_id| UserMessageSource { bot, message_id });
+        let source = match input.execution {
+            Some(scope) if scope.autonomous => scope.approval_source(bot),
+            _ => input
+                .source
+                .map(|message_id| Source::User(UserMessageSource { bot, message_id })),
+        };
         let call = Call {
             bot,
             source,
             function: input.function,
             args,
             binding: Some(binding),
+            execution: input.execution,
         };
         let _ = self.execute(call, Some(event)).await;
     }
@@ -537,10 +559,11 @@ struct Authorized {
 
 struct Call {
     bot: Uuid,
-    source: Option<UserMessageSource>,
+    source: Option<Source>,
     function: ToolFunction,
     args: CallArgs,
     binding: Option<Binding>,
+    execution: Option<ExecutionScope>,
 }
 
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -604,14 +627,17 @@ fn omit_unconfigured_tools(
 fn list_called(
     called: On<ToolCalled<ListArgs>>,
     registry: Res<Registry>,
-    sources: Query<&UserMessageSource>,
-    runtime: Res<TokioRuntime>,
-    wake: Res<Wake>,
+    owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
+    context: Query<(Option<&UserMessageSource>, Option<&RetryBot>)>,
+    scopes: ExecutionScopes,
+    (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
     let registry = registry.clone();
     let args = called.args.clone();
-    let source = sources.get(called.call).ok().copied();
+    let (source, retry) = context.get(called.call).unwrap_or_default();
+    let bot = owning_bot(called.agent, &owners).or_else(|| retry.map(|retry| retry.0));
+    let source = bot.and_then(|bot| scopes.approval_source(called.call, called.agent, bot, source));
     let work = runtime
         .0
         .spawn(async move { registry.catalog(args, source).await });
@@ -627,8 +653,8 @@ fn call_called(
     registry: Res<Registry>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     sources: Query<&UserMessageSource>,
-    runtime: Res<TokioRuntime>,
-    wake: Res<Wake>,
+    scopes: ExecutionScopes,
+    (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
     let Some(bot) = owning_bot(called.agent, &agents) else {
@@ -639,10 +665,16 @@ fn call_called(
     };
     let call = Call {
         bot,
-        source: sources.get(called.call).ok().copied(),
+        source: scopes.approval_source(
+            called.call,
+            called.agent,
+            bot,
+            sources.get(called.call).ok(),
+        ),
         function: called.tool_call.function.clone(),
         args: called.args.clone(),
         binding: None,
+        execution: scopes.for_call(called.call, called.agent),
     };
     let registry = registry.clone();
     let work = runtime
@@ -676,5 +708,102 @@ pub(super) fn answer(
                     .with_model_feedback(failure.0),
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use metheus_daemon_instance::McpReadTool;
+
+    use super::*;
+    use crate::mcp::{Configuration, Metadata};
+    use crate::store::Store;
+
+    #[test]
+    fn read_only_mcp_calls_require_the_exact_current_verified_definition() {
+        let database = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(database.path(), &[0; 32]).unwrap();
+        let endpoint = "https://example.org/mcp";
+        let verified = Definition {
+            name: "read_record".to_owned(),
+            description: None,
+            input_schema: json!({"type":"object"}),
+        };
+        let registry = Registry::new(
+            store,
+            vec![McpReadTool {
+                endpoint: endpoint.to_owned(),
+                name: verified.name.clone(),
+                input_schema: verified.input_schema.to_string(),
+            }],
+            Default::default(),
+            12345,
+        )
+        .unwrap();
+        let mut entry = Entry {
+            binding: Binding {
+                connection: Uuid::new_v4(),
+                connection_revision: 1,
+            },
+            revision: 1,
+            configuration: Configuration {
+                name: "Test service".to_owned(),
+                description: String::new(),
+                endpoint: endpoint.to_owned(),
+                account: None,
+                identity: None,
+                official_app: None,
+                authentication: Authentication::None,
+                permission: Permission::AlwaysAllow,
+            },
+            metadata: Metadata::new(Authentication::None, false),
+            has_credential: false,
+        };
+        let read_only = ExecutionScope {
+            task: Uuid::new_v4(),
+            run: Uuid::new_v4(),
+            mode: PermissionMode::ReadOnly,
+            request: None,
+            autonomous: false,
+            reporting_mode: Default::default(),
+        };
+        assert!(
+            registry
+                .check_execution(Some(read_only), &entry, &verified)
+                .unwrap()
+        );
+        for unverified in [
+            Definition {
+                name: "send_message".to_owned(),
+                ..verified.clone()
+            },
+            Definition {
+                input_schema: json!({"type":"object", "properties":{"notify":{"type":"boolean"}}}),
+                ..verified.clone()
+            },
+        ] {
+            assert_eq!(
+                registry
+                    .check_execution(Some(read_only), &entry, &unverified)
+                    .unwrap_err()
+                    .0,
+                READ_ONLY_REFUSAL
+            );
+            let normal = ExecutionScope {
+                mode: PermissionMode::Normal,
+                ..read_only
+            };
+            assert!(
+                !registry
+                    .check_execution(Some(normal), &entry, &unverified)
+                    .unwrap()
+            );
+        }
+        entry.configuration.endpoint = "https://other.example.org/mcp".to_owned();
+        assert!(
+            registry
+                .check_execution(Some(read_only), &entry, &verified)
+                .is_err()
+        );
     }
 }

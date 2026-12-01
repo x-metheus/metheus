@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BotIcon, CircleAlertIcon, ClockIcon, EllipsisIcon, MessageSquareIcon, PencilIcon, PlusIcon, RefreshCwIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -7,18 +7,20 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
-import { agentDaemon, type AgentBot } from "../lib/agentDaemon.ts";
-import { createConversationFeed, type ConversationFeed } from "../lib/conversationSession.ts";
+import { Switch } from "@/components/ui/switch";
+import { agentDaemon, followMessageHistory, type AgentBot, type BotUpdate } from "../lib/agentDaemon.ts";
+import { conversationFeed, receiveSharedMessage, type ConversationFeed } from "../lib/conversationSession.ts";
+import { syncConversations } from "../lib/conversationSync.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
-import type { LocalAgentDaemon } from "../lib/shell.ts";
+import { getShell, type LocalAgentDaemon } from "../lib/shell.ts";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
 import { ScheduledTasks, scheduledTasksKey } from "./ScheduledTasks.tsx";
-import { SettingsContent, SettingsHeading, settingsHref, useSettingsRoute } from "./settings/Settings.tsx";
+import { SettingsDialog, useSettingsDialog } from "./settings/Settings.tsx";
 
 export function AgentDesktop({ daemon, paired, baseUrl }: {
   daemon: LocalAgentDaemon;
@@ -31,7 +33,7 @@ export function AgentDesktop({ daemon, paired, baseUrl }: {
     : <AddService local={local} />;
 }
 
-type BotAction = { kind: "create" } | { kind: "rename" | "delete"; bot: AgentBot };
+type BotAction = { kind: "create" } | { kind: "edit" | "delete"; bot: AgentBot };
 
 function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemonController }) {
   const queryClient = useQueryClient();
@@ -40,8 +42,9 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
   const [selected, setSelected] = useState(() => {
     try { return localStorage.getItem(selectedKey) ?? ""; } catch { return ""; }
   });
-  const settingsRoute = useSettingsRoute();
-  const settingsOpen = settingsRoute !== null;
+  const settings = useSettingsDialog();
+  const settingsButton = useRef<HTMLButtonElement>(null);
+  const sidebarButton = useRef<HTMLButtonElement>(null);
   const [tasksOpen, setTasksOpen] = useState(false);
   const tasksButton = useRef<HTMLButtonElement>(null);
   const refreshTasks = useCallback((botId: string) => {
@@ -50,15 +53,27 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
   const [action, setAction] = useState<BotAction>();
   const feeds = useRef(new Map<string, ConversationFeed>());
   const bot = bots.data?.find(candidate => candidate.id === selected) ?? bots.data?.[0];
-  let feed = bot && feeds.current.get(bot.id);
-  if (bot && !feed) {
-    feed = createConversationFeed();
-    feeds.current.set(bot.id, feed);
-  }
+  const feed = bot && conversationFeed(feeds.current, bot.id);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void syncConversations(
+      (cursor, signal, receive) => followMessageHistory(baseUrl, cursor, signal, receive),
+      controller.signal,
+      {
+        receive: ({ data }) => receiveSharedMessage(feeds.current, data),
+        notify: ({ botName, kind }) => {
+          void getShell().notifications.show({ botName, kind }).catch(() => {
+            console.warn("Could not show a Device Notification.");
+          });
+        },
+      },
+    );
+    return () => controller.abort();
+  }, [baseUrl]);
 
   function select(id: string) {
     setSelected(id);
-    if (settingsOpen) window.location.hash = "";
     try { localStorage.setItem(selectedKey, id); } catch { /* Selection is still available this session. */ }
   }
 
@@ -71,12 +86,12 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
   const create = () => setAction({ kind: "create" });
 
   return <SidebarProvider className="h-dvh overflow-hidden">
-    <AgentBotNav bots={bots.data ?? []} selected={settingsOpen ? undefined : bot?.id} select={select} baseUrl={baseUrl}
-      settingsOpen={settingsOpen} create={create} />
+    <AgentBotNav bots={bots.data ?? []} selected={bot?.id} select={select} baseUrl={baseUrl}
+      settingsButton={settingsButton} settingsOpen={settings.open} showSettings={settings.show} create={create} />
     <SidebarInset className="min-w-0 overflow-hidden">
       <header className="flex min-h-16 shrink-0 items-center gap-3 border-b px-4 sm:px-6">
-        <SidebarTrigger />
-        {settingsRoute ? <SettingsHeading route={settingsRoute} /> : bot ? <>
+        <SidebarTrigger ref={sidebarButton} />
+        {bot ? <>
           <h1 className="min-w-0 flex-1 truncate text-base font-semibold" title={bot.name}>{bot.name}</h1>
           <Button ref={tasksButton} variant="ghost" size="icon" aria-label="Scheduled Tasks" title="Scheduled Tasks"
             aria-expanded={tasksOpen} aria-controls={tasksOpen ? "scheduled-tasks" : undefined}
@@ -87,7 +102,7 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuGroup>
-                <DropdownMenuItem onClick={() => setAction({ kind: "rename", bot })}><PencilIcon /> Rename</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setAction({ kind: "edit", bot })}><PencilIcon /> Edit Bot</DropdownMenuItem>
               </DropdownMenuGroup>
               <DropdownMenuSeparator />
               <DropdownMenuGroup>
@@ -97,8 +112,7 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
           </DropdownMenu>
         </> : <h1 className="text-base font-semibold">Bots</h1>}
       </header>
-      {/* Settings shares the main area with the mounted Conversation and its live event stream. */}
-      <div hidden={settingsOpen} className="min-h-0 flex-1 not-[hidden]:flex">
+      <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1">
         {bot && feed ? <AgentConversationView key={bot.id} bot={bot} feed={feed} onMissing={forget} onScheduledTasksChanged={refreshTasks} /> :
           <div className="grid h-full place-items-center overflow-auto p-4">
@@ -115,19 +129,21 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
               </Empty>}
           </div>}
         </div>
-        {bot && tasksOpen && !settingsOpen && <ScheduledTasks key={bot.id} baseUrl={baseUrl} botId={bot.id} close={() => {
+        {bot && tasksOpen && <ScheduledTasks key={bot.id} baseUrl={baseUrl} botId={bot.id} close={() => {
           setTasksOpen(false);
           tasksButton.current?.focus();
         }} />}
       </div>
-      {settingsRoute && <SettingsContent route={settingsRoute} baseUrl={baseUrl} local={local} />}
     </SidebarInset>
-    {action && <BotDialog action={action} close={() => setAction(undefined)} submit={async name => {
+    <SettingsDialog baseUrl={baseUrl} local={local} settings={settings} returnFocus={() =>
+      settingsButton.current?.getClientRects().length ? settingsButton.current : sidebarButton.current
+    } />
+    {action && <BotDialog action={action} close={() => setAction(undefined)} submit={async (name, update) => {
       if (action.kind === "delete") {
         await agentDaemon.remove(action.bot.id);
         forget(action.bot.id);
       } else {
-        const changed = action.kind === "create" ? await agentDaemon.create(name) : await agentDaemon.rename(action.bot.id, name);
+        const changed = action.kind === "create" ? await agentDaemon.create(name) : await agentDaemon.updateBot(action.bot.id, update);
         await queryClient.cancelQueries({ queryKey: ["agent-bots", baseUrl] });
         queryClient.setQueryData<AgentBot[]>(["agent-bots", baseUrl], current => action.kind === "create"
           ? [...(current ?? []), changed]
@@ -140,9 +156,9 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
   </SidebarProvider>;
 }
 
-function AgentBotNav({ bots, selected, select, create, settingsOpen, baseUrl }: {
+function AgentBotNav({ bots, selected, select, create, settingsButton, settingsOpen, showSettings, baseUrl }: {
   bots: AgentBot[]; selected: string | undefined; select: (id: string) => void; create: () => void;
-  settingsOpen: boolean; baseUrl: string;
+  settingsButton: RefObject<HTMLButtonElement | null>; settingsOpen: boolean; showSettings: () => void; baseUrl: string;
 }) {
   const { setOpenMobile } = useSidebar();
   function navigate(action: () => void) {
@@ -185,8 +201,8 @@ function AgentBotNav({ bots, selected, select, create, settingsOpen, baseUrl }: 
     </SidebarContent>
     <SidebarFooter>
       <SidebarMenu><SidebarMenuItem>
-        <SidebarMenuButton render={<a href={settingsHref} />} isActive={settingsOpen} aria-current={settingsOpen ? "location" : undefined}
-          aria-label="Settings" tooltip="Settings" onClick={() => setOpenMobile(false)}>
+        <SidebarMenuButton ref={settingsButton} type="button" isActive={settingsOpen} aria-haspopup="dialog" aria-expanded={settingsOpen}
+          aria-label="Settings" tooltip="Settings" onClick={() => navigate(showSettings)}>
           <SettingsIcon /><span>Settings</span>
         </SidebarMenuButton>
       </SidebarMenuItem></SidebarMenu>
@@ -194,8 +210,10 @@ function AgentBotNav({ bots, selected, select, create, settingsOpen, baseUrl }: 
   </Sidebar>;
 }
 
-function BotDialog({ action, close, submit }: { action: BotAction; close: () => void; submit: (name: string) => Promise<void> }) {
+function BotDialog({ action, close, submit }: { action: BotAction; close: () => void; submit: (name: string, update: BotUpdate) => Promise<void> }) {
   const [name, setName] = useState(action.kind === "create" ? "" : action.bot.name);
+  const originalAllowance = action.kind === "create" ? true : (action.bot.allowAutonomousTaskCreation ?? true);
+  const [allowAutonomousTaskCreation, setAllowAutonomousTaskCreation] = useState(originalAllowance);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const cancelRef = useRef<HTMLButtonElement>(null);
@@ -205,7 +223,11 @@ function BotDialog({ action, close, submit }: { action: BotAction; close: () => 
     if (busy || (!deleting && !name.trim())) return;
     setBusy(true);
     setError("");
-    try { await submit(name.trim()); }
+    const trimmed = name.trim();
+    const update: BotUpdate = {};
+    if (action.kind === "edit" && trimmed !== action.bot.name) update.name = trimmed;
+    if (allowAutonomousTaskCreation !== originalAllowance) update.allowAutonomousTaskCreation = allowAutonomousTaskCreation;
+    try { await submit(trimmed, update); }
     catch (cause) { setError(cause instanceof Error ? cause.message : "The Agent Daemon request failed."); }
     finally { setBusy(false); }
   }
@@ -231,19 +253,30 @@ function BotDialog({ action, close, submit }: { action: BotAction; close: () => 
   return <Dialog open onOpenChange={closeOnDismiss}>
     <DialogContent showCloseButton={!busy}>
       <DialogHeader>
-        <DialogTitle>{action.kind === "create" ? "New Bot" : "Rename Bot"}</DialogTitle>
-        <DialogDescription>{action.kind === "create" ? "Choose a name for your assistant." : "Change how this Bot appears in the sidebar."}</DialogDescription>
+        <DialogTitle>{action.kind === "create" ? "New Bot" : "Edit Bot"}</DialogTitle>
+        {action.kind === "create" && <DialogDescription>Choose a name for your assistant.</DialogDescription>}
       </DialogHeader>
       <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); void save(); }}>
         {notice}
-        <FieldGroup><Field data-disabled={busy}>
-          <FieldLabel htmlFor="bot-name">Bot name</FieldLabel>
-          <Input id="bot-name" value={name} onChange={event => setName(event.target.value)} required disabled={busy} />
-        </Field></FieldGroup>
+        <FieldGroup>
+          <Field data-disabled={busy}>
+            <FieldLabel htmlFor="bot-name">Bot name</FieldLabel>
+            <Input id="bot-name" value={name} onChange={event => setName(event.target.value)} required disabled={busy} />
+          </Field>
+          {action.kind === "edit" && <Field orientation="horizontal" data-disabled={busy}>
+            <FieldContent>
+              <FieldLabel htmlFor="bot-autonomous-tasks">Allow autonomous task creation</FieldLabel>
+              <FieldDescription id="bot-autonomous-tasks-description">Let this Bot create read-only Scheduled Tasks from its saved duties. Existing tasks follow their own switches.</FieldDescription>
+            </FieldContent>
+            <Switch id="bot-autonomous-tasks" aria-describedby="bot-autonomous-tasks-description"
+              checked={allowAutonomousTaskCreation} onCheckedChange={setAllowAutonomousTaskCreation} disabled={busy}
+              nativeButton render={<button type="button" />} />
+          </Field>}
+        </FieldGroup>
         <DialogFooter>
           <Button variant="outline" onClick={close} disabled={busy}>Cancel</Button>
           <Button type="submit" disabled={busy || !name.trim()}>
-            {busy && <Spinner data-icon="inline-start" />}{action.kind === "create" ? "Create Bot" : "Save name"}
+            {busy && <Spinner data-icon="inline-start" />}{action.kind === "create" ? "Create Bot" : "Save changes"}
           </Button>
         </DialogFooter>
       </form>

@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::{Admission, ConversationEvent, Store, events, restore_conversation};
+use super::{Admission, ConversationEvent, Store, events, notifications, restore_conversation};
 use crate::agent::conversation::UserMessageSource;
 use crate::attachments;
 use crate::desktop_tools::DesktopSource;
@@ -298,13 +298,16 @@ impl Store {
         bot: Uuid,
         work: Settlement,
         problem: impl Serialize,
+        retryable: bool,
     ) -> Result<ConversationEvent> {
         let problem = serde_json::to_string(&problem)?;
         let event = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
                 let event = events::append(&tx, bot, "error", problem)?;
-                settle(&tx, bot, work, "failed")?;
+                let status = if retryable { "interrupted" } else { "failed" };
+                settle(&tx, bot, work, status)?;
+                notifications::append(&tx, bot, notifications::Kind::ActionableFailure)?;
                 tx.commit()?;
                 Ok(event)
             })

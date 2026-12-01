@@ -27,7 +27,7 @@ export function GeneralSettings({ local }: { local: LocalDaemonController }) {
     </Field>
     {launchError && <Alert variant="destructive" role="alert"><CircleAlertIcon /><AlertDescription>{launchError}</AlertDescription></Alert>}
     <Field orientation="responsive">
-      <FieldLabel id="appearance-label" className="flex-1">Appearance</FieldLabel>
+      <FieldLabel id="appearance-label" tabIndex={-1} className="flex-1">Appearance</FieldLabel>
       <ToggleGroup aria-labelledby="appearance-label" size="sm" variant="outline" spacing={0} value={[mode]} onValueChange={([value]) => {
         if (isColorMode(value)) setMode(value);
       }}>

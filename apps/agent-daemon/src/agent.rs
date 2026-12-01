@@ -1,11 +1,14 @@
+pub(crate) mod autonomous_tasks;
 pub(crate) mod conversation;
+pub(crate) mod execution_permissions;
 pub(crate) mod host_approval;
-mod observational_memory;
+pub(crate) mod memory;
 mod recovery;
 mod redirect;
 mod scheduled_tasks;
 mod subagent_retry;
 pub(crate) mod tool_progress;
+mod web_fetch;
 mod work_control;
 
 pub(crate) use conversation::{AgentCommand, ReplySink, TurnRequest};
@@ -57,12 +60,15 @@ pub(crate) fn headless_app(
     recovery::register(&mut app, store, conversations.clone());
     tool_progress::add(&mut app, conversations.clone());
     conversation::add(&mut app, pending, conversations.clone());
+    execution_permissions::install(&mut app);
+    execution_permissions::install_budget(&mut app);
     scheduled_tasks::install(&mut app, conversations.clone());
     subagent_retry::install(&mut app, conversations);
     work_control::install(&mut app);
     redirect::install(&mut app);
     user_memory::install(&mut app, store);
-    observational_memory::install(&mut app, store);
+    memory::install(&mut app, store);
     duties::register(&mut app);
+    web_fetch::register(&mut app);
     app
 }

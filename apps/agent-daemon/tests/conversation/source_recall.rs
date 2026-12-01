@@ -8,17 +8,17 @@ use super::{
 };
 
 #[tokio::test]
-#[ignore = "requires the verified Recall model in OMARCHY_AGENT_RECALL_TEST_MODEL_DIR"]
+#[ignore = "requires the verified Recall model in METHEUS_AGENT_RECALL_TEST_MODEL_DIR"]
 async fn source_bot_recall_returns_matching_originals_in_the_current_conversation() {
-    let model_dir = std::env::var_os("OMARCHY_AGENT_RECALL_TEST_MODEL_DIR")
+    let model_dir = std::env::var_os("METHEUS_AGENT_RECALL_TEST_MODEL_DIR")
         .expect("provide the pinned Recall model directory");
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().expect("create disposable daemon directory");
     let mut command = Daemon::command(&directory.path().join("daemon/data/metheus.sqlite3"), &provider);
     command
-        .env("OMARCHY_AGENT_MODEL", MODEL)
+        .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("OMARCHY_AGENT_RECALL_MODEL_DIR", model_dir);
+        .env("METHEUS_AGENT_RECALL_MODEL_DIR", model_dir);
     let daemon = Daemon::launch(command).await;
     let client = http_client();
     let current = daemon.create(&client).await;

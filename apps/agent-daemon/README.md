@@ -175,7 +175,7 @@ printf 'Authorization: Bearer %s\n' "$(cat "$token_file")" |
     -d '{"name":"Work desktop"}' | jq -r .code
 ```
 
-Pairing codes expire after ten minutes and can be used once. The desktop keeps its device credential in the OS keychain. The operator bearer can list devices at `GET /api/devices/paired` and revoke a device with `POST /api/devices/paired/{id}/revoke`. Revocation closes both of that device's live streams and denies subsequent requests while accepted work keeps running. A paired device can read and write Settings and use the daemon's Bot and Conversation routes.
+Pairing codes expire after ten minutes and can be used once. The desktop keeps its device credential in the OS keychain. The operator bearer can list devices at `GET /api/devices/paired` and revoke a device with `POST /api/devices/paired/{id}/revoke`. Revocation closes that device's live streams and denies subsequent requests while accepted work keeps running. A paired device can read and write Settings and use the daemon's Bot and Conversation routes.
 
 ## Settings API
 
@@ -204,7 +204,7 @@ A successful `PUT` commits the selection and any key replacement together. Inval
 
 Set overrides in the daemon environment before startup. Use a trusted endpoint that implements the selected protocol and use HTTPS for network deployments. Rig supplies Anthropic output limits for known models. The daemon supplies a 1,024-token limit for Messages aliases without a Rig default.
 
-For headless deployments, `OPENAI_API_KEY` and `OMARCHY_AGENT_MODEL` optionally bootstrap OpenAI Chat Completions. The default bootstrap model is `gpt-4.1-mini`. A saved selection takes precedence. The environment key stays in the host bootstrap and does not count as a stored Settings credential.
+For headless deployments, `OPENAI_API_KEY` and `METHEUS_AGENT_MODEL` optionally bootstrap OpenAI Chat Completions. The default bootstrap model is `gpt-4.1-mini`. A saved selection takes precedence. The environment key stays in the host bootstrap and does not count as a stored Settings credential.
 
 ### Custom Responses providers
 
@@ -281,6 +281,7 @@ Expect ordered `delta` events followed by `committed` for both replies. The foll
 | `DELETE /bots/{id}` | `204` after deletion, `404 bot_not_found` for an unknown Bot |
 | `POST /bots/{id}/messages` with `{"text":"Hello"}` | `200` with a `text/event-stream` reply |
 | `GET /bots/{id}/events` | `200` with ordered replay followed by live Conversation events |
+| `GET /conversations/events` | `200` with committed Message History replay and live messages for all Bots |
 | `POST /bots/{id}/work/{messageId}/retry` | `202` queues the original interrupted input, `409` for other work states |
 | `GET /bots/{id}/attachments/{attachmentId}` | `200` with the stored bytes and media type |
 | `GET /recall/status` | `200` with independent Recall model availability |
@@ -297,11 +298,23 @@ A Bot accepts new messages while a Turn is running. Rig delivers them through th
 
 Read `/bots/{id}/events` to subscribe to the entire Conversation, including detached replies after the POST streams close. Save the last processed SSE `id` and pass it as `Last-Event-ID` on reconnect. IDs are increasing and remain stable across restart. The daemon replays later events for that Bot and then follows live updates on the same connection. Reply events use the same IDs on the POST and Conversation streams. Use `GET /bots/{id}` to load the complete committed Message History.
 
+A paired desktop starts Conversation Sync with `GET /conversations/events` as soon as it connects. Each `message` frame carries `{botId, message}` for a committed user or assistant message, including attachment metadata when present. The SSE ID equals the committed message ID. On reconnect, pass the last processed ID from this stream as `Last-Event-ID`. The daemon replays existing messages in commit order, sends an unnumbered `caught_up` frame, and then delivers live messages on the same stream.
+
 The Conversation stream also emits `work` events with `messageId` and `status`. A request can be `queued`, `running`, `waiting` for a delegated report, `completed`, `failed`, or `interrupted`. On restart, the daemon resumes queued inputs with the current model and credential. If configuration is missing, queued work reports `reason: "provider_unconfigured"` and resumes when Settings are saved.
 
 `tool` events contain a stable `id`, the tool `name`, and a sanitized `status`. Each `running` event is followed by `completed`, `failed`, `cancelled`, or, after restart, `interrupted`. Tool arguments and results stay out of the feed.
 
 Previously running or delegated work becomes `interrupted`. Its original message and any committed replies are available in Message History. Choose **Retry interrupted work** in the desktop Conversation to reuse the original message and attachments with current Settings. Interrupted instructions stay out of restored model input until that retry. Interrupted Rig tool calls and Subagents are discarded on restart.
+
+### Scheduled Task webhooks
+
+Ask the Bot in chat to create or edit a Scheduled Task with an incoming webhook Trigger. Open **Webhook setup** for the task in the Scheduled Tasks drawer to see its POST URL and bearer credential. The setup endpoint `GET /bots/{bot}/scheduled-tasks/{task}/webhook` returns `{path, token}` and requires the usual paired-device or operator authorization.
+
+Send `POST /webhooks/{bot}/{task}` with `Authorization: Bearer <webhook-token>` and `Content-Type: application/json`. The body can contain up to 16 KiB of JSON. The credential grants access to that Trigger. Use the Daemon's loopback address for a local sender or an HTTPS proxy reachable by a remote sender. Configure the proxy to preserve the authorization header and keep it out of logs.
+
+A successful `202` means the daemon processed the event. It skips overlap and discards events whose registration changed before admission. An authenticated delivery for a disabled task returns `204`. The webhook token stays valid across enablement changes and normal restarts. Deleting the Trigger invalidates its token, and rotating the operator token invalidates all webhook tokens.
+
+The task's existing permissions and reporting policy apply. A webhook starts the saved Precheck or Action, and the Action can use the JSON as evidence. Send only data the Bot needs for the task.
 
 ### Rig lifecycle
 
@@ -317,7 +330,7 @@ When asked for progress, the Bot can inspect running Subagents and those waiting
 
 #### Live correction acceptance
 
-With authorization to use a tool-capable Chat Completions model, set `OPENAI_BASE_URL` to its API root, `OMARCHY_AGENT_MODEL` to its model ID, and `OPENAI_API_KEY` through the approved credential environment. From `apps/agent-daemon`, run the opt-in check in that environment.
+With authorization to use a tool-capable Chat Completions model, set `OPENAI_BASE_URL` to its API root, `METHEUS_AGENT_MODEL` to its model ID, and `OPENAI_API_KEY` through the approved credential environment. From `apps/agent-daemon`, run the opt-in check in that environment.
 
 ```sh
 cargo test --locked -j 3 --test conversation \
@@ -330,9 +343,34 @@ The fixture prints the lookup and report route, the short Rig Agent IDs, and the
 
 ## Observational Memory
 
-As a Bot approaches its selected model's history budget, the daemon starts a separate model request to summarize an older prefix of committed messages. Each Bot has one observation in SQLite with the exact committed message ID it covers. Later requests can include that historical summary with recent original messages. The Conversation returned by `GET /bots/{id}` and the original text available to Recall remain complete.
+The Agent Daemon builds each Bot's historical context from the same SQLite view of its active observations and remaining eligible Message History. A historical source is represented once by raw text or by an observation that covers it. Rig supplies the active Turn, including current attachments and paired tool calls and results. Published reports hand off by their committed message ID. `GET /bots/{id}` and Recall retain access to the original messages.
 
-The daemon uses the pinned Rig catalog's input limits and Rig's token estimate for the prompt and tool schemas. It reserves reply space and keeps the active Turn intact, including tool calls and results. Model aliases without catalog limits use an 8,192-token window estimate. While an observation is pending or after it fails, the Agent can continue with the recent history that fits and any previously saved observation. The observer uses the selected chat provider and receives committed message text as historical data. The observed prefix stops before queued, running, waiting, or interrupted work until that work settles.
+The Observer uses the selected chat connection to prepare observations for settled committed text. System instructions, live tool payloads, retry records, and attachment bytes stay outside the Observer transcript. Tool outcomes in committed replies and reports can be observed. Successful Subagent reports to the Bot are saved as attributed history for Memory while Rig retains their live delivery identity. Superseded report text is masked in model history. Queued, running, waiting, and interrupted work remain outside observation coverage. Later settled ranges can be observed while a gap remains. An explicitly retried source returns through its live delivery and becomes observable when it settles. An upgrade imports the existing rolling summary as the first active observation with its saved coverage. Recall still has the original historical evidence.
+
+A prepared observation becomes active when it can replace its raw sources in a model request. The Reflector condenses older active ranges and preserves newer records. Failure retains the previous active observations and uncovered originals. The daemon reserves output space using the selected model's limits and an 8,192-token fallback window for unknown aliases. Catch-up pauses only the affected request. If the full request still cannot fit by the deadline, the daemon returns `incomplete_context` before dispatch to the main model. Explicit whole-Turn retry is available when the refusal occurred before tool execution.
+
+The [rolling-summary baseline](../../docs/observational-memory-baseline.md) and [verification guide](observational-memory-verification.md) describe scripted replay, live evaluation, and threshold tuning.
+
+## Public Web search
+
+Enable `web_search` for all Bots in this Daemon Instance Root by adding the following section to `config.toml` while the daemon is stopped. List one or both providers and include the default in that list.
+
+```toml
+[web_search]
+default_provider = "brave"
+providers = ["brave", "tavily"]
+```
+
+| Provider ID | API key file inside the instance root |
+| --- | --- |
+| `brave` | `secrets/web-search-brave-key` |
+| `tavily` | `secrets/web-search-tavily-key` |
+
+Put the API key for each listed provider on one line in its file and restrict access to the Daemon account. Restart after changing the configuration or rotating a key. When backing up or restoring an instance with Web search enabled, include its protected key files with `config.toml`. [Brave Search API](https://api-dashboard.search.brave.com/api-reference/web/search/get) · [Tavily Search API](https://docs.tavily.com/documentation/api-reference/endpoint/search)
+
+Ask a Bot with a tool-capable model to search the public Web and cite its sources. Name a configured provider in Chat to choose it for the search. The tool description tells the Bot which provider to use by default. Each call returns up to five ranked results with source URLs and available snippets.
+
+The daemon sends the selected search provider the query after **Automatic review** under **Settings → Bot → Permissions**, including when the host-tool mode is **Run all**. A clear no-match decision allows the verified read. Matching **Always ask** rules, conflicting rules, and inconclusive reviews ask for approval in the originating Conversation. The approval shows the query and selected provider.
 
 ## Daemon-host tools
 
@@ -464,7 +502,7 @@ OpenAI Chat Completions and Anthropic Messages accept text attachments as text p
 
 ### Live attachment smoke
 
-Use a disposable daemon database, an authorized credential, and a vision-capable model that supports streaming on the selected endpoint. For an authorized Chat Completions gateway, set `OPENAI_BASE_URL` to its API root and select its vision-capable model ID in Settings or through `OMARCHY_AGENT_MODEL`. Start a fresh Bot as in the smoke test above. Put a neutral text sample that says `Calibration sample: cobalt.` in `sample.txt` and prepare a static red PNG named `pixel.png` within the stated limits. Run this with `curl` and `jq`.
+Use a disposable daemon database, an authorized credential, and a vision-capable model that supports streaming on the selected endpoint. For an authorized Chat Completions gateway, set `OPENAI_BASE_URL` to its API root and select its vision-capable model ID in Settings or through `METHEUS_AGENT_MODEL`. Start a fresh Bot as in the smoke test above. Put a neutral text sample that says `Calibration sample: cobalt.` in `sample.txt` and prepare a static red PNG named `pixel.png` within the stated limits. Run this with `curl` and `jq`.
 
 ```sh
 jq -n --rawfile note sample.txt --arg image "$(base64 -w0 pixel.png)" '{
@@ -500,7 +538,7 @@ recall_manifest="$PWD/recall-model.sha256"
 (cd "$recall_dir" && sha256sum -c "$recall_manifest")
 ```
 
-The daemon first uses `OMARCHY_AGENT_RECALL_MODEL_DIR`, when set, then the model included with the desktop or standalone executable. For a deployment without bundled assets, set `OMARCHY_AGENT_RECALL_DOWNLOAD=1` to download in the background to `cache/recall-model` under the instance root. Desktop-managed startup enables this fallback by default. The daemon verifies the five files against [recall-model.sha256](recall-model.sha256), loads them through Rig FastEmbed, and runs a CPU inference check. It publishes a new cache after the checks pass. Use `--verify-recall-model /path/to/recall-model` for an offline check without starting the daemon.
+The daemon first uses `METHEUS_AGENT_RECALL_MODEL_DIR`, when set, then the model included with the desktop or standalone executable. Operators can override the bundled directory with `METHEUS_AGENT_RECALL_BUNDLE_DIR`. For a deployment without bundled assets, set `METHEUS_AGENT_RECALL_DOWNLOAD=1` to download in the background to `cache/recall-model` under the instance root. Desktop-managed startup enables this fallback by default. The daemon verifies the five files against [recall-model.sha256](recall-model.sha256), loads them through Rig FastEmbed, and runs a CPU inference check. It publishes a new cache after the checks pass. Use `--verify-recall-model /path/to/recall-model` for an offline check without starting the daemon. To override the download source, set `METHEUS_AGENT_RECALL_MODEL_SOURCE`.
 
 `GET /recall/status` reports `loading`, `ready`, or `unavailable` with a reason. Chat remains available during preparation and failure. Reasons include `not_configured`, `model_missing`, `model_unreadable`, `download_failed`, `verification_failed`, and `initialization_failed`. To retry a failed download, restore access and restart the daemon. For a rejected existing directory, replace the files with verified copies before restarting. A failed download never publishes an incomplete model directory.
 
@@ -521,10 +559,10 @@ INT8 matched FP32 on aggregate recall with 28% of the artifact bytes. It ranked 
 To exercise the real daemon and verified local model with a scripted provider on loopback, run from `apps/agent-daemon`.
 
 ```sh
-OMARCHY_AGENT_RECALL_TEST_MODEL_DIR="$recall_dir" cargo test --locked -j 3 \
+METHEUS_AGENT_RECALL_TEST_MODEL_DIR="$recall_dir" cargo test --locked -j 3 \
   --test conversation recall_returns_original_messages_from_the_calling_bot_after_restart \
   -- --ignored --exact
-OMARCHY_AGENT_RECALL_TEST_MODEL_DIR="$recall_dir" cargo test --locked -j 3 \
+METHEUS_AGENT_RECALL_TEST_MODEL_DIR="$recall_dir" cargo test --locked -j 3 \
   --test conversation source_recall::source_bot_recall_returns_matching_originals_in_the_current_conversation \
   -- --ignored --exact
 ```

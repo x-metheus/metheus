@@ -1,49 +1,97 @@
+#[cfg(test)]
+mod autonomous_tests;
+#[cfg(test)]
+mod event_tests;
+pub(crate) mod events;
+#[cfg(test)]
+mod precheck_tests;
+pub(crate) mod prechecks;
 mod recurrence;
+mod reporting;
+pub(crate) mod webhooks;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, LocalResult, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
+use events::{Event, EventData, EventTrigger, Registration};
 use recurrence::Recurrence;
+use rig_basics::subagents::SpawnSubagent;
 use rig_ecs::model::Connection as RigConnection;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub(super) use reporting::{FindingScope, new_finding_text};
+pub(crate) use reporting::{INVALID_FINDINGS, Published, Report};
+
 use super::{
-    History, ReplyOrigin, RestoredConversation, Store, SubagentFailure, events, insert_reply,
-    restore_conversation, tools,
+    History, ReplyOrigin, RestoredConversation, Store, SubagentFailure, autonomous_tasks,
+    events as conversation_events, insert_reply, restore_conversation, tools,
 };
+use crate::agent::conversation::UserMessageSource;
+use crate::agent::execution_permissions::{ExecutionScope, PermissionMode};
+use crate::mcp::resources::Authorization as ResourceAuthorization;
+use crate::precheck::{Definition, Finding};
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Action {
     List,
+    ListMcpResources,
     Create,
     Edit,
     Cancel,
+    Delete,
     Enable,
     Disable,
+}
+
+/// Controls when a successful Action publishes a report in the Conversation.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReportingMode {
+    /// Publish a report after every completed Action.
+    #[default]
+    EveryAction,
+    /// Publish only findings the task has not reported before.
+    NewFindings,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Arguments {
     pub(crate) action: Action,
-    /// The plan ID from list, required for edit, cancel, enable, and disable.
+    /// Plan ID from list for edit, cancel, delete, enable or disable.
     #[schemars(with = "Option<String>")]
     pub(crate) id: Option<Uuid>,
-    /// A short name for the work.
+    /// Short name. Required on create.
     name: Option<String>,
-    /// The work to do when the deadline arrives. Include the context needed to do it independently.
+    /// Self-contained Run brief. Required on create.
     instructions: Option<String>,
-    /// The scheduled date and time in YYYY-MM-DDTHH:MM:SS format, in the chosen zone.
+    /// Model-free change check. The first observation is a finding without a baseline. Omit on edit to keep.
+    precheck: Option<Definition>,
+    /// Remove the Precheck on edit.
+    clear_precheck: Option<bool>,
+    /// Omit time settings with an event Trigger. Omit Trigger and timing on edit to keep them.
+    pub(crate) trigger: Option<EventTrigger>,
+    /// MCP Connection ID for list_mcp_resources.
+    #[schemars(with = "Option<String>")]
+    pub(crate) connection: Option<Uuid>,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) resource_authorization: Option<ResourceAuthorization>,
+    /// One-time local date and time (YYYY-MM-DDTHH:MM:SS).
     local_time: Option<String>,
-    /// The recurring schedule for a new task or the replacement rule for a recurring task.
+    /// Use local HH:MM:SS for calendar rules. Intervals first fire one interval after creation.
     recurrence: Option<Recurrence>,
-    /// An IANA time zone explicitly requested by the user. Omit it to use the plan's saved zone or UserMemory default.
+    /// User-requested IANA zone. Defaults to the saved plan zone, then UserMemory.
     time_zone: Option<String>,
-    /// A verbatim quote of the latest explicit user request, required for any change.
+    /// Omit on edit to keep. Default on create is every_action. For new_findings, include the user's finding criteria in instructions.
+    reporting_mode: Option<ReportingMode>,
+    /// Omit on edit to keep. Default on create is normal.
+    permission_mode: Option<PermissionMode>,
+    /// Verbatim quote of the current explicit user request. Required except for list.
     pub(crate) evidence: Option<String>,
 }
 
@@ -55,7 +103,18 @@ pub(crate) struct Plan {
     pub(crate) bot: Uuid,
     pub(crate) name: String,
     pub(crate) instructions: String,
-    pub(crate) time_zone: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    precheck: Option<Definition>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    time_zone: Option<String>,
+    #[serde(flatten)]
+    event: Option<EventSchedule>,
+    pub(crate) reporting_mode: ReportingMode,
+    pub(crate) permission_mode: PermissionMode,
+    #[serde(skip)]
+    request: Option<i64>,
+    #[serde(skip)]
+    autonomous: bool,
     #[serde(serialize_with = "serialize_occurrence")]
     pub(crate) next_occurrence: Option<DateTime<Utc>>,
     recurrence: Option<Recurrence>,
@@ -67,8 +126,15 @@ pub(crate) struct Plan {
     active_run: Option<[u8; 16]>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+struct EventSchedule {
+    trigger: EventTrigger,
+    #[serde(skip)]
+    revision: Uuid,
+}
+
 pub(crate) enum Change {
-    Arm(Plan),
+    Arm(Box<Plan>),
     Disarm { task: Uuid, run: Option<Uuid> },
 }
 
@@ -79,18 +145,63 @@ pub(crate) struct Trigger {
 }
 
 pub(crate) struct Finished {
-    pub(crate) message: i64,
+    pub(crate) published: Option<Published>,
     pub(crate) change: Option<Change>,
 }
 
 pub(crate) struct Run {
     pub(crate) id: Uuid,
-    pub(crate) plan: Plan,
-    pub(crate) history: Option<RestoredConversation>,
-    pub(crate) model: Option<RigConnection>,
+    pub(crate) bot: Uuid,
+    pub(crate) task: Task,
+    pub(crate) stage: Stage,
 }
 
-const COLUMNS: &str = "id, bot_id, name, instructions, time_zone, deadline, running, recurrence, anchor, enabled, active_run";
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct Task {
+    pub(crate) id: Uuid,
+    pub(crate) name: String,
+    pub(crate) instructions: String,
+    pub(crate) recurring: bool,
+    #[serde(default)]
+    pub(crate) reporting_mode: ReportingMode,
+    #[serde(default)]
+    pub(crate) permission_mode: PermissionMode,
+    #[serde(default)]
+    request: Option<i64>,
+    #[serde(default)]
+    autonomous: bool,
+}
+
+impl Task {
+    /// Bind the task snapshot to the admitted Run before dispatch.
+    pub(crate) fn execution(&self, run: Uuid) -> ExecutionScope {
+        ExecutionScope {
+            task: self.id,
+            run,
+            mode: self.permission_mode,
+            request: self.request,
+            autonomous: self.autonomous,
+            reporting_mode: self.reporting_mode,
+        }
+    }
+}
+
+pub(crate) enum Stage {
+    Precheck(Definition),
+    Action(Box<ActionRun>),
+}
+
+pub(crate) struct ActionRun {
+    pub(crate) history: Option<RestoredConversation>,
+    pub(crate) model: Option<RigConnection>,
+    pub(crate) finding: Option<Finding>,
+}
+
+const COLUMNS: &str = "id, bot_id, name, instructions, time_zone, deadline, running, recurrence, anchor, enabled, active_run,
+    EXISTS (SELECT 1 FROM scheduled_task_new_findings_mode WHERE task_id = scheduled_tasks.id),
+    (SELECT definition FROM scheduled_prechecks WHERE task_id = scheduled_tasks.id),
+    read_only, request_message_id, event_trigger, event_revision,
+    EXISTS (SELECT 1 FROM scheduled_autonomous_tasks WHERE task_id = scheduled_tasks.id)";
 const ZONE_REQUIRED: &str = "Ask the user which IANA time zone to use, such as Europe/Paris.";
 
 pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
@@ -106,7 +217,9 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
              recurrence TEXT,
              anchor INTEGER,
              enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
-             active_run BLOB
+             active_run BLOB,
+             read_only INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
+             request_message_id INTEGER
          );
          CREATE INDEX IF NOT EXISTS scheduled_tasks_by_bot ON scheduled_tasks(bot_id, deadline, id);",
     )?;
@@ -123,15 +236,47 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
              UPDATE scheduled_tasks SET deadline = deadline * 1000;",
         )?;
     }
+    if !columns.iter().any(|column| column == "read_only") {
+        db.execute_batch(
+            "ALTER TABLE scheduled_tasks ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1));
+             ALTER TABLE scheduled_tasks ADD COLUMN request_message_id INTEGER;",
+        )?;
+    }
+    if !columns.iter().any(|column| column == "event_trigger") {
+        db.execute_batch(
+            "ALTER TABLE scheduled_tasks ADD COLUMN event_trigger TEXT;
+             ALTER TABLE scheduled_tasks ADD COLUMN event_revision BLOB;",
+        )?;
+    }
     db.execute_batch(
         "CREATE UNIQUE INDEX IF NOT EXISTS scheduled_tasks_by_active_run ON scheduled_tasks(active_run)
-         WHERE active_run IS NOT NULL;",
-    )
+         WHERE active_run IS NOT NULL;
+         CREATE TABLE IF NOT EXISTS scheduled_task_new_findings_mode (
+             task_id BLOB PRIMARY KEY NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE
+         );
+         CREATE TABLE IF NOT EXISTS scheduled_task_reported_findings (
+             task_id BLOB NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
+             finding_key TEXT NOT NULL,
+             PRIMARY KEY (task_id, finding_key)
+         );
+         CREATE TABLE IF NOT EXISTS scheduled_autonomous_tasks (
+             task_id BLOB PRIMARY KEY NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE
+         );
+         CREATE TABLE IF NOT EXISTS scheduled_autonomous_reported_findings (
+             bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+             task_id BLOB NOT NULL,
+             finding_key TEXT NOT NULL,
+             PRIMARY KEY (bot_id, task_id, finding_key)
+         );",
+    )?;
+    webhooks::initialize(db)?;
+    prechecks::initialize(db)
 }
 
 fn read(row: &Row<'_>) -> rusqlite::Result<Plan> {
     let deadline = row.get(5)?;
     let enabled: bool = row.get(9)?;
+    let autonomous: bool = row.get(17)?;
     let next_occurrence = DateTime::from_timestamp_millis(deadline)
         .ok_or(rusqlite::Error::IntegralValueOutOfRange(5, deadline))?;
     let recurrence = row
@@ -146,18 +291,46 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Plan> {
                 Box::new(error),
             )
         })?;
+    let event = match row.get_ref(15)? {
+        rusqlite::types::ValueRef::Null => None,
+        _ => Some(EventSchedule {
+            trigger: prechecks::from_column(row, 15)?,
+            revision: Uuid::from_bytes(row.get(16)?),
+        }),
+    };
     Ok(Plan {
         id: Uuid::from_bytes(row.get(0)?),
         bot: Uuid::from_bytes(row.get(1)?),
         name: row.get(2)?,
         instructions: row.get(3)?,
-        time_zone: row.get(4)?,
-        next_occurrence: enabled.then_some(next_occurrence),
+        time_zone: if event.is_none() {
+            Some(row.get(4)?)
+        } else {
+            None
+        },
+        next_occurrence: (enabled && event.is_none()).then_some(next_occurrence),
+        event,
         recurrence,
         enabled,
         running: row.get(6)?,
         anchor: row.get(8)?,
         active_run: row.get(10)?,
+        reporting_mode: if autonomous || row.get(11)? {
+            ReportingMode::NewFindings
+        } else {
+            ReportingMode::EveryAction
+        },
+        precheck: match row.get_ref(12)? {
+            rusqlite::types::ValueRef::Null => None,
+            _ => Some(prechecks::from_column(row, 12)?),
+        },
+        permission_mode: if autonomous || row.get(13)? {
+            PermissionMode::ReadOnly
+        } else {
+            PermissionMode::Normal
+        },
+        request: row.get(14)?,
+        autonomous,
     })
 }
 
@@ -194,15 +367,40 @@ fn find(db: &Connection, bot: Uuid, id: Uuid) -> Result<Option<Plan>> {
 }
 
 impl Plan {
-    pub(crate) fn is_recurring(&self) -> bool {
-        self.recurrence.is_some()
+    fn is_ongoing(&self) -> bool {
+        self.recurrence.is_some() || self.event.is_some()
+    }
+
+    pub(crate) fn registration(&self) -> Option<Registration> {
+        let event = self.event.as_ref().filter(|_| self.enabled)?;
+        Some(Registration {
+            bot: self.bot,
+            task: self.id,
+            revision: event.revision,
+            trigger: event.trigger.clone(),
+        })
+    }
+
+    fn task(&self) -> Task {
+        Task {
+            id: self.id,
+            name: self.name.clone(),
+            instructions: self.instructions.clone(),
+            recurring: self.is_ongoing(),
+            reporting_mode: self.reporting_mode,
+            permission_mode: self.permission_mode,
+            request: self.request,
+            autonomous: self.autonomous,
+        }
     }
 
     fn next_after(&self, now: DateTime<Utc>) -> Result<DateTime<Utc>> {
         self.recurrence
             .as_ref()
             .zip(self.anchor)
-            .and_then(|(rule, anchor)| rule.next_after(now, self.time_zone.parse().ok()?, anchor))
+            .and_then(|(rule, anchor)| {
+                rule.next_after(now, self.time_zone.as_deref()?.parse().ok()?, anchor)
+            })
             .context("calculate the next recurring occurrence")
     }
 
@@ -216,19 +414,24 @@ impl Plan {
     fn response(&self) -> serde_json::Value {
         let local = self
             .next_occurrence
-            .zip(self.time_zone.parse::<Tz>().ok())
+            .zip(
+                self.time_zone
+                    .as_deref()
+                    .and_then(|zone| zone.parse::<Tz>().ok()),
+            )
             .map(|(next, zone)| next.with_timezone(&zone).to_rfc3339());
         serde_json::json!({"plan": self, "nextLocalOccurrence": local})
     }
 }
 
 fn changed(db: &Connection, bot: Uuid) -> Result<()> {
-    events::append(db, bot, "scheduled_tasks", "null".to_owned())?;
+    conversation_events::append(db, bot, "scheduled_tasks", "null".to_owned())?;
     Ok(())
 }
 
 pub(super) fn restart(db: &mut Connection, now: DateTime<Utc>) -> Result<()> {
     let tx = db.transaction()?;
+    prechecks::restart(&tx)?;
     for plan in list(&tx, None)? {
         if plan.running {
             insert_reply(
@@ -238,17 +441,22 @@ pub(super) fn restart(db: &mut Connection, now: DateTime<Utc>) -> Result<()> {
                     "Scheduled task **{}** was interrupted when the Agent Daemon restarted.",
                     plan.name
                 ),
-                ReplyOrigin::ScheduledTask,
+                ReplyOrigin::InterruptedScheduledTask,
             )?;
         }
         if !plan.running && plan.next_occurrence.is_none_or(|next| next > now) {
             continue;
         }
-        if plan.recurrence.is_some() {
-            let next = plan.next_after(now)?;
+        if plan.is_ongoing() {
+            let next = plan
+                .recurrence
+                .as_ref()
+                .map(|_| plan.next_after(now))
+                .transpose()?;
             tx.execute(
-                "UPDATE scheduled_tasks SET deadline = ?2, running = 0, active_run = NULL WHERE id = ?1",
-                params![plan.id.as_bytes(), next.timestamp_millis()],
+                "UPDATE scheduled_tasks SET deadline = COALESCE(?2, deadline), running = 0,
+                 active_run = NULL WHERE id = ?1",
+                params![plan.id.as_bytes(), next.map(|next| next.timestamp_millis())],
             )?;
         } else {
             tx.execute(
@@ -267,14 +475,27 @@ impl Store {
         self.run(move |db| list(&db.connection, bot)).await
     }
 
-    pub(crate) async fn cancel_scheduled(&self, bot: Uuid, id: Uuid) -> Result<Option<Change>> {
+    pub(crate) async fn delete_scheduled(&self, bot: Uuid, id: Uuid) -> Result<Option<Change>> {
+        self.remove_scheduled(bot, id, Action::Delete).await
+    }
+
+    async fn remove_scheduled(
+        &self,
+        bot: Uuid,
+        id: Uuid,
+        action: Action,
+    ) -> Result<Option<Change>> {
         let change = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
-                let Some(plan) = find(&tx, bot, id)?.filter(|plan| plan.recurrence.is_none())
+                let Some(plan) = find(&tx, bot, id)?
+                    .filter(|plan| matches!(action, Action::Delete) || !plan.is_ongoing())
                 else {
                     return Ok(None);
                 };
+                if let Some(run) = plan.active_run {
+                    prechecks::cancel(&tx, bot, Uuid::from_bytes(run))?;
+                }
                 tx.execute("DELETE FROM scheduled_tasks WHERE id = ?1", [id.as_bytes()])?;
                 changed(&tx, bot)?;
                 tx.commit()?;
@@ -296,31 +517,43 @@ impl Store {
         let result = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
-                let Some(mut plan) = find(&tx, bot, id)?.filter(|plan| plan.recurrence.is_some())
-                else {
+                let Some(mut plan) = find(&tx, bot, id)?.filter(Plan::is_ongoing) else {
                     return Ok(None);
                 };
                 if plan.enabled == enabled {
                     return Ok(Some((plan.response(), None)));
                 }
                 let disarm = plan.disarm();
+                if let Some(run) = plan.active_run {
+                    prechecks::cancel(&tx, bot, Uuid::from_bytes(run))?;
+                }
                 plan.enabled = enabled;
-                plan.next_occurrence = enabled.then(|| plan.next_after(Utc::now())).transpose()?;
+                plan.next_occurrence = (enabled && plan.recurrence.is_some())
+                    .then(|| plan.next_after(Utc::now()))
+                    .transpose()?;
+                if let Some(event) = &mut plan.event {
+                    event.revision = Uuid::new_v4();
+                }
                 plan.running = false;
                 plan.active_run = None;
                 tx.execute(
                     "UPDATE scheduled_tasks SET enabled = ?2, deadline = COALESCE(?3, deadline),
-                 running = 0, active_run = NULL WHERE id = ?1",
+                     running = 0, active_run = NULL, event_revision = ?4 WHERE id = ?1",
                     params![
                         id.as_bytes(),
                         enabled,
-                        plan.next_occurrence.map(|next| next.timestamp_millis())
+                        plan.next_occurrence.map(|next| next.timestamp_millis()),
+                        plan.event.as_ref().map(|event| *event.revision.as_bytes()),
                     ],
                 )?;
                 changed(&tx, bot)?;
                 tx.commit()?;
                 let output = plan.response();
-                let change = if enabled { Change::Arm(plan) } else { disarm };
+                let change = if enabled {
+                    Change::Arm(Box::new(plan))
+                } else {
+                    disarm
+                };
                 Ok(Some((output, Some(change))))
             })
             .await?;
@@ -334,12 +567,39 @@ impl Store {
         &self,
         bot: Uuid,
         args: Arguments,
+        source: Option<UserMessageSource>,
+    ) -> Result<(serde_json::Value, Option<Change>)> {
+        self.save_scheduled(bot, args, source, None).await
+    }
+
+    /// Persist a proposal admitted from a claimed, still-current duty revision.
+    pub(crate) async fn create_autonomous_task(
+        &self,
+        bot: Uuid,
+        revision: i64,
+        args: Arguments,
+    ) -> Result<Option<Change>> {
+        if !matches!(args.action, Action::Create) || args.id.is_some() {
+            return Ok(None);
+        }
+        Ok(self
+            .save_scheduled(bot, args, None, Some(revision))
+            .await?
+            .1)
+    }
+
+    async fn save_scheduled(
+        &self,
+        bot: Uuid,
+        args: Arguments,
+        source: Option<UserMessageSource>,
+        autonomous_revision: Option<i64>,
     ) -> Result<(serde_json::Value, Option<Change>)> {
         use serde_json::json;
 
         if matches!(
             args.action,
-            Action::Cancel | Action::Enable | Action::Disable
+            Action::Cancel | Action::Delete | Action::Enable | Action::Disable
         ) {
             let Some(id) = args.id else {
                 return Ok((
@@ -347,13 +607,17 @@ impl Store {
                     None,
                 ));
             };
-            if matches!(args.action, Action::Cancel) {
-                return Ok(match self.cancel_scheduled(bot, id).await? {
-                    Some(change) => (json!({"cancelled": id}), Some(change)),
-                    None => (
-                        json!({"error": "Identify a one-time plan from list. Use disable for a recurring plan."}),
-                        None,
+            if matches!(args.action, Action::Cancel | Action::Delete) {
+                let (key, instruction) = match args.action {
+                    Action::Delete => ("deleted", "Identify one current plan by its ID from list."),
+                    _ => (
+                        "cancelled",
+                        "Identify a one-time plan from list. Use disable or delete for an ongoing plan.",
                     ),
+                };
+                return Ok(match self.remove_scheduled(bot, id, args.action).await? {
+                    Some(change) => (json!({(key): id}), Some(change)),
+                    None => (json!({"error": instruction}), None),
                 });
             }
             return Ok(self
@@ -361,7 +625,7 @@ impl Store {
                 .await?
                 .unwrap_or_else(|| {
                     (
-                        json!({"error": "Identify a recurring plan from list."}),
+                        json!({"error": "Identify an ongoing plan from list."}),
                         None,
                     )
                 }));
@@ -381,64 +645,44 @@ impl Store {
                 return Ok((json!({"plans": plans, "utcNow": now, "localNow": local_now,
                     "timeZone": requested, "timeZoneRequired": local_now.is_none()}), None));
             }
+            if matches!(args.action, Action::ListMcpResources) {
+                return error("Use the MCP resource discovery result to select a resource.");
+            }
+            if let Some(EventTrigger::McpResource { connection, scope_revision, .. }) = &args.trigger {
+                let Some(authorization) = args.resource_authorization.as_ref().filter(|authorization| {
+                    authorization.connection() == *connection && Some(authorization.scope_revision()) == *scope_revision
+                }) else {
+                    return error("Select an available resource from the chosen MCP Connection.");
+                };
+                if !super::mcp::resource_authorized(&tx, &db.settings, authorization)? {
+                    return error("The MCP Connection changed. Select the resource again.");
+                }
+            }
             let previous = if matches!(args.action, Action::Edit) {
                 let Some(plan) = args.id.map(|id| find(&tx, bot, id)).transpose()?.flatten() else {
                     return error("Identify one current plan by its ID from list.");
                 };
-                if plan.recurrence.is_none() && (plan.running || plan.next_occurrence <= Some(now)) {
+                if !plan.is_ongoing() && (plan.running || plan.next_occurrence <= Some(now)) {
                     return error("This one-time plan has no future occurrence to edit. Use work_status and redirect_work to correct its active Run.");
                 }
                 Some(plan)
             } else {
                 None
             };
-            let zone_name = args.time_zone.as_deref()
-                .or_else(|| previous.as_ref().map(|plan| plan.time_zone.as_str()))
-                .or(default_zone.as_deref());
-            let Some(zone) = zone_name.and_then(|zone| zone.parse::<Tz>().ok()) else {
-                return error(ZONE_REQUIRED);
-            };
-            let prior_rule = previous.as_ref().and_then(|plan| plan.recurrence.as_ref());
-            let timing_changed = args.recurrence.is_some() || args.time_zone.is_some();
-            let recurrence = args.recurrence.or_else(|| prior_rule.cloned());
-            if let Some(rule) = &recurrence {
-                if args.local_time.is_some() || (previous.is_some() && prior_rule.is_none()) {
-                    return error("Use recurrence without a one-time date. Create a new task to change a one-time plan into a recurring plan.");
-                }
-                if let Err(reason) = rule.validate() {
-                    return error(reason);
-                }
+            if let Some(revision) = autonomous_revision
+                && (!autonomous_tasks::eligible(&tx, bot)?
+                    || !matches!(autonomous_tasks::latest(&tx, bot)?, Some((current, _, 1)) if current == revision))
+            {
+                return error("Autonomous task creation is unavailable for this duty.");
             }
-            let enabled = previous.as_ref().is_none_or(|plan| plan.enabled);
-            let anchor = recurrence.as_ref().map(|_| previous.as_ref().and_then(|plan| plan.anchor).unwrap_or_else(|| now.timestamp_millis()));
-            let next_occurrence = if let Some((rule, anchor)) = recurrence.as_ref().zip(anchor) {
-                if !enabled {
-                    None
-                } else if !timing_changed && let Some(plan) = &previous {
-                    plan.next_occurrence
-                } else {
-                    let Some(next) = rule.next_after(now, zone, anchor) else {
-                        return error("The rule has no future occurrence in the selected time zone.");
-                    };
-                    Some(next)
-                }
-            } else {
-                let next = match args.local_time.as_deref() {
-                    Some(local) => match deadline(local, zone) {
-                        Ok(next) => next,
-                        Err(reason) => return error(reason),
-                    },
-                    None if args.time_zone.is_none() => match previous.as_ref().and_then(|plan| plan.next_occurrence) {
-                        Some(next) => next,
-                        None => return error("Provide the requested date and time in that time zone, or a recurrence rule."),
-                    },
-                    None => return error("Provide the local date and time when changing the time zone."),
+            let autonomous = autonomous_revision.is_some()
+                || previous.as_ref().is_some_and(|plan| plan.autonomous);
+            let Timing { time_zone, next_occurrence, recurrence, anchor, event } =
+                match Timing::resolve(&args, previous.as_ref(), default_zone.as_deref(), now) {
+                    Ok(timing) => timing,
+                    Err(reason) => return error(reason),
                 };
-                if next <= now {
-                    return error("The requested occurrence must be in the future.");
-                }
-                Some(next)
-            };
+            let enabled = previous.as_ref().is_none_or(|plan| plan.enabled);
             let name = args.name.or_else(|| previous.as_ref().map(|plan| plan.name.clone()));
             let instructions = args.instructions.or_else(|| previous.as_ref().map(|plan| plan.instructions.clone()));
             let (Some(name), Some(instructions)) = (name, instructions) else {
@@ -447,25 +691,86 @@ impl Store {
             if name.trim().is_empty() || instructions.trim().is_empty() {
                 return error("The task name and instructions must be nonempty.");
             }
+            let reporting_mode = if autonomous {
+                ReportingMode::NewFindings
+            } else {
+                args.reporting_mode.or_else(|| previous.as_ref().map(|plan| plan.reporting_mode))
+                    .unwrap_or_default()
+            };
+            let clear_precheck = args.clear_precheck.unwrap_or(false);
+            if clear_precheck && (previous.is_none() || args.precheck.is_some()) {
+                return error("Use clearPrecheck on edit without supplying a replacement Precheck.");
+            }
+            if let Some(precheck) = &args.precheck && let Err(reason) = precheck.validate() {
+                return error(reason);
+            }
+            let prior_precheck = previous.as_ref().and_then(|plan| plan.precheck.as_ref());
+            let precheck = if clear_precheck { None } else { args.precheck.or_else(|| prior_precheck.cloned()) };
+            let update_precheck = precheck.as_ref() != prior_precheck;
+            let permission_mode = if autonomous {
+                PermissionMode::ReadOnly
+            } else {
+                args.permission_mode.or_else(|| previous.as_ref().map(|plan| plan.permission_mode))
+                    .unwrap_or_default()
+            };
+            // A schedule, name, or reporting edit does not replace the request that authorized the work.
+            let request = match &previous {
+                _ if autonomous_revision.is_some() => autonomous_revision,
+                Some(plan) if plan.autonomous => plan.request,
+                Some(plan) if plan.instructions == instructions
+                    && plan.permission_mode == permission_mode && !update_precheck => plan.request,
+                _ => source.filter(|source| source.bot == bot).map(|source| source.message_id),
+            };
             let plan = Plan {
                 id: previous.as_ref().map_or_else(Uuid::new_v4, |plan| plan.id), bot,
-                name, instructions, time_zone: zone.name().to_owned(), next_occurrence,
-                recurrence, enabled, anchor,
+                name, instructions, precheck, time_zone, next_occurrence,
+                recurrence, enabled, anchor, reporting_mode, permission_mode, request, event, autonomous,
                 running: previous.as_ref().is_some_and(|plan| plan.running),
                 active_run: previous.and_then(|plan| plan.active_run),
             };
             let rule = plan.recurrence.as_ref().map(serde_json::to_string).transpose()?;
+            let event_trigger = plan.event.as_ref().map(|event| serde_json::to_string(&event.trigger)).transpose()?;
             tx.execute(
-                "INSERT INTO scheduled_tasks (id, bot_id, name, instructions, time_zone, deadline, recurrence, anchor)
-                 VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, 0), ?7, ?8)
+                "INSERT INTO scheduled_tasks
+                 (id, bot_id, name, instructions, time_zone, deadline, recurrence, anchor,
+                  read_only, request_message_id, event_trigger, event_revision)
+                 VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, 0), ?7, ?8, ?9, ?10, ?11, ?12)
                  ON CONFLICT(id) DO UPDATE SET name = excluded.name, instructions = excluded.instructions,
-                     time_zone = excluded.time_zone, deadline = COALESCE(?6, deadline), recurrence = excluded.recurrence",
-                params![plan.id.as_bytes(), bot.as_bytes(), plan.name, plan.instructions, plan.time_zone,
-                    next_occurrence.map(|next| next.timestamp_millis()), rule, anchor],
+                     time_zone = excluded.time_zone, deadline = COALESCE(?6, deadline), recurrence = excluded.recurrence,
+                     anchor = excluded.anchor, read_only = excluded.read_only, request_message_id = excluded.request_message_id,
+                     event_trigger = excluded.event_trigger, event_revision = excluded.event_revision",
+                params![plan.id.as_bytes(), bot.as_bytes(), plan.name, plan.instructions,
+                    plan.time_zone.as_deref().unwrap_or_default(), next_occurrence.map(|next| next.timestamp_millis()), rule, anchor,
+                    plan.permission_mode == PermissionMode::ReadOnly, plan.request,
+                    event_trigger, plan.event.as_ref().map(|event| *event.revision.as_bytes())],
             )?;
+            webhooks::configure(&tx, &plan)?;
+            if let Some(revision) = autonomous_revision {
+                tx.execute("INSERT INTO scheduled_autonomous_tasks (task_id) VALUES (?1)", [plan.id.as_bytes()])?;
+                tx.execute("UPDATE bot_duty_revisions SET planning_state = 2 WHERE message_id = ?1", [revision])?;
+            }
+            match (autonomous, args.reporting_mode) {
+                (true, _) | (false, Some(ReportingMode::NewFindings)) => {
+                    tx.execute(
+                        "INSERT INTO scheduled_task_new_findings_mode (task_id) VALUES (?1)
+                         ON CONFLICT(task_id) DO NOTHING",
+                        [plan.id.as_bytes()],
+                    )?;
+                }
+                (false, Some(ReportingMode::EveryAction)) => {
+                    tx.execute(
+                        "DELETE FROM scheduled_task_new_findings_mode WHERE task_id = ?1",
+                        [plan.id.as_bytes()],
+                    )?;
+                }
+                (false, None) => {}
+            }
+            if update_precheck {
+                prechecks::configure(&tx, plan.id, plan.precheck.as_ref())?;
+            }
             changed(&tx, bot)?;
             tx.commit()?;
-            Ok((plan.response(), Some(Change::Arm(plan))))
+            Ok((plan.response(), Some(Change::Arm(Box::new(plan)))))
         }).await?;
         if change.is_some() {
             self.events_changed();
@@ -499,26 +804,7 @@ impl Store {
                         params![id.as_bytes(), next.timestamp_millis()],
                     )?;
                 }
-                let run = if plan.running {
-                    // A deadline passed while the previous Run was still active.
-                    None
-                } else {
-                    let run_id = Uuid::new_v4();
-                    tx.execute(
-                        "UPDATE scheduled_tasks SET running = 1, active_run = ?2 WHERE id = ?1",
-                        params![id.as_bytes(), run_id.as_bytes()],
-                    )?;
-                    let history = match history {
-                        History::Restore => restore_conversation(&tx, bot)?,
-                        History::Live => None,
-                    };
-                    Some(Run {
-                        id: run_id,
-                        plan,
-                        history,
-                        model: db.settings.connection(),
-                    })
-                };
+                let run = admit_run(&tx, plan, history, db.settings.connection(), None)?;
                 if next.is_some() || run.is_some() {
                     changed(&tx, bot)?;
                 }
@@ -532,6 +818,54 @@ impl Store {
         Ok(trigger)
     }
 
+    pub(crate) async fn start_scheduled_event(
+        &self,
+        event: Event,
+        history: History,
+    ) -> Result<Option<Run>> {
+        let run = self
+            .run(move |db| {
+                let tx = db.connection.transaction()?;
+                let Registration { bot, task, .. } = event.registration;
+                let Some(plan) = find(&tx, bot, task)?.filter(|plan| {
+                    plan.registration()
+                        .is_some_and(|current| event.matches(&current))
+                }) else {
+                    return Ok(None);
+                };
+                if let EventData::McpResource {
+                    authorization,
+                    live,
+                    ..
+                } = &event.data
+                    && (live.strong_count() == 0
+                        || !super::mcp::resource_authorized(&tx, &db.settings, authorization)?)
+                {
+                    return Ok(None);
+                }
+                let run = admit_run(&tx, plan, history, db.settings.connection(), Some(event))?;
+                if run.is_some() {
+                    changed(&tx, bot)?;
+                }
+                tx.commit()?;
+                Ok(run)
+            })
+            .await?;
+        if run.is_some() {
+            self.events_changed();
+        }
+        Ok(run)
+    }
+
+    pub(crate) fn scheduled_action_is_active(&self, run: Uuid) -> Result<bool> {
+        let db = self.0.lock().expect("SQLite connection lock poisoned");
+        Ok(db.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM scheduled_tasks WHERE active_run = ?1 AND enabled = 1)",
+            [run.as_bytes()],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) async fn stop_scheduled_run(&self, bot: Uuid, run: Uuid) -> Result<bool> {
         let stopped = self
             .run(move |db| {
@@ -539,12 +873,25 @@ impl Store {
                 // Clearing this exact Run makes a later Report ineligible for publication.
                 let updated = tx.execute(
                     "UPDATE scheduled_tasks SET running = 0, active_run = NULL
-                     WHERE bot_id = ?1 AND active_run = ?2 AND recurrence IS NOT NULL AND enabled = 1",
+                     WHERE bot_id = ?1 AND active_run = ?2 AND enabled = 1
+                     AND (recurrence IS NOT NULL OR event_trigger IS NOT NULL)",
                     params![bot.as_bytes(), run.as_bytes()],
                 )?;
-                if updated == 0 {
-                    return Ok(false);
+                if updated == 0 && !prechecks::is_detached(&tx, bot, run)? {
+                    if !prechecks::is_checking(&tx, run, Some(bot))? {
+                        return Ok(false);
+                    }
+                    // Stopping a one-time Precheck consumes its sole occurrence.
+                    let removed = tx.execute(
+                        "DELETE FROM scheduled_tasks WHERE bot_id = ?1 AND active_run = ?2
+                         AND recurrence IS NULL AND event_trigger IS NULL",
+                        params![bot.as_bytes(), run.as_bytes()],
+                    )?;
+                    if removed == 0 {
+                        return Ok(false);
+                    }
                 }
+                prechecks::cancel(&tx, bot, run)?;
                 changed(&tx, bot)?;
                 tx.commit()?;
                 Ok(true)
@@ -559,70 +906,279 @@ impl Store {
     pub(crate) async fn finish_scheduled(
         &self,
         run: Uuid,
-        text: String,
-        failure: Option<SubagentFailure>,
+        report: Report,
     ) -> Result<Option<Finished>> {
         let committed = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
                 // A Run gets its own identity so a late Report cannot settle a later occurrence.
-                let Some(mut plan) = tx
+                if prechecks::is_checking(&tx, run, None)? {
+                    return Ok(None);
+                }
+                let plan = tx
                     .query_row(
                         &format!("SELECT {COLUMNS} FROM scheduled_tasks WHERE active_run = ?1"),
                         [run.as_bytes()],
                         read,
                     )
-                    .optional()?
-                else {
+                    .optional()?;
+                let (bot, task) = if let Some((bot, input)) = prechecks::action_owner(&tx, run)? {
+                    (bot, input.task)
+                } else if let Some(plan) = &plan {
+                    (plan.bot, plan.task())
+                } else {
                     return Ok(None);
                 };
-                let now = Utc::now();
-                let reschedule = if plan.recurrence.is_some() {
-                    // After a wake, a Report can settle before Rig processes an already-due alarm.
-                    let next = plan
-                        .next_occurrence
-                        .filter(|&next| next <= now)
-                        .map(|_| plan.next_after(now))
-                        .transpose()?;
-                    tx.execute(
-                        "UPDATE scheduled_tasks SET running = 0, active_run = NULL,
-                         deadline = COALESCE(?2, deadline) WHERE id = ?1",
-                        params![plan.id.as_bytes(), next.map(|date| date.timestamp_millis())],
-                    )?;
-                    next
-                } else {
-                    tx.execute(
-                        "DELETE FROM scheduled_tasks WHERE id = ?1",
-                        [plan.id.as_bytes()],
-                    )?;
-                    None
-                };
-                let bot = plan.bot;
-                let name = &plan.name;
-                let (_, message) = insert_reply(
-                    &tx,
-                    bot,
-                    format!("Scheduled task **{name}**\n\n{text}"),
-                    ReplyOrigin::ScheduledTask,
-                )?;
-                if let Some(failure) = failure {
-                    tools::offer_subagent(&tx, bot, failure)?;
-                }
+                let task_id = plan.as_ref().map(|plan| plan.id);
+                let published = publish(&tx, bot, &task, task_id, run, report)?;
+                let change = plan
+                    .map(|plan| release_plan(&tx, plan))
+                    .transpose()?
+                    .flatten();
+                prechecks::clear(&tx, run)?;
                 changed(&tx, bot)?;
                 tx.commit()?;
-                let change = reschedule.map(|next| {
-                    plan.next_occurrence = Some(next);
-                    plan.running = false;
-                    plan.active_run = None;
-                    Change::Arm(plan)
-                });
-                Ok(Some(Finished { message, change }))
+                Ok(Some(Finished { published, change }))
             })
             .await?;
         if committed.is_some() {
             self.events_changed();
         }
         Ok(committed)
+    }
+}
+
+fn admit_run(
+    tx: &Transaction<'_>,
+    plan: Plan,
+    history: History,
+    model: Option<RigConnection>,
+    event: Option<Event>,
+) -> Result<Option<Run>> {
+    if plan.running {
+        return Ok(None);
+    }
+    let id = Uuid::new_v4();
+    let bot = plan.bot;
+    tx.execute(
+        "UPDATE scheduled_tasks SET running = 1, active_run = ?2 WHERE id = ?1",
+        params![plan.id.as_bytes(), id.as_bytes()],
+    )?;
+    let mut task = plan.task();
+    if let Some(event) = event
+        && (plan.precheck.is_none() || matches!(event.data, EventData::Webhook { .. }))
+    {
+        task.instructions = event.brief(task.instructions);
+    }
+    let stage = if let Some(definition) = plan.precheck {
+        prechecks::admit(tx, id, bot, &task, definition)?
+    } else {
+        let history = match history {
+            History::Restore => restore_conversation(tx, bot)?,
+            History::Live => None,
+        };
+        Stage::Action(Box::new(ActionRun {
+            history,
+            model,
+            finding: None,
+        }))
+    };
+    Ok(Some(Run {
+        id,
+        bot,
+        task,
+        stage,
+    }))
+}
+
+fn publish(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    task: &Task,
+    task_id: Option<Uuid>,
+    run: Uuid,
+    report: Report,
+) -> Result<Option<Published>> {
+    let report = match report {
+        Report::Completed(text) if task.autonomous => {
+            Report::findings(&text).unwrap_or_else(|| Report::InvalidFindings(task.execution(run)))
+        }
+        report => report,
+    };
+    let (text, failure) = match report {
+        Report::Completed(text) => (text, None),
+        Report::Findings(findings) => {
+            let scope = if task.autonomous {
+                FindingScope::Autonomous { bot, task: task.id }
+            } else {
+                FindingScope::Plan(task_id)
+            };
+            let Some(text) = new_finding_text(tx, scope, findings)? else {
+                return Ok(None);
+            };
+            (text, None)
+        }
+        Report::Failed(failure) => (format!("Failed: {}", failure.reason), Some(*failure)),
+        Report::InvalidFindings(scope) => {
+            let failure = SubagentFailure::new(
+                SpawnSubagent::task(task.name.clone(), task.instructions.clone()),
+                INVALID_FINDINGS.to_owned(),
+                scope.mode == PermissionMode::Normal,
+                Some(scope),
+            );
+            (format!("Failed: {INVALID_FINDINGS}"), Some(failure))
+        }
+    };
+    let name = &task.name;
+    let origin = if failure.is_some() {
+        ReplyOrigin::BackgroundFailure
+    } else {
+        ReplyOrigin::ScheduledTask
+    };
+    let (_, message) = insert_reply(
+        tx,
+        bot,
+        format!("Scheduled task **{name}**\n\n{text}"),
+        origin,
+    )?;
+    if let Some(failure) = failure {
+        tools::offer_subagent(tx, bot, failure)?;
+    }
+    Ok(Some(Published { message, text }))
+}
+
+fn release_plan(db: &Connection, mut plan: Plan) -> Result<Option<Change>> {
+    if !plan.is_ongoing() {
+        db.execute(
+            "DELETE FROM scheduled_tasks WHERE id = ?1",
+            [plan.id.as_bytes()],
+        )?;
+        return Ok(None);
+    }
+    // After a wake, work can settle before Rig processes an already-due alarm.
+    let now = Utc::now();
+    let next = plan
+        .next_occurrence
+        .filter(|&next| next <= now)
+        .map(|_| plan.next_after(now))
+        .transpose()?;
+    db.execute(
+        "UPDATE scheduled_tasks SET running = 0, active_run = NULL,
+         deadline = COALESCE(?2, deadline) WHERE id = ?1",
+        params![plan.id.as_bytes(), next.map(|date| date.timestamp_millis())],
+    )?;
+    Ok(next.map(|next| {
+        plan.next_occurrence = Some(next);
+        plan.running = false;
+        plan.active_run = None;
+        Change::Arm(Box::new(plan))
+    }))
+}
+
+#[derive(Default)]
+struct Timing {
+    time_zone: Option<String>,
+    next_occurrence: Option<DateTime<Utc>>,
+    recurrence: Option<Recurrence>,
+    anchor: Option<i64>,
+    event: Option<EventSchedule>,
+}
+
+impl Timing {
+    fn resolve(
+        args: &Arguments,
+        previous: Option<&Plan>,
+        default_zone: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<Self, &'static str> {
+        let prior_event = previous.and_then(|plan| plan.event.as_ref());
+        if let Some(trigger) = &args.trigger {
+            trigger.validate()?;
+            if args.local_time.is_some() || args.recurrence.is_some() || args.time_zone.is_some() {
+                return Err("Supply either an event Trigger or a time rule with its time zone.");
+            }
+            if previous.is_some_and(|plan| !plan.is_ongoing()) {
+                return Err("Create a new task to replace a one-time plan with an event Trigger.");
+            }
+            let event = prior_event
+                .filter(|previous| previous.trigger == *trigger)
+                .cloned()
+                .unwrap_or_else(|| EventSchedule {
+                    trigger: trigger.clone(),
+                    revision: Uuid::new_v4(),
+                });
+            return Ok(Self {
+                event: Some(event),
+                ..Self::default()
+            });
+        }
+        if let Some(event) = prior_event
+            && args.recurrence.is_none()
+        {
+            if args.local_time.is_some() || args.time_zone.is_some() {
+                return Err("Use a recurrence rule to replace an event Trigger with a time rule.");
+            }
+            return Ok(Self {
+                event: Some(event.clone()),
+                ..Self::default()
+            });
+        }
+
+        let zone_name = args
+            .time_zone
+            .as_deref()
+            .or_else(|| previous.and_then(|plan| plan.time_zone.as_deref()))
+            .or(default_zone);
+        let zone = zone_name
+            .and_then(|zone| zone.parse::<Tz>().ok())
+            .ok_or(ZONE_REQUIRED)?;
+        let recurrence = args
+            .recurrence
+            .clone()
+            .or_else(|| previous.and_then(|plan| plan.recurrence.clone()));
+        let (anchor, next_occurrence) = if let Some(rule) = &recurrence {
+            if args.local_time.is_some() || previous.is_some_and(|plan| !plan.is_ongoing()) {
+                return Err(
+                    "Use recurrence without a one-time date. Create a new task to change a one-time plan into a recurring plan.",
+                );
+            }
+            rule.validate()?;
+            let anchor = previous
+                .and_then(|plan| plan.anchor)
+                .unwrap_or_else(|| now.timestamp_millis());
+            let next = if previous.is_some_and(|plan| !plan.enabled) {
+                None
+            } else if let Some(plan) = previous
+                && args.recurrence.is_none()
+                && args.time_zone.is_none()
+            {
+                plan.next_occurrence
+            } else {
+                Some(
+                    rule.next_after(now, zone, anchor)
+                        .ok_or("The rule has no future occurrence in the selected time zone.")?,
+                )
+            };
+            (Some(anchor), next)
+        } else {
+            let next = match args.local_time.as_deref() {
+                Some(local) => deadline(local, zone)?,
+                None if args.time_zone.is_none() => previous.and_then(|plan| plan.next_occurrence)
+                    .ok_or("Provide the requested date and time in that time zone, or a recurrence rule.")?,
+                None => return Err("Provide the local date and time when changing the time zone."),
+            };
+            if next <= now {
+                return Err("The requested occurrence must be in the future.");
+            }
+            (None, Some(next))
+        };
+        Ok(Self {
+            time_zone: Some(zone.name().to_owned()),
+            next_occurrence,
+            recurrence,
+            anchor,
+            event: None,
+        })
     }
 }
 
@@ -643,11 +1199,332 @@ fn deadline(local: &str, zone: Tz) -> Result<DateTime<Utc>, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{deadline, initialize, list};
+    use super::{
+        History, PermissionMode, Report, ReportingMode, SpawnSubagent, Store, SubagentFailure,
+        deadline, initialize, list,
+    };
     use chrono::DateTime;
     use chrono_tz::America::New_York;
     use rusqlite::{Connection, params};
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn task_reporting_defaults_and_can_be_edited() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
+        let created = manage(
+            &store,
+            bot,
+            serde_json::json!({
+                "action": "create", "name": "Releases", "instructions": "Check for releases",
+                "timeZone": "Etc/UTC", "recurrence": {"kind": "interval", "seconds": 3600}
+            }),
+        )
+        .await;
+        assert_eq!(created["plan"]["reportingMode"], "every_action");
+        assert_eq!(created["plan"]["permissionMode"], "normal");
+        let id = &created["plan"]["id"];
+        let edited = manage(
+            &store,
+            bot,
+            serde_json::json!({"action": "edit", "id": id, "reportingMode": "new_findings"}),
+        )
+        .await;
+        assert_eq!(edited["plan"]["reportingMode"], "new_findings");
+        let renamed = manage(
+            &store,
+            bot,
+            serde_json::json!({"action": "edit", "id": id, "name": "Stable releases"}),
+        )
+        .await;
+        assert_eq!(renamed["plan"]["reportingMode"], "new_findings");
+        let reset = manage(
+            &store,
+            bot,
+            serde_json::json!({"action": "edit", "id": id, "reportingMode": "every_action"}),
+        )
+        .await;
+        assert_eq!(reset["plan"]["reportingMode"], "every_action");
+
+        let task = id.as_str().unwrap().parse().unwrap();
+        for _ in 0..2 {
+            let run = start_run(&store, bot, task).await;
+            let completion = Report::Completed("Still at version 1.".to_owned());
+            let result = store
+                .finish_scheduled(run, completion)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(result.published.is_some());
+        }
+        assert_eq!(
+            store
+                .conversation(bot)
+                .await
+                .unwrap()
+                .unwrap()
+                .messages
+                .len(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn repeated_findings_stay_quiet_across_daemon_restarts() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
+        let task = create_task(&store, bot).await;
+        let run = start_run(&store, bot, task).await;
+        let quiet = store
+            .finish_scheduled(run, findings(&[]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(quiet.published.is_none());
+        assert!(!store.scheduled_plans(Some(bot)).await.unwrap()[0].running);
+
+        let run = start_run(&store, bot, task).await;
+        let first = store
+            .finish_scheduled(run, findings(&[("project:v1", "Version 1 is out.")]))
+            .await
+            .unwrap()
+            .unwrap()
+            .published
+            .unwrap();
+        assert_eq!(first.text, "Version 1 is out.");
+        drop(store);
+
+        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        assert_eq!(
+            store.scheduled_plans(Some(bot)).await.unwrap()[0].reporting_mode,
+            ReportingMode::NewFindings,
+        );
+        let run = start_run(&store, bot, task).await;
+        let repeat = store
+            .finish_scheduled(
+                run,
+                findings(&[("project:v1", "A new v1 release is available.")]),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(repeat.published.is_none());
+
+        let run = start_run(&store, bot, task).await;
+        let second = store
+            .finish_scheduled(
+                run,
+                findings(&[
+                    ("project:v1", "Still at version 1."),
+                    ("project:v2", "Version 2 is out."),
+                ]),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .published
+            .unwrap();
+        assert_eq!(second.text, "Version 2 is out.");
+        let history = store.conversation(bot).await.unwrap().unwrap().messages;
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].id, first.message);
+        assert_eq!(history[1].id, second.message);
+
+        let other_task = create_task(&store, bot).await;
+        let run = start_run(&store, bot, other_task).await;
+        let result = store
+            .finish_scheduled(run, findings(&[("project:v1", "Version 1 is out.")]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(result.published.is_some());
+    }
+
+    #[tokio::test]
+    async fn failed_publication_leaves_finding_eligible() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
+        let task = create_task(&store, bot).await;
+        let run = start_run(&store, bot, task).await;
+        let db = Connection::open(file.path()).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail_publication BEFORE INSERT ON conversation_events
+             WHEN NEW.name = 'committed'
+             BEGIN SELECT RAISE(ABORT, 'publication failed'); END;",
+        )
+        .unwrap();
+        let report = [("project:v1", "Version 1 is out.")];
+        assert!(
+            store
+                .finish_scheduled(run, findings(&report))
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .conversation(bot)
+                .await
+                .unwrap()
+                .unwrap()
+                .messages
+                .is_empty()
+        );
+        assert!(store.scheduled_plans(Some(bot)).await.unwrap()[0].running);
+
+        db.execute_batch("DROP TRIGGER fail_publication;").unwrap();
+        let completion = store
+            .finish_scheduled(run, findings(&report))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(completion.published.is_some());
+        assert_eq!(
+            store
+                .conversation(bot)
+                .await
+                .unwrap()
+                .unwrap()
+                .messages
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn action_failure_keeps_its_read_only_mode_after_plan_edit_and_restart() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
+        let task = create_task(&store, bot).await;
+        let updated = manage(
+            &store,
+            bot,
+            serde_json::json!({
+                "action": "edit", "id": task, "permissionMode": "read_only",
+            }),
+        )
+        .await;
+        assert_eq!(updated["plan"]["permissionMode"], "read_only");
+        let plan = store
+            .scheduled_plans(Some(bot))
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        let run = store
+            .start_scheduled(bot, task, plan.next_occurrence.unwrap(), History::Live)
+            .await
+            .unwrap()
+            .run
+            .unwrap();
+        let scope = run.task.execution(run.id);
+        assert_eq!(scope.mode, PermissionMode::ReadOnly);
+        let updated = manage(&store, bot, serde_json::json!({
+            "action": "edit", "id": task, "permissionMode": "normal", "instructions": "New instructions",
+        })).await;
+        assert_eq!(updated["plan"]["permissionMode"], "normal");
+        let failure = SubagentFailure::new(
+            SpawnSubagent::task(run.task.name, run.task.instructions),
+            "The model request timed out.".to_owned(),
+            false,
+            Some(scope),
+        );
+        let outcome = store
+            .finish_scheduled(run.id, Report::Failed(Box::new(failure)))
+            .await
+            .unwrap()
+            .unwrap()
+            .published
+            .unwrap();
+        assert_eq!(outcome.text, "Failed: The model request timed out.");
+        let events = store.events_after(bot, 0).await.unwrap();
+        let retry_event = events.iter().find(|event| event.name == "tool").unwrap();
+        let data: serde_json::Value = serde_json::from_str(&retry_event.data).unwrap();
+        assert_eq!(data["status"], "failed");
+        assert_eq!(data["retry"]["outcomeUnknown"], false);
+        assert!(store.delete_scheduled(bot, task).await.unwrap().is_some());
+        drop(store);
+
+        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let settings = serde_json::from_value(serde_json::json!({
+            "provider": "openai", "model": "gpt-4o", "apiKey": "unit-test-provider-key",
+        }))
+        .unwrap();
+        assert!(matches!(
+            store
+                .update_settings(settings, Default::default())
+                .await
+                .unwrap(),
+            crate::settings::Update::Saved(_)
+        ));
+        let offer = data["id"].as_str().unwrap().parse().unwrap();
+        let retry = store
+            .confirm_tool_retry(
+                bot,
+                offer,
+                None,
+                crate::desktop_tools::Desktops::new(store.clone()),
+                History::Live,
+            )
+            .await
+            .unwrap();
+        let crate::store::ToolConfirmation::Subagent(retry) = retry else {
+            panic!("expected an Action retry after the plan was deleted");
+        };
+        assert_eq!(retry.input.execution, Some(scope));
+        assert_eq!(retry.input.spawn.brief, "Check for releases");
+    }
+
+    async fn create_task(store: &Store, bot: Uuid) -> Uuid {
+        let created = manage(
+            store,
+            bot,
+            serde_json::json!({
+                "action": "create", "name": "Releases", "instructions": "Check for releases",
+                "timeZone": "Etc/UTC", "recurrence": {"kind": "interval", "seconds": 3600},
+                "reportingMode": "new_findings"
+            }),
+        )
+        .await;
+        created["plan"]["id"].as_str().unwrap().parse().unwrap()
+    }
+
+    async fn start_run(store: &Store, bot: Uuid, task: Uuid) -> Uuid {
+        let plan = store
+            .scheduled_plans(Some(bot))
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|plan| plan.id == task)
+            .unwrap();
+        store
+            .start_scheduled(bot, task, plan.next_occurrence.unwrap(), History::Live)
+            .await
+            .unwrap()
+            .run
+            .unwrap()
+            .id
+    }
+
+    fn findings(entries: &[(&str, &str)]) -> Report {
+        let entries: Vec<_> = entries
+            .iter()
+            .map(|(key, text)| serde_json::json!({"key":key,"text":text}))
+            .collect();
+        Report::findings(&serde_json::json!({"findings":entries}).to_string()).unwrap()
+    }
+
+    pub(super) async fn manage(
+        store: &Store,
+        bot: Uuid,
+        request: serde_json::Value,
+    ) -> serde_json::Value {
+        let args = serde_json::from_value(request).unwrap();
+        store.manage_scheduled(bot, args, None).await.unwrap().0
+    }
 
     #[test]
     fn one_time_calendar_deadlines_resolve_dst_transitions() {
@@ -683,5 +1560,6 @@ mod tests {
         );
         assert!(plans[0].enabled);
         assert!(plans[0].recurrence.is_none());
+        assert_eq!(plans[0].permission_mode, PermissionMode::Normal);
     }
 }

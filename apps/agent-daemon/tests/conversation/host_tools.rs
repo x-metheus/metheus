@@ -18,7 +18,11 @@ fn workspace(directory: &Path) -> PathBuf {
 }
 
 pub(super) async fn start(directory: &Path, provider: &Provider) -> (Daemon, PathBuf) {
-    let (daemon, work) = start_automatic(directory, provider).await;
+    start_for_model(directory, provider, super::MODEL).await
+}
+
+pub(super) async fn start_for_model(directory: &Path, provider: &Provider, model: &str) -> (Daemon, PathBuf) {
+    let (daemon, work) = start_automatic(directory, provider, model).await;
     set_permissions(
         &daemon,
         json!({
@@ -29,7 +33,7 @@ pub(super) async fn start(directory: &Path, provider: &Provider) -> (Daemon, Pat
     (daemon, work)
 }
 
-async fn start_automatic(directory: &Path, provider: &Provider) -> (Daemon, PathBuf) {
+async fn start_automatic(directory: &Path, provider: &Provider, model: &str) -> (Daemon, PathBuf) {
     let work = workspace(directory);
     let db = directory.join("conversation/data/metheus.sqlite3");
     provision_settings(&db);
@@ -41,7 +45,7 @@ async fn start_automatic(directory: &Path, provider: &Provider) -> (Daemon, Path
     .unwrap();
     let mut command = settings_command(&db, provider);
     command
-        .env("OMARCHY_AGENT_MODEL", super::MODEL)
+        .env("METHEUS_AGENT_MODEL", model)
         .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY);
     (Daemon::launch(command).await, work)
 }
@@ -62,7 +66,7 @@ pub(super) async fn set_permissions(daemon: &Daemon, settings: Value) {
 async fn host_tools_default_to_automatic_review() {
     let directory = tempfile::tempdir().unwrap();
     let provider = Provider::start().await;
-    let (daemon, _) = start_automatic(directory.path(), &provider).await;
+    let (daemon, _) = start_automatic(directory.path(), &provider, super::MODEL).await;
     let client = http_client();
     let url = format!("{}/settings/bot-permissions", daemon.url);
     let response = client
@@ -146,7 +150,7 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
     const REQUEST: &str = "Read shared.txt, then write the checked result.";
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let (daemon, work) = start_automatic(directory.path(), &provider).await;
+    let (daemon, work) = start_automatic(directory.path(), &provider, super::MODEL).await;
     fs::write(work.join("shared.txt"), "shared by both Bots").unwrap();
     let client = super::unauthenticated_client();
     let sender = pair(&daemon, &client, "Originating desktop").await;
@@ -279,7 +283,7 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
 async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_changes() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let (daemon, work) = start_automatic(directory.path(), &provider).await;
+    let (daemon, work) = start_automatic(directory.path(), &provider, super::MODEL).await;
     let rules = json!({
         "mode": "automatic_review",
         "alwaysAsk": ["Always ask before changing a sensitive file."],
@@ -447,7 +451,7 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
 async fn an_approval_cannot_dispatch_after_the_workspace_path_changes() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let (daemon, work) = start_automatic(directory.path(), &provider).await;
+    let (daemon, work) = start_automatic(directory.path(), &provider, super::MODEL).await;
     let first = work.join("first.txt");
     let second = work.join("second.txt");
     fs::write(&first, "fixture").unwrap();
@@ -500,7 +504,7 @@ async fn an_approval_cannot_dispatch_after_the_workspace_path_changes() {
 async fn pending_approval_expires_after_restart() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let (daemon, work) = start_automatic(directory.path(), &provider).await;
+    let (daemon, work) = start_automatic(directory.path(), &provider, super::MODEL).await;
     let client = http_client();
     let bot = create_bot(&daemon, &client).await;
     let id = bot_id(&bot);
@@ -961,7 +965,7 @@ async fn host_tools_read_forwards_the_image_as_a_multimodal_result() {
 
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let (daemon, work) = start_automatic(directory.path(), &provider).await;
+    let (daemon, work) = start_automatic(directory.path(), &provider, super::MODEL).await;
     fs::write(work.join("pixel.png"), STANDARD.decode(PNG).unwrap()).unwrap();
     let client = http_client();
     put_settings(

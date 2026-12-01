@@ -1,6 +1,6 @@
 //! Filesystem contract and local ownership proof shared by the daemon and desktop.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -41,6 +41,9 @@ pub struct Config {
     /// Operator-supplied settings for MCP OAuth validation.
     #[serde(skip_serializing_if = "McpOAuthConfig::is_empty")]
     pub mcp_oauth: McpOAuthConfig,
+    /// Public Web search settings, when enabled by the operator.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web_search: Option<WebSearchConfig>,
 }
 
 impl Default for Config {
@@ -52,6 +55,37 @@ impl Default for Config {
             host_tools_enabled: false,
             mcp_read_tools: Vec::new(),
             mcp_oauth: McpOAuthConfig::default(),
+            web_search: None,
+        }
+    }
+}
+
+/// Daemon-wide public search providers and the default for queries without a preference.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebSearchConfig {
+    /// Provider offered as the default when the user gives no preference.
+    pub default_provider: WebSearchProvider,
+    /// Enabled providers, including the default.
+    pub providers: BTreeSet<WebSearchProvider>,
+}
+
+/// A built-in provider that searches the public Web.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebSearchProvider {
+    /// Brave Search API.
+    Brave,
+    /// Tavily Search API.
+    Tavily,
+}
+
+impl WebSearchProvider {
+    /// The provider's identifier in configuration and tool calls.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Brave => "brave",
+            Self::Tavily => "tavily",
         }
     }
 }
@@ -346,6 +380,27 @@ impl Root {
         }
     }
 
+    /// Reads the configured provider's API key from this instance's secrets directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the key file is unavailable or its value cannot be used as an API key.
+    pub fn web_search_key(&self, provider: WebSearchProvider) -> Result<Zeroizing<String>> {
+        let directory = self.0.join("secrets");
+        managed_path(&directory, true).context("instance_secrets_directory_missing_or_invalid")?;
+        let file = directory.join(format!("web-search-{}-key", provider.id()));
+        managed_path(&file, false).context("web_search_key_file_missing_or_invalid")?;
+        let mut key =
+            Zeroizing::new(fs::read_to_string(file).context("web_search_key_read_failed")?);
+        let trimmed = key.trim_end_matches(['\r', '\n']).len();
+        key.truncate(trimmed);
+        ensure!(
+            !key.is_empty() && key.bytes().all(|byte| byte.is_ascii_graphic()),
+            "web_search_key_invalid"
+        );
+        Ok(key)
+    }
+
     pub fn cache_dir(&self) -> io::Result<PathBuf> {
         self.disposable_dir("cache")
     }
@@ -498,7 +553,30 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, McpOAuthRegistration};
+    use super::{Config, McpOAuthRegistration, WebSearchProvider};
+
+    #[test]
+    fn web_search_is_opt_in_and_configures_multiple_providers() {
+        let existing: Config = toml::from_str("listen_port = 0").expect("existing config");
+        assert!(existing.web_search.is_none());
+        let initialized = toml::to_string(&Config::default()).expect("default config");
+        assert!(!initialized.contains("web_search"));
+
+        let config: Config = toml::from_str(
+            r#"
+                [web_search]
+                default_provider = "tavily"
+                providers = ["brave", "tavily"]
+            "#,
+        )
+        .expect("Web search config");
+        let search = config.web_search.expect("enabled Web search");
+        assert_eq!(search.default_provider, WebSearchProvider::Tavily);
+        assert_eq!(
+            search.providers,
+            [WebSearchProvider::Brave, WebSearchProvider::Tavily].into()
+        );
+    }
 
     #[test]
     fn optional_mcp_oauth_preserves_existing_config() {

@@ -2,7 +2,8 @@ import { AttachmentSelectionError, maxMessageBytes, prepareAttachment, type Agen
 import { deviceRevoked } from "./pairing.ts";
 import { getShell } from "./shell.ts";
 
-export interface AgentBot { id: string; name: string; duties: string | null }
+export interface AgentBot { id: string; name: string; duties: string | null; allowAutonomousTaskCreation: boolean }
+export type BotUpdate = Partial<Pick<AgentBot, "name" | "allowAutonomousTaskCreation">>;
 export interface AgentMessage { id: number; role: "user" | "assistant"; text: string; attachments?: AgentAttachment[]; background?: true }
 export interface AgentConversation { bot: AgentBot; messages: AgentMessage[] }
 export type ScheduleRecurrence =
@@ -15,12 +16,17 @@ export interface ScheduledTask {
   id: string;
   name: string;
   instructions: string;
-  timeZone: string;
+  timeZone?: string;
   nextOccurrence: number | null;
   recurrence?: ScheduleRecurrence | null;
+  trigger?:
+    | { kind: "file_change"; path: string }
+    | { kind: "webhook" }
+    | { kind: "mcp_resource"; connection: string; uri: string };
   enabled?: boolean;
   running: boolean;
 }
+export interface WebhookSetup { path: string; token: string }
 export type WorkStatus = "queued" | "running" | "waiting" | "completed" | "failed" | "interrupted";
 export interface AgentWork { messageId: number; status: WorkStatus; reason?: string }
 export interface ToolProgress {
@@ -158,7 +164,8 @@ export const agentDaemon = {
   bots: (signal?: AbortSignal) => json<AgentBot[]>("/bots", signal ? { signal } : {}),
   create: (name: string) => json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name }) }),
   conversation: (id: string, signal?: AbortSignal) => json<AgentConversation>(botPath(id), signal ? { signal } : {}),
-  rename: (id: string, name: string) => json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify({ name }) }),
+  updateBot: (id: string, update: BotUpdate) =>
+    json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify(update) }),
   async remove(id: string) { await request(botPath(id), { method: "DELETE" }); },
   async send(id: string, text: string, selected: readonly DraftAttachment[]) {
     let body: string;
@@ -183,7 +190,9 @@ export const agentDaemon = {
   },
   scheduledTasks: (id: string, signal: AbortSignal) =>
     json<ScheduledTask[]>(`${botPath(id)}/scheduled-tasks`, { signal }),
-  async cancelScheduledTask(botId: string, taskId: string) {
+  webhookSetup: (baseUrl: string, botId: string, taskId: string) =>
+    json<WebhookSetup>(`${botPath(botId)}/scheduled-tasks/${encodeURIComponent(taskId)}/webhook`, {}, baseUrl),
+  async deleteScheduledTask(botId: string, taskId: string) {
     await request(`${botPath(botId)}/scheduled-tasks/${encodeURIComponent(taskId)}`, { method: "DELETE" });
   },
   async toggleScheduledTask(botId: string, taskId: string, enabled: boolean) {
@@ -251,6 +260,16 @@ export const agentDaemon = {
 };
 
 export interface ConversationFrame { id: string; event: string; data: unknown }
+export interface SharedMessage { botId: string; message: AgentMessage }
+export interface DeviceNotification {
+  sequence: string;
+  botName: string;
+  kind: "background_result" | "actionable_failure" | "approval_required" | "desktop_approval_required";
+}
+export type MessageHistoryFrame =
+  | { event: "message"; id: string; data: SharedMessage }
+  | { event: "device_notification"; data: DeviceNotification }
+  | { event: "caught_up" };
 
 export async function followConversation(
   botId: string,
@@ -262,10 +281,40 @@ export async function followConversation(
   const response = await request(`${botPath(botId)}/events`, {
     headers: { "Last-Event-ID": cursor }, signal,
   });
+  await readConversationEvents(response, cursor, received, { connected });
+}
+
+export async function followMessageHistory(
+  baseUrl: string,
+  cursor: string,
+  signal: AbortSignal,
+  received: (frame: MessageHistoryFrame) => void,
+): Promise<void> {
+  const response = await request("/conversations/events", {
+    headers: { "Last-Event-ID": cursor }, signal,
+  }, baseUrl);
+  await readConversationEvents(response, cursor, ({ id, event, data }) => {
+    if (event === "message") received({ event, id, data: data as SharedMessage });
+  }, {
+    caughtUp: () => received({ event: "caught_up" }),
+    notification: data => received({ event: "device_notification", data }),
+  });
+}
+
+async function readConversationEvents(
+  response: Response,
+  cursor: string,
+  received: (frame: ConversationFrame) => void,
+  { connected, caughtUp, notification }: {
+    connected?: () => void;
+    caughtUp?: () => void;
+    notification?: (data: DeviceNotification) => void;
+  },
+): Promise<void> {
   if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
     throw new Error("Expected a Conversation event stream.");
   }
-  connected();
+  connected?.();
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let pending = "";
@@ -282,7 +331,15 @@ export async function followConversation(
         const fields = frame.split("\n");
         const id = fields.find(line => line.startsWith("id: "))?.slice(4);
         const event = fields.find(line => line.startsWith("event: "))?.slice(7);
+        if (event === "caught_up" && !id) {
+          caughtUp?.();
+          continue;
+        }
         const data = fields.filter(line => line.startsWith("data: ")).map(line => line.slice(6)).join("\n");
+        if (event === "device_notification" && !id) {
+          notification?.(JSON.parse(data));
+          continue;
+        }
         if (!id || !event || !/^\d+$/.test(id) || BigInt(id) <= BigInt(cursor)) continue;
         received({ id, event, data: JSON.parse(data) });
         cursor = id;

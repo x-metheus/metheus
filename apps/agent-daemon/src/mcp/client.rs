@@ -1,6 +1,7 @@
 //! On-demand MCP clients scoped to one connection revision.
 
 mod http;
+mod resources;
 #[cfg(test)]
 mod tests;
 
@@ -9,6 +10,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use rmcp::ClientHandler;
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, ClientConfig, ClientRequest, Implementation,
     ListToolsRequest, PaginatedRequestParams, ProtocolVersion, ServerResult,
@@ -26,6 +28,8 @@ use uuid::Uuid;
 
 use super::Definition;
 use http::Http;
+
+pub(super) use resources::{Resource, ResourceSession, valid_resource_uri};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -245,20 +249,7 @@ impl Session {
     ) -> Result<Self, Error> {
         let url = endpoint(url).ok_or(Error::Unavailable)?;
         let http = Http::new(credential, request_timeout)?;
-        let info = ClientConfig::new(
-            Default::default(),
-            Implementation::new("Metheus", env!("CARGO_PKG_VERSION")),
-        );
-        let service = info
-            .serve_with_lifecycle(
-                http.transport(url.as_str()),
-                ClientLifecycleMode::Auto {
-                    preferred_versions: vec![ProtocolVersion::V_2026_07_28],
-                    legacy_version: Some(ProtocolVersion::LATEST_WITH_INITIALIZE),
-                },
-            )
-            .await
-            .map_err(|error| initialization_error(&error))?;
+        let service = connect_client(client_info(), &http, &url).await?;
         let has_tools = service
             .peer_info()
             .is_some_and(|info| info.capabilities.tools.is_some());
@@ -351,26 +342,7 @@ impl Session {
         request: ClientRequest,
         deadline: Instant,
     ) -> Result<ServerResult, Error> {
-        if deadline <= Instant::now() {
-            return Err(Error::Unavailable);
-        }
-        let mut handle = timeout_at(
-            deadline,
-            self.service
-                .send_request_with_option(request, PeerRequestOptions::no_options()),
-        )
-        .await
-        .map_err(|_| Error::Unavailable)?
-        .map_err(|_| Error::Unavailable)?;
-        // Give queueing and the response one deadline. The SDK retires the request on timeout.
-        handle.options.timeout = Some(deadline.saturating_duration_since(Instant::now()));
-        handle.await_response().await.map_err(|error| match error {
-            ServiceError::TransportSend(error) => {
-                transport_error(&error).unwrap_or(Error::ResponseLost)
-            }
-            ServiceError::McpError(_) => Error::RemoteCallFailed,
-            _ => Error::ResponseLost,
-        })
+        request_peer(self.service.peer(), request, deadline).await
     }
 
     fn touch(&self) {
@@ -378,6 +350,60 @@ impl Session {
             .last_activity
             .lock()
             .expect("MCP session activity lock poisoned") = Instant::now();
+    }
+}
+
+fn client_info() -> ClientConfig {
+    ClientConfig::new(
+        Default::default(),
+        Implementation::new("Metheus", env!("CARGO_PKG_VERSION")),
+    )
+}
+
+async fn connect_client<H: ClientHandler>(
+    handler: H,
+    http: &Http,
+    url: &Url,
+) -> Result<RunningService<RoleClient, H>, Error> {
+    handler
+        .serve_with_lifecycle(
+            http.transport(url.as_str()),
+            ClientLifecycleMode::Auto {
+                preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+                legacy_version: Some(ProtocolVersion::LATEST_WITH_INITIALIZE),
+            },
+        )
+        .await
+        .map_err(|error| initialization_error(&error))
+}
+
+async fn request_peer(
+    peer: &rmcp::service::Peer<RoleClient>,
+    request: ClientRequest,
+    deadline: Instant,
+) -> Result<ServerResult, Error> {
+    if deadline <= Instant::now() {
+        return Err(Error::Unavailable);
+    }
+    let mut handle = timeout_at(
+        deadline,
+        peer.send_request_with_option(request, PeerRequestOptions::no_options()),
+    )
+    .await
+    .map_err(|_| Error::Unavailable)?
+    .map_err(|_| Error::Unavailable)?;
+    // Give queueing and the response one deadline. The SDK retires the request on timeout.
+    handle.options.timeout = Some(deadline.saturating_duration_since(Instant::now()));
+    handle.await_response().await.map_err(request_error)
+}
+
+fn request_error(error: ServiceError) -> Error {
+    match error {
+        ServiceError::TransportSend(error) => {
+            transport_error(&error).unwrap_or(Error::ResponseLost)
+        }
+        ServiceError::McpError(_) => Error::RemoteCallFailed,
+        _ => Error::ResponseLost,
     }
 }
 

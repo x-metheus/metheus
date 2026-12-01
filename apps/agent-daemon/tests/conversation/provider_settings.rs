@@ -1,5 +1,6 @@
 use std::convert::Infallible;
 
+use super::scheduled_tasks::{DISCOVER_TOOL, TOOL, tool_definition};
 use super::{
     BOOTSTRAP_KEY, Daemon, MODEL, OPENAI_KEY, ObserverReplies, Provider, ProviderCall,
     REJECTED_API_KEY, REPLACEMENT_KEY, ReplyStream, SETTINGS_TOKEN, completion, http_client,
@@ -33,6 +34,10 @@ struct ModelsCall {
 impl ModelsCall {
     fn reply(self, models: &[&str]) {
         let data: Vec<_> = models.iter().map(|id| json!({"id": id})).collect();
+        self.reply_entries(&data);
+    }
+
+    fn reply_entries(self, data: &[Value]) {
         self.reply
             .send(Json(json!({"data": data})).into_response())
             .unwrap();
@@ -171,13 +176,13 @@ async fn responses_reply(call: ProviderCall, stream: &mut ReplyStream, text: &st
     assert!(stream.next().await.is_none());
 }
 
-async fn responses_inspect_memory(call: ProviderCall) {
+async fn responses_tool(call: ProviderCall, name: &str) {
     let tool = json!({"type": "function_call", "id": TOOL_ITEM_ID, "call_id": TOOL_CALL_ID,
-        "name": "inspect_user_memory", "arguments": "{}", "status": "completed"});
+        "name": name, "arguments": "{}", "status": "completed"});
     for frame in [
         json!({"type": "response.output_item.added", "output_index": 0, "item": {
             "type": "function_call", "id": TOOL_ITEM_ID, "call_id": TOOL_CALL_ID,
-            "name": "inspect_user_memory", "arguments": ""
+            "name": name, "arguments": ""
         }}),
         json!({"type": "response.function_call_arguments.delta", "output_index": 0, "delta": "{}"}),
         json!({"type": "response.output_item.done", "output_index": 0, "item": tool}),
@@ -230,6 +235,46 @@ async fn paired_device(client: &Client, daemon: &Daemon) -> Value {
 }
 
 #[tokio::test]
+async fn scheduled_task_discovery_offers_the_native_tool_in_custom_responses() {
+    let mut upstream = Upstream::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("settings/data/metheus.sqlite3");
+    let client = http_client();
+    let daemon = Daemon::launch(settings_command(&db, &upstream.provider)).await;
+    let save = request(&client, &daemon, Method::POST, "")
+        .bearer_auth(SETTINGS_TOKEN)
+        .json(
+            &json!({"name":"Fixture", "baseUrl":upstream.base_url("schedule"),
+            "authentication":"none", "model":MODEL}),
+        );
+    let (response, ()) = tokio::join!(save.send(), async {
+        upstream.list("schedule", None).await.reply(&[MODEL]);
+    });
+    settings_json(response.unwrap(), StatusCode::OK).await;
+
+    let bot = daemon.create(&client).await;
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, super::bot_id(&bot), "List my tasks.")
+            .await,
+    );
+    let call = upstream.turn("schedule", None, MODEL).await;
+    assert!(tool_definition(&call, DISCOVER_TOOL).is_some());
+    assert!(tool_definition(&call, TOOL).is_none());
+    responses_tool(call, DISCOVER_TOOL).await;
+    let continued = upstream.turn("schedule", None, MODEL).await;
+    let definition = tool_definition(&continued, TOOL).unwrap();
+    assert!(
+        definition["parameters"]["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("action"))
+    );
+    responses_reply(continued, &mut stream, "Scheduled Tasks are available.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn saves_and_switches_custom_providers_across_restart_and_turns() {
     let mut upstream = Upstream::start().await;
     let directory = tempfile::tempdir().unwrap();
@@ -259,7 +304,15 @@ async fn saves_and_switches_custom_providers_across_restart_and_turns() {
         upstream
             .list("first", Some(OPENAI_KEY))
             .await
-            .reply(&[MODEL]);
+            .reply_entries(&[json!({
+                "id": MODEL,
+                "context_window": -1,
+                "context_length": 4_294_967_296u64,
+                "max_input_tokens": "unknown",
+                "max_output_tokens": 0,
+                "max_completion_tokens": {},
+                "top_provider": {"max_completion_tokens": "unknown"}
+            })]);
     });
     assert_eq!(
         settings_json(response.unwrap(), StatusCode::OK).await,
@@ -276,7 +329,10 @@ async fn saves_and_switches_custom_providers_across_restart_and_turns() {
         upstream
             .list("first", Some(OPENAI_KEY))
             .await
-            .reply(&[MODEL]);
+            .reply_entries(&[json!({
+                "id": MODEL, "context_window": 196_608, "max_input_tokens": 131_072,
+                "max_output_tokens": 32_768
+            })]);
     });
     let first_saved = settings_json(response.unwrap(), StatusCode::OK).await;
     let first_id = first_saved["currentId"].as_str().unwrap();
@@ -321,7 +377,10 @@ async fn saves_and_switches_custom_providers_across_restart_and_turns() {
         .bearer_auth(SETTINGS_TOKEN)
         .json(&second);
     let (response, ()) = tokio::join!(save.send(), async {
-        upstream.list("second", None).await.reply(&[MODEL]);
+        upstream.list("second", None).await.reply_entries(&[json!({
+            "id": MODEL, "context_length": 65_536, "max_input_tokens": 32_768,
+            "max_output_tokens": 8_192
+        })]);
     });
     let second_saved = settings_json(response.unwrap(), StatusCode::OK).await;
     let second_id = second_saved["configurations"]
@@ -369,7 +428,7 @@ async fn saves_and_switches_custom_providers_across_restart_and_turns() {
         "Anonymous reply.",
     )
     .await;
-    responses_inspect_memory(held_call).await;
+    responses_tool(held_call, "inspect_user_memory").await;
     let continuation = upstream.turn("first", Some(OPENAI_KEY), MODEL).await;
     let input = continuation.body["input"].as_array().unwrap();
     assert!(
@@ -487,6 +546,149 @@ async fn saves_and_switches_custom_providers_across_restart_and_turns() {
         json!({"configurations": activated["configurations"], "currentId": null})
     );
     daemon.stop().await;
+}
+
+#[tokio::test]
+async fn saved_custom_model_limits_select_observational_memory_defaults() {
+    let mut upstream = Upstream::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("settings/data/metheus.sqlite3");
+    let client = http_client();
+    let flags = [
+        "OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS",
+        "OMARCHY_AGENT_REFLECTION_OBSERVATION_TOKENS",
+        "OMARCHY_AGENT_OBSERVATION_BATCH_TOKENS",
+        "OMARCHY_AGENT_OBSERVATION_RETAIN_TOKENS",
+    ];
+    let memory_command = |upstream: &Upstream| {
+        let mut command = settings_command(&db, &upstream.provider);
+        command
+            .arg("--file-logs")
+            .env("RUST_LOG", "metheus_agent_daemon::memory_eval=debug");
+        command
+    };
+    let mut command = memory_command(&upstream);
+    for flag in flags {
+        command.env_remove(flag);
+    }
+    let daemon = Daemon::launch(command).await;
+    let bot = daemon.create(&client).await;
+    let cases = [
+        // After the safety margin, exactly 150,000 tokens are usable before the Turn is counted.
+        (
+            "wide-input",
+            json!({"id": MODEL, "context_window": 1_048_576, "max_input_tokens": 158_192,
+                   "max_output_tokens": 32_768}),
+            [60_000, 12_000, 16_000, 12_000],
+        ),
+        (
+            "output-reserve",
+            json!({"id": MODEL, "context_window": 196_608, "max_input_tokens": 190_000,
+                   "max_output_tokens": 40_000}),
+            [16_000, 12_000, 3_200, 3_200],
+        ),
+        (
+            "unknown-limits",
+            json!({"id": MODEL}),
+            [4_608, 3_072, 922, 922],
+        ),
+        (
+            "narrow-input",
+            json!({"id": MODEL, "context_window": 1_048_576, "max_input_tokens": 156_000,
+                   "max_output_tokens": 32_768}),
+            [16_000, 12_000, 3_200, 3_200],
+        ),
+    ];
+    for (service, model, _) in &cases {
+        let save = request(&client, &daemon, Method::POST, "")
+            .bearer_auth(SETTINGS_TOKEN)
+            .json(
+                &json!({"name": service, "baseUrl": upstream.base_url(service),
+                          "authentication": "none", "model": MODEL}),
+            );
+        let (response, ()) = tokio::join!(save.send(), async {
+            upstream
+                .list(service, None)
+                .await
+                .reply_entries(std::slice::from_ref(model));
+        });
+        let saved = settings_json(response.unwrap(), StatusCode::OK).await;
+        let id = saved["configurations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == *service)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap();
+        if saved["currentId"] != id {
+            let response = request(
+                &client,
+                &daemon,
+                Method::POST,
+                &format!("/{id}/activate?confirmSwitch=true"),
+            )
+            .bearer_auth(SETTINGS_TOKEN)
+            .send()
+            .await
+            .unwrap();
+            settings_json(response, StatusCode::OK).await;
+        }
+        let mut reply =
+            ReplyStream::new(daemon.send(&client, super::bot_id(&bot), "Continue.").await);
+        responses_reply(
+            upstream.turn(service, None, MODEL).await,
+            &mut reply,
+            "Ready.",
+        )
+        .await;
+    }
+    daemon.stop().await;
+
+    let fixture = [60_000, 12_000, 16_000, 12_000];
+    let mut command = memory_command(&upstream);
+    command.envs(
+        flags
+            .into_iter()
+            .zip(fixture.map(|value| value.to_string())),
+    );
+    let daemon = Daemon::launch(command).await;
+    let mut reply = ReplyStream::new(daemon.send(&client, super::bot_id(&bot), "Continue.").await);
+    responses_reply(
+        upstream.turn("narrow-input", None, MODEL).await,
+        &mut reply,
+        "Ready with overrides.",
+    )
+    .await;
+    daemon.stop().await;
+
+    let logs = std::fs::read_to_string(instance_root(&db).join("logs/agent-daemon.log")).unwrap();
+    let policies: Vec<_> = logs
+        .lines()
+        .filter(|line| line.contains("memory_request"))
+        .collect();
+    assert_eq!(policies.len(), cases.len() + 1, "{logs}");
+    let expected = cases
+        .into_iter()
+        .map(|(service, _, policy)| (service, policy))
+        .chain([("fixture overrides", fixture)]);
+    for (line, (service, expected)) in policies.into_iter().zip(expected) {
+        for (field, value) in [
+            "message_tokens",
+            "reflection_tokens",
+            "batch_tokens",
+            "retain_tokens",
+        ]
+        .into_iter()
+        .zip(expected)
+        {
+            let setting = format!("{field}={value}");
+            assert!(
+                line.split_whitespace().any(|word| word == setting),
+                "{service}: expected {setting} in {line}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

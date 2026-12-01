@@ -1,0 +1,425 @@
+use serde_json::json;
+use tempfile::NamedTempFile;
+use uuid::Uuid;
+
+use super::events::{Event, EventData, EventTrigger, FileChange, Registration};
+use super::tests::manage;
+use super::{History, Report, Stage, Store};
+
+struct Fixture {
+    file: NamedTempFile,
+    store: Store,
+    bot: Uuid,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let file = NamedTempFile::new().unwrap();
+        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let bot = store.create_bot("File Bot".to_owned()).await.unwrap().id;
+        Self { file, store, bot }
+    }
+
+    async fn create(&self, path: &str, precheck: Option<&str>) -> Registration {
+        let created = manage(
+            &self.store,
+            self.bot,
+            json!({
+                "action": "create", "name": path, "instructions": "Report what changed.",
+                "trigger": {"kind": "file_change", "path": path},
+                "precheck": precheck.map(|path| json!({"kind": "file_sha256", "path": path})),
+                "reportingMode": "new_findings"
+            }),
+        )
+        .await;
+        assert_eq!(
+            created["plan"]["trigger"],
+            json!({"kind": "file_change", "path": path})
+        );
+        assert!(created["plan"].get("timeZone").is_none());
+        assert!(created["plan"]["nextOccurrence"].is_null());
+        assert!(created["nextLocalOccurrence"].is_null());
+        registration(
+            &self.store,
+            self.bot,
+            created["plan"]["id"].as_str().unwrap().parse().unwrap(),
+        )
+        .await
+    }
+}
+
+async fn registration(store: &Store, bot: Uuid, id: Uuid) -> Registration {
+    store
+        .scheduled_plans(Some(bot))
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|plan| plan.id == id)
+        .unwrap()
+        .registration()
+        .unwrap()
+}
+
+fn occurrence(registration: &Registration) -> Event {
+    let EventTrigger::FileChange { path } = &registration.trigger else {
+        panic!("expected a file-change Trigger");
+    };
+    Event {
+        registration: registration.clone(),
+        data: EventData::FileChange {
+            path: path.clone(),
+            change: FileChange::Modified,
+        },
+    }
+}
+
+#[tokio::test]
+async fn file_events_match_the_saved_scope_and_reach_action_with_event_data() {
+    let fixture = Fixture::new().await;
+    let store = &fixture.store;
+    let registered = fixture.create("data/release.txt", None).await;
+    let mut wrong_target = occurrence(&registered);
+    wrong_target.registration.bot = Uuid::new_v4();
+    assert!(
+        store
+            .start_scheduled_event(wrong_target, History::Live)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let mut wrong_path = occurrence(&registered);
+    wrong_path.data = EventData::FileChange {
+        path: "other.txt".to_owned(),
+        change: FileChange::Modified,
+    };
+    assert!(
+        store
+            .start_scheduled_event(wrong_path, History::Live)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .start_scheduled(
+                fixture.bot,
+                registered.task,
+                chrono::Utc::now(),
+                History::Live
+            )
+            .await
+            .unwrap()
+            .run
+            .is_none()
+    );
+
+    let run = store
+        .start_scheduled_event(occurrence(&registered), History::Live)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(run.task.recurring);
+    assert!(matches!(run.stage, Stage::Action(_)));
+    assert!(
+        run.task
+            .instructions
+            .contains(r#"{"kind":"file_change","path":"data/release.txt","change":"modified"}"#)
+    );
+    assert!(store.scheduled_action_is_active(run.id).unwrap());
+    assert!(store.stop_scheduled_run(fixture.bot, run.id).await.unwrap());
+    assert!(!store.scheduled_action_is_active(run.id).unwrap());
+    assert_eq!(
+        registration(store, fixture.bot, registered.task).await,
+        registered
+    );
+}
+
+#[tokio::test]
+async fn overlap_is_skipped_during_both_stages_and_reports_use_the_plan_policy() {
+    let fixture = Fixture::new().await;
+    let store = &fixture.store;
+    let registered = fixture.create("release.txt", Some("release.txt")).await;
+    let start = || store.start_scheduled_event(occurrence(&registered), History::Live);
+    let (first, second) = tokio::join!(start(), start());
+    let (first, second) = (first.unwrap(), second.unwrap());
+    assert_ne!(first.is_some(), second.is_some());
+    let run = first.or(second).unwrap();
+    assert!(matches!(run.stage, Stage::Precheck(_)));
+    let version = "a".repeat(64);
+    let action = store
+        .complete_precheck(run.id, Ok(version.clone()), History::Live)
+        .await
+        .unwrap()
+        .unwrap()
+        .action
+        .unwrap();
+    assert_eq!(action.id, run.id);
+    assert!(matches!(action.stage, Stage::Action(_)));
+    assert!(start().await.unwrap().is_none());
+
+    let report =
+        Report::findings(r#"{"findings":[{"key":"release:v1","text":"Version 1 is out."}]}"#)
+            .unwrap();
+    assert!(
+        store
+            .finish_scheduled(run.id, report)
+            .await
+            .unwrap()
+            .unwrap()
+            .published
+            .is_some()
+    );
+    let next = start().await.unwrap().unwrap();
+    assert_ne!(next.id, run.id);
+    let unchanged = store
+        .complete_precheck(next.id, Ok(version), History::Live)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(unchanged.action.is_none());
+    assert!(!unchanged.published);
+    assert_eq!(
+        store
+            .conversation(fixture.bot)
+            .await
+            .unwrap()
+            .unwrap()
+            .messages
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn usual_controls_update_the_registration_and_stop_the_active_run() {
+    let fixture = Fixture::new().await;
+    let (store, bot) = (&fixture.store, fixture.bot);
+    let registered = fixture.create("first.txt", None).await;
+    let task = registered.task;
+    let controls = |request| manage(store, bot, request);
+    let run = store
+        .start_scheduled_event(occurrence(&registered), History::Live)
+        .await
+        .unwrap()
+        .unwrap();
+    controls(json!({"action": "edit", "id": task, "instructions": "Summarize changes."})).await;
+    assert_eq!(registration(store, bot, task).await, registered);
+    assert_eq!(
+        controls(json!({"action": "edit", "id": task, "trigger": {
+            "kind": "file_change", "path": "second.txt"
+        }}))
+        .await["plan"]["trigger"]["path"],
+        "second.txt"
+    );
+    let edited = registration(store, bot, task).await;
+    assert_ne!(edited, registered);
+    assert!(store.scheduled_action_is_active(run.id).unwrap());
+    assert!(
+        store
+            .start_scheduled_event(occurrence(&registered), History::Live)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        controls(json!({"action": "cancel", "id": task}))
+            .await
+            .get("error")
+            .is_some()
+    );
+    assert_eq!(
+        controls(json!({"action": "disable", "id": task})).await["plan"]["enabled"],
+        false
+    );
+    assert!(
+        store
+            .start_scheduled_event(occurrence(&edited), History::Live)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .finish_scheduled(run.id, Report::Completed("Late".to_owned()))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        controls(json!({"action": "enable", "id": task})).await["plan"]["enabled"],
+        true
+    );
+    let enabled = registration(store, bot, task).await;
+    assert_ne!(edited.revision, enabled.revision);
+    assert!(
+        store
+            .start_scheduled_event(occurrence(&edited), History::Live)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let next = store
+        .start_scheduled_event(occurrence(&enabled), History::Live)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(next.task.instructions.starts_with("Summarize changes."));
+    assert_eq!(
+        controls(json!({"action": "delete", "id": task})).await["deleted"],
+        task.to_string()
+    );
+    assert!(
+        store
+            .finish_scheduled(next.id, Report::Completed("Late".to_owned()))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .start_scheduled_event(occurrence(&enabled), History::Live)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.scheduled_plans(Some(bot)).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn restart_preserves_file_registrations_without_resuming_runs() {
+    let fixture = Fixture::new().await;
+    let active = fixture.create("active.txt", Some("active.txt")).await;
+    let disabled = fixture.create("disabled.txt", None).await;
+    fixture
+        .store
+        .toggle_scheduled(fixture.bot, disabled.task, false)
+        .await
+        .unwrap();
+    let run = fixture
+        .store
+        .start_scheduled_event(occurrence(&active), History::Live)
+        .await
+        .unwrap()
+        .unwrap();
+    let Fixture { file, store, bot } = fixture;
+    drop(store);
+
+    let store = Store::open(file.path(), &[0; 32]).unwrap();
+    let plans = store.scheduled_plans(Some(bot)).await.unwrap();
+    assert!(
+        plans
+            .iter()
+            .all(|plan| !plan.running && plan.next_occurrence.is_none())
+    );
+    assert_eq!(
+        plans
+            .into_iter()
+            .filter_map(|plan| plan.registration())
+            .collect::<Vec<_>>()
+            .as_slice(),
+        std::slice::from_ref(&active)
+    );
+    assert!(
+        store.conversation(bot).await.unwrap().unwrap().messages[0]
+            .text
+            .contains("interrupted")
+    );
+    assert!(
+        store
+            .complete_precheck(run.id, Ok("a".repeat(64)), History::Live)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .start_scheduled_event(occurrence(&active), History::Live)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn replacing_an_ongoing_trigger_invalidates_the_old_source() {
+    let fixture = Fixture::new().await;
+    let (store, bot) = (&fixture.store, fixture.bot);
+    let original = fixture.create("release.txt", None).await;
+    let id = original.task;
+    let edited = manage(
+        store,
+        bot,
+        json!({
+            "action": "edit", "id": id, "timeZone": "Etc/UTC",
+            "recurrence": {"kind": "interval", "seconds": 3600}
+        }),
+    )
+    .await;
+    assert!(edited["plan"].get("trigger").is_none());
+    assert!(
+        store
+            .start_scheduled_event(occurrence(&original), History::Live)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let deadline = store.scheduled_plans(Some(bot)).await.unwrap()[0]
+        .next_occurrence
+        .unwrap();
+
+    let edited = manage(
+        store,
+        bot,
+        json!({
+            "action": "edit", "id": id, "trigger": {"kind": "file_change", "path": "release.txt"}
+        }),
+    )
+    .await;
+    assert!(edited["plan"]["nextOccurrence"].is_null());
+    assert!(
+        store
+            .start_scheduled(bot, id, deadline, History::Live)
+            .await
+            .unwrap()
+            .run
+            .is_none()
+    );
+    let current = registration(store, bot, id).await;
+    assert_ne!(current.revision, original.revision);
+    assert!(
+        store
+            .start_scheduled_event(occurrence(&current), History::Live)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn file_triggers_require_workspace_relative_paths_and_exclude_time_fields() {
+    let fixture = Fixture::new().await;
+    for (path, zone) in [
+        ("../secret", None),
+        ("/absolute", None),
+        ("data.txt", Some("Etc/UTC")),
+    ] {
+        let result = manage(
+            &fixture.store,
+            fixture.bot,
+            json!({
+                "action": "create", "name": "Test", "instructions": "Check the file.",
+                "trigger": {"kind": "file_change", "path": path}, "timeZone": zone
+            }),
+        )
+        .await;
+        assert!(result.get("error").is_some());
+    }
+    assert!(
+        fixture
+            .store
+            .scheduled_plans(Some(fixture.bot))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

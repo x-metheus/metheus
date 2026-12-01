@@ -18,7 +18,7 @@ An **Agent** that another **Agent** starts to carry out delegated work and repor
 
 **Scheduled Task**
 
-A saved plan for a **Bot** that defines when work can start and what to do.
+A saved plan for a **Bot** that specifies its **Trigger** and what work to do during a **Run**.
 
 **Trigger**
 
@@ -76,9 +76,16 @@ A summary of earlier messages in one **Conversation** that helps its **Agent** m
 
 A **Bot**'s on-demand retrieval of earlier original messages and their sources.
 
+**Desktop Settings**:
+The controls for preferences on the current desktop and for configuration shared by **Bots** on its connected **Agent Daemon**.
+
 **Provider Configuration**
 
 A saved pairing of a model provider and a selected model for an **Agent Daemon**. An **Agent Daemon** can keep configurations for multiple providers.
+
+**Model Token Limits**
+
+The token ceilings for a model offered by a provider. The context window limits the combined input and output, and the output limit caps the generated reply. Providers can offer the same model ID with different limits.
 
 **Target Device**
 

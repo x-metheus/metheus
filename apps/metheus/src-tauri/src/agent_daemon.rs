@@ -144,9 +144,9 @@ impl LocalDaemon {
         let mut command = self.command(root.path())?;
         command.arg("--file-logs");
         if let Some(bundle) = &self.recall_bundle {
-            command.env("OMARCHY_AGENT_RECALL_BUNDLE_DIR", bundle);
-            if std::env::var_os("OMARCHY_AGENT_RECALL_DOWNLOAD").is_none() {
-                command.env("OMARCHY_AGENT_RECALL_DOWNLOAD", "1");
+            command.env("METHEUS_AGENT_RECALL_BUNDLE_DIR", bundle);
+            if std::env::var_os("METHEUS_AGENT_RECALL_DOWNLOAD").is_none() {
+                command.env("METHEUS_AGENT_RECALL_DOWNLOAD", "1");
             }
         }
         let process = command

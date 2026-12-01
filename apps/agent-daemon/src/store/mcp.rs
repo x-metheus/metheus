@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use super::{Database, Store, ToolDestination, ToolInput, ToolProgress, approvals, tools};
 use crate::approvals::Check;
+use crate::mcp::resources::Authorization;
 use crate::mcp::{
     Authentication, Binding, Configuration, Definition, Entry, Identity, Metadata, Permission,
     Status,
@@ -152,6 +153,39 @@ pub(super) fn migrate_official_connections(db: &mut Connection, settings: &Setti
     }
     tx.commit()?;
     Ok(())
+}
+
+fn snapshot(
+    db: &Connection,
+    settings: &Settings,
+    id: Uuid,
+) -> Result<Option<(Entry, Option<Secret>)>> {
+    let Some(entry) = find(db, id)? else {
+        return Ok(None);
+    };
+    let sealed: Option<Vec<u8>> = db.query_row(
+        "SELECT sealed FROM mcp_connections WHERE id = ?1",
+        [id.as_bytes()],
+        |row| row.get(0),
+    )?;
+    let credential = sealed
+        .map(|sealed| {
+            settings.open_credential(
+                &credential_identity(entry.binding, &entry.configuration),
+                sealed,
+            )
+        })
+        .transpose()?;
+    Ok(Some((entry, credential)))
+}
+
+pub(super) fn resource_authorized(
+    db: &Connection,
+    settings: &Settings,
+    authorization: &Authorization,
+) -> Result<bool> {
+    Ok(snapshot(db, settings, authorization.connection())?
+        .is_some_and(|(entry, credential)| authorization.matches(&entry, credential)))
 }
 
 fn credential_identity(binding: Binding, config: &Configuration) -> String {
@@ -379,26 +413,45 @@ impl Store {
     }
 
     pub(crate) async fn mcp_snapshot(&self, id: Uuid) -> Result<Option<(Entry, Option<Secret>)>> {
-        self.run(move |db| {
-            let Some(entry) = find(&db.connection, id)? else {
-                return Ok(None);
-            };
-            let sealed = db.connection.query_row(
-                "SELECT sealed FROM mcp_connections WHERE id = ?1",
-                [id.as_bytes()],
-                |row| row.get::<_, Option<Vec<u8>>>(0),
-            )?;
-            let credential = sealed
-                .map(|sealed| {
-                    db.settings.open_credential(
-                        &credential_identity(entry.binding, &entry.configuration),
-                        sealed,
-                    )
-                })
-                .transpose()?;
-            Ok(Some((entry, credential)))
-        })
-        .await
+        self.run(move |db| snapshot(&db.connection, &db.settings, id))
+            .await
+    }
+
+    pub(crate) async fn mcp_resource_authorized(
+        &self,
+        authorization: Authorization,
+    ) -> Result<bool> {
+        self.run(move |db| resource_authorized(&db.connection, &db.settings, &authorization))
+            .await
+    }
+
+    pub(crate) async fn reject_mcp_resource_token(
+        &self,
+        authorization: Authorization,
+    ) -> Result<bool> {
+        let (rejected, notify) = self
+            .run(move |db| {
+                let Some((mut entry, credential)) =
+                    snapshot(&db.connection, &db.settings, authorization.connection())?
+                else {
+                    return Ok((false, false));
+                };
+                if !authorization.matches(&entry, credential)
+                    || entry.configuration.authentication == Authentication::None
+                {
+                    return Ok((false, false));
+                }
+                entry.metadata.status = Status::AuthorizationRequired;
+                entry.metadata.oauth_token_rejected =
+                    entry.configuration.authentication == Authentication::OAuth;
+                let notify = commit_scopes(db, |tx| write_entry(tx, &entry, None))?;
+                Ok((true, notify))
+            })
+            .await?;
+        if notify {
+            self.events_changed();
+        }
+        Ok(rejected)
     }
 
     pub(crate) async fn mcp_authorization_current(

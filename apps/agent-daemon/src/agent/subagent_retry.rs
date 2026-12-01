@@ -10,10 +10,14 @@ use rig_harness::prelude::*;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use super::autonomous_tasks::BUDGET_EXHAUSTED;
 use super::conversation::{BotAgent, ConversationTools};
-use super::observational_memory::ObservationalHistory;
+use super::execution_permissions::{ExecutionScope, ExecutionScopes, PermissionMode};
+use super::memory::LiveSources;
+use super::scheduled_tasks::{FINDINGS_PROMPT, discard_report};
 use super::tool_progress::owning_bot;
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
+use crate::store::scheduled_tasks::{INVALID_FINDINGS, Published, Report as ScheduledReport};
 use crate::store::{SubagentFailure, SubagentInput, ToolProgress, ToolStatus};
 
 #[derive(Resource)]
@@ -28,6 +32,7 @@ pub(super) struct CommittedReport(pub(super) i64);
 #[derive(Component)]
 pub(super) struct Work {
     spawn: SpawnSubagent,
+    execution: Option<ExecutionScope>,
     received_brief: bool,
     reported_turn: Option<u64>,
     awaiting_follow_up: bool,
@@ -56,7 +61,18 @@ pub(super) fn spawn(world: &mut World, root: Entity, input: SubagentInput, event
             shared.contains(&name.as_str()) && access.is_some_and(|access| access.keeps(name))
         });
     }
-    world.spawn((spawn, ForAgent(root), RetryAttempt(event)));
+    if input
+        .execution
+        .is_some_and(|scope| scope.mode == PermissionMode::ReadOnly)
+    {
+        // This retry starts beside other work under the Bot root. Keep Rig from sending
+        // automatic peer notifications outside its original Scheduled Task.
+        spawn.peers = false;
+    }
+    let mut request = world.spawn((spawn, ForAgent(root), RetryAttempt(event)));
+    if let Some(scope) = input.execution {
+        request.insert(scope);
+    }
 }
 
 impl Work {
@@ -85,22 +101,34 @@ impl Work {
             }
             _ => return None,
         };
-        Some(SubagentFailure::new(
+        Some(self.failed(reason))
+    }
+
+    pub(super) fn failed(&self, reason: String) -> SubagentFailure {
+        SubagentFailure::new(
             self.spawn.clone(),
             reason,
             self.outcome_unknown,
-        ))
+            self.execution,
+        )
     }
 }
 
 fn on_spawned(
     added: On<Add<SpawnedAgent>>,
-    requests: Query<(&SpawnSubagent, &SpawnedAgent, Option<&RetryAttempt>)>,
+    requests: Query<(
+        &SpawnSubagent,
+        &SpawnedAgent,
+        &ForAgent,
+        Option<&RetryAttempt>,
+    )>,
+    scopes: ExecutionScopes,
     agents: Query<(&ToolAccess, Option<&Environment>)>,
     tools: Res<ConversationTools>,
     mut commands: Commands,
 ) {
-    let Ok((spawn, &SpawnedAgent(agent), attempt)) = requests.get(added.entity) else {
+    let Ok((spawn, &SpawnedAgent(agent), &ForAgent(parent), attempt)) = requests.get(added.entity)
+    else {
         return;
     };
     if spawn.role != Role::Task {
@@ -122,8 +150,20 @@ fn on_spawned(
             .collect(),
     );
     spawn.environment = environment.map(|environment| environment.0.clone());
+    let execution = scopes.for_call(added.entity, parent);
+    if attempt.is_some() && execution.is_some_and(ExecutionScope::reports_new_findings) {
+        commands.spawn((
+            PromptSection::new(
+                PromptSection::ORDER_ROLE + 2,
+                "scheduled_findings",
+                FINDINGS_PROMPT,
+            ),
+            SectionOf(agent),
+        ));
+    }
     commands.entity(agent).insert(Work {
         spawn,
+        execution,
         received_brief: false,
         reported_turn: None,
         awaiting_follow_up: false,
@@ -187,7 +227,11 @@ fn on_tool_started(
         return;
     }
     while let Ok(parent) = parents.get(agent) {
-        if let Ok(mut work) = work.get_mut(agent) {
+        if let Ok(mut work) = work.get_mut(agent)
+            && work
+                .execution
+                .is_none_or(|scope| scope.mode == PermissionMode::Normal)
+        {
             // A failed operation cannot guarantee that its external effects were undone.
             work.outcome_unknown = true;
         }
@@ -211,6 +255,9 @@ fn on_model_failure(
 }
 
 fn model_failure(error: &ErrorReport) -> String {
+    if error.kind == ErrorKind::Denied && error.message == BUDGET_EXHAUSTED {
+        return BUDGET_EXHAUSTED.to_owned();
+    }
     if let Some(status) = error.http_status {
         return format!("The model provider returned HTTP {status}.");
     }
@@ -230,12 +277,20 @@ fn model_failure(error: &ErrorReport) -> String {
 
 fn on_spawn_settled(
     settled: On<Add<Settled>>,
-    spawns: Query<(&RetryAttempt, &SpawnSubagent, &ForAgent), Without<SpawnedAgent>>,
+    spawns: Query<
+        (
+            &RetryAttempt,
+            &SpawnSubagent,
+            &ForAgent,
+            Option<&ExecutionScope>,
+        ),
+        Without<SpawnedAgent>,
+    >,
     roots: Query<&BotAgent>,
     writer: Res<Writer>,
     mut commands: Commands,
 ) {
-    let Ok((attempt, spawn, &ForAgent(root))) = spawns.get(settled.entity) else {
+    let Ok((attempt, spawn, &ForAgent(root), scope)) = spawns.get(settled.entity) else {
         return;
     };
     let Ok(&BotAgent(bot)) = roots.get(root) else {
@@ -243,9 +298,16 @@ fn on_spawn_settled(
     };
     let reason = "Rig could not start the Subagent.".to_owned();
     let text = format!("Failed: {reason}");
-    let failure = SubagentFailure::new(spawn.clone(), reason, false);
+    let failure = SubagentFailure::new(spawn.clone(), reason, false, scope.copied());
     if writer
-        .finish(bot, Some(attempt.0.clone()), text, Some(failure))
+        .finish(
+            bot,
+            Some(attempt.0.clone()),
+            text,
+            Some(failure),
+            scope.copied(),
+            None,
+        )
         .is_err()
     {
         commands.write_message(rig_harness::AppExit::error());
@@ -283,7 +345,16 @@ fn on_report(
     }
     work.reported_turn = Some(turn.index);
     work.awaiting_follow_up = true;
-    let failure = work.failure(conversation);
+    let sender = sender.to_owned();
+    let execution = work.execution;
+    let findings_retry =
+        work.attempt.is_some() && execution.is_some_and(ExecutionScope::reports_new_findings);
+    let failure = work.failure(conversation).or_else(|| {
+        (findings_retry
+            && matches!(turn.end, Some(TurnEnd::Answered { .. }))
+            && ScheduledReport::findings(incoming.text()).is_none())
+        .then(|| work.failed(INVALID_FINDINGS.to_owned()))
+    });
     if let Some(failure) = &failure {
         *incoming.text_mut() = format!("Failed: {}", failure.reason);
     }
@@ -293,18 +364,39 @@ fn on_report(
     {
         event.status = ToolStatus::Cancelled;
     }
-    if attempt.is_none() && failure.is_none() {
+    let ordinary = attempt.is_none();
+    let source = match (owners.get(recipient), &incoming.author.request) {
+        (Ok((Some(_), _)), Some(request)) if ordinary => Some(crate::store::work::Report {
+            agent: sender.clone(),
+            request: request.0.clone(),
+        }),
+        _ => None,
+    };
+    if ordinary && failure.is_none() && source.is_none() {
         return;
     }
     let Some(bot) = owning_bot(recipient, &owners) else {
         return;
     };
-    match writer.finish(bot, attempt, incoming.text().to_owned(), failure) {
-        Ok(Some(message)) => {
-            incoming.mode = DeliveryMode::Inform;
+    match writer.finish(
+        bot,
+        attempt,
+        incoming.text().to_owned(),
+        failure,
+        execution,
+        source,
+    ) {
+        Ok(Some(published)) => {
+            *incoming.text_mut() = published.text;
+            if !ordinary {
+                incoming.mode = DeliveryMode::Inform;
+            }
             commands
                 .entity(added.entity)
-                .insert(CommittedReport(message));
+                .insert(CommittedReport(published.message));
+        }
+        Ok(None) if findings_retry => {
+            discard_report(&mut commands, recipient, added.entity, sender)
         }
         Ok(None) => {}
         Err(_) => {
@@ -320,7 +412,9 @@ impl Writer {
         attempt: Option<ToolProgress>,
         text: String,
         failure: Option<SubagentFailure>,
-    ) -> Result<Option<i64>, ApiError> {
+        execution: Option<ExecutionScope>,
+        source: Option<crate::store::work::Report>,
+    ) -> Result<Option<Published>, ApiError> {
         let (reply, result) = sync::sync_channel(1);
         self.0
             .send(ConversationCommand::FinishSubagent {
@@ -328,6 +422,8 @@ impl Writer {
                 attempt,
                 text,
                 failure: failure.map(Box::new),
+                execution,
+                source,
                 reply,
             })
             .map_err(|_| UNAVAILABLE)?;
@@ -338,7 +434,7 @@ impl Writer {
 fn record_delivery(
     delivered: On<Add<DeliveredAs>>,
     reports: Query<(&CommittedReport, &DeliveredAs, &ForAgent)>,
-    mut histories: Query<&mut ObservationalHistory>,
+    mut histories: Query<&mut LiveSources>,
 ) {
     if let Ok((report, entry, agent)) = reports.get(delivered.entity)
         && let Ok(mut history) = histories.get_mut(agent.0)

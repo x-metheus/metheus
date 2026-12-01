@@ -1,0 +1,370 @@
+use super::*;
+
+use metheus_daemon_instance::WebSearchProvider::{Brave, Tavily};
+use rig_core::completion::{AssistantContent, CompletionResponse, FinishReason, Usage};
+use rig_core::effect::{
+    Answered, EffectKind, FamilyDescriptor, HandlerDescriptor, family, model_key,
+};
+use rig_core::message::{Message, Origin, UserContent};
+use rig_core::serve::{Dispatch, Reply, Serve};
+use serde_json::{Value, json};
+
+use crate::store::{Admission, History};
+
+const BRAVE: &[u8] = br#"{
+    "type": "search",
+    "web": {"results": [
+        {"title": "Solar eclipse guide", "url": "https://example.org/solar", "description": "Visibility and timing"},
+        {"title": "Unsafe link", "url": "javascript:alert(1)", "description": "Ignore this"},
+        {"title": "Duplicate", "url": "https://example.org/solar", "description": "Same source"},
+        {"title": "Exposed credential", "url": "https://example.org/?key=test-brave-key", "description": "Ignore this"}
+    ]}
+}"#;
+const TAVILY: &[u8] = br#"{
+    "query": "solar eclipse",
+    "answer": "An answer without a citation",
+    "results": [
+        {"title": "Eclipse maps", "url": "https://example.net/maps", "content": "Maps by date", "score": 0.9}
+    ]
+}"#;
+
+fn providers(enabled: &[WebSearchProvider], default_provider: WebSearchProvider) -> Providers {
+    Providers::new(
+        WebSearchConfig {
+            default_provider,
+            providers: enabled.iter().copied().collect(),
+        },
+        |provider| Ok(format!("test-{}-key", provider.id()).into()),
+    )
+    .expect("configured test providers")
+}
+
+#[tokio::test]
+async fn selects_named_configured_providers_and_returns_ranked_sources() {
+    let providers = providers(&[Brave, Tavily], Tavily);
+    assert!(providers.description().contains("default is tavily"));
+
+    let brave = providers
+        .select("brave")
+        .expect("Brave is configured")
+        .search("solar eclipse", async |request| {
+            assert_eq!(request.method(), reqwest::Method::GET);
+            assert_eq!(request.url().host_str(), Some("api.search.brave.com"));
+            assert_eq!(request.url().path(), "/res/v1/web/search");
+            assert!(
+                request
+                    .url()
+                    .query_pairs()
+                    .any(|(key, value)| key == "q" && value == "solar eclipse")
+            );
+            let key = &request.headers()["x-subscription-token"];
+            assert_eq!(key, "test-brave-key");
+            assert!(key.is_sensitive());
+            Ok(BRAVE.to_vec())
+        })
+        .await
+        .expect("Brave search results");
+    assert_eq!(
+        serde_json::to_value(brave).unwrap(),
+        json!({
+            "provider": "brave",
+            "results": [{"title": "Solar eclipse guide", "url": "https://example.org/solar", "snippet": "Visibility and timing"}]
+        })
+    );
+
+    let tavily = providers
+        .select("tavily")
+        .expect("Tavily is configured")
+        .search("solar eclipse", async |request| {
+            assert_eq!(request.method(), reqwest::Method::POST);
+            assert_eq!(request.url().as_str(), "https://api.tavily.com/search");
+            let credential = &request.headers()[reqwest::header::AUTHORIZATION];
+            assert_eq!(credential, "Bearer test-tavily-key");
+            assert!(credential.is_sensitive());
+            let body = request.body().and_then(reqwest::Body::as_bytes).unwrap();
+            let json: Value = serde_json::from_slice(body).unwrap();
+            assert_eq!(json["query"], "solar eclipse");
+            assert!(json.get("api_key").is_none());
+            Ok(TAVILY.to_vec())
+        })
+        .await
+        .expect("Tavily search results");
+    assert_eq!(
+        serde_json::to_value(tavily).unwrap(),
+        json!({
+            "provider": "tavily",
+            "results": [{"title": "Eclipse maps", "url": "https://example.net/maps", "snippet": "Maps by date"}]
+        })
+    );
+}
+
+#[tokio::test]
+async fn handles_empty_results_and_a_source_without_a_snippet() {
+    let providers = providers(&[Brave], Brave);
+    assert!(
+        providers.select("tavily").is_err(),
+        "unconfigured providers are unavailable"
+    );
+    let brave = providers.select("brave").expect("Brave is configured");
+    let reply = brave
+        .search("solar eclipse", async |_| {
+            Ok(br#"{"type":"search"}"#.to_vec())
+        })
+        .await
+        .expect("empty search is successful");
+    assert!(reply.results.is_empty());
+
+    let brave = providers.select("brave").expect("Brave is configured");
+    let reply = brave.search("solar eclipse", async |_| Ok(br#"{
+        "type":"search",
+        "web":{"results":[{"title":"Eclipse guide","url":"https://example.org/solar","description":null}]}
+    }"#.to_vec())).await.expect("the API can return a result without a snippet");
+    assert_eq!(reply.results[0].url, "https://example.org/solar");
+    assert_eq!(reply.results[0].snippet, "");
+}
+
+#[tokio::test]
+async fn search_respects_automatic_review_and_user_rules_in_run_all() {
+    let directory = tempfile::tempdir().expect("temporary instance directory");
+    let root = Root::resolve(Some(directory.path())).expect("absolute instance root");
+    root.initialize(Store::initialize)
+        .expect("initialize instance");
+    let (_lock, instance) = root.start().expect("open instance");
+    let store = Store::open(&root.database(), &instance.master_key).expect("open store");
+    let bot = store
+        .create_bot("Search Bot".into())
+        .await
+        .expect("create Bot")
+        .id;
+    store
+        .install_test_model(Reviewer)
+        .await
+        .expect("install the simulated reviewer model");
+    let Admission::Accepted { message_id, .. } = store
+        .accept_message(
+            bot,
+            "Find solar eclipse maps with Tavily.".into(),
+            vec![],
+            None,
+            History::Live,
+        )
+        .await
+        .expect("commit the originating user message")
+    else {
+        panic!("the test reviewer model should make message admission possible");
+    };
+    let original_request = Some(UserMessageSource { bot, message_id });
+    let (created, _) = store
+        .manage_scheduled(
+            bot,
+            serde_json::from_value(json!({
+                "action": "create", "name": "Eclipse maps", "instructions": "Search with Tavily",
+                "timeZone": "Etc/UTC", "recurrence": {"kind": "interval", "seconds": 3600},
+                "permissionMode": "read_only",
+            }))
+            .unwrap(),
+            original_request,
+        )
+        .await
+        .unwrap();
+    let id = created["plan"]["id"].as_str().unwrap().parse().unwrap();
+    store
+        .manage_scheduled(
+            bot,
+            serde_json::from_value(json!({
+                "action": "edit", "id": id, "name": "Solar eclipse maps",
+            }))
+            .unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+    let plan = store
+        .scheduled_plans(Some(bot))
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let run = store
+        .start_scheduled(bot, id, plan.next_occurrence.unwrap(), History::Live)
+        .await
+        .unwrap()
+        .run
+        .unwrap();
+    let scope = run.task.execution(run.id);
+    assert_eq!(scope.request, Some(message_id));
+    let source = scope.approval_source(bot);
+    let providers = providers(&[Tavily], Tavily);
+    let args = Args {
+        query: "solar eclipse".into(),
+        provider: "tavily".into(),
+    };
+    let reply = tokio::time::timeout(
+        Duration::from_secs(5),
+        execute(&store, &providers, bot, source, args.clone(), async |_| {
+            Ok(TAVILY.to_vec())
+        }),
+    )
+    .await
+    .expect("a verified read with no matching rule should proceed")
+    .expect("an allowed search uses the simulated API");
+    assert_eq!(reply.results[0].url, "https://example.net/maps");
+    let automatic = store
+        .events_after(bot, 0)
+        .await
+        .expect("read automatic review decision");
+    let automatic = automatic
+        .iter()
+        .find(|event| event.name == approvals::EVENT)
+        .expect("automatic approval event");
+    let decision: Value =
+        serde_json::from_str(&automatic.data).expect("decode automatic review decision");
+    assert_eq!(decision["status"], "allowed");
+    assert_eq!(
+        decision["reason"],
+        "The reviewer found no matching rule for this read."
+    );
+
+    let permissions = serde_json::from_value(json!({
+        "mode": "run_all",
+        "alwaysAsk": ["Ask before sending a query to Tavily"],
+        "allowWithoutAsking": []
+    }))
+    .expect("user-managed rules");
+    store
+        .save_bot_permissions(permissions)
+        .await
+        .expect("save Bot permissions");
+
+    let mut events = store.watch_events();
+    let mut after = automatic.id;
+    for decision in [approvals::Decision::Deny, approvals::Decision::Approve] {
+        let (sent, mut sent_request) = tokio::sync::oneshot::channel();
+        let search = execute(
+            &store,
+            &providers,
+            bot,
+            source,
+            args.clone(),
+            async |request| {
+                sent.send(request)
+                    .expect("record the external search request");
+                Ok(TAVILY.to_vec())
+            },
+        );
+        let decide = async {
+            let approval = tokio::time::timeout(Duration::from_secs(5), async {
+                'pending: loop {
+                    for event in store
+                        .events_after(bot, after)
+                        .await
+                        .expect("read Conversation events")
+                    {
+                        after = event.id;
+                        if event.name == approvals::EVENT {
+                            let approval: Value =
+                                serde_json::from_str(&event.data).expect("approval event");
+                            if approval["status"] == "pending" {
+                                assert!(!event.data.contains("test-tavily-key"));
+                                break 'pending approval;
+                            }
+                        }
+                    }
+                    events.changed().await.expect("listen for approval event");
+                }
+            })
+            .await
+            .expect("search requests approval");
+            assert_eq!(approval["tool"], "web_search");
+            assert!(approval["target"].as_str().unwrap().contains("tavily"));
+            assert_eq!(approval["operation"], "solar eclipse");
+            assert_eq!(approval["reason"], "An Always ask rule matches.");
+            assert!(
+                matches!(
+                    sent_request.try_recv(),
+                    Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+                ),
+                "provider dispatch must wait for a decision"
+            );
+            let id = serde_json::from_value(approval["id"].clone()).expect("approval ID");
+            assert!(
+                store
+                    .resolve_approval(bot, id, decision, None)
+                    .await
+                    .expect("resolve approval")
+            );
+            sent_request
+        };
+        let (result, mut sent_request) = tokio::join!(search, decide);
+        match decision {
+            approvals::Decision::Deny => {
+                assert!(ToolResult::failed(result.expect_err("denied search")).is_refused());
+                assert!(
+                    sent_request.try_recv().is_err(),
+                    "denied call reached a provider"
+                );
+            }
+            approvals::Decision::Approve => {
+                assert!(
+                    sent_request.try_recv().is_ok(),
+                    "approved call sent a search query"
+                );
+                let reply = result.expect("approved search uses the simulated API");
+                assert_eq!(reply.results[0].url, "https://example.net/maps");
+            }
+        }
+    }
+}
+
+struct Reviewer;
+
+impl Serve for Reviewer {
+    type Family = family::Completion;
+
+    fn descriptor(&self) -> HandlerDescriptor {
+        HandlerDescriptor {
+            key: model_key("openai/test-reviewer"),
+            family: FamilyDescriptor::Completion {
+                model: "openai/test-reviewer".into(),
+                capabilities: Default::default(),
+            },
+            layers: Vec::new(),
+        }
+    }
+
+    async fn serve(&self, kind: EffectKind, _: Dispatch) -> Reply {
+        let EffectKind::Completion { request, .. } = kind else {
+            panic!("approval uses a model completion");
+        };
+        let Some(Message::User { content }) = request.chat_history.last().map(AsRef::as_ref) else {
+            panic!("approval sends a structured proposal");
+        };
+        let Some(UserContent::Text(text)) = content.last() else {
+            panic!("the proposal is a text message");
+        };
+        assert!(
+            !text.text.contains("test-tavily-key"),
+            "credentials stay out of review input"
+        );
+        let review: Value = serde_json::from_str(&text.text).expect("structured review input");
+        assert_eq!(review["request"], "Find solar eclipse maps with Tavily.");
+        assert_eq!(
+            review["proposed_call"]["arguments"],
+            json!({"query":"solar eclipse", "provider":"tavily"})
+        );
+        let always_ask = match review["saved_rules"]["always_ask"] {
+            ref rules if *rules == json!([]) => "no_match",
+            ref rules if *rules == json!(["Ask before sending a query to Tavily"]) => "match",
+            _ => panic!("unexpected rules sent to the model reviewer"),
+        };
+        let answer = json!({"always_ask": always_ask, "allow_without_asking": "no_match"});
+        let response = CompletionResponse::new(
+            vec![AssistantContent::text(answer.to_string())],
+            Usage::default(),
+            Origin::new("test.api", "test", "test-reviewer"),
+            Value::Null,
+        )
+        .with_finish_reason(FinishReason::Stop);
+        Reply::Outcome(Ok(Answered::Completion(Arc::new(response))))
+    }
+}

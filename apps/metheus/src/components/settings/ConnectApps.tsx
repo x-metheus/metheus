@@ -48,7 +48,7 @@ export function ConnectApps({ baseUrl }: { baseUrl: string }) {
 
   return <section aria-labelledby="settings-connect-apps" className="flex flex-col gap-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 id="settings-connect-apps" className="text-lg font-semibold tracking-tight">MCP App Store</h2>
+      <h2 id="settings-connect-apps" tabIndex={-1} className="text-lg font-semibold tracking-tight">MCP App Store</h2>
       <Button variant="outline" size="sm" disabled={!appsQuery.data} onClick={() => setSelection({})}>
         <PlusIcon data-icon="inline-start" /> Add Custom MCP
       </Button>

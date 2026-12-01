@@ -12,21 +12,18 @@ use serde::{Deserialize, Serialize};
 )]
 pub(crate) enum Recurrence {
     Daily {
-        /// Local clock time (HH:MM:SS).
         #[schemars(with = "String")]
         time: NaiveTime,
     },
     Weekdays {
         /// ISO weekdays, Monday = 1 through Sunday = 7.
         days: Vec<u8>,
-        /// Local clock time (HH:MM:SS).
         #[schemars(with = "String")]
         time: NaiveTime,
     },
     Monthly {
         /// Day of the month (1–31). Months without that date are skipped.
         day: u8,
-        /// Local clock time (HH:MM:SS).
         #[schemars(with = "String")]
         time: NaiveTime,
     },

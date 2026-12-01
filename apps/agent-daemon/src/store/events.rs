@@ -22,7 +22,9 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
              name TEXT NOT NULL,
              data TEXT NOT NULL
          );
-         CREATE INDEX IF NOT EXISTS conversation_events_by_bot ON conversation_events(bot_id, id);",
+         CREATE INDEX IF NOT EXISTS conversation_events_by_bot ON conversation_events(bot_id, id);
+         CREATE INDEX IF NOT EXISTS conversation_device_notifications ON conversation_events(id)
+             WHERE name = 'device_notification';",
     )
 }
 
@@ -72,16 +74,19 @@ impl Store {
         self.run(move |db| {
             let mut select = db.connection.prepare_cached(
                 "SELECT id, name, data FROM conversation_events
-                 WHERE bot_id = ?1 AND id > ?2 ORDER BY id LIMIT 128",
+                 WHERE bot_id = ?1 AND id > ?2 AND name != ?3 ORDER BY id LIMIT 128",
             )?;
             Ok(select
-                .query_map(params![bot.as_bytes(), after], |row| {
-                    Ok(ConversationEvent {
-                        id: row.get(0)?,
-                        name: row.get(1)?,
-                        data: row.get(2)?,
-                    })
-                })?
+                .query_map(
+                    params![bot.as_bytes(), after, super::notifications::EVENT],
+                    |row| {
+                        Ok(ConversationEvent {
+                            id: row.get(0)?,
+                            name: row.get(1)?,
+                            data: row.get(2)?,
+                        })
+                    },
+                )?
                 .collect::<rusqlite::Result<_>>()?)
         })
         .await

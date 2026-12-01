@@ -41,6 +41,21 @@ fn system_prompt(call: &ProviderCall) -> &str {
         .expect("the provider receives the Bot's system prompt")
 }
 
+async fn decline_autonomous_plan(provider: &mut Provider, evidence: &str) {
+    let call = provider.next().await;
+    assert!(call.system_starts_with("Decide whether the exact saved instruction"));
+    assert!(call.body["tools"].as_array().is_none_or(Vec::is_empty));
+    let input: Value = serde_json::from_str(
+        call.chat_messages()[0]["content"]
+            .as_str()
+            .expect("planner receives the saved instruction as text"),
+    )
+    .expect("parse the autonomous planning input");
+    assert_eq!(input["saved_user_instruction"], evidence);
+    call.text("null").await;
+    call.finish().await;
+}
+
 async fn establish_duties(daemon: &Daemon, client: &Client, provider: &mut Provider, id: &str) {
     let mut reply = ReplyStream::new(daemon.send(client, id, FIRST_REQUEST).await);
     propose_duties(provider.next().await, DUTIES, FIRST_REQUEST).await;
@@ -50,13 +65,18 @@ async fn establish_duties(daemon: &Daemon, client: &Client, provider: &mut Provi
         "I will classify the samples.",
     )
     .await;
+    decline_autonomous_plan(provider, FIRST_REQUEST).await;
 }
 
 #[tokio::test]
 async fn a_named_bot_can_establish_duties_in_its_first_message() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let daemon = Daemon::start(&directory.path().join("conversation/data/metheus.sqlite3"), &provider).await;
+    let daemon = Daemon::start(
+        &directory.path().join("conversation/data/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
     let client = http_client();
     for (body, status) in [
         (json!({}), StatusCode::UNPROCESSABLE_ENTITY),
@@ -114,10 +134,11 @@ async fn revised_duties_survive_bot_rename_and_daemon_restart() {
         "I will order the labels.",
     )
     .await;
+    decline_autonomous_plan(&mut provider, text).await;
     let before = daemon.read(&client, id).await;
     assert_eq!(
         before["bot"],
-        json!({"id": id, "name": "Lumen", "duties": revised})
+        json!({"id": id, "name": "Lumen", "duties": revised, "allowAutonomousTaskCreation": true})
     );
 
     let mut reply = ReplyStream::new(
@@ -141,7 +162,7 @@ async fn revised_duties_survive_bot_rename_and_daemon_restart() {
     let renamed: Value = renamed.json().await.expect("read renamed Bot profile");
     assert_eq!(
         renamed,
-        json!({"id": id, "name": "Prism", "duties": revised})
+        json!({"id": id, "name": "Prism", "duties": revised, "allowAutonomousTaskCreation": true})
     );
     let expected = json!({"bot": renamed, "messages": before_rename["messages"]});
     assert_eq!(daemon.read(&client, id).await, expected);
@@ -165,7 +186,11 @@ async fn revised_duties_survive_bot_rename_and_daemon_restart() {
 async fn a_duties_change_requires_current_user_text_and_a_completed_reply() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let daemon = Daemon::start(&directory.path().join("conversation/data/metheus.sqlite3"), &provider).await;
+    let daemon = Daemon::start(
+        &directory.path().join("conversation/data/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
     let client = http_client();
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);

@@ -1,7 +1,7 @@
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 
-use super::host_tools::{latest_result, next_tool_event, start, tool};
+use super::host_tools::{latest_result, next_tool_event, start, start_for_model, tool};
 use super::{
     Daemon, Provider, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply, http_client, settings_json,
     unauthenticated_client,
@@ -50,7 +50,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     std::fs::create_dir(&windows_files).unwrap();
     std::fs::write(mac_files.join("sample.txt"), "desktop fixture").unwrap();
     let mut provider = Provider::start().await;
-    let (daemon, work) = start(directory.path(), &provider).await;
+    let (daemon, work) = start_for_model(directory.path(), &provider, "gpt-4.1-mini").await;
     let client = http_client();
     let token = pair(&daemon, &client, "Mac mini").await;
     let other = pair(&daemon, &client, "Windows").await;
@@ -779,7 +779,7 @@ async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
     const WORKSPACE_FIXTURE: &str = "contract in the Daemon Workspace";
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let (daemon, work) = start(directory.path(), &provider).await;
+    let (daemon, work) = start_for_model(directory.path(), &provider, "gpt-4.1-mini").await;
     std::fs::create_dir(work.join("Documents")).unwrap();
     std::fs::write(work.join(CONTRACT), WORKSPACE_FIXTURE).unwrap();
     std::fs::write(work.join("shared.txt"), "shared Workspace fixture").unwrap();

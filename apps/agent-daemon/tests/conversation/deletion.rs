@@ -100,9 +100,9 @@ async fn deleting_an_active_bot_closes_its_streams_and_stops_its_subagent() {
 }
 
 #[tokio::test]
-#[ignore = "requires the verified Recall model in OMARCHY_AGENT_RECALL_TEST_MODEL_DIR"]
+#[ignore = "requires the verified Recall model in METHEUS_AGENT_RECALL_TEST_MODEL_DIR"]
 async fn deleted_originals_disappear_from_cross_bot_recall_and_stay_gone_after_restart() {
-    let model = std::env::var_os("OMARCHY_AGENT_RECALL_TEST_MODEL_DIR")
+    let model = std::env::var_os("METHEUS_AGENT_RECALL_TEST_MODEL_DIR")
         .expect("provide the pinned Recall model directory");
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("conversation/data/metheus.sqlite3");
@@ -111,9 +111,9 @@ async fn deleted_originals_disappear_from_cross_bot_recall_and_stay_gone_after_r
     let command = |provider: &Provider| {
         let mut command = Daemon::command(&db, provider);
         command
-            .env("OMARCHY_AGENT_MODEL", MODEL)
+            .env("METHEUS_AGENT_MODEL", MODEL)
             .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-            .env("OMARCHY_AGENT_RECALL_MODEL_DIR", &model);
+            .env("METHEUS_AGENT_RECALL_MODEL_DIR", &model);
         command
     };
     let daemon = Daemon::launch(command(&provider)).await;

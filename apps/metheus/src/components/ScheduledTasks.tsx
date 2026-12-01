@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { CircleAlertIcon, XIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { agentDaemon, DaemonError, type ScheduledTask, type ScheduleRecurrence } from "../lib/agentDaemon.ts";
+import { agentDaemon, DaemonError, type ScheduledTask, type ScheduleRecurrence, type WebhookSetup } from "../lib/agentDaemon.ts";
 
 export const scheduledTasksKey = (baseUrl: string, botId: string) => ["scheduled-tasks", baseUrl, botId];
 
@@ -23,9 +24,9 @@ export function ScheduledTasks({ baseUrl, botId, close }: {
         return;
       }
       try {
-        await agentDaemon.cancelScheduledTask(botId, id);
+        await agentDaemon.deleteScheduledTask(botId, id);
       } catch (cause) {
-        // A Run can settle after the drawer renders its cancel button.
+        // The task can disappear after the drawer renders its controls.
         if (!(cause instanceof DaemonError && cause.status === 404)) throw cause;
       }
     },
@@ -45,30 +46,100 @@ export function ScheduledTasks({ baseUrl, botId, close }: {
         <AlertDescription>{plans.isError ? "Could not load Scheduled Tasks." : "Could not update the Scheduled Task."}</AlertDescription>
       </Alert>}
       {plans.isError && <Button size="sm" variant="outline" onClick={() => void plans.refetch()}>Try again</Button>}
-      {plans.data?.length === 0 && <p className="text-sm text-muted-foreground">No scheduled tasks. Ask this Bot in chat to run a task later.</p>}
+      {plans.data?.length === 0 && <p className="text-sm text-muted-foreground">No scheduled tasks. Ask this Bot in chat to schedule work.</p>}
       {!!plans.data?.length && <ul className="flex flex-col gap-3">
-        {plans.data.map(plan => <li key={plan.id} className="flex flex-col items-start gap-1 rounded-md border p-3">
-          <h3 className="w-full wrap-break-word text-sm font-medium">{plan.name}</h3>
-          {plan.recurrence && <p className="text-xs text-muted-foreground">{formatRecurrence(plan.recurrence)}</p>}
-          {plan.running && <p className="text-xs text-muted-foreground">Running</p>}
-          {plan.nextOccurrence === null ? <p className="text-xs text-muted-foreground">{plan.timeZone}</p> : <>
-            {(!plan.running || plan.recurrence) && <p className="text-xs text-muted-foreground">Next occurrence</p>}
-            <TaskTime occurrence={plan.nextOccurrence} zone={plan.timeZone} />
-          </>}
-          {plan.recurrence ? <div className="mt-2 flex w-full items-center justify-between gap-2">
-            <label className="text-xs" htmlFor={`schedule-${plan.id}`}>{plan.enabled ? "Enabled" : "Disabled"}</label>
-            <Switch size="sm" id={`schedule-${plan.id}`} aria-label={`Enable ${plan.name}`}
-              checked={plan.enabled === true} disabled={update.isPending}
-              onCheckedChange={enabled => update.mutate({ id: plan.id, enabled })} />
-          </div> : <Button size="sm" variant="outline" className="mt-2" aria-label={`Cancel ${plan.name}`}
-            disabled={update.isPending} onClick={() => update.mutate({ id: plan.id })}>
-            {update.isPending && update.variables.id === plan.id && <Spinner data-icon="inline-start" />}
-            Cancel
-          </Button>}
-        </li>)}
+        {plans.data.map(plan => {
+          const ongoing = Boolean(plan.recurrence || plan.trigger);
+          const removeLabel = ongoing ? "Delete" : "Cancel";
+          return <li key={plan.id} className="flex flex-col items-start gap-1 rounded-md border p-3">
+            <h3 className="w-full wrap-break-word text-sm font-medium">{plan.name}</h3>
+            <TriggerDetails plan={plan} />
+            {plan.trigger?.kind === "webhook" && <WebhookDetails baseUrl={baseUrl} botId={botId} taskId={plan.id} />}
+            {plan.running && <p className="text-xs text-muted-foreground">Running</p>}
+            {ongoing && <div className="mt-2 flex w-full items-center justify-between gap-2">
+              <label className="text-xs" htmlFor={`schedule-${plan.id}`}>{plan.enabled ? "Enabled" : "Disabled"}</label>
+              <Switch size="sm" id={`schedule-${plan.id}`} aria-label={`Enable ${plan.name}`}
+                checked={plan.enabled === true} disabled={update.isPending}
+                onCheckedChange={enabled => update.mutate({ id: plan.id, enabled })} />
+            </div>}
+            <Button size="sm" variant="outline" className="mt-2" aria-label={`${removeLabel} ${plan.name}`}
+              disabled={update.isPending} onClick={() => update.mutate({ id: plan.id })}>
+              {update.isPending && update.variables.id === plan.id && update.variables.enabled === undefined &&
+                <Spinner data-icon="inline-start" />}
+              {removeLabel}
+            </Button>
+          </li>;
+        })}
       </ul>}
     </div>
   </aside>;
+}
+
+function TriggerDetails({ plan }: { plan: ScheduledTask }) {
+  if (plan.trigger?.kind === "file_change") {
+    return <p className="w-full wrap-break-word text-xs text-muted-foreground">
+      When a workspace file changes<br /><span className="font-mono">{plan.trigger.path}</span>
+    </p>;
+  }
+  if (plan.trigger?.kind === "webhook") {
+    return <p className="text-xs text-muted-foreground">When a webhook arrives</p>;
+  }
+  if (plan.trigger?.kind === "mcp_resource") {
+    return <p className="w-full wrap-break-word text-xs text-muted-foreground">
+      When an MCP resource updates<br /><span className="font-mono">{plan.trigger.uri}</span>
+    </p>;
+  }
+  return <>
+    {plan.recurrence && <p className="text-xs text-muted-foreground">{formatRecurrence(plan.recurrence)}</p>}
+    {plan.timeZone && (plan.nextOccurrence === null ? <p className="text-xs text-muted-foreground">{plan.timeZone}</p> : <>
+      {(!plan.running || plan.recurrence) && <p className="text-xs text-muted-foreground">Next occurrence</p>}
+      <TaskTime occurrence={plan.nextOccurrence} zone={plan.timeZone} />
+    </>)}
+  </>;
+}
+
+function WebhookDetails({ baseUrl, botId, taskId }: { baseUrl: string; botId: string; taskId: string }) {
+  const [setup, setSetup] = useState<WebhookSetup | "loading" | "error" | null>(null);
+  const visible = setup !== null && typeof setup === "object";
+  const detailsId = `webhook-${taskId}`;
+  async function toggleSetup() {
+    if (visible) {
+      setSetup(null);
+      return;
+    }
+    setSetup("loading");
+    try {
+      setSetup(await agentDaemon.webhookSetup(baseUrl, botId, taskId));
+    } catch {
+      setSetup("error");
+    }
+  }
+  return <div className="flex w-full flex-col items-start gap-2">
+    <Button size="xs" variant="outline" onClick={() => void toggleSetup()}
+      disabled={setup === "loading"} aria-expanded={visible} aria-controls={detailsId}>
+      {setup === "loading" && <Spinner data-icon="inline-start" />}
+      {visible ? "Hide webhook setup" : "Webhook setup"}
+    </Button>
+    {setup === "error" && <Alert variant="destructive">
+      <AlertDescription>Could not load webhook setup.</AlertDescription>
+    </Alert>}
+    <div id={detailsId} className="w-full" hidden={!visible}>
+      {visible && <dl className="flex flex-col gap-2 text-xs">
+        <div>
+          <dt className="text-muted-foreground">POST URL</dt>
+          <dd><code className="select-all wrap-anywhere">{baseUrl}{setup.path}</code></dd>
+        </div>
+        <div>
+          <dt className="text-muted-foreground">Authorization header</dt>
+          <dd><code className="select-all wrap-anywhere">Bearer {setup.token}</code></dd>
+        </div>
+        <div>
+          <dt className="text-muted-foreground">Content-Type header</dt>
+          <dd><code className="select-all wrap-anywhere">application/json</code></dd>
+        </div>
+      </dl>}
+    </div>
+  </div>;
 }
 
 const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];

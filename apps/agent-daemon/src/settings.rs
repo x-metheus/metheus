@@ -107,6 +107,7 @@ impl SwitchConfirmation {
             "SELECT EXISTS (SELECT 1 FROM conversation_work
                             WHERE status IN ('running', 'waiting') OR (?1 AND status = 'queued'))
                     OR EXISTS (SELECT 1 FROM scheduled_tasks WHERE running = 1)
+                    OR EXISTS (SELECT 1 FROM scheduled_precheck_runs)
                     OR EXISTS (SELECT 1 FROM running_tools)",
             [configured],
             |row| row.get(0),
@@ -155,9 +156,13 @@ impl Endpoints {
             }
         };
         ConfiguredModel {
-            connection: model_connection(provider, &model_id, accepts, |label| {
-                ModelAdapter::<Completion>::new(label, model)
-            }),
+            connection: model_connection(
+                provider,
+                &model_id,
+                accepts,
+                ModelTokenLimits::default(),
+                |label| ModelAdapter::<Completion>::new(label, model),
+            ),
             selection: Selection {
                 provider: provider.name(),
                 name: None,
@@ -168,10 +173,18 @@ impl Endpoints {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ModelTokenLimits {
+    context_window: Option<u32>,
+    max_input_tokens: Option<u32>,
+    max_output_tokens: Option<u32>,
+}
+
 fn model_connection<H: Serve + 'static>(
     provider: Provider,
     model_id: &str,
     accepts: Accepts,
+    limits: ModelTokenLimits,
     handler: impl FnOnce(String) -> H,
 ) -> RigConnection {
     let provider = ProviderId::catalog(provider.name()).expect("built-in Rig provider");
@@ -187,6 +200,12 @@ fn model_connection<H: Serve + 'static>(
         spec.max_input_tokens = known.spec.max_input_tokens;
         spec.max_output_tokens = known.spec.max_output_tokens;
     }
+    // An advertised input capacity describes this connection, even if an alias matches the catalog.
+    if limits.context_window.is_some() || limits.max_input_tokens.is_some() {
+        spec.context_window = limits.context_window;
+        spec.max_input_tokens = limits.max_input_tokens;
+    }
+    spec.max_output_tokens = limits.max_output_tokens.or(spec.max_output_tokens);
     let handler = handler(spec.reference());
     RigConnection {
         spec: spec.into(),
@@ -270,6 +289,27 @@ impl Settings {
         self.active.as_ref().map(|active| active.connection.clone())
     }
 
+    #[cfg(test)]
+    pub(crate) fn install_test_model(&mut self, handler: impl Serve + 'static) {
+        let provider = Provider::OpenAi;
+        let model = "test-reviewer";
+        self.active = Some(ConfiguredModel {
+            selection: Selection {
+                provider: provider.name(),
+                name: None,
+                model: model.into(),
+                source: Source::Environment,
+            },
+            connection: model_connection(
+                provider,
+                model,
+                Accepts::TEXT,
+                ModelTokenLimits::default(),
+                |_| handler,
+            ),
+        });
+    }
+
     pub(crate) fn update(
         &mut self,
         db: &mut Connection,
@@ -335,10 +375,10 @@ fn bootstrap(endpoints: &Endpoints) -> Result<Option<ConfiguredModel>> {
         valid_header_token(&key),
         "OPENAI_API_KEY must be a nonempty HTTP token"
     );
-    let model = env_or("OMARCHY_AGENT_MODEL", "gpt-4.1-mini")?;
+    let model = env_or("METHEUS_AGENT_MODEL", "gpt-4.1-mini")?;
     ensure!(
         valid_model(&model),
-        "OMARCHY_AGENT_MODEL must be nonempty with no surrounding whitespace or control characters"
+        "METHEUS_AGENT_MODEL must be nonempty with no surrounding whitespace or control characters"
     );
     Ok(Some(endpoints.connect(
         Provider::OpenAi,

@@ -13,9 +13,10 @@ use tokio::task::AbortHandle;
 use uuid::Uuid;
 
 use super::conversation::{BotAgent, UserMessageSource};
+use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
 use super::tool_progress::owning_bot;
-use crate::approvals::{self, Proposal, ReviewArguments};
+use crate::approvals::{self, Proposal, ReviewArguments, Source};
 use crate::desktop_tools::Target;
 use crate::host_tools::{NAMES, WorkspaceRoot};
 use crate::store::Store;
@@ -24,7 +25,7 @@ use crate::store::Store;
 struct Host(Uuid);
 
 #[derive(Component)]
-pub(super) struct RetryBot(pub(super) Uuid);
+pub(crate) struct RetryBot(pub(crate) Uuid);
 
 pub(crate) fn install(app: &mut App, instance: Uuid) {
     app.insert_resource(Host(instance))
@@ -49,8 +50,8 @@ type Calls<'w, 's> = Query<
 fn guard(
     calls: Calls,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    host: Res<Host>,
-    workspace: Option<Res<WorkspaceRoot>>,
+    scopes: ExecutionScopes,
+    (host, workspace): (Res<Host>, Option<Res<WorkspaceRoot>>),
     journal: Res<Journal>,
     runtime: Res<TokioRuntime>,
     mut commands: Commands,
@@ -81,7 +82,7 @@ fn guard(
             runtime: runtime.0.clone(),
             host: host.0,
             bot,
-            source: source.copied(),
+            source: scopes.approval_source(entity, agent, bot, source),
             place: place.clone(),
         });
         commands.entity(entity).insert(handler);
@@ -93,7 +94,7 @@ struct HostCall {
     runtime: Handle,
     host: Uuid,
     bot: Uuid,
-    source: Option<UserMessageSource>,
+    source: Option<Source>,
     place: CallPlace,
 }
 

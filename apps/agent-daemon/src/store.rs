@@ -1,16 +1,21 @@
 mod approvals;
+pub(crate) mod autonomous_tasks;
+mod conversation_sync;
 mod deletion;
 mod devices;
 mod events;
 pub(crate) mod mcp;
+mod notifications;
 mod observations;
 mod recall_index;
 pub(crate) mod scheduled_tasks;
 mod tools;
 pub(crate) mod work;
 
+pub(crate) use conversation_sync::SharedMessage;
 pub(crate) use devices::Device;
 pub(crate) use events::ConversationEvent;
+pub(crate) use notifications::Notification;
 pub(crate) use tools::{
     SubagentFailure, SubagentInput, SubagentRetry, ToolConfirmation, ToolDestination, ToolInput,
     ToolOffer, ToolProgress, ToolRetry, ToolStatus,
@@ -38,7 +43,7 @@ use crate::settings::providers::{
 use crate::settings::{Settings, SettingsStatus, SettingsUpdate, Update};
 use crate::user_memory::{self, CurrentMemory, MemoryWrite, Proposal};
 
-pub(crate) use observations::{OBSERVATION_MESSAGE_OVERHEAD, Observation};
+pub(crate) use observations::{HistoricalMessage, MemoryActivation, MemorySnapshot, Observation};
 
 use crate::desktop_tools::DesktopSource;
 
@@ -47,6 +52,8 @@ pub(crate) struct Bot {
     pub(crate) id: Uuid,
     pub(crate) name: String,
     pub(crate) duties: Option<String>,
+    #[serde(rename = "allowAutonomousTaskCreation")]
+    pub(crate) allow_autonomous_task_creation: bool,
 }
 
 #[derive(Serialize)]
@@ -87,8 +94,7 @@ pub(crate) enum History {
 }
 
 pub(crate) struct RestoredConversation {
-    pub(crate) conversation: Conversation,
-    pub(crate) observation: Option<Box<Observation>>,
+    pub(crate) bot: Bot,
 }
 
 pub(crate) enum Admission {
@@ -190,12 +196,14 @@ impl Store {
                 .execute("ALTER TABLE bots ADD COLUMN duties TEXT", [])
                 .context("add duties to existing Bot profiles")?;
         }
+        autonomous_tasks::initialize(connection).context("initialize autonomous task settings")?;
         deletion::initialize(connection).context("initialize Conversation deletion")?;
         events::initialize(connection).context("initialize Conversation event storage")?;
         approvals::initialize(connection).context("recover Bot approval requests")?;
         devices::initialize(connection).context("initialize device pairing storage")?;
         tools::initialize(connection).context("recover Conversation tool progress")?;
         work::initialize(connection).context("initialize Conversation work storage")?;
+        observations::initialize(connection).context("initialize Observational Memory")?;
         providers::initialize(connection).context("initialize provider configurations")?;
         mcp::initialize(connection).context("initialize Custom MCP settings")?;
         scheduled_tasks::initialize(connection).context("initialize Scheduled Tasks")?;
@@ -226,6 +234,18 @@ impl Store {
             user_memory,
             watch::Sender::new(0),
         ))
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn install_test_model(
+        &self,
+        handler: impl rig_core::serve::Serve + 'static,
+    ) -> Result<()> {
+        self.run(move |db| {
+            db.settings.install_test_model(handler);
+            Ok(())
+        })
+        .await
     }
 
     pub(crate) async fn settings(&self) -> Result<SettingsStatus> {
@@ -288,6 +308,7 @@ impl Store {
                 id,
                 name,
                 duties: None,
+                allow_autonomous_task_creation: true,
             })
         })
         .await
@@ -295,30 +316,53 @@ impl Store {
 
     pub(crate) async fn list_bots(&self) -> Result<Vec<Bot>> {
         self.run(|db| {
-            let mut statement = db.connection.prepare_cached(
-                "SELECT id, name, duties FROM bots ORDER BY name COLLATE NOCASE, id",
-            )?;
+            let mut statement = db.connection.prepare_cached(&format!(
+                "SELECT {BOT_COLUMNS} FROM bots ORDER BY name COLLATE NOCASE, id"
+            ))?;
             Ok(statement
-                .query_map([], |row| {
-                    Ok(Bot {
-                        id: Uuid::from_bytes(row.get(0)?),
-                        name: row.get(1)?,
-                        duties: row.get(2)?,
-                    })
-                })?
+                .query_map([], read_bot)?
                 .collect::<rusqlite::Result<_>>()?)
         })
         .await
     }
 
-    pub(crate) async fn rename_bot(&self, id: Uuid, name: String) -> Result<Option<Bot>> {
+    pub(crate) async fn update_bot(&self, id: Uuid, update: BotUpdate) -> Result<Option<Bot>> {
         self.run(move |db| {
-            let duties = db.connection.query_row(
-                "UPDATE bots SET name = ?2 WHERE id = ?1 RETURNING duties",
-                params![id.as_bytes().as_slice(), name],
-                |row| row.get(0),
-            );
-            Ok(duties.optional()?.map(|duties| Bot { id, name, duties }))
+            let tx = db.connection.transaction()?;
+            let key = id.as_bytes().as_slice();
+            let current = tx
+                .query_row(
+                    &format!("SELECT {BOT_COLUMNS} FROM bots WHERE id = ?1"),
+                    [key],
+                    read_bot,
+                )
+                .optional()?;
+            let Some(mut bot) = current else {
+                return Ok(None);
+            };
+            if let Some(name) = update.name {
+                tx.execute(
+                    "UPDATE bots SET name = ?2 WHERE id = ?1",
+                    params![key, name],
+                )?;
+                bot.name = name;
+            }
+            if let Some(allowed) = update.allow_autonomous_task_creation {
+                if allowed {
+                    tx.execute(
+                        "DELETE FROM bot_autonomous_tasks_disabled WHERE bot_id = ?1",
+                        [key],
+                    )?;
+                } else {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO bot_autonomous_tasks_disabled VALUES (?1)",
+                        [key],
+                    )?;
+                }
+                bot.allow_autonomous_task_creation = allowed;
+            }
+            tx.commit()?;
+            Ok(Some(bot))
         })
         .await
     }
@@ -431,18 +475,20 @@ impl Store {
         &self,
         bot: Uuid,
         text: String,
-        duties: Option<String>,
+        duties: Option<crate::duties::Update>,
         work: work::Settlement,
     ) -> Result<(ConversationEvent, i64)> {
         let committed = self
             .run(move |db| {
                 let transaction = db.connection.transaction()?;
-                let (event, id) = insert_reply(&transaction, bot, text, ReplyOrigin::Chat)?;
+                let origin = if work.started.is_empty() && !work.reports.is_empty() {
+                    ReplyOrigin::DelegatedReport
+                } else {
+                    ReplyOrigin::Chat
+                };
+                let (event, id) = insert_reply(&transaction, bot, text, origin)?;
                 if let Some(duties) = duties {
-                    transaction.execute(
-                        "UPDATE bots SET duties = ?2 WHERE id = ?1",
-                        params![bot.as_bytes().as_slice(), duties],
-                    )?;
+                    autonomous_tasks::save_duties(&transaction, bot, duties)?;
                 }
                 work::settle(&transaction, bot, work, "completed")?;
                 transaction.commit()?;
@@ -451,14 +497,6 @@ impl Store {
             .await?;
         self.events_changed();
         Ok(committed)
-    }
-
-    pub(crate) async fn user_message_text(
-        &self,
-        source: UserMessageSource,
-    ) -> Result<Option<String>> {
-        self.run(move |db| Ok(user_message_text(&db.connection, source)?))
-            .await
     }
 
     pub(crate) fn user_memory(&self) -> &CurrentMemory {
@@ -521,14 +559,31 @@ fn restore_conversation(
     connection: &Connection,
     bot: Uuid,
 ) -> Result<Option<RestoredConversation>> {
-    let Some(conversation) = load_conversation(connection, bot, History::Restore)? else {
-        return Ok(None);
-    };
-    let observation = observations::load(connection, bot)?.map(Box::new);
-    Ok(Some(RestoredConversation {
-        conversation,
-        observation,
-    }))
+    let bot = connection
+        .query_row(
+            &format!("SELECT {BOT_COLUMNS} FROM bots WHERE id = ?1"),
+            [bot.as_bytes().as_slice()],
+            read_bot,
+        )
+        .optional()?;
+    Ok(bot.map(|bot| RestoredConversation { bot }))
+}
+
+pub(crate) struct BotUpdate {
+    pub(crate) name: Option<String>,
+    pub(crate) allow_autonomous_task_creation: Option<bool>,
+}
+
+const BOT_COLUMNS: &str = "id, name, duties, NOT EXISTS (
+    SELECT 1 FROM bot_autonomous_tasks_disabled WHERE bot_id = bots.id)";
+
+fn read_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
+    Ok(Bot {
+        id: Uuid::from_bytes(row.get(0)?),
+        name: row.get(1)?,
+        duties: row.get(2)?,
+        allow_autonomous_task_creation: row.get(3)?,
+    })
 }
 
 fn load_conversation(
@@ -537,11 +592,11 @@ fn load_conversation(
     history: History,
 ) -> rusqlite::Result<Option<Conversation>> {
     let key = id.as_bytes().as_slice();
-    let Some((name, duties)) = connection
+    let Some(bot) = connection
         .query_row(
-            "SELECT name, duties FROM bots WHERE id = ?1",
+            &format!("SELECT {BOT_COLUMNS} FROM bots WHERE id = ?1"),
             [key],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            read_bot,
         )
         .optional()?
     else {
@@ -549,7 +604,8 @@ fn load_conversation(
     };
     // Pending inputs are delivered by Rig once. Interrupted inputs require an explicit retry.
     let mut statement = connection.prepare_cached(
-        "SELECT id, role, text FROM messages m WHERE bot_id = ?1 AND (?2 OR NOT EXISTS (
+        "SELECT id, role, text FROM conversation_messages m WHERE bot_id = ?1
+         AND (?2 OR NOT EXISTS (
              SELECT 1 FROM conversation_work w
              WHERE w.message_id = m.id AND w.status IN ('queued', 'interrupted')
          )) ORDER BY id",
@@ -564,16 +620,16 @@ fn load_conversation(
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(Some(Conversation {
-        bot: Bot { id, name, duties },
-        messages,
-    }))
+    Ok(Some(Conversation { bot, messages }))
 }
 
 enum ReplyOrigin {
     Chat,
+    DelegatedReport,
     ScheduledTask,
     SubagentRetry,
+    BackgroundFailure,
+    InterruptedScheduledTask,
 }
 
 fn insert_reply(
@@ -596,16 +652,25 @@ fn insert_reply(
         message: &'a Message,
         background: bool,
     }
-    let data = match origin {
-        ReplyOrigin::Chat => serde_json::to_string(&message)?,
-        ReplyOrigin::ScheduledTask | ReplyOrigin::SubagentRetry => {
-            serde_json::to_string(&BackgroundReply {
-                message: &message,
-                background: true,
-            })?
-        }
+    let data = if matches!(origin, ReplyOrigin::Chat) {
+        serde_json::to_string(&message)?
+    } else {
+        serde_json::to_string(&BackgroundReply {
+            message: &message,
+            background: true,
+        })?
     };
     let event = events::append(db, bot, "committed", data)?;
+    let notification = match origin {
+        ReplyOrigin::Chat | ReplyOrigin::InterruptedScheduledTask => None,
+        ReplyOrigin::ScheduledTask | ReplyOrigin::SubagentRetry | ReplyOrigin::DelegatedReport => {
+            Some(notifications::Kind::BackgroundResult)
+        }
+        ReplyOrigin::BackgroundFailure => Some(notifications::Kind::ActionableFailure),
+    };
+    if let Some(kind) = notification {
+        notifications::append(db, bot, kind)?;
+    }
     Ok((event, id))
 }
 

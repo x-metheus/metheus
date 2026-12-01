@@ -19,6 +19,7 @@ use tokio::sync::oneshot;
 use tokio::time::timeout;
 use uuid::Uuid;
 
+use crate::agent::autonomous_tasks;
 use crate::agent::conversation::UserMessageSource;
 use crate::store::Store;
 
@@ -39,6 +40,11 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
+    pub(crate) fn permits_precheck_read(&self) -> bool {
+        self.mode == Mode::RunAll
+            || (self.always_ask.is_empty() && self.allow_without_asking.is_empty())
+    }
+
     pub(crate) fn valid(&self) -> bool {
         self.always_ask
             .iter()
@@ -78,9 +84,24 @@ pub(crate) struct Event {
 
 pub(crate) const EVENT: &str = "approval";
 
+/// Authored material available to automatic review and MCP account selection.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Source {
+    User(UserMessageSource),
+    Duties(UserMessageSource),
+}
+
+impl Source {
+    pub(crate) fn message(self) -> UserMessageSource {
+        match self {
+            Self::User(source) | Self::Duties(source) => source,
+        }
+    }
+}
+
 pub(crate) struct Proposal {
     pub(crate) bot: Uuid,
-    pub(crate) source: Option<UserMessageSource>,
+    pub(crate) source: Option<Source>,
     pub(crate) target: String,
     pub(crate) tool: String,
     pub(crate) operation: String,
@@ -92,6 +113,7 @@ pub(crate) enum ReviewArguments {
         arguments: Value,
         description: Option<String>,
     },
+    PublicWeb(Value),
     DaemonHost(Value),
 }
 
@@ -99,6 +121,7 @@ impl ReviewArguments {
     fn for_request(&self, request: &str) -> Cow<'_, Value> {
         let value = match self {
             Self::Mcp { arguments, .. } => return Cow::Borrowed(arguments),
+            Self::PublicWeb(value) => return Cow::Borrowed(value),
             Self::DaemonHost(value) => value,
         };
         let mut value = value.clone();
@@ -156,13 +179,15 @@ pub(crate) async fn authorize(
         .approval_context(proposal.bot, proposal.source)
         .await?;
     let daemon_host = matches!(&proposal.arguments, ReviewArguments::DaemonHost(_));
+    let verified_read = matches!(&proposal.arguments, ReviewArguments::PublicWeb(_))
+        || (daemon_host && proposal.tool == crate::host_tools::READ);
     let (manual, reason) = if daemon_host && settings.mode == Mode::RunAll {
         (false, "Bot permissions are set to Run all.")
     } else {
         let matches = match (model, request) {
-            (Some(model), Some(request)) => {
-                review(&model, &request, &settings, &proposal).await.ok()
-            }
+            (Some(model), Some(request)) => review(store, &model, &request, &settings, &proposal)
+                .await
+                .ok(),
             _ => None,
         };
         match matches {
@@ -200,8 +225,11 @@ pub(crate) async fn authorize(
             Some(Matches {
                 request_authorization: Some(RequestAuthorization::Uncertain),
                 ..
-            }) => (true, "The reviewer could not verify that the current request authorizes this operation."),
-            Some(_) if daemon_host && proposal.tool == "read" => {
+            }) => (
+                true,
+                "The reviewer could not verify that the current request authorizes this operation.",
+            ),
+            Some(_) if verified_read => {
                 (false, "The reviewer found no matching rule for this read.")
             }
             Some(_) => (
@@ -309,6 +337,7 @@ const MCP_REVIEW_PROMPT: &str = "You are the Bot approval reviewer. Assess the e
 static NEXT_REVIEW: AtomicU64 = AtomicU64::new(1);
 
 async fn review(
+    store: &Store,
     model: &Connection,
     request: &str,
     settings: &Settings,
@@ -332,11 +361,14 @@ async fn review(
             input["proposed_call"]["tool_description"] = json!(description);
             MCP_REVIEW_PROMPT
         }
-        ReviewArguments::DaemonHost(_) => REVIEW_PROMPT,
+        ReviewArguments::DaemonHost(_) | ReviewArguments::PublicWeb(_) => REVIEW_PROMPT,
     };
     let request = CompletionRequest::new(input.to_string())
         .preamble(prompt)
         .max_tokens(256);
+    if matches!(proposal.source, Some(Source::Duties(_))) {
+        autonomous_tasks::reserve(store, proposal.bot, &request)?;
+    }
     let kind = EffectKind::Completion {
         request: request.into(),
         stream: true,

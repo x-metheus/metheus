@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::agent::conversation::UserMessageSource;
+use crate::approvals::Source;
 use crate::store::Store;
 
 use super::Definition;
@@ -642,7 +642,7 @@ impl Registry {
         app: Uuid,
         account: Option<&str>,
         connection: Option<&str>,
-        source: Option<UserMessageSource>,
+        source: Option<Source>,
     ) -> Result<Entry, SelectionError> {
         let selected = connection
             .map(|id| Uuid::parse_str(id).map_err(|_| SelectionError::Reconnect))
@@ -669,7 +669,7 @@ impl Registry {
         }
         let multiple = entries.len() > 1;
         let request = match source.filter(|_| multiple || !removed.is_empty()) {
-            Some(source) => self.0.store.user_message_text(source).await?,
+            Some(source) => self.0.store.approval_source_text(source).await?,
             None => None,
         };
         let request = request.map(|text| text.to_lowercase());

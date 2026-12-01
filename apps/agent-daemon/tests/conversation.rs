@@ -37,6 +37,8 @@ mod mcp_oauth;
 mod observational_memory;
 #[path = "conversation/pairing.rs"]
 mod pairing;
+#[path = "conversation/provider_capture.rs"]
+mod provider_capture;
 #[path = "conversation/provider_settings.rs"]
 mod provider_settings;
 #[path = "conversation/recovery.rs"]
@@ -72,12 +74,12 @@ impl Daemon {
         command
             .arg("--instance-root")
             .arg(root)
-            .env_remove("OMARCHY_AGENT_MODEL")
+            .env_remove("METHEUS_AGENT_MODEL")
+            .env_remove("METHEUS_AGENT_RECALL_MODEL_DIR")
+            .env_remove("METHEUS_AGENT_RECALL_BUNDLE_DIR")
+            .env_remove("METHEUS_AGENT_RECALL_DOWNLOAD")
+            .env_remove("METHEUS_AGENT_RECALL_MODEL_SOURCE")
             .env_remove("OPENAI_API_KEY")
-            .env_remove("OMARCHY_AGENT_RECALL_MODEL_DIR")
-            .env_remove("OMARCHY_AGENT_RECALL_BUNDLE_DIR")
-            .env_remove("OMARCHY_AGENT_RECALL_DOWNLOAD")
-            .env_remove("OMARCHY_AGENT_RECALL_MODEL_SOURCE")
             .env("OPENAI_BASE_URL", format!("{}/v1", provider.url))
             .env("ANTHROPIC_BASE_URL", &provider.url)
             .env("NO_PROXY", "127.0.0.1")
@@ -92,7 +94,7 @@ impl Daemon {
     async fn start(db: &Path, provider: &Provider) -> Self {
         let mut command = Self::command(db, provider);
         command
-            .env("OMARCHY_AGENT_MODEL", MODEL)
+            .env("METHEUS_AGENT_MODEL", MODEL)
             .env("OPENAI_API_KEY", BOOTSTRAP_KEY);
         Self::launch(command).await
     }
@@ -209,6 +211,14 @@ struct ProviderCall {
 
 impl ProviderCall {
     fn is_observation(&self) -> bool {
+        self.system_starts_with("Summarize the committed Conversation")
+    }
+
+    fn is_reflection(&self) -> bool {
+        self.system_starts_with("Condense historical Conversation observations")
+    }
+
+    fn system_starts_with(&self, prefix: &str) -> bool {
         let system = if self.uri.path() == MESSAGES_PATH {
             &self.body["system"][0]["text"]
         } else {
@@ -220,7 +230,7 @@ impl ProviderCall {
         };
         system
             .as_str()
-            .is_some_and(|text| text.starts_with("Summarize the committed Conversation"))
+            .is_some_and(|text| text.starts_with(prefix))
     }
 
     fn assert_request(&self, path: &str, model: &str, key: &str) {
@@ -353,6 +363,13 @@ enum ObserverReplies {
     Scripted,
 }
 
+#[derive(Clone)]
+struct ProviderState {
+    calls: mpsc::Sender<ProviderCall>,
+    observers: ObserverReplies,
+    capture: Option<provider_capture::ProviderCapture>,
+}
+
 impl Provider {
     async fn start() -> Self {
         Self::start_with_observers(ObserverReplies::Automatic).await
@@ -361,9 +378,13 @@ impl Provider {
     async fn start_with_observers(observers: ObserverReplies) -> Self {
         let (tx, calls) = mpsc::channel(8);
         let app = Router::new()
-            .route("/v1/chat/completions", post(completion))
-            .route("/v1/messages", post(completion))
-            .with_state((tx, observers));
+            .route("/v1/chat/completions", post(captured_completion))
+            .route("/v1/messages", post(captured_completion))
+            .with_state(ProviderState {
+                calls: tx,
+                observers,
+                capture: provider_capture::ProviderCapture::open(),
+            });
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind scripted provider");
@@ -390,6 +411,29 @@ impl Drop for Provider {
 
 async fn completion(
     State((calls, observers)): State<(mpsc::Sender<ProviderCall>, ObserverReplies)>,
+    uri: OriginalUri,
+    headers: HeaderMap,
+    body: Json<Value>,
+) -> FixtureResponse {
+    captured_completion(
+        State(ProviderState {
+            calls,
+            observers,
+            capture: None,
+        }),
+        uri,
+        headers,
+        body,
+    )
+    .await
+}
+
+async fn captured_completion(
+    State(ProviderState {
+        calls,
+        observers,
+        capture,
+    }): State<ProviderState>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     Json(body): Json<Value>,
@@ -409,7 +453,10 @@ async fn completion(
         headers,
         frames,
     };
-    if matches!(observers, ObserverReplies::Automatic) && call.is_observation() {
+    if let Some(capture) = capture {
+        capture.record(&call);
+    }
+    if matches!(observers, ObserverReplies::Automatic) && (call.is_observation() || call.is_reflection()) {
         if !rejected {
             let summary = "Fixture summary of older Conversation messages.";
             if call.uri.path() == MESSAGES_PATH {
@@ -530,19 +577,24 @@ fn transcript(conversation: &Value) -> Vec<(&str, &str)> {
 async fn recall_is_unavailable_without_model_artifacts_and_chat_still_commits() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let mut command = Daemon::command(&directory.path().join("daemon/data/metheus.sqlite3"), &provider);
+    let mut command = Daemon::command(
+        &directory.path().join("daemon/data/metheus.sqlite3"),
+        &provider,
+    );
     command
-        .env("OMARCHY_AGENT_MODEL", MODEL)
+        .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
         .env(
-            "OMARCHY_AGENT_RECALL_MODEL_DIR",
+            "METHEUS_AGENT_RECALL_MODEL_DIR",
             directory.path().join("missing-model"),
         );
     let daemon = Daemon::launch(command).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
     let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), "Say hello").await);
-    chat_reply(provider.next().await, &mut stream, "Hello").await;
+    let call = provider.next().await;
+    call.assert_request(CHAT_PATH, MODEL, BOOTSTRAP_KEY);
+    chat_reply(call, &mut stream, "Hello").await;
 
     let status = recall_status(&client, &daemon, "unavailable").await;
     assert_eq!(status["reason"], "model_missing");
@@ -578,10 +630,10 @@ async fn recall_rejects_a_corrupt_background_download_while_chat_commits() {
     let db = directory.path().join("daemon/data/metheus.sqlite3");
     let mut command = Daemon::command(&db, &provider);
     command
-        .env("OMARCHY_AGENT_MODEL", MODEL)
+        .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("OMARCHY_AGENT_RECALL_DOWNLOAD", "1")
-        .env("OMARCHY_AGENT_RECALL_MODEL_SOURCE", endpoint);
+        .env("METHEUS_AGENT_RECALL_DOWNLOAD", "1")
+        .env("METHEUS_AGENT_RECALL_MODEL_SOURCE", endpoint);
     let daemon = Daemon::launch(command).await;
     timeout(DEADLINE, requested.notified())
         .await
@@ -601,12 +653,12 @@ async fn recall_rejects_a_corrupt_background_download_while_chat_commits() {
 }
 
 #[tokio::test]
-#[ignore = "requires the verified Recall model in OMARCHY_AGENT_RECALL_TEST_MODEL_DIR"]
+#[ignore = "requires the verified Recall model in METHEUS_AGENT_RECALL_TEST_MODEL_DIR"]
 async fn recall_retries_preparation_after_restart_and_reuses_verified_cache_offline() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    let model = std::env::var_os("OMARCHY_AGENT_RECALL_TEST_MODEL_DIR")
+    let model = std::env::var_os("METHEUS_AGENT_RECALL_TEST_MODEL_DIR")
         .map(PathBuf::from)
         .expect("provide the pinned Recall model directory");
     let corrupted = Arc::new(AtomicBool::new(true));
@@ -641,8 +693,8 @@ async fn recall_retries_preparation_after_restart_and_reuses_verified_cache_offl
     let command = || {
         let mut command = Daemon::command(&db, &provider);
         command
-            .env("OMARCHY_AGENT_RECALL_DOWNLOAD", "1")
-            .env("OMARCHY_AGENT_RECALL_MODEL_SOURCE", &endpoint);
+            .env("METHEUS_AGENT_RECALL_DOWNLOAD", "1")
+            .env("METHEUS_AGENT_RECALL_MODEL_SOURCE", &endpoint);
         command
     };
     let client = http_client();
@@ -689,9 +741,9 @@ async fn recall_status(client: &Client, daemon: &Daemon, expected: &str) -> Valu
 }
 
 #[tokio::test]
-#[ignore = "requires the verified Recall model in OMARCHY_AGENT_RECALL_TEST_MODEL_DIR"]
+#[ignore = "requires the verified Recall model in METHEUS_AGENT_RECALL_TEST_MODEL_DIR"]
 async fn recall_returns_original_messages_from_the_calling_bot_after_restart() {
-    let model_dir = std::env::var_os("OMARCHY_AGENT_RECALL_TEST_MODEL_DIR")
+    let model_dir = std::env::var_os("METHEUS_AGENT_RECALL_TEST_MODEL_DIR")
         .expect("provide the pinned Recall model directory");
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
@@ -727,9 +779,9 @@ async fn recall_returns_original_messages_from_the_calling_bot_after_restart() {
 
     let mut command = Daemon::command(&db, &provider);
     command
-        .env("OMARCHY_AGENT_MODEL", MODEL)
+        .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("OMARCHY_AGENT_RECALL_MODEL_DIR", model_dir);
+        .env("METHEUS_AGENT_RECALL_MODEL_DIR", model_dir);
     let daemon = Daemon::launch(command).await;
     recall_status(&client, &daemon, "ready").await;
     let query = fixture["queries"][1]["text"].as_str().unwrap();
@@ -825,7 +877,7 @@ async fn a_bot_streams_replies_and_keeps_one_conversation_across_restart() {
     let daemon = Daemon::launch({
         let mut command = settings_command(&db, &provider);
         command
-            .env("OMARCHY_AGENT_MODEL", MODEL)
+            .env("METHEUS_AGENT_MODEL", MODEL)
             .env("OPENAI_API_KEY", BOOTSTRAP_KEY);
         command
     })
@@ -922,14 +974,9 @@ async fn a_disconnected_stream_keeps_its_turn_and_accepts_an_overlap() {
     drop(stream);
 
     let mut later = ReplyStream::new(daemon.send(&client, id, "One more thought.").await);
-    let mut other = ReplyStream::new(daemon.send(&client, id, "And another.").await);
     assert_eq!(
         transcript(&daemon.read(&client, id).await),
-        [
-            ("user", "Keep working."),
-            ("user", "One more thought."),
-            ("user", "And another.")
-        ]
+        [("user", "Keep working."), ("user", "One more thought.")]
     );
 
     call.text("here.").await;
@@ -939,16 +986,14 @@ async fn a_disconnected_stream_keeps_its_turn_and_accepts_an_overlap() {
     assert_eq!(resumed.expect_reply("delta").await, "here.");
     assert!(resumed.cursor.unwrap() > before);
     let call = provider.next().await;
+    assert_eq!(call.last_message()["content"], "One more thought.");
     call.text("I read your messages.").await;
     call.finish().await;
     assert_eq!(later.expect("delta").await, "I read your messages.");
-    assert_eq!(other.expect("delta").await, "I read your messages.");
     let committed = later.expect("committed").await;
     assert_eq!(resumed.expect_reply("delta").await, "I read your messages.");
     assert_eq!(resumed.expect_reply("committed").await, committed);
     assert_eq!(resumed.cursor, later.cursor);
-    assert_eq!(other.expect("committed").await, committed);
-    assert!(other.next().await.is_none());
     assert!(later.next().await.is_none());
     let history = daemon.read(&client, id).await;
     assert_eq!(
@@ -956,11 +1001,11 @@ async fn a_disconnected_stream_keeps_its_turn_and_accepts_an_overlap() {
         [
             ("user", "Keep working."),
             ("user", "One more thought."),
-            ("user", "And another."),
             ("assistant", "I read your messages.")
         ]
     );
-    assert_eq!(history["messages"][3], committed);
+    assert_eq!(history["messages"][2], committed);
+    daemon.stop().await;
 }
 
 #[tokio::test]
@@ -1112,6 +1157,19 @@ async fn independent_subagents_report_to_the_same_conversation_after_a_new_reque
         daemon.read(&client, bot_id(&other_bot)).await["messages"],
         json!([])
     );
+    daemon.stop().await;
+    let daemon = Daemon::launch(settings_command(&db, &provider)).await;
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, id, "What did the readers report?")
+            .await,
+    );
+    let chat = provider.next().await;
+    let sent = chat.body["messages"].to_string();
+    assert_eq!(sent.matches("Tile A is green.").count(), 1);
+    assert_eq!(sent.matches("Tile B is violet.").count(), 1);
+    chat_reply(chat, &mut stream, "Both reports are available.").await;
+    daemon.stop().await;
 }
 
 #[tokio::test]
@@ -1385,7 +1443,7 @@ async fn settings_select_rotate_switch_and_restore_provider_credentials() {
     let mut command = settings_command(&db, &provider);
     command
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("OMARCHY_AGENT_MODEL", "bootstrap-model");
+        .env("METHEUS_AGENT_MODEL", "bootstrap-model");
     let daemon = Daemon::launch(command).await;
     assert_eq!(settings(&client, &daemon).await, switched);
     assert_eq!(daemon.read(&client, id).await, history);

@@ -47,7 +47,7 @@ try {
     $env:METHEUS_SMOKE_AGENT_PROFILE = "$env:METHEUS_SMOKE_DIR/agent-daemon"
     $env:METHEUS_SMOKE_AGENT_ARCHIVE = "$root/.lane/dist/metheus-agent-daemon_$($build.version)_x86_64-pc-windows-msvc.tar.gz"
     $env:METHEUS_SMOKE_EVIDENCE = $evidence
-    $env:OMARCHY_AGENT_RECALL_MODEL_SOURCE = 'http://127.0.0.1:1'
+    $env:METHEUS_AGENT_RECALL_MODEL_SOURCE = 'http://127.0.0.1:1'
     $edgeDriver = (Get-Command msedgedriver.exe -ErrorAction Stop).Source
     $driver = Start-Process -FilePath (Get-Command tauri-driver.exe -ErrorAction Stop).Source -ArgumentList @('--native-driver', $edgeDriver) -PassThru -RedirectStandardOutput "$evidence/driver.log" -RedirectStandardError "$evidence/driver-error.log"
     & bun tools/release/agent-release-smoke.ts

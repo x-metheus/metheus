@@ -11,7 +11,8 @@ use rig_harness::rig_tools::{Edit, Read, Shell, Write};
 
 use crate::agent::conversation::ConversationTools;
 
-pub(crate) const NAMES: [&str; 4] = [Read::NAME, Edit::NAME, Write::NAME, Shell::NAME];
+pub(crate) const READ: &str = Read::NAME;
+pub(crate) const NAMES: [&str; 4] = [READ, Edit::NAME, Write::NAME, Shell::NAME];
 
 #[derive(Debug, Resource)]
 pub(crate) struct WorkspaceRoot(pub(crate) PathBuf);

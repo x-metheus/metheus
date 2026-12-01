@@ -8,10 +8,16 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::scheduled_tasks::{
+    FindingScope, Published, Report as ScheduledReport, Run, new_finding_text,
+    prechecks::{self, PrecheckInput},
+};
 use super::{
-    History, ReplyOrigin, RestoredConversation, Store, events, insert_reply, restore_conversation,
+    History, ReplyOrigin, RestoredConversation, Store, events, insert_reply, notifications,
+    restore_conversation,
 };
 use crate::agent::conversation::UserMessageSource;
+use crate::agent::execution_permissions::{ExecutionScope, PermissionMode};
 use crate::desktop_tools::{Desktops, Target, is_desktop_tool};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -57,6 +63,8 @@ pub(crate) struct ToolInput {
     pub(crate) source: Option<i64>,
     pub(crate) recall_through: Option<i64>,
     pub(crate) may_change_external_state: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) execution: Option<ExecutionScope>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -86,6 +94,8 @@ pub(crate) struct ToolRetry {
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct SubagentInput {
     pub(crate) spawn: SpawnSubagent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) execution: Option<ExecutionScope>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -93,6 +103,7 @@ pub(crate) struct SubagentInput {
 pub(super) enum RetryInput {
     Tool(ToolInput),
     Subagent(SubagentInput),
+    Precheck(PrecheckInput),
 }
 
 pub(crate) struct SubagentFailure {
@@ -102,13 +113,18 @@ pub(crate) struct SubagentFailure {
 }
 
 impl SubagentFailure {
-    pub(crate) fn new(mut spawn: SpawnSubagent, reason: String, outcome_unknown: bool) -> Self {
+    pub(crate) fn new(
+        mut spawn: SpawnSubagent,
+        reason: String,
+        outcome_unknown: bool,
+        execution: Option<ExecutionScope>,
+    ) -> Self {
         // The new attempt uses the active connection and gets its own Rig identity.
         spawn.id = None;
         spawn.model = None;
         spawn.extra.clear();
         Self {
-            input: SubagentInput { spawn },
+            input: SubagentInput { spawn, execution },
             reason,
             outcome_unknown,
         }
@@ -135,6 +151,7 @@ pub(crate) struct SubagentRetry {
 pub(crate) enum ToolConfirmation {
     Accepted(Box<ToolRetry>),
     Subagent(Box<SubagentRetry>),
+    Precheck(Run),
     Unconfigured,
     Unavailable,
     DesktopRequired,
@@ -179,11 +196,20 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
                     "The Agent Daemon restarted during this call.",
                     input.offer(true),
                 ),
-                RetryInput::Subagent(_) => (
+                RetryInput::Subagent(input) => (
                     "The Agent Daemon restarted during this Subagent retry.",
                     ToolOffer {
                         desktop: false,
-                        outcome_unknown: true,
+                        outcome_unknown: input
+                            .execution
+                            .is_none_or(|scope| scope.mode == PermissionMode::Normal),
+                    },
+                ),
+                RetryInput::Precheck(_) => (
+                    "The Agent Daemon restarted during this Precheck retry.",
+                    ToolOffer {
+                        desktop: false,
+                        outcome_unknown: false,
                     },
                 ),
             };
@@ -266,6 +292,70 @@ pub(super) fn offer_subagent(
     Ok(())
 }
 
+pub(super) fn offer_precheck(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    run: Uuid,
+    input: PrecheckInput,
+    reason: &str,
+) -> Result<()> {
+    let mut event = take_precheck_attempt(tx, bot, run)?.unwrap_or_else(|| ToolProgress {
+        id: run,
+        name: format!("Precheck for {}", input.task.name),
+        status: ToolStatus::Failed,
+        device: None,
+        reason: None,
+        retry: None,
+        retry_of: None,
+        subagent: false,
+    });
+    event.status = ToolStatus::Failed;
+    event.reason = Some(reason.to_owned());
+    event.retry = Some(ToolOffer {
+        desktop: false,
+        outcome_unknown: false,
+    });
+    let saved = events::append(tx, bot, "tool", serde_json::to_string(&event)?)?;
+    tx.execute(
+        "INSERT INTO tool_retry_inputs (id, bot_id, input, offer_event_id) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(id) DO UPDATE SET offer_event_id = excluded.offer_event_id",
+        params![
+            run.as_bytes(),
+            bot.as_bytes(),
+            serde_json::to_string(&RetryInput::Precheck(input))?,
+            saved.id
+        ],
+    )?;
+    Ok(())
+}
+
+pub(super) fn finish_precheck_attempt(
+    db: &Connection,
+    bot: Uuid,
+    run: Uuid,
+    status: ToolStatus,
+) -> Result<()> {
+    if let Some(mut event) = take_precheck_attempt(db, bot, run)? {
+        event.status = status;
+        append_outcome(db, bot, &event)?;
+    }
+    Ok(())
+}
+
+fn take_precheck_attempt(db: &Connection, bot: Uuid, run: Uuid) -> Result<Option<ToolProgress>> {
+    let data: Option<String> = db
+        .query_row(
+            "SELECT e.data FROM running_tools r JOIN conversation_events e ON r.event_id = e.id
+         WHERE r.id = ?1 AND r.bot_id = ?2",
+            params![run.as_bytes(), bot.as_bytes()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(data) = data else { return Ok(None) };
+    db.execute("DELETE FROM running_tools WHERE id = ?1", [run.as_bytes()])?;
+    Ok(Some(serde_json::from_str(&data)?))
+}
+
 pub(super) fn has_interrupted_desktop_tool(
     db: &Connection,
     bot: Uuid,
@@ -303,8 +393,15 @@ impl Store {
             device == original
                 && (input.source == Some(source.message_id)
                     || (input.function.name == function.name
-                        && input.function.arguments.iter().filter(|(key, _)| key.as_str() != "device")
-                            .eq(function.arguments.iter().filter(|(key, _)| key.as_str() != "device"))))
+                        && input
+                            .function
+                            .arguments
+                            .iter()
+                            .filter(|(key, _)| key.as_str() != "device")
+                            .eq(function
+                                .arguments
+                                .iter()
+                                .filter(|(key, _)| key.as_str() != "device"))))
         })
     }
 
@@ -314,7 +411,9 @@ impl Store {
         attempt: Option<ToolProgress>,
         text: String,
         failure: Option<SubagentFailure>,
-    ) -> Result<Option<i64>> {
+        execution: Option<ExecutionScope>,
+        source: Option<super::work::Report>,
+    ) -> Result<Option<Published>> {
         let message = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
@@ -326,6 +425,11 @@ impl Store {
                     if removed == 0 {
                         return Ok(None);
                     }
+                    let origin = if failure.is_some() {
+                        ReplyOrigin::BackgroundFailure
+                    } else {
+                        ReplyOrigin::SubagentRetry
+                    };
                     if let Some(failure) = failure {
                         failure.apply(&mut event);
                         tx.execute(
@@ -339,18 +443,52 @@ impl Store {
                         event.status = ToolStatus::Completed;
                     }
                     append_outcome(&tx, bot, &event)?;
-                    let (_, message) = insert_reply(
-                        &tx,
-                        bot,
-                        format!("Retry of Subagent **{}**\n\n{text}", event.name),
-                        ReplyOrigin::SubagentRetry,
-                    )?;
-                    Some(message)
+                    let text = if let Some(scope) =
+                        execution.filter(|scope| scope.reports_new_findings())
+                        && matches!(origin, ReplyOrigin::SubagentRetry)
+                    {
+                        if matches!(event.status, ToolStatus::Cancelled) {
+                            None
+                        } else {
+                            let Some(ScheduledReport::Findings(findings)) =
+                                ScheduledReport::findings(&text)
+                            else {
+                                anyhow::bail!("Scheduled Task retry did not provide a findings report");
+                            };
+                            let finding_scope = if scope.autonomous {
+                                FindingScope::Autonomous { bot, task: scope.task }
+                            } else {
+                                let plan_exists: bool = tx.query_row(
+                                    "SELECT EXISTS (SELECT 1 FROM scheduled_tasks WHERE id = ?1 AND bot_id = ?2)",
+                                    params![scope.task.as_bytes(), bot.as_bytes()],
+                                    |row| row.get(0),
+                                )?;
+                                FindingScope::Plan(plan_exists.then_some(scope.task))
+                            };
+                            new_finding_text(&tx, finding_scope, findings)?
+                        }
+                    } else {
+                        Some(text)
+                    };
+                    text.map(|text| {
+                        let (_, message) = insert_reply(
+                            &tx,
+                            bot,
+                            format!("Retry of Subagent **{}**\n\n{text}", event.name),
+                            origin,
+                        )?;
+                        Ok::<_, anyhow::Error>(Published { message, text })
+                    })
+                    .transpose()?
                 } else {
                     if let Some(failure) = failure {
                         offer_subagent(&tx, bot, failure)?;
+                        notifications::append(&tx, bot, notifications::Kind::ActionableFailure)?;
                     }
-                    None
+                    source.map(|report| {
+                        let message = super::observations::insert_report(&tx, bot, report, &text)?;
+                        Ok::<_, rusqlite::Error>(Published { message, text })
+                    }).transpose()?
                 };
                 tx.commit()?;
                 Ok(message)
@@ -388,6 +526,11 @@ impl Store {
                         return Ok(false);
                     }
                     append_outcome(&tx, bot, &event)?;
+                    if event.retry.is_some()
+                        && matches!(event.status, ToolStatus::Failed | ToolStatus::Interrupted)
+                    {
+                        notifications::append(&tx, bot, notifications::Kind::ActionableFailure)?;
+                    }
                 }
                 tx.commit()?;
                 Ok(true)
@@ -451,7 +594,8 @@ impl Store {
                             |row| row.get(0),
                         )
                         .optional()?;
-                    let Some(target) = name.and_then(|name| desktops.retry_target(*original, name))
+                    let Some(target) =
+                        name.and_then(|name| desktops.retry_target(bot, *original, name))
                     else {
                         return Ok(ToolConfirmation::DesktopRequired);
                     };
@@ -476,6 +620,12 @@ impl Store {
                 // reports interruption on startup without replaying the attempt.
                 append_running(&tx, bot, &event, Some(&input))?;
                 let accepted = match input {
+                    RetryInput::Precheck(input) => {
+                        let Some(run) = prechecks::retry(&tx, event.id, bot, input)? else {
+                            return Ok(ToolConfirmation::Unavailable);
+                        };
+                        ToolConfirmation::Precheck(run)
+                    }
                     RetryInput::Tool(input) => ToolConfirmation::Accepted(Box::new(ToolRetry {
                         bot,
                         event,
@@ -505,10 +655,139 @@ impl Store {
             .await?;
         if matches!(
             confirmation,
-            ToolConfirmation::Accepted(_) | ToolConfirmation::Subagent(_)
+            ToolConfirmation::Accepted(_)
+                | ToolConfirmation::Subagent(_)
+                | ToolConfirmation::Precheck(_)
         ) {
             self.events_changed();
         }
         Ok(confirmation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rig_core::message::ToolName;
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_scheduled_action_retry_only_publishes_new_findings_for_a_user_created_task() {
+        use crate::store::scheduled_tasks::ReportingMode;
+
+        let database = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(database.path(), &[0; 32]).unwrap();
+        let bot = store.create_bot("Watcher".into()).await.unwrap().id;
+        let args = serde_json::from_value(json!({
+            "action": "create", "name": "Releases", "instructions": "Look for releases",
+            "timeZone": "Etc/UTC", "recurrence": {"kind": "interval", "seconds": 3600},
+            "reportingMode": "new_findings"
+        }))
+        .unwrap();
+        store.manage_scheduled(bot, args, None).await.unwrap();
+        let mut plans = store.scheduled_plans(Some(bot)).await.unwrap();
+        let plan = plans.pop().unwrap();
+        let run = store
+            .start_scheduled(bot, plan.id, plan.next_occurrence.unwrap(), History::Live)
+            .await
+            .unwrap()
+            .run
+            .unwrap();
+        let scope = run.task.execution(run.id);
+        assert_eq!(scope.reporting_mode, ReportingMode::NewFindings);
+        assert!(!scope.autonomous);
+        let render =
+            |text: &str| json!({"findings": [{"key": "release:1.0", "text": text}]}).to_string();
+        store
+            .finish_scheduled(
+                run.id,
+                ScheduledReport::findings(&render("Version 1 is out.")).unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let event = store
+            .run(move |db| {
+                let tx = db.connection.transaction()?;
+                let event = ToolProgress {
+                    id: Uuid::new_v4(),
+                    name: "Releases".into(),
+                    status: ToolStatus::Running,
+                    device: None,
+                    reason: None,
+                    retry: None,
+                    retry_of: Some(Uuid::new_v4()),
+                    subagent: true,
+                };
+                append_running(&tx, bot, &event, None)?;
+                tx.commit()?;
+                Ok(event)
+            })
+            .await
+            .unwrap();
+        assert!(
+            store
+                .finish_subagent(
+                    bot,
+                    Some(event),
+                    render("A new v1 release."),
+                    None,
+                    Some(scope),
+                    None,
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_tool_retry_restores_the_execution_scope_after_restart() {
+        let database = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(database.path(), &[0; 32]).unwrap();
+        let bot = store.create_bot("Watcher".to_owned()).await.unwrap().id;
+        let scope = ExecutionScope {
+            task: Uuid::new_v4(),
+            run: Uuid::new_v4(),
+            mode: PermissionMode::ReadOnly,
+            request: Some(42),
+            autonomous: false,
+            reporting_mode: Default::default(),
+        };
+        let arguments = json!({"path": "version.txt"});
+        let input = ToolInput {
+            function: ToolFunction::new(ToolName::new("read").unwrap(), arguments.clone()),
+            destination: ToolDestination::Daemon,
+            source: None,
+            recall_through: None,
+            may_change_external_state: false,
+            execution: Some(scope),
+        };
+        let call = Uuid::new_v4();
+        let event = ToolProgress {
+            id: call,
+            name: "read".to_owned(),
+            status: ToolStatus::Running,
+            device: None,
+            reason: None,
+            retry: None,
+            retry_of: None,
+            subagent: false,
+        };
+        assert!(store.record_tool(bot, event, Some(input)).await.unwrap());
+        drop(store);
+
+        let store = Store::open(database.path(), &[0; 32]).unwrap();
+        let confirmed = store
+            .confirm_tool_retry(bot, call, None, Desktops::new(store.clone()), History::Live)
+            .await
+            .unwrap();
+        let ToolConfirmation::Accepted(retry) = confirmed else {
+            panic!("expected the interrupted read to offer a retry");
+        };
+        assert_eq!(retry.input.execution, Some(scope));
+        assert_eq!(Value::Object(retry.input.function.arguments), arguments);
+        assert_eq!(retry.event.retry_of, Some(call));
     }
 }
