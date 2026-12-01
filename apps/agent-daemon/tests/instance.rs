@@ -13,7 +13,13 @@ use tokio::time::timeout;
 const DEADLINE: Duration = Duration::from_secs(10);
 
 fn daemon(profile: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_metheus-agent-daemon"));
+    configure_daemon_command(
+        Command::new(env!("CARGO_BIN_EXE_metheus-agent-daemon")),
+        profile,
+    )
+}
+
+fn configure_daemon_command(mut command: Command, profile: &Path) -> Command {
     command
         .kill_on_drop(true)
         .current_dir(profile)
@@ -209,6 +215,39 @@ async fn the_startup_lock_survives_until_exit_and_restart_preserves_state() {
     restarted.kill().await.unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn restrictive_umask_does_not_prevent_daemon_restart() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let profile = tempfile::tempdir().unwrap();
+    let home = configured_home(profile.path());
+    let lock = home.join("daemon.lock");
+    let launch = || {
+        let mut shell = Command::new("sh");
+        shell.args([
+            "-c",
+            "umask 0777; exec \"$@\"",
+            "daemon-with-umask",
+            env!("CARGO_BIN_EXE_metheus-agent-daemon"),
+        ]);
+        configure_daemon_command(shell, profile.path())
+    };
+
+    let (mut child, _) = listening(launch()).await;
+    let first_lock = fs::metadata(&lock).unwrap();
+    assert_eq!(first_lock.permissions().mode() & 0o777, 0o600);
+    failed(launch(), "daemon_already_running").await;
+    child.kill().await.unwrap();
+
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o000)).unwrap();
+    let (mut restarted, _) = listening(launch()).await;
+    let repaired_lock = fs::metadata(&lock).unwrap();
+    assert_eq!(repaired_lock.permissions().mode() & 0o777, 0o600);
+    assert_eq!(repaired_lock.ino(), first_lock.ino());
+    restarted.kill().await.unwrap();
+}
+
 #[tokio::test]
 async fn rejects_invalid_bootstrap_files_without_replacing_them() {
     let profile = tempfile::tempdir().unwrap();
@@ -344,6 +383,25 @@ async fn external_workspace_must_be_an_existing_disjoint_directory() {
     fs::create_dir(&external).unwrap();
     let (mut child, _) = listening(daemon(profile.path())).await;
     child.kill().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn default_workspace_must_resolve_to_its_directory_in_daemon_home() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let profile = tempfile::tempdir().unwrap();
+    let home = configured_home(profile.path());
+    let sibling = profile.path().join("sibling");
+    fs::create_dir(&sibling).unwrap();
+    fs::set_permissions(&sibling, fs::Permissions::from_mode(0o755)).unwrap();
+    symlink(&sibling, home.join("workspace")).unwrap();
+
+    failed(daemon(profile.path()), "default_workspace_unavailable").await;
+    assert_eq!(
+        fs::metadata(sibling).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
 }
 
 #[cfg(unix)]

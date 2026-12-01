@@ -146,23 +146,40 @@ impl DaemonHome {
     pub fn lock(self) -> Result<LockedDaemonHome, DaemonHomeError> {
         private_directory(&self.path)
             .map_err(|error| DaemonHomeError::caused_by("daemon_home_unavailable", error))?;
-        let lock = private_file_options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.path.join("daemon.lock"))
-            .map_err(|error| DaemonHomeError::caused_by("daemon_lock_unavailable", error))?;
+        let path = self.path.join("daemon.lock");
+        let mut options = private_file_options();
+        options.read(true).write(true).create(true).truncate(false);
+        let lock = options.open(&path);
+        #[cfg(unix)]
+        let lock = lock.or_else(|error| {
+            if error.kind() != io::ErrorKind::PermissionDenied {
+                return Err(error);
+            }
+            // Repair a lock left unreadable by an earlier startup without replacing its inode.
+            private_file(&path)?;
+            options.open(&path)
+        });
+        let lock =
+            lock.map_err(|error| DaemonHomeError::caused_by("daemon_lock_unavailable", error))?;
         match lock.try_lock() {
-            Ok(()) => Ok(LockedDaemonHome {
-                home: self,
-                _lock: lock,
-            }),
-            Err(TryLockError::WouldBlock) => Err(DaemonHomeError::new("daemon_already_running")),
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                return Err(DaemonHomeError::new("daemon_already_running"));
+            }
             Err(TryLockError::Error(error)) => {
-                Err(DaemonHomeError::caused_by("daemon_lock_unavailable", error))
+                return Err(DaemonHomeError::caused_by("daemon_lock_unavailable", error));
             }
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            lock.set_permissions(fs::Permissions::from_mode(0o600))
+                .map_err(|error| DaemonHomeError::caused_by("daemon_lock_unavailable", error))?;
+        }
+        Ok(LockedDaemonHome {
+            home: self,
+            _lock: lock,
+        })
     }
 
     fn read_bootstrap_file(
@@ -280,6 +297,19 @@ impl LockedDaemonHome {
                 "workspace_must_be_workspace_or_an_absolute_path",
             ));
         };
+        match default.canonicalize() {
+            Ok(path) if path != default => {
+                return Err(DaemonHomeError::new("default_workspace_unavailable"));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(DaemonHomeError::caused_by(
+                    "default_workspace_unavailable",
+                    error,
+                ));
+            }
+        }
         private_directory(&default)
             .map_err(|error| DaemonHomeError::caused_by("default_workspace_unavailable", error))?;
         Ok(workspace)
