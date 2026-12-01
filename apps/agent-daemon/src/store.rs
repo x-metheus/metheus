@@ -10,6 +10,7 @@ mod observations;
 mod recall_index;
 pub(crate) mod scheduled_tasks;
 mod tools;
+pub(crate) mod web_search;
 pub(crate) mod work;
 
 pub(crate) use conversation_sync::SharedMessage;
@@ -205,6 +206,7 @@ impl Store {
         work::initialize(connection).context("initialize Conversation work storage")?;
         observations::initialize(connection).context("initialize Observational Memory")?;
         providers::initialize(connection).context("initialize provider configurations")?;
+        web_search::initialize(connection).context("initialize Web Search settings")?;
         mcp::initialize(connection).context("initialize Custom MCP settings")?;
         scheduled_tasks::initialize(connection).context("initialize Scheduled Tasks")?;
         connection

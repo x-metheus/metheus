@@ -46,7 +46,7 @@ struct Selection {
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Source {
+pub(crate) enum Source {
     Saved,
     Environment,
 }
