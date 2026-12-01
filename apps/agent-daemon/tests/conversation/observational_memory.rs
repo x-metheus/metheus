@@ -718,24 +718,7 @@ async fn smaller_model_compacts_one_oversized_active_reflection_atomically() {
 
     let tail = "Separate active tail observation.";
     seed_history(&db, bot, &[("Original tail", Some(tail))]);
-    let active = || {
-        let fixture = rusqlite::Connection::open(&db).unwrap();
-        let mut query = fixture
-            .prepare("SELECT after_id, through_id, text, active FROM memory_observations ORDER BY through_id")
-            .unwrap();
-        query
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, bool>(3)?,
-                ))
-            })
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap()
-    };
+    let active = || saved_observations(&db);
     let original = active();
     assert_eq!(original.len(), 2);
     assert_eq!(original[0].2, oversized);
@@ -836,7 +819,96 @@ async fn smaller_model_compacts_one_oversized_active_reflection_atomically() {
 }
 
 #[tokio::test]
-async fn smaller_model_compacts_older_ranges_before_a_later_oversized_reflection() {
+async fn smaller_model_skips_an_older_unchanged_observation_when_the_oversized_range_is_enough() {
+    oversized_range_is_enough(1, "25000").await;
+}
+
+#[tokio::test]
+async fn smaller_model_skips_eight_older_singletons_when_the_oversized_range_is_enough() {
+    // The compacted log fits the request even though it stays above the backstop.
+    oversized_range_is_enough(8, "700").await;
+}
+
+async fn oversized_range_is_enough(older_count: usize, threshold: &str) {
+    let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let client = http_client();
+    let daemon = start_reflection_daemon(&db, &provider, "gpt-4.1-mini", threshold).await;
+    let created = daemon.create(&client).await;
+    let bot = bot_id(&created);
+    let older: Vec<_> = (1..=older_count)
+        .map(|index| format!("Appointment {index} on Monday."))
+        .collect();
+    let oversized = format!("First late fact. {} Last late fact.", "🗃".repeat(3475));
+    let mut entries = Vec::new();
+    for note in &older {
+        entries.push(("Original appointment", Some(note.as_str())));
+        entries.push(("Raw note between appointments", None));
+    }
+    entries.push(("Original late source", Some(oversized.as_str())));
+    seed_history(&db, bot, &entries);
+    let mut expected = saved_observations(&db);
+    let late = expected.last_mut().unwrap();
+    let condensed = "First late fact and last late fact retained.";
+    let whole = reflection_transcript(late);
+    late.2 = condensed.to_owned();
+    put_settings(
+        &client,
+        &daemon,
+        json!({"provider":"openai", "model":MODEL, "apiKey":BOOTSTRAP_KEY}),
+        reqwest::StatusCode::OK,
+    )
+    .await;
+
+    let live = "Read the appointments and the late notes";
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, live).await);
+    let first = next_reflection_fragment(&mut provider, &mut stream).await;
+    finish_late_reflection(first, &mut provider, &mut stream, &whole, condensed).await;
+
+    let chat = tokio::select! {
+        error = stream.expect("error") => panic!("request failed after compacting the oversized range: {error}"),
+        call = provider.next() => call,
+    };
+    chat.assert_request(CHAT_PATH, MODEL, BOOTSTRAP_KEY);
+    assert!(!chat.is_reflection() && !chat.is_observation());
+    let system = system_prompt(&chat);
+    for note in &older {
+        assert_eq!(system.matches(note).count(), 1);
+    }
+    assert_eq!(system.matches(condensed).count(), 1);
+    let raw = chat.body["messages"].to_string();
+    assert_eq!(
+        raw.matches("Raw note between appointments").count(),
+        older_count
+    );
+    assert_eq!(raw.matches(live).count(), 1);
+    assert!(!raw.contains("Original appointment"));
+    assert!(!raw.contains("Original late source"));
+    assert_eq!(saved_observations(&db), expected);
+    chat_reply(chat, &mut stream, "All ranges retained").await;
+    let history = daemon.read(&client, bot).await;
+    assert_eq!(
+        &transcript(&history)[..entries.len()],
+        &entries
+            .iter()
+            .map(|(source, _)| ("user", *source))
+            .collect::<Vec<_>>()
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn smaller_model_compacts_older_ranges_and_a_later_oversized_range_in_one_turn() {
+    compact_both_ranges(None).await;
+}
+
+#[tokio::test]
+async fn smaller_model_can_use_another_range_after_a_valid_reflection_does_not_shrink() {
+    compact_both_ranges(Some("Appointment Monday.")).await;
+}
+
+async fn compact_both_ranges(unchanged: Option<&str>) {
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("daemon/data/metheus.sqlite3");
@@ -847,16 +919,20 @@ async fn smaller_model_compacts_older_ranges_before_a_later_oversized_reflection
     let older = ["Alpha", "Beta", "Gamma"]
         .map(|name| format!("{name} observation. {}", "detail ".repeat(300)));
     let oversized = format!("First late fact. {} Last late fact.", "🗃".repeat(3475));
-    seed_history(
-        &db,
-        bot,
-        &[
-            ("Original Alpha", Some(&older[0])),
-            ("Original Beta", Some(&older[1])),
-            ("Original Gamma", Some(&older[2])),
-            ("Original late source", Some(&oversized)),
-        ],
-    );
+    let mut entries = Vec::new();
+    if let Some(note) = unchanged {
+        entries.extend([("Original appointment", Some(note)), ("Raw gap", None)]);
+    }
+    entries.extend([
+        ("Original Alpha", Some(older[0].as_str())),
+        ("Original Beta", Some(older[1].as_str())),
+        ("Original Gamma", Some(older[2].as_str())),
+        ("Original late source", Some(oversized.as_str())),
+    ]);
+    seed_history(&db, bot, &entries);
+    let original = saved_observations(&db);
+    let late = original.last().unwrap();
+    let whole = reflection_transcript(late);
     put_settings(
         &client,
         &daemon,
@@ -866,39 +942,97 @@ async fn smaller_model_compacts_older_ranges_before_a_later_oversized_reflection
     .await;
 
     let mut stream = ReplyStream::new(daemon.send(&client, bot, "Read all ranges").await);
-    let prefix = next_reflection_fragment(&mut provider, &mut stream).await;
-    let input = transcript_sent_to_observer(&prefix);
-    for notes in &older {
-        assert!(input.contains(notes.trim_end()));
-    }
-    assert!(!input.contains("First late fact."));
     let old_summary = "Alpha, Beta, and Gamma observations retained.";
-    prefix.text(old_summary).await;
-    prefix.finish().await;
-
-    let first = next_reflection_fragment(&mut provider, &mut stream).await;
-    let input = transcript_sent_to_observer(&first);
-    assert!(input.contains("First late fact."));
-    assert!(!input.contains("Last late fact."));
-    first.text("First late fact.").await;
-    first.finish().await;
-    let last = next_reflection_fragment(&mut provider, &mut stream).await;
-    let input = transcript_sent_to_observer(&last);
-    assert!(input.contains("Last late fact."));
     let late_summary = "First late fact and last late fact retained.";
-    last.text(late_summary).await;
-    last.finish().await;
+    let mut saw_older = false;
+    let mut saw_late = false;
+    let mut saw_unchanged = false;
+    for _ in 0..2 + usize::from(unchanged.is_some()) {
+        let call = next_reflection_fragment(&mut provider, &mut stream).await;
+        let input = transcript_sent_to_observer(&call);
+        if input.contains("Source continuation:") {
+            assert!(!saw_late);
+            finish_late_reflection(call, &mut provider, &mut stream, &whole, late_summary).await;
+            saw_late = true;
+        } else if let Some(note) = unchanged.filter(|note| input.contains(note)) {
+            assert!(!saw_unchanged);
+            assert_eq!(
+                input,
+                format!(
+                    "Historical observations:\n{}",
+                    reflection_transcript(&original[0])
+                )
+            );
+            call.text(note).await;
+            call.finish().await;
+            saw_unchanged = true;
+        } else {
+            assert!(!saw_older);
+            for notes in &older {
+                assert!(input.contains(notes.trim_end()));
+            }
+            assert!(!input.contains("First late fact."));
+            call.text(old_summary).await;
+            call.finish().await;
+            saw_older = true;
+        }
+    }
+    assert!(saw_older && saw_late);
+    assert_eq!(saw_unchanged, unchanged.is_some());
 
     let chat = tokio::select! {
         error = stream.expect("error") => panic!("request failed after both ranges were compacted: {error}"),
         call = provider.next() => call,
     };
-    chat.assert_messages(&[("user", "Read all ranges")]);
+    if let Some(note) = unchanged {
+        let raw = chat.body["messages"].to_string();
+        assert_eq!(raw.matches("Raw gap").count(), 1);
+        assert_eq!(raw.matches("Read all ranges").count(), 1);
+        assert!(!raw.contains("Original "));
+        assert_eq!(system_prompt(&chat).matches(note).count(), 1);
+    } else {
+        chat.assert_messages(&[("user", "Read all ranges")]);
+    }
     let system = system_prompt(&chat);
     assert_eq!(system.matches(old_summary).count(), 1);
     assert_eq!(system.matches(late_summary).count(), 1);
+    let first = usize::from(unchanged.is_some());
+    let mut expected = original[..first].to_vec();
+    expected.extend([
+        (original[first].0, late.0, old_summary.to_owned(), true),
+        (late.0, late.1, late_summary.to_owned(), true),
+    ]);
+    assert_eq!(saved_observations(&db), expected);
     chat_reply(chat, &mut stream, "All ranges retained").await;
     daemon.stop().await;
+}
+
+async fn finish_late_reflection(
+    first: ProviderCall,
+    provider: &mut Provider,
+    stream: &mut ReplyStream,
+    whole: &str,
+    condensed: &str,
+) {
+    let (_, part) = transcript_sent_to_observer(&first)
+        .split_once("\n\nSource continuation:\n")
+        .expect("the oversized range needs fragmented reflection");
+    assert!(whole.starts_with(part) && part.len() < whole.len());
+    let prefix_len = part.len();
+    first.text("First late fact.").await;
+    first.finish().await;
+    let last = next_reflection_fragment(provider, stream).await;
+    let (prior, suffix) = transcript_sent_to_observer(&last)
+        .split_once("\n\nSource continuation:\n")
+        .unwrap();
+    assert!(prior.ends_with("First late fact."));
+    assert_eq!(suffix, &whole[prefix_len..]);
+    last.text(condensed).await;
+    last.finish().await;
+}
+
+fn reflection_transcript((after, through, text, _): &(i64, i64, String, bool)) -> String {
+    format!("After committed message {after} through {through}:\n{text}\n\n")
 }
 
 async fn next_reflection_fragment(
@@ -963,6 +1097,20 @@ fn seed_history(db: &Path, bot: &str, entries: &[(&str, Option<&str>)]) {
         after = through;
     }
     tx.commit().unwrap();
+}
+
+fn saved_observations(db: &Path) -> Vec<(i64, i64, String, bool)> {
+    let fixture = rusqlite::Connection::open(db).unwrap();
+    let mut query = fixture
+        .prepare("SELECT after_id, through_id, text, active FROM memory_observations ORDER BY through_id")
+        .unwrap();
+    query
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
 }
 
 async fn wait_for_staged_work(db: &Path, pending: &str) {

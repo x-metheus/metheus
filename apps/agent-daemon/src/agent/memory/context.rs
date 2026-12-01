@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::ops::Range;
 use std::time::Instant;
 
 use rig_core::completion::{Message, Section};
@@ -10,7 +11,7 @@ use crate::store::{HistoricalMessage, MemoryActivation, MemorySnapshot, Observat
 
 use super::LiveSources;
 use super::budget::text_tokens;
-use super::job::JobState;
+use super::job::{JobRequest, JobState, Urgency};
 use super::observer::{self, Work};
 
 const DEFAULT_MESSAGE_TOKENS: u64 = 16_000;
@@ -69,17 +70,17 @@ pub(super) enum Preparation {
 #[derive(Clone, Copy, Default)]
 pub(super) struct WorkWait {
     observation: bool,
-    reflection: bool,
+    reflection: Option<Urgency>,
 }
 
 impl WorkWait {
     fn any(self) -> bool {
-        self.observation || self.reflection
+        self.observation || self.reflection.is_some()
     }
 
     pub(super) fn include(&mut self, other: Self) {
         self.observation |= other.observation;
-        self.reflection |= other.reflection;
+        self.reflection = self.reflection.max(other.reflection);
     }
 }
 
@@ -263,19 +264,28 @@ impl Memory {
         };
         let hard_pressure = usage.exceeds(projection.budget);
         let log_fits = usage.log <= projection.budget;
-        let observe_now = usage.raw >= policy.raw_backstop() || (hard_pressure && log_fits);
         if Instant::now() < projection.deadline {
-            let mut observation_active = observing == JobState::Running;
-            if sources.observation.ready(
+            let observation = JobRequest {
                 turn,
-                observe_now,
-                projection.waited_for.observation,
-                observing,
-            ) && let Some(work) =
-                choose_observation(&snapshot, projection, policy.cadence, model, observe_now)
+                waited: projection.waited_for.observation,
+            };
+            let observation_urgency = if hard_pressure && log_fits {
+                Urgency::Fit
+            } else if usage.raw >= policy.raw_backstop() {
+                Urgency::Backstop
+            } else {
+                Urgency::Background
+            };
+            let observe_now = observation_urgency.foreground();
+            let mut observation_active = observing == JobState::Running;
+            if sources
+                .observation
+                .ready(observation, observation_urgency, observing)
+                && let Some(work) =
+                    choose_observation(&snapshot, projection, policy.cadence, model, observe_now)
             {
                 sources.observation.start(
-                    turn,
+                    observation,
                     work,
                     self.store.clone(),
                     bot,
@@ -286,29 +296,40 @@ impl Memory {
             }
             // Under hard pressure, try reducing raw history first when it can
             // make room for the log. An oversized log needs its own catch-up.
-            let reflect_now = usage.log >= policy.reflection_backstop()
-                || (hard_pressure && (!observation_active || !log_fits));
+            let reflection = JobRequest {
+                turn,
+                waited: projection.waited_for.reflection.is_some(),
+            };
+            // Catch-up for a hard budget is done as soon as this request fits.
+            let caught_up =
+                projection.waited_for.reflection == Some(Urgency::Fit) && !hard_pressure;
+            let above_backstop = usage.log >= policy.reflection_backstop();
+            let reflection_urgency =
+                if hard_pressure && (above_backstop || !observation_active || !log_fits) {
+                    Urgency::Fit
+                } else if above_backstop && !caught_up {
+                    Urgency::Backstop
+                } else {
+                    Urgency::Background
+                };
+            let reflect_now = reflection_urgency.foreground();
             let mut reflection_active = reflecting == JobState::Running;
-            if snapshot.reflection.is_none()
+            if !caught_up
+                && snapshot.reflection.is_none()
                 && (reflect_now || usage.log >= policy.reflection.div_ceil(2))
-                && sources.reflection.ready(
-                    turn,
-                    reflect_now,
-                    projection.waited_for.reflection,
-                    reflecting,
-                )
+                && sources
+                    .reflection
+                    .ready(reflection, reflection_urgency, reflecting)
                 && let Some(work) = choose_reflection(
                     &snapshot,
                     usage.log,
                     model,
                     reflect_now.then_some(projection.deadline),
-                    sources
-                        .reflection
-                        .reflected_through(turn, projection.waited_for.reflection),
+                    sources.reflection.attempted_ranges(reflection),
                 )
             {
                 sources.reflection.start(
-                    turn,
+                    reflection,
                     work,
                     self.store.clone(),
                     bot,
@@ -319,7 +340,7 @@ impl Memory {
             }
             let waiting = WorkWait {
                 observation: observe_now && observation_active,
-                reflection: reflect_now && reflection_active,
+                reflection: (reflect_now && reflection_active).then_some(reflection_urgency),
             };
             if waiting.any() {
                 return Ok(Preparation::Waiting(waiting));
@@ -358,18 +379,36 @@ fn choose_reflection(
     log_size: u64,
     model: &Connection,
     catch_up_until: Option<Instant>,
-    after: i64,
+    attempted: &[Range<i64>],
 ) -> Option<Work> {
     let limit = observer::reflection_budget(model);
     let foreground = catch_up_until.is_some();
-    // Foreground catch-up can continue with the untouched tail. A later Turn
-    // can reflect the compacted prefix again as the active log accumulates.
+    // Leave attempted sources and their replacements alone for this Turn.
     let active: Vec<_> = snapshot
         .observations
         .iter()
-        .filter(|item| item.active && item.after >= after)
+        .filter(|item| {
+            item.active
+                && !attempted
+                    .iter()
+                    .any(|range| range.start < item.through && item.after < range.end)
+        })
         .collect();
     let transcript_tokens = |item: &Observation| text_tokens(&item.text) + 64;
+    // Under pressure, first reduce ranges that cannot join a normal batch.
+    // A fresh projection after each job decides if other ranges are needed.
+    if let Some(deadline) = catch_up_until
+        && let Some(item) = active
+            .iter()
+            .copied()
+            .find(|item| transcript_tokens(item) > limit)
+    {
+        return Some(Work::Reflect {
+            sources: vec![item.clone()],
+            revision: snapshot.correction_revision,
+            chunk_deadline: Some(deadline),
+        });
+    }
     for range in active.chunk_by(|left, right| left.through == right.after) {
         let minimum = range
             .iter()
@@ -396,9 +435,7 @@ fn choose_reflection(
                 chunk_deadline: None,
             });
         }
-        // The catch-up cursor advances through the selected work. Handle a
-        // compressible single observation here before moving to a later range.
-        if let Some(deadline) = catch_up_until
+        if foreground
             && let Some(item) = range
                 .iter()
                 .copied()
@@ -407,7 +444,7 @@ fn choose_reflection(
             return Some(Work::Reflect {
                 sources: vec![item.clone()],
                 revision: snapshot.correction_revision,
-                chunk_deadline: (transcript_tokens(item) > limit).then_some(deadline),
+                chunk_deadline: None,
             });
         }
     }

@@ -1,4 +1,5 @@
 use std::fmt::Write as _;
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -45,15 +46,26 @@ pub(super) enum Work {
     },
 }
 
+pub(super) enum WorkOutcome {
+    Prepared,
+    Unchanged,
+    Discarded,
+}
+
 impl Work {
-    pub(super) fn reflected_through(&self) -> i64 {
+    pub(super) fn reflection_range(&self) -> Option<Range<i64>> {
         match self {
-            Self::Reflect { sources, .. } => sources.last().map_or(0, |item| item.through),
-            Self::Observe { .. } => 0,
+            Self::Reflect { sources, .. } => Some(sources.first()?.after..sources.last()?.through),
+            Self::Observe { .. } => None,
         }
     }
 
-    pub(super) async fn run(self, store: &Store, bot: Uuid, model: &Connection) -> Result<bool> {
+    pub(super) async fn run(
+        self,
+        store: &Store,
+        bot: Uuid,
+        model: &Connection,
+    ) -> Result<WorkOutcome> {
         if let Self::Reflect {
             chunk_deadline: Some(deadline),
             ..
@@ -68,8 +80,8 @@ impl Work {
         timeout(WORK_DEADLINE, self.prepare(store, bot, model)).await?
     }
 
-    async fn prepare(self, store: &Store, bot: Uuid, model: &Connection) -> Result<bool> {
-        match self {
+    async fn prepare(self, store: &Store, bot: Uuid, model: &Connection) -> Result<WorkOutcome> {
+        let staged = match self {
             Self::Observe {
                 after,
                 messages,
@@ -107,7 +119,7 @@ impl Work {
                         },
                         revision,
                     )
-                    .await
+                    .await?
             }
             Self::Reflect {
                 sources,
@@ -147,17 +159,22 @@ impl Work {
                     text,
                     active: true,
                 };
-                ensure!(
-                    text_tokens(&replacement.text) < source_tokens
-                        && observation_tokens(&replacement)
-                            < sources.iter().map(observation_tokens).sum(),
-                    "reflection did not condense observations"
-                );
+                if text_tokens(&replacement.text) >= source_tokens
+                    || observation_tokens(&replacement)
+                        >= sources.iter().map(observation_tokens).sum()
+                {
+                    return Ok(WorkOutcome::Unchanged);
+                }
                 store
                     .prepare_reflection(bot, sources, replacement.text, revision)
-                    .await
+                    .await?
             }
-        }
+        };
+        Ok(if staged {
+            WorkOutcome::Prepared
+        } else {
+            WorkOutcome::Discarded
+        })
     }
 }
 
