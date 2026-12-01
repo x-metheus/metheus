@@ -37,6 +37,8 @@ mod mcp_oauth;
 mod observational_memory;
 #[path = "conversation/pairing.rs"]
 mod pairing;
+#[path = "conversation/provider_capture.rs"]
+mod provider_capture;
 #[path = "conversation/provider_settings.rs"]
 mod provider_settings;
 #[path = "conversation/recovery.rs"]
@@ -353,6 +355,13 @@ enum ObserverReplies {
     Scripted,
 }
 
+#[derive(Clone)]
+struct ProviderState {
+    calls: mpsc::Sender<ProviderCall>,
+    observers: ObserverReplies,
+    capture: Option<provider_capture::ProviderCapture>,
+}
+
 impl Provider {
     async fn start() -> Self {
         Self::start_with_observers(ObserverReplies::Automatic).await
@@ -361,9 +370,13 @@ impl Provider {
     async fn start_with_observers(observers: ObserverReplies) -> Self {
         let (tx, calls) = mpsc::channel(8);
         let app = Router::new()
-            .route("/v1/chat/completions", post(completion))
-            .route("/v1/messages", post(completion))
-            .with_state((tx, observers));
+            .route("/v1/chat/completions", post(captured_completion))
+            .route("/v1/messages", post(captured_completion))
+            .with_state(ProviderState {
+                calls: tx,
+                observers,
+                capture: provider_capture::ProviderCapture::open(),
+            });
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind scripted provider");
@@ -390,6 +403,29 @@ impl Drop for Provider {
 
 async fn completion(
     State((calls, observers)): State<(mpsc::Sender<ProviderCall>, ObserverReplies)>,
+    uri: OriginalUri,
+    headers: HeaderMap,
+    body: Json<Value>,
+) -> FixtureResponse {
+    captured_completion(
+        State(ProviderState {
+            calls,
+            observers,
+            capture: None,
+        }),
+        uri,
+        headers,
+        body,
+    )
+    .await
+}
+
+async fn captured_completion(
+    State(ProviderState {
+        calls,
+        observers,
+        capture,
+    }): State<ProviderState>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     Json(body): Json<Value>,
@@ -409,6 +445,9 @@ async fn completion(
         headers,
         frames,
     };
+    if let Some(capture) = capture {
+        capture.record(&call);
+    }
     if matches!(observers, ObserverReplies::Automatic) && call.is_observation() {
         if !rejected {
             let summary = "Fixture summary of older Conversation messages.";

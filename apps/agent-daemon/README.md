@@ -347,6 +347,8 @@ As a Bot approaches its selected model's history budget, the daemon starts a sep
 
 The daemon uses the pinned Rig catalog's input limits and Rig's token estimate for the prompt and tool schemas. It reserves reply space and keeps the active Turn intact, including tool calls and results. Model aliases without catalog limits use an 8,192-token window estimate. While an observation is pending or after it fails, the Agent can continue with the recent history that fits and any previously saved observation. The observer uses the selected chat provider and receives committed message text as historical data. The observed prefix stops before queued, running, waiting, or interrupted work until that work settles.
 
+The [rolling-summary history baseline](../../docs/observational-memory-baseline.md) captures provider requests during observation, overlapping work, and restart for comparison with future Memory changes.
+
 ## Public Web search
 
 Enable `web_search` for all Bots in this Daemon Instance Root by adding the following section to `config.toml` while the daemon is stopped. List one or both providers and include the default in that list.
