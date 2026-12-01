@@ -1100,7 +1100,7 @@ pub(crate) async fn run_conversations(
                             )
                         };
                         tracing::warn!(code = problem.code, "Agent Turn did not complete a reply");
-                        match store.fail_work(bot, work, problem).await {
+                        match store.fail_work(bot, work, problem, incomplete_context).await {
                             Ok(record) => record.sse(),
                             Err(error) => event("error", store_error(error).1),
                         }

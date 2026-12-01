@@ -50,10 +50,11 @@ impl Job {
         let (send, done) = mpsc::channel();
         self.attempted = Some(turn);
         let task = runtime.spawn(async move {
-            if work.run(&store, bot, &model).await.is_err() {
-                tracing::warn!(
-                    code = "memory_work_failed",
-                    "Observational Memory could not update its history"
+            if let Err(error) = work.run(&store, bot, &model).await {
+                crate::logging::failure(
+                    "memory_work_failed",
+                    "Observational Memory could not update its history",
+                    &error,
                 );
             }
             let _ = send.send(());
@@ -62,6 +63,12 @@ impl Job {
             done: Mutex::new(done),
             task,
         });
+    }
+
+    pub(super) fn running(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|work| !work.task.is_finished())
     }
 
     pub(super) fn wait(&mut self, until: std::time::Instant) {

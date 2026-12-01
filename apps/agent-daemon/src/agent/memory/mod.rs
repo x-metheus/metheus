@@ -27,6 +27,7 @@ pub(super) struct IncompleteContext;
 #[derive(Component, Default)]
 pub(super) struct LiveSources {
     committed: HashMap<MessageId, i64>,
+    retired: HashSet<MessageId>,
     observation: Job,
     reflection: Job,
 }
@@ -34,6 +35,10 @@ pub(super) struct LiveSources {
 impl LiveSources {
     pub(super) fn committed(&mut self, entry: MessageId, message_id: i64) {
         self.committed.insert(entry, message_id);
+    }
+
+    pub(super) fn retire(&mut self, entries: impl IntoIterator<Item = MessageId>) {
+        self.retired.extend(entries);
     }
 }
 
@@ -80,7 +85,24 @@ fn prepare(
         else {
             continue;
         };
-        let past = history.start_of(turn.start);
+        let mut past = history.start_of(turn.start);
+        let mut live = HashSet::new();
+        let obsolete: Vec<_> = history
+            .entries()
+            .rev()
+            .filter_map(|entry| {
+                let repeated = entry.index >= past
+                    && sources
+                        .committed
+                        .get(&entry.id)
+                        .is_some_and(|id| !live.insert(*id));
+                (sources.retired.contains(&entry.id) || repeated).then_some(entry.index)
+            })
+            .collect();
+        for index in obsolete {
+            past -= usize::from(index < past);
+            history.splice(index..index + 1, [], Author::plugin("memory"));
+        }
         let mut reserved: HashSet<_> = pending_reports
             .iter()
             .filter_map(|(ForAgent(root), report)| (*root == agent).then_some(report.0))
@@ -95,14 +117,21 @@ fn prepare(
             .filter_map(|entry| sources.committed.get(entry).copied())
             .collect::<HashSet<_>>();
 
-        // Some Rig reports are runtime-only. Preserve their exact authors and IDs.
-        let runtime_reports: Vec<_> = history
+        // A report-only turn can close several overlapping delegations. Keep the
+        // earlier live reports available while the root is resolving those reports.
+        let resolving_reports = history.entries().skip(past).any(|entry| {
+            entry
+                .author
+                .is_some_and(|author| author.kind == AuthorKind::Agent)
+        });
+        let reports: Vec<_> = history
             .entries()
             .take(past)
             .filter(|entry| {
-                entry
-                    .author
-                    .is_some_and(|author| author.kind == AuthorKind::Agent)
+                resolving_reports
+                    && entry
+                        .author
+                        .is_some_and(|author| author.kind == AuthorKind::Agent)
                     && !sources.committed.contains_key(&entry.id)
             })
             .filter_map(|entry| history.entry(entry.index))
@@ -119,7 +148,7 @@ fn prepare(
             .iter()
             .map(message_tokens)
             .sum::<u64>()
-            + runtime_reports
+            + reports
                 .iter()
                 .map(|entry| message_tokens(&entry.message))
                 .sum::<u64>();
@@ -130,7 +159,7 @@ fn prepare(
             fixed_fits: fixed <= input,
         };
 
-        if let Some((mut entries, observations)) = memory.for_request(
+        let context = match memory.for_request(
             bot,
             &projection,
             &mut sources,
@@ -138,12 +167,65 @@ fn prepare(
             model,
             &runtime.0,
         ) {
-            for observation in observations {
+            Ok(context) => context,
+            Err(error) => {
+                crate::logging::failure(
+                    "memory_snapshot_failed",
+                    "Could not load the Conversation memory snapshot",
+                    &error,
+                );
+                commands
+                    .entity(entity)
+                    .try_insert_if_new(Outcome::refused("Conversation memory could not be loaded"));
+                continue;
+            }
+        };
+        if let Some(context) = context {
+            for observation in context.observations {
                 prompt.sections.push(observation_section(&observation));
             }
-            entries.extend(runtime_reports);
+            let prior_replies: HashMap<_, _> = history
+                .entries()
+                .take(past)
+                .filter_map(|entry| Some((*sources.committed.get(&entry.id)?, entry.index)))
+                .collect();
+            let mut remaining = context.remaining;
+            let entries: Vec<_> = context
+                .raw
+                .into_iter()
+                .map(|(id, raw)| {
+                    let Some(prior) = prior_replies
+                        .get(&id)
+                        .and_then(|index| history.entry(*index))
+                    else {
+                        return raw;
+                    };
+                    // Keep opaque same-provider continuation data on the one selected reply.
+                    // Rig drops provider-specific items when rewriting it for a different provider.
+                    if let (Message::Assistant(old), Message::Assistant(plain)) =
+                        (&*prior.message, &*raw.message)
+                        && old.text() == plain.text()
+                        && old.tool_calls().next().is_none()
+                    {
+                        let extra = message_tokens(&prior.message)
+                            .saturating_sub(message_tokens(&raw.message));
+                        if extra <= remaining {
+                            remaining -= extra;
+                            return prior;
+                        }
+                    }
+                    raw
+                })
+                .chain(reports)
+                .collect();
             history.restore(..past, entries, Author::plugin("memory"));
         } else {
+            tracing::warn!(
+                code = "incomplete_context",
+                fixed_tokens = fixed,
+                input_limit = input,
+                "Model request refused before dispatch"
+            );
             commands.entity(turn_entity).insert(IncompleteContext);
             commands
                 .entity(entity)

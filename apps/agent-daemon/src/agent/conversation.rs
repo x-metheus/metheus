@@ -856,6 +856,14 @@ fn finish_turns(world: &mut World) {
             } else {
                 None
             };
+            if world.get::<IncompleteContext>(settled).is_some() {
+                let entries = world.get::<TurnDelivery>(settled).map_or_else(Vec::new, |delivery| {
+                    delivery.messages.iter().map(|message| message.id).collect()
+                });
+                if let Some(mut sources) = world.get_mut::<LiveSources>(agent) {
+                    sources.retire(entries);
+                }
+            }
             let mut settled = world.entity_mut(settled);
             let answer = match settled.get::<TurnOutcome>() {
                 Some(TurnOutcome::Answered(Message::Assistant(message))) => {

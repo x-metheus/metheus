@@ -6,7 +6,7 @@ use tokio::time::timeout;
 
 use super::{
     BOOTSTRAP_KEY, DEADLINE, Daemon, MODEL, ObserverReplies, Provider, ProviderCall, ReplyStream,
-    bot_id, chat_reply, http_client, recall_status, transcript,
+    bot_id, chat_reply, http_client, put_settings, recall_status, transcript,
 };
 
 const CATALOG_ID: &str = "BUD-917-X";
@@ -23,12 +23,32 @@ async fn an_oversized_active_turn_fails_before_dispatch() {
     .await;
     let bot = daemon.create(&client).await;
     let input = "active context ".repeat(2_000);
-    let response = daemon.send(&client, bot_id(&bot), &input).await;
+    let bot = bot_id(&bot);
+    let response = daemon.send(&client, bot, &input).await;
     let mut stream = ReplyStream::new(response);
     tokio::select! {
         error = stream.expect("error") => assert_eq!(error["code"], "incomplete_context"),
         _ = provider.next() => panic!("an oversized active Turn must not reach the provider"),
     }
+    let history = daemon.read(&client, bot).await;
+    let source = &history["messages"][0]["id"];
+    put_settings(
+        &client,
+        &daemon,
+        json!({"provider": "openai", "model": "gpt-4.1-mini", "apiKey": BOOTSTRAP_KEY}),
+        reqwest::StatusCode::OK,
+    )
+    .await;
+    let retry = client
+        .post(format!("{}/bots/{bot}/work/{source}/retry", daemon.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(retry.status(), reqwest::StatusCode::ACCEPTED);
+    let call = provider.next().await;
+    call.assert_messages(&[("user", &input)]);
+    call.text("Accepted after switching models").await;
+    call.finish().await;
     daemon.stop().await;
 }
 
@@ -71,11 +91,136 @@ async fn record_catalog(
 ) -> String {
     let text = format!(
         "Original catalog label {label}. {}",
-        "sample notes ".repeat(300)
+        "sample notes ".repeat(240)
     );
     let mut stream = ReplyStream::new(daemon.send(client, bot, &text).await);
     chat_reply(provider.next().await, &mut stream, "Catalog label saved").await;
     text
+}
+
+#[tokio::test]
+async fn a_legacy_summary_keeps_its_coverage_after_upgrade() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let client = http_client();
+    let daemon = Daemon::start(&db, &provider).await;
+    let created = daemon.create(&client).await;
+    let bot = bot_id(&created);
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, "Notebook marker D-122").await);
+    chat_reply(provider.next().await, &mut stream, "Notebook stored").await;
+    let original = daemon.read(&client, bot).await;
+    daemon.stop().await;
+    {
+        let fixture = rusqlite::Connection::open(&db).unwrap();
+        let through = original["messages"][1]["id"].as_i64().unwrap();
+        fixture
+            .execute(
+                "INSERT INTO observations SELECT id, ?1, 'Legacy notebook decision' FROM bots",
+                [through],
+            )
+            .unwrap();
+    }
+    let daemon = Daemon::start(&db, &provider).await;
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, "Continue").await);
+    let chat = provider.next().await;
+    assert!(system_prompt(&chat).contains("Legacy notebook decision"));
+    chat.assert_messages(&[("user", "Continue")]);
+    chat_reply(chat, &mut stream, "Ready").await;
+    let history = daemon.read(&client, bot).await;
+    assert_eq!(history["messages"][0], original["messages"][0]);
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn reflection_replaces_its_prefix_and_keeps_newer_observations() {
+    let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let client = http_client();
+    let mut command = Daemon::command(&db, &provider);
+    command
+        .env("OMARCHY_AGENT_MODEL", MODEL)
+        .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
+        .env("OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS", "250")
+        .env("OMARCHY_AGENT_REFLECTION_OBSERVATION_TOKENS", "250");
+    let daemon = Daemon::launch(command).await;
+    let created = daemon.create(&client).await;
+    let bot = bot_id(&created);
+    let mut reflector = None;
+    let mut started_reflection = false;
+    let mut observed = 0;
+    let mut saw_reflection = false;
+    for index in 0..10 {
+        let text = format!("Notebook {index}. {}", "sample ".repeat(90));
+        let mut reply = ReplyStream::new(daemon.send(&client, bot, &text).await);
+        loop {
+            let call = provider.next().await;
+            if call.is_observation() {
+                observed += 1;
+                call.text(&format!("Observation {observed}. {}", "detail ".repeat(27)))
+                    .await;
+                call.finish().await;
+            } else if system_prompt(&call)
+                .starts_with("Condense historical Conversation observations")
+            {
+                if !started_reflection {
+                    started_reflection = true;
+                    let source = call.chat_messages().last().unwrap()["content"]
+                        .as_str()
+                        .unwrap();
+                    assert!(source.contains("Observation 1."));
+                    assert!(source.contains("Observation 2."));
+                    reflector = Some((call, observed));
+                } else {
+                    call.finish().await;
+                }
+            } else {
+                let system = system_prompt(&call);
+                if system.contains("Reflected notebooks one and two") {
+                    assert!(!system.contains("Observation 1."));
+                    assert!(!system.contains("Observation 2."));
+                    assert!(system.contains("Observation 3."));
+                    saw_reflection = true;
+                }
+                chat_reply(call, &mut reply, "Notebook recorded").await;
+                break;
+            }
+        }
+        if let Some((held, at)) = reflector.take() {
+            if observed > at {
+                held.text("Reflected notebooks one and two").await;
+                held.finish().await;
+            } else {
+                reflector = Some((held, at));
+            }
+        }
+        if saw_reflection {
+            break;
+        }
+    }
+    assert!(
+        saw_reflection,
+        "the reflection and its newer tail reach the provider"
+    );
+    daemon.stop().await;
+    let daemon = start_memory_daemon(&db, &provider).await;
+    let mut reply = ReplyStream::new(daemon.send(&client, bot, "Read the notebook.").await);
+    let chat = loop {
+        let call = provider.next().await;
+        if call.frames.is_closed() {
+            continue;
+        }
+        if call.is_observation() || call.is_reflection() {
+            call.finish().await;
+        } else {
+            break call;
+        }
+    };
+    assert!(system_prompt(&chat).contains("Reflected notebooks one and two"));
+    assert!(system_prompt(&chat).contains("Observation 3."));
+    chat_reply(chat, &mut reply, "Ready").await;
+    daemon.stop().await;
 }
 
 async fn start_memory_daemon(db: &std::path::Path, provider: &Provider) -> Daemon {
@@ -83,7 +228,7 @@ async fn start_memory_daemon(db: &std::path::Path, provider: &Provider) -> Daemo
     command
         .env("OMARCHY_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS", "1900");
+        .env("OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS", "1450");
     Daemon::launch(command).await
 }
 
@@ -100,7 +245,8 @@ async fn request_with_summary(
             let chat = provider.next().await;
             assert!(
                 !chat.is_observation(),
-                "a pending observation is single-flight per Bot"
+                "unexpected second observation before activation: {:?}",
+                chat.chat_messages()
             );
             if system_prompt(&chat).contains(summary) {
                 return (stream, chat);

@@ -234,7 +234,8 @@ def daemon(cfg, workload, provider, root):
     command = [str(cfg.daemon), "--instance-root", str(root)]
     env = {name: os.environ[name] for name in ("PATH", "SystemRoot", "WINDIR", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
            if name in os.environ}
-    env.update(OPENAI_BASE_URL=f"http://127.0.0.1:{provider.server_port}/v1",
+    env.update(RUST_LOG="metheus_agent_daemon::memory_eval=debug",
+               OPENAI_BASE_URL=f"http://127.0.0.1:{provider.server_port}/v1",
                OPENAI_API_KEY="memory-eval-loopback-key", OMARCHY_AGENT_MODEL=workload["model"])
     if cfg.recall_model:
         env["OMARCHY_AGENT_RECALL_MODEL_DIR"] = str(cfg.recall_model)
@@ -245,7 +246,7 @@ def daemon(cfg, workload, provider, root):
     (root / "config.toml").write_text(
         f'layout_version = 1\nlisten_port = 0\nworkspace = "workspace"\nhost_tools_enabled = {str(bool(workload.get("tool_steps"))).lower()}\n'
     )
-    with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, text=True) as process:
+    with subprocess.Popen([*command, "--file-logs"], env=env, stdout=subprocess.PIPE, text=True) as process:
         try:
             # Read the readiness line on a thread to enforce a startup timeout.
             ready = []
@@ -262,6 +263,17 @@ def daemon(cfg, workload, provider, root):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+
+
+def memory_measurements(root):
+    pattern = re.compile(r"memory_request message_tokens=(\d+) reflection_tokens=(\d+) history_budget=(\d+) "
+                         r"waited=(true|false) complete=(true|false)")
+    rows = []
+    for log in sorted((root / "logs").glob("agent-daemon.log*")):
+        for message, reflection, budget, waited, complete in pattern.findall(log.read_text()):
+            rows.append({"message_tokens": int(message), "reflection_tokens": int(reflection),
+                         "history_budget": int(budget), "waited": waited == "true", "complete": complete == "true"})
+    return rows
 
 
 def get_json(base, path, key):
@@ -292,9 +304,9 @@ def send_turn(base, bot, key, prompt):
 
 def score_probe(probe, result, calls):
     answer = (result["answer"] or "").strip().strip('`"').strip()
-    choices = [answer, answer.removesuffix(".")]
+    choices = [answer]
     if probe["category"] in {"decision", "correction"}:
-        choices = [choice.casefold() for choice in choices]
+        choices = [answer.casefold().removesuffix(".")]
     correct = any(expected in choices for expected in probe["accepted"])
     forbidden = any(re.search(rf"\b{re.escape(value)}\b", answer, re.I) for value in probe.get("forbidden", []))
     recall = any(expected in reply for call in calls for reply in call["recall_result_text"] for expected in probe["accepted"])
@@ -385,19 +397,21 @@ def run_workload(cfg, workload, scenario, sample):
                         if cfg.mode == "offline":
                             eligible.append(f"OMFIX-A-{marker}")
                 history = get_json(base, f"/bots/{bot}", key)["messages"]
-                if cfg.mode == "offline":
-                    source_ids = {message["text"].split()[0]: message["id"] for message in history if SOURCE.match(message["text"])}
-                    with provider.lock:
-                        for call in provider.calls:
-                            marker = call["turn"]
-                            if not marker or call["kind"] != "main":
+                source_ids = {message["text"].split()[0]: message["id"] for message in history if SOURCE.match(message["text"])}
+                with provider.lock:
+                    for call in provider.calls:
+                        marker = call["turn"]
+                        if not marker or call["kind"] != "main":
+                            continue
+                        for source, message_id in source_ids.items():
+                            if source not in eligible or source.rsplit("-", 1)[1] >= marker:
                                 continue
-                            for source, message_id in source_ids.items():
-                                if source.rsplit("-", 1)[1] >= marker:
-                                    continue
-                                included = sum(after < message_id <= through for after, through in call["observation_ranges"])
-                                if included != call["observations"].get(source, 0):
-                                    issues.append(f"Turn {marker}: observation markers and advertised coverage disagree for {source}")
+                            included = sum(after < message_id <= through for after, through in call["observation_ranges"])
+                            if call["raw"].get(source, 0) + included != 1:
+                                issues.append(f"Turn {marker}: source {source} lacks exactly one raw or covered representation")
+                            if cfg.mode == "offline" and included != call["observations"].get(source, 0):
+                                issues.append(f"Turn {marker}: observation markers and advertised coverage disagree for {source}")
+                measurements = memory_measurements(root)
                 authored = [message["text"] for message in history if message["role"] == "user"]
                 if authored != [f"OMFIX-U-{index:03d} {prompt}" for index, (prompt, _, _) in enumerate(prompts, 1)]:
                     issues.append("Message History no longer matches submitted user text")
@@ -409,7 +423,7 @@ def run_workload(cfg, workload, scenario, sample):
         calls = [call.copy() for call in provider.calls]
     if any(call.get("provider_error") for call in calls):
         issues.append("one or more provider calls failed")
-    if any(call["kind"] != "main" and call["foreign"] and (call["raw"] or call["observations"]) for call in calls):
+    if any(call["kind"] != "main" and call["foreign"] for call in calls):
         issues.append("an evaluation memory call included the other Bot's marker")
     main = [call for call in calls if call["kind"] == "main" and call["turn"]]
     origin = min((call["started"] for call in calls), default=0)
@@ -417,8 +431,12 @@ def run_workload(cfg, workload, scenario, sample):
         started, finished = call.pop("started"), call.pop("finished")
         call["start_offset_ms"] = (started - origin) * 1000
         call["latency_ms"] = (finished - started) * 1000 if finished is not None else None
+    summary = summarize(calls, main, turns, cfg.prices)
+    if measurements:
+        summary["blocking_frequency"] = sum(row["waited"] for row in measurements) / len(measurements)
+        summary["effective_thresholds"] = measurements
     return {"fixture": workload["name"], "sample": sample, "issues": issues, "scores": scores, "turns": turns,
-            "calls": calls, "summary": summarize(calls, main, turns, cfg.prices)}
+            "calls": calls, "summary": summary}
 
 
 def summarize(calls, main, turns, prices):

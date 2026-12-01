@@ -47,6 +47,12 @@ fn tuning(name: &str, default: u64) -> u64 {
         .unwrap_or(default)
 }
 
+pub(super) struct HistoricalContext {
+    pub(super) raw: Vec<(i64, Entry)>,
+    pub(super) observations: Vec<Observation>,
+    pub(super) remaining: u64,
+}
+
 pub(super) struct RequestHistory<'a> {
     pub(super) reserved: &'a HashSet<i64>,
     pub(super) superseded: &'a HashSet<i64>,
@@ -59,7 +65,7 @@ impl RequestHistory<'_> {
         &self,
         snapshot: &MemorySnapshot,
         include_prepared: bool,
-    ) -> Option<(Vec<Entry>, Vec<Observation>)> {
+    ) -> Option<HistoricalContext> {
         let observations: Vec<_> = snapshot
             .observations
             .iter()
@@ -83,14 +89,18 @@ impl RequestHistory<'_> {
             .messages
             .iter()
             .filter(|item| item.eligible && item.id > cursor && !self.reserved.contains(&item.id))
-            .map(raw_entry)
+            .map(|source| (source.id, raw_entry(source)))
             .collect::<Vec<_>>();
         let used = raw
             .iter()
-            .map(|entry| message_tokens(&entry.message))
+            .map(|(_, entry)| message_tokens(&entry.message))
             .sum::<u64>()
             + observations.iter().map(observation_tokens).sum::<u64>();
-        (self.fixed_fits && used <= self.budget).then_some((raw, observations))
+        (self.fixed_fits && used <= self.budget).then_some(HistoricalContext {
+            raw,
+            observations,
+            remaining: self.budget.saturating_sub(used),
+        })
     }
 }
 
@@ -103,20 +113,17 @@ impl Memory {
         turn: u64,
         model: &Connection,
         runtime: &tokio::runtime::Handle,
-    ) -> Option<(Vec<Entry>, Vec<Observation>)> {
+    ) -> anyhow::Result<Option<HistoricalContext>> {
         if !projection.fixed_fits {
-            return None;
+            return Ok(None);
         }
-        let mut snapshot = self
-            .store
-            .memory_snapshot(bot, None, projection.superseded)
-            .ok()?;
         let threshold = self
             .message_tokens
             .min(projection.budget.saturating_mul(3) / 4)
             .max(1);
         let reflection = self.reflection_tokens.min(projection.budget / 2).max(1);
-        let mut history = self.activate(bot, projection, &mut snapshot, threshold)?;
+        let snapshot = self.snapshot(bot, projection, threshold)?;
+        let mut history = projection.compile(&snapshot, false);
         if sources.observation.ready(turn)
             && let Some(work) =
                 choose_observation(&snapshot, projection, threshold, model, history.is_none())
@@ -132,44 +139,41 @@ impl Memory {
                 .reflection
                 .start(turn, work, self.store.clone(), bot, model.clone(), runtime);
         }
+        let waited =
+            history.is_none() && (sources.observation.running() || sources.reflection.running());
         if history.is_none() {
-            let until = std::time::Instant::now() + CATCH_UP;
-            sources.observation.wait(until);
-            sources.reflection.wait(until);
-            snapshot = self
-                .store
-                .memory_snapshot(bot, None, projection.superseded)
-                .ok()?;
-            history = self.activate(bot, projection, &mut snapshot, threshold)?;
+            if waited {
+                let until = std::time::Instant::now() + CATCH_UP;
+                sources.observation.wait(until);
+                sources.reflection.wait(until);
+            }
+            history = projection.compile(&self.snapshot(bot, projection, threshold)?, false);
         }
-        history
+        tracing::debug!(target: "metheus_agent_daemon::memory_eval", message_tokens = threshold,
+            reflection_tokens = reflection, history_budget = projection.budget,
+            waited, complete = history.is_some(), "memory_request");
+        Ok(history)
     }
 
-    fn activate(
+    fn snapshot(
         &self,
         bot: Uuid,
         projection: &RequestHistory<'_>,
-        snapshot: &mut MemorySnapshot,
         threshold: u64,
-    ) -> Option<Option<(Vec<Entry>, Vec<Observation>)>> {
-        let current = projection.compile(snapshot, false);
-        let used = snapshot
-            .messages
-            .iter()
-            .filter(|item| item.eligible && !projection.reserved.contains(&item.id))
-            .map(raw_tokens)
-            .sum::<u64>();
-        if (current.is_none() || used >= threshold)
-            && let Some(prepared) = snapshot.observations.last().filter(|item| !item.active)
-            && projection.compile(snapshot, true).is_some()
-        {
-            *snapshot = self
-                .store
-                .memory_snapshot(bot, Some(prepared.through), projection.superseded)
-                .ok()?;
-            return Some(projection.compile(snapshot, false));
-        }
-        Some(current)
+    ) -> anyhow::Result<MemorySnapshot> {
+        self.store
+            .memory_snapshot(bot, projection.superseded, |snapshot| {
+                let prepared = snapshot.observations.last().filter(|item| !item.active)?;
+                let used = snapshot
+                    .messages
+                    .iter()
+                    .filter(|item| item.eligible && !projection.reserved.contains(&item.id))
+                    .map(raw_tokens)
+                    .sum::<u64>();
+                ((used >= threshold || projection.compile(snapshot, false).is_none())
+                    && projection.compile(snapshot, true).is_some())
+                .then_some(prepared.through)
+            })
     }
 }
 

@@ -211,6 +211,14 @@ struct ProviderCall {
 
 impl ProviderCall {
     fn is_observation(&self) -> bool {
+        self.system_starts_with("Summarize the committed Conversation")
+    }
+
+    fn is_reflection(&self) -> bool {
+        self.system_starts_with("Condense historical Conversation observations")
+    }
+
+    fn system_starts_with(&self, prefix: &str) -> bool {
         let system = if self.uri.path() == MESSAGES_PATH {
             &self.body["system"][0]["text"]
         } else {
@@ -222,7 +230,7 @@ impl ProviderCall {
         };
         system
             .as_str()
-            .is_some_and(|text| text.starts_with("Summarize the committed Conversation"))
+            .is_some_and(|text| text.starts_with(prefix))
     }
 
     fn assert_request(&self, path: &str, model: &str, key: &str) {
@@ -448,7 +456,7 @@ async fn captured_completion(
     if let Some(capture) = capture {
         capture.record(&call);
     }
-    if matches!(observers, ObserverReplies::Automatic) && call.is_observation() {
+    if matches!(observers, ObserverReplies::Automatic) && (call.is_observation() || call.is_reflection()) {
         if !rejected {
             let summary = "Fixture summary of older Conversation messages.";
             if call.uri.path() == MESSAGES_PATH {

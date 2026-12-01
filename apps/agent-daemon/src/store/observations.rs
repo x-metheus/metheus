@@ -30,8 +30,7 @@ pub(crate) struct MemorySnapshot {
 }
 
 pub(super) fn initialize(connection: &Connection) -> Result<()> {
-    // Re-observe legacy coverage from the retained originals. The flat legacy text
-    // cannot identify the details lost by its previous rewrites.
+    // Import the old generation once. Its original sources remain available to Recall.
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS memory_observations (
              bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
@@ -44,7 +43,13 @@ pub(super) fn initialize(connection: &Connection) -> Result<()> {
          );
          CREATE TABLE IF NOT EXISTS memory_superseded_reports (
              message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE
-         );",
+         );
+         INSERT INTO memory_observations (bot_id, after_id, through_id, text, active)
+         SELECT old.bot_id, 0, old.through, old.summary, 1 FROM observations old
+         JOIN messages m ON m.id = old.through AND m.bot_id = old.bot_id
+         WHERE old.through > 0 AND length(trim(old.summary)) > 0
+           AND NOT EXISTS (SELECT 1 FROM memory_observations n WHERE n.bot_id = old.bot_id);
+         DELETE FROM observations;",
     )?;
     Ok(())
 }
@@ -80,8 +85,8 @@ impl Store {
     pub(crate) fn memory_snapshot(
         &self,
         bot: Uuid,
-        activate_through: Option<i64>,
         superseded: &HashSet<i64>,
+        activation: impl FnOnce(&MemorySnapshot) -> Option<i64>,
     ) -> Result<MemorySnapshot> {
         let mut db = self.0.lock().expect("SQLite connection lock poisoned");
         let tx = db.connection.transaction()?;
@@ -98,13 +103,6 @@ impl Store {
                     params![key, id],
                 )?;
             }
-        }
-        if let Some(through) = activate_through {
-            tx.execute(
-                "UPDATE memory_observations SET active = 1
-                 WHERE bot_id = ?1 AND active = 0 AND through_id <= ?2",
-                params![key, through],
-            )?;
         }
         let observations = observations(&tx, bot)?;
         let boundary = observations
@@ -136,13 +134,27 @@ impl Store {
             })?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        let correction_revision = correction_revision(&tx, bot)?;
-        tx.commit()?;
-        Ok(MemorySnapshot {
+        let mut snapshot = MemorySnapshot {
             observations,
             messages,
-            correction_revision,
-        })
+            correction_revision: correction_revision(&tx, bot)?,
+        };
+        if let Some(through) = activation(&snapshot) {
+            tx.execute(
+                "UPDATE memory_observations SET active = 1
+                 WHERE bot_id = ?1 AND active = 0 AND through_id <= ?2",
+                params![key, through],
+            )?;
+            for item in snapshot
+                .observations
+                .iter_mut()
+                .take_while(|item| item.through <= through)
+            {
+                item.active = true;
+            }
+        }
+        tx.commit()?;
+        Ok(snapshot)
     }
 
     pub(crate) async fn prepare_observation(
@@ -161,9 +173,9 @@ impl Store {
                  WHERE EXISTS (SELECT 1 FROM messages WHERE id = ?3 AND bot_id = ?1)
                    AND coalesce((SELECT max(through_id) FROM memory_observations WHERE bot_id = ?1), 0) = ?2
                    AND NOT EXISTS (
-                       SELECT 1 FROM conversation_work
-                       WHERE bot_id = ?1 AND message_id > ?2 AND message_id <= ?3
-                         AND status IN ('queued', 'running', 'waiting', 'interrupted')
+                       SELECT 1 FROM conversation_work w JOIN messages m ON m.id = w.message_id
+                       WHERE m.bot_id = ?1 AND m.id > ?2 AND m.id <= ?3
+                         AND w.status IN ('queued', 'running', 'waiting', 'interrupted')
                    )",
                 params![bot.as_bytes().as_slice(), item.after, item.through, item.text],
             )?;

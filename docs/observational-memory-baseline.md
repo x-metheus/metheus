@@ -4,7 +4,7 @@ The Agent Daemon under test is `36571c9b82450adfe858de1da0dfc8891e8398f6` with R
 
 ## Reproduce the capture
 
-Run from the repository root with Bash and Rust `1.97.1`. The script uses the existing Conversation integration tests, each with a disposable SQLite instance and a loopback OpenAI Chat Completions provider. It needs no real provider credential, running daemon, model download, or network service once the locked build dependencies are available.
+Run from a checkout of the baseline capture revision `d2f87c5` with Bash and Rust `1.97.1`. That revision contains the legacy runtime and its matching fixtures. From a newer checkout, add a detached worktree at `d2f87c5` and run the command there. The script uses the existing Conversation integration tests, each with a disposable SQLite instance and a loopback OpenAI Chat Completions provider. It needs no real provider credential, running daemon, model download, or network service once the locked build dependencies are available.
 
 ```sh
 capture_dir=$(mktemp -d)
