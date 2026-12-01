@@ -2,28 +2,16 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 
-use anyhow::{Context, Result, ensure};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 mod home;
-#[cfg(windows)]
-mod windows;
 
 pub use home::{DaemonHome, DaemonHomeError, LockedDaemonHome};
 
-const DATABASE: &str = "data/metheus.sqlite3";
-const INSTANCE_ID: &str = "secrets/instance-id";
-const TOKEN: &str = "secrets/settings-token";
-const LOCK: &str = "data/daemon.lock";
-const CONFIG: &str = "config.toml";
 const WORKSPACE: &str = "workspace";
 
 /// Operator settings loaded once per daemon start.
@@ -110,10 +98,6 @@ pub struct McpReadTool {
     pub input_schema: String,
 }
 
-/// Temporary compatibility for the desktop launcher until #96 migrates it to Daemon Home.
-#[derive(Debug)]
-pub struct Root(PathBuf);
-
 /// The daemon's startup settings, resolved workspace, and credentials.
 pub struct Instance {
     pub config: Config,
@@ -132,181 +116,6 @@ impl fmt::Debug for Instance {
     }
 }
 
-impl Root {
-    pub fn resolve(explicit: Option<&Path>) -> Result<Self> {
-        if let Some(path) = explicit {
-            ensure!(
-                path.is_absolute()
-                    && path.file_name().is_some()
-                    && !path.components().any(|part| part == Component::ParentDir),
-                "instance_root_must_be_an_absolute_directory_path"
-            );
-            return Ok(Self(path.to_owned()));
-        }
-        let base = dirs::data_local_dir()
-            .filter(|path| path.is_absolute())
-            .context("account_data_directory_unavailable_supply_instance_root")?;
-        let suffix = if cfg!(target_os = "linux") {
-            "metheus/daemon/default"
-        } else {
-            "Metheus/Daemon/default"
-        };
-        Ok(Self(base.join(suffix)))
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.0
-    }
-
-    fn database(&self) -> PathBuf {
-        self.0.join(DATABASE)
-    }
-
-    pub fn is_empty(&self) -> Result<bool> {
-        match fs::read_dir(&self.0) {
-            Ok(mut entries) => Ok(entries.next().transpose()?.is_none()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                // A dangling link is occupied even though its target does not exist.
-                match fs::symlink_metadata(&self.0) {
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
-                    Err(error) => Err(error.into()),
-                    Ok(_) => Ok(false),
-                }
-            }
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    pub fn config(&self) -> Result<Config> {
-        let path = self.0.join(CONFIG);
-        managed_path(&path, false).context("instance_config_missing_or_invalid")?;
-        let config = fs::read_to_string(path).context("instance_config_read_failed")?;
-        let mut table: toml::Table =
-            toml::from_str(&config).context("instance_config_invalid_toml")?;
-        // Old instances may still have this retired setting.
-        table.remove("linear_staging_broker_origin");
-        let layout_version = table
-            .remove("layout_version")
-            .map(|value| value.try_into::<u32>())
-            .transpose()
-            .context("instance_config_invalid_toml")?
-            .unwrap_or(1);
-        let config: Config = table.try_into().context("instance_config_invalid_toml")?;
-        ensure!(layout_version == 1, "unsupported_instance_layout_version");
-        Ok(config)
-    }
-
-    /// Creates the instance files and an empty database before the first daemon start.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the root is occupied or the files cannot be created.
-    pub fn initialize(&self) -> Result<()> {
-        ensure!(self.is_empty()?, "instance_root_occupied");
-        if self.0.try_exists()? {
-            managed_path(&self.0, true).context("instance_root_must_be_a_real_directory")?;
-        } else {
-            if let Some(parent) = self.0.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            create_private_dir(&self.0)?;
-        }
-        // Atomically claim the empty root, including when it already existed.
-        create_private_dir(&self.0.join("data")).context("instance_root_occupied")?;
-        create_private_dir(&self.0.join("secrets"))?;
-        create_private_dir(&self.0.join(WORKSPACE))?;
-        let token = Zeroizing::new(random_settings_token()?);
-        write_private(&self.0.join(TOKEN), token.as_bytes())?;
-        write_private(&self.0.join(LOCK), &[])?;
-        write_private(&self.database(), &[])?;
-        write_private(
-            &self.0.join(INSTANCE_ID),
-            Uuid::new_v4().to_string().as_bytes(),
-        )?;
-        let defaults = toml::to_string(&Config::default())?;
-        write_private(
-            &self.0.join(CONFIG),
-            format!("layout_version = 1\n{defaults}").as_bytes(),
-        )?;
-        Ok(())
-    }
-
-    /// Reads the local instance identity and credentials without opening SQLite.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the configuration or managed files cannot be read or validated.
-    pub fn open(&self) -> Result<Instance> {
-        let config = self.config()?;
-        let workspace = self.workspace(&config.workspace)?;
-        let database = self.database();
-        managed_path(&self.0.join("data"), true)
-            .context("instance_data_directory_missing_or_invalid")?;
-        managed_path(&database, false).context("instance_database_missing_or_invalid")?;
-        managed_path(&self.0.join("secrets"), true)
-            .context("instance_secrets_directory_missing_or_invalid")?;
-        let token_path = self.0.join(TOKEN);
-        managed_path(&token_path, false).context("settings_token_missing_or_invalid")?;
-        let mut token =
-            Zeroizing::new(fs::read_to_string(token_path).context("settings_token_read_failed")?);
-        let trimmed = token.trim_end_matches(['\r', '\n']).len();
-        token.truncate(trimmed);
-        ensure!(
-            !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_graphic()),
-            "settings_token_invalid"
-        );
-        let id_path = self.0.join(INSTANCE_ID);
-        managed_path(&id_path, false).context("instance_id_invalid")?;
-        let id = fs::read_to_string(id_path).context("instance_id_invalid")?;
-        let id =
-            Uuid::parse_str(id.trim_end_matches(['\r', '\n'])).context("instance_id_invalid")?;
-        Ok(Instance {
-            config,
-            workspace,
-            id,
-            token,
-        })
-    }
-
-    fn workspace(&self, configured: &Path) -> Result<PathBuf> {
-        let root = fs::canonicalize(&self.0).context("instance_root_unavailable")?;
-        if configured.is_absolute() {
-            let workspace = configured
-                .canonicalize()
-                .context("external_workspace_unavailable")?;
-            ensure!(workspace.is_dir(), "workspace_must_be_a_directory");
-            ensure!(
-                !contains(&root, &workspace)? && !contains(&workspace, &root)?,
-                "external_workspace_must_be_disjoint_from_instance_root"
-            );
-            Ok(workspace)
-        } else {
-            ensure!(
-                configured
-                    .components()
-                    .filter(|part| *part != Component::CurDir)
-                    .eq(Path::new(WORKSPACE).components()),
-                "workspace_must_be_workspace_or_an_absolute_path"
-            );
-            let workspace = root.join(WORKSPACE);
-            managed_path(&workspace, true).context("default_workspace_missing_or_invalid")?;
-            Ok(workspace)
-        }
-    }
-}
-
-fn random_bytes() -> Result<[u8; 32]> {
-    let mut bytes = [0; 32];
-    SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_| anyhow::anyhow!("system_random_unavailable"))?;
-    Ok(bytes)
-}
-
-fn random_settings_token() -> Result<String> {
-    Ok(URL_SAFE_NO_PAD.encode(random_bytes()?))
-}
-
 /// Identity reported by the Agent Daemon’s unauthenticated health endpoint.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Health {
@@ -316,70 +125,6 @@ pub struct Health {
 }
 
 pub const SERVICE: &str = "omarchy-agent-daemon";
-
-fn contains(directory: &Path, entry: &Path) -> Result<bool> {
-    #[cfg(unix)]
-    let identity = |path: &Path| {
-        use std::os::unix::fs::MetadataExt;
-        fs::metadata(path).map(|metadata| (metadata.dev(), metadata.ino()))
-    };
-    #[cfg(not(unix))]
-    let identity = |path: &Path| same_file::Handle::from_path(path);
-    let directory = identity(directory).context("workspace_identity_unavailable")?;
-    for ancestor in entry.ancestors() {
-        if directory == identity(ancestor).context("workspace_identity_unavailable")? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn managed_path(path: &Path, directory: bool) -> io::Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !(if directory {
-        metadata.is_dir()
-    } else {
-        metadata.is_file()
-    }) {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-    }
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn create_private_dir(path: &Path) -> io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(path)
-}
-
-#[cfg(windows)]
-use windows::create_private_dir;
-
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
-}
 
 #[cfg(test)]
 mod tests {

@@ -9,14 +9,19 @@ use zeroize::Zeroizing;
 
 use crate::{Config, Instance, WORKSPACE};
 
+const INSTANCE_ID: &str = "instance-id";
+const SETTINGS_TOKEN: &str = "settings-token";
+
 /// The flat directory containing the Agent Daemon's configuration and state.
 #[derive(Debug)]
-pub struct DaemonHome(PathBuf);
+pub struct DaemonHome {
+    path: PathBuf,
+}
 
 /// Exclusive access to a Daemon Home until the operating system lock is dropped.
 #[derive(Debug)]
 pub struct LockedDaemonHome {
-    path: PathBuf,
+    home: DaemonHome,
     _lock: File,
 }
 
@@ -80,111 +85,15 @@ impl DaemonHome {
         if !path.is_absolute() {
             return Err(DaemonHomeError::new("daemon_home_unavailable"));
         }
-        Ok(Self(path))
+        Ok(Self { path })
     }
 
-    /// Creates the Daemon Home and acquires its non-blocking exclusive startup lock.
+    /// Loads optional daemon configuration for startup or desktop attachment.
     ///
     /// # Errors
     ///
-    /// Returns `daemon_already_running` on contention or a filesystem error on failure.
-    pub fn lock(self) -> Result<LockedDaemonHome, DaemonHomeError> {
-        private_directory(&self.0)
-            .map_err(|error| DaemonHomeError::caused_by("daemon_home_unavailable", error))?;
-        let lock = private_file_options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.0.join("daemon.lock"))
-            .map_err(|error| DaemonHomeError::caused_by("daemon_lock_unavailable", error))?;
-        match lock.try_lock() {
-            Ok(()) => Ok(LockedDaemonHome {
-                path: self.0,
-                _lock: lock,
-            }),
-            Err(TryLockError::WouldBlock) => Err(DaemonHomeError::new("daemon_already_running")),
-            Err(TryLockError::Error(error)) => {
-                Err(DaemonHomeError::caused_by("daemon_lock_unavailable", error))
-            }
-        }
-    }
-}
-
-impl LockedDaemonHome {
-    /// Bootstraps missing files and loads startup settings, identity, and operator credentials.
-    ///
-    /// The generator provides a non-empty printable ASCII token when `settings-token` is missing.
-    /// Keep the guard alive while serving requests and using the database.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if config, paths, or credentials are invalid or cannot be prepared.
-    pub fn initialize(
-        &mut self,
-        generate_token: impl FnOnce() -> io::Result<String>,
-    ) -> Result<Instance, DaemonHomeError> {
-        let config = self.config()?;
-        let workspace = self.workspace(&config.workspace)?;
-        #[cfg(unix)]
-        for name in ["cache", "logs"] {
-            // The consumers handle unavailable optional directories when they need them.
-            let path = self.path.join(name);
-            if path.is_dir() {
-                set_mode(&path, 0o700).map_err(|error| {
-                    DaemonHomeError::caused_by("daemon_directory_permissions_failed", error)
-                })?;
-            }
-        }
-
-        let token =
-            self.bootstrap_file("settings-token", "settings_token_invalid", generate_token)?;
-        if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
-            return Err(DaemonHomeError::new("settings_token_invalid"));
-        }
-        let id = self.bootstrap_file("instance-id", "instance_id_invalid", || {
-            Ok(Uuid::new_v4().to_string())
-        })?;
-        let id = Uuid::parse_str(&id)
-            .map_err(|error| DaemonHomeError::caused_by("instance_id_invalid", error))?;
-        self.prepare_database()
-            .map_err(|error| DaemonHomeError::caused_by("daemon_database_unavailable", error))?;
-        Ok(Instance {
-            config,
-            workspace,
-            id,
-            token,
-        })
-    }
-
-    /// Returns the path of the SQLite database inside the locked home.
-    pub fn database(&self) -> PathBuf {
-        self.path.join("metheus.sqlite3")
-    }
-
-    /// Creates the private cache directory on demand.
-    ///
-    /// # Errors
-    ///
-    /// Returns an I/O error if the directory cannot be created or made private.
-    pub fn cache_dir(&self) -> io::Result<PathBuf> {
-        let path = self.path.join("cache");
-        private_directory(&path)?;
-        Ok(path)
-    }
-
-    /// Creates the private file log directory on demand.
-    ///
-    /// # Errors
-    ///
-    /// Returns an I/O error if the directory cannot be created or made private.
-    pub fn log_dir(&self) -> io::Result<PathBuf> {
-        let path = self.path.join("logs");
-        private_directory(&path)?;
-        Ok(path)
-    }
-
-    fn config(&self) -> Result<Config, DaemonHomeError> {
+    /// Returns an error if the configuration cannot be read or parsed.
+    pub fn config(&self) -> Result<Config, DaemonHomeError> {
         let config = match fs::read_to_string(self.path.join("config.toml")) {
             Ok(config) => config,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Config::default()),
@@ -205,8 +114,144 @@ impl LockedDaemonHome {
             .map_err(|error| DaemonHomeError::caused_by("daemon_config_invalid_toml", error))
     }
 
+    /// Reads the persisted identity used to verify a local Agent Daemon.
+    ///
+    /// # Errors
+    ///
+    /// Returns `instance_id_invalid` if the file is unreadable or does not contain a UUID.
+    pub fn instance_id(&self) -> Result<Uuid, DaemonHomeError> {
+        let id = self.read_bootstrap_file(INSTANCE_ID, "instance_id_invalid")?;
+        Uuid::parse_str(&id)
+            .map_err(|error| DaemonHomeError::caused_by("instance_id_invalid", error))
+    }
+
+    /// Reads the persisted operator bearer token for an authenticated local request.
+    ///
+    /// # Errors
+    ///
+    /// Returns `settings_token_invalid` if the file is unreadable or lacks a valid token.
+    pub fn settings_token(&self) -> Result<Zeroizing<String>, DaemonHomeError> {
+        let token = self.read_bootstrap_file(SETTINGS_TOKEN, "settings_token_invalid")?;
+        if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(DaemonHomeError::new("settings_token_invalid"));
+        }
+        Ok(token)
+    }
+
+    /// Creates the Daemon Home and acquires its non-blocking exclusive startup lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns `daemon_already_running` on contention or a filesystem error on failure.
+    pub fn lock(self) -> Result<LockedDaemonHome, DaemonHomeError> {
+        private_directory(&self.path)
+            .map_err(|error| DaemonHomeError::caused_by("daemon_home_unavailable", error))?;
+        let lock = private_file_options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.path.join("daemon.lock"))
+            .map_err(|error| DaemonHomeError::caused_by("daemon_lock_unavailable", error))?;
+        match lock.try_lock() {
+            Ok(()) => Ok(LockedDaemonHome {
+                home: self,
+                _lock: lock,
+            }),
+            Err(TryLockError::WouldBlock) => Err(DaemonHomeError::new("daemon_already_running")),
+            Err(TryLockError::Error(error)) => {
+                Err(DaemonHomeError::caused_by("daemon_lock_unavailable", error))
+            }
+        }
+    }
+
+    fn read_bootstrap_file(
+        &self,
+        name: &str,
+        invalid_code: &'static str,
+    ) -> Result<Zeroizing<String>, DaemonHomeError> {
+        let mut value = Zeroizing::new(
+            fs::read_to_string(self.path.join(name))
+                .map_err(|error| DaemonHomeError::caused_by(invalid_code, error))?,
+        );
+        let length = value.trim_end_matches(['\r', '\n']).len();
+        value.truncate(length);
+        Ok(value)
+    }
+}
+
+impl LockedDaemonHome {
+    /// Bootstraps missing files and loads startup settings, identity, and operator credentials.
+    ///
+    /// The generator provides a non-empty printable ASCII token when `settings-token` is missing.
+    /// Keep the guard alive while serving requests and using the database.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if config, paths, or credentials are invalid or cannot be prepared.
+    pub fn initialize(
+        &mut self,
+        generate_token: impl FnOnce() -> io::Result<String>,
+    ) -> Result<Instance, DaemonHomeError> {
+        let config = self.home.config()?;
+        let workspace = self.workspace(&config.workspace)?;
+        #[cfg(unix)]
+        for name in ["cache", "logs"] {
+            // The consumers handle unavailable optional directories when they need them.
+            let path = self.home.path.join(name);
+            if path.is_dir() {
+                set_mode(&path, 0o700).map_err(|error| {
+                    DaemonHomeError::caused_by("daemon_directory_permissions_failed", error)
+                })?;
+            }
+        }
+
+        self.ensure_bootstrap_file(SETTINGS_TOKEN, "settings_token_invalid", generate_token)?;
+        let token = self.home.settings_token()?;
+        self.ensure_bootstrap_file(INSTANCE_ID, "instance_id_invalid", || {
+            Ok(Uuid::new_v4().to_string())
+        })?;
+        let id = self.home.instance_id()?;
+        self.prepare_database()
+            .map_err(|error| DaemonHomeError::caused_by("daemon_database_unavailable", error))?;
+        Ok(Instance {
+            config,
+            workspace,
+            id,
+            token,
+        })
+    }
+
+    /// Returns the path of the SQLite database inside the locked home.
+    pub fn database(&self) -> PathBuf {
+        self.home.path.join("metheus.sqlite3")
+    }
+
+    /// Creates the private cache directory on demand.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if the directory cannot be created or made private.
+    pub fn cache_dir(&self) -> io::Result<PathBuf> {
+        let path = self.home.path.join("cache");
+        private_directory(&path)?;
+        Ok(path)
+    }
+
+    /// Creates the private file log directory on demand.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if the directory cannot be created or made private.
+    pub fn log_dir(&self) -> io::Result<PathBuf> {
+        let path = self.home.path.join("logs");
+        private_directory(&path)?;
+        Ok(path)
+    }
+
     fn workspace(&self, configured: &Path) -> Result<PathBuf, DaemonHomeError> {
         let home = self
+            .home
             .path
             .canonicalize()
             .map_err(|error| DaemonHomeError::caused_by("daemon_home_unavailable", error))?;
@@ -258,7 +303,7 @@ impl LockedDaemonHome {
             "metheus.sqlite3-shm",
             "metheus.sqlite3-journal",
         ] {
-            match private_file(&self.path.join(name)) {
+            match private_file(&self.home.path.join(name)) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
@@ -267,39 +312,31 @@ impl LockedDaemonHome {
         Ok(())
     }
 
-    fn bootstrap_file(
+    fn ensure_bootstrap_file(
         &self,
         name: &str,
         invalid_code: &'static str,
         generate: impl FnOnce() -> io::Result<String>,
-    ) -> Result<Zeroizing<String>, DaemonHomeError> {
-        let path = self.path.join(name);
+    ) -> Result<(), DaemonHomeError> {
+        let path = self.home.path.join(name);
         match private_file(&path) {
-            Ok(()) => {
-                let mut value = Zeroizing::new(
-                    fs::read_to_string(path)
-                        .map_err(|error| DaemonHomeError::caused_by(invalid_code, error))?,
-                );
-                let length = value.trim_end_matches(['\r', '\n']).len();
-                value.truncate(length);
-                Ok(value)
-            }
+            Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let value = Zeroizing::new(generate().map_err(|error| {
                     DaemonHomeError::caused_by("daemon_bootstrap_failed", error)
                 })?);
                 self.write_bootstrap(name, &path, value.as_bytes())
-                    .map_err(|error| {
-                        DaemonHomeError::caused_by("daemon_bootstrap_failed", error)
-                    })?;
-                Ok(value)
+                    .map_err(|error| DaemonHomeError::caused_by("daemon_bootstrap_failed", error))
             }
             Err(error) => Err(DaemonHomeError::caused_by(invalid_code, error)),
         }
     }
 
     fn write_bootstrap(&self, name: &str, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let temp = self.path.join(format!(".{name}.{}.tmp", Uuid::new_v4()));
+        let temp = self
+            .home
+            .path
+            .join(format!(".{name}.{}.tmp", Uuid::new_v4()));
         let mut file = private_file_options()
             .write(true)
             .create_new(true)
