@@ -1,5 +1,7 @@
-use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
+
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener as AsyncTcpListener;
 
 use super::*;
 
@@ -47,16 +49,25 @@ fn local_launch_rejects_an_unknown_config_setting() {
     assert!(daemon.child.lock().unwrap().is_none());
 }
 
-fn report_health(listener: &TcpListener, service: &str, id: Uuid) {
-    let (stream, _) = listener.accept().unwrap();
-    stream.set_read_timeout(Some(REQUEST_TIMEOUT)).unwrap();
+async fn report_health(listener: &AsyncTcpListener, service: &str, id: Uuid) {
+    let (stream, _) = tokio::time::timeout(REQUEST_TIMEOUT * 2, listener.accept())
+        .await
+        .expect("expected health connection before deadline")
+        .unwrap();
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    reader.read_line(&mut line).unwrap();
+    tokio::time::timeout(REQUEST_TIMEOUT, reader.read_line(&mut line))
+        .await
+        .expect("health request line")
+        .unwrap();
     assert_eq!(line.trim_end(), "GET /health HTTP/1.1");
     loop {
         line.clear();
-        assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+        let read = tokio::time::timeout(REQUEST_TIMEOUT, reader.read_line(&mut line))
+            .await
+            .expect("health request header")
+            .unwrap();
+        assert_ne!(read, 0);
         if line == "\r\n" {
             break;
         }
@@ -66,12 +77,15 @@ fn report_health(listener: &TcpListener, service: &str, id: Uuid) {
         );
     }
     let body = serde_json::json!({"service": service, "instanceId": id}).to_string();
-    write!(
-        reader.get_mut(),
+    let response = format!(
         "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
-    )
-    .unwrap();
+    );
+    reader
+        .get_mut()
+        .write_all(response.as_bytes())
+        .await
+        .unwrap();
 }
 
 #[test]
@@ -81,18 +95,20 @@ fn a_listener_with_a_mismatched_health_identity_receives_no_settings_token() {
     let daemon = launcher(fixture.path(), &directory);
     let root = daemon.root().unwrap();
     root.initialize().unwrap();
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let address = listener.local_addr().unwrap();
-    configure(&directory, address.port());
     let id = root.open().unwrap().id;
-    let server = std::thread::spawn(move || {
-        for _ in 0..3 {
-            report_health(&listener, SERVICE, Uuid::nil());
-        }
-        report_health(&listener, "unrelated-service", id);
-        listener
-    });
     tauri::async_runtime::block_on(async {
+        let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        configure(&directory, address.port());
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                report_health(&listener, SERVICE, Uuid::nil()).await;
+            }
+            report_health(&listener, "unrelated-service", id).await;
+            listener
+        });
         assert_eq!(
             daemon.wait_for_daemon(address).await.unwrap_err(),
             UNVERIFIED
@@ -110,40 +126,46 @@ fn a_listener_with_a_mismatched_health_identity_receives_no_settings_token() {
                 UNVERIFIED
             );
         }
+        let listener = tokio::time::timeout(REQUEST_TIMEOUT * 2, server)
+            .await
+            .expect("mock health server finished")
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err(),
+            "the launcher sent a request after rejecting health"
+        );
     });
-    let listener = server.join().unwrap();
-    listener.set_nonblocking(true).unwrap();
-    assert!(
-        matches!(listener.accept(), Err(error) if error.kind() == ErrorKind::WouldBlock),
-        "the launcher sent a request after rejecting health"
-    );
 }
 
 #[test]
 fn a_reinitialized_local_instance_prompts_the_desktop_to_pair_again() {
     let fixture = tempfile::tempdir().unwrap();
     let directory = fixture.path().join("instance");
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let address = listener.local_addr().unwrap();
     let root = Root::resolve(Some(&directory)).unwrap();
-    root.initialize(|_| Ok(())).unwrap();
+    root.initialize().unwrap();
     let saved = root.open().unwrap().id;
     fs::rename(&directory, fixture.path().join("old")).unwrap();
-    root.initialize(|_| Ok(())).unwrap();
-    configure(&directory, address.port());
+    root.initialize().unwrap();
     let replacement = root.open().unwrap().id;
     assert_ne!(saved, replacement);
-    let daemon = LocalDaemon::new(
-        fixture.path().into(),
-        None,
-        Ok(Some(directory)),
-        Some((saved, local_origin(address))),
-    );
-    let server = std::thread::spawn(move || {
-        report_health(&listener, SERVICE, replacement);
-        report_health(&listener, SERVICE, replacement);
-    });
     tauri::async_runtime::block_on(async {
+        let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        configure(&directory, address.port());
+        let daemon = LocalDaemon::new(
+            fixture.path().into(),
+            None,
+            Ok(Some(directory)),
+            Some((saved, local_origin(address))),
+        );
+        let server = tokio::spawn(async move {
+            report_health(&listener, SERVICE, replacement).await;
+            report_health(&listener, SERVICE, replacement).await;
+        });
         let Err(error) = daemon.readiness(address, false).await else {
             panic!("the replacement instance was accepted as the saved instance")
         };
@@ -156,8 +178,11 @@ fn a_reinitialized_local_instance_prompts_the_desktop_to_pair_again() {
                 .unwrap()
                 .attached
         );
+        tokio::time::timeout(REQUEST_TIMEOUT * 2, server)
+            .await
+            .expect("replacement health server finished")
+            .unwrap();
     });
-    server.join().unwrap();
 }
 
 #[cfg(unix)]

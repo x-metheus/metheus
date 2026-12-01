@@ -19,6 +19,7 @@ use tauri::Manager;
 use uuid::Uuid;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+const READINESS_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RESPONSE_BYTES: usize = 16 * 1024;
 const NO_AUTOSTART: &str = "disable-autostart";
 const UNVERIFIED: &str =
@@ -169,28 +170,50 @@ impl LocalDaemon {
 
     async fn wait_for_daemon(&self, address: SocketAddr) -> Result<Option<Uuid>, String> {
         let client = local_client()?;
-        for _ in 0..100 {
-            if let Some(instance) = self.live_instance(address, &client).await? {
-                return Ok(Some(instance.id));
+        let deadline = tokio::time::Instant::now() + READINESS_TIMEOUT;
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break;
             }
-            {
-                let mut child = self
-                    .child
-                    .lock()
-                    .map_err(|_| "Local launch is unavailable.")?;
-                let Some(process) = child.as_mut() else {
-                    return Ok(None);
-                };
-                if let Some(exit) = process.try_wait().map_err(|error| error.to_string())? {
-                    *child = None;
-                    return Err(format!(
-                        "The local Agent Daemon exited before becoming ready ({exit})."
-                    ));
+            let probe_timeout = remaining.min(REQUEST_TIMEOUT);
+            match self.live_instance(address, &client, probe_timeout).await? {
+                HealthProbe::Ready(instance) => return Ok(Some(instance.id)),
+                HealthProbe::NotListening => {
+                    if !self.check_spawned_child()? {
+                        return Ok(None);
+                    }
+                }
+                HealthProbe::TimedOut => {
+                    if !self.check_spawned_child()? {
+                        return Err(UNVERIFIED.into());
+                    }
                 }
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            tokio::time::sleep(remaining.min(Duration::from_millis(50))).await;
         }
         Err("The local Agent Daemon did not become ready.".into())
+    }
+
+    fn check_spawned_child(&self) -> Result<bool, String> {
+        let mut child = self
+            .child
+            .lock()
+            .map_err(|_| "Local launch is unavailable.")?;
+        let Some(process) = child.as_mut() else {
+            return Ok(false);
+        };
+        if let Some(exit) = process.try_wait().map_err(|error| error.to_string())? {
+            *child = None;
+            return Err(format!(
+                "The local Agent Daemon exited before becoming ready ({exit})."
+            ));
+        }
+        Ok(true)
     }
 
     async fn readiness(
@@ -228,29 +251,30 @@ impl LocalDaemon {
 
     async fn verified_instance(&self, address: SocketAddr) -> Result<(Client, Instance), String> {
         let client = local_client()?;
-        let instance = self
-            .live_instance(address, &client)
-            .await?
-            .ok_or(UNVERIFIED)?;
-        Ok((client, instance))
+        match self.live_instance(address, &client, REQUEST_TIMEOUT).await? {
+            HealthProbe::Ready(instance) => Ok((client, instance)),
+            HealthProbe::NotListening | HealthProbe::TimedOut => Err(UNVERIFIED.into()),
+        }
     }
 
     async fn live_instance(
         &self,
         address: SocketAddr,
         client: &Client,
-    ) -> Result<Option<Instance>, String> {
+        timeout: Duration,
+    ) -> Result<HealthProbe, String> {
         if !address.ip().is_loopback() {
             return Err(UNVERIFIED.into());
         }
         let response = match client
             .get(format!("{}/health", local_origin(address)))
-            .timeout(REQUEST_TIMEOUT)
+            .timeout(timeout)
             .send()
             .await
         {
             Ok(response) => response,
-            Err(error) if error.is_connect() => return Ok(None),
+            Err(error) if error.is_connect() => return Ok(HealthProbe::NotListening),
+            Err(error) if error.is_timeout() => return Ok(HealthProbe::TimedOut),
             Err(_) => return Err(UNVERIFIED.into()),
         };
         let health: Health = read_json(response, UNVERIFIED)
@@ -266,7 +290,7 @@ impl LocalDaemon {
         {
             return Err(UNVERIFIED.into());
         }
-        Ok(Some(instance))
+        Ok(HealthProbe::Ready(instance))
     }
 
     async fn pairing_code(&self, app_name: &str) -> Result<super::PairingRequest, String> {
@@ -472,6 +496,12 @@ async fn read_json<T: DeserializeOwned>(
         body.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&body).map_err(|_| INVALID_RESPONSE.into())
+}
+
+enum HealthProbe {
+    Ready(Instance),
+    NotListening,
+    TimedOut,
 }
 
 #[derive(Serialize)]
