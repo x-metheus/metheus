@@ -46,9 +46,9 @@ The App writes `metheus.log` and its managed Agent Daemon writes `agent-daemon.l
 
 | Platform | Log directory |
 | --- | --- |
-| Linux | `~/.local/share/com.omarchy.bot/logs` or `$XDG_DATA_HOME/com.omarchy.bot/logs` |
-| macOS | `~/Library/Logs/com.omarchy.bot` |
-| Windows | `%LOCALAPPDATA%\com.omarchy.bot\logs` |
+| Linux | `~/.local/share/io.github.x-metheus.metheus/logs` or `$XDG_DATA_HOME/io.github.x-metheus.metheus/logs` |
+| macOS | `~/Library/Logs/io.github.x-metheus.metheus` |
+| Windows | `%LOCALAPPDATA%\io.github.x-metheus.metheus\logs` |
 
 Each log rotates at 5 MiB and keeps three numbered archives. The App also logs to stderr. A standalone Agent Daemon sends diagnostics to stderr and prints its `LISTENING` readiness line on stdout. A managed daemon uses the stderr stream inherited from the App when its log file is unavailable. The default level is `INFO`. Set `RUST_LOG=debug` or `RUST_LOG=metheus_agent_daemon=trace` to increase first-party verbosity.
 

@@ -98,7 +98,7 @@ async function request(origin: string, route: string, token?: string, body?: obj
   return response;
 }
 async function ready(origin: string) {
-  await until("Agent Daemon listener", async () => (await (await request(origin, "/health")).json()).service === "omarchy-agent-daemon");
+  await until("Agent Daemon listener", async () => (await (await request(origin, "/health")).json()).service === "metheus-agent-daemon");
 }
 async function recallReady(origin: string, token: string) {
   await until("offline bundled Recall", async () => {
@@ -183,8 +183,8 @@ try {
   writeFileSync(path.join(standaloneRoot, "workspace/sample.txt"), readMarker);
   standalone = Bun.spawn([binary, "--instance-root", standaloneRoot], { cwd: root, stdout: "pipe", stderr: "inherit", env: {
     ...process.env,
-    OMARCHY_AGENT_RECALL_MODEL_DIR: undefined, OMARCHY_AGENT_RECALL_BUNDLE_DIR: undefined,
-    OMARCHY_AGENT_RECALL_MODEL_SOURCE: "http://127.0.0.1:1", OMARCHY_AGENT_RECALL_DOWNLOAD: "1",
+    METHEUS_AGENT_RECALL_MODEL_DIR: undefined, METHEUS_AGENT_RECALL_BUNDLE_DIR: undefined,
+    METHEUS_AGENT_RECALL_MODEL_SOURCE: "http://127.0.0.1:1", METHEUS_AGENT_RECALL_DOWNLOAD: "1",
     OPENAI_BASE_URL: `http://127.0.0.1:${provider.port}/v1`, OPENAI_API_KEY: undefined,
   } });
   assert.ok(standalone.stdout instanceof ReadableStream);
@@ -244,8 +244,8 @@ try {
     await click("Pair local daemon");
     await until("paired device stored by the native shell", () => {
       const credential = process.platform === "win32"
-        ? command(["pwsh", "-NoProfile", "-File", nativeScript, "credential", "-CredentialTarget", "agent-daemon-connection.com.omarchy.bot"])
-        : command(["secret-tool", "lookup", "service", "com.omarchy.bot", "username", "agent-daemon-connection"]);
+        ? command(["pwsh", "-NoProfile", "-File", nativeScript, "credential", "-CredentialTarget", "agent-daemon-connection.io.github.x-metheus.metheus"])
+        : command(["secret-tool", "lookup", "service", "io.github.x-metheus.metheus", "username", "agent-daemon-connection"]);
       return JSON.parse(credential)?.baseUrl === local;
     });
     await closeDesktop();

@@ -144,9 +144,9 @@ impl LocalDaemon {
         let mut command = self.command(root.path())?;
         command.arg("--file-logs");
         if let Some(bundle) = &self.recall_bundle {
-            command.env("OMARCHY_AGENT_RECALL_BUNDLE_DIR", bundle);
-            if std::env::var_os("OMARCHY_AGENT_RECALL_DOWNLOAD").is_none() {
-                command.env("OMARCHY_AGENT_RECALL_DOWNLOAD", "1");
+            command.env("METHEUS_AGENT_RECALL_BUNDLE_DIR", bundle);
+            if std::env::var_os("METHEUS_AGENT_RECALL_DOWNLOAD").is_none() {
+                command.env("METHEUS_AGENT_RECALL_DOWNLOAD", "1");
             }
         }
         let process = command
@@ -339,10 +339,7 @@ pub(super) fn explicit_root(args: &[OsString]) -> Result<Option<PathBuf>, String
 }
 
 fn daemon_binary() -> Result<PathBuf, String> {
-    if let Some(path) = std::env::var_os("METHEUS_AGENT_DAEMON_BIN")
-        .or_else(|| std::env::var_os("OMARCHY_BOT_AGENT_DAEMON_BIN"))
-        .map(PathBuf::from)
-    {
+    if let Some(path) = std::env::var_os("METHEUS_AGENT_DAEMON_BIN").map(PathBuf::from) {
         if path.is_absolute() && path.is_file() {
             return Ok(path);
         }

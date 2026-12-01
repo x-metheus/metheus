@@ -291,7 +291,7 @@ async fn committed(stream: &mut ReplyStream) {
 async fn a_live_model_reports_only_the_corrected_label() {
     let base = env::var("OPENAI_BASE_URL").expect("set the authorized Chat Completions API root");
     let key = env::var("OPENAI_API_KEY").expect("set the authorized model credential");
-    let model = env::var("OMARCHY_AGENT_MODEL").expect("set the authorized chat model ID");
+    let model = env::var("METHEUS_AGENT_MODEL").expect("set the authorized chat model ID");
     let (held, calls) = mpsc::channel(8);
     let client = Client::builder()
         .no_proxy()
@@ -323,7 +323,7 @@ async fn a_live_model_reports_only_the_corrected_label() {
     let mut command = Daemon::command(&directory.path().join("conversation/data/metheus.sqlite3"), &provider);
     command
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("OMARCHY_AGENT_MODEL", model);
+        .env("METHEUS_AGENT_MODEL", model);
     let daemon = Daemon::launch(command).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);

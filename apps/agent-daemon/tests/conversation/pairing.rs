@@ -15,7 +15,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
         let mut command = settings_command(&db, &provider);
         command
             .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-            .env("OMARCHY_AGENT_MODEL", MODEL);
+            .env("METHEUS_AGENT_MODEL", MODEL);
         command
     };
     let daemon = Daemon::launch(start()).await;

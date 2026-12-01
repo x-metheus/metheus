@@ -88,9 +88,9 @@ async fn a_committed_prefix_is_observed_without_blocking_chat_or_rewriting_histo
 }
 
 #[tokio::test]
-#[ignore = "requires the verified Recall model in OMARCHY_AGENT_RECALL_TEST_MODEL_DIR"]
+#[ignore = "requires the verified Recall model in METHEUS_AGENT_RECALL_TEST_MODEL_DIR"]
 async fn recall_returns_the_original_after_observation_and_restart() {
-    let model = std::env::var_os("OMARCHY_AGENT_RECALL_TEST_MODEL_DIR")
+    let model = std::env::var_os("METHEUS_AGENT_RECALL_TEST_MODEL_DIR")
         .expect("provide the pinned Recall model directory");
     observe_committed_prefix(Some(model)).await;
 }
@@ -164,9 +164,9 @@ async fn observe_committed_prefix(recall_model: Option<OsString>) {
     let daemon = if let Some(path) = recall_model {
         let mut command = Daemon::command(&db, &provider);
         command
-            .env("OMARCHY_AGENT_MODEL", MODEL)
+            .env("METHEUS_AGENT_MODEL", MODEL)
             .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-            .env("OMARCHY_AGENT_RECALL_MODEL_DIR", path);
+            .env("METHEUS_AGENT_RECALL_MODEL_DIR", path);
         let daemon = Daemon::launch(command).await;
         recall_status(&client, &daemon, "ready").await;
         daemon

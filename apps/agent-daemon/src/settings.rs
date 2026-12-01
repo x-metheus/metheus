@@ -156,9 +156,13 @@ impl Endpoints {
             }
         };
         ConfiguredModel {
-            connection: model_connection(provider, &model_id, accepts, |label| {
-                ModelAdapter::<Completion>::new(label, model)
-            }),
+            connection: model_connection(
+                provider,
+                &model_id,
+                accepts,
+                ModelTokenLimits::default(),
+                |label| ModelAdapter::<Completion>::new(label, model),
+            ),
             selection: Selection {
                 provider: provider.name(),
                 name: None,
@@ -169,10 +173,17 @@ impl Endpoints {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct ModelTokenLimits {
+    context_window: Option<u32>,
+    max_output_tokens: Option<u32>,
+}
+
 fn model_connection<H: Serve + 'static>(
     provider: Provider,
     model_id: &str,
     accepts: Accepts,
+    limits: ModelTokenLimits,
     handler: impl FnOnce(String) -> H,
 ) -> RigConnection {
     let provider = ProviderId::catalog(provider.name()).expect("built-in Rig provider");
@@ -187,6 +198,13 @@ fn model_connection<H: Serve + 'static>(
         spec.context_window = known.spec.context_window;
         spec.max_input_tokens = known.spec.max_input_tokens;
         spec.max_output_tokens = known.spec.max_output_tokens;
+    }
+    if let Some(window) = limits.context_window {
+        spec.context_window = Some(window);
+        spec.max_input_tokens = None;
+    }
+    if let Some(output) = limits.max_output_tokens {
+        spec.max_output_tokens = Some(output);
     }
     let handler = handler(spec.reference());
     RigConnection {
@@ -282,7 +300,13 @@ impl Settings {
                 model: model.into(),
                 source: Source::Environment,
             },
-            connection: model_connection(provider, model, Accepts::TEXT, |_| handler),
+            connection: model_connection(
+                provider,
+                model,
+                Accepts::TEXT,
+                ModelTokenLimits::default(),
+                |_| handler,
+            ),
         });
     }
 
@@ -351,10 +375,10 @@ fn bootstrap(endpoints: &Endpoints) -> Result<Option<ConfiguredModel>> {
         valid_header_token(&key),
         "OPENAI_API_KEY must be a nonempty HTTP token"
     );
-    let model = env_or("OMARCHY_AGENT_MODEL", "gpt-4.1-mini")?;
+    let model = env_or("METHEUS_AGENT_MODEL", "gpt-4.1-mini")?;
     ensure!(
         valid_model(&model),
-        "OMARCHY_AGENT_MODEL must be nonempty with no surrounding whitespace or control characters"
+        "METHEUS_AGENT_MODEL must be nonempty with no surrounding whitespace or control characters"
     );
     Ok(Some(endpoints.connect(
         Provider::OpenAi,

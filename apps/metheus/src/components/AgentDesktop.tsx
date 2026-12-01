@@ -38,7 +38,7 @@ type BotAction = { kind: "create" } | { kind: "edit" | "delete"; bot: AgentBot }
 function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemonController }) {
   const queryClient = useQueryClient();
   const bots = useQuery({ queryKey: ["agent-bots", baseUrl], queryFn: ({ signal }) => agentDaemon.bots(signal) });
-  const selectedKey = `omarchy-bot.agent-bot:${baseUrl}`;
+  const selectedKey = `metheus.selected-bot:${baseUrl}`;
   const [selected, setSelected] = useState(() => {
     try { return localStorage.getItem(selectedKey) ?? ""; } catch { return ""; }
   });

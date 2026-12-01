@@ -80,6 +80,10 @@ A **Bot**'s on-demand retrieval of earlier original messages and their sources.
 
 A saved pairing of a model provider and a selected model for an **Agent Daemon**. An **Agent Daemon** can keep configurations for multiple providers.
 
+**Model Token Limits**
+
+The token ceilings for a model offered by a provider. The context window limits the combined input and output, and the output limit caps the generated reply. Providers can offer the same model ID with different limits.
+
 **Target Device**
 
 A device paired with the **Agent Daemon** that the user names in a **Conversation** as the place to carry out an operation.

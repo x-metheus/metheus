@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 export type ColorMode = "system" | "light" | "dark";
 export type ResolvedColorMode = "light" | "dark";
 
-const storageKey = "omarchy-bot.appearance";
+const storageKey = "metheus.appearance";
 
 export function isColorMode(value: unknown): value is ColorMode {
   return value === "system" || value === "light" || value === "dark";

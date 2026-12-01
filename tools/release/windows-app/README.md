@@ -13,11 +13,11 @@ Use a disposable Windows x64 account with PowerShell 7, Bun 1.4.5, Rust 1.97.1 M
 ./tools/release/windows-app/smoke.ps1 -InstallOnly
 ```
 
-Build output and Cargo caches remain in `.lane/windows-app`; installers and checksums go to `.lane/dist`. The stable product name, version and `com.omarchy.bot` identity remain independent of preview labeling, preserving upgrade identity. Unsigned installers have `unsigned-preview` in their filename and preview bundle metadata. `WINDOWS_CERTIFICATE_THUMBPRINT` optionally enables an already-provisioned account's Authenticode certificate; the script fails if the resulting signature is invalid. No certificate is installed by these scripts. Updater signatures are separate and required for release builds even when Authenticode is absent.
+Build output and Cargo caches remain in `.lane/windows-app`; installers and checksums go to `.lane/dist`. The stable product name, version and `io.github.x-metheus.metheus` identity remain independent of preview labeling, preserving upgrade identity. Unsigned installers have `unsigned-preview` in their filename and preview bundle metadata. `WINDOWS_CERTIFICATE_THUMBPRINT` optionally enables an already-provisioned account's Authenticode certificate; the script fails if the resulting signature is invalid. No certificate is installed by these scripts. Updater signatures are separate and required for release builds even when Authenticode is absent.
 
-NSIS uses a per-user install and registers `HKCU\Software\Classes\metheus` and the legacy pairing scheme. The install smoke verifies the protocol marker, installed executable, `%1` argument, bundled Agent Daemon and Recall files, and scheme removal during silent uninstall. It requires a disposable account without an existing app scheme. `-InstallOnly` verifies the installation boundary.
+NSIS uses a per-user install and registers `HKCU\Software\Classes\metheus`. The install smoke verifies the protocol marker, installed executable, `%1` argument, bundled Agent Daemon and Recall files, and scheme removal during silent uninstall. It requires a disposable account without an existing app scheme. `-InstallOnly` verifies the installation boundary.
 
-Windows stores the daemon connection in Credential Manager at `agent-daemon-connection.com.omarchy.bot`. The packaged WebView2 smoke checks that the app attaches to its local daemon and retains pairing after reopen. Credentials stay out of evidence logs.
+Windows stores the daemon connection in Credential Manager at `agent-daemon-connection.io.github.x-metheus.metheus`. The packaged WebView2 smoke checks that the app attaches to its local daemon and retains pairing after reopen. Credentials stay out of evidence logs.
 
 ## Full real WebView2 smoke
 

@@ -803,7 +803,7 @@ fn on_settled(
                     index..index
                 }
             };
-            conversation.restore(range, [user.original], Author::plugin("omarchy-daemon"));
+            conversation.restore(range, [user.original], Author::plugin("metheus-daemon"));
         }
     }
     conversations.settled.push((added.entity, started));

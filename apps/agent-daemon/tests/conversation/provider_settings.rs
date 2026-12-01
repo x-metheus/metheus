@@ -33,7 +33,11 @@ struct ModelsCall {
 
 impl ModelsCall {
     fn reply(self, models: &[&str]) {
-        let data: Vec<_> = models.iter().map(|id| json!({"id": id})).collect();
+        // Keep the fixture's tool definitions and history inside the model's context window.
+        let data: Vec<_> = models
+            .iter()
+            .map(|id| json!({"id": id, "context_window": 196_608}))
+            .collect();
         self.reply
             .send(Json(json!({"data": data})).into_response())
             .unwrap();
@@ -773,14 +777,14 @@ async fn validates_edits_against_the_exact_connection_and_preserves_committed_se
             .send(&client, super::bot_id(&bot), "Check the restored key.")
             .await,
     );
-    responses_reply(
-        upstream
-            .turn("first", Some(REPLACEMENT_KEY), "updated-model")
-            .await,
-        &mut reply,
-        "Restored edit.",
-    )
-    .await;
+    let call = upstream
+        .turn("first", Some(REPLACEMENT_KEY), "updated-model")
+        .await;
+    assert!(
+        call.body["input"].to_string().contains("Check the restored key."),
+        "expected the restored Bot's reply request"
+    );
+    responses_reply(call, &mut reply, "Restored edit.").await;
     daemon.stop().await;
     let logs = std::fs::read_to_string(log_directory.join("agent-daemon.log")).unwrap();
     assert!(logs.lines().any(

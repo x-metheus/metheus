@@ -18,7 +18,7 @@ use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::UpdaterExt;
 use url::Url;
 
-const KEYCHAIN_SERVICE: &str = "com.omarchy.bot";
+const KEYCHAIN_SERVICE: &str = "io.github.x-metheus.metheus";
 const KEYCHAIN_USER: &str = "agent-daemon-connection";
 const RESTART_EXIT_CODE: i32 = 75;
 
@@ -69,7 +69,7 @@ fn is_loopback_service(url: &Url) -> bool {
 
 fn pairing_request(value: &str) -> Option<PairingRequest> {
     let url = Url::parse(value).ok()?;
-    if !matches!(url.scheme(), "metheus" | "omarchy-bot") || url.host_str() != Some("pair")
+    if url.scheme() != "metheus" || url.host_str() != Some("pair")
         || !url.username().is_empty() || url.password().is_some() || url.port().is_some()
         || !matches!(url.path(), "" | "/") || url.fragment().is_some()
     {
@@ -110,7 +110,7 @@ fn read_connection() -> Result<Option<Connection>, String> {
 
 fn decode_connection(secret: &str) -> Result<Option<Connection>, String> {
     let connection: Connection = serde_json::from_str(secret)
-        .map_err(|_| "The OS keychain connection is invalid. Remove the com.omarchy.bot / agent-daemon-connection entry to pair again.".to_string())?;
+        .map_err(|_| format!("The OS keychain connection is invalid. Remove the {KEYCHAIN_SERVICE} / {KEYCHAIN_USER} entry to pair again."))?;
     let origin = service_origin(&connection.base_url)?;
     if origin.scheme() == "http" && connection.local_instance_id.is_none() {
         // Leave the old keychain entry in place until a verified pairing can replace it.
@@ -521,13 +521,11 @@ fn saved_pairing_allows_repair_of_legacy_http_connection() {
 }
 
 #[test]
-fn pairing_links_accept_both_app_schemes() {
+fn pairing_links_require_the_metheus_scheme() {
     let query = "pair?service=https%3A%2F%2Fdaemon.example&code=fixture-code";
-    for scheme in ["metheus", "omarchy-bot"] {
-        let request = pairing_request(&format!("{scheme}://{query}")).expect("valid pairing link");
-        assert_eq!(request.service_url, "https://daemon.example");
-        assert_eq!(request.code, "fixture-code");
-    }
+    let request = pairing_request(&format!("metheus://{query}")).expect("valid pairing link");
+    assert_eq!(request.service_url, "https://daemon.example");
+    assert_eq!(request.code, "fixture-code");
     assert!(pairing_request(&format!("https://{query}")).is_none());
 }
 
@@ -571,7 +569,7 @@ mod tests {
     }
 
     fn check_certificate_probe(bind: &str) {
-        let directory = std::env::temp_dir().join(format!("omarchy-tls-{}-{}", std::process::id(), if bind.starts_with('[') { "ipv6" } else { "ipv4" }));
+        let directory = std::env::temp_dir().join(format!("metheus-tls-{}-{}", std::process::id(), if bind.starts_with('[') { "ipv6" } else { "ipv4" }));
         std::fs::create_dir_all(&directory).unwrap();
         let certificate = directory.join("cert.pem");
         let key = directory.join("key.pem");

@@ -66,7 +66,7 @@ async function open(): Promise<void> {
 const installed = path.join(run, "installed.AppImage");
 const hash = async (file: string) => new Bun.CryptoHasher("sha256").update(await Bun.file(file).arrayBuffer()).digest("hex");
 const daemonOrigin = "https://127.0.0.1:7431";
-const credentialAttributes = ["service", "com.omarchy.bot", "username", "agent-daemon-connection"];
+const credentialAttributes = ["service", "io.github.x-metheus.metheus", "username", "agent-daemon-connection"];
 const credential = JSON.stringify({ baseUrl: daemonOrigin, token: "updater-private-test-device-token" });
 const store = Bun.spawn(["secret-tool", "store", "--label=Updater smoke", ...credentialAttributes], { stdin: "pipe", stdout: "ignore", stderr: "inherit" });
 store.stdin.write(credential);

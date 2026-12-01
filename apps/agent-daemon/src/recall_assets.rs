@@ -23,13 +23,13 @@ pub(crate) struct ModelLocation {
 }
 
 pub(crate) fn location(root: &Root) -> Option<ModelLocation> {
-    if let Some(directory) = env::var_os("OMARCHY_AGENT_RECALL_MODEL_DIR") {
+    if let Some(directory) = env::var_os("METHEUS_AGENT_RECALL_MODEL_DIR") {
         return Some(ModelLocation {
             directory: directory.into(),
             download: false,
         });
     }
-    let bundled = env::var_os("OMARCHY_AGENT_RECALL_BUNDLE_DIR")
+    let bundled = env::var_os("METHEUS_AGENT_RECALL_BUNDLE_DIR")
         .map(PathBuf::from)
         .or_else(|| {
             env::current_exe()
@@ -45,7 +45,7 @@ pub(crate) fn location(root: &Root) -> Option<ModelLocation> {
             download: false,
         });
     }
-    if env::var("OMARCHY_AGENT_RECALL_DOWNLOAD").as_deref() != Ok("1") {
+    if env::var("METHEUS_AGENT_RECALL_DOWNLOAD").as_deref() != Ok("1") {
         return None;
     }
     match root.cache_dir() {
@@ -119,7 +119,7 @@ impl Asset {
 
 pub(crate) async fn download(destination: &Path) -> Result<tempfile::TempDir, Unavailable> {
     let source =
-        env::var("OMARCHY_AGENT_RECALL_MODEL_SOURCE").unwrap_or_else(|_| PINNED_SOURCE.into());
+        env::var("METHEUS_AGENT_RECALL_MODEL_SOURCE").unwrap_or_else(|_| PINNED_SOURCE.into());
     let url = Url::parse(&source).map_err(|_| Unavailable::DownloadFailed)?;
     let https = url.scheme() == "https";
     if !https && !(url.scheme() == "http" && url.host_str() == Some("127.0.0.1")) {

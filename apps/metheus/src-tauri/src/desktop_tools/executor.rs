@@ -209,13 +209,9 @@ impl Operation {
                 );
                 let shell = Shell {
                     workspace,
-                    launcher: Launcher::default().in_dir(".").without_env([
-                        "OMARCHY_BOT_DEVICE_TOKEN",
-                        "OPENAI_API_KEY",
-                        "ANTHROPIC_API_KEY",
-                        "OMARCHY_AGENT_MASTER_KEY_FILE",
-                        "OMARCHY_AGENT_SETTINGS_TOKEN_FILE",
-                    ]),
+                    launcher: Launcher::default()
+                        .in_dir(".")
+                        .without_env(["OPENAI_API_KEY", "ANTHROPIC_API_KEY"]),
                     ..Shell::default()
                 };
                 shell.call(&mut context, args).await.map(ToolOutput::text)
