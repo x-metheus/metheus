@@ -6,7 +6,7 @@ use std::fmt;
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
-use anyhow::Context;
+use anyhow::{Context, ensure};
 use futures::StreamExt;
 use reqwest::StatusCode;
 use rig_core::completion::ReplayTarget;
@@ -20,7 +20,6 @@ use rig_core::providers::openai::{OpenAI, OpenAIConfig, wire::Auth};
 use rig_core::serve::adapters::ModelAdapter;
 use rig_core::wire::Secret;
 use rig_reqwest::ReqwestClient;
-use ring::aead;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -30,7 +29,7 @@ use self::responses::ResponsesHandler;
 
 use super::{
     ConfiguredModel, ModelTokenLimits, Provider, Selection, Settings, Source, base_url,
-    deserialize_key, model_connection, open_key, seal_key, valid_header_token, valid_model,
+    deserialize_key, model_connection, valid_header_token, valid_model,
 };
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -314,7 +313,7 @@ struct Saved {
     name: String,
     base_url: String,
     model: String,
-    sealed_key: Option<Vec<u8>>,
+    api_key: Option<Secret>,
     revision: i64,
     limits: ModelTokenLimits,
 }
@@ -322,7 +321,7 @@ struct Saved {
 impl Saved {
     fn read(db: &Connection, id: Uuid) -> rusqlite::Result<Option<Self>> {
         db.query_row(
-            "SELECT name, base_url, model, sealed_key, revision,
+            "SELECT name, base_url, model, api_key, revision,
                     context_window, max_input_tokens, max_output_tokens
              FROM provider_configurations WHERE id = ?1",
             [id.as_bytes()],
@@ -331,7 +330,7 @@ impl Saved {
                     name: row.get(0)?,
                     base_url: row.get(1)?,
                     model: row.get(2)?,
-                    sealed_key: row.get(3)?,
+                    api_key: row.get::<_, Option<String>>(3)?.map(Secret::from),
                     revision: row.get(4)?,
                     limits: ModelTokenLimits {
                         context_window: row.get(5)?,
@@ -344,27 +343,9 @@ impl Saved {
         .optional()
     }
 
-    fn credential(
-        &mut self,
-        id: Uuid,
-        master_key: &aead::LessSafeKey,
-    ) -> anyhow::Result<Option<Secret>> {
-        self.sealed_key
-            .take()
-            .map(|sealed| {
-                open_key(master_key, &credential_identity(id, &self.base_url), sealed)
-            })
-            .transpose()
-    }
-
-    fn connect(
-        mut self,
-        id: Uuid,
-        master_key: &aead::LessSafeKey,
-    ) -> anyhow::Result<ConfiguredModel> {
-        let key = self.credential(id, master_key)?;
+    fn connect(self, id: Uuid) -> anyhow::Result<ConfiguredModel> {
         Ok(responses_connection(
-            client(self.base_url, key)?,
+            client(self.base_url, self.api_key)?,
             self.name,
             self.model,
             id,
@@ -381,7 +362,7 @@ pub(crate) fn initialize(db: &Connection) -> rusqlite::Result<()> {
             name TEXT NOT NULL,
             base_url TEXT NOT NULL,
             model TEXT NOT NULL,
-            sealed_key BLOB,
+            api_key TEXT,
             revision INTEGER NOT NULL DEFAULT 0,
             context_window INTEGER,
             max_input_tokens INTEGER,
@@ -417,22 +398,19 @@ fn current_id(db: &Connection) -> rusqlite::Result<Option<Uuid>> {
     .optional()
 }
 
-pub(super) fn restore_current(
-    db: &Connection,
-    master_key: &aead::LessSafeKey,
-) -> anyhow::Result<Option<ConfiguredModel>> {
+pub(super) fn restore_current(db: &Connection) -> anyhow::Result<Option<ConfiguredModel>> {
     current_id(db)?
         .map(|id| {
             Saved::read(db, id)?
                 .context("saved Settings reference an unknown provider configuration")?
-                .connect(id, master_key)
+                .connect(id)
         })
         .transpose()
 }
 
 pub(crate) fn status(db: &Connection) -> rusqlite::Result<Status> {
     let mut query = db.prepare_cached(
-        "SELECT id, name, base_url, model, sealed_key IS NOT NULL, revision
+        "SELECT id, name, base_url, model, api_key IS NOT NULL, revision
          FROM provider_configurations ORDER BY name COLLATE NOCASE, id",
     )?;
     let configurations = query
@@ -459,105 +437,91 @@ pub(crate) fn status(db: &Connection) -> rusqlite::Result<Status> {
     })
 }
 
+pub(crate) fn prepare_discovery(db: &Connection, input: DiscoveryInput) -> Result<OpenAI, Error> {
+    prepare_client(
+        db,
+        input.id,
+        &input.base_url,
+        input.authentication,
+        input.api_key,
+        None,
+    )
+}
+
+pub(crate) fn prepare_save(
+    db: &Connection,
+    id: Option<Uuid>,
+    input: SaveInput,
+) -> Result<PreparedSave, Error> {
+    if id.is_some() != input.revision.is_some()
+        || input.revision.is_some_and(|revision| revision < 0)
+    {
+        return Err(Error::InvalidRevision);
+    }
+    let name = input.name.trim();
+    if name.is_empty() || name.chars().any(char::is_control) {
+        return Err(Error::InvalidName);
+    }
+    if !valid_model(&input.model) {
+        return Err(Error::InvalidModel);
+    }
+    let client = prepare_client(
+        db,
+        id,
+        &input.base_url,
+        input.authentication,
+        input.api_key,
+        input.revision,
+    )?;
+    Ok(PreparedSave {
+        edit: id.zip(input.revision),
+        name: name.to_owned(),
+        model: input.model,
+        client,
+    })
+}
+
+fn prepare_client(
+    db: &Connection,
+    id: Option<Uuid>,
+    url: &str,
+    authentication: Authentication,
+    key: Option<Secret>,
+    expected_revision: Option<i64>,
+) -> Result<OpenAI, Error> {
+    let base_url = base_url("baseUrl", url).map_err(|_| Error::InvalidBaseUrl)?;
+    let saved = id
+        .map(|id| Saved::read(db, id)?.ok_or(Error::NotFound))
+        .transpose()?;
+    if let Some(expected) = expected_revision
+        && !saved
+            .as_ref()
+            .is_some_and(|saved| saved.revision == expected)
+    {
+        return Err(Error::Changed);
+    }
+    let key = match (authentication, key) {
+        (Authentication::None, None) => None,
+        (Authentication::None, Some(_)) => return Err(Error::UnexpectedKey),
+        (Authentication::ApiKey, Some(key)) if valid_header_token(key.expose()) => Some(key),
+        (Authentication::ApiKey, Some(_)) => return Err(Error::InvalidKey),
+        (Authentication::ApiKey, None) => Some(
+            saved
+                .filter(|saved| saved.base_url == base_url)
+                .and_then(|saved| saved.api_key)
+                .ok_or(Error::CredentialRequired)?,
+        ),
+    };
+    Ok(client(base_url, key)?)
+}
+
 impl Settings {
-    pub(crate) fn prepare_discovery(
-        &self,
-        db: &Connection,
-        input: DiscoveryInput,
-    ) -> Result<OpenAI, Error> {
-        self.prepare_client(
-            db,
-            input.id,
-            &input.base_url,
-            input.authentication,
-            input.api_key,
-            None,
-        )
-    }
-
-    pub(crate) fn prepare_save(
-        &self,
-        db: &Connection,
-        id: Option<Uuid>,
-        input: SaveInput,
-    ) -> Result<PreparedSave, Error> {
-        if id.is_some() != input.revision.is_some()
-            || input.revision.is_some_and(|revision| revision < 0)
-        {
-            return Err(Error::InvalidRevision);
-        }
-        let name = input.name.trim();
-        if name.is_empty() || name.chars().any(char::is_control) {
-            return Err(Error::InvalidName);
-        }
-        if !valid_model(&input.model) {
-            return Err(Error::InvalidModel);
-        }
-        let client = self.prepare_client(
-            db,
-            id,
-            &input.base_url,
-            input.authentication,
-            input.api_key,
-            input.revision,
-        )?;
-        Ok(PreparedSave {
-            edit: id.zip(input.revision),
-            name: name.to_owned(),
-            model: input.model,
-            client,
-        })
-    }
-
-    fn prepare_client(
-        &self,
-        db: &Connection,
-        id: Option<Uuid>,
-        url: &str,
-        authentication: Authentication,
-        key: Option<Secret>,
-        expected_revision: Option<i64>,
-    ) -> Result<OpenAI, Error> {
-        let base_url = base_url("baseUrl", url).map_err(|_| Error::InvalidBaseUrl)?;
-        let mut saved = id
-            .map(|id| Saved::read(db, id)?.ok_or(Error::NotFound))
-            .transpose()?;
-        if let Some(expected) = expected_revision
-            && !saved
-                .as_ref()
-                .is_some_and(|saved| saved.revision == expected)
-        {
-            return Err(Error::Changed);
-        }
-        let key = match (authentication, key) {
-            (Authentication::None, None) => None,
-            (Authentication::None, Some(_)) => return Err(Error::UnexpectedKey),
-            (Authentication::ApiKey, Some(key)) if valid_header_token(key.expose()) => Some(key),
-            (Authentication::ApiKey, Some(_)) => return Err(Error::InvalidKey),
-            (Authentication::ApiKey, None) => {
-                let (Some(id), Some(saved)) = (
-                    id,
-                    saved.as_mut().filter(|saved| saved.base_url == base_url),
-                ) else {
-                    return Err(Error::CredentialRequired);
-                };
-                Some(
-                    saved
-                        .credential(id, &self.master_key)?
-                        .ok_or(Error::CredentialRequired)?,
-                )
-            }
-        };
-        Ok(client(base_url, key)?)
-    }
-
     pub(crate) fn mutate_provider(
         &mut self,
         db: &mut Connection,
         mutation: Mutation,
         confirmation: super::SwitchConfirmation,
     ) -> Result<Status, Error> {
-        let master_key = &self.master_key;
         let transaction = db.transaction()?;
         let previous_id = current_id(&transaction)?;
         let active = match mutation {
@@ -574,15 +538,7 @@ impl Settings {
                 } = *save;
                 let id = edit.map_or_else(Uuid::new_v4, |(id, _)| id);
                 let config = client.config();
-                let sealed_key = if config.api_key.is_empty() {
-                    None
-                } else {
-                    Some(seal_key(
-                        master_key,
-                        &credential_identity(id, &config.base_url),
-                        &config.api_key,
-                    )?)
-                };
+                let api_key = (!config.api_key.is_empty()).then_some(config.api_key.expose());
                 let revision = if let Some((_, revision)) = edit {
                     let next_revision = revision
                         .checked_add(1)
@@ -590,7 +546,7 @@ impl Settings {
                     // Discovery ran outside the transaction, so the revision must still match.
                     let changed = transaction.execute(
                         "UPDATE provider_configurations
-                         SET name = ?2, base_url = ?3, model = ?4, sealed_key = ?5, revision = ?7,
+                         SET name = ?2, base_url = ?3, model = ?4, api_key = ?5, revision = ?7,
                              context_window = ?8, max_input_tokens = ?9, max_output_tokens = ?10
                          WHERE id = ?1 AND revision = ?6",
                         params![
@@ -598,7 +554,7 @@ impl Settings {
                             name,
                             config.base_url,
                             model,
-                            sealed_key,
+                            api_key,
                             revision,
                             next_revision,
                             limits.context_window,
@@ -613,10 +569,10 @@ impl Settings {
                 } else {
                     transaction.execute(
                         "INSERT INTO provider_configurations
-                         (id, name, base_url, model, sealed_key, context_window, max_input_tokens, max_output_tokens)
+                         (id, name, base_url, model, api_key, context_window, max_input_tokens, max_output_tokens)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                         params![
-                            id.as_bytes(), name, config.base_url, model, sealed_key,
+                            id.as_bytes(), name, config.base_url, model, api_key,
                             limits.context_window, limits.max_input_tokens, limits.max_output_tokens,
                         ],
                     )?;
@@ -630,7 +586,7 @@ impl Settings {
             }
             Mutation::Activate(id) => {
                 let saved = Saved::read(&transaction, id)?.ok_or(Error::NotFound)?;
-                let active = saved.connect(id, master_key)?;
+                let active = saved.connect(id)?;
                 select(&transaction, id)?;
                 Some(active)
             }
@@ -663,10 +619,6 @@ fn select(db: &Connection, id: Uuid) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn credential_identity(id: Uuid, base_url: &str) -> String {
-    format!("custom:{id}:{base_url}")
-}
-
 fn provider_http() -> anyhow::Result<ProviderHttp> {
     HTTP.as_ref()
         .cloned()
@@ -675,7 +627,13 @@ fn provider_http() -> anyhow::Result<ProviderHttp> {
 
 fn client(base_url: String, key: Option<Secret>) -> anyhow::Result<OpenAI> {
     let config = match key {
-        Some(key) => OpenAIConfig::new(key),
+        Some(key) => {
+            ensure!(
+                valid_header_token(key.expose()),
+                "invalid saved provider API key"
+            );
+            OpenAIConfig::new(key)
+        }
         None => OpenAIConfig::new("").with_auth(Auth::OptionalBearer),
     };
     Ok(config.with_base_url(base_url).connect(provider_http()?))
@@ -771,11 +729,9 @@ fn responses_connection(
 #[cfg(test)]
 mod tests {
     use super::{Authentication, ModelTokenLimits, Mutation, SaveInput};
-    use crate::settings::{Settings, seal_key};
+    use crate::settings::Settings;
     use crate::store::Store;
     use axum::{Json, Router, extract::Path, http::HeaderMap, routing::get};
-    use rig_core::wire::Secret;
-    use ring::aead;
     use rusqlite::{Connection, params};
     use serde_json::json;
     use uuid::Uuid;
@@ -822,20 +778,11 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("metheus.sqlite3");
         let mut db = Connection::open(&path).unwrap();
-        let key = [7; 32];
-        let master_key =
-            aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, &key).unwrap());
         let legacy_id = Uuid::new_v4();
-        let sealed = seal_key(
-            &master_key,
-            &super::credential_identity(legacy_id, &legacy_base_url),
-            &Secret::from(KEY),
-        )
-        .unwrap();
         db.execute_batch(
             "CREATE TABLE provider_configurations (
                 id BLOB PRIMARY KEY NOT NULL, name TEXT NOT NULL, base_url TEXT NOT NULL,
-                model TEXT NOT NULL, sealed_key BLOB, revision INTEGER NOT NULL DEFAULT 0
+                model TEXT NOT NULL, api_key TEXT, revision INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE current_provider_configuration (
                 slot INTEGER PRIMARY KEY CHECK (slot = 1),
@@ -844,14 +791,14 @@ mod tests {
         )
         .unwrap();
         db.execute(
-            "INSERT INTO provider_configurations (id, name, base_url, model, sealed_key)
+            "INSERT INTO provider_configurations (id, name, base_url, model, api_key)
              VALUES (?1, 'Legacy provider', ?2, ?3, ?4)",
-            params![legacy_id.as_bytes(), legacy_base_url, LEGACY_MODEL, sealed],
+            params![legacy_id.as_bytes(), legacy_base_url, LEGACY_MODEL, KEY],
         )
         .unwrap();
         super::select(&db, legacy_id).unwrap();
         Store::initialize(&db).unwrap();
-        let mut settings = Settings::load(&db, &key).unwrap();
+        let mut settings = Settings::load(&db).unwrap();
         assert_limits(&settings, LEGACY_MODEL, ModelTokenLimits::default());
 
         let legacy_edit = SaveInput {
@@ -862,9 +809,7 @@ mod tests {
             api_key: None,
             revision: Some(0),
         };
-        let edit = settings
-            .prepare_save(&db, Some(legacy_id), legacy_edit)
-            .unwrap();
+        let edit = super::prepare_save(&db, Some(legacy_id), legacy_edit).unwrap();
         settings
             .mutate_provider(&mut db, edit.validate().await.unwrap(), Default::default())
             .unwrap();
@@ -883,7 +828,7 @@ mod tests {
             api_key: None,
             revision: None,
         };
-        let create = settings.prepare_save(&db, None, fresh).unwrap();
+        let create = super::prepare_save(&db, None, fresh).unwrap();
         let saved = settings
             .mutate_provider(
                 &mut db,
@@ -913,7 +858,7 @@ mod tests {
         drop(db);
         let mut db = Connection::open(path).unwrap();
         Store::initialize(&db).unwrap();
-        let mut restored = Settings::load(&db, &key).unwrap();
+        let mut restored = Settings::load(&db).unwrap();
         assert_limits(&restored, FRESH_MODEL, fresh_limits);
         restored
             .mutate_provider(&mut db, Mutation::Activate(legacy_id), Default::default())

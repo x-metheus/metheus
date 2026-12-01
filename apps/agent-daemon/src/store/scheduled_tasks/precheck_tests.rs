@@ -21,9 +21,9 @@ impl Fixture {
     async fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let root = Root::resolve(Some(directory.path())).unwrap();
-        root.initialize(Store::initialize).unwrap();
-        let (_lock, instance) = root.start().unwrap();
-        let store = Store::open(&root.database(), &instance.master_key).unwrap();
+        root.initialize().unwrap();
+        let (_lock, _) = root.start().unwrap();
+        let store = Store::open(&root.database()).unwrap();
         let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
         Self {
             directory,
@@ -90,8 +90,8 @@ impl Fixture {
 
     fn restart(&mut self) {
         let root = Root::resolve(Some(self.directory.path())).unwrap();
-        let (_lock, instance) = root.start().unwrap();
-        self.store = Store::open(&root.database(), &instance.master_key).unwrap();
+        let (_lock, _) = root.start().unwrap();
+        self.store = Store::open(&root.database()).unwrap();
     }
 
     async fn confirm(&self, offer: Uuid) -> ToolConfirmation {

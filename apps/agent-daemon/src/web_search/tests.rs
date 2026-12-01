@@ -127,10 +127,9 @@ async fn handles_empty_results_and_a_source_without_a_snippet() {
 async fn search_respects_automatic_review_and_user_rules_in_run_all() {
     let directory = tempfile::tempdir().expect("temporary instance directory");
     let root = Root::resolve(Some(directory.path())).expect("absolute instance root");
-    root.initialize(Store::initialize)
-        .expect("initialize instance");
-    let (_lock, instance) = root.start().expect("open instance");
-    let store = Store::open(&root.database(), &instance.master_key).expect("open store");
+    root.initialize().expect("initialize instance");
+    let (_lock, _) = root.start().expect("open instance");
+    let store = Store::open(&root.database()).expect("open store");
     let bot = store
         .create_bot("Search Bot".into())
         .await

@@ -604,6 +604,14 @@ async fn loopback_grant_survives_restart_and_drives_a_conversation() {
         .await;
     let bot = daemon.create(&client).await;
     fixture.stop_daemon(daemon).await;
+    let database = std::fs::read(&db).unwrap();
+    {
+        let state = fixture.issuer.state();
+        let grant = state.grants.first().expect("a saved OAuth grant");
+        let database = String::from_utf8_lossy(&database);
+        assert!(database.contains(&grant.access));
+        assert!(database.contains(&grant.refresh));
+    }
 
     let daemon = launch(&db, &provider).await;
     let settings = Settings {

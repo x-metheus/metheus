@@ -1,6 +1,6 @@
 pub(crate) mod providers;
 
-use std::{env, fmt, str};
+use std::env;
 
 use anyhow::{Context, Result, anyhow, ensure};
 use rig_core::catalog::{Catalog, ModelSpec};
@@ -13,12 +13,9 @@ use rig_core::providers::registry::ProviderId;
 use rig_core::serve::{ErasedHandler, Serve, adapters::ModelAdapter};
 use rig_core::wire::Secret;
 use rig_ecs::{effects::Handler, model::Connection as RigConnection};
-use ring::aead;
-use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Deserializer, Serialize};
 use url::Url;
-use zeroize::Zeroizing;
 
 use crate::env_or;
 
@@ -215,28 +212,16 @@ fn model_connection<H: Serve + 'static>(
 
 pub(crate) struct Settings {
     endpoints: Endpoints,
-    master_key: aead::LessSafeKey,
     active: Option<ConfiguredModel>,
     stored_credentials: StoredCredentials,
 }
 
 impl Settings {
-    pub(crate) fn seal_credential(&self, identity: &str, key: &Secret) -> Result<Vec<u8>> {
-        seal_key(&self.master_key, identity, key)
-    }
-
-    pub(crate) fn open_credential(&self, identity: &str, sealed: Vec<u8>) -> Result<Secret> {
-        open_key(&self.master_key, identity, sealed)
-    }
-
-    pub(crate) fn load(db: &Connection, master_key: &[u8]) -> Result<Self> {
+    pub(crate) fn load(db: &Connection) -> Result<Self> {
         let endpoints = Endpoints {
             openai: endpoint("OPENAI_BASE_URL")?,
             anthropic: endpoint("ANTHROPIC_BASE_URL")?,
         };
-        let master_key = aead::UnboundKey::new(&aead::AES_256_GCM, master_key)
-            .map(aead::LessSafeKey::new)
-            .map_err(|_| CredentialFailure::MasterKeyInvalid)?;
         let saved = db
             .query_row(
                 "SELECT provider, model FROM model_settings WHERE id = 1",
@@ -244,7 +229,7 @@ impl Settings {
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )
             .optional()?;
-        let active = if let Some(custom) = providers::restore_current(db, &master_key)? {
+        let active = if let Some(custom) = providers::restore_current(db)? {
             Some(custom)
         } else if let Some((provider, model)) = saved {
             let provider = match provider.as_str() {
@@ -252,8 +237,8 @@ impl Settings {
                 "anthropic" => Provider::Anthropic,
                 _ => anyhow::bail!("saved Settings reference an unknown provider"),
             };
-            let key = read_key(db, &master_key, provider)?
-                .context("saved Settings have no provider credential")?;
+            let key =
+                read_key(db, provider)?.context("saved Settings have no provider credential")?;
             Some(endpoints.connect(provider, model, Source::Saved, key))
         } else {
             bootstrap(&endpoints)?
@@ -271,7 +256,6 @@ impl Settings {
         )?;
         Ok(Self {
             endpoints,
-            master_key,
             active,
             stored_credentials,
         })
@@ -324,21 +308,19 @@ impl Settings {
         if !valid_model(&model) {
             return Ok(Update::InvalidModel);
         }
-        let master_key = &self.master_key;
         let transaction = db.transaction()?;
         let key = if let Some(key) = api_key {
             if !valid_header_token(key.expose()) {
                 return Ok(Update::InvalidKey);
             }
-            let sealed = seal_key(master_key, provider.name(), &key)?;
             transaction.execute(
-                "INSERT INTO provider_credentials (provider, sealed_key) VALUES (?1, ?2)
-                 ON CONFLICT(provider) DO UPDATE SET sealed_key = excluded.sealed_key",
-                params![provider.name(), sealed],
+                "INSERT INTO provider_credentials (provider, api_key) VALUES (?1, ?2)
+                 ON CONFLICT(provider) DO UPDATE SET api_key = excluded.api_key",
+                params![provider.name(), key.expose()],
             )?;
             key
         } else {
-            let Some(key) = read_key(&transaction, master_key, provider)? else {
+            let Some(key) = read_key(&transaction, provider)? else {
                 return Ok(Update::CredentialRequired);
             };
             key
@@ -421,81 +403,17 @@ fn valid_header_token(token: &str) -> bool {
     !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
-#[derive(Debug)]
-pub(crate) enum CredentialFailure {
-    MasterKeyInvalid,
-    DecryptFailed,
-    EncryptFailed,
-}
-
-impl fmt::Display for CredentialFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::MasterKeyInvalid => "master_key_invalid",
-            Self::DecryptFailed => "credential_decrypt_failed",
-            Self::EncryptFailed => "credential_encrypt_failed",
-        })
-    }
-}
-
-impl std::error::Error for CredentialFailure {}
-
-fn seal_key(
-    master_key: &aead::LessSafeKey,
-    associated_data: &str,
-    key: &Secret,
-) -> Result<Vec<u8>> {
-    let mut nonce = [0; aead::NONCE_LEN];
-    SystemRandom::new()
-        .fill(&mut nonce)
-        .map_err(|_| CredentialFailure::EncryptFailed)?;
-    let mut sealed =
-        Vec::with_capacity(nonce.len() + key.expose().len() + aead::AES_256_GCM.tag_len());
-    sealed.extend_from_slice(&nonce);
-    sealed.extend_from_slice(key.expose().as_bytes());
-    let tag = master_key
-        .seal_in_place_separate_tag(
-            aead::Nonce::assume_unique_for_key(nonce),
-            aead::Aad::from(associated_data),
-            &mut sealed[aead::NONCE_LEN..],
-        )
-        .map_err(|_| CredentialFailure::EncryptFailed)?;
-    sealed.extend_from_slice(tag.as_ref());
-    Ok(sealed)
-}
-
-fn read_key(
-    db: &Connection,
-    master_key: &aead::LessSafeKey,
-    provider: Provider,
-) -> Result<Option<Secret>> {
-    let sealed = db
+fn read_key(db: &Connection, provider: Provider) -> Result<Option<Secret>> {
+    let key: Option<String> = db
         .query_row(
-            "SELECT sealed_key FROM provider_credentials WHERE provider = ?1",
+            "SELECT api_key FROM provider_credentials WHERE provider = ?1",
             [provider.name()],
-            |row| row.get::<_, Vec<u8>>(0),
+            |row| row.get(0),
         )
         .optional()?;
-    sealed
-        .map(|sealed| open_key(master_key, provider.name(), sealed))
-        .transpose()
-}
-
-fn open_key(
-    master_key: &aead::LessSafeKey,
-    associated_data: &str,
-    sealed: Vec<u8>,
-) -> Result<Secret> {
-    let mut sealed = Zeroizing::new(sealed);
-    let (nonce, ciphertext) = sealed
-        .split_at_mut_checked(aead::NONCE_LEN)
-        .context(CredentialFailure::DecryptFailed)?;
-    let nonce = aead::Nonce::try_assume_unique_for_key(nonce)
-        .map_err(|_| CredentialFailure::DecryptFailed)?;
-    let plaintext = master_key
-        .open_in_place(nonce, aead::Aad::from(associated_data), ciphertext)
-        .map_err(|_| CredentialFailure::DecryptFailed)?;
-    let key = str::from_utf8(plaintext).context(CredentialFailure::DecryptFailed)?;
-    ensure!(valid_header_token(key), CredentialFailure::DecryptFailed);
-    Ok(Secret::from(key))
+    key.map(|key| {
+        ensure!(valid_header_token(&key), "invalid saved provider API key");
+        Ok(Secret::from(key))
+    })
+    .transpose()
 }

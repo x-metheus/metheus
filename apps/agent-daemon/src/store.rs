@@ -175,7 +175,7 @@ impl Store {
                      ON message_attachments(attachment_id);
                  CREATE TABLE IF NOT EXISTS provider_credentials (
                      provider TEXT PRIMARY KEY NOT NULL CHECK (provider IN ('openai', 'anthropic')),
-                     sealed_key BLOB NOT NULL
+                     api_key TEXT NOT NULL
                  );
                  CREATE TABLE IF NOT EXISTS model_settings (
                      id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -213,12 +213,12 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn open(path: &Path, master_key: &[u8]) -> Result<Self> {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
         let mut connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .context("open SQLite database")?;
         Self::initialize(&connection)?;
-        let settings = Settings::load(&connection, master_key)?;
-        mcp::migrate_official_connections(&mut connection, &settings)
+        let settings = Settings::load(&connection)?;
+        mcp::migrate_official_connections(&mut connection)
             .context("separate official MCP applications and connections")?;
         work::restart(&mut connection, settings.connection().is_some())
             .context("recover Conversation work")?;
@@ -271,7 +271,7 @@ impl Store {
         &self,
         input: DiscoveryInput,
     ) -> Result<OpenAI, ProviderError> {
-        self.run(move |db| Ok(db.settings.prepare_discovery(&db.connection, input)))
+        self.run(move |db| Ok(providers::prepare_discovery(&db.connection, input)))
             .await?
     }
 
@@ -280,7 +280,7 @@ impl Store {
         id: Option<Uuid>,
         input: SaveInput,
     ) -> Result<PreparedSave, ProviderError> {
-        self.run(move |db| Ok(db.settings.prepare_save(&db.connection, id, input)))
+        self.run(move |db| Ok(providers::prepare_save(&db.connection, id, input)))
             .await?
     }
 

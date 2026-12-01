@@ -38,7 +38,7 @@ fn local_launch_rejects_an_unknown_config_setting() {
     let fixture = tempfile::tempdir().unwrap();
     let directory = fixture.path().join("instance");
     let daemon = launcher(fixture.path(), &directory);
-    daemon.root().unwrap().initialize(|_| Ok(())).unwrap();
+    daemon.root().unwrap().initialize().unwrap();
     fs::write(directory.join("config.toml"), "unknown_setting = true\n").unwrap();
     assert!(daemon
         .start_if_needed(true)
@@ -80,7 +80,7 @@ fn a_listener_with_a_mismatched_health_identity_receives_no_settings_token() {
     let directory = fixture.path().join("instance");
     let daemon = launcher(fixture.path(), &directory);
     let root = daemon.root().unwrap();
-    root.initialize(|_| Ok(())).unwrap();
+    root.initialize().unwrap();
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let address = listener.local_addr().unwrap();
     configure(&directory, address.port());
@@ -178,7 +178,7 @@ fn daemon_stderr_reaches_the_original_sink_after_the_launcher_exits() {
     let directory = profile.path().join("instance");
     Root::resolve(Some(&directory))
         .unwrap()
-        .initialize(|_| Ok(()))
+        .initialize()
         .unwrap();
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .unwrap()

@@ -13,10 +13,9 @@ use crate::mcp::{
     Authentication, Binding, Configuration, Definition, Entry, Identity, Metadata, Permission,
     Status,
 };
-use crate::settings::Settings;
 
 const COLUMNS: &str =
-    "id, revision, connection_revision, configuration, metadata, sealed IS NOT NULL";
+    "id, revision, connection_revision, configuration, metadata, credential IS NOT NULL";
 
 pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
@@ -26,7 +25,7 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
             connection_revision INTEGER NOT NULL,
             configuration TEXT NOT NULL,
             metadata TEXT NOT NULL,
-            sealed BLOB
+            credential TEXT
         );
         UPDATE mcp_connections
         SET configuration = json_remove(
@@ -99,7 +98,7 @@ fn official_connections(db: &Connection, app: Uuid) -> Result<Vec<Entry>> {
         .collect()
 }
 
-pub(super) fn migrate_official_connections(db: &mut Connection, settings: &Settings) -> Result<()> {
+pub(super) fn migrate_official_connections(db: &mut Connection) -> Result<()> {
     let tx = db.transaction()?;
     let previous = {
         let mut query = tx.prepare(&format!(
@@ -115,28 +114,12 @@ pub(super) fn migrate_official_connections(db: &mut Connection, settings: &Setti
     for raw in previous {
         let mut connection = entry(raw)?;
         let old = connection.binding;
-        let sealed: Option<Vec<u8>> = tx.query_row(
-            "SELECT sealed FROM mcp_connections WHERE id = ?1",
-            [old.connection.as_bytes()],
-            |row| row.get(0),
-        )?;
+        let credential = read_credential(&tx, old.connection)?;
         connection.binding.connection = Uuid::new_v4();
         connection.configuration.official_app = Some(old.connection);
-        let credential = sealed
-            .map(|sealed| {
-                let key = settings.open_credential(
-                    &credential_identity(old, &connection.configuration),
-                    sealed,
-                )?;
-                settings.seal_credential(
-                    &credential_identity(connection.binding, &connection.configuration),
-                    &key,
-                )
-            })
-            .transpose()?;
-        write_entry(&tx, &connection, credential)?;
+        write_entry(&tx, &connection, credential.as_ref().map(Secret::expose))?;
         tx.execute(
-            "UPDATE mcp_connections SET sealed = NULL, metadata = ?2,
+            "UPDATE mcp_connections SET credential = NULL, metadata = ?2,
                 configuration = json_remove(configuration, '$.account', '$.identity') WHERE id = ?1",
             params![old.connection.as_bytes(), serde_json::to_string(&Metadata::new(Authentication::OAuth, false))?],
         )?;
@@ -155,44 +138,24 @@ pub(super) fn migrate_official_connections(db: &mut Connection, settings: &Setti
     Ok(())
 }
 
-fn snapshot(
-    db: &Connection,
-    settings: &Settings,
-    id: Uuid,
-) -> Result<Option<(Entry, Option<Secret>)>> {
+fn read_credential(db: &Connection, id: Uuid) -> rusqlite::Result<Option<Secret>> {
+    db.query_row(
+        "SELECT credential FROM mcp_connections WHERE id = ?1",
+        [id.as_bytes()],
+        |row| Ok(row.get::<_, Option<String>>(0)?.map(Secret::from)),
+    )
+}
+
+fn snapshot(db: &Connection, id: Uuid) -> Result<Option<(Entry, Option<Secret>)>> {
     let Some(entry) = find(db, id)? else {
         return Ok(None);
     };
-    let sealed: Option<Vec<u8>> = db.query_row(
-        "SELECT sealed FROM mcp_connections WHERE id = ?1",
-        [id.as_bytes()],
-        |row| row.get(0),
-    )?;
-    let credential = sealed
-        .map(|sealed| {
-            settings.open_credential(
-                &credential_identity(entry.binding, &entry.configuration),
-                sealed,
-            )
-        })
-        .transpose()?;
-    Ok(Some((entry, credential)))
+    Ok(Some((entry, read_credential(db, id)?)))
 }
 
-pub(super) fn resource_authorized(
-    db: &Connection,
-    settings: &Settings,
-    authorization: &Authorization,
-) -> Result<bool> {
-    Ok(snapshot(db, settings, authorization.connection())?
+pub(super) fn resource_authorized(db: &Connection, authorization: &Authorization) -> Result<bool> {
+    Ok(snapshot(db, authorization.connection())?
         .is_some_and(|(entry, credential)| authorization.matches(&entry, credential)))
-}
-
-fn credential_identity(binding: Binding, config: &Configuration) -> String {
-    format!(
-        "mcp:{}:{}:{}",
-        binding.connection, binding.connection_revision, config.endpoint
-    )
 }
 
 fn commit_scopes(
@@ -210,29 +173,18 @@ fn commit_scopes(
     Ok(changed)
 }
 
-fn persist(db: &mut Database, entry: &Entry, credential: Option<Secret>) -> Result<bool> {
-    let binding = entry.binding;
-    let sealed = credential
-        .map(|key| {
-            db.settings
-                .seal_credential(&credential_identity(binding, &entry.configuration), &key)
-        })
-        .transpose()?;
-    commit_scopes(db, |tx| write_entry(tx, entry, sealed))
-}
-
-fn write_entry(tx: &Transaction<'_>, entry: &Entry, sealed: Option<Vec<u8>>) -> Result<()> {
+fn write_entry(tx: &Transaction<'_>, entry: &Entry, credential: Option<&str>) -> Result<()> {
     let binding = entry.binding;
     tx.execute(
-        "INSERT INTO mcp_connections (id, revision, connection_revision, configuration, metadata, sealed)
+        "INSERT INTO mcp_connections (id, revision, connection_revision, configuration, metadata, credential)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(id) DO UPDATE SET revision = excluded.revision,
             connection_revision = excluded.connection_revision, configuration = excluded.configuration,
             metadata = excluded.metadata,
-                sealed = CASE WHEN connection_revision = excluded.connection_revision
-                              THEN mcp_connections.sealed ELSE excluded.sealed END",
+                credential = CASE WHEN connection_revision = excluded.connection_revision
+                                  THEN mcp_connections.credential ELSE excluded.credential END",
             params![binding.connection.as_bytes(), entry.revision, binding.connection_revision,
-                serde_json::to_string(&entry.configuration)?, serde_json::to_string(&entry.metadata)?, sealed],
+                serde_json::to_string(&entry.configuration)?, serde_json::to_string(&entry.metadata)?, credential],
         )?;
     Ok(())
 }
@@ -413,15 +365,14 @@ impl Store {
     }
 
     pub(crate) async fn mcp_snapshot(&self, id: Uuid) -> Result<Option<(Entry, Option<Secret>)>> {
-        self.run(move |db| snapshot(&db.connection, &db.settings, id))
-            .await
+        self.run(move |db| snapshot(&db.connection, id)).await
     }
 
     pub(crate) async fn mcp_resource_authorized(
         &self,
         authorization: Authorization,
     ) -> Result<bool> {
-        self.run(move |db| resource_authorized(&db.connection, &db.settings, &authorization))
+        self.run(move |db| resource_authorized(&db.connection, &authorization))
             .await
     }
 
@@ -432,7 +383,7 @@ impl Store {
         let (rejected, notify) = self
             .run(move |db| {
                 let Some((mut entry, credential)) =
-                    snapshot(&db.connection, &db.settings, authorization.connection())?
+                    snapshot(&db.connection, authorization.connection())?
                 else {
                     return Ok((false, false));
                 };
@@ -519,7 +470,8 @@ impl Store {
                 if let Some(parent) = find(&db.connection, app)? {
                     entry.configuration.permission = parent.configuration.permission;
                 }
-                let notify = persist(db, &entry, Some(credential))?;
+                let notify =
+                    commit_scopes(db, |tx| write_entry(tx, &entry, Some(credential.expose())))?;
                 Ok((GrantSave::Saved, notify))
             })
             .await?;
@@ -536,30 +488,23 @@ impl Store {
         replacement: Secret,
     ) -> Result<bool> {
         self.run(move |db| {
-            let Some(mut entry) = find(&db.connection, binding.connection)?
-                .filter(|entry| entry.binding == binding && entry.has_credential)
+            let Some((mut entry, Some(credential))) = snapshot(&db.connection, binding.connection)?
+                .filter(|(entry, _)| entry.binding == binding)
             else {
                 return Ok(false);
             };
-            let sealed: Vec<u8> = db.connection.query_row(
-                "SELECT sealed FROM mcp_connections WHERE id = ?1",
-                [binding.connection.as_bytes()],
-                |row| row.get(0),
-            )?;
-            let identity = credential_identity(binding, &entry.configuration);
-            if db.settings.open_credential(&identity, sealed)?.expose() != previous.expose() {
+            if credential.expose() != previous.expose() {
                 return Ok(false);
             }
-            let replacement = db.settings.seal_credential(&identity, &replacement)?;
             if entry.metadata.oauth_token_rejected {
                 entry.metadata.oauth_token_rejected = false;
                 entry.metadata.status = Status::NotConnected;
             }
             db.connection.execute(
-                "UPDATE mcp_connections SET sealed = ?2, metadata = ?3 WHERE id = ?1",
+                "UPDATE mcp_connections SET credential = ?2, metadata = ?3 WHERE id = ?1",
                 params![
                     binding.connection.as_bytes(),
-                    replacement,
+                    replacement.expose(),
                     serde_json::to_string(&entry.metadata)?
                 ],
             )?;
@@ -629,7 +574,9 @@ impl Store {
                     metadata,
                     has_credential,
                 };
-                let notify = persist(db, &entry, credential)?;
+                let notify = commit_scopes(db, |tx| {
+                    write_entry(tx, &entry, credential.as_ref().map(Secret::expose))
+                })?;
                 Ok((Some((entry, old_transport)), notify))
             })
             .await?;
@@ -802,7 +749,6 @@ mod tests {
     fn legacy_official_connection_keeps_grant_permissions_and_retry_on_migration() -> Result<()> {
         let mut db = Connection::open_in_memory()?;
         Store::initialize(&db)?;
-        let settings = Settings::load(&db, &[7; 32])?;
         let app = Uuid::new_v4();
         let bot = Uuid::new_v4();
         let retry = Uuid::new_v4();
@@ -811,15 +757,13 @@ mod tests {
             "identity":{"accountId":"fixture-user","accountName":"Fixture User","accountEmail":"fixture@example.test","workspaceId":"fixture-workspace","workspaceName":"Fixture Workspace"},
             "authentication":"o_auth", "readPermission":"always_allow", "writePermission":"blocked"});
         let grant = Secret::from("legacy-fixture-grant");
-        let sealed =
-            settings.seal_credential(&format!("mcp:{app}:2:http://127.0.0.1/mcp"), &grant)?;
         db.execute(
             "INSERT INTO mcp_connections VALUES (?1, 3, 2, ?2, ?3, ?4)",
             params![
                 app.as_bytes(),
                 config.to_string(),
                 r#"{"status":"connected","tools":[]}"#,
-                sealed
+                grant.expose()
             ],
         )?;
         db.execute(
@@ -836,7 +780,7 @@ mod tests {
 
         for _ in 0..2 {
             Store::initialize(&db)?;
-            migrate_official_connections(&mut db, &settings)?;
+            migrate_official_connections(&mut db)?;
         }
 
         let parent = find(&db, app)?.expect("catalog application settings were retained");
@@ -853,15 +797,9 @@ mod tests {
         );
         assert_eq!(connection.configuration.permission, Permission::Blocked);
         assert_eq!(connection.metadata.status, Status::Connected);
-        let sealed = db.query_row(
-            "SELECT sealed FROM mcp_connections WHERE id = ?1",
-            [id.as_bytes()],
-            |row| row.get(0),
-        )?;
+        let (_, credential) = snapshot(&db, id)?.expect("migrated Connection exists");
         assert_eq!(
-            settings
-                .open_credential(&format!("mcp:{id}:2:http://127.0.0.1/mcp"), sealed)?
-                .expose(),
+            credential.expect("migrated OAuth grant").expose(),
             grant.expose()
         );
         let saved: String = db.query_row(

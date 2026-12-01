@@ -74,7 +74,7 @@ mod tests {
         use crate::store::work::{Report, Settlement};
 
         let file = tempfile::NamedTempFile::new().unwrap();
-        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let store = Store::open(file.path()).unwrap();
         let bot = store.create_bot("Reviewer".into()).await.unwrap().id;
         let report = || Report {
             request: "request".into(),
@@ -129,7 +129,7 @@ mod tests {
     #[tokio::test]
     async fn published_results_and_actionable_failures_create_one_notification_each() {
         let file = tempfile::NamedTempFile::new().unwrap();
-        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let store = Store::open(file.path()).unwrap();
         let bot = store.create_bot("Reviewer".into()).await.unwrap().id;
         store
             .run(move |db| {

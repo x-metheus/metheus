@@ -722,7 +722,7 @@ mod tests {
     #[test]
     fn read_only_mcp_calls_require_the_exact_current_verified_definition() {
         let database = tempfile::NamedTempFile::new().unwrap();
-        let store = Store::open(database.path(), &[0; 32]).unwrap();
+        let store = Store::open(database.path()).unwrap();
         let endpoint = "https://example.org/mcp";
         let verified = Definition {
             name: "read_record".to_owned(),

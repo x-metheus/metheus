@@ -574,7 +574,7 @@ struct Provider {
 }
 
 /// Provider credentials and token facts. Persist the serialized value only in
-/// the daemon's encrypted credential store.
+/// the daemon's SQLite credential store.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Grant {
     provider: Provider,

@@ -19,7 +19,7 @@ metheus-agent-daemon --init --instance-root /var/lib/metheus/research
 metheus-agent-daemon --instance-root /var/lib/metheus/research
 ```
 
-Initialization requires an empty root. It creates `config.toml`, `data/metheus.sqlite3`, `secrets/master.key`, `secrets/settings-token`, and `workspace/`. Keep the database and its matching master key protected. SQLite stores provider keys as AES-256-GCM ciphertext. Rotate the operator token independently by replacing its file and restarting. Startup requires a complete instance with its matching master key.
+Initialization requires an empty root. It creates `config.toml`, `data/metheus.sqlite3`, `secrets/instance-id`, `secrets/settings-token`, and `workspace/`. The daemon initializes the SQLite schema when it starts. SQLite stores Provider Configuration and MCP Connection credentials directly, so restrict access to the database, its SQLite sidecar files, and backups. The `instance-id` file holds the UUID reported by `GET /health`. Startup fails with `instance_id_invalid` if that file is missing or corrupt. Rotate the operator token independently by replacing its file and restarting. Start with a fresh root when upgrading from a release that encrypted credentials with a separate key file.
 
 Edit `config.toml` while the daemon is stopped. Changes apply on restart. The default configuration is shown below.
 
@@ -34,11 +34,11 @@ The daemon prints its loopback address when ready. Use `listen_port = 0` to get 
 
 ### Replace a stopped instance
 
-Stop the old daemon and disable any service restart before moving its root aside or removing it. Initialize an empty root and start the daemon with that root. The replacement starts with a fresh instance ID, master key, operator token, and empty application state. Configure Providers and pair the desktop again. Keep any retained old state and credentials protected. Existing data, config, and pairing are outside this release's migration scope. An external Workspace remains under the operator's control.
+Stop the old daemon and disable any service restart before moving its root aside or removing it. Initialize an empty root and start the daemon with that root. The replacement starts with a fresh instance ID, operator token, and empty application state. Configure Providers and pair the desktop again. Keep any retained old state and credentials protected. Existing data, config, and pairing are outside this release's migration scope. An external Workspace remains under the operator's control.
 
 ## Offline backup and restore
 
-Use this procedure for an initialized layout version 1 instance. It preserves the instance ID, Conversations, Settings, device pairing, and Scheduled Tasks as of the snapshot. Use a Daemon build that supports this layout at the destination. The shell examples use a POSIX shell, the `sqlite3` CLI, and OpenSSL for optional token rotation. On Windows, use the same file layout and SQLite `.backup` operation, with filesystem ACLs that grant the Daemon account access to the restored files and restrict access to the credentials.
+Use this procedure for an initialized instance with `secrets/instance-id`. It preserves the instance ID, Conversations, Settings, device pairing, and Scheduled Tasks as of the snapshot. Use a Daemon build that supports this layout at the destination. The shell examples use a POSIX shell, the `sqlite3` CLI, and OpenSSL for optional token rotation. On Windows, use the same file layout and SQLite `.backup` operation, with filesystem ACLs that grant the Daemon account access to the restored files and restrict access to the credentials.
 
 ### Snapshot the stopped instance
 
@@ -63,8 +63,9 @@ For a cutover, keep the source stopped from snapshot through activation. If you 
   sqlite3 -batch -bail -init /dev/null "$source_root/data/metheus.sqlite3" \
     '.backup data/metheus.sqlite3'
   test "$(sqlite3 -batch -bail -init /dev/null data/metheus.sqlite3 'PRAGMA quick_check;')" = ok
-  cp "$source_root/secrets/master.key" secrets/master.key
-  chmod 600 secrets/master.key
+  chmod 600 data/metheus.sqlite3
+  cp "$source_root/secrets/instance-id" secrets/instance-id
+  chmod 600 secrets/instance-id
   cp "$source_root/secrets/settings-token" secrets/settings-token
   chmod 600 secrets/settings-token
   cp -RPp "$source_workspace" workspace
@@ -73,11 +74,11 @@ For a cutover, keep the source stopped from snapshot through activation. If you 
 
 SQLite incorporates committed data that still resides in a WAL into the standalone snapshot. Leave any recovery files beside the source database so SQLite can perform recovery if needed. If a copy or check fails, retry into a new backup directory. The copied Workspace preserves symlinks as links. Include any data they reference outside the Workspace separately if you depend on it.
 
-Keep the exact `master.key` paired with this database snapshot and restrict access to both. Keep the `settings-token` copy if the restored deployment should accept the existing operator credential. To rotate it at restore, you may omit the two `settings-token` lines from the snapshot procedure and generate a fresh token before starting the destination. Reinstall package assets with the Daemon. Handle `cache/`, optional `logs/`, and temporary files separately from the restore set.
+Keep `instance-id` with the database snapshot to preserve the daemon identity. Restrict access to the snapshot because it contains credentials. Keep the `settings-token` copy if the restored deployment should accept the existing operator credential. To rotate it at restore, you may omit the two `settings-token` lines from the snapshot procedure and generate a fresh token before starting the destination. Reinstall package assets with the Daemon. Handle `cache/`, optional `logs/`, and temporary files separately from the restore set.
 
 ### Stage the restore
 
-Use a different absolute `restore_root` that does not yet exist. Keep its launcher disabled and run the restore as the destination Daemon account, with access to the protected backup. Copy the saved instance directly into place. `--init` would generate a new instance ID and master key. The `data/daemon.lock` file is recreated empty for the new root.
+Use a different absolute `restore_root` that does not yet exist. Keep its launcher disabled and run the restore as the destination Daemon account, with access to the protected backup. Copy the saved instance directly into place. `--init` generates a new instance ID and operator token for an empty root. The `data/daemon.lock` file is recreated empty for the new root.
 
 ```sh
 (
@@ -88,8 +89,9 @@ Use a different absolute `restore_root` that does not yet exist. Keep its launch
   mkdir -m 700 "$restore_root/data" "$restore_root/secrets"
   cp "$backup_root/config.toml" "$restore_root/config.toml"
   cp "$backup_root/data/metheus.sqlite3" "$restore_root/data/metheus.sqlite3"
-  cp "$backup_root/secrets/master.key" "$restore_root/secrets/master.key"
-  chmod 600 "$restore_root/secrets/master.key"
+  chmod 600 "$restore_root/data/metheus.sqlite3"
+  cp "$backup_root/secrets/instance-id" "$restore_root/secrets/instance-id"
+  chmod 600 "$restore_root/secrets/instance-id"
   if [ -f "$backup_root/secrets/settings-token" ]; then
     cp "$backup_root/secrets/settings-token" "$restore_root/secrets/settings-token"
     chmod 600 "$restore_root/secrets/settings-token"
@@ -185,7 +187,7 @@ Send `PUT /settings` as JSON with `provider` (`openai` or `anthropic`), `model`,
 
 Settings writes that switch the active provider or model while any Bot is working return `409 provider_switch_confirmation_required` and leave Settings unchanged. This also applies to custom provider saves and activations that change the active selection. Prompt the user and repeat the write with `?confirmSwitch=true` if they confirm. Admitted work keeps its connection, and new executions use the committed selection.
 
-Both methods return the same status shape. `active` is `null` until configured. Its `source` is `saved` or `environment`. When a custom configuration is current, `active.provider` is `custom`, `active.model` is its selected model, and `active.source` is `saved`. `storedCredentials` reports encrypted credentials for the built-in providers.
+Both methods return the same status shape. `active` is `null` until configured. Its `source` is `saved` or `environment`. When a custom configuration is current, `active.provider` is `custom`, `active.model` is its selected model, and `active.source` is `saved`. `storedCredentials` reports whether credentials are saved for the built-in providers.
 
 ```json
 {
@@ -218,7 +220,7 @@ Set `baseUrl` to an HTTP(S) API root such as `https://example.com/v1` that the d
 | `PUT /settings/providers/{id}` | Edits the configuration using the same fields plus the `revision` from the loaded configuration. Returns the collection status. |
 | `POST /settings/providers/{id}/activate` | Sets the configuration as current and returns the collection status. |
 
-Each configuration in the collection has `id`, `name`, `baseUrl`, `authentication`, `model`, `hasApiKey`, and `revision`. `GET /settings` includes `active.name` when a custom configuration is current. The daemon stores each key encrypted with its configuration ID and normalized Base URL as associated data. An edit or discovery may omit `apiKey` to reuse the key for the same configuration and Base URL. A new Base URL requires a replacement key or `none` authentication. With `none`, omit `apiKey`.
+Each configuration in the collection has `id`, `name`, `baseUrl`, `authentication`, `model`, `hasApiKey`, and `revision`. `GET /settings` includes `active.name` when a custom configuration is current. An edit or discovery may omit `apiKey` to reuse the key for the same configuration and Base URL. A new Base URL requires a replacement key or `none` authentication. With `none`, omit `apiKey`.
 
 Each save verifies the selected Model ID with a fresh model list from the proposed connection. An edit returns `409 provider_configuration_changed` if its revision is stale or another write changes the configuration during discovery. Reload the configuration before retrying. Model discovery uses a 10 second timeout and returns `502 provider_model_list_too_large` if a successful upstream response body exceeds 8 MiB. Upstream authentication failures return `502 provider_authentication_failed`. Failed saves preserve the previous configuration and selection.
 
@@ -386,7 +388,7 @@ Run `cargo test --locked -j 3 --test conversation host_tools` from `apps/agent-d
 
 ## Connect Apps
 
-Use **Settings → Connect Apps** to add a Custom MCP with a Streamable HTTP endpoint reachable from the Agent Daemon. If the endpoint requires a bearer token, enter it in Settings. The Daemon encrypts it with the instance master key. A different endpoint or account requires its own authorization. Open the app detail to discover tools and choose one permission mode for the app. All Bots on the instance can use the connection. In Chat, name the app and, if applicable, its account.
+Use **Settings → Connect Apps** to add a Custom MCP with a Streamable HTTP endpoint reachable from the Agent Daemon. If the endpoint requires a bearer token, enter it in Settings. The Daemon saves it in SQLite under the same filesystem permissions as provider credentials. A different endpoint or account requires its own authorization. Open the app detail to discover tools and choose one permission mode for the app. All Bots on the instance can use the connection. In Chat, name the app and, if applicable, its account.
 
 Connect Apps shows the official catalog with links to each provider’s MCP documentation. Official OAuth connections remain unavailable by default pending approved real-account validation for each provider and callback path. Use a Custom MCP to configure an active connection.
 

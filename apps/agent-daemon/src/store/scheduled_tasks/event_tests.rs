@@ -15,7 +15,7 @@ struct Fixture {
 impl Fixture {
     async fn new() -> Self {
         let file = NamedTempFile::new().unwrap();
-        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let store = Store::open(file.path()).unwrap();
         let bot = store.create_bot("File Bot".to_owned()).await.unwrap().id;
         Self { file, store, bot }
     }
@@ -304,7 +304,7 @@ async fn restart_preserves_file_registrations_without_resuming_runs() {
     let Fixture { file, store, bot } = fixture;
     drop(store);
 
-    let store = Store::open(file.path(), &[0; 32]).unwrap();
+    let store = Store::open(file.path()).unwrap();
     let plans = store.scheduled_plans(Some(bot)).await.unwrap();
     assert!(
         plans

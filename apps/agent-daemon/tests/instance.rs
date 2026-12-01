@@ -50,7 +50,7 @@ fn initializes_only_empty_roots_with_private_managed_data() {
     );
     for file in [
         "data/metheus.sqlite3",
-        "secrets/master.key",
+        "secrets/instance-id",
         "secrets/settings-token",
     ] {
         let metadata = std::fs::metadata(root.join(file)).unwrap();
@@ -66,6 +66,15 @@ fn initializes_only_empty_roots_with_private_managed_data() {
         .decode(token)
         .expect("URL-safe settings token");
     assert_eq!(token_bytes.len(), 32, "settings token length in bytes");
+    let id = fs::read_to_string(root.join("secrets/instance-id")).unwrap();
+    assert_eq!(uuid::Uuid::parse_str(&id).unwrap().get_version_num(), 4);
+    assert!(!root.join("secrets/master.key").exists());
+    assert_eq!(
+        fs::metadata(root.join("data/metheus.sqlite3"))
+            .unwrap()
+            .len(),
+        0
+    );
     assert!(root.join("workspace").is_dir());
     assert!(!root.join("cache").exists());
     assert!(!root.join("logs").exists());
@@ -178,7 +187,10 @@ async fn locks_the_selected_root_and_keeps_disjoint_instances_isolated() {
     let old_id = instance_id(&client, &first_endpoint).await;
     assert_ne!(old_id, instance_id(&client, &second_endpoint).await);
     let old_token = fs::read_to_string(first.join("secrets/settings-token")).unwrap();
-    let old_key = fs::read(first.join("secrets/master.key")).unwrap();
+    assert_eq!(
+        fs::read_to_string(first.join("secrets/instance-id")).unwrap(),
+        old_id
+    );
     let response = client
         .post(format!("{first_endpoint}/bots"))
         .bearer_auth(&old_token)
@@ -200,13 +212,36 @@ async fn locks_the_selected_root_and_keeps_disjoint_instances_isolated() {
     left.kill().await.unwrap();
     right.kill().await.unwrap();
 
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
+    let private_files = [
+        first.join("data/metheus.sqlite3"),
+        first.join("secrets/instance-id"),
+    ];
+    #[cfg(unix)]
+    for file in &private_files {
+        fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let (mut restarted, endpoint) = listening(start(&first, &second)).await;
+    assert_eq!(instance_id(&client, &endpoint).await, old_id);
+    #[cfg(unix)]
+    for file in private_files {
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "{}",
+            file.display()
+        );
+    }
+    restarted.kill().await.unwrap();
+
     fs::rename(&first, profile.path().join("old")).unwrap();
     assert!(init(&first, &second).status.success());
     fs::write(first.join("config.toml"), "listen_port = 0\n").unwrap();
     let (mut replacement, endpoint) = listening(start(&first, &second)).await;
     let new_token = fs::read_to_string(first.join("secrets/settings-token")).unwrap();
     assert_ne!(new_token, old_token);
-    assert_ne!(fs::read(first.join("secrets/master.key")).unwrap(), old_key);
     assert_ne!(instance_id(&client, &endpoint).await, old_id);
     assert_eq!(
         client
@@ -226,7 +261,7 @@ async fn locks_the_selected_root_and_keeps_disjoint_instances_isolated() {
 }
 
 #[test]
-fn ordinary_start_rejects_incomplete_instances_and_missing_or_mismatched_keys() {
+fn ordinary_start_rejects_incomplete_instances_and_invalid_ids() {
     let profile = tempfile::tempdir().unwrap();
     let cwd = profile.path();
     let root = cwd.join("instance");
@@ -243,13 +278,14 @@ fn ordinary_start_rejects_incomplete_instances_and_missing_or_mismatched_keys() 
     failed(start(&root, cwd), "unsupported_instance_layout_version");
     fs::write(&config_path, &config).unwrap();
 
-    let key_path = root.join("secrets/master.key");
-    let mut wrong_key = fs::read(&key_path).unwrap();
-    wrong_key[0] ^= 1;
-    fs::write(&key_path, wrong_key).unwrap();
-    failed(start(&root, cwd), "master_key_mismatch");
-    fs::remove_file(key_path).unwrap();
-    failed(start(&root, cwd), "master_key_missing_or_invalid");
+    let id_path = root.join("secrets/instance-id");
+    for invalid in [b"invalid UUID".as_slice(), b"\xff", b""] {
+        fs::write(&id_path, invalid).unwrap();
+        failed(start(&root, cwd), "instance_id_invalid");
+        assert_eq!(fs::read(&id_path).unwrap(), invalid);
+    }
+    fs::remove_file(id_path).unwrap();
+    failed(start(&root, cwd), "instance_id_invalid");
 }
 
 #[cfg(target_os = "linux")]

@@ -5,15 +5,13 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::{
-    digest, hmac,
+    digest,
     rand::{SecureRandom, SystemRandom},
 };
-use rusqlite::{Connection, OpenFlags, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -22,7 +20,7 @@ use zeroize::Zeroizing;
 mod windows;
 
 const DATABASE: &str = "data/metheus.sqlite3";
-const MASTER_KEY: &str = "secrets/master.key";
+const INSTANCE_ID: &str = "secrets/instance-id";
 const TOKEN: &str = "secrets/settings-token";
 const LOCK: &str = "data/daemon.lock";
 const CONFIG: &str = "config.toml";
@@ -156,7 +154,6 @@ pub struct Instance {
     pub config: Config,
     pub workspace: PathBuf,
     pub id: Uuid,
-    pub master_key: Zeroizing<Vec<u8>>,
     pub token: Zeroizing<String>,
 }
 
@@ -231,8 +228,12 @@ impl Root {
         Ok(config)
     }
 
-    /// Initialize once. The presence of config.toml marks a completed initialization.
-    pub fn initialize(&self, initialize_database: fn(&Connection) -> Result<()>) -> Result<()> {
+    /// Creates the instance files and an empty database before the first daemon start.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the root is occupied or the files cannot be created.
+    pub fn initialize(&self) -> Result<()> {
         ensure!(self.is_empty()?, "instance_root_occupied");
         if self.0.try_exists()? {
             managed_path(&self.0, true).context("instance_root_must_be_a_real_directory")?;
@@ -246,29 +247,14 @@ impl Root {
         create_private_dir(&self.0.join("data")).context("instance_root_occupied")?;
         create_private_dir(&self.0.join("secrets"))?;
         create_private_dir(&self.0.join(WORKSPACE))?;
-        let master_key = Zeroizing::new(random_bytes()?);
         let token = Zeroizing::new(random_settings_token()?);
-        write_private(&self.0.join(MASTER_KEY), master_key.as_ref())?;
         write_private(&self.0.join(TOKEN), token.as_bytes())?;
         write_private(&self.0.join(LOCK), &[])?;
         write_private(&self.database(), &[])?;
-        let database =
-            Connection::open_with_flags(self.database(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        initialize_database(&database)?;
-        let id = Uuid::new_v4();
-        let check = hmac::sign(
-            &hmac::Key::new(hmac::HMAC_SHA256, master_key.as_ref()),
-            id.as_bytes(),
-        );
-        database.execute_batch(
-            "CREATE TABLE instance (one INTEGER PRIMARY KEY CHECK (one = 1),
-                                    id BLOB NOT NULL, master_key_check BLOB NOT NULL);",
+        write_private(
+            &self.0.join(INSTANCE_ID),
+            Uuid::new_v4().to_string().as_bytes(),
         )?;
-        database.execute(
-            "INSERT INTO instance VALUES (1, ?1, ?2)",
-            params![id.as_bytes(), check.as_ref()],
-        )?;
-        database.close().map_err(|(_, error)| error)?;
         write_private(
             &self.0.join(CONFIG),
             toml::to_string(&Config::default())?.as_bytes(),
@@ -287,7 +273,16 @@ impl Root {
     /// configuration, paths, database, or credentials fail validation.
     pub fn start(&self) -> Result<(File, Instance)> {
         let lock = self.lock()?;
-        let instance = self.read(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let instance = self.open()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            fs::set_permissions(self.database(), fs::Permissions::from_mode(0o600))
+                .context("instance_database_permissions_failed")?;
+            fs::set_permissions(self.0.join(INSTANCE_ID), fs::Permissions::from_mode(0o600))
+                .context("instance_id_permissions_failed")?;
+        }
         Ok((lock, instance))
     }
 
@@ -302,11 +297,12 @@ impl Root {
         Ok(file)
     }
 
+    /// Reads the local instance identity and credentials without opening SQLite.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configuration or managed files cannot be read or validated.
     pub fn open(&self) -> Result<Instance> {
-        self.read(OpenFlags::SQLITE_OPEN_READ_ONLY)
-    }
-
-    fn read(&self, flags: OpenFlags) -> Result<Instance> {
         let config = self.config()?;
         let workspace = self.workspace(&config.workspace)?;
         let database = self.database();
@@ -315,10 +311,6 @@ impl Root {
         managed_path(&database, false).context("instance_database_missing_or_invalid")?;
         managed_path(&self.0.join("secrets"), true)
             .context("instance_secrets_directory_missing_or_invalid")?;
-        let key_path = self.0.join(MASTER_KEY);
-        managed_path(&key_path, false).context("master_key_missing_or_invalid")?;
-        let master_key = Zeroizing::new(fs::read(key_path).context("master_key_read_failed")?);
-        ensure!(master_key.len() == 32, "master_key_invalid");
         let token_path = self.0.join(TOKEN);
         managed_path(&token_path, false).context("settings_token_missing_or_invalid")?;
         let mut token =
@@ -329,27 +321,15 @@ impl Root {
             !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_graphic()),
             "settings_token_invalid"
         );
-        let database = Connection::open_with_flags(database, flags)?;
-        database.busy_timeout(Duration::from_secs(1))?;
-        let (id, check): (Vec<u8>, Vec<u8>) = database
-            .query_row(
-                "SELECT id, master_key_check FROM instance WHERE one = 1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .context("instance_identity_missing_or_invalid")?;
-        let id = Uuid::from_slice(&id).context("instance_identity_invalid")?;
-        hmac::verify(
-            &hmac::Key::new(hmac::HMAC_SHA256, &master_key),
-            id.as_bytes(),
-            &check,
-        )
-        .map_err(|_| anyhow::anyhow!("master_key_mismatch"))?;
+        let id_path = self.0.join(INSTANCE_ID);
+        managed_path(&id_path, false).context("instance_id_invalid")?;
+        let id = fs::read_to_string(id_path).context("instance_id_invalid")?;
+        let id =
+            Uuid::parse_str(id.trim_end_matches(['\r', '\n'])).context("instance_id_invalid")?;
         Ok(Instance {
             config,
             workspace,
             id,
-            master_key,
             token,
         })
     }

@@ -219,7 +219,7 @@ mod tests {
     async fn only_a_scoped_webhook_bearer_routes_bounded_json_to_the_writer() {
         let operator = "operator-token";
         let file = tempfile::NamedTempFile::new().unwrap();
-        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let store = Store::open(file.path()).unwrap();
         let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
         let other_bot = store.create_bot("Other Bot".to_owned()).await.unwrap().id;
         let task = create(&store, bot).await;

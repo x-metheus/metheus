@@ -560,7 +560,7 @@ mod tests {
 
     fn memory(file: &tempfile::NamedTempFile) -> Memory {
         Memory {
-            store: Store::open(file.path(), &[0; 32]).expect("open test store"),
+            store: Store::open(file.path()).expect("open test store"),
             message_tokens: None,
             reflection_tokens: None,
             batch_tokens: None,

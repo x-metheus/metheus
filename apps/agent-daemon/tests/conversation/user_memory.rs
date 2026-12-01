@@ -392,7 +392,10 @@ async fn user_memory_source_order_survives_existing_history_and_deletion() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("memory/data/metheus.sqlite3");
-    super::provision_settings(&db);
+    Daemon::launch(Daemon::command(&db, &provider))
+        .await
+        .stop()
+        .await;
     let legacy_bot = uuid::Uuid::new_v4();
     {
         let legacy = rusqlite::Connection::open(&db).unwrap();
