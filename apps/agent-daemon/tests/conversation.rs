@@ -52,6 +52,9 @@ mod subagent_retry;
 #[path = "conversation/user_memory.rs"]
 mod user_memory;
 
+#[path = "conversation/web_search.rs"]
+mod web_search;
+
 #[path = "conversation/work_control.rs"]
 mod work_control;
 

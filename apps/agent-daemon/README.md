@@ -355,22 +355,21 @@ The [rolling-summary baseline](../../docs/observational-memory-baseline.md) and 
 
 ## Public Web search
 
-Enable `web_search` for all Bots in this Daemon Instance Root by adding the following section to `config.toml` while the daemon is stopped. List one or both providers and include the default in that list.
+The `web_search` tool is available to Bots at startup. Configure Brave, Tavily, or both with `PUT /settings/web-search` using an operator or paired-device Bearer token. The daemon stores the configuration in SQLite and reads it on each tool call, so key rotations and default changes take effect during an active Turn.
 
-```toml
-[web_search]
-default_provider = "brave"
-providers = ["brave", "tavily"]
+```json
+{
+  "defaultProvider": "brave",
+  "braveApiKey": "<Brave API key>",
+  "tavilyApiKey": "<Tavily API key>"
+}
 ```
 
-| Provider ID | API key file inside the instance root |
-| --- | --- |
-| `brave` | `secrets/web-search-brave-key` |
-| `tavily` | `secrets/web-search-tavily-key` |
+Omit a key field to keep its saved value, send `null` or an empty string to remove it, or send a new printable ASCII key to replace it. `defaultProvider` can name a provider with a saved key after the update. With no explicit selection, the daemon keeps the current saved default while its key exists and otherwise chooses the remaining provider. If both keys are saved at once with no prior default, Brave is selected.
 
-Put the API key for each listed provider on one line in its file and restrict access to the Daemon account. Restart after changing the configuration or rotating a key. When backing up or restoring an instance with Web search enabled, include its protected key files with `config.toml`. [Brave Search API](https://api-dashboard.search.brave.com/api-reference/web/search/get) · [Tavily Search API](https://docs.tavily.com/documentation/api-reference/endpoint/search)
+`GET /settings/web-search` and successful updates return the effective `defaultProvider` and `source`, plus `hasApiKey` and `source` for each provider under `brave` and `tavily`. A source is `saved`, `environment`, or `null` when unavailable. When the database has no saved search keys, the daemon uses `BRAVE_API_KEY` and `TAVILY_API_KEY` from its environment, with Brave as the default if both are set. Remove any old `[web_search]` section from `config.toml` before starting this version and supply those keys through the Settings API or the environment. [Brave Search API](https://api-dashboard.search.brave.com/api-reference/web/search/get) · [Tavily Search API](https://docs.tavily.com/documentation/api-reference/endpoint/search)
 
-Ask a Bot with a tool-capable model to search the public Web and cite its sources. Name a configured provider in Chat to choose it for the search. The tool description tells the Bot which provider to use by default. Each call returns up to five ranked results with source URLs and available snippets.
+Ask a Bot with a tool-capable model to search the public Web and cite its sources. Name a provider in Chat to select it, or let the tool use the current default. Each call returns up to five ranked results with source URLs and available snippets.
 
 The daemon sends the selected search provider the query after **Automatic review** under **Settings → Bot → Permissions**, including when the host-tool mode is **Run all**. A clear no-match decision allows the verified read. Matching **Always ask** rules, conflicting rules, and inconclusive reviews ask for approval in the originating Conversation. The approval shows the query and selected provider.
 

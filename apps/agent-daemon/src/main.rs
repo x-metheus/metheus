@@ -155,7 +155,7 @@ fn serve(root: Root) -> Result<AppExit> {
     app.insert_resource(recall.clone());
     recall::register(&mut app);
     mcp::register(&mut app, mcp.clone());
-    web_search::register(&mut app, &root, instance.config.web_search, &store)?;
+    web_search::register(&mut app, &store)?;
     let desktops = desktop_tools::Desktops::new(store.clone());
     let workspace = instance
         .config
