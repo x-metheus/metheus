@@ -11,13 +11,9 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures::{StreamExt, stream};
 use metheus_daemon_instance::{Health, SERVICE};
-use ring::{
-    digest::{self, Digest},
-    rand::{SecureRandom, SystemRandom},
-};
+use ring::digest::Digest;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tokio::sync::{Mutex, watch};
@@ -25,6 +21,7 @@ use uuid::Uuid;
 
 use super::{ApiError, Daemon, Problem, store_error};
 use crate::store::{Device, Store};
+use crate::{random_secret, token_digest as hash};
 
 const PAIRING_TTL_SECS: u64 = 600;
 
@@ -287,16 +284,8 @@ fn now() -> u64 {
         .as_secs()
 }
 
-fn hash(secret: &str) -> Digest {
-    digest::digest(&digest::SHA256, secret.as_bytes())
-}
-
 fn secret<const BYTES: usize>() -> Result<String, ApiError> {
-    let mut data = [0; BYTES];
-    SystemRandom::new()
-        .fill(&mut data)
-        .map_err(|_| super::UNAVAILABLE)?;
-    Ok(URL_SAFE_NO_PAD.encode(data))
+    random_secret::<BYTES>().map_err(|_| super::UNAVAILABLE)
 }
 
 pub(super) async fn cors(request: Request, next: Next) -> Response {

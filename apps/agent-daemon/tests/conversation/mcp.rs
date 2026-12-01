@@ -147,9 +147,9 @@ async fn mcp_request(
 }
 
 async fn start(root: &Path, provider: &Provider, reviewed: &Mcp) -> (Daemon, PathBuf) {
-    let db = root.join("conversation/data/metheus.sqlite3");
+    let db = root.join("conversation/.metheus/metheus.sqlite3");
     provision_settings(&db);
-    std::fs::write(instance_root(&db).join("config.toml"), format!(
+    std::fs::write(daemon_home(&db).join("config.toml"), format!(
         "listen_port = 0\n[[mcp_read_tools]]\nendpoint = {:?}\nname = {:?}\ninput_schema = '{SCHEMA}'\n",
         reviewed.endpoint, reviewed.state.name,
     )).unwrap();

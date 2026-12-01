@@ -4,7 +4,7 @@ use super::scheduled_tasks::{DISCOVER_TOOL, TOOL, tool_definition};
 use super::{
     BOOTSTRAP_KEY, Daemon, MODEL, OPENAI_KEY, ObserverReplies, Provider, ProviderCall,
     REJECTED_API_KEY, REPLACEMENT_KEY, ReplyStream, SETTINGS_TOKEN, completion, http_client,
-    instance_root, provision_settings, put_settings, settings, settings_command, settings_json, unauthenticated_client,
+    daemon_home, provision_settings, put_settings, settings, settings_command, settings_json, unauthenticated_client,
 };
 use axum::body::{Body, Bytes};
 use axum::extract::{OriginalUri, State};
@@ -238,7 +238,7 @@ async fn paired_device(client: &Client, daemon: &Daemon) -> Value {
 async fn scheduled_task_discovery_offers_the_native_tool_in_custom_responses() {
     let mut upstream = Upstream::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("settings/data/metheus.sqlite3");
+    let db = directory.path().join("settings/.metheus/metheus.sqlite3");
     let client = http_client();
     let daemon = Daemon::launch(settings_command(&db, &upstream.provider)).await;
     let save = request(&client, &daemon, Method::POST, "")
@@ -278,7 +278,7 @@ async fn scheduled_task_discovery_offers_the_native_tool_in_custom_responses() {
 async fn saves_and_switches_custom_providers_across_restart_and_turns() {
     let mut upstream = Upstream::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("settings/data/metheus.sqlite3");
+    let db = directory.path().join("settings/.metheus/metheus.sqlite3");
     provision_settings(&db);
     let client = http_client();
     let daemon = Daemon::launch(settings_command(&db, &upstream.provider)).await;
@@ -557,7 +557,7 @@ async fn saves_and_switches_custom_providers_across_restart_and_turns() {
 async fn saved_custom_model_limits_select_observational_memory_defaults() {
     let mut upstream = Upstream::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("settings/data/metheus.sqlite3");
+    let db = directory.path().join("settings/.metheus/metheus.sqlite3");
     let client = http_client();
     let flags = [
         "OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS",
@@ -667,7 +667,7 @@ async fn saved_custom_model_limits_select_observational_memory_defaults() {
     .await;
     daemon.stop().await;
 
-    let logs = std::fs::read_to_string(instance_root(&db).join("logs/agent-daemon.log")).unwrap();
+    let logs = std::fs::read_to_string(daemon_home(&db).join("logs/agent-daemon.log")).unwrap();
     let policies: Vec<_> = logs
         .lines()
         .filter(|line| line.contains("memory_request"))
@@ -700,10 +700,10 @@ async fn saved_custom_model_limits_select_observational_memory_defaults() {
 async fn validates_edits_against_the_exact_connection_and_preserves_committed_settings() {
     let mut upstream = Upstream::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("settings/data/metheus.sqlite3");
+    let db = directory.path().join("settings/.metheus/metheus.sqlite3");
     provision_settings(&db);
     let client = http_client();
-    let log_directory = instance_root(&db).join("logs");
+    let log_directory = daemon_home(&db).join("logs");
     let mut command = settings_command(&db, &upstream.provider);
     command.arg("--file-logs");
     let daemon = Daemon::launch(command).await;
@@ -960,10 +960,10 @@ async fn validates_edits_against_the_exact_connection_and_preserves_committed_se
 async fn custom_inference_failures_log_only_safe_diagnostics() {
     let mut upstream = Upstream::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("settings/data/metheus.sqlite3");
+    let db = directory.path().join("settings/.metheus/metheus.sqlite3");
     provision_settings(&db);
     let client = http_client();
-    let log_directory = instance_root(&db).join("logs");
+    let log_directory = daemon_home(&db).join("logs");
     let mut command = settings_command(&db, &upstream.provider);
     command.arg("--file-logs");
     let daemon = Daemon::launch(command).await;

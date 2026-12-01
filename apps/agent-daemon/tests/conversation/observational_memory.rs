@@ -21,7 +21,7 @@ async fn an_oversized_active_turn_fails_before_dispatch() {
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
     let daemon = Daemon::start(
-        &directory.path().join("daemon/data/metheus.sqlite3"),
+        &directory.path().join("daemon/.metheus/metheus.sqlite3"),
         &provider,
     )
     .await;
@@ -173,7 +173,7 @@ async fn record_catalog(
 async fn a_legacy_summary_keeps_its_coverage_after_upgrade() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
     let created = daemon.create(&client).await;
@@ -207,7 +207,7 @@ async fn a_legacy_summary_keeps_its_coverage_after_upgrade() {
 async fn reflection_replaces_its_prefix_and_keeps_newer_observations() {
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
     let client = http_client();
     let mut command = Daemon::command(&db, &provider);
     command
@@ -298,7 +298,7 @@ async fn reflection_replaces_its_prefix_and_keeps_newer_observations() {
 async fn cadence_counts_pending_sources_before_limiting_the_transcript() {
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
     let client = http_client();
     let mut command = Daemon::command(&db, &provider);
     command
@@ -336,7 +336,7 @@ async fn cadence_counts_pending_sources_before_limiting_the_transcript() {
 async fn prepared_observation_waits_for_activation_and_retains_the_raw_tail() {
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
     let client = http_client();
     let mut command = Daemon::command(&db, &provider);
     command
@@ -395,7 +395,7 @@ async fn prepared_observation_waits_for_activation_and_retains_the_raw_tail() {
 async fn raw_backstop_waits_for_a_slow_observer_even_when_history_fits() {
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
     let client = http_client();
     let mut command = Daemon::command(&db, &provider);
     command
@@ -438,7 +438,7 @@ async fn raw_backstop_waits_for_a_slow_observer_even_when_history_fits() {
 async fn catch_up_commits_multiple_disjoint_batches_before_dispatch() {
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
     let created = daemon.create(&client).await;
@@ -483,7 +483,7 @@ async fn catch_up_commits_multiple_disjoint_batches_before_dispatch() {
 async fn staged_reflection_survives_restart_and_waits_for_activation() {
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
     let client = http_client();
     let daemon = start_reflection_daemon(&db, &provider, MODEL, "1500").await;
     let created = daemon.create(&client).await;
@@ -554,7 +554,7 @@ async fn staged_reflection_survives_restart_and_waits_for_activation() {
 async fn reflection_backstop_waits_and_a_failed_reflector_keeps_the_complete_log() {
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
     let client = http_client();
     let daemon = start_reflection_daemon(&db, &provider, MODEL, "1500").await;
     let created = daemon.create(&client).await;
@@ -621,7 +621,7 @@ async fn reflection_backstop_waits_and_a_failed_reflector_keeps_the_complete_log
 async fn smaller_model_reflects_a_fitting_prefix_with_its_own_output_budget() {
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
     let client = http_client();
     let daemon = start_reflection_daemon(&db, &provider, "gpt-4.1-mini", "25000").await;
     let created = daemon.create(&client).await;
@@ -690,7 +690,7 @@ async fn smaller_model_reflects_a_fitting_prefix_with_its_own_output_budget() {
 async fn smaller_model_compacts_one_oversized_active_reflection_atomically() {
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
     let client = http_client();
     let daemon = start_reflection_daemon(&db, &provider, "gpt-4.1-mini", "9000").await;
     let created = daemon.create(&client).await;
@@ -833,7 +833,7 @@ async fn smaller_model_skips_eight_older_singletons_when_the_oversized_range_is_
 async fn oversized_range_is_enough(older_count: usize, threshold: &str) {
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
     let client = http_client();
     let daemon = start_reflection_daemon(&db, &provider, "gpt-4.1-mini", threshold).await;
     let created = daemon.create(&client).await;
@@ -912,7 +912,7 @@ async fn smaller_model_can_use_another_range_after_a_valid_reflection_does_not_s
 async fn compact_both_ranges(unchanged: Option<&str>) {
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
     let client = http_client();
     let daemon = start_reflection_daemon(&db, &provider, "gpt-4.1-mini", "25000").await;
     let created = daemon.create(&client).await;
@@ -1182,7 +1182,7 @@ async fn recall_returns_the_original_after_observation_and_restart() {
 async fn observe_committed_prefix(recall_model: Option<OsString>) {
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
     let client = http_client();
     let daemon = start_memory_daemon(&db, &provider).await;
     let bot = daemon.create(&client).await;
@@ -1304,7 +1304,7 @@ async fn bots_observe_independently_and_chat_continues_after_a_failed_observatio
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
     let daemon = start_memory_daemon(
-        &directory.path().join("daemon/data/metheus.sqlite3"),
+        &directory.path().join("daemon/.metheus/metheus.sqlite3"),
         &provider,
     )
     .await;
@@ -1389,7 +1389,7 @@ async fn bots_observe_independently_and_chat_continues_after_a_failed_observatio
 async fn a_slow_observation_resumes_the_request_without_blocking_another_bot() {
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
     let client = http_client();
     let daemon = start_memory_daemon(&db, &provider).await;
     let first = daemon.create(&client).await;
@@ -1442,7 +1442,7 @@ async fn assert_waits_for_slow_worker(provider: &mut Provider, stream: &mut Repl
 async fn a_stuck_observer_cannot_extend_the_deadline_for_a_later_batch() {
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
     let created = daemon.create(&client).await;
@@ -1483,7 +1483,7 @@ async fn observation_stops_before_interrupted_work_after_restart() {
     const INTERRUPTED: &str = "Check the unfinished swatch";
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
     let client = http_client();
     let daemon = start_memory_daemon(&db, &provider).await;
     let bot = daemon.create(&client).await;
@@ -1581,7 +1581,7 @@ async fn observation_stops_before_interrupted_work_after_restart() {
 async fn deleting_bots_cancels_pending_observation_and_removes_saved_observation() {
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
     let client = http_client();
     let daemon = start_memory_daemon(&db, &provider).await;
     let saved = daemon.create(&client).await;

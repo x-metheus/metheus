@@ -17,14 +17,19 @@ mod user_memory;
 mod web_search;
 mod workspace_path;
 
-use std::env;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
+use std::{env, io};
 
 use anyhow::{Context, Result};
-use metheus_daemon_instance::{Root, token_digest};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use metheus_daemon_instance::{DaemonHome, DaemonHomeError, LockedDaemonHome};
 use rig_harness::AppExit;
 use rig_harness::prelude::Wake;
+use ring::{
+    digest,
+    rand::{SecureRandom, SystemRandom},
+};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
@@ -35,9 +40,9 @@ fn main() -> AppExit {
     let command = command();
     let log_directory = match &command {
         Ok(Command::Start {
-            root,
+            home,
             file_logs: true,
-        }) => Some(root.log_dir()),
+        }) => Some(home.log_dir()),
         _ => None,
     };
     logging::init(log_directory);
@@ -46,8 +51,9 @@ fn main() -> AppExit {
         Ok(exit) => exit,
         Err(error) => {
             let error_code = error
-                .downcast_ref::<&str>()
-                .copied()
+                .downcast_ref::<DaemonHomeError>()
+                .map(DaemonHomeError::code)
+                .or_else(|| error.downcast_ref::<&str>().copied())
                 .unwrap_or("startup_failed");
             logging::failure(error_code, "Agent Daemon startup failed", &error);
             AppExit::error()
@@ -56,9 +62,14 @@ fn main() -> AppExit {
 }
 
 enum Command {
-    Init(Root),
-    Start { root: Root, file_logs: bool },
-    Recall { directory: PathBuf, download: bool },
+    Start {
+        home: LockedDaemonHome,
+        file_logs: bool,
+    },
+    Recall {
+        directory: PathBuf,
+        download: bool,
+    },
 }
 
 fn command() -> Result<Command> {
@@ -78,31 +89,17 @@ fn command() -> Result<Command> {
             download,
         });
     }
-    let mut explicit = None;
-    let mut init = false;
-    let mut file_logs = false;
-    while let Some(argument) = args.next() {
-        match argument.to_str() {
-            Some("--instance-root") if explicit.is_none() => {
-                explicit = Some(PathBuf::from(args.next().context("missing_instance_root")?));
-            }
-            Some("--init") if !init => init = true,
-            Some("--file-logs") if !file_logs => file_logs = true,
-            _ => anyhow::bail!("unknown_or_duplicate_argument"),
-        }
-    }
-    let root = Root::resolve(explicit.as_deref())?;
-    if init {
-        anyhow::ensure!(!file_logs, "file_logs_require_daemon_start");
-        Ok(Command::Init(root))
-    } else {
-        Ok(Command::Start { root, file_logs })
-    }
+    let file_logs = match args.next() {
+        None => false,
+        Some(option) if option == "--file-logs" && args.next().is_none() => true,
+        Some(_) => anyhow::bail!("unknown_or_duplicate_argument"),
+    };
+    let home = DaemonHome::default_home()?.lock()?;
+    Ok(Command::Start { home, file_logs })
 }
 
 fn run(command: Command) -> Result<AppExit> {
     match command {
-        Command::Init(root) => root.initialize()?,
         Command::Recall {
             directory,
             download,
@@ -116,13 +113,13 @@ fn run(command: Command) -> Result<AppExit> {
                 })?;
             println!("Verified Recall model and CPU inference");
         }
-        Command::Start { root, .. } => return serve(root),
+        Command::Start { home, .. } => return serve(home),
     }
     Ok(AppExit::Success)
 }
 
-fn serve(root: Root) -> Result<AppExit> {
-    let (_lock, instance) = root.start()?;
+fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
+    let instance = home.initialize(random_secret::<32>)?;
     let runtime = Runtime::new().context("http_runtime_failed")?;
     let listener = runtime
         .block_on(TcpListener::bind(SocketAddrV4::new(
@@ -131,7 +128,7 @@ fn serve(root: Root) -> Result<AppExit> {
         )))
         .context("http_bind_failed")?;
     let address = listener.local_addr().context("http_address_failed")?;
-    let store = Store::open(&root.database()).context("database_open_failed")?;
+    let store = Store::open(&home.database()).context("database_open_failed")?;
     let mcp = mcp::Registry::new(
         store.clone(),
         instance.config.mcp_read_tools,
@@ -140,7 +137,7 @@ fn serve(root: Root) -> Result<AppExit> {
     )?;
     let settings_token = token_digest(&instance.token);
     drop(instance.token);
-    let model = recall_assets::location(&root);
+    let model = recall_assets::location(&home);
     let recall = recall::Recall::start(runtime.handle(), model, store.clone());
     let scratch = tempfile::tempdir().context("scratch_directory_failed")?;
     let (turns, pending) = mpsc::unbounded_channel();
@@ -201,6 +198,18 @@ fn serve(root: Root) -> Result<AppExit> {
     conversation_loop.abort();
     tracing::info!(?exit, "Agent Daemon exit");
     Ok(exit)
+}
+
+fn token_digest(token: &str) -> digest::Digest {
+    digest::digest(&digest::SHA256, token.as_bytes())
+}
+
+fn random_secret<const BYTES: usize>() -> io::Result<String> {
+    let mut bytes = zeroize::Zeroizing::new([0; BYTES]);
+    SystemRandom::new()
+        .fill(bytes.as_mut())
+        .map_err(|_| io::Error::other("system_random_unavailable"))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes.as_ref()))
 }
 
 fn env_or(name: &str, default: &str) -> Result<String> {

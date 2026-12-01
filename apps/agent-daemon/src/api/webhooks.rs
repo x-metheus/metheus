@@ -176,7 +176,7 @@ async fn receive(
 mod tests {
     use axum::body::{Body, to_bytes};
     use axum::http::Method;
-    use metheus_daemon_instance::token_digest;
+    use metheus_daemon_instance::DaemonHome;
     use serde_json::json;
     use tokio::sync::mpsc;
 
@@ -184,6 +184,7 @@ mod tests {
     use crate::desktop_tools::Desktops;
     use crate::recall::Recall;
     use crate::store::Store;
+    use crate::{random_secret, token_digest};
 
     async fn request(
         app: &mut Router,
@@ -217,9 +218,11 @@ mod tests {
 
     #[tokio::test]
     async fn only_a_scoped_webhook_bearer_routes_bounded_json_to_the_writer() {
-        let operator = "operator-token";
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let store = Store::open(file.path()).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let mut home = DaemonHome::at(directory.path()).unwrap().lock().unwrap();
+        let instance = home.initialize(random_secret::<32>).unwrap();
+        let operator = instance.token.as_str();
+        let store = Store::open(&home.database()).unwrap();
         let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
         let other_bot = store.create_bot("Other Bot".to_owned()).await.unwrap().id;
         let task = create(&store, bot).await;
@@ -229,7 +232,7 @@ mod tests {
             store.clone(),
             send,
             token_digest(operator),
-            Uuid::new_v4(),
+            instance.id,
             Recall::start(&tokio::runtime::Handle::current(), None, store.clone()),
             Desktops::new(store.clone()),
         );

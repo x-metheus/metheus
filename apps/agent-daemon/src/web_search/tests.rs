@@ -1,6 +1,6 @@
 use super::*;
 
-use metheus_daemon_instance::Root;
+use metheus_daemon_instance::DaemonHome;
 use rig_core::completion::{AssistantContent, CompletionResponse, FinishReason, Usage};
 use rig_core::effect::{
     Answered, EffectKind, FamilyDescriptor, HandlerDescriptor, family, model_key,
@@ -9,6 +9,7 @@ use rig_core::message::{Message, Origin, UserContent};
 use rig_core::serve::{Dispatch, Reply, Serve};
 use serde_json::{Value, json};
 
+use crate::random_secret;
 use crate::store::web_search::{
     Provider::{Brave, Tavily},
     Update,
@@ -130,11 +131,13 @@ async fn handles_empty_results_and_a_source_without_a_snippet() {
 
 #[tokio::test]
 async fn search_respects_automatic_review_and_user_rules_in_run_all() {
-    let directory = tempfile::tempdir().expect("temporary instance directory");
-    let root = Root::resolve(Some(directory.path())).expect("absolute instance root");
-    root.initialize().expect("initialize instance");
-    let (_lock, _) = root.start().expect("open instance");
-    let store = Store::open(&root.database()).expect("open store");
+    let directory = tempfile::tempdir().expect("temporary Daemon Home");
+    let mut home = DaemonHome::at(directory.path())
+        .expect("absolute Daemon Home")
+        .lock()
+        .expect("lock Daemon Home");
+    home.initialize(random_secret::<32>).expect("initialize Daemon Home");
+    let store = Store::open(&home.database()).expect("open store");
     let bot = store
         .create_bot("Search Bot".into())
         .await
