@@ -8,6 +8,8 @@ $driver = $null
 $installed = $false
 $ownsCredential = $false
 $daemon = $null
+$smokeHome = $null
+$previousUserProfile = $env:USERPROFILE
 $target = 'agent-daemon-connection.com.omarchy.bot'
 try {
   $lane = [IO.Path]::GetFullPath((Join-Path $root '.lane/windows-app'))
@@ -42,9 +44,10 @@ try {
     $env:METHEUS_SMOKE_DIR = "$lane/profile/native"
     $env:LOCALAPPDATA = "$lane/profile/local"
     $env:APPDATA = "$lane/profile/roaming"
-    New-Item -ItemType Directory -Force $env:LOCALAPPDATA, $env:APPDATA | Out-Null
+    New-Item -ItemType Directory -Force $env:LOCALAPPDATA, $env:APPDATA, $env:METHEUS_SMOKE_DIR | Out-Null
+    $smokeHome = (New-Item -ItemType Directory (Join-Path $env:METHEUS_SMOKE_DIR 'home')).FullName
+    $env:USERPROFILE = $smokeHome
     $env:OPENAI_BASE_URL = 'http://127.0.0.1:18443/v1'
-    $env:METHEUS_SMOKE_AGENT_PROFILE = "$env:METHEUS_SMOKE_DIR/agent-daemon"
     $env:METHEUS_SMOKE_AGENT_ARCHIVE = "$root/.lane/dist/metheus-agent-daemon_$($build.version)_x86_64-pc-windows-msvc.tar.gz"
     $env:METHEUS_SMOKE_EVIDENCE = $evidence
     $env:METHEUS_AGENT_RECALL_MODEL_SOURCE = 'http://127.0.0.1:1'
@@ -54,11 +57,17 @@ try {
     if ($LASTEXITCODE) { throw 'Packaged WebView2 smoke failed.' }
   }
 } finally {
+  $env:USERPROFILE = $previousUserProfile
   if ($driver -and -not $driver.HasExited) { Stop-Process -Id $driver.Id -Force }
   if ($ownsCredential) {
     foreach ($process in @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $daemon })) {
-      Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
+      $running = Get-Process -Id $process.ProcessId -ErrorAction SilentlyContinue
+      if ($running) {
+        Stop-Process -InputObject $running -Force -ErrorAction SilentlyContinue
+        if (-not $running.WaitForExit(5000)) { throw 'Packaged Agent Daemon did not stop.' }
+      }
     }
+    if ($smokeHome) { Remove-Item -LiteralPath $smokeHome -Recurse -Force }
     & pwsh -NoProfile -File "$PSScriptRoot/native.ps1" clear-credential -CredentialTarget $target
     if ($LASTEXITCODE) { throw 'Disposable Agent Daemon credential cleanup failed.' }
   }
