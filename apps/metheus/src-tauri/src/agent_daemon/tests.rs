@@ -1,8 +1,6 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 
-use metheus_daemon_instance::{health_proof, token_digest, SERVICE};
-
 use super::*;
 
 struct StopOnDrop(LocalDaemon);
@@ -49,8 +47,35 @@ fn local_launch_rejects_an_unknown_config_setting() {
     assert!(daemon.child.lock().unwrap().is_none());
 }
 
+fn report_health(listener: &TcpListener, service: &str, id: Uuid) {
+    let (stream, _) = listener.accept().unwrap();
+    stream.set_read_timeout(Some(REQUEST_TIMEOUT)).unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert_eq!(line.trim_end(), "GET /health HTTP/1.1");
+    loop {
+        line.clear();
+        assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+        if line == "\r\n" {
+            break;
+        }
+        assert!(
+            !line.to_ascii_lowercase().starts_with("authorization:"),
+            "the health request carried authorization"
+        );
+    }
+    let body = serde_json::json!({"service": service, "instanceId": id}).to_string();
+    write!(
+        reader.get_mut(),
+        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+}
+
 #[test]
-fn a_listener_reporting_the_expected_id_with_invalid_or_stale_proof_receives_no_token() {
+fn a_listener_with_a_mismatched_health_identity_receives_no_settings_token() {
     let fixture = tempfile::tempdir().unwrap();
     let directory = fixture.path().join("instance");
     let daemon = launcher(fixture.path(), &directory);
@@ -59,46 +84,13 @@ fn a_listener_reporting_the_expected_id_with_invalid_or_stale_proof_receives_no_
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let address = listener.local_addr().unwrap();
     configure(&directory, address.port());
-    let instance = root.open().unwrap();
-    let id = instance.id;
-    let stale = health_proof(
-        token_digest(&instance.token),
-        id,
-        address.port(),
-        &random_challenge().unwrap(),
-    )
-    .unwrap();
+    let id = root.open().unwrap().id;
     let server = std::thread::spawn(move || {
-        for proof in ["wrong", stale.as_str(), "wrong"] {
-            let (stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(REQUEST_TIMEOUT)).unwrap();
-            let mut reader = BufReader::new(stream);
-            let mut request = String::new();
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if line == "\r\n" {
-                    break;
-                }
-                assert!(!line.is_empty());
-                request.push_str(&line);
-            }
-            assert!(request.starts_with("GET /health?challenge="));
-            assert!(!request.to_ascii_lowercase().contains("authorization"));
-            let body = serde_json::json!({"service": SERVICE, "instanceId": id, "proof": proof});
-            write!(
-                reader.get_mut(),
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-                body.to_string().len()
-            )
-            .unwrap();
-            let mut unexpected = String::new();
-            assert_eq!(
-                reader.read_line(&mut unexpected).unwrap(),
-                0,
-                "unexpected request: {unexpected}"
-            );
+        for _ in 0..3 {
+            report_health(&listener, SERVICE, Uuid::nil());
         }
+        report_health(&listener, "unrelated-service", id);
+        listener
     });
     tauri::async_runtime::block_on(async {
         assert_eq!(
@@ -107,15 +99,62 @@ fn a_listener_reporting_the_expected_id_with_invalid_or_stale_proof_receives_no_
         );
         assert_eq!(
             daemon
-                .connect_saved_listener(id, &format!("http://{address}"))
+                .verified_client(id, &local_origin(address))
                 .await
-                .err()
-                .unwrap(),
+                .unwrap_err(),
             UNVERIFIED
         );
-        assert_eq!(
-            daemon.pairing_code("Metheus").await.err().unwrap(),
-            UNVERIFIED
+        for _ in 0..2 {
+            assert_eq!(
+                daemon.pairing_code("Metheus").await.err().unwrap(),
+                UNVERIFIED
+            );
+        }
+    });
+    let listener = server.join().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    assert!(
+        matches!(listener.accept(), Err(error) if error.kind() == ErrorKind::WouldBlock),
+        "the launcher sent a request after rejecting health"
+    );
+}
+
+#[test]
+fn a_reinitialized_local_instance_prompts_the_desktop_to_pair_again() {
+    let fixture = tempfile::tempdir().unwrap();
+    let directory = fixture.path().join("instance");
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let root = Root::resolve(Some(&directory)).unwrap();
+    root.initialize(|_| Ok(())).unwrap();
+    let saved = root.open().unwrap().id;
+    fs::rename(&directory, fixture.path().join("old")).unwrap();
+    root.initialize(|_| Ok(())).unwrap();
+    configure(&directory, address.port());
+    let replacement = root.open().unwrap().id;
+    assert_ne!(saved, replacement);
+    let daemon = LocalDaemon::new(
+        fixture.path().into(),
+        None,
+        Ok(Some(directory)),
+        Some((saved, local_origin(address))),
+    );
+    let server = std::thread::spawn(move || {
+        report_health(&listener, SERVICE, replacement);
+        report_health(&listener, SERVICE, replacement);
+    });
+    tauri::async_runtime::block_on(async {
+        let Err(error) = daemon.readiness(address, false).await else {
+            panic!("the replacement instance was accepted as the saved instance")
+        };
+        assert!(error.contains("Pair this desktop again"));
+        assert!(
+            !daemon
+                .readiness(address, true)
+                .await
+                .unwrap()
+                .unwrap()
+                .attached
         );
     });
     server.join().unwrap();
@@ -232,9 +271,9 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
         assert_eq!(attached.wait_for_daemon(address).await.unwrap(), Some(id));
         assert!(attached.child.lock().unwrap().is_none());
         let origin = format!("http://{address}");
-        attached.connect_saved_listener(id, &origin).await.unwrap();
+        attached.verified_client(id, &origin).await.unwrap();
         assert!(attached
-            .connect_saved_listener(Uuid::nil(), &origin)
+            .verified_client(Uuid::nil(), &origin)
             .await
             .is_err());
 
@@ -249,41 +288,37 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
             .await
             .unwrap();
         assert_eq!(paired.local_instance_id, Some(id));
-        let mut session = attached.connect_saved_listener(id, &origin).await.unwrap();
+        let client = attached.verified_client(id, &origin).await.unwrap();
         let instance = attached.root().unwrap().open().unwrap();
-        let devices: serde_json::Value = session
-            .request(
-                Request::get("/api/devices/paired").header(
-                    header::AUTHORIZATION,
-                    format!("Bearer {}", instance.token.as_str()),
-                ),
-                Bytes::new(),
-                "the daemon refused to list paired devices",
-            )
-            .await
-            .unwrap();
+        let devices: serde_json::Value = request_json(
+            client
+                .get(format!("{origin}/api/devices/paired"))
+                .bearer_auth(instance.token.as_str()),
+            "the daemon refused to list paired devices",
+        )
+        .await
+        .unwrap();
         assert_eq!(
             devices["devices"][0]["name"],
             format!("Metheus ({})", std::env::consts::OS)
         );
-        let bearer = format!("Bearer {}", paired.token);
-        let permissions: serde_json::Value = session
-            .request(
-                Request::get("/settings/bot-permissions").header(header::AUTHORIZATION, &bearer),
-                Bytes::new(),
-                "the daemon refused to read bot permissions",
-            )
-            .await
-            .unwrap();
+        let permissions: serde_json::Value = request_json(
+            client
+                .get(format!("{origin}/settings/bot-permissions"))
+                .bearer_auth(&paired.token),
+            "the daemon refused to read bot permissions",
+        )
+        .await
+        .unwrap();
         assert_eq!(permissions["mode"], "automatic_review");
-        let catalog: Vec<serde_json::Value> = session
-            .request(
-                Request::get("/settings/mcp").header(header::AUTHORIZATION, &bearer),
-                Bytes::new(),
-                "the daemon refused to read the MCP catalog",
-            )
-            .await
-            .unwrap();
+        let catalog: Vec<serde_json::Value> = request_json(
+            client
+                .get(format!("{origin}/settings/mcp"))
+                .bearer_auth(&paired.token),
+            "the daemon refused to read the MCP catalog",
+        )
+        .await
+        .unwrap();
         assert!(catalog
             .iter()
             .any(|app| app["official"]["setupReason"].is_string()));
@@ -314,25 +349,19 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
         assert_eq!(manually_paired.local_instance_id, Some(id));
         assert!(attached.child.lock().unwrap().is_none());
 
-        let mut session = attached.connect_saved_listener(id, &origin).await.unwrap();
+        let client = attached.verified_client(id, &origin).await.unwrap();
         tokio::time::timeout(REQUEST_TIMEOUT, async {
-            let mut response = session
-                .send(
-                    Request::get("/api/desktop-tools").header(
-                        header::AUTHORIZATION,
-                        format!("Bearer {}", manually_paired.token),
-                    ),
-                    Bytes::new(),
-                )
+            let mut response = client
+                .get(format!("{origin}/api/desktop-tools"))
+                .bearer_auth(&manually_paired.token)
+                .send()
                 .await
                 .unwrap();
-            assert_eq!(response.status(), hyper::StatusCode::OK);
+            assert_eq!(response.status(), reqwest::StatusCode::OK);
             let mut event = Vec::new();
             while !event.contains(&b'\n') {
-                let frame = response.body_mut().frame().await.unwrap().unwrap();
-                if let Ok(bytes) = frame.into_data() {
-                    event.extend_from_slice(&bytes);
-                }
+                let chunk = response.chunk().await.unwrap().unwrap();
+                event.extend_from_slice(&chunk);
             }
             assert!(event.starts_with(b"event: ready\n"));
         })

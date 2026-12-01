@@ -230,7 +230,6 @@ mod tests {
             send,
             token_digest(operator),
             Uuid::new_v4(),
-            1,
             Recall::start(&tokio::runtime::Handle::current(), None, store.clone()),
             Desktops::new(store.clone()),
         );

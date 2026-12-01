@@ -3,6 +3,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::Client;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -60,6 +61,11 @@ fn initializes_only_empty_roots_with_private_managed_data() {
             assert_eq!(metadata.permissions().mode() & 0o777, 0o600, "{file}");
         }
     }
+    let token = fs::read_to_string(root.join("secrets/settings-token")).unwrap();
+    let token_bytes = URL_SAFE_NO_PAD
+        .decode(token)
+        .expect("URL-safe settings token");
+    assert_eq!(token_bytes.len(), 32, "settings token length in bytes");
     assert!(root.join("workspace").is_dir());
     assert!(!root.join("cache").exists());
     assert!(!root.join("logs").exists());

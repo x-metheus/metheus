@@ -172,7 +172,6 @@ fn serve(root: Root) -> Result<AppExit> {
         conversations,
         settings_token,
         instance.id,
-        address.port(),
         recall.clone(),
         desktops.clone(),
     )

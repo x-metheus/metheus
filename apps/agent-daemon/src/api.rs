@@ -70,11 +70,10 @@ pub(crate) fn router(
     conversations: mpsc::UnboundedSender<ConversationCommand>,
     settings_token: Digest,
     instance_id: Uuid,
-    listener_port: u16,
     recall: Recall,
     desktops: Desktops,
 ) -> Router {
-    let pairing = Pairing::new(store.clone(), settings_token, instance_id, listener_port);
+    let pairing = Pairing::new(store.clone(), settings_token, instance_id);
     let conversations_router = Router::new()
         .route("/bots", get(list_bots).post(create_bot))
         .route(
