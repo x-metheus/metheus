@@ -1,34 +1,37 @@
 import { expect, test } from "bun:test";
-import { resolveSettingsRoute } from "../src/components/settings/Settings.tsx";
+import { resolveSettingsSection, searchSettingsItems } from "../src/components/settings/Settings.tsx";
 
 test.each([
-  ["#/settings", "Settings"],
+  ["#/settings", "General"],
   ["#/settings/general", "General"],
   ["#/settings/providers", "Providers"],
-  ["#/settings/bot", "Bot"],
+  ["#/settings/bot", "Bot permissions"],
+  ["#/settings/bot/permissions/", "Bot permissions"],
   ["#/settings/connect-apps", "Connect Apps"],
-])("resolves %s to %s", (href, title) => {
-  expect(resolveSettingsRoute(href)).toMatchObject({ href, page: { title } });
+  ["#/settings/unknown", "General"],
+])("opens %s in the %s section", (hash, title) => {
+  expect(resolveSettingsSection(hash)?.title).toBe(title);
 });
 
-test("a direct Permissions link resolves with links to both parent pages", () => {
-  expect(resolveSettingsRoute("#/settings/bot/permissions")).toMatchObject({
-    href: "#/settings/bot/permissions",
-    page: { title: "Permissions" },
-    parents: [
-      { href: "#/settings", title: "Settings" },
-      { href: "#/settings/bot", title: "Bot" },
-    ],
-  });
+test("other locations leave Settings closed", () => {
+  expect(resolveSettingsSection("")).toBeNull();
+  expect(resolveSettingsSection("#/settings-other")).toBeNull();
 });
 
-test("unknown settings paths open the closest known page", () => {
-  expect(resolveSettingsRoute("#/settings/unknown")?.href).toBe("#/settings");
-  expect(resolveSettingsRoute("#/settings/bot/unknown")?.href).toBe("#/settings/bot");
-  expect(resolveSettingsRoute("#/settings/bot/permissions/")?.href).toBe("#/settings/bot/permissions");
+test.each([
+  ["  ", []],
+  ["proVIDers", ["settings-providers"]],
+  ["theme", ["appearance-label"]],
+  ["store   MCP", ["settings-connect-apps"]],
+  ["always ask", ["rules-always-ask"]],
+  ["approval rules", ["rules-always-ask", "rules-allow"]],
+  ["model MCP", []],
+])("matches specific settings for %j", (query, ids) => {
+  expect(searchSettingsItems(query).map(({ item }) => item.id)).toEqual(ids);
 });
 
-test("other locations leave the Conversation visible", () => {
-  expect(resolveSettingsRoute("")).toBeNull();
-  expect(resolveSettingsRoute("#/settings-other")).toBeNull();
+test("a search result includes the item title and its destination section", () => {
+  expect(searchSettingsItems("appearance")).toMatchObject([
+    { item: { title: "Appearance", id: "appearance-label" }, section: { id: "general", title: "General" } },
+  ]);
 });

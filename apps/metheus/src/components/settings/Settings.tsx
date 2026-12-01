@@ -1,106 +1,264 @@
-import { useEffect, useRef, useSyncExternalStore, type ComponentType } from "react";
-import { BotIcon, ChevronRightIcon, CpuIcon, KeyRoundIcon, LinkIcon, SettingsIcon } from "@/components/icons";
-import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
+import { useEffect, useRef, useState, type ComponentType } from "react";
+import { ArrowLeftIcon, SearchIcon } from "lucide-react";
+import { cn } from "cn";
+import { CpuIcon, KeyRoundIcon, LinkIcon, SettingsIcon, XIcon } from "@/components/icons";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
+import { Sidebar, SidebarContent, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import type { LocalDaemonController } from "../../lib/localDaemon.ts";
 import { BotPermissions } from "./BotPermissions.tsx";
 import { ConnectApps } from "./ConnectApps.tsx";
 import { GeneralSettings } from "./GeneralSettings.tsx";
 import { ProviderSettings } from "./ProviderSettings.tsx";
 
-type SettingsPageProps = { baseUrl: string; local: LocalDaemonController };
-type SettingsPage = { title: string } & (
-  { children: readonly SettingsCategory[] } | { View: ComponentType<SettingsPageProps> }
-);
-type SettingsCategory = SettingsPage & { segment: string; description: string; Icon: typeof SettingsIcon };
-type SettingsLink = { href: string; title: string };
-type SettingsMatch = { href: string; page: SettingsPage; parents: readonly SettingsLink[] };
+type SettingsProps = { baseUrl: string; local: LocalDaemonController };
+type SettingsItem = { id: string; title: string; keywords: string };
+type SettingsSection = {
+  id: string;
+  title: string;
+  Icon: typeof SettingsIcon;
+  View: ComponentType<SettingsProps>;
+  items: readonly SettingsItem[];
+};
+type SettingsMatch = { section: SettingsSection; item: SettingsItem };
 
-export const settingsHref = "#/settings";
-
-const settings: SettingsPage = {
-  title: "Settings",
-  children: [
-    { segment: "general", title: "General", description: "Appearance and local daemon startup", Icon: SettingsIcon, View: GeneralSettings },
-    { segment: "providers", title: "Providers", description: "Model providers and current model", Icon: CpuIcon, View: ProviderSettings },
-    {
-      segment: "bot", title: "Bot", description: "Bot tool approvals", Icon: BotIcon,
-      children: [
-        { segment: "permissions", title: "Permissions", description: "Approval mode and rules for Bot tools", Icon: KeyRoundIcon, View: BotPermissions },
-      ],
-    },
-    { segment: "connect-apps", title: "Connect Apps", description: "Discover apps and manage MCP connections", Icon: LinkIcon, View: ConnectApps },
+const general: SettingsSection = {
+  id: "general", title: "General", Icon: SettingsIcon, View: GeneralSettings,
+  items: [
+    { id: "autostart", title: "Start the local daemon on launch", keywords: "startup autostart" },
+    { id: "appearance-label", title: "Appearance", keywords: "theme system light dark" },
   ],
 };
+const sections: readonly SettingsSection[] = [
+  general,
+  {
+    id: "providers", title: "Providers", Icon: CpuIcon, View: ProviderSettings,
+    items: [{ id: "settings-providers", title: "Provider configurations", keywords: "model OpenAI Anthropic custom API key" }],
+  },
+  {
+    id: "connect-apps", title: "Connect Apps", Icon: LinkIcon, View: ConnectApps,
+    items: [{ id: "settings-connect-apps", title: "MCP App Store", keywords: "official custom connections accounts" }],
+  },
+  {
+    id: "bot", title: "Bot permissions", Icon: KeyRoundIcon, View: BotPermissions,
+    items: [
+      { id: "bot-approval-mode", title: "Daemon-host tools", keywords: "automatic review run all approvals" },
+      { id: "rules-always-ask", title: "Always ask", keywords: "approval rules" },
+      { id: "rules-allow", title: "Allow without asking", keywords: "approval rules" },
+    ],
+  },
+];
 
-export function resolveSettingsRoute(hash: string): SettingsMatch | null {
-  const prefix = `${settingsHref}/`;
-  if (hash !== settingsHref && !hash.startsWith(prefix)) return null;
+const settingsHash = "#/settings";
 
-  let href: string = settingsHref;
-  let page: SettingsPage = settings;
-  const parents: SettingsLink[] = [];
-  for (const segment of hash.slice(prefix.length).split("/")) {
-    const child: SettingsCategory | undefined = "children" in page
-      ? page.children.find(category => category.segment === segment)
-      : undefined;
-    if (!child) break;
-    parents.push({ href, title: page.title });
-    href = `${href}/${segment}`;
-    page = child;
+export function resolveSettingsSection(hash: string) {
+  if (hash !== settingsHash && !hash.startsWith(`${settingsHash}/`)) return null;
+  const [segment] = hash.slice(settingsHash.length + 1).split("/");
+  return sections.find(section => section.id === segment) ?? general;
+}
+
+export function searchSettingsItems(query: string): SettingsMatch[] {
+  const terms = query.toLowerCase().match(/\S+/g);
+  if (!terms) return [];
+  return sections.flatMap(section => section.items.filter(item => {
+    const text = `${item.title} ${section.title} ${item.keywords}`.toLowerCase();
+    return terms.every(term => text.includes(term));
+  }).map(item => ({ section, item })));
+}
+
+// Old Settings links can still open a section. Dialog navigation stays local to the workspace.
+export function useSettingsDialog() {
+  const [state, setState] = useState(() => {
+    const section = resolveSettingsSection(window.location.hash);
+    return { open: section !== null, section: section ?? general };
+  });
+  useEffect(() => {
+    function followLink(event: HashChangeEvent) {
+      const section = resolveSettingsSection(window.location.hash);
+      if (section) setState({ open: true, section });
+      else if (resolveSettingsSection(new URL(event.oldURL).hash)) {
+        setState(current => ({ ...current, open: false }));
+      }
+    }
+    window.addEventListener("hashchange", followLink);
+    return () => window.removeEventListener("hashchange", followLink);
+  }, []);
+
+  function close() {
+    if (resolveSettingsSection(window.location.hash)) {
+      const { pathname, search } = window.location;
+      window.history.replaceState(window.history.state, "", `${pathname}${search}`);
+    }
+    setState(current => ({ ...current, open: false }));
   }
-  return { href, page, parents };
+
+  return {
+    ...state,
+    show: () => setState({ open: true, section: general }),
+    close,
+    select: (section: SettingsSection) => setState(current => ({ ...current, section })),
+  };
 }
 
-function subscribeToHash(onChange: () => void) {
-  window.addEventListener("hashchange", onChange);
-  return () => window.removeEventListener("hashchange", onChange);
-}
+export function SettingsDialog({ baseUrl, local, settings, returnFocus }: SettingsProps & {
+  settings: ReturnType<typeof useSettingsDialog>;
+  returnFocus: () => HTMLElement | null;
+}) {
+  const { open, section, close, select } = settings;
+  const searchInput = useRef<HTMLInputElement>(null);
+  const searchTrigger = useRef<HTMLButtonElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const [query, setQuery] = useState("");
+  const [searchExpanded, setSearchExpanded] = useState(false);
+  const [pendingItem, setPendingItem] = useState<SettingsItem>();
+  const searching = Boolean(query.trim());
+  const results = searchSettingsItems(query);
+  const { View } = section;
 
-function currentHash() {
-  return window.location.hash;
-}
+  function searchControl() {
+    return searchTrigger.current?.getClientRects().length ? searchTrigger.current : searchInput.current;
+  }
 
-export function useSettingsRoute() {
-  return resolveSettingsRoute(useSyncExternalStore(subscribeToHash, currentHash));
-}
+  useEffect(() => {
+    if (searchExpanded) searchInput.current?.focus();
+  }, [searchExpanded]);
 
-export function SettingsHeading({ route }: { route: SettingsMatch }) {
-  const heading = useRef<HTMLHeadingElement>(null);
-  const { href, page, parents } = route;
-  useEffect(() => { heading.current?.focus({ preventScroll: true }); }, [href]);
+  useEffect(() => {
+    const pane = content.current;
+    if (!open || !pendingItem || !section.items.includes(pendingItem) || !pane) return;
+    pane.focus({ preventScroll: true });
 
-  const title = <h1 ref={heading} tabIndex={-1} className="text-base font-semibold outline-none">{page.title}</h1>;
-  if (!parents.length) return title;
-  return <nav aria-label="Settings breadcrumb">
-    <ol className="flex flex-wrap items-center gap-x-2 gap-y-1">
-      {parents.map(parent => <li key={parent.href} className="flex items-center gap-2 text-sm text-muted-foreground">
-        <a href={parent.href} className="rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring">{parent.title}</a>
-        <ChevronRightIcon size={14} animateOnInteraction={false} />
-      </li>)}
-      <li aria-current="page">{title}</li>
-    </ol>
-  </nav>;
-}
+    const revealItem = () => {
+      const target = pane.querySelector<HTMLElement>(`#${pendingItem.id}`);
+      if (!target) return;
+      observer.disconnect();
+      if (document.activeElement === pane) {
+        target.scrollIntoView({ block: "nearest" });
+        target.focus({ preventScroll: true });
+      }
+      setPendingItem(undefined);
+    };
 
-export function SettingsContent({ route, baseUrl, local }: SettingsPageProps & { route: SettingsMatch }) {
-  const { href, page } = route;
-  return <div key={href} className="min-h-0 flex-1 overflow-y-auto">
-    <div className="mx-auto max-w-3xl px-4 py-6 sm:px-8">
-      {"View" in page ? <page.View baseUrl={baseUrl} local={local} /> :
-        <nav aria-label={`${page.title} categories`}>
-          <ItemGroup>
-            {page.children.map(({ segment, title, description, Icon }) => <div role="listitem" key={segment}>
-              <Item variant="outline" render={<a href={`${href}/${segment}`} />}>
-                <ItemMedia variant="icon"><Icon /></ItemMedia>
-                <ItemContent>
-                  <ItemTitle>{title}</ItemTitle>
-                  <ItemDescription>{description}</ItemDescription>
-                </ItemContent>
-                <ItemActions><ChevronRightIcon size={16} /></ItemActions>
-              </Item>
-            </div>)}
-          </ItemGroup>
-        </nav>}
-    </div>
-  </div>;
+    // Some settings only appear once the daemon responds.
+    const observer = new MutationObserver(revealItem);
+    observer.observe(pane, { childList: true, subtree: true });
+    revealItem();
+    return () => observer.disconnect();
+  }, [open, pendingItem, section]);
+
+  function dismissSearch() {
+    setSearchExpanded(false);
+    setQuery("");
+    requestAnimationFrame(() => searchControl()?.focus());
+  }
+
+  function choose(next: SettingsSection, item?: SettingsItem) {
+    select(next);
+    setPendingItem(item);
+    setSearchExpanded(false);
+    setQuery("");
+  }
+
+  return <Dialog open={open} onOpenChange={(next, event) => {
+    if (next) return;
+    if (event.reason === "escape-key" && searchExpanded) {
+      event.cancel();
+      dismissSearch();
+      return;
+    }
+    close();
+  }} onOpenChangeComplete={next => {
+    if (next) return;
+    setQuery("");
+    setSearchExpanded(false);
+    setPendingItem(undefined);
+  }}>
+    <DialogContent
+      showCloseButton={false} initialFocus={searchControl} finalFocus={returnFocus}
+      className={cn(
+        "h-dvh max-w-none grid-cols-[3.5rem_minmax(0,1fr)] grid-rows-1 gap-0 overflow-hidden p-0",
+        "max-sm:inset-0 max-sm:translate-none max-sm:rounded-none max-sm:ring-0",
+        "sm:h-[min(46rem,calc(100dvh-2rem))] sm:w-[calc(100%-2rem)] sm:max-w-5xl",
+        "min-[900px]:grid-cols-[clamp(10rem,24%,13.5rem)_minmax(0,1fr)]",
+      )}
+    >
+      <DialogTitle className="sr-only">Settings</DialogTitle>
+      <Sidebar collapsible="none" className={cn(
+        "col-start-1 row-start-1 h-full min-h-0 w-full border-r border-sidebar-border",
+        searchExpanded && [
+          "max-[900px]:absolute max-[900px]:inset-y-0 max-[900px]:left-0 max-[900px]:z-10",
+          "max-[900px]:w-[min(22rem,calc(100%-3.5rem))] max-[900px]:shadow-lg",
+        ],
+      )}>
+        <SidebarHeader className="h-14 shrink-0 flex-row items-center justify-center gap-1 p-2 min-[900px]:px-3">
+          {!searchExpanded && <Button ref={searchTrigger} type="button" variant="ghost" size="icon-sm"
+            className="min-[900px]:hidden" aria-label="Search settings" onClick={() => setSearchExpanded(true)}>
+            <SearchIcon />
+          </Button>}
+          {searchExpanded && <Button type="button" variant="ghost" size="icon-sm"
+            className="min-[900px]:hidden" aria-label="Back to settings navigation" onClick={dismissSearch}>
+            <ArrowLeftIcon />
+          </Button>}
+          <form role="search" className={cn("min-w-0 flex-1", !searchExpanded && "max-[900px]:hidden")} onSubmit={event => {
+            event.preventDefault();
+            const first = results[0];
+            if (first) choose(first.section, first.item);
+          }}>
+            <InputGroup>
+              <InputGroupInput ref={searchInput} type="search" aria-label="Search settings" placeholder="Search settings"
+                autoComplete="off" spellCheck={false} className="[&::-webkit-search-cancel-button]:hidden"
+                value={query} onChange={event => {
+                  setSearchExpanded(true);
+                  setQuery(event.target.value);
+                }} />
+              <InputGroupAddon><SearchIcon aria-hidden="true" /></InputGroupAddon>
+              {query && <InputGroupAddon align="inline-end">
+                <InputGroupButton size="icon-xs" aria-label="Clear search" onClick={() => {
+                  setQuery("");
+                  searchInput.current?.focus();
+                }}><XIcon /></InputGroupButton>
+              </InputGroupAddon>}
+            </InputGroup>
+          </form>
+        </SidebarHeader>
+        <SidebarContent className="px-2 pb-2">
+          {searching ? <nav aria-label="Settings search results">
+            {results.length ? <SidebarMenu>{results.map((match, index) => <SidebarMenuItem key={match.item.id}>
+              <SidebarMenuButton type="button" isActive={index === 0} className="h-auto items-start py-2"
+                aria-label={`${match.item.title}, ${match.section.title}`} onClick={() => choose(match.section, match.item)}>
+                <match.section.Icon />
+                <span className="flex min-w-0 flex-col">
+                  <span className="truncate">{match.item.title}</span>
+                  <span className="truncate text-xs text-muted-foreground">{match.section.title}</span>
+                </span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>)}</SidebarMenu> : <Empty role="status" className="p-3">
+              <EmptyHeader><EmptyDescription>No matching settings</EmptyDescription></EmptyHeader>
+            </Empty>}
+          </nav> : <nav aria-label="Settings sections">
+            <SidebarMenu>{sections.map(next => <SidebarMenuItem key={next.id}>
+              <SidebarMenuButton type="button" isActive={next === section} aria-current={next === section ? "true" : undefined}
+                title={next.title} className={cn(!searchExpanded && "max-[900px]:justify-center max-[900px]:px-0!")}
+                onClick={() => choose(next)}>
+                <next.Icon /><span className={cn(!searchExpanded && "max-[900px]:sr-only")}>{next.title}</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>)}</SidebarMenu>
+          </nav>}
+        </SidebarContent>
+      </Sidebar>
+      <div className="col-start-2 row-start-1 grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)]">
+        <div className="flex h-14 items-center justify-end px-3">
+          <DialogClose render={<Button variant="ghost" size="icon-sm" />} aria-label="Close Settings"><XIcon /></DialogClose>
+        </div>
+        <div ref={content} key={section.id} role="region" aria-label={section.title} tabIndex={-1}
+          className="min-h-0 min-w-0 overflow-y-auto overscroll-contain outline-none">
+          <div className="mx-auto max-w-3xl px-4 pt-2 pb-6 sm:px-6 min-[900px]:px-8">
+            <View baseUrl={baseUrl} local={local} />
+          </div>
+        </div>
+      </div>
+    </DialogContent>
+  </Dialog>;
 }

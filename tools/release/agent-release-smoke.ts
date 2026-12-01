@@ -138,6 +138,12 @@ async function click(label: string) {
   const button = await control(label);
   await browser("POST", `/element/${button[elementKey]}/click`, {});
 }
+async function closeSettings() {
+  await click("Close Settings");
+  await until("Settings dialog dismissed", () => script(`
+    return !document.querySelector('button[aria-label="Close Settings"]');
+  `));
+}
 async function closeDesktop() {
   if (!session) return;
   await browser("DELETE", "").catch(() => {});
@@ -256,6 +262,24 @@ try {
     pass("Packaged WebView honors disabled launch, starts the bundled daemon with the instance config, and verifies the existing instance after reopen");
     await click("Settings");
     await visible("Start the local daemon on launch");
+    await until("Settings content scrolls from below the close button at the right edge", () => script(`
+      const close = document.querySelector('button[aria-label="Close Settings"]');
+      const dialog = close.closest('[role="dialog"]');
+      const pane = dialog.querySelector('[role="region"][aria-label="General"]');
+      const bounds = pane.getBoundingClientRect();
+      return getComputedStyle(pane).overflowY === 'auto' &&
+        Math.abs(dialog.getBoundingClientRect().right - bounds.right) < 1 &&
+        bounds.top >= close.getBoundingClientRect().bottom;
+    `));
+    await input('input[aria-label="Search settings"]', "model");
+    await until("the provider setting matches the search", () => script(`
+      const results = document.querySelectorAll('nav[aria-label="Settings search results"] button');
+      return results.length === 1 && results[0].getAttribute('aria-label') === 'Provider configurations, Providers';
+    `));
+    await click("Provider configurations, Providers");
+    await until("Providers is highlighted", () => script(`
+      return document.querySelector('nav[aria-label="Settings sections"] button[aria-current]')?.textContent.trim() === 'Providers';
+    `));
     await visible("No providers configured.");
     await click("Add provider");
     await click("OpenAI");
@@ -263,6 +287,7 @@ try {
     await field("API key", key);
     await click("Save daemon Settings");
     await visible("Daemon Settings saved.");
+    await closeSettings();
     await click("New Bot");
     await field("Bot name", "Desktop fixture");
     await click("Create Bot");
@@ -282,8 +307,10 @@ try {
     await control("Remove sample.txt");
     await input(composer, "Read the attachment");
     await click("Settings");
+    await click("Providers");
     await visible(settings.model);
-    await click("Desktop fixture");
+    await closeSettings();
+    assert.equal(await script(`return document.querySelector('textarea[aria-label="Message"]')?.value`), "Read the attachment");
     await control("Remove sample.txt");
     await click("Send message");
     await visible("Read the attachment");

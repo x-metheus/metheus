@@ -1,12 +1,14 @@
 # Provider Settings
 
-Use a dedicated Settings page in the desktop App. The first release of this feature adds custom OpenAI-compatible providers that use the Responses API. Related decisions are recorded in the [Agent Daemon ADR](../agents/adr/0017-rig-agent-daemon.md) and the [Provider Configuration glossary entry](../../GLOSSARY.md#language).
+The first release of this feature adds custom OpenAI-compatible providers that use the Responses API. Related decisions are recorded in the [Agent Daemon ADR](../agents/adr/0017-rig-agent-daemon.md) and the [Provider Configuration glossary entry](../../GLOSSARY.md#language).
 
 The published implementation specification is tracked in [GitHub issue #36](https://github.com/x-metheus/metheus/issues/36).
 
-## Settings page
+## Settings dialog
 
-- Keep **Settings** at the bottom of the App sidebar. Open Settings in the main content area. Selecting a Bot returns to its Conversation. Preserve the selected Bot, unsent chat draft, and draft attachments while Settings is open.
+- Keep **Settings** at the bottom of the App sidebar. Open a dialog over the current Conversation and default to **General**. Closing the dialog preserves the selected Bot, unsent chat draft, and draft attachments.
+- Show icons and section names in the sidebar at window widths of 900 CSS pixels or more. Below 900 pixels, show icons only. Below 640 pixels, fill the App content area with the dialog. The sidebar highlights the current section. Align search and close at the top. Content scrolls below them with its scrollbar at the right edge of the dialog.
+- Search matches setting names and keywords. Show each result with its section name in the sidebar and leave the current content visible while typing. Selecting a result opens its section and moves to the setting. In the icon sidebar, the search button expands the sidebar for the search.
 - Put the existing local daemon launch preference in **General**. In **Providers**, show configured providers in compact rows. Show the model in the same row and mark the active provider with **Current**. The list starts empty on a fresh daemon. Open **Add provider** with the plus button and choose OpenAI, Anthropic, or **Custom provider**. Adding and editing open dialogs. Use **Set as current** to activate a saved custom configuration.
 - The custom provider form contains a display name, **Base URL**, an optional **API key**, and a searchable **Provider Model** selector. The Base URL is the API root, for example `https://example.com/v1`. It must be reachable from the connected daemon host. For a remote daemon, loopback refers to that host. Discovery and configuration writes use the existing Settings authorization and HTTP(S) URL validation.
 
@@ -44,7 +46,7 @@ For a future OAuth integration, use Rig's `TokenStore` interface with daemon-own
 
 ## Acceptance cases
 
-1. Open Settings from a Bot with an unsent draft and return to the same Conversation with the draft intact. The local daemon launch preference remains available under General.
+1. Open Settings from a Bot with an unsent draft. Find the local daemon launch preference under General, search for a setting in another section, and confirm selecting the result reveals the setting and highlights its section. Resize through all three widths, and verify that the close button remains visible and the content scrolls at the right edge. Close Settings and confirm the same Conversation, draft, and draft attachments are still present.
 2. Enter a reachable Base URL and API key. Confirm the daemon automatically requests `/models`, shows the returned IDs, and sends the chosen ID to `/responses` when starting a Turn. Repeat against a service that accepts anonymous requests and verify the authorization header is omitted.
 3. Cause an empty response or a model-list failure and confirm the user sees the corresponding state and can refresh. Enter another Base URL while the first fetch is in flight and confirm the old results cannot be selected for the new URL.
 4. Save two configurations, restart the daemon, then connect a paired client. Both configurations and the active model are restored. Saving the second while the first is current leaves the first current until **Set as current** is used.
