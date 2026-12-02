@@ -32,7 +32,7 @@ For Rust implementation, porting, and review, use [rust-best-practices](../.agen
 
 ## Stack and verification
 
-- The root Cargo workspace contains the standalone Agent Daemon, the Tauri native crate, and the shared logging crate. All three use the root lockfile and toolchain. The daemon integration tests use temporary Daemon Homes and scripted providers. [Workspace manifest](../Cargo.toml) · [Agent Daemon guide](../apps/agent-daemon/README.md#checks)
+- The root Cargo workspace contains the standalone Agent Daemon, the Tauri native crate, and the shared logging and daemon-instance crates. All members share the root lockfile, toolchain, `[workspace.dependencies]`, and `[profile.*]` configuration. Intermediate build artifacts are shared across git worktrees via [Cargo config](../.cargo/config.toml) (`{cargo-cache-home}/build/metheus`, overridable with `CARGO_BUILD_BUILD_DIR`), while final binaries remain in each worktree's `target/`. Development and test builds emit `line-tables-only` debug info for workspace crates and omit DWARF for third-party dependencies so `cargo build` and `cargo test` share compiled dependencies without multi-gigabyte artifacts; use `--profile dev-debug` when attaching an interactive debugger. The daemon integration tests use temporary Daemon Homes and scripted providers. [Workspace manifest](../Cargo.toml) · [Agent Daemon guide](../apps/agent-daemon/README.md#checks)
 - mise pins the development tools. Desktop frontend, site, and release tooling use their own Bun manifests and lockfiles. [mise configuration](../mise.toml)
 
 Run these commands from the repository root. With mise activated in your shell, run Cargo and Bun directly. Otherwise prefix them with `mise exec --`.
@@ -42,6 +42,9 @@ Run these commands from the repository root. With mise activated in your shell, 
 | `mise install` | Install the pinned Rust and Bun versions |
 | `cargo test --workspace --locked` | Test the native workspace |
 | `cargo test -p metheus-agent-daemon --locked --test conversation` | Run the daemon protocol suite |
+| `mise run test-daemon-unit` | Run Agent Daemon unit tests only |
+| `mise run test-daemon-fast` | Run Agent Daemon tests without compiling the local Recall ML stack |
+| `mise run check-rust` | Check workspace Clippy lints across default, all-feature, and no-default-feature targets |
 | `bun --cwd=apps/metheus install --frozen-lockfile` | Install the desktop's locked dependencies |
 | `mise run daemon` | Build and start the standalone Agent Daemon |
 | `mise run dev` | Open the native Tauri development window |

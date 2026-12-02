@@ -169,7 +169,7 @@ impl OAuthFixture {
     }
 
     async fn stop_daemon(&self, mut daemon: Daemon) {
-        daemon.child.kill().await.expect("stop Agent Daemon");
+        daemon.child.kill().expect("stop Agent Daemon");
         let stdout = daemon.stdout.await.unwrap();
         let stderr = daemon.stderr.await.unwrap();
         assert!(String::from_utf8_lossy(&stderr).contains("Agent Daemon startup"));
@@ -238,7 +238,7 @@ fn fields(query: &str) -> Fields {
         .collect()
 }
 
-async fn authorize(State(issuer): State<Issuer>, OriginalUri(uri): OriginalUri) -> FixtureResponse {
+async fn authorize(State(issuer): State<Issuer>, uri: Uri) -> FixtureResponse {
     let query = fields(uri.query().expect("OAuth authorization parameters"));
     assert_eq!(query["client_id"], CLIENT_ID);
     assert_eq!(query["response_type"], "code");
@@ -550,7 +550,9 @@ async fn new_message(settings: &Settings<'_>, bot: &str) -> ReplyStream {
 #[tokio::test]
 async fn loopback_grant_survives_restart_and_drives_a_conversation() {
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
     let fixture = OAuthFixture::start(Protocol::Modern).await;
     fixture.config(&db, None);
     let mut provider = Provider::start().await;
@@ -692,7 +694,9 @@ async fn loopback_grant_survives_restart_and_drives_a_conversation() {
 #[tokio::test]
 async fn relay_accepts_only_the_originating_device_and_rejects_replay() {
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
     let fixture = OAuthFixture::start(Protocol::Legacy).await;
     fixture.config(&db, None);
     let provider = Provider::start().await;
@@ -718,7 +722,7 @@ async fn relay_accepts_only_the_originating_device_and_rejects_replay() {
     let (captured, mut query) = mpsc::channel(1);
     let relay = Router::new().route(
         CALLBACK,
-        get(move |OriginalUri(uri): OriginalUri| async move {
+        get(move |uri: Uri| async move {
             captured
                 .send(
                     uri.query()
@@ -773,7 +777,9 @@ async fn relay_accepts_only_the_originating_device_and_rejects_replay() {
 #[tokio::test]
 async fn https_callback_checks_issuer_and_preserves_the_original_identity() {
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
     let fixture = OAuthFixture::start(Protocol::Modern).await;
     fixture.config(&db, Some(HTTPS_CALLBACK));
     let provider = Provider::start().await;
@@ -901,7 +907,9 @@ async fn https_callback_checks_issuer_and_preserves_the_original_identity() {
 #[tokio::test]
 async fn concurrent_discovery_rotates_the_refresh_token_once_and_persists_it() {
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
     let fixture = OAuthFixture::start(Protocol::Modern).await;
     fixture.config(&db, None);
     fixture.issuer.state().lifetime = Duration::from_secs(5);

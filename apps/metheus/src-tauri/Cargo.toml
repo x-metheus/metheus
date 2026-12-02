@@ -14,28 +14,28 @@ tauri-plugin-deep-link = "=2.6.3"
 tauri-plugin-dialog = "=2.8.4"
 tauri-plugin-notification = "=2.8.1"
 tauri-plugin-opener = "=2.7.2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-url = "2"
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 dirs = "7"
-base64 = "0.23"
+base64.workspace = true
 metheus-daemon-instance.workspace = true
-reqwest = { version = "0.13", default-features = false, features = ["json"] }
-rig-core = { version = "=0.47.1", default-features = false }
+reqwest = { workspace = true, features = ["json"] }
+rig-core.workspace = true
 rig-tools = "=0.47.1"
 metheus-logging.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rustls-native-certs = "0.8"
-tokio = { version = "1", features = ["macros", "net", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "net", "sync", "time"] }
 tracing.workspace = true
-uuid = { version = "1", features = ["serde", "v4"] }
+uuid.workspace = true
 
 [dev-dependencies]
 metheus-daemon-instance = { workspace = true, features = ["test-util"] }
-tempfile = "3"
+tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "=3.6.3", features = ["sync-secret-service", "crypto-rust", "vendored"] }
@@ -55,3 +55,6 @@ tauri-plugin-updater = { version = "=2.14.1", default-features = false, features
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
+
+[lints]
+workspace = true

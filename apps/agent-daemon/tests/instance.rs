@@ -1,16 +1,31 @@
 use std::fs;
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
 const DEADLINE: Duration = Duration::from_secs(10);
+
+struct ChildGuard(Child);
+
+impl ChildGuard {
+    fn kill(&mut self) -> io::Result<()> {
+        let _ = self.0.kill();
+        self.0.wait().map(drop)
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
 
 fn daemon(profile: &Path) -> Command {
     configure_daemon_command(
@@ -21,7 +36,6 @@ fn daemon(profile: &Path) -> Command {
 
 fn configure_daemon_command(mut command: Command, profile: &Path) -> Command {
     command
-        .kill_on_drop(true)
         .current_dir(profile)
         .env("HOME", profile)
         .env("USERPROFILE", profile)
@@ -43,14 +57,22 @@ fn configured_home(profile: &Path) -> PathBuf {
     home
 }
 
-async fn listening(mut command: Command) -> (Child, String) {
-    let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-    let mut line = String::new();
-    timeout(DEADLINE, stdout.read_line(&mut line))
-        .await
-        .expect("daemon startup deadline")
-        .unwrap();
+async fn listening(mut command: Command) -> (ChildGuard, String) {
+    let mut child = ChildGuard(command.stdout(Stdio::piped()).spawn().unwrap());
+    let stdout = child.0.stdout.take().unwrap();
+    let line = timeout(
+        DEADLINE,
+        tokio::task::spawn_blocking(move || {
+            let mut stdout = BufReader::new(stdout);
+            let mut line = String::new();
+            stdout.read_line(&mut line)?;
+            Ok::<_, io::Error>(line)
+        }),
+    )
+    .await
+    .expect("daemon startup deadline")
+    .unwrap()
+    .unwrap();
     let endpoint = line
         .trim_end()
         .strip_prefix("LISTENING ")
@@ -60,10 +82,14 @@ async fn listening(mut command: Command) -> (Child, String) {
 }
 
 async fn failed(mut command: Command, diagnostic: &str) {
-    let output = timeout(DEADLINE, command.output())
-        .await
-        .expect("daemon should exit before listening")
-        .unwrap();
+    let output = timeout(
+        DEADLINE,
+        tokio::task::spawn_blocking(move || command.output()),
+    )
+    .await
+    .expect("daemon should exit before listening")
+    .unwrap()
+    .unwrap();
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -116,7 +142,7 @@ async fn ordinary_start_bootstraps_a_flat_daemon_home() {
         assert!(!home.join(name).exists(), "unexpected {name}");
     }
     assert!(!unused.exists());
-    child.kill().await.unwrap();
+    child.kill().unwrap();
 
     let truncated = &token[..token.len() - 1];
     let token_file = home.join("settings-token");
@@ -177,7 +203,7 @@ async fn the_startup_lock_survives_until_exit_and_restart_preserves_state() {
         .json()
         .await
         .unwrap();
-    first.kill().await.unwrap();
+    first.kill().unwrap();
 
     let mut restart = daemon(profile.path());
     restart.current_dir(&other_cwd);
@@ -218,7 +244,7 @@ async fn the_startup_lock_survives_until_exit_and_restart_preserves_state() {
         .await
         .unwrap();
     assert_eq!(bots[0]["id"], bot["id"]);
-    restarted.kill().await.unwrap();
+    restarted.kill().unwrap();
 }
 
 #[cfg(unix)]
@@ -244,14 +270,14 @@ async fn restrictive_umask_does_not_prevent_daemon_restart() {
     let first_lock = fs::metadata(&lock).unwrap();
     assert_eq!(first_lock.permissions().mode() & 0o777, 0o600);
     failed(launch(), "daemon_already_running").await;
-    child.kill().await.unwrap();
+    child.kill().unwrap();
 
     fs::set_permissions(&lock, fs::Permissions::from_mode(0o000)).unwrap();
     let (mut restarted, _) = listening(launch()).await;
     let repaired_lock = fs::metadata(&lock).unwrap();
     assert_eq!(repaired_lock.permissions().mode() & 0o777, 0o600);
     assert_eq!(repaired_lock.ino(), first_lock.ino());
-    restarted.kill().await.unwrap();
+    restarted.kill().unwrap();
 }
 
 #[cfg(unix)]
@@ -386,7 +412,7 @@ async fn accepts_only_the_default_relative_workspace() {
     .unwrap();
     let (mut child, _) = listening(daemon(profile.path())).await;
     assert!(home.join("workspace").is_dir());
-    child.kill().await.unwrap();
+    child.kill().unwrap();
 }
 
 #[tokio::test]
@@ -430,7 +456,7 @@ async fn external_workspace_must_be_an_existing_disjoint_directory() {
     fs::remove_file(&external).unwrap();
     fs::create_dir(&external).unwrap();
     let (mut child, _) = listening(daemon(profile.path())).await;
-    child.kill().await.unwrap();
+    child.kill().unwrap();
 }
 
 #[cfg(unix)]
@@ -478,5 +504,5 @@ async fn sqlite_wal_sidecars_inherit_private_database_permissions() {
             "{name}"
         );
     }
-    child.kill().await.unwrap();
+    child.kill().unwrap();
 }

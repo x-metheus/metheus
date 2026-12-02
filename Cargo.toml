@@ -6,6 +6,37 @@ resolver = "3"
 rust-version = "1.97.1"
 
 [workspace.dependencies]
+base64 = "0.23"
 metheus-daemon-instance = { path = "crates/daemon-instance" }
 metheus-logging = { path = "crates/logging" }
-tracing = "0.1"
+reqwest = { version = "0.13", default-features = false }
+rig-core = { version = "=0.47.1", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", default-features = false }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+url = "2"
+uuid = { version = "1", features = ["serde", "v4"] }
+zeroize = "1"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[profile.dev]
+# Keep file:line backtraces for first-party code without emitting full DWARF.
+# [profile.test] inherits these settings so build and test share compiled deps.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+# Skip DWARF generation for third-party crates (major target/ size and link-time win).
+debug = false
+
+[profile.dev-debug]
+# Opt-in full debuginfo profile for interactive gdb/lldb debugging sessions.
+inherits = "dev"
+debug = "full"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

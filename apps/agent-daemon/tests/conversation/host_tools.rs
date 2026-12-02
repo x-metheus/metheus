@@ -5,8 +5,8 @@ use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
 
 use super::{
-    Daemon, Provider, ProviderCall, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply, http_client,
-    daemon_home, provision_settings, put_settings, settings_command, unauthenticated_client,
+    Daemon, Provider, ProviderCall, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply, daemon_home,
+    http_client, provision_settings, put_settings, settings_command, unauthenticated_client,
 };
 
 const TOOLS: [&str; 4] = ["read", "edit", "write", "shell"];
@@ -21,7 +21,11 @@ pub(super) async fn start(directory: &Path, provider: &Provider) -> (Daemon, Pat
     start_for_model(directory, provider, super::MODEL).await
 }
 
-pub(super) async fn start_for_model(directory: &Path, provider: &Provider, model: &str) -> (Daemon, PathBuf) {
+pub(super) async fn start_for_model(
+    directory: &Path,
+    provider: &Provider,
+    model: &str,
+) -> (Daemon, PathBuf) {
     let (daemon, work) = start_automatic(directory, provider, model).await;
     set_permissions(
         &daemon,
@@ -427,7 +431,9 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
     daemon.stop().await;
 
     let daemon = Daemon::launch(settings_command(
-        &directory.path().join("conversation/.metheus/metheus.sqlite3"),
+        &directory
+            .path()
+            .join("conversation/.metheus/metheus.sqlite3"),
         &provider,
     ))
     .await;
@@ -525,7 +531,9 @@ async fn pending_approval_expires_after_restart() {
     let cursor = events.cursor.unwrap();
     daemon.stop().await;
 
-    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
     let daemon = Daemon::launch(settings_command(&db, &provider)).await;
     let mut events = daemon.events(&client, id, cursor).await;
     let stale = approval(&mut events).await;
@@ -614,7 +622,9 @@ async fn tool_retry_replays_only_the_confirmed_call_after_daemon_restart() {
         fs::write(work.join(name), "old").unwrap();
     }
     fs::write(work.join("sibling.txt"), "keep me").unwrap();
-    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
     let command = settings_command(&db, &provider);
     // A direct retry is independent of the provider configuration and never starts a chat Turn.
     let daemon = Daemon::launch(command).await;
@@ -779,7 +789,9 @@ async fn host_tools_require_bearer_on_all_conversation_routes() {
 #[tokio::test]
 async fn host_tools_refuse_startup_with_a_corrupt_operator_token() {
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
     let provider = Provider::start().await;
     let mut command = Daemon::command(&db, &provider);
     let root = daemon_home(&db);
@@ -789,10 +801,14 @@ async fn host_tools_refuse_startup_with_a_corrupt_operator_token() {
     )
     .unwrap();
     fs::write(root.join("settings-token"), []).unwrap();
-    let output = tokio::time::timeout(super::DEADLINE, command.output())
-        .await
-        .expect("daemon exits before listening")
-        .unwrap();
+    let output = tokio::time::timeout(
+        super::DEADLINE,
+        tokio::task::spawn_blocking(move || command.output()),
+    )
+    .await
+    .expect("daemon exits before listening")
+    .unwrap()
+    .unwrap();
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("settings_token_invalid"));

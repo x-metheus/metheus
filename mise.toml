@@ -11,3 +11,15 @@ run = "cargo run --locked -p metheus-agent-daemon --"
 description = "Open the Tauri development window"
 dir = "apps/metheus"
 run = "bun run tauri dev"
+
+[tasks.test-daemon-unit]
+description = "Run Agent Daemon unit tests without compiling integration test binaries"
+run = "cargo test --locked -p metheus-agent-daemon --bins"
+
+[tasks.test-daemon-fast]
+description = "Run Agent Daemon unit and integration tests without the local Recall ML engine"
+run = "cargo test --locked -p metheus-agent-daemon --no-default-features"
+
+[tasks.check-rust]
+description = "Run workspace Clippy across default and daemon all-feature targets"
+run = "cargo clippy --workspace --locked --all-targets -- -D warnings && cargo clippy --locked -p metheus-agent-daemon -p metheus-daemon-instance -p metheus-logging --all-targets --all-features -- -D warnings && cargo clippy --locked -p metheus-agent-daemon --all-targets --no-default-features -- -D warnings"

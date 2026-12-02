@@ -586,4 +586,6 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked
 ```
 
+The `recall` Cargo feature is enabled by default and compiles the local ONNX/FastEmbed inference engine. For faster local iteration on non-Recall changes, pass `--no-default-features` (for example, `cargo test --locked --no-default-features`), which still runs asset-verification and all non-ignored unit and integration tests.
+
 Integration tests launch the actual daemon binary with temporary Daemon Homes and scripted loopback OpenAI Chat Completions, Anthropic Messages, and custom OpenAI Responses endpoints. The tests use fixture credentials. Run `cargo test --locked --test conversation provider_settings` for the custom Provider Settings scenarios.

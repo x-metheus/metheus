@@ -1,14 +1,20 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use bevy_tasks::AsyncComputeTaskPool;
+#[cfg(feature = "recall")]
 use fastembed::{Pooling, QuantizationMode, TokenizerFiles, UserDefinedEmbeddingModel};
+#[cfg(feature = "recall")]
 use ort::environment::GlobalThreadPoolOptions;
+#[cfg(feature = "recall")]
 use rayon::{ThreadPool, ThreadPoolBuilder};
+#[cfg(feature = "recall")]
 use rig_core::DynModel;
+#[cfg(feature = "recall")]
 use rig_core::operation::Embedding;
 use rig_core::tool::{ToolErrorKind, ToolExecutionError, ToolOutput, ToolResult};
+#[cfg(feature = "recall")]
 use rig_fastembed::{Fastembed, FastembedModel};
 use rig_harness::prelude::{
     App, AppToolsExt, CallOf, Commands, On, Query, Res, Resource, Running, Scope, TokioRuntime,
@@ -339,11 +345,13 @@ pub(crate) fn identifiers(text: &str) -> impl Iterator<Item = &str> {
         .filter(|token| token.len() >= 3 && token.bytes().any(|byte| byte.is_ascii_digit()))
 }
 
+#[cfg(feature = "recall")]
 struct Encoder {
     model: DynModel<Embedding>,
     tokenizers: ThreadPool,
 }
 
+#[cfg(feature = "recall")]
 impl Encoder {
     fn embed(&self, prefix: &str, text: &str) -> Result<[f32; DIMENSIONS]> {
         let input = format!("{prefix}{text}");
@@ -351,7 +359,7 @@ impl Encoder {
         let result = self.tokenizers.install(|| {
             futures::executor::block_on(self.model.embed_text(&input)).map_err(anyhow::Error::new)
         })?;
-        ensure!(
+        anyhow::ensure!(
             result.vec.len() == DIMENSIONS,
             "unexpected Recall vector width"
         );
@@ -359,11 +367,21 @@ impl Encoder {
         for (value, input) in vector.iter_mut().zip(result.vec) {
             *value = input as f32;
         }
-        ensure!(
+        anyhow::ensure!(
             vector.iter().all(|value| value.is_finite()),
             "non-finite Recall vector"
         );
         Ok(vector)
+    }
+}
+
+#[cfg(not(feature = "recall"))]
+enum Encoder {}
+
+#[cfg(not(feature = "recall"))]
+impl Encoder {
+    fn embed(&self, _prefix: &str, _text: &str) -> Result<[f32; DIMENSIONS]> {
+        match *self {}
     }
 }
 
@@ -395,6 +413,7 @@ async fn ensure_model(directory: PathBuf, download: bool) -> Result<Encoder, Una
     .unwrap_or(Err(Unavailable::InitializationFailed))
 }
 
+#[cfg(feature = "recall")]
 fn load_model(directory: &Path) -> Result<Encoder, Unavailable> {
     let onnx = recall_assets::ONNX.read(directory)?;
     let tokenizer = TokenizerFiles {
@@ -433,4 +452,14 @@ fn load_model(directory: &Path) -> Result<Encoder, Unavailable> {
         .embed("query: ", "Recall model check")
         .map_err(|_| Unavailable::InitializationFailed)?;
     Ok(encoder)
+}
+
+#[cfg(not(feature = "recall"))]
+fn load_model(directory: &Path) -> Result<Encoder, Unavailable> {
+    let _ = recall_assets::ONNX.read(directory)?;
+    let _ = recall_assets::TOKENIZER.read(directory)?;
+    let _ = recall_assets::CONFIG.read(directory)?;
+    let _ = recall_assets::SPECIAL_TOKENS.read(directory)?;
+    let _ = recall_assets::TOKENIZER_CONFIG.read(directory)?;
+    Err(Unavailable::InitializationFailed)
 }

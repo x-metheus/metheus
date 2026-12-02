@@ -3,11 +3,12 @@ mod attachments;
 #[path = "duties/scenarios.rs"]
 mod duties;
 
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use axum::extract::{OriginalUri, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::sse::Event;
 use axum::response::{IntoResponse, Response as FixtureResponse, Sse};
@@ -15,9 +16,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use reqwest::{Client, Response};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::net::TcpListener;
-use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
@@ -61,8 +60,24 @@ mod work_control;
 const DEADLINE: Duration = Duration::from_secs(15);
 const MODEL: &str = "scripted-model";
 
+struct ManagedChild(Child);
+
+impl ManagedChild {
+    fn kill(&mut self) -> io::Result<()> {
+        let _ = self.0.kill();
+        self.0.wait().map(drop)
+    }
+}
+
+impl Drop for ManagedChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 struct Daemon {
-    child: Child,
+    child: ManagedChild,
     url: String,
     stdout: JoinHandle<Vec<u8>>,
     stderr: JoinHandle<Vec<u8>>,
@@ -90,8 +105,7 @@ impl Daemon {
             .env("TMPDIR", profile)
             .env("TMP", profile)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .stderr(Stdio::piped());
         command
     }
 
@@ -104,22 +118,27 @@ impl Daemon {
     }
 
     async fn launch(mut command: Command) -> Self {
-        let mut child = command.spawn().expect("start Agent Daemon binary");
-        let mut stderr = child.stderr.take().expect("daemon stderr is piped");
-        let stderr = tokio::spawn(async move {
+        let mut child = ManagedChild(command.spawn().expect("start Agent Daemon binary"));
+        let mut stderr = child.0.stderr.take().expect("daemon stderr is piped");
+        let stderr = tokio::task::spawn_blocking(move || {
             let mut logs = Vec::new();
-            stderr
-                .read_to_end(&mut logs)
-                .await
-                .expect("read daemon stderr");
+            stderr.read_to_end(&mut logs).expect("read daemon stderr");
             logs
         });
-        let mut stdout = BufReader::new(child.stdout.take().expect("daemon stdout is piped"));
-        let mut line = String::new();
-        let received = timeout(DEADLINE, stdout.read_line(&mut line))
-            .await
-            .expect("daemon startup timed out")
-            .expect("read daemon startup line");
+        let stdout = child.0.stdout.take().expect("daemon stdout is piped");
+        let (received, line, mut stdout) = timeout(
+            DEADLINE,
+            tokio::task::spawn_blocking(move || {
+                let mut reader = BufReader::new(stdout);
+                let mut line = String::new();
+                let received = reader.read_line(&mut line)?;
+                Ok::<_, io::Error>((received, line, reader))
+            }),
+        )
+        .await
+        .expect("daemon startup timed out")
+        .expect("daemon startup reader task")
+        .expect("read daemon startup line");
         if received == 0 {
             let logs = stderr.await.expect("collect daemon stderr");
             assert_secret_free(&logs);
@@ -134,12 +153,9 @@ impl Daemon {
             .strip_prefix("LISTENING ")
             .expect("daemon reported a bound address")
             .to_owned();
-        let stdout = tokio::spawn(async move {
+        let stdout = tokio::task::spawn_blocking(move || {
             let mut logs = Vec::new();
-            stdout
-                .read_to_end(&mut logs)
-                .await
-                .expect("read daemon stdout");
+            stdout.read_to_end(&mut logs).expect("read daemon stdout");
             logs
         });
         Self {
@@ -151,7 +167,7 @@ impl Daemon {
     }
 
     async fn stop(mut self) {
-        self.child.kill().await.expect("stop daemon process");
+        self.child.kill().expect("stop daemon process");
         assert_secret_free(&self.stdout.await.expect("collect daemon stdout"));
         assert_secret_free(&self.stderr.await.expect("collect daemon stderr"));
     }
@@ -232,9 +248,7 @@ impl ProviderCall {
             }
             &message["content"][0]["text"]
         };
-        system
-            .as_str()
-            .is_some_and(|text| text.starts_with(prefix))
+        system.as_str().is_some_and(|text| text.starts_with(prefix))
     }
 
     fn assert_request(&self, path: &str, model: &str, key: &str) {
@@ -415,7 +429,7 @@ impl Drop for Provider {
 
 async fn completion(
     State((calls, observers)): State<(mpsc::Sender<ProviderCall>, ObserverReplies)>,
-    uri: OriginalUri,
+    uri: Uri,
     headers: HeaderMap,
     body: Json<Value>,
 ) -> FixtureResponse {
@@ -438,7 +452,7 @@ async fn captured_completion(
         observers,
         capture,
     }): State<ProviderState>,
-    OriginalUri(uri): OriginalUri,
+    uri: Uri,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> FixtureResponse {
@@ -460,7 +474,9 @@ async fn captured_completion(
     if let Some(capture) = capture {
         capture.record(&call);
     }
-    if matches!(observers, ObserverReplies::Automatic) && (call.is_observation() || call.is_reflection()) {
+    if matches!(observers, ObserverReplies::Automatic)
+        && (call.is_observation() || call.is_reflection())
+    {
         if !rejected {
             let summary = "Fixture summary of older Conversation messages.";
             if call.uri.path() == MESSAGES_PATH {
@@ -546,7 +562,11 @@ fn http_client() -> Client {
         reqwest::header::HeaderValue::from_str(&format!("Bearer {SETTINGS_TOKEN}")).unwrap();
     token.set_sensitive(true);
     http_client_builder()
-        .default_headers([(reqwest::header::AUTHORIZATION, token)].into_iter().collect())
+        .default_headers(
+            [(reqwest::header::AUTHORIZATION, token)]
+                .into_iter()
+                .collect(),
+        )
         .build()
         .unwrap()
 }
@@ -875,7 +895,9 @@ async fn recall_returns_original_messages_from_the_calling_bot_after_restart() {
 async fn a_bot_streams_replies_and_keeps_one_conversation_across_restart() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
     let client = http_client();
     provision_settings(&db);
     let daemon = Daemon::launch({
@@ -1023,7 +1045,9 @@ async fn independent_subagents_report_to_the_same_conversation_after_a_new_reque
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
     provision_settings(&db);
     let daemon = Daemon::launch(settings_command(&db, &provider)).await;
     put_settings(
@@ -1187,7 +1211,13 @@ async fn an_incomplete_provider_reply_never_commits() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let daemon = Daemon::start(&directory.path().join("conversation/.metheus/metheus.sqlite3"), &provider).await;
+    let daemon = Daemon::start(
+        &directory
+            .path()
+            .join("conversation/.metheus/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Say hello.").await);

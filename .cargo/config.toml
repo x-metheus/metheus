@@ -1,0 +1,6 @@
+[build]
+# Share intermediate build artifacts (deps/, build/, incremental/, .fingerprint/)
+# across git worktrees while keeping final binaries in each worktree's target/.
+# Resolves inside CARGO_HOME so isolated release lanes remain isolated, and can
+# be overridden per shell with CARGO_BUILD_BUILD_DIR.
+build-dir = "{cargo-cache-home}/build/metheus"

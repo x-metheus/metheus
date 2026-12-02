@@ -3,13 +3,14 @@ use std::convert::Infallible;
 use super::scheduled_tasks::{DISCOVER_TOOL, TOOL, tool_definition};
 use super::{
     BOOTSTRAP_KEY, Daemon, MODEL, OPENAI_KEY, ObserverReplies, Provider, ProviderCall,
-    REJECTED_API_KEY, REPLACEMENT_KEY, ReplyStream, SETTINGS_TOKEN, completion, http_client,
-    daemon_home, provision_settings, put_settings, settings, settings_command, settings_json, unauthenticated_client,
+    REJECTED_API_KEY, REPLACEMENT_KEY, ReplyStream, SETTINGS_TOKEN, completion, daemon_home,
+    http_client, provision_settings, put_settings, settings, settings_command, settings_json,
+    unauthenticated_client,
 };
 use axum::body::{Body, Bytes};
-use axum::extract::{OriginalUri, State};
+use axum::extract::State;
 use axum::http::header::{AUTHORIZATION, LOCATION};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -102,7 +103,7 @@ impl Upstream {
 
 async fn list_models(
     State(models): State<mpsc::Sender<ModelsCall>>,
-    OriginalUri(uri): OriginalUri,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Response {
     let (reply, response) = oneshot::channel();
@@ -128,11 +129,7 @@ fn assert_auth(headers: &HeaderMap, key: Option<&str>) {
     }
 }
 
-async fn responses_failure(
-    OriginalUri(uri): OriginalUri,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Response {
+async fn responses_failure(uri: Uri, headers: HeaderMap, Json(body): Json<Value>) -> Response {
     assert_auth(&headers, Some(OPENAI_KEY));
     assert_eq!(body["model"], MODEL);
     assert_eq!(body["stream"], true);

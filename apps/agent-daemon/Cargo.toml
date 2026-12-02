@@ -5,10 +5,20 @@ edition = "2024"
 rust-version.workspace = true
 publish = false
 
+[features]
+default = ["recall"]
+recall = [
+    "dep:fastembed",
+    "dep:ort",
+    "dep:rayon",
+    "dep:rig-fastembed",
+    "futures/executor",
+]
+
 [dependencies]
 anyhow = "1"
-axum = "0.8"
-base64 = "0.23"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+base64.workspace = true
 bevy_ecs = { version = "=0.20.1", default-features = false }
 bevy_log = "=0.20.1"
 bevy_tasks = { version = "=0.20.1", default-features = false }
@@ -18,42 +28,43 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 chrono-tz = "0.10"
 ego-tree = "0.11"
 encoding_rs = "0.8"
-fastembed = { version = "=4.9.1", default-features = false }
-futures = "0.3"
+fastembed = { version = "=4.9.1", default-features = false, optional = true }
+futures = { version = "0.3", default-features = false, features = ["std"] }
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+metheus-daemon-instance.workspace = true
+metheus-logging.workspace = true
 mime = "0.3"
 oauth2 = { version = "5", default-features = false }
-ort = { version = "=2.0.0-rc.9", default-features = false }
-rayon = "1"
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
+ort = { version = "=2.0.0-rc.9", default-features = false, optional = true }
+rayon = { version = "1", optional = true }
+reqwest = { workspace = true, features = ["json", "rustls"] }
 rig-basics = { version = "=0.47.1", default-features = false }
-rig-core = { version = "=0.47.1", default-features = false, features = ["reqwest", "rustls"] }
+rig-core = { workspace = true, features = ["reqwest", "rustls"] }
 rig-ecs = "=0.47.1"
-rig-fastembed = { version = "=0.47.1", default-features = false, features = ["ort-download-binaries"] }
+rig-fastembed = { version = "=0.47.1", default-features = false, features = ["ort-download-binaries"], optional = true }
 rig-harness = "=0.47.1"
 rig-reqwest = "=0.47.1"
 ring = "0.17"
 rmcp = { version = "=3.12.0", default-features = false, features = ["auth", "client", "transport-streamable-http-client-reqwest"] }
-metheus-daemon-instance.workspace = true
-metheus-logging.workspace = true
 rusqlite = { version = "0.32.1", features = ["bundled"] }
 schemars = "1"
 scraper = { version = "0.27", default-features = false }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-subtle = "2"
-tempfile = "3"
-tokio = { version = "1", features = ["fs", "io-util", "rt-multi-thread", "net", "sync", "time"] }
-tokio-stream = "0.1"
+serde.workspace = true
+serde_json.workspace = true
+subtle = { version = "2", default-features = false }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-stream = { version = "0.1", default-features = false }
 tracing.workspace = true
-url = { version = "2", features = ["serde"] }
-uuid = { version = "1", features = ["serde", "v4"] }
-zeroize = "1"
+url.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc = { version = "0.2", default-features = false }
 
 [dev-dependencies]
 metheus-daemon-instance = { workspace = true, features = ["test-util"] }
-reqwest = { version = "0.13", default-features = false, features = ["json", "stream"] }
-tokio = { version = "1", features = ["io-util", "macros", "process", "time"] }
+
+[lints]
+workspace = true

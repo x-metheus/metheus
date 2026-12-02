@@ -5,12 +5,12 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::{OriginalUri, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use futures::TryStreamExt;
+use futures::stream;
 use reqwest::Client;
 use rig_core::conversation::short_id;
 use serde_json::Value;
@@ -196,7 +196,7 @@ fn asked_north(message: &Value) -> bool {
 
 async fn route(
     State(gateway): State<Arc<Gateway>>,
-    uri: OriginalUri,
+    uri: Uri,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
@@ -245,11 +245,14 @@ async fn route(
     {
         Ok(response) if response.status().is_success() => (
             [("content-type", "text/event-stream")],
-            Body::from_stream(
-                response
-                    .bytes_stream()
-                    .map_err(|_| std::io::Error::other("model stream failed")),
-            ),
+            Body::from_stream(stream::unfold(Some(response), |state| async move {
+                let mut response = state?;
+                match response.chunk().await {
+                    Ok(Some(chunk)) => Some((Ok(chunk), Some(response))),
+                    Ok(None) => None,
+                    Err(_) => Some((Err(std::io::Error::other("model stream failed")), None)),
+                }
+            })),
         )
             .into_response(),
         Ok(response) => {
@@ -320,7 +323,12 @@ async fn a_live_model_reports_only_the_corrected_label() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let mut provider = Provider { url, calls, server };
     let directory = tempfile::tempdir().unwrap();
-    let mut command = Daemon::command(&directory.path().join("conversation/.metheus/metheus.sqlite3"), &provider);
+    let mut command = Daemon::command(
+        &directory
+            .path()
+            .join("conversation/.metheus/metheus.sqlite3"),
+        &provider,
+    );
     command
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
         .env("METHEUS_AGENT_MODEL", model);
