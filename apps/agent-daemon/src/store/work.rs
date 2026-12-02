@@ -39,7 +39,7 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
          );
          CREATE TABLE IF NOT EXISTS desktop_work (
              message_id INTEGER PRIMARY KEY REFERENCES conversation_work(message_id) ON DELETE CASCADE,
-             sender BLOB
+             sender BLOB NOT NULL
          );
          CREATE TABLE IF NOT EXISTS conversation_delegations (
              id INTEGER PRIMARY KEY,
@@ -51,16 +51,7 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
          );
          CREATE INDEX IF NOT EXISTS conversation_delegations_by_work
              ON conversation_delegations(message_id);",
-    )?;
-    let has_sender = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('desktop_work') WHERE name = 'sender')",
-        [],
-        |row| row.get::<_, bool>(0),
-    )?;
-    if !has_sender {
-        db.execute("ALTER TABLE desktop_work ADD COLUMN sender BLOB", [])?;
-    }
-    Ok(())
+    )
 }
 
 fn status_event(
@@ -195,23 +186,26 @@ impl Store {
             )),
             super::History::Live => None,
         };
-        let (text, had_desktop, sender): (String, bool, Option<[u8; 16]>) = db.connection.query_row(
+        let (text, desktop) = db.connection.query_row(
             "SELECT m.text, d.message_id IS NOT NULL, d.sender
              FROM messages m JOIN conversation_work w ON w.message_id = m.id
              LEFT JOIN desktop_work d ON d.message_id = m.id
              WHERE m.bot_id = ?1 AND w.message_id = ?2 AND w.status = 'queued'",
             params![source.bot.as_bytes(), source.message_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| {
+                let desktop = row
+                    .get::<_, bool>(1)?
+                    .then(|| row.get(2).map(|id| DesktopSource(Uuid::from_bytes(id))))
+                    .transpose()?;
+                Ok((row.get(0)?, desktop))
+            },
         )?;
         Ok(Some(Admission::Accepted {
             history,
             message_id: source.message_id,
             text,
             attachments: attachments::for_message(&db.connection, source.message_id)?,
-            desktop: sender.map_or_else(
-                || had_desktop.then_some(DesktopSource::Legacy),
-                |id| Some(DesktopSource::Paired(Uuid::from_bytes(id))),
-            ),
+            desktop,
             model,
         }))
     }

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::{
     Daemon, Provider, ProviderCall, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply, http_client,
-    instance_root, provision_settings, put_settings, settings_command, unauthenticated_client,
+    daemon_home, provision_settings, put_settings, settings_command, unauthenticated_client,
 };
 
 const TOOLS: [&str; 4] = ["read", "edit", "write", "shell"];
@@ -35,18 +35,20 @@ pub(super) async fn start_for_model(directory: &Path, provider: &Provider, model
 
 async fn start_automatic(directory: &Path, provider: &Provider, model: &str) -> (Daemon, PathBuf) {
     let work = workspace(directory);
-    let db = directory.join("conversation/data/metheus.sqlite3");
+    let db = directory.join("conversation/.metheus/metheus.sqlite3");
     provision_settings(&db);
     let configured = serde_json::to_string(&work).unwrap();
     fs::write(
-        instance_root(&db).join("config.toml"),
+        daemon_home(&db).join("config.toml"),
         format!("listen_port = 0\nworkspace = {configured}\nhost_tools_enabled = true\n"),
     )
     .unwrap();
     let mut command = settings_command(&db, provider);
     command
         .env("METHEUS_AGENT_MODEL", model)
-        .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY);
+        .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY)
+        .env("BRAVE_API_KEY", "fixture-brave-key")
+        .env("TAVILY_API_KEY", "fixture-tavily-key");
     (Daemon::launch(command).await, work)
 }
 
@@ -425,7 +427,7 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
     daemon.stop().await;
 
     let daemon = Daemon::launch(settings_command(
-        &directory.path().join("conversation/data/metheus.sqlite3"),
+        &directory.path().join("conversation/.metheus/metheus.sqlite3"),
         &provider,
     ))
     .await;
@@ -523,7 +525,7 @@ async fn pending_approval_expires_after_restart() {
     let cursor = events.cursor.unwrap();
     daemon.stop().await;
 
-    let db = directory.path().join("conversation/data/metheus.sqlite3");
+    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
     let daemon = Daemon::launch(settings_command(&db, &provider)).await;
     let mut events = daemon.events(&client, id, cursor).await;
     let stale = approval(&mut events).await;
@@ -612,7 +614,7 @@ async fn tool_retry_replays_only_the_confirmed_call_after_daemon_restart() {
         fs::write(work.join(name), "old").unwrap();
     }
     fs::write(work.join("sibling.txt"), "keep me").unwrap();
-    let db = directory.path().join("conversation/data/metheus.sqlite3");
+    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
     let command = settings_command(&db, &provider);
     // A direct retry is independent of the provider configuration and never starts a chat Turn.
     let daemon = Daemon::launch(command).await;
@@ -775,25 +777,25 @@ async fn host_tools_require_bearer_on_all_conversation_routes() {
 }
 
 #[tokio::test]
-async fn host_tools_refuse_startup_without_a_provisioned_bearer() {
+async fn host_tools_refuse_startup_with_a_corrupt_operator_token() {
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("conversation/data/metheus.sqlite3");
+    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
     let provider = Provider::start().await;
     let mut command = Daemon::command(&db, &provider);
-    let root = instance_root(&db);
+    let root = daemon_home(&db);
     fs::write(
         root.join("config.toml"),
         "listen_port = 0\nhost_tools_enabled = true\n",
     )
     .unwrap();
-    fs::remove_file(root.join("secrets/settings-token")).unwrap();
+    fs::write(root.join("settings-token"), []).unwrap();
     let output = tokio::time::timeout(super::DEADLINE, command.output())
         .await
         .expect("daemon exits before listening")
         .unwrap();
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("settings_token_missing_or_invalid"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("settings_token_invalid"));
 }
 
 pub(super) async fn tool(call: ProviderCall, index: usize, name: &str, args: Value) {
@@ -810,9 +812,9 @@ pub(super) fn latest_result(call: &ProviderCall) -> &str {
 }
 
 #[cfg(unix)]
-const SHELL_COMMAND: &str = r#"test -z "${OPENAI_API_KEY+x}" || exit 29; cat result.txt; printf 'stderr-marker\n' >&2; exit 7"#;
+const SHELL_COMMAND: &str = r#"test -z "${OPENAI_API_KEY+x}${BRAVE_API_KEY+x}${TAVILY_API_KEY+x}" || exit 29; cat result.txt; printf 'stderr-marker\n' >&2; exit 7"#;
 #[cfg(windows)]
-const SHELL_COMMAND: &str = "if (Test-Path Env:OPENAI_API_KEY) { exit 29 }; Get-Content -Raw -LiteralPath 'result.txt'; [Console]::Error.WriteLine('stderr-marker'); exit 7";
+const SHELL_COMMAND: &str = "if ((Test-Path Env:OPENAI_API_KEY) -or (Test-Path Env:BRAVE_API_KEY) -or (Test-Path Env:TAVILY_API_KEY)) { exit 29 }; Get-Content -Raw -LiteralPath 'result.txt'; [Console]::Error.WriteLine('stderr-marker'); exit 7";
 #[cfg(unix)]
 const TIMEOUT_COMMAND: &str = "printf 'before-timeout\\n'; sleep 10";
 #[cfg(windows)]

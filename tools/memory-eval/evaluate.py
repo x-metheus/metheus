@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay Observational Memory workloads through disposable daemon instances."""
+"""Replay Observational Memory workloads with a disposable Daemon Home per sample."""
 
 import argparse
 from collections import Counter
@@ -30,10 +30,10 @@ MODEL_LIMITS = ("context_window", "max_input_tokens", "max_output_tokens")
 LOOPBACK_KEY = "memory-eval-loopback-key"
 COVERAGE = re.compile(r"Historical Conversation summary through committed message (\d+)(?: \(after (\d+)\))?")
 POLICY = {
-    "message_tokens": "OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS",
-    "reflection_tokens": "OMARCHY_AGENT_REFLECTION_OBSERVATION_TOKENS",
-    "batch_tokens": "OMARCHY_AGENT_OBSERVATION_BATCH_TOKENS",
-    "retain_tokens": "OMARCHY_AGENT_OBSERVATION_RETAIN_TOKENS",
+    "message_tokens": "METHEUS_AGENT_OBSERVATION_MESSAGE_TOKENS",
+    "reflection_tokens": "METHEUS_AGENT_REFLECTION_OBSERVATION_TOKENS",
+    "batch_tokens": "METHEUS_AGENT_OBSERVATION_BATCH_TOKENS",
+    "retain_tokens": "METHEUS_AGENT_OBSERVATION_RETAIN_TOKENS",
 }
 
 
@@ -349,25 +349,23 @@ def provider_url(provider):
 
 
 @contextmanager
-def daemon(cfg, workload, provider, root):
-    command = [str(cfg.daemon), "--instance-root", str(root)]
+def daemon(cfg, workload, provider, home):
     env = {name: os.environ[name] for name in ("PATH", "SystemRoot", "WINDIR", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
            if name in os.environ}
-    env["RUST_LOG"] = "metheus_agent_daemon::memory_eval=debug"
-    prefix = "OMARCHY_AGENT" if cfg.legacy_daemon_env else "METHEUS_AGENT"
+    env.update(HOME=str(home), USERPROFILE=str(home), RUST_LOG="metheus_agent_daemon::memory_eval=debug")
     if not workload.get("advertised_model_metadata"):
-        env.update(OPENAI_BASE_URL=provider_url(provider), OPENAI_API_KEY=LOOPBACK_KEY)
-        env[f"{prefix}_MODEL"] = workload["model"]
+        env["OPENAI_BASE_URL"] = provider_url(provider)
     if cfg.recall_model:
-        env[f"{prefix}_RECALL_MODEL_DIR"] = str(cfg.recall_model)
+        env["METHEUS_AGENT_RECALL_MODEL_DIR"] = str(cfg.recall_model)
     for argument, name in POLICY.items():
         if (value := getattr(cfg, argument)) is not None:
             env[name] = str(value)
-    subprocess.run(command + ["--init"], env=env, check=True, timeout=30, stdout=subprocess.DEVNULL)
-    (root / "config.toml").write_text(
-        f'layout_version = 1\nlisten_port = 0\nworkspace = "workspace"\nhost_tools_enabled = {str(bool(workload.get("tool_steps"))).lower()}\n'
-    )
-    with subprocess.Popen([*command, "--file-logs"], env=env, stdout=subprocess.PIPE, text=True) as process:
+    daemon_home = home / ".metheus"
+    daemon_home.mkdir(mode=0o700)
+    host_tools = str(bool(workload.get("tool_steps"))).lower()
+    config = f"listen_port = 0\nhost_tools_enabled = {host_tools}\n"
+    (daemon_home / "config.toml").write_text(config, encoding="utf-8")
+    with subprocess.Popen([str(cfg.daemon), "--file-logs"], env=env, stdout=subprocess.PIPE, text=True) as process:
         try:
             # Read the readiness line on a thread to enforce a startup timeout.
             ready = []
@@ -376,7 +374,10 @@ def daemon(cfg, workload, provider, root):
             reader.join(30)
             if not ready or not ready[0].startswith("LISTENING http://127.0.0.1:"):
                 raise RuntimeError("daemon failed to announce a loopback address within 30 seconds")
-            yield ready[0].split()[1], (root / "secrets/settings-token").read_text().strip()
+            key = (daemon_home / "settings-token").read_text(encoding="utf-8").strip()
+            base = ready[0].split()[1]
+            select_model(base, key, provider, workload, workload["model"])
+            yield base, key, daemon_home
         finally:
             process.terminate()
             try:
@@ -444,6 +445,14 @@ def activate_custom_provider(base, key, provider, model):
             raise RuntimeError(f"daemon did not activate the custom provider for {model}")
 
 
+def select_model(base, key, provider, workload, model):
+    if workload.get("advertised_model_metadata"):
+        activate_custom_provider(base, key, provider, model)
+    else:
+        with post(base + "/settings", {"provider": "openai", "model": model, "apiKey": LOOPBACK_KEY}, key, "PUT"):
+            pass
+
+
 def get_json(base, path, key):
     with HTTP.open(Request(base + path, headers={"Authorization": f"Bearer {key}"}), timeout=10) as response:
         return json.load(response)
@@ -492,10 +501,7 @@ def run_workload(cfg, workload, scenario, sample):
     before_switch = None
     try:
         with tempfile.TemporaryDirectory(prefix="metheus-memory-eval-") as directory:
-            root = Path(directory) / "daemon"
-            with daemon(cfg, workload, provider, root) as (base, key):
-                if metadata:
-                    activate_custom_provider(base, key, provider, workload["model"])
+            with daemon(cfg, workload, provider, Path(directory).resolve()) as (base, key, root):
                 if cfg.mode == "live":
                     deadline = time.monotonic() + 30
                     while get_json(base, "/recall/status", key)["status"] != "ready":
@@ -530,10 +536,7 @@ def run_workload(cfg, workload, scenario, sample):
                         model, budget = workload["switch_model"], workload["switch_input_budget"]
                         if metadata:
                             before_switch = memory_measurements(root)
-                            activate_custom_provider(base, key, provider, model)
-                        else:
-                            with post(base + "/settings", {"provider": "openai", "model": model, "apiKey": LOOPBACK_KEY}, key, "PUT"):
-                                pass
+                        select_model(base, key, provider, workload, model)
                     marker = f"{index:03d}"
                     user_marker = f"OMFIX-U-{marker}"
                     result = send_turn(base, bot, key, f"{user_marker} {prompt}")
@@ -706,7 +709,6 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run")
     run.add_argument("--daemon", type=Path, required=True)
-    run.add_argument("--legacy-daemon-env", action="store_true", help="use the original model and Recall environment names for historical daemon builds")
     run.add_argument("--revision", required=True)
     run.add_argument("--out", type=Path, required=True)
     run.add_argument("--fixtures", type=Path, default=FIXTURES)
@@ -750,6 +752,7 @@ def main():
             parser.error("live requires METHEUS_MEMORY_EVAL_OPENAI_API_KEY, an HTTPS METHEUS_MEMORY_EVAL_OPENAI_BASE_URL, and --recall-model")
         cfg.live_url = base.rstrip("/") + "/chat/completions"
         provider = cfg.live_url
+    if cfg.recall_model:
         cfg.recall_model = cfg.recall_model.resolve(strict=True)
     cfg.prices = json.loads(cfg.prices.read_text()) if cfg.prices else None
     fixtures = cfg.fixtures.read_bytes()
@@ -790,7 +793,7 @@ def main():
               "python": platform.python_version(), "platform": platform.platform(),
               "fixture_sha256": hashlib.sha256(fixtures).hexdigest(),
               "samples": cfg.samples, "cache_condition": cfg.cache_condition, "workloads": workloads,
-              "prices": cfg.prices, "legacy_daemon_env": cfg.legacy_daemon_env,
+              "prices": cfg.prices,
               "requested_thresholds": {name: getattr(cfg, name) for name in POLICY}, "runs": []}
     with cfg.out.open("x", encoding="utf-8") as output:
         for workload in workloads:

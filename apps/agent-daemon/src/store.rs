@@ -10,6 +10,7 @@ mod observations;
 mod recall_index;
 pub(crate) mod scheduled_tasks;
 mod tools;
+pub(crate) mod web_search;
 pub(crate) mod work;
 
 pub(crate) use conversation_sync::SharedMessage;
@@ -139,11 +140,6 @@ impl Store {
                      text TEXT NOT NULL
                  );
                  CREATE INDEX IF NOT EXISTS messages_by_bot ON messages(bot_id, id);
-                 CREATE TABLE IF NOT EXISTS observations (
-                     bot_id BLOB PRIMARY KEY NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-                     through INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-                     summary TEXT NOT NULL
-                 );
                  CREATE TABLE IF NOT EXISTS recall_vectors (
                      message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
                      revision TEXT NOT NULL,
@@ -153,8 +149,7 @@ impl Store {
                      one INTEGER PRIMARY KEY CHECK (one = 1),
                      high_water INTEGER NOT NULL
                  );
-                 INSERT OR IGNORE INTO message_order
-                     SELECT 1, coalesce(max(id), 0) FROM messages;
+                 INSERT OR IGNORE INTO message_order (one, high_water) VALUES (1, 0);
                  CREATE TRIGGER IF NOT EXISTS advance_message_order AFTER INSERT ON messages
                  BEGIN
                      UPDATE message_order SET high_water = max(high_water, NEW.id) WHERE one = 1;
@@ -175,7 +170,7 @@ impl Store {
                      ON message_attachments(attachment_id);
                  CREATE TABLE IF NOT EXISTS provider_credentials (
                      provider TEXT PRIMARY KEY NOT NULL CHECK (provider IN ('openai', 'anthropic')),
-                     sealed_key BLOB NOT NULL
+                     api_key TEXT NOT NULL
                  );
                  CREATE TABLE IF NOT EXISTS model_settings (
                      id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -184,18 +179,6 @@ impl Store {
                  );",
             )
             .context("initialize SQLite database schema")?;
-        let has_duties = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('bots') WHERE name = 'duties')",
-                [],
-                |row| row.get::<_, bool>(0),
-            )
-            .context("inspect Bot profile schema")?;
-        if !has_duties {
-            connection
-                .execute("ALTER TABLE bots ADD COLUMN duties TEXT", [])
-                .context("add duties to existing Bot profiles")?;
-        }
         autonomous_tasks::initialize(connection).context("initialize autonomous task settings")?;
         deletion::initialize(connection).context("initialize Conversation deletion")?;
         events::initialize(connection).context("initialize Conversation event storage")?;
@@ -205,6 +188,7 @@ impl Store {
         work::initialize(connection).context("initialize Conversation work storage")?;
         observations::initialize(connection).context("initialize Observational Memory")?;
         providers::initialize(connection).context("initialize provider configurations")?;
+        web_search::initialize(connection).context("initialize Web Search settings")?;
         mcp::initialize(connection).context("initialize Custom MCP settings")?;
         scheduled_tasks::initialize(connection).context("initialize Scheduled Tasks")?;
         connection
@@ -213,13 +197,11 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn open(path: &Path, master_key: &[u8]) -> Result<Self> {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
         let mut connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .context("open SQLite database")?;
         Self::initialize(&connection)?;
-        let settings = Settings::load(&connection, master_key)?;
-        mcp::migrate_official_connections(&mut connection, &settings)
-            .context("separate official MCP applications and connections")?;
+        let settings = Settings::load(&connection)?;
         work::restart(&mut connection, settings.connection().is_some())
             .context("recover Conversation work")?;
         scheduled_tasks::restart(&mut connection, chrono::Utc::now())
@@ -271,7 +253,7 @@ impl Store {
         &self,
         input: DiscoveryInput,
     ) -> Result<OpenAI, ProviderError> {
-        self.run(move |db| Ok(db.settings.prepare_discovery(&db.connection, input)))
+        self.run(move |db| Ok(providers::prepare_discovery(&db.connection, input)))
             .await?
     }
 
@@ -280,7 +262,7 @@ impl Store {
         id: Option<Uuid>,
         input: SaveInput,
     ) -> Result<PreparedSave, ProviderError> {
-        self.run(move |db| Ok(db.settings.prepare_save(&db.connection, id, input)))
+        self.run(move |db| Ok(providers::prepare_save(&db.connection, id, input)))
             .await?
     }
 
@@ -448,7 +430,7 @@ impl Store {
                     )?;
                 }
                 work::admit(&transaction, UserMessageSource { bot, message_id })?;
-                if let Some(DesktopSource::Paired(sender)) = desktop {
+                if let Some(DesktopSource(sender)) = desktop {
                     transaction.execute(
                         "INSERT INTO desktop_work (message_id, sender) VALUES (?1, ?2)",
                         params![message_id, sender.as_bytes()],

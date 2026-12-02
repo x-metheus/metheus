@@ -3,7 +3,7 @@
   "productName": "Metheus",
   "mainBinaryName": "metheus",
   "version": "0.1.0",
-  "identifier": "com.omarchy.bot",
+  "identifier": "com.metheus.desktop",
   "build": {
     "beforeDevCommand": "cargo build --locked -p metheus-agent-daemon && bun run dev --host 127.0.0.1",
     "devUrl": "http://127.0.0.1:7322",
@@ -19,7 +19,7 @@
   },
   "bundle": { "active": true, "targets": "all", "icon": ["icons/icon.png", "icons/icon.icns"], "category": "Utility", "shortDescription": "AI Bot Conversations", "macOS": { "minimumSystemVersion": "13.0", "entitlements": "Entitlements.plist" } },
   "plugins": {
-    "deep-link": { "desktop": { "schemes": ["metheus", "omarchy-bot"] } },
+    "deep-link": { "desktop": { "schemes": ["metheus"] } },
     "updater": {
       "pubkey": "UNCONFIGURED-DEVELOPMENT-BUILD",
       "endpoints": ["https://github.com/x-metheus/metheus/releases/download/app-latest/latest.json"],

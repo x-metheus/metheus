@@ -32,7 +32,7 @@ For Rust implementation, porting, and review, use [rust-best-practices](../.agen
 
 ## Stack and verification
 
-- The root Cargo workspace contains the standalone Agent Daemon, the Tauri native crate, and the shared logging crate. All three use the root lockfile and toolchain. The daemon integration tests use temporary databases and scripted providers. [Workspace manifest](../Cargo.toml) · [Agent Daemon guide](../apps/agent-daemon/README.md#checks)
+- The root Cargo workspace contains the standalone Agent Daemon, the Tauri native crate, and the shared logging crate. All three use the root lockfile and toolchain. The daemon integration tests use temporary Daemon Homes and scripted providers. [Workspace manifest](../Cargo.toml) · [Agent Daemon guide](../apps/agent-daemon/README.md#checks)
 - mise pins the development tools. Desktop frontend, site, and release tooling use their own Bun manifests and lockfiles. [mise configuration](../mise.toml)
 
 Run these commands from the repository root. With mise activated in your shell, run Cargo and Bun directly. Otherwise prefix them with `mise exec --`.
@@ -51,13 +51,13 @@ Run these commands from the repository root. With mise activated in your shell, 
 
 ### Standalone daemon
 
-Use `mise run daemon -- --init` once to initialize an empty instance. Then `mise run daemon` starts it in the foreground and prints its loopback address. The daemon resolves the same instance root when started from any working directory. Use `--instance-root` with an absolute path to select a disposable instance. [Standalone daemon setup](../apps/agent-daemon/README.md#headless-startup)
+Run `mise run daemon` from the repository root to start the daemon in the foreground. It initializes missing state in the running account’s `~/.metheus` **Daemon Home** and prints its loopback address when ready. Tests that spawn a daemon pass an absolute temporary account home in `HOME` on Unix or `USERPROFILE` on Windows. In-process tests construct a temporary Daemon Home directly. [Standalone daemon setup](../apps/agent-daemon/README.md#headless-startup)
 
 ### Desktop project layout
 
-`apps/metheus` contains the Bun manifest, Vite config and frontend sources alongside `src-tauri`. The project is based on the official Bun, React TypeScript, Tauri 2 scaffold. To reproduce the starting scaffold in an empty directory, run `bunx create-tauri-app@4.7.5 metheus --manager bun --template react-ts --tauri-version 2 --identifier com.omarchy.bot --yes`. See the [Tauri project guide](https://v2.tauri.app/start/create-project/) and [Vite integration guide](https://v2.tauri.app/start/frontend/vite/).
+`apps/metheus` contains the Bun manifest, Vite config and frontend sources alongside `src-tauri`. The project is based on the official Bun, React TypeScript, Tauri 2 scaffold. To reproduce the starting scaffold in an empty directory, run `bunx create-tauri-app@4.7.5 metheus --manager bun --template react-ts --tauri-version 2 --identifier com.metheus.desktop --yes`. See the [Tauri project guide](https://v2.tauri.app/start/create-project/) and [Vite integration guide](https://v2.tauri.app/start/frontend/vite/).
 
-Install the [Tauri system prerequisites](https://v2.tauri.app/start/prerequisites/). Run `mise run dev` from the repository root or `bun run tauri dev` from `apps/metheus`. Tauri builds the Agent Daemon, starts Vite at `http://127.0.0.1:7322`, and compiles the debug App in the Cargo workspace. The App attaches to an already running local Agent Daemon. Restart that daemon after rebuilding it to load the new binary with the same database and credentials. For native interactions, exercise the behavior in the App window. Set `METHEUS_AGENT_DAEMON_BIN` to use a specific daemon executable. [Standalone daemon setup](../apps/agent-daemon/README.md#headless-startup)
+Install the [Tauri system prerequisites](https://v2.tauri.app/start/prerequisites/). Run `mise run dev` from the repository root or `bun run tauri dev` from `apps/metheus`. Tauri builds the Agent Daemon, starts Vite at `http://127.0.0.1:7322`, and compiles the debug App in the Cargo workspace. The App attaches to an already running local Agent Daemon. Restart that daemon after rebuilding it to load the new binary with the same Daemon Home. For native interactions, exercise the behavior in the App window. Set `METHEUS_AGENT_DAEMON_BIN` to use a specific daemon executable. [Standalone daemon setup](../apps/agent-daemon/README.md#headless-startup)
 
 Implement and verify one increment at a time. For a behavior fix, start with a failing regression test. For desktop UI changes, verify the affected behavior in the Tauri development window. For documentation, check links, paths, commands, and the diff. Preserve existing checks and report the verification commands, their results, and any unresolved blockers.
 

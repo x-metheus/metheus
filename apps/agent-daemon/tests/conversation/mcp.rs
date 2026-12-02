@@ -147,9 +147,9 @@ async fn mcp_request(
 }
 
 async fn start(root: &Path, provider: &Provider, reviewed: &Mcp) -> (Daemon, PathBuf) {
-    let db = root.join("conversation/data/metheus.sqlite3");
+    let db = root.join("conversation/.metheus/metheus.sqlite3");
     provision_settings(&db);
-    std::fs::write(instance_root(&db).join("config.toml"), format!(
+    std::fs::write(daemon_home(&db).join("config.toml"), format!(
         "listen_port = 0\n[[mcp_read_tools]]\nendpoint = {:?}\nname = {:?}\ninput_schema = '{SCHEMA}'\n",
         reviewed.endpoint, reviewed.state.name,
     )).unwrap();
@@ -290,7 +290,7 @@ async fn mcp_settings_two_bots_restore_and_replace_connection() {
     let bots = [daemon.create(&client).await, daemon.create(&client).await];
     daemon.stop().await;
     assert!(
-        !std::fs::read(&db)
+        std::fs::read(&db)
             .unwrap()
             .windows(CREDENTIAL.len())
             .any(|bytes| bytes == CREDENTIAL.as_bytes())

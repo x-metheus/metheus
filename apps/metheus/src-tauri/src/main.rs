@@ -10,6 +10,7 @@ mod notifications;
 #[cfg(target_os = "linux")]
 use gio::prelude::*;
 use agent_daemon::LocalDaemon;
+use metheus_daemon_instance::DaemonHome;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
@@ -18,7 +19,7 @@ use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::UpdaterExt;
 use url::Url;
 
-const KEYCHAIN_SERVICE: &str = "com.omarchy.bot";
+const KEYCHAIN_SERVICE: &str = "com.metheus.desktop";
 const KEYCHAIN_USER: &str = "agent-daemon-connection";
 const RESTART_EXIT_CODE: i32 = 75;
 
@@ -69,7 +70,7 @@ fn is_loopback_service(url: &Url) -> bool {
 
 fn pairing_request(value: &str) -> Option<PairingRequest> {
     let url = Url::parse(value).ok()?;
-    if !matches!(url.scheme(), "metheus" | "omarchy-bot") || url.host_str() != Some("pair")
+    if url.scheme() != "metheus" || url.host_str() != Some("pair")
         || !url.username().is_empty() || url.password().is_some() || url.port().is_some()
         || !matches!(url.path(), "" | "/") || url.fragment().is_some()
     {
@@ -105,19 +106,18 @@ fn read_connection() -> Result<Option<Connection>, String> {
         Err(keyring::Error::NoEntry) => return Ok(None),
         Err(error) => return Err(keychain_error(error)),
     };
-    decode_connection(&secret)
+    decode_connection(&secret).map(Some)
 }
 
-fn decode_connection(secret: &str) -> Result<Option<Connection>, String> {
+fn decode_connection(secret: &str) -> Result<Connection, String> {
     let connection: Connection = serde_json::from_str(secret)
-        .map_err(|_| "The OS keychain connection is invalid. Remove the com.omarchy.bot / agent-daemon-connection entry to pair again.".to_string())?;
+        .map_err(|_| "The OS keychain connection is invalid. Remove the com.metheus.desktop / agent-daemon-connection entry to pair again.".to_string())?;
     let origin = service_origin(&connection.base_url)?;
     if origin.scheme() == "http" && connection.local_instance_id.is_none() {
-        // Leave the old keychain entry in place until a verified pairing can replace it.
-        return Ok(None);
+        return Err("The saved local connection is missing its daemon identity. Remove its agent-daemon-connection entry to pair again.".into());
     }
     if connection.token.is_empty() { return Err("The OS keychain device token is empty. Remove its agent-daemon-connection entry to pair again.".into()); }
-    Ok(Some(connection))
+    Ok(connection)
 }
 
 #[tauri::command]
@@ -373,10 +373,10 @@ fn main() {
     let log_directory = logging::directory(&context.config().identifier);
     let close_log_file = logging::init(log_directory.as_deref());
     tracing::info!(pid = std::process::id(), "startup");
-    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
-    let instance_root = agent_daemon::explicit_root(&arguments);
-    let restart_root = instance_root.as_ref().ok().and_then(Option::as_ref).cloned();
-    let incoming = arguments.iter().filter_map(|argument| argument.to_str()).find_map(pairing_request);
+    let home = DaemonHome::default_home();
+    let incoming = std::env::args_os()
+        .skip(1)
+        .find_map(|argument| pairing_request(argument.to_str()?));
     let loaded = read_connection();
     let error = loaded.as_ref().err().cloned();
     if error.is_some() {
@@ -441,10 +441,18 @@ fn main() {
             let daemon = LocalDaemon::new(
                 app.path().app_local_data_dir()?.join("agent-daemon"),
                 app.path().resource_dir().ok(),
-                instance_root,
+                home,
                 saved_instance.clone(),
             );
-            let local = serde_json::json!({ "baseUrl": daemon.origin(), "autostart": daemon.autostart().unwrap_or(false), "paired": saved_instance.is_some() });
+            let local_origin = match &connection {
+                Some(stored) if stored.local_instance_id.is_none() => LocalDaemon::default_origin(),
+                _ => daemon.origin(),
+            };
+            let local = serde_json::json!({
+                "baseUrl": local_origin,
+                "autostart": daemon.autostart().unwrap_or(false),
+                "paired": saved_instance.is_some(),
+            });
             app.manage(daemon);
             let revoked = if connection.is_none() {
                 std::fs::read_to_string(app.path().app_config_dir()?.join("revoked-agent-daemon")).ok()
@@ -480,9 +488,6 @@ fn main() {
     let mut environment = handle.env();
     // Rebuild argv at the process boundary so consumed pairing codes are never replayed.
     environment.args_os.truncate(1);
-    if let Some(root) = restart_root {
-        environment.args_os.extend(["--instance-root".into(), root.into_os_string()]);
-    }
     let exit = application.run_return(|app, event| {
         // Apple Events arrive after setup; the native queue retains links until the WebView subscribes.
         #[cfg(target_os = "macos")]
@@ -510,24 +515,23 @@ fn main() {
 }
 
 #[test]
-fn saved_pairing_allows_repair_of_legacy_http_connection() {
+fn saved_local_pairing_requires_a_daemon_identity() {
     let unverified = r#"{"baseUrl":"http://127.0.0.1:8765","token":"fixture-token"}"#;
-    assert!(matches!(decode_connection(unverified), Ok(None)));
+    assert!(decode_connection(unverified).is_err());
     let verified = r#"{"baseUrl":"http://127.0.0.1:8765","token":"fixture-token","localInstanceId":"36a5fcd7-34b8-41f5-9487-82aff9ad6469"}"#;
-    assert!(matches!(decode_connection(verified), Ok(Some(_))));
+    assert!(decode_connection(verified).is_ok());
     let https = r#"{"baseUrl":"https://daemon.example","token":"fixture-token"}"#;
-    assert!(matches!(decode_connection(https), Ok(Some(_))));
+    assert!(decode_connection(https).is_ok());
     assert!(decode_connection("{invalid").is_err());
 }
 
 #[test]
-fn pairing_links_accept_both_app_schemes() {
+fn pairing_links_require_the_metheus_scheme() {
     let query = "pair?service=https%3A%2F%2Fdaemon.example&code=fixture-code";
-    for scheme in ["metheus", "omarchy-bot"] {
-        let request = pairing_request(&format!("{scheme}://{query}")).expect("valid pairing link");
-        assert_eq!(request.service_url, "https://daemon.example");
-        assert_eq!(request.code, "fixture-code");
-    }
+    let request = pairing_request(&format!("metheus://{query}")).expect("valid pairing link");
+    assert_eq!(request.service_url, "https://daemon.example");
+    assert_eq!(request.code, "fixture-code");
+    assert!(pairing_request(&format!("omarchy-bot://{query}")).is_none());
     assert!(pairing_request(&format!("https://{query}")).is_none());
 }
 
@@ -571,7 +575,7 @@ mod tests {
     }
 
     fn check_certificate_probe(bind: &str) {
-        let directory = std::env::temp_dir().join(format!("omarchy-tls-{}-{}", std::process::id(), if bind.starts_with('[') { "ipv6" } else { "ipv4" }));
+        let directory = std::env::temp_dir().join(format!("metheus-tls-{}-{}", std::process::id(), if bind.starts_with('[') { "ipv6" } else { "ipv4" }));
         std::fs::create_dir_all(&directory).unwrap();
         let certificate = directory.join("cert.pem");
         let key = directory.join("key.pem");

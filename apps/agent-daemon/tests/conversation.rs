@@ -52,6 +52,9 @@ mod subagent_retry;
 #[path = "conversation/user_memory.rs"]
 mod user_memory;
 
+#[path = "conversation/web_search.rs"]
+mod web_search;
+
 #[path = "conversation/work_control.rs"]
 mod work_control;
 
@@ -67,13 +70,14 @@ struct Daemon {
 
 impl Daemon {
     fn command(db: &Path, provider: &Provider) -> Command {
-        let root = instance_root(db);
         provision_settings(db);
-        let directory = root.parent().expect("test instance has a temporary parent");
+        let profile = daemon_home(db)
+            .parent()
+            .expect("Daemon Home belongs to a temporary profile");
         let mut command = Command::new(env!("CARGO_BIN_EXE_metheus-agent-daemon"));
         command
-            .arg("--instance-root")
-            .arg(root)
+            .env("HOME", profile)
+            .env("USERPROFILE", profile)
             .env_remove("METHEUS_AGENT_MODEL")
             .env_remove("METHEUS_AGENT_RECALL_MODEL_DIR")
             .env_remove("METHEUS_AGENT_RECALL_BUNDLE_DIR")
@@ -83,8 +87,8 @@ impl Daemon {
             .env("OPENAI_BASE_URL", format!("{}/v1", provider.url))
             .env("ANTHROPIC_BASE_URL", &provider.url)
             .env("NO_PROXY", "127.0.0.1")
-            .env("TMPDIR", directory)
-            .env("TMP", directory)
+            .env("TMPDIR", profile)
+            .env("TMP", profile)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
@@ -578,7 +582,7 @@ async fn recall_is_unavailable_without_model_artifacts_and_chat_still_commits() 
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let mut command = Daemon::command(
-        &directory.path().join("daemon/data/metheus.sqlite3"),
+        &directory.path().join("daemon/.metheus/metheus.sqlite3"),
         &provider,
     );
     command
@@ -627,7 +631,7 @@ async fn recall_rejects_a_corrupt_background_download_while_chat_commits() {
     let server = tokio::spawn(async move { axum::serve(listener, fixture).await });
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().expect("disposable daemon profile");
-    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
     let mut command = Daemon::command(&db, &provider);
     command
         .env("METHEUS_AGENT_MODEL", MODEL)
@@ -646,8 +650,8 @@ async fn recall_rejects_a_corrupt_background_download_while_chat_commits() {
 
     let status = recall_status(&client, &daemon, "unavailable").await;
     assert_eq!(status["reason"], "verification_failed");
-    assert!(instance_root(&db).join("cache").is_dir());
-    assert!(!instance_root(&db).join("cache/recall-model").exists());
+    assert!(daemon_home(&db).join("cache").is_dir());
+    assert!(!daemon_home(&db).join("cache/recall-model").exists());
     daemon.stop().await;
     server.abort();
 }
@@ -689,7 +693,7 @@ async fn recall_retries_preparation_after_restart_and_reuses_verified_cache_offl
     let server = tokio::spawn(async move { axum::serve(listener, fixture).await });
     let provider = Provider::start().await;
     let directory = tempfile::tempdir().expect("disposable daemon profile");
-    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
     let command = || {
         let mut command = Daemon::command(&db, &provider);
         command
@@ -747,7 +751,7 @@ async fn recall_returns_original_messages_from_the_calling_bot_after_restart() {
         .expect("provide the pinned Recall model directory");
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon/data/metheus.sqlite3");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
     let bot = daemon.create(&client).await;
@@ -871,7 +875,7 @@ async fn recall_returns_original_messages_from_the_calling_bot_after_restart() {
 async fn a_bot_streams_replies_and_keeps_one_conversation_across_restart() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("conversation/data/metheus.sqlite3");
+    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
     let client = http_client();
     provision_settings(&db);
     let daemon = Daemon::launch({
@@ -963,7 +967,13 @@ async fn a_disconnected_stream_keeps_its_turn_and_accepts_an_overlap() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let daemon = Daemon::start(&directory.path().join("conversation/data/metheus.sqlite3"), &provider).await;
+    let daemon = Daemon::start(
+        &directory
+            .path()
+            .join("conversation/.metheus/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Keep working.").await);
@@ -1013,7 +1023,7 @@ async fn independent_subagents_report_to_the_same_conversation_after_a_new_reque
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let db = directory.path().join("conversation/data/metheus.sqlite3");
+    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
     provision_settings(&db);
     let daemon = Daemon::launch(settings_command(&db, &provider)).await;
     put_settings(
@@ -1177,7 +1187,7 @@ async fn an_incomplete_provider_reply_never_commits() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let daemon = Daemon::start(&directory.path().join("conversation/data/metheus.sqlite3"), &provider).await;
+    let daemon = Daemon::start(&directory.path().join("conversation/.metheus/metheus.sqlite3"), &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Say hello.").await);
@@ -1201,7 +1211,7 @@ async fn an_incomplete_provider_reply_never_commits() {
     assert_eq!(stream.expect("committed").await["text"], "Goodbye.");
 }
 
-const SETTINGS_TOKEN: &str = "fixture-local-settings-bearer";
+const SETTINGS_TOKEN: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
 const BOOTSTRAP_KEY: &str = "fixture-openai-bootstrap-credential";
 const OPENAI_KEY: &str = "fixture-openai-initial-credential";
 const REPLACEMENT_KEY: &str = "fixture-openai-replacement-credential";
@@ -1231,25 +1241,24 @@ fn assert_secret_free(bytes: &[u8]) {
     }
 }
 
-fn instance_root(db: &Path) -> &Path {
-    db.parent()
-        .and_then(Path::parent)
-        .expect("database belongs to a test instance")
+fn daemon_home(db: &Path) -> &Path {
+    let home = db.parent().expect("database belongs to a Daemon Home");
+    assert_eq!(home.file_name().unwrap(), ".metheus");
+    home
 }
 
 fn provision_settings(db: &Path) {
-    let root = instance_root(db);
-    if root.join("config.toml").exists() {
-        return;
+    let home = daemon_home(db);
+    assert!(home.is_absolute(), "fixtures use an absolute Daemon Home");
+    std::fs::create_dir_all(home).unwrap();
+    let config = home.join("config.toml");
+    if !config.exists() {
+        std::fs::write(config, "listen_port = 0\n").unwrap();
     }
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_metheus-agent-daemon"))
-        .args(["--init", "--instance-root"])
-        .arg(root)
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    std::fs::write(root.join("config.toml"), "listen_port = 0\n").unwrap();
-    std::fs::write(root.join("secrets/settings-token"), format!("{SETTINGS_TOKEN}\n")).unwrap();
+    let token = home.join("settings-token");
+    if !token.exists() {
+        std::fs::write(token, SETTINGS_TOKEN).unwrap();
+    }
 }
 
 fn settings_command(db: &Path, provider: &Provider) -> Command {
@@ -1299,7 +1308,7 @@ async fn chat_reply(call: ProviderCall, stream: &mut ReplyStream, reply: &str) {
 async fn settings_select_rotate_switch_and_restore_provider_credentials() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("settings/data/metheus.sqlite3");
+    let db = directory.path().join("settings/.metheus/metheus.sqlite3");
     provision_settings(&db);
     let client = http_client();
     let daemon = Daemon::launch(settings_command(&db, &provider)).await;
@@ -1438,7 +1447,14 @@ async fn settings_select_rotate_switch_and_restore_provider_credentials() {
     assert_eq!(messages.expect("committed").await["text"], "Amber.");
     let history = daemon.read(&client, id).await;
     daemon.stop().await;
-    assert_secret_free(&std::fs::read(&db).unwrap());
+    let database = std::fs::read(&db).unwrap();
+    for key in [REPLACEMENT_KEY, ANTHROPIC_KEY] {
+        assert!(
+            database
+                .windows(key.len())
+                .any(|bytes| bytes == key.as_bytes())
+        );
+    }
 
     let mut command = settings_command(&db, &provider);
     command
@@ -1496,15 +1512,17 @@ async fn settings_select_rotate_switch_and_restore_provider_credentials() {
         Some(&("user", "Check upstream auth."))
     );
     daemon.stop().await;
-    assert_secret_free(&std::fs::read(&db).unwrap());
 }
 
 #[tokio::test]
 async fn settings_preserve_existing_conversations_and_roll_back_storage_failure() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("legacy/data/metheus.sqlite3");
-    provision_settings(&db);
+    let db = directory.path().join("legacy/.metheus/metheus.sqlite3");
+    Daemon::launch(settings_command(&db, &provider))
+        .await
+        .stop()
+        .await;
     let bot = uuid::Uuid::new_v4();
     let id = bot.to_string();
     {

@@ -58,7 +58,7 @@ async fn delegate(provider: &mut Provider, prompt: &str) -> (ProviderCall, Provi
 async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_work() {
     let mut provider = Provider::start().await;
     let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("conversation/data/metheus.sqlite3");
+    let db = dir.path().join("conversation/.metheus/metheus.sqlite3");
     provision_settings(&db);
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
@@ -211,7 +211,7 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
 async fn restart_preserves_detached_replies_and_interrupts_unfinished_delegation() {
     let mut provider = Provider::start().await;
     let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("conversation/data/metheus.sqlite3");
+    let db = dir.path().join("conversation/.metheus/metheus.sqlite3");
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
     let bot = daemon.create(&client).await;

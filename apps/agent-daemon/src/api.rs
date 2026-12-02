@@ -7,6 +7,7 @@ mod providers;
 mod scheduled_tasks;
 #[cfg(test)]
 mod tests;
+mod web_search;
 mod webhooks;
 
 use std::collections::HashSet;
@@ -70,11 +71,10 @@ pub(crate) fn router(
     conversations: mpsc::UnboundedSender<ConversationCommand>,
     settings_token: Digest,
     instance_id: Uuid,
-    listener_port: u16,
     recall: Recall,
     desktops: Desktops,
 ) -> Router {
-    let pairing = Pairing::new(store.clone(), settings_token, instance_id, listener_port);
+    let pairing = Pairing::new(store.clone(), settings_token, instance_id);
     let conversations_router = Router::new()
         .route("/bots", get(list_bots).post(create_bot))
         .route(
@@ -93,6 +93,7 @@ pub(crate) fn router(
         .merge(webhooks::setup_routes());
     let settings_router = providers::routes()
         .merge(mcp::routes())
+        .merge(web_search::routes())
         .route("/settings", get(read_settings).put(write_settings))
         .route(
             "/settings/bot-permissions",
@@ -354,7 +355,7 @@ async fn send_message(
         ));
     }
     let SendMessage { text, attachments } = input;
-    let desktop = device.map(|Extension(PairedDevice(id))| DesktopSource::Paired(id));
+    let desktop = device.map(|Extension(PairedDevice(id))| DesktopSource(id));
     let submissions = if attachments.is_empty() {
         Vec::new()
     } else {

@@ -1,30 +1,24 @@
 # Verify Observational Memory sizing
 
-Run the same workloads against the rolling-summary daemon and the candidate daemon. Gate on request coverage, model fit, tool pairing, Bot isolation, and Message History. Use the live mode to measure whether the candidate preserves decisions and exact details. [Sizing ticket](https://github.com/x-metheus/metheus/issues/88) · [Memory requirements](https://github.com/x-metheus/metheus/issues/83)
+Run the same workloads against both Agent Daemon builds when comparing revisions. Gate on request coverage, model fit, tool pairing, Bot isolation, and Message History. Use the live mode to measure whether the candidate preserves decisions and exact details. [Sizing ticket](https://github.com/x-metheus/metheus/issues/88) · [Memory requirements](https://github.com/x-metheus/metheus/issues/83)
 
 ## Offline replay
 
-Use Python 3.10 or newer and the daemon binaries you want to compare. Build each revision with the repository's pinned Rust toolchain. From the candidate checkout, run the **same runner** against both binaries. The runner starts a new daemon with a disposable instance root and a scripted loopback Chat Completions endpoint for every workload and sample. No credentials or Recall assets are required for this mode.
+Use Python 3.10 or newer and build the Agent Daemon with the repository's pinned Rust toolchain. Each workload and sample starts the daemon directly in its own temporary account home and uses a scripted loopback Chat Completions endpoint. The daemon initializes its `~/.metheus` Daemon Home and the runner configures the model through the Settings API. No live credentials or Recall assets are required.
 
 ```sh
 cargo build --locked -p metheus-agent-daemon
 candidate_bin="$PWD/target/debug/metheus-agent-daemon"
 candidate_rev=$(git rev-parse HEAD)
 
-# Pick a fresh path for the baseline worktree and report directory.
-git worktree add --detach /tmp/metheus-memory-baseline 36571c9
-(cd /tmp/metheus-memory-baseline && cargo build --locked -p metheus-agent-daemon)
-baseline_bin=/tmp/metheus-memory-baseline/target/debug/metheus-agent-daemon
 out=$(mktemp -d)
-
-python3 tools/memory-eval/evaluate.py run \
-  --daemon "$baseline_bin" --revision 36571c9 --legacy-daemon-env --out "$out/baseline.json"
 python3 tools/memory-eval/evaluate.py run \
   --daemon "$candidate_bin" --revision "$candidate_rev" --out "$out/current.json"
-python3 tools/memory-eval/evaluate.py compare "$out/baseline.json" "$out/current.json"
 ```
 
-Use `--legacy-daemon-env` for the historical rolling-summary binary and `.exe` paths on Windows. If a build uses `CARGO_TARGET_DIR`, point `--daemon` at the resulting binary and keep the baseline and candidate binaries at distinct paths. Run with `--case small-text` or repeat `--case` to select workloads. `--samples` repeats each workload with a fresh database. Exit `0` means every selected check passed, exit `1` means the report contains gate failures, and exit `2` means setup or execution failed. The rolling-summary run can exit `1` and still produce the baseline report. `compare` checks the fixture and runner hashes, models, workload parameters, provider, sample count, cache condition, and prices. It prints matching runs side by side and returns the candidate's gate status. Use new output paths for every run.
+Use `.exe` paths on Windows. If you set `CARGO_TARGET_DIR`, point `--daemon` at the resulting binary. Run with `--case small-text` or repeat `--case` to select workloads. `--samples` repeats each workload with a fresh database. Exit `0` means every selected check passed, exit `1` means the report contains gate failures, and exit `2` means setup or execution failed.
+
+To compare revisions, build a baseline that uses the flat Daemon Home, run it with the same runner and workload options, and save its report as `baseline.json` under `$out`. Run `python3 tools/memory-eval/evaluate.py compare "$out/baseline.json" "$out/current.json"`. The comparison checks the fixture and runner hashes, models, workload parameters, provider, sample count, cache condition, and prices. It prints matching runs side by side and returns the candidate's gate status.
 
 Run the native Conversation tests alongside the replay. They cover durable source and delivery boundaries, failed work, restart, and concurrent operations in more detail than the serial evaluation workload.
 
@@ -52,7 +46,7 @@ The four live probes expect the decision **hold**, the case-sensitive ID **VXQ-7
 
 Use an authorized HTTPS Chat Completions endpoint and models that support tools and non-streaming completions. Choose model IDs and model window ceilings that match the gateway and the daemon's catalog. To exercise the daemon's small-window fallback live, use a real gateway model alias that the daemon treats as an unknown model. An override to `--input-budget` changes the evaluator's check and leaves the daemon's model limits governed by its model specification.
 
-Make the verified [Recall assets](README.md#offline-provision) available locally so the runner can wait for `/recall/status` to report `ready`. Set `METHEUS_MEMORY_EVAL_OPENAI_API_KEY` via the approved credential environment. Set `METHEUS_MEMORY_EVAL_OPENAI_BASE_URL` to the provider API root, including `/v1` where required. For catalog runs the daemon receives a synthetic credential for the loopback endpoint. The runner uses the real credential for the configured HTTPS endpoint.
+Make the verified [Recall assets](README.md#offline-provision) available locally so the runner can wait for `/recall/status` to report `ready`. Set `METHEUS_MEMORY_EVAL_OPENAI_API_KEY` via the approved credential environment. Set `METHEUS_MEMORY_EVAL_OPENAI_BASE_URL` to the provider API root, including `/v1` where required. For catalog runs the daemon receives a synthetic credential for the loopback endpoint. The runner uses the real credential for the configured HTTPS endpoint. The daemon reads the supplied Recall directory through `METHEUS_AGENT_RECALL_MODEL_DIR`.
 
 ```sh
 export METHEUS_MEMORY_EVAL_OPENAI_BASE_URL=https://api.openai.com/v1
@@ -64,7 +58,7 @@ python3 tools/memory-eval/evaluate.py run --mode live --case large-text \
   --cache-condition cold --samples 1 --out "$out/current-live-cold.json"
 ```
 
-Run the baseline with the same workload options, add `--legacy-daemon-env`, and substitute its binary, revision, and output file. For `smaller-model-switch`, pass `--switch-model` and `--switch-input-budget` together to select the second model. For `small-text` and `oversized-tool`, pass the gateway's small model or alias as `--model` with the corresponding `--input-budget`.
+Run a baseline with the same workload options and substitute its binary, revision, and output file. For `smaller-model-switch`, pass `--switch-model` and `--switch-input-budget` together to select the second model. For `small-text` and `oversized-tool`, pass the gateway's small model or alias as `--model` with the corresponding `--input-budget`.
 
 The upstream proxy buffers replies and emits them as daemon-compatible stream frames. Compare end-to-end Turn and full provider response latency with the same proxy configuration. For ordinary live Turns the proxy allows only current-Bot Recall. During a scripted tool sequence it asks the provider to call the named fixture tool, then supplies the fixture's arguments. This keeps paths, results, and tool-call IDs consistent across policies while measuring the real provider calls.
 
@@ -84,13 +78,13 @@ for window in 12000 120000; do
 done
 ```
 
-Use a daemon build that applies discovered model limits to its ModelSpec. The rolling-summary baseline can replay through the same custom provider, but it ignores the advertised limits and has no memory-budget traces. Use matching flags for baseline and candidate reports passed to `compare`. Use `model_budget_checks` and `effective_thresholds` to confirm that measured history budgets and clamps change between window trials. A budget within the advertised ceiling alone can also occur with an older build that uses a smaller fallback. A measured history budget above the advertised input ceiling fails the run.
+Use builds that apply discovered model limits to their ModelSpecs. Use matching flags for baseline and candidate reports passed to `compare`. Use `model_budget_checks` and `effective_thresholds` to confirm that measured history budgets and clamps change between window trials. A budget within the advertised ceiling alone can also occur with an older build that uses a smaller fallback. A measured history budget above the advertised input ceiling fails the run.
 
 For live simulation, add the usual `--mode live`, real model ID, and Recall assets. The loopback custom provider uses no authentication. The runner translates its Responses requests for the same configured HTTPS Chat Completions upstream. Choose simulated limits within the upstream model's actual capacity. The assertion flags `--input-budget` and `--switch-input-budget` still set the independent ceilings used for request checks.
 
 ## Automatic defaults
 
-The daemon chooses defaults from the selected model's usable input limit after reserving output and an input safety margin. It uses discovered limits for saved custom Providers and the model catalog when available. A legacy custom Provider can pick up advertised limits on a successful save. An unknown model with no limits still uses the conservative fallback. The selected profile changes when the model or its usable input budget changes. Each request still accounts separately for its system instructions, tools, and active Turn.
+The daemon chooses defaults from the selected model's usable input limit after reserving output and an input safety margin. It uses discovered limits for saved custom Providers and the model catalog when available. Saving a Provider Configuration records valid limits advertised for the selected model. An unknown model with no limits still uses the conservative fallback. The selected profile changes when the model or its usable input budget changes. Each request still accounts separately for its system instructions, tools, and active Turn.
 
 | Usable input | Raw activation target | Reflection activation target | Observer cadence | Recent raw target |
 | --- | ---: | ---: | ---: | ---: |
@@ -119,9 +113,9 @@ Compared with the 16k profile, the 60k profile reduced waiting and tail latency 
 
 ## Sweep one threshold at a time
 
-`--message-tokens` sets `OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS` in the launched daemon. `--reflection-tokens` sets `OMARCHY_AGENT_REFLECTION_OBSERVATION_TOKENS`. Both overrides accept positive integers. The daemon caps the raw and reflection targets at three quarters and one half of the model's usable input limit, respectively. The hard history budget also accounts for request instructions, tools, and the live Turn. The rolling-summary baseline has no equivalents for these overrides.
+`--message-tokens` sets `METHEUS_AGENT_OBSERVATION_MESSAGE_TOKENS` in the launched daemon. `--reflection-tokens` sets `METHEUS_AGENT_REFLECTION_OBSERVATION_TOKENS`. Both overrides accept positive integers. The daemon caps the raw and reflection targets at three quarters and one half of the model's usable input limit, respectively. The hard history budget also accounts for request instructions, tools, and the live Turn.
 
-`--batch-tokens` sets `OMARCHY_AGENT_OBSERVATION_BATCH_TOKENS`. Cadence counts all unprepared settled sources before choosing a bounded Observer transcript. `--retain-tokens` sets `OMARCHY_AGENT_OBSERVATION_RETAIN_TOKENS`. The default minimum raw tail for normal activation is 20% of the effective raw target. Both settings are capped at that raw target. The daemon activates prepared observations at the raw target when the selected ranges leave the requested tail. Catch-up can leave a smaller tail.
+`--batch-tokens` sets `METHEUS_AGENT_OBSERVATION_BATCH_TOKENS`. Cadence counts all unprepared settled sources before choosing a bounded Observer transcript. `--retain-tokens` sets `METHEUS_AGENT_OBSERVATION_RETAIN_TOKENS`. The default minimum raw tail for normal activation is 20% of the effective raw target. Both settings are capped at that raw target. The daemon activates prepared observations at the raw target when the selected ranges leave the requested tail. Catch-up can leave a smaller tail.
 
 The Reflector prepares a candidate at 50% of the effective reflection target and can activate it at 100%. Its output budget depends on the model and source size, up to 4,096 output tokens. It reflects a contiguous set of observations that fits its input budget. The observation and reflection backstops each start at 120% of their activation target. Hard request pressure can trigger earlier activation and catch-up. An individual request can wait up to 15 seconds for worker progress. The same deadline applies across successive batches. The provisional allowance reflects live Observer timings of 3.15 seconds at p50 and 9.79 seconds at p95 across 162 completed calls. Other Bots can continue while the request waits. At the deadline, a complete request that fits can proceed. A request whose full context still exceeds the hard budget returns `incomplete_context` before dispatch.
 
@@ -167,7 +161,7 @@ Provider and model IDs, fixture and runner hashes, revision, Python and host pla
 
 ### Rolling-summary reference
 
-The rolling-summary reference used `36571c9` on Linux with one scripted sample per case. Provider usage, cache, and cost were unavailable on the scripted endpoint.
+The rolling-summary reference used `36571c9` on Linux with one scripted sample per case. That revision used the predecessor directory layout. Provider usage, cache, and cost were unavailable on the scripted endpoint. [Historical Bot history capture](../../docs/observational-memory-baseline.md)
 
 | Workload | Peak estimated wire input | Main / Observer / Reflector calls | Result |
 | --- | ---: | ---: | --- |

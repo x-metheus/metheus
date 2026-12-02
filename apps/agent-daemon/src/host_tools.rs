@@ -5,6 +5,7 @@ mod windows;
 
 use std::path::PathBuf;
 
+use metheus_daemon_instance::PROVIDER_CREDENTIAL_ENV;
 use rig_core::tool::Tool;
 use rig_harness::prelude::{App, AppPerCallExt, PerCallShell, Processes, Resource, ToolOptions};
 use rig_harness::rig_tools::{Edit, Read, Shell, Write};
@@ -26,7 +27,7 @@ pub(crate) fn register(app: &mut App, workspace: Option<WorkspaceRoot>) {
         .add_tool_per_call(Write::default(), ToolOptions::default());
     let shell = PerCallShell::new(Shell::default(), app.world_mut());
     let processes = app.world().resource::<Processes>();
-    processes.set(processes.launcher().without_env(["OPENAI_API_KEY"]));
+    processes.set(processes.launcher().without_env(PROVIDER_CREDENTIAL_ENV));
     #[cfg(windows)]
     let shell = windows::WindowsShell(shell);
     app.add_tool_per_call(shell, ToolOptions::default());

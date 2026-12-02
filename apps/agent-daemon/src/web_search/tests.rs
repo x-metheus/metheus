@@ -1,6 +1,6 @@
 use super::*;
 
-use metheus_daemon_instance::WebSearchProvider::{Brave, Tavily};
+use metheus_daemon_instance::DaemonHome;
 use rig_core::completion::{AssistantContent, CompletionResponse, FinishReason, Usage};
 use rig_core::effect::{
     Answered, EffectKind, FamilyDescriptor, HandlerDescriptor, family, model_key,
@@ -9,6 +9,11 @@ use rig_core::message::{Message, Origin, UserContent};
 use rig_core::serve::{Dispatch, Reply, Serve};
 use serde_json::{Value, json};
 
+use crate::random_secret;
+use crate::store::web_search::{
+    Provider::{Brave, Tavily},
+    Update,
+};
 use crate::store::{Admission, History};
 
 const BRAVE: &[u8] = br#"{
@@ -28,42 +33,42 @@ const TAVILY: &[u8] = br#"{
     ]
 }"#;
 
-fn providers(enabled: &[WebSearchProvider], default_provider: WebSearchProvider) -> Providers {
-    Providers::new(
-        WebSearchConfig {
-            default_provider,
-            providers: enabled.iter().copied().collect(),
-        },
-        |provider| Ok(format!("test-{}-key", provider.id()).into()),
-    )
-    .expect("configured test providers")
+const TAVILY_KEY: &str = "test-tavily-key";
+const ROTATED_TAVILY_KEY: &str = "rotated-tavily-fixture-key";
+
+async fn save_tavily(store: &Store, key: &str) {
+    let input = serde_json::from_value(json!({"tavilyApiKey": key})).unwrap();
+    assert!(matches!(
+        store.update_web_search(input).await.unwrap(),
+        Update::Saved(_)
+    ));
 }
 
 #[tokio::test]
-async fn selects_named_configured_providers_and_returns_ranked_sources() {
-    let providers = providers(&[Brave, Tavily], Tavily);
-    assert!(providers.description().contains("default is tavily"));
-
-    let brave = providers
-        .select("brave")
-        .expect("Brave is configured")
-        .search("solar eclipse", async |request| {
-            assert_eq!(request.method(), reqwest::Method::GET);
-            assert_eq!(request.url().host_str(), Some("api.search.brave.com"));
-            assert_eq!(request.url().path(), "/res/v1/web/search");
-            assert!(
-                request
-                    .url()
-                    .query_pairs()
-                    .any(|(key, value)| key == "q" && value == "solar eclipse")
-            );
-            let key = &request.headers()["x-subscription-token"];
-            assert_eq!(key, "test-brave-key");
-            assert!(key.is_sensitive());
-            Ok(BRAVE.to_vec())
-        })
-        .await
-        .expect("Brave search results");
+async fn providers_return_ranked_sources() {
+    let client = search_client().expect("test HTTP client");
+    let brave = Provider {
+        kind: Brave,
+        key: "test-brave-key",
+        client: &client,
+    }
+    .search("solar eclipse", async |request| {
+        assert_eq!(request.method(), reqwest::Method::GET);
+        assert_eq!(request.url().host_str(), Some("api.search.brave.com"));
+        assert_eq!(request.url().path(), "/res/v1/web/search");
+        assert!(
+            request
+                .url()
+                .query_pairs()
+                .any(|(key, value)| key == "q" && value == "solar eclipse")
+        );
+        let key = &request.headers()["x-subscription-token"];
+        assert_eq!(key, "test-brave-key");
+        assert!(key.is_sensitive());
+        Ok(BRAVE.to_vec())
+    })
+    .await
+    .expect("Brave search results");
     assert_eq!(
         serde_json::to_value(brave).unwrap(),
         json!({
@@ -72,23 +77,25 @@ async fn selects_named_configured_providers_and_returns_ranked_sources() {
         })
     );
 
-    let tavily = providers
-        .select("tavily")
-        .expect("Tavily is configured")
-        .search("solar eclipse", async |request| {
-            assert_eq!(request.method(), reqwest::Method::POST);
-            assert_eq!(request.url().as_str(), "https://api.tavily.com/search");
-            let credential = &request.headers()[reqwest::header::AUTHORIZATION];
-            assert_eq!(credential, "Bearer test-tavily-key");
-            assert!(credential.is_sensitive());
-            let body = request.body().and_then(reqwest::Body::as_bytes).unwrap();
-            let json: Value = serde_json::from_slice(body).unwrap();
-            assert_eq!(json["query"], "solar eclipse");
-            assert!(json.get("api_key").is_none());
-            Ok(TAVILY.to_vec())
-        })
-        .await
-        .expect("Tavily search results");
+    let tavily = Provider {
+        kind: Tavily,
+        key: TAVILY_KEY,
+        client: &client,
+    }
+    .search("solar eclipse", async |request| {
+        assert_eq!(request.method(), reqwest::Method::POST);
+        assert_eq!(request.url().as_str(), "https://api.tavily.com/search");
+        let credential = &request.headers()[reqwest::header::AUTHORIZATION];
+        assert_eq!(credential, "Bearer test-tavily-key");
+        assert!(credential.is_sensitive());
+        let body = request.body().and_then(reqwest::Body::as_bytes).unwrap();
+        let json: Value = serde_json::from_slice(body).unwrap();
+        assert_eq!(json["query"], "solar eclipse");
+        assert!(json.get("api_key").is_none());
+        Ok(TAVILY.to_vec())
+    })
+    .await
+    .expect("Tavily search results");
     assert_eq!(
         serde_json::to_value(tavily).unwrap(),
         json!({
@@ -100,13 +107,13 @@ async fn selects_named_configured_providers_and_returns_ranked_sources() {
 
 #[tokio::test]
 async fn handles_empty_results_and_a_source_without_a_snippet() {
-    let providers = providers(&[Brave], Brave);
-    assert!(
-        providers.select("tavily").is_err(),
-        "unconfigured providers are unavailable"
-    );
-    let brave = providers.select("brave").expect("Brave is configured");
-    let reply = brave
+    let client = search_client().expect("test HTTP client");
+    let brave = || Provider {
+        kind: Brave,
+        key: "test-brave-key",
+        client: &client,
+    };
+    let reply = brave()
         .search("solar eclipse", async |_| {
             Ok(br#"{"type":"search"}"#.to_vec())
         })
@@ -114,8 +121,7 @@ async fn handles_empty_results_and_a_source_without_a_snippet() {
         .expect("empty search is successful");
     assert!(reply.results.is_empty());
 
-    let brave = providers.select("brave").expect("Brave is configured");
-    let reply = brave.search("solar eclipse", async |_| Ok(br#"{
+    let reply = brave().search("solar eclipse", async |_| Ok(br#"{
         "type":"search",
         "web":{"results":[{"title":"Eclipse guide","url":"https://example.org/solar","description":null}]}
     }"#.to_vec())).await.expect("the API can return a result without a snippet");
@@ -125,12 +131,13 @@ async fn handles_empty_results_and_a_source_without_a_snippet() {
 
 #[tokio::test]
 async fn search_respects_automatic_review_and_user_rules_in_run_all() {
-    let directory = tempfile::tempdir().expect("temporary instance directory");
-    let root = Root::resolve(Some(directory.path())).expect("absolute instance root");
-    root.initialize(Store::initialize)
-        .expect("initialize instance");
-    let (_lock, instance) = root.start().expect("open instance");
-    let store = Store::open(&root.database(), &instance.master_key).expect("open store");
+    let directory = tempfile::tempdir().expect("temporary Daemon Home");
+    let mut home = DaemonHome::at(directory.path())
+        .expect("absolute Daemon Home")
+        .lock()
+        .expect("lock Daemon Home");
+    home.initialize(random_secret::<32>).expect("initialize Daemon Home");
+    let store = Store::open(&home.database()).expect("open store");
     let bot = store
         .create_bot("Search Bot".into())
         .await
@@ -194,16 +201,28 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
     let scope = run.task.execution(run.id);
     assert_eq!(scope.request, Some(message_id));
     let source = scope.approval_source(bot);
-    let providers = providers(&[Tavily], Tavily);
+    let client = search_client().expect("test HTTP client");
+    save_tavily(&store, TAVILY_KEY).await;
     let args = Args {
         query: "solar eclipse".into(),
-        provider: "tavily".into(),
+        provider: None,
     };
     let reply = tokio::time::timeout(
         Duration::from_secs(5),
-        execute(&store, &providers, bot, source, args.clone(), async |_| {
-            Ok(TAVILY.to_vec())
-        }),
+        execute(
+            &store,
+            &client,
+            bot,
+            source,
+            args.clone(),
+            async |request| {
+                assert_eq!(
+                    request.headers()[reqwest::header::AUTHORIZATION],
+                    format!("Bearer {TAVILY_KEY}")
+                );
+                Ok(TAVILY.to_vec())
+            },
+        ),
     )
     .await
     .expect("a verified read with no matching rule should proceed")
@@ -236,13 +255,14 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
         .await
         .expect("save Bot permissions");
 
+    save_tavily(&store, ROTATED_TAVILY_KEY).await;
     let mut events = store.watch_events();
     let mut after = automatic.id;
     for decision in [approvals::Decision::Deny, approvals::Decision::Approve] {
         let (sent, mut sent_request) = tokio::sync::oneshot::channel();
         let search = execute(
             &store,
-            &providers,
+            &client,
             bot,
             source,
             args.clone(),
@@ -265,7 +285,7 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
                             let approval: Value =
                                 serde_json::from_str(&event.data).expect("approval event");
                             if approval["status"] == "pending" {
-                                assert!(!event.data.contains("test-tavily-key"));
+                                assert!(!event.data.contains(ROTATED_TAVILY_KEY));
                                 break 'pending approval;
                             }
                         }
@@ -293,9 +313,8 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
                     .await
                     .expect("resolve approval")
             );
-            sent_request
         };
-        let (result, mut sent_request) = tokio::join!(search, decide);
+        let (result, ()) = tokio::join!(search, decide);
         match decision {
             approvals::Decision::Deny => {
                 assert!(ToolResult::failed(result.expect_err("denied search")).is_refused());
@@ -305,15 +324,80 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
                 );
             }
             approvals::Decision::Approve => {
-                assert!(
-                    sent_request.try_recv().is_ok(),
-                    "approved call sent a search query"
+                let request = sent_request
+                    .try_recv()
+                    .expect("approved call sent a search query");
+                assert_eq!(
+                    request.headers()[reqwest::header::AUTHORIZATION],
+                    format!("Bearer {ROTATED_TAVILY_KEY}")
                 );
                 let reply = result.expect("approved search uses the simulated API");
                 assert_eq!(reply.results[0].url, "https://example.net/maps");
             }
         }
     }
+
+    // Removing the provider's key while approval is pending refuses dispatch after approval.
+    let (sent, mut sent_request) = tokio::sync::oneshot::channel();
+    let search = execute(
+        &store,
+        &client,
+        bot,
+        source,
+        args.clone(),
+        async move |request| {
+            let _ = sent.send(request);
+            Ok(TAVILY.to_vec())
+        },
+    );
+    let remove_then_approve = async {
+        let approval = tokio::time::timeout(Duration::from_secs(5), async {
+            'pending: loop {
+                for event in store
+                    .events_after(bot, after)
+                    .await
+                    .expect("read Conversation events")
+                {
+                    after = event.id;
+                    if event.name == approvals::EVENT {
+                        let approval: Value =
+                            serde_json::from_str(&event.data).expect("approval event");
+                        if approval["status"] == "pending" {
+                            break 'pending approval;
+                        }
+                    }
+                }
+                events.changed().await.expect("listen for approval event");
+            }
+        })
+        .await
+        .expect("search requests approval");
+        let id = serde_json::from_value(approval["id"].clone()).expect("approval ID");
+        assert!(matches!(
+            store
+                .update_web_search(
+                    serde_json::from_value(json!({"tavilyApiKey": null})).expect("remove input")
+                )
+                .await
+                .expect("remove Tavily key"),
+            crate::store::web_search::Update::Saved(_)
+        ));
+        assert!(
+            store
+                .resolve_approval(bot, id, approvals::Decision::Approve, None)
+                .await
+                .expect("approve after removal")
+        );
+    };
+    let (result, ()) = tokio::join!(search, remove_then_approve);
+    assert!(
+        ToolResult::failed(result.expect_err("removed key refuses dispatch")).is_refused(),
+        "removing a provider key during approval must refuse dispatch"
+    );
+    assert!(
+        sent_request.try_recv().is_err(),
+        "removed provider must never receive a request"
+    );
 }
 
 struct Reviewer;
@@ -343,7 +427,7 @@ impl Serve for Reviewer {
             panic!("the proposal is a text message");
         };
         assert!(
-            !text.text.contains("test-tavily-key"),
+            !text.text.contains(TAVILY_KEY) && !text.text.contains(ROTATED_TAVILY_KEY),
             "credentials stay out of review input"
         );
         let review: Value = serde_json::from_str(&text.text).expect("structured review input");

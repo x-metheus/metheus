@@ -1,5 +1,5 @@
 use chrono::{Duration, Utc};
-use metheus_daemon_instance::Root;
+use metheus_daemon_instance::{DaemonHome, LockedDaemonHome};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -7,28 +7,30 @@ use super::super::{History, Store, ToolConfirmation};
 use super::{ActionRun, Plan, Report, Run, Stage};
 use crate::agent::execution_permissions::PermissionMode;
 use crate::desktop_tools::Desktops;
+use crate::random_secret;
 
 const INITIAL: &str = "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd";
 const CHANGED: &str = "df7e70e5021544f4834bbee64a9e3789febc4be81470df629cad6ddb03320a5c";
 
 struct Fixture {
-    directory: tempfile::TempDir,
     store: Store,
     bot: Uuid,
+    home: LockedDaemonHome,
+    _directory: tempfile::TempDir,
 }
 
 impl Fixture {
     async fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let root = Root::resolve(Some(directory.path())).unwrap();
-        root.initialize(Store::initialize).unwrap();
-        let (_lock, instance) = root.start().unwrap();
-        let store = Store::open(&root.database(), &instance.master_key).unwrap();
+        let mut home = DaemonHome::at(directory.path()).unwrap().lock().unwrap();
+        home.initialize(random_secret::<32>).unwrap();
+        let store = Store::open(&home.database()).unwrap();
         let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
         Self {
-            directory,
             store,
             bot,
+            home,
+            _directory: directory,
         }
     }
 
@@ -89,9 +91,8 @@ impl Fixture {
     }
 
     fn restart(&mut self) {
-        let root = Root::resolve(Some(self.directory.path())).unwrap();
-        let (_lock, instance) = root.start().unwrap();
-        self.store = Store::open(&root.database(), &instance.master_key).unwrap();
+        self.home.initialize(random_secret::<32>).unwrap();
+        self.store = Store::open(&self.home.database()).unwrap();
     }
 
     async fn confirm(&self, offer: Uuid) -> ToolConfirmation {

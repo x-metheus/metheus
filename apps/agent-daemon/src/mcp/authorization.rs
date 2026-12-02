@@ -4,7 +4,7 @@
 //! the initiating device its authorization URL. On callback, validate against
 //! the current target under the attempt lock, then remove the flow and call
 //! [`Flow::complete`]. Verify account identity before saving the returned grant
-//! using a revision-checked update. Serialize grants only into encrypted storage.
+//! using a revision-checked update. Persist grants in SQLite protected by OS permissions.
 
 mod attempts;
 mod identity;
@@ -574,7 +574,7 @@ struct Provider {
 }
 
 /// Provider credentials and token facts. Persist the serialized value only in
-/// the daemon's encrypted credential store.
+/// the daemon's SQLite credential store.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Grant {
     provider: Provider,

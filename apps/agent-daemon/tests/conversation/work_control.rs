@@ -97,7 +97,7 @@ async fn a_correction_updates_one_lookup_when_the_obsolete_result_returns_late()
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let daemon = Daemon::start(&directory.path().join("conversation/data/metheus.sqlite3"), &provider).await;
+    let daemon = Daemon::start(&directory.path().join("conversation/.metheus/metheus.sqlite3"), &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut started = ReplyStream::new(daemon.send(&client, id, START).await);
@@ -210,7 +210,7 @@ async fn progress_and_ambiguity_preserve_work_until_a_targeted_cancel() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let daemon = Daemon::start(&directory.path().join("conversation/data/metheus.sqlite3"), &provider).await;
+    let daemon = Daemon::start(&directory.path().join("conversation/.metheus/metheus.sqlite3"), &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut started = ReplyStream::new(daemon.send(&client, id, "Check Alder and Birch.").await);

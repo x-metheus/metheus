@@ -8,17 +8,17 @@ $driver = $null
 $installed = $false
 $ownsCredential = $false
 $daemon = $null
-$target = 'agent-daemon-connection.com.omarchy.bot'
+$smokeHome = $null
+$previousUserProfile = $env:USERPROFILE
+$target = 'agent-daemon-connection.com.metheus.desktop'
 try {
   $lane = [IO.Path]::GetFullPath((Join-Path $root '.lane/windows-app'))
   $evidence = "$lane/evidence"
   New-Item -ItemType Directory -Force $evidence | Out-Null
   $build = Get-Content "$lane/build-result.json" -Raw | ConvertFrom-Json
   $installDir = Join-Path $lane 'installed'
-  $schemeKeys = 'metheus', 'omarchy-bot' | ForEach-Object { "Registry::HKEY_CURRENT_USER\Software\Classes\$_" }
-  foreach ($scheme in $schemeKeys) {
-    if (Test-Path $scheme) { throw 'Use a disposable Windows account without an existing Metheus install.' }
-  }
+  $scheme = 'Registry::HKEY_CURRENT_USER\Software\Classes\metheus'
+  if (Test-Path $scheme) { throw 'Use a disposable Windows account without an existing Metheus install.' }
   $installer = Start-Process -FilePath $build.artifact -ArgumentList @('/S', "/D=$installDir") -Wait -PassThru
   if ($installer.ExitCode -ne 0) { throw "NSIS install failed: $($installer.ExitCode)" }
   $installed = $true
@@ -28,11 +28,9 @@ try {
   if (-not (Test-Path $daemon)) { throw 'Agent Daemon missing from NSIS installation.' }
   & $daemon --verify-recall-model "$installDir/recall-model"
   if ($LASTEXITCODE) { throw 'Bundled Recall validation failed.' }
-  foreach ($scheme in $schemeKeys) {
-    $command = (Get-Item "$scheme\shell\open\command").GetValue('')
-    if (-not $command.Contains('metheus.exe') -or -not $command.Contains('%1') -or -not $command.Contains($installDir)) { throw 'NSIS did not register the installed URL scheme handler.' }
-    if (-not (Get-Item $scheme).GetValueNames().Contains('URL Protocol')) { throw 'NSIS URL Protocol marker missing.' }
-  }
+  $command = (Get-Item "$scheme\shell\open\command").GetValue('')
+  if (-not $command.Contains('metheus.exe') -or -not $command.Contains('%1') -or -not $command.Contains($installDir)) { throw 'NSIS did not register the installed URL scheme handler.' }
+  if (-not (Get-Item $scheme).GetValueNames().Contains('URL Protocol')) { throw 'NSIS URL Protocol marker missing.' }
   @{ installerSha256 = (Get-FileHash $build.artifact).Hash; installed = $true; schemeRegistered = $true; authenticode = (Get-AuthenticodeSignature $build.artifact).Status.ToString(); label = $build.label } | ConvertTo-Json | Set-Content "$evidence/install.json"
   if (-not $InstallOnly) {
     $credential = & pwsh -NoProfile -File "$PSScriptRoot/native.ps1" credential -CredentialTarget $target
@@ -42,7 +40,9 @@ try {
     $env:METHEUS_SMOKE_DIR = "$lane/profile/native"
     $env:LOCALAPPDATA = "$lane/profile/local"
     $env:APPDATA = "$lane/profile/roaming"
-    New-Item -ItemType Directory -Force $env:LOCALAPPDATA, $env:APPDATA | Out-Null
+    New-Item -ItemType Directory -Force $env:LOCALAPPDATA, $env:APPDATA, $env:METHEUS_SMOKE_DIR | Out-Null
+    $smokeHome = (New-Item -ItemType Directory (Join-Path $env:METHEUS_SMOKE_DIR 'home')).FullName
+    $env:USERPROFILE = $smokeHome
     $env:OPENAI_BASE_URL = 'http://127.0.0.1:18443/v1'
     $env:METHEUS_SMOKE_AGENT_PROFILE = "$env:METHEUS_SMOKE_DIR/agent-daemon"
     $env:METHEUS_SMOKE_AGENT_ARCHIVE = "$root/.lane/dist/metheus-agent-daemon_$($build.version)_x86_64-pc-windows-msvc.tar.gz"
@@ -54,23 +54,36 @@ try {
     if ($LASTEXITCODE) { throw 'Packaged WebView2 smoke failed.' }
   }
 } finally {
-  if ($driver -and -not $driver.HasExited) { Stop-Process -Id $driver.Id -Force }
-  if ($ownsCredential) {
-    foreach ($process in @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $daemon })) {
-      Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
+  $env:USERPROFILE = $previousUserProfile
+  try {
+    if ($driver -and -not $driver.HasExited) { Stop-Process -Id $driver.Id -Force }
+    if ($ownsCredential) {
+      foreach ($process in @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $daemon })) {
+        $running = Get-Process -Id $process.ProcessId -ErrorAction SilentlyContinue
+        if ($running) {
+          Stop-Process -InputObject $running -Force -ErrorAction SilentlyContinue
+          if (-not $running.WaitForExit(5000)) { throw 'Packaged Agent Daemon did not stop.' }
+        }
+      }
+      if ($smokeHome) { Remove-Item -LiteralPath $smokeHome -Recurse -Force }
     }
-    & pwsh -NoProfile -File "$PSScriptRoot/native.ps1" clear-credential -CredentialTarget $target
-    if ($LASTEXITCODE) { throw 'Disposable Agent Daemon credential cleanup failed.' }
-  }
-  if ($installed) {
-    $uninstaller = "$installDir/uninstall.exe"
-    if (-not (Test-Path $uninstaller)) { throw 'NSIS uninstaller missing.' }
-    $uninstall = Start-Process -FilePath $uninstaller -ArgumentList @('/S', "_?=$installDir") -Wait -PassThru
-    if ($uninstall.ExitCode -ne 0) { throw 'NSIS uninstall failed.' }
-    foreach ($scheme in $schemeKeys) {
-      if (Test-Path $scheme) { throw 'Uninstall left the URL scheme registered.' }
+  } finally {
+    try {
+      if ($ownsCredential) {
+        & pwsh -NoProfile -File "$PSScriptRoot/native.ps1" clear-credential -CredentialTarget $target
+        if ($LASTEXITCODE) { throw 'Disposable Agent Daemon credential cleanup failed.' }
+      }
+    } finally {
+      try {
+        if ($installed) {
+          $uninstaller = "$installDir/uninstall.exe"
+          if (-not (Test-Path $uninstaller)) { throw 'NSIS uninstaller missing.' }
+          $uninstall = Start-Process -FilePath $uninstaller -ArgumentList @('/S', "_?=$installDir") -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0) { throw 'NSIS uninstall failed.' }
+          if (Test-Path $scheme) { throw 'Uninstall left the URL scheme registered.' }
+          @{ schemeRemoved = $true } | ConvertTo-Json | Set-Content "$evidence/uninstall.json"
+        }
+      } finally { Pop-Location }
     }
-    @{ schemeRemoved = $true } | ConvertTo-Json | Set-Content "$evidence/uninstall.json"
   }
-  Pop-Location
 }

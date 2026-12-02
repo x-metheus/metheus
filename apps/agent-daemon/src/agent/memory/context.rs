@@ -33,10 +33,10 @@ impl Memory {
     pub(super) fn new(store: Store) -> Self {
         Self {
             store,
-            message_tokens: positive_setting("OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS"),
-            reflection_tokens: positive_setting("OMARCHY_AGENT_REFLECTION_OBSERVATION_TOKENS"),
-            batch_tokens: positive_setting("OMARCHY_AGENT_OBSERVATION_BATCH_TOKENS"),
-            retain_tokens: positive_setting("OMARCHY_AGENT_OBSERVATION_RETAIN_TOKENS"),
+            message_tokens: positive_setting("METHEUS_AGENT_OBSERVATION_MESSAGE_TOKENS"),
+            reflection_tokens: positive_setting("METHEUS_AGENT_REFLECTION_OBSERVATION_TOKENS"),
+            batch_tokens: positive_setting("METHEUS_AGENT_OBSERVATION_BATCH_TOKENS"),
+            retain_tokens: positive_setting("METHEUS_AGENT_OBSERVATION_RETAIN_TOKENS"),
         }
     }
 }
@@ -560,7 +560,7 @@ mod tests {
 
     fn memory(file: &tempfile::NamedTempFile) -> Memory {
         Memory {
-            store: Store::open(file.path(), &[0; 32]).expect("open test store"),
+            store: Store::open(file.path()).expect("open test store"),
             message_tokens: None,
             reflection_tokens: None,
             batch_tokens: None,

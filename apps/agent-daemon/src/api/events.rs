@@ -254,7 +254,7 @@ mod tests {
     #[tokio::test]
     async fn a_commit_during_catch_up_is_delivered_after_the_marker() {
         let file = tempfile::NamedTempFile::new().unwrap();
-        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let store = Store::open(file.path()).unwrap();
         let first = store.create_bot("First".into()).await.unwrap().id;
         let second = store.create_bot("Second".into()).await.unwrap().id;
         let (_, replayed) = store
@@ -306,7 +306,7 @@ mod tests {
     #[tokio::test]
     async fn pending_approval_during_replay_reaches_each_online_paired_stream_once() {
         let file = tempfile::NamedTempFile::new().unwrap();
-        let store = Store::open(file.path(), &[0; 32]).unwrap();
+        let store = Store::open(file.path()).unwrap();
         let bot = store.create_bot("Reviewer".into()).await.unwrap().id;
         let (_, replayed) = store
             .commit_reply(bot, "History".into(), None, Settlement::default())

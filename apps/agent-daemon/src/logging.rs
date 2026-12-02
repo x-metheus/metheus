@@ -26,14 +26,12 @@ pub(super) fn init(directory: Option<std::io::Result<PathBuf>>) {
 }
 
 pub(crate) fn failure(error_code: &str, message: &str, error: &anyhow::Error) {
-    let reason = error
-        .downcast_ref::<crate::settings::CredentialFailure>()
-        .map(tracing::field::display);
     let sqlite_code = error
         .downcast_ref::<rusqlite::Error>()
         .and_then(rusqlite::Error::sqlite_error_code);
     let io_kind = error
-        .downcast_ref::<std::io::Error>()
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<std::io::Error>())
         .map(std::io::Error::kind);
-    tracing::error!(error_code, reason, ?sqlite_code, ?io_kind, "{message}");
+    tracing::error!(error_code, ?sqlite_code, ?io_kind, "{message}");
 }

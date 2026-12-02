@@ -8,7 +8,7 @@ mkdir -p /src/.lane/linux-app/evidence
 # tauri-driver owns WebKitWebDriver; all processes share only this private bus.
 export OPENAI_BASE_URL=http://127.0.0.1:18443/v1
 export METHEUS_AGENT_RECALL_MODEL_SOURCE=http://127.0.0.1:1
-export METHEUS_SMOKE_AGENT_PROFILE=$XDG_DATA_HOME/com.omarchy.bot/agent-daemon
+export METHEUS_SMOKE_AGENT_PROFILE=$XDG_DATA_HOME/com.metheus.desktop/agent-daemon
 export METHEUS_SMOKE_AGENT_ARCHIVE=/artifact/agent-daemon.tar.gz
 export METHEUS_SMOKE_EVIDENCE=/src/.lane/linux-app/evidence
 /usr/local/cargo/bin/tauri-driver --native-driver /usr/bin/WebKitWebDriver > "$METHEUS_SMOKE_DIR/driver.log" 2>&1 &
@@ -20,8 +20,8 @@ cleanup() {
   kill "$keyring_pid" 2>/dev/null || true
   cp "$METHEUS_SMOKE_DIR/driver.log" "/src/.lane/linux-app/evidence/${prefix}driver.log"
   cp "$METHEUS_SMOKE_DIR/keyring.log" "/src/.lane/linux-app/evidence/${prefix}keyring.log"
-  if [[ -f "$XDG_DATA_HOME/com.omarchy.bot/logs/metheus.log" ]]; then
-    cp "$XDG_DATA_HOME/com.omarchy.bot/logs/metheus.log" "/src/.lane/linux-app/evidence/${prefix}metheus.log"
+  if [[ -f "$XDG_DATA_HOME/com.metheus.desktop/logs/metheus.log" ]]; then
+    cp "$XDG_DATA_HOME/com.metheus.desktop/logs/metheus.log" "/src/.lane/linux-app/evidence/${prefix}metheus.log"
   fi
 }
 trap cleanup EXIT

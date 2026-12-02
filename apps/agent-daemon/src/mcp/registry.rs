@@ -35,7 +35,7 @@ pub(crate) enum Permission {
 pub(crate) enum Authentication {
     None,
     Bearer,
-    #[serde(rename = "oauth", alias = "o_auth")]
+    #[serde(rename = "oauth")]
     OAuth,
 }
 
@@ -84,8 +84,6 @@ pub(crate) struct Configuration {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) struct Binding {
-    // Keep the stored key used by pending retry inputs.
-    #[serde(rename = "app")]
     pub(crate) connection: Uuid,
     pub(crate) connection_revision: i64,
 }
@@ -570,21 +568,23 @@ impl Registry {
         &self,
         expected: Binding,
     ) -> Result<Option<(Entry, Option<Arc<Session>>, Option<Secret>)>> {
-        let Some((entry, sealed)) = self.0.store.mcp_snapshot(expected.connection).await? else {
+        let Some((entry, stored_credential)) = self.0.store.mcp_snapshot(expected.connection).await?
+        else {
             return Ok(None);
         };
         let binding = entry.binding;
         if binding != expected {
             return Ok(None);
         }
-        if entry.configuration.authentication != Authentication::None && sealed.is_none() {
+        if entry.configuration.authentication != Authentication::None && stored_credential.is_none()
+        {
             return Ok(Some((entry, None, None)));
         }
         let oauth = entry.configuration.authentication == Authentication::OAuth;
         let credential = if oauth {
             self.oauth_access(&entry).await.map(Some)
         } else {
-            Ok(sealed)
+            Ok(stored_credential)
         };
         let (discovered, credential) = match credential {
             Ok(credential) => (

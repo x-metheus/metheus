@@ -5,19 +5,15 @@ use std::{collections::HashMap, sync::Arc, time::SystemTime};
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Path, Query, Request, State},
+    extract::{Path, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures::{StreamExt, stream};
-use metheus_daemon_instance::{Health, SERVICE, health_proof};
-use ring::{
-    digest::{self, Digest},
-    rand::{SecureRandom, SystemRandom},
-};
+use metheus_daemon_instance::{Health, SERVICE};
+use ring::digest::Digest;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tokio::sync::{Mutex, watch};
@@ -25,6 +21,7 @@ use uuid::Uuid;
 
 use super::{ApiError, Daemon, Problem, store_error};
 use crate::store::{Device, Store};
+use crate::{random_secret, token_digest as hash};
 
 const PAIRING_TTL_SECS: u64 = 600;
 
@@ -33,7 +30,6 @@ pub(super) struct Pairing {
     store: Store,
     operator: Digest,
     instance_id: Uuid,
-    listener_port: u16,
     sessions: Arc<Mutex<HashMap<Uuid, watch::Sender<()>>>>,
 }
 
@@ -49,12 +45,11 @@ pub(super) enum Access {
 }
 
 impl Pairing {
-    pub(super) fn new(store: Store, operator: Digest, instance_id: Uuid, listener_port: u16) -> Self {
+    pub(super) fn new(store: Store, operator: Digest, instance_id: Uuid) -> Self {
         Self {
             store,
             operator,
             instance_id,
-            listener_port,
             sessions: Arc::default(),
         }
     }
@@ -171,19 +166,10 @@ async fn no_store(request: Request, next: Next) -> Response {
     uncached(next.run(request).await)
 }
 
-#[derive(Deserialize)]
-struct HealthQuery {
-    challenge: Option<String>,
-}
-
-async fn health(State(daemon): State<Daemon>, Query(query): Query<HealthQuery>) -> Json<Health> {
-    let instance_id = daemon.pairing.instance_id;
+async fn health(State(daemon): State<Daemon>) -> Json<Health> {
     Json(Health {
         service: SERVICE.into(),
-        instance_id,
-        proof: query.challenge.as_deref().and_then(|challenge| {
-            health_proof(daemon.pairing.operator, instance_id, daemon.pairing.listener_port, challenge)
-        }),
+        instance_id: daemon.pairing.instance_id,
     })
 }
 
@@ -298,16 +284,8 @@ fn now() -> u64 {
         .as_secs()
 }
 
-fn hash(secret: &str) -> Digest {
-    digest::digest(&digest::SHA256, secret.as_bytes())
-}
-
 fn secret<const BYTES: usize>() -> Result<String, ApiError> {
-    let mut data = [0; BYTES];
-    SystemRandom::new()
-        .fill(&mut data)
-        .map_err(|_| super::UNAVAILABLE)?;
-    Ok(URL_SAFE_NO_PAD.encode(data))
+    random_secret::<BYTES>().map_err(|_| super::UNAVAILABLE)
 }
 
 pub(super) async fn cors(request: Request, next: Next) -> Response {

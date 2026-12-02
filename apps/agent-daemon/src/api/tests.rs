@@ -1,7 +1,7 @@
 use std::time::Duration;
 use std::{fs, future::Future};
 
-use metheus_daemon_instance::{Root, token_digest};
+use metheus_daemon_instance::{DaemonHome, LockedDaemonHome};
 use reqwest::{Client, Response};
 use rig_core::message::{ToolFunction, ToolName};
 use rig_harness::prelude::{App, Entity, Running, ToolRequest, With};
@@ -11,11 +11,11 @@ use tokio::time::{sleep, timeout};
 
 use super::*;
 use crate::store::{ToolDestination, ToolStatus};
+use crate::{random_secret, token_digest};
 
 const DEADLINE: Duration = Duration::from_secs(5);
 
 struct Fixture {
-    directory: tempfile::TempDir,
     url: String,
     operator: String,
     client: Client,
@@ -25,15 +25,16 @@ struct Fixture {
     outgoing: mpsc::UnboundedSender<ConversationCommand>,
     commands: Option<mpsc::UnboundedReceiver<ConversationCommand>>,
     bot: Uuid,
+    _home: LockedDaemonHome,
+    directory: tempfile::TempDir,
 }
 
 impl Fixture {
     async fn start() -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let root = Root::resolve(Some(directory.path())).unwrap();
-        root.initialize(Store::initialize).unwrap();
-        let (_lock, instance) = root.start().unwrap();
-        let store = Store::open(&root.database(), &instance.master_key).unwrap();
+        let mut home = DaemonHome::at(directory.path()).unwrap().lock().unwrap();
+        let instance = home.initialize(random_secret::<32>).unwrap();
+        let store = Store::open(&home.database()).unwrap();
         let (outgoing, commands) = mpsc::unbounded_channel();
         let desktops = Desktops::new(store.clone());
         let recall = Recall::start(&tokio::runtime::Handle::current(), None, store.clone());
@@ -44,7 +45,6 @@ impl Fixture {
             outgoing.clone(),
             token_digest(&instance.token),
             instance.id,
-            address.port(),
             recall.clone(),
             desktops.clone(),
         );
@@ -68,7 +68,6 @@ impl Fixture {
             .await
             .unwrap();
         Self {
-            directory,
             url,
             operator: instance.token.to_string(),
             client,
@@ -78,6 +77,8 @@ impl Fixture {
             outgoing,
             commands: Some(commands),
             bot: bot["id"].as_str().unwrap().parse().unwrap(),
+            _home: home,
+            directory,
         }
     }
 

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 #[tokio::test]
 async fn device_access_survives_restart_and_revocation_closes_both_streams() {
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("conversation/data/metheus.sqlite3");
+    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
     let mut provider = Provider::start().await;
     provision_settings(&db);
     let start = || {
@@ -19,6 +19,21 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
         command
     };
     let daemon = Daemon::launch(start()).await;
+    let health: Value = super::unauthenticated_client()
+        .get(format!("{}/health", daemon.url))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let instance_id: uuid::Uuid = serde_json::from_value(health["instanceId"].clone()).unwrap();
+    assert_eq!(
+        health,
+        json!({"service": "metheus-agent-daemon", "instanceId": instance_id})
+    );
     let client = http_client();
     let bots = format!("{}/bots", daemon.url);
     assert_eq!(

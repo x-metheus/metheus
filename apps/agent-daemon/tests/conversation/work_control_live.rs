@@ -320,7 +320,7 @@ async fn a_live_model_reports_only_the_corrected_label() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let mut provider = Provider { url, calls, server };
     let directory = tempfile::tempdir().unwrap();
-    let mut command = Daemon::command(&directory.path().join("conversation/data/metheus.sqlite3"), &provider);
+    let mut command = Daemon::command(&directory.path().join("conversation/.metheus/metheus.sqlite3"), &provider);
     command
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
         .env("METHEUS_AGENT_MODEL", model);

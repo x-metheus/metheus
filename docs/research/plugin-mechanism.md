@@ -1,5 +1,7 @@
 # Metheus 插件机制架构调研（Client 与 Daemon）
 
+> **历史设计提案。** 本文的插件目录与凭据设计沿用旧版 [ADR 0019](../agents/adr/0019-use-one-root-per-daemon-instance.md)，包括 `<instance-root>/data/` 和 `master.key`。后续插件设计须以 [ADR 0021](../agents/adr/0021-simplify-daemon-home-and-startup.md) 和 [Daemon Home 规格](../specs/daemon-directory-layout.md) 为准。
+
 调研日期 2026-12-01。本文面向 Metheus 的 **Agent Daemon**（`apps/agent-daemon`，Rust + Rig 0.47.1）与 **Desktop Client**（`apps/metheus`，Tauri v2 + React/Vite），系统调研**独立于现有 MCP 子系统**的 Metheus 原生插件机制，涵盖 Daemon 端插件、Client 端插件、运行时隔离模型、扩展点映射、跨设备分发及安全信任模型，并给出分阶段落地建议。证据均来自仓库源码、ADR 与规格书、`Cargo.lock` 锁定版本及上游官方文档与规范。
 
 > **范围界定**：本项目现有的 **MCP / Connect Apps**（`apps/agent-daemon/src/mcp/`）用于通过标准 MCP 协议连接外部第三方工具服务，**不在本文所讨论的插件体系范围内**。本文设计的插件机制与 MCP 正交并行：MCP 解决“连接外部服务”，插件体系解决“扩展 Metheus Daemon 与 Client 自身的能力、生命周期与界面”。
@@ -45,7 +47,7 @@ Metheus 现有模块中已包含若干专项配置或外连能力，梳理其边
 | **自定义模型 Provider** | [src/settings/providers.rs](../../apps/agent-daemon/src/settings/providers.rs) · [specs/provider-settings.md](../specs/provider-settings.md) | 目前仅支持 OpenAI / Anthropic 与 OpenAI-compatible Responses 协议；缺少通过 Daemon 插件扩展非标准模型协议或私有鉴权适配器的入口。 |
 | **Scheduled Tasks（定时与后台工作）** | [src/agent/scheduled_tasks.rs](../../apps/agent-daemon/src/agent/scheduled_tasks.rs) · [specs/scheduled-tasks.md](../specs/scheduled-tasks.md) · [ADR 0020](../agents/adr/0020-pass-precheck-findings-to-the-bot.md) | 已基于 Rig `WakeAt` / `SpawnSubagent::task` 驱动定时 Run，并规划了外部事件 Trigger 与无模型 Precheck，但尚无插件化的 Trigger / Precheck 注册与运行接口。 |
 | **Paired Desktop Tools（本机工具）** | [apps/agent-daemon/src/desktop_tools.rs](../../apps/agent-daemon/src/desktop_tools.rs) · [apps/metheus/src-tauri/src/desktop_tools.rs](../../apps/metheus/src-tauri/src/desktop_tools.rs) | 能力在 `src-tauri` 编译期固定；Client 侧尚无任何运行时 UI 扩展点（消息/Artifact 渲染器、侧边栏/抽屉面板、Composer 命令、主题等）。 |
-| **Daemon 实例目录契约** | [crates/daemon-instance/src/lib.rs](../../crates/daemon-instance/src/lib.rs) · [specs/daemon-directory-layout.md](../specs/daemon-directory-layout.md) | 单根实例目录 + SQLite 独占锁 + `master.key` 密封凭据已就位，但尚未定义 `plugins/` 包目录及按插件隔离的数据/缓存/日志子树。 |
+| **Daemon 实例目录契约** | [旧版 daemon-instance](https://github.com/x-metheus/metheus/blob/36571c9b82450adfe858de1da0dfc8891e8398f6/crates/daemon-instance/src/lib.rs) · [旧版目录规范](https://github.com/x-metheus/metheus/blob/36571c9b82450adfe858de1da0dfc8891e8398f6/docs/specs/daemon-directory-layout.md) | 单根实例目录 + SQLite 独占锁 + `master.key` 密封凭据已就位，但尚未定义 `plugins/` 包目录及按插件隔离的数据/缓存/日志子树。 |
 
 ### 1.3 必须遵守的架构不变量与安全边界
 
@@ -53,13 +55,13 @@ Metheus 现有模块中已包含若干专项配置或外连能力，梳理其边
 
 1. **Daemon 与 Client 严格分离（[ADR 0017](../agents/adr/0017-rig-agent-daemon.md)）**：Agent 执行、Conversation 持久化、Memory、Scheduled Task 与所有上游凭据全部归属 Agent Daemon。Desktop 客户端可随时关闭或切换，重连后通过 per-Bot SSE（`GET /bots/{bot}/events` + `Last-Event-ID`，[src/api/events.rs](../../apps/agent-daemon/src/api/events.rs)）恢复状态。
 2. **工具统一经由 Daemon 路由与审批（[ADR 0018](../agents/adr/0018-route-tools-through-agent-daemon.md)）**：Agent 始终运行在 Daemon 上；跨设备操作通过 Target Device 的已配对通道下发并在目标端本地审批。客户端插件**不得**绕过 Daemon 直接驱动 LLM 或私自持有服务凭据。
-3. **每实例单一根目录与单一写入者（[ADR 0019](../agents/adr/0019-use-one-root-per-daemon-instance.md) · [daemon-directory-layout.md](../specs/daemon-directory-layout.md)）**：所有 Daemon 持久化资产归属 `<instance-root>`，客户端永远不直接修改 Daemon 的 SQLite 或根目录文件；远程配对更不能假设客户端能直接访问 Daemon 文件系统。
+3. **每实例单一根目录与单一写入者（[ADR 0019](../agents/adr/0019-use-one-root-per-daemon-instance.md) · [旧版目录规范](https://github.com/x-metheus/metheus/blob/36571c9b82450adfe858de1da0dfc8891e8398f6/docs/specs/daemon-directory-layout.md)）**：所有 Daemon 持久化资产归属 `<instance-root>`，客户端永远不直接修改 Daemon 的 SQLite 或根目录文件；远程配对更不能假设客户端能直接访问 Daemon 文件系统。
 4. **Rig 0.47.1 基于 Bevy ECS 的事件与拦截模型（[src/agent.rs](../../apps/agent-daemon/src/agent.rs) · [src/agent/conversation.rs](../../apps/agent-daemon/src/agent/conversation.rs)）**：Daemon 运行在 Bevy ECS `App` 主循环之上，HTTP / SQLite / 外部 I/O 运行在独立的 Tokio `Runtime`（通过 `TokioRuntime` Resource 与 `AsyncComputeTaskPool` + `Wake` 桥接，见 [src/main.rs](../../apps/agent-daemon/src/main.rs#L122-L196)）。因此，**Daemon 插件执行绝不能阻塞 ECS 调度线程**，必须通过 Tokio 异步任务或独立工作线程执行，再经 `Running::answering`、`Decision::decide`、`AgentCommand` 等通道回传 ECS。
 5. **Tauri v2 与 Daemon 现有的网络/DOM 安全护栏**：
    - [apps/metheus/src-tauri/tauri.conf.json](../../apps/metheus/src-tauri/tauri.conf.json#L16) 强制实施严格 CSP：`frame-src 'none'`、`object-src 'none'`、`base-uri 'none'`、`form-action 'none'`，`connect-src` 仅在 [src-tauri/src/main.rs](../../apps/metheus/src-tauri/src/main.rs#L394-L398) 运行时动态追加当前已配对的 Daemon Origin。
    - [src-tauri/src/main.rs](../../apps/metheus/src-tauri/src/main.rs#L317-L326) 的 `allows_app_navigation` 禁止主窗口导航到非 `tauri://localhost` / `http(s)://tauri.localhost`（开发态仅限 `http://127.0.0.1:7322`）的外部地址。
    - [src-tauri/src/shell.js](../../apps/metheus/src-tauri/src/shell.js#L15-L80) 将 `window.__METHEUS_SHELL__` 注入主 WebView，其中直接暴露 `service.deviceToken()` 并调用 `__TAURI_INTERNALS__.invoke`。**任何共享主窗口 JS 上下文的第三方代码都将直接获取设备 Bearer Token 与全部 Tauri Commands。**
-   - Daemon 的 CORS 中间件（[src/api/pairing.rs](../../apps/agent-daemon/src/api/pairing.rs#L313-L362)）仅放行 Tauri 应用 Origin 与本地开发 Origin，且受保护路由按 `Access::{Conversation, Settings, Device, Operator}` 鉴权，并支持实时撤销（`watch::Sender<()>` 立即中断在途 HTTP 与 SSE 流）。
+   - Daemon 的 CORS 中间件（[src/api/pairing.rs](../../apps/agent-daemon/src/api/pairing.rs#L291-L333)）仅放行 Tauri 应用 Origin 与本地开发 Origin，且受保护路由按 `Access::{Conversation, Settings, Device, Operator}` 鉴权，并支持实时撤销（`watch::Sender<()>` 立即中断在途 HTTP 与 SSE 流）。
 
 ---
 
@@ -122,7 +124,7 @@ Metheus 现有模块中已包含若干专项配置或外连能力，梳理其边
 
 ### 2.4 遵循 ADR 0019 的 Daemon 目录扩展布局
 
-在 [specs/daemon-directory-layout.md](../specs/daemon-directory-layout.md) 现有 `layout_version = 1` 基础上，向 `<instance-root>` 增量扩展插件目录契约，确保备份/恢复与单一写入者语义不变：
+这个提案以 `layout_version = 1` 为基础，向 `<instance-root>` 扩展插件目录。备份和恢复沿用同一目录契约，并保持单一写入者。 [旧版目录规范](https://github.com/x-metheus/metheus/blob/36571c9b82450adfe858de1da0dfc8891e8398f6/docs/specs/daemon-directory-layout.md#configuration-and-workspace)
 
 ```text
 <instance-root>/
@@ -197,7 +199,7 @@ Tauri v2 官方文档中的 [Plugin Development](https://v2.tauri.app/develop/pl
 | 扩展点 | 对应的现有前端模块 | 建议承载方式 | 具体能力与约束 |
 | --- | --- | --- | --- |
 | **1. 消息 / 工具结果 / Artifact 自定义渲染器** | [AgentConversation.tsx](../../apps/metheus/src/components/AgentConversation.tsx#L80-L117)（`ConversationMessage`、`ToolActivity`）；[AssistantMarkdown.tsx](../../apps/metheus/src/components/AssistantMarkdown.tsx)；[conversationSession.ts](../../apps/metheus/src/lib/conversationSession.ts#L82-L129) | **高价值首选**。简单结构化结果用声明式卡片组件渲染；富交互展示（数据图表、表格筛选、代码/原型/Diagram 预览、交互表单）用 `<SandboxedPluginFrame>`（`srcdoc` + `metheus-ui/v1`）渲染。 | 匹配方式支持按 `toolName`、消息/附件 `mimeType`、代码块语言标签（如自定义 fenced block）或后端附带的 `ui: { pluginId, viewId, props }` 触发；卡片内触发的写操作须走 Daemon `/plugins/{id}/rpc` 或标准审批流。 |
-| **2. 侧边栏入口、右侧抽屉与独立主面板** | [AgentDesktop.tsx](../../apps/metheus/src/components/AgentDesktop.tsx#L73-L125)（左侧 `Sidebar`、右侧同级于 `ScheduledTasks.tsx` 的抽屉、主内容区） | 导航图标、标题、未读徽标由 `manifest.json` 声明；展开的面板内容由声明式视图或沙箱 `iframe`（经 `metheus-plugin://` 加载）承载。 | 遵循 [specs/provider-settings.md](../specs/provider-settings.md#settings-page) 的会话保活原则：打开/切换插件抽屉或主面板时必须保留当前 Bot 会话的挂载态、实时 SSE 连接、未发送草稿与草稿附件。 |
+| **2. 侧边栏入口、右侧抽屉与独立主面板** | [AgentDesktop.tsx](../../apps/metheus/src/components/AgentDesktop.tsx#L73-L125)（左侧 `Sidebar`、右侧同级于 `ScheduledTasks.tsx` 的抽屉、主内容区） | 导航图标、标题、未读徽标由 `manifest.json` 声明；展开的面板内容由声明式视图或沙箱 `iframe`（经 `metheus-plugin://` 加载）承载。 | 遵循 [specs/provider-settings.md](../specs/provider-settings.md#settings-dialog) 的会话保活原则：打开/切换插件抽屉或主面板时必须保留当前 Bot 会话的挂载态、实时 SSE 连接、未发送草稿与草稿附件。 |
 | **3. Composer 扩展（Slash Commands、附件源、上下文 Pill）** | [AgentConversation.tsx](../../apps/metheus/src/components/AgentConversation.tsx#L133-L175)（`InputGroup`、`InputGroupTextarea`、`InputGroupAddon`）；[agentAttachments.ts](../../apps/metheus/src/lib/agentAttachments.ts) | **声明式贡献**。插件声明 `/command` 触发词、参数提示、动态补全 RPC（调用 `/plugins/{id}/rpc` 拉取候选列表）及附加在输入框上方的上下文 Pill；提交时随消息携带结构化元数据或附件。 | 附件总大小、数量与类型校验统一收口在 `agentAttachments.ts` 与 Daemon `attachments.rs`。 |
 | **4. Settings 插件管理与配置页** | [components/settings/Settings.tsx](../../apps/metheus/src/components/settings/Settings.tsx#L20-L52)（`settings.children` hash 路由树） | 新增 `#/settings/plugins` 与 `#/settings/plugins/<id>` 路由；常规配置项直接由 `manifest.json` 的 `settingsSchema`（JSON Schema）渲染为原生 shadcn 表单；复杂配置页允许挂载沙箱 `iframe` 视图。 | 含 `"x-secret": true` 的配置字段只写不回显（回读仅返回 `hasSecret: true`），沿用 [src/settings/providers.rs](../../apps/agent-daemon/src/settings/providers.rs#L140) 的脱敏范式。 |
 | **5. 主题与快捷键（Client-Local 插件）** | [lib/appearance.tsx](../../apps/metheus/src/lib/appearance.tsx)；[index.css](../../apps/metheus/src/index.css)；[typeset.css](../../apps/metheus/src/typeset.css) | **Client-local 声明式包**。仅允许覆盖白名单 CSS Custom Properties（Tailwind v4 / shadcn 语义 token）与受控快捷键映射，禁止任意 `@import` / `url()` 防止 CSS 侧信道外泄。 | 保存在桌面端本地配置目录，独立于所连接的远程 Daemon。 |

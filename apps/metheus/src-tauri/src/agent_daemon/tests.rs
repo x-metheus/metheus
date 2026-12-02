@@ -1,7 +1,7 @@
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::path::Path;
 
-use metheus_daemon_instance::{health_proof, token_digest, SERVICE};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener as AsyncTcpListener, TcpSocket};
 
 use super::*;
 
@@ -16,23 +16,40 @@ impl Drop for StopOnDrop {
     }
 }
 
-fn launcher(profile: &Path, root: &Path) -> LocalDaemon {
-    LocalDaemon::new(profile.into(), None, Ok(Some(root.into())), None)
+fn launcher(profile: &Path, home: &Path) -> LocalDaemon {
+    LocalDaemon::new(profile.into(), None, DaemonHome::at(home), None)
 }
 
-fn configure(root: &Path, port: u16) {
-    fs::write(root.join("config.toml"), format!("listen_port = {port}\n")).unwrap();
+fn configure(home: &Path, port: u16) {
+    fs::write(home.join("config.toml"), format!("listen_port = {port}\n")).unwrap();
+}
+
+fn reserve_loopback_port() -> TcpSocket {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+    socket
 }
 
 #[test]
-fn an_unselected_or_disabled_local_launch_leaves_an_empty_root_alone() {
+fn an_unselected_or_disabled_local_launch_leaves_the_daemon_home_alone() {
     let profile = tempfile::tempdir().unwrap();
-    let root = profile.path().join("instance");
-    let daemon = launcher(profile.path(), &root);
-    assert!(daemon.start_if_needed(false).unwrap().is_none());
+    let home = profile.path().join(".metheus");
+    let daemon = launcher(profile.path(), &home);
+    assert!(daemon
+        .start_if_needed(LaunchIntent::Reconnect)
+        .unwrap()
+        .is_none());
+    assert!(!home.exists());
+
+    fs::create_dir(&home).unwrap();
+    let reserved = reserve_loopback_port();
+    configure(&home, reserved.local_addr().unwrap().port());
     daemon.set_autostart(false).unwrap();
-    assert!(daemon.start_if_needed(true).unwrap().is_none());
-    assert!(!root.exists());
+    assert!(daemon
+        .start_if_needed(LaunchIntent::Pair)
+        .unwrap()
+        .is_none());
+    assert_eq!(fs::read_dir(home).unwrap().count(), 1);
 }
 
 #[test]
@@ -40,85 +57,288 @@ fn local_launch_rejects_an_unknown_config_setting() {
     let fixture = tempfile::tempdir().unwrap();
     let directory = fixture.path().join("instance");
     let daemon = launcher(fixture.path(), &directory);
-    daemon.root().unwrap().initialize(|_| Ok(())).unwrap();
+    fs::create_dir(&directory).unwrap();
     fs::write(directory.join("config.toml"), "unknown_setting = true\n").unwrap();
     assert!(daemon
-        .start_if_needed(true)
+        .start_if_needed(LaunchIntent::Pair)
         .unwrap_err()
-        .contains("instance_config_invalid_toml"));
+        .contains("daemon_config_invalid_toml"));
     assert!(daemon.child.lock().unwrap().is_none());
 }
 
+async fn accept_health_request(listener: &AsyncTcpListener) -> tokio::net::TcpStream {
+    let (stream, _) = tokio::time::timeout(REQUEST_TIMEOUT * 2, listener.accept())
+        .await
+        .expect("expected health connection before deadline")
+        .unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    tokio::time::timeout(REQUEST_TIMEOUT, reader.read_line(&mut line))
+        .await
+        .expect("health request line")
+        .unwrap();
+    assert_eq!(line.trim_end(), "GET /health HTTP/1.1");
+    loop {
+        line.clear();
+        let read = tokio::time::timeout(REQUEST_TIMEOUT, reader.read_line(&mut line))
+            .await
+            .expect("health request header")
+            .unwrap();
+        assert_ne!(read, 0);
+        if line == "\r\n" {
+            break;
+        }
+        assert!(
+            !line.to_ascii_lowercase().starts_with("authorization:"),
+            "the health request carried authorization"
+        );
+    }
+    reader.into_inner()
+}
+
+async fn report_health(listener: &AsyncTcpListener, service: &str, id: Uuid) {
+    let mut stream = accept_health_request(listener).await;
+    let body = serde_json::json!({"service": service, "instanceId": id}).to_string();
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(response.as_bytes()).await.unwrap();
+}
+
 #[test]
-fn a_listener_reporting_the_expected_id_with_invalid_or_stale_proof_receives_no_token() {
+fn readiness_retries_when_the_health_body_stalls() {
+    const WAIT_FOR_STDIN: &str = "METHEUS_TEST_DAEMON_WAIT_FOR_STDIN";
+    if std::env::var_os(WAIT_FOR_STDIN).is_some() {
+        std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).unwrap();
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let daemon = StopOnDrop(launcher(home.path(), home.path()));
+    *daemon.0.child.lock().unwrap() = Some(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "agent_daemon::tests::readiness_retries_when_the_health_body_stalls",
+            ])
+            .env(WAIT_FOR_STDIN, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let id = Uuid::new_v4();
+    fs::write(home.path().join("instance-id"), id.to_string()).unwrap();
+    tauri::async_runtime::block_on(async {
+        let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        configure(home.path(), address.port());
+        let server = tokio::spawn(async move {
+            let mut stalled = accept_health_request(&listener).await;
+            stalled
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{")
+                .await
+                .unwrap();
+            report_health(&listener, SERVICE, id).await;
+        });
+        assert_eq!(daemon.0.wait_for_daemon(address).await.unwrap(), Some(id));
+        server.await.unwrap();
+    });
+}
+
+#[test]
+fn readiness_attaches_when_a_standalone_daemon_wins_the_lock() {
+    const CONTENDED_HOME: &str = "METHEUS_TEST_DAEMON_CONTENDED_HOME";
+    if let Some(home) = std::env::var_os(CONTENDED_HOME) {
+        let error = DaemonHome::at(home).unwrap().lock().unwrap_err();
+        assert_eq!(error.code(), "daemon_already_running");
+        std::process::exit(1);
+    }
+    let home = tempfile::tempdir().unwrap();
+    let daemon = launcher(home.path(), home.path());
+    let mut standalone = DaemonHome::at(home.path()).unwrap().lock().unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "agent_daemon::tests::readiness_attaches_when_a_standalone_daemon_wins_the_lock",
+        ])
+        .env(CONTENDED_HOME, home.path())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+    *daemon.child.lock().unwrap() = Some(child);
+    tauri::async_runtime::block_on(async {
+        let socket = reserve_loopback_port();
+        let address = socket.local_addr().unwrap();
+        configure(home.path(), address.port());
+        let wait = daemon.wait_for_daemon(address);
+        tokio::pin!(wait);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), &mut wait)
+                .await
+                .is_err(),
+            "the desktop stopped waiting before the lock holder could listen"
+        );
+        let id = standalone.initialize(|| Ok("A".repeat(43))).unwrap().id;
+        let listener = socket.listen(1).unwrap();
+        let (result, ()) = tokio::join!(wait, report_health(&listener, SERVICE, id));
+        assert_eq!(result.unwrap(), Some(id));
+    });
+}
+
+#[test]
+fn readiness_reports_the_child_exit_if_no_daemon_becomes_ready() {
+    let home = tempfile::tempdir().unwrap();
+    let daemon = launcher(home.path(), home.path());
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .arg("--invalid-test-option")
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let exit = child.wait().unwrap();
+    assert!(!exit.success());
+    *daemon.child.lock().unwrap() = Some(child);
+    tauri::async_runtime::block_on(async {
+        let socket = reserve_loopback_port();
+        let address = socket.local_addr().unwrap();
+        let error = tokio::time::timeout(
+            READINESS_TIMEOUT + REQUEST_TIMEOUT,
+            daemon.wait_for_daemon(address),
+        )
+        .await
+        .expect("readiness deadline elapsed")
+        .unwrap_err();
+        assert_eq!(
+            error,
+            format!("The local Agent Daemon exited before becoming ready ({exit}).")
+        );
+    });
+}
+
+#[test]
+fn a_listener_with_a_mismatched_health_identity_receives_no_settings_token() {
     let fixture = tempfile::tempdir().unwrap();
     let directory = fixture.path().join("instance");
     let daemon = launcher(fixture.path(), &directory);
-    let root = daemon.root().unwrap();
-    root.initialize(|_| Ok(())).unwrap();
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let address = listener.local_addr().unwrap();
-    configure(&directory, address.port());
-    let instance = root.open().unwrap();
-    let id = instance.id;
-    let stale = health_proof(
-        token_digest(&instance.token),
-        id,
-        address.port(),
-        &random_challenge().unwrap(),
+    fs::create_dir(&directory).unwrap();
+    let id = Uuid::new_v4();
+    fs::write(directory.join("instance-id"), id.to_string()).unwrap();
+    fs::write(
+        directory.join("settings-token"),
+        "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
     )
     .unwrap();
-    let server = std::thread::spawn(move || {
-        for proof in ["wrong", stale.as_str(), "wrong"] {
-            let (stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(REQUEST_TIMEOUT)).unwrap();
-            let mut reader = BufReader::new(stream);
-            let mut request = String::new();
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if line == "\r\n" {
-                    break;
-                }
-                assert!(!line.is_empty());
-                request.push_str(&line);
-            }
-            assert!(request.starts_with("GET /health?challenge="));
-            assert!(!request.to_ascii_lowercase().contains("authorization"));
-            let body = serde_json::json!({"service": SERVICE, "instanceId": id, "proof": proof});
-            write!(
-                reader.get_mut(),
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-                body.to_string().len()
-            )
-            .unwrap();
-            let mut unexpected = String::new();
-            assert_eq!(
-                reader.read_line(&mut unexpected).unwrap(),
-                0,
-                "unexpected request: {unexpected}"
-            );
-        }
-    });
     tauri::async_runtime::block_on(async {
+        let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        configure(&directory, address.port());
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                report_health(&listener, SERVICE, Uuid::nil()).await;
+            }
+            report_health(&listener, "unrelated-service", id).await;
+            listener
+        });
         assert_eq!(
             daemon.wait_for_daemon(address).await.unwrap_err(),
             UNVERIFIED
         );
         assert_eq!(
             daemon
-                .connect_saved_listener(id, &format!("http://{address}"))
+                .verified_client(id, &local_origin(address))
                 .await
-                .err()
-                .unwrap(),
+                .unwrap_err(),
             UNVERIFIED
         );
-        assert_eq!(
-            daemon.pairing_code("Metheus").await.err().unwrap(),
-            UNVERIFIED
+        for _ in 0..2 {
+            assert_eq!(
+                daemon.pairing_code("Metheus").await.err().unwrap(),
+                UNVERIFIED
+            );
+        }
+        let listener = tokio::time::timeout(REQUEST_TIMEOUT * 2, server)
+            .await
+            .expect("mock health server finished")
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err(),
+            "the launcher sent a request after rejecting health"
         );
     });
-    server.join().unwrap();
+}
+
+#[test]
+fn an_offline_replacement_is_detected_with_autostart_disabled() {
+    let fixture = tempfile::tempdir().unwrap();
+    let home = fixture.path().join(".metheus");
+    fs::create_dir(&home).unwrap();
+    fs::write(home.join("instance-id"), Uuid::new_v4().to_string()).unwrap();
+    let reserved = reserve_loopback_port();
+    let port = reserved.local_addr().unwrap().port();
+    configure(&home, port);
+    let daemon = LocalDaemon::new(
+        fixture.path().into(),
+        None,
+        DaemonHome::at(home),
+        Some((Uuid::nil(), format!("http://127.0.0.1:{port}"))),
+    );
+    daemon.set_autostart(false).unwrap();
+
+    let error = daemon.start_if_needed(LaunchIntent::Reconnect).unwrap_err();
+    assert!(error.contains("Pair this desktop again"));
+}
+
+#[test]
+fn a_reinitialized_local_instance_prompts_the_desktop_to_pair_again() {
+    let fixture = tempfile::tempdir().unwrap();
+    let directory = fixture.path().join("instance");
+    fs::create_dir(&directory).unwrap();
+    let saved = Uuid::new_v4();
+    fs::write(directory.join("instance-id"), saved.to_string()).unwrap();
+    fs::rename(&directory, fixture.path().join("old")).unwrap();
+    fs::create_dir(&directory).unwrap();
+    let replacement = Uuid::new_v4();
+    fs::write(directory.join("instance-id"), replacement.to_string()).unwrap();
+    tauri::async_runtime::block_on(async {
+        let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        configure(&directory, address.port());
+        let daemon = LocalDaemon::new(
+            fixture.path().into(),
+            None,
+            DaemonHome::at(directory),
+            Some((saved, local_origin(address))),
+        );
+        let server = tokio::spawn(async move {
+            report_health(&listener, SERVICE, replacement).await;
+            report_health(&listener, SERVICE, replacement).await;
+        });
+        let Err(error) = daemon.readiness(address, LaunchIntent::Reconnect).await else {
+            panic!("the replacement instance was accepted as the saved instance")
+        };
+        assert!(error.contains("Pair this desktop again"));
+        assert!(
+            !daemon
+                .readiness(address, LaunchIntent::Pair)
+                .await
+                .unwrap()
+                .unwrap()
+                .attached
+        );
+        tokio::time::timeout(REQUEST_TIMEOUT * 2, server)
+            .await
+            .expect("replacement health server finished")
+            .unwrap();
+    });
 }
 
 #[cfg(unix)]
@@ -130,23 +350,16 @@ fn daemon_stderr_reaches_the_original_sink_after_the_launcher_exits() {
     const PROFILE: &str = "METHEUS_TEST_DAEMON_STDERR_PROFILE";
     if let Some(profile) = std::env::var_os(PROFILE) {
         let profile = PathBuf::from(profile);
-        launcher(&profile, &profile.join("instance"))
-            .start_if_needed(false)
+        launcher(&profile, &profile.join(".metheus"))
+            .start_if_needed(LaunchIntent::Pair)
             .unwrap();
         return;
     }
     let profile = tempfile::tempdir().unwrap();
-    let directory = profile.path().join("instance");
-    Root::resolve(Some(&directory))
-        .unwrap()
-        .initialize(|_| Ok(()))
-        .unwrap();
-    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    configure(&directory, port);
+    let directory = profile.path().join(".metheus");
+    fs::create_dir(&directory).unwrap();
+    let reserved = reserve_loopback_port();
+    configure(&directory, reserved.local_addr().unwrap().port());
     let fixture = profile.path().join("stderr-fixture");
     fs::write(
         &fixture,
@@ -186,23 +399,37 @@ printf 'daemon fallback after launcher exit\n' >&2
 #[test]
 #[ignore = "set METHEUS_AGENT_DAEMON_BIN to a locally built daemon"]
 fn native_launcher_starts_and_attaches_to_the_selected_instance() {
-    let fixture = tempfile::tempdir().unwrap();
-    let directory = fixture.path().join("instance");
-    let owner = StopOnDrop(launcher(&fixture.path().join("owner"), &directory));
-    assert!(owner
-        .0
-        .command(&directory)
-        .unwrap()
-        .arg("--init")
-        .status()
-        .unwrap()
-        .success());
-    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let workspace = fixture.path().join("shared-workspace");
+    const PROFILE: &str = "METHEUS_TEST_NATIVE_LAUNCHER_PROFILE";
+    let Some(profile) = std::env::var_os(PROFILE).map(PathBuf::from) else {
+        let profile = tempfile::tempdir().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "agent_daemon::tests::native_launcher_starts_and_attaches_to_the_selected_instance",
+            ])
+            .env(PROFILE, profile.path())
+            .env("HOME", profile.path())
+            .env("USERPROFILE", profile.path())
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "isolated native launcher test failed: {status}"
+        );
+        return;
+    };
+    let directory = profile.join(".metheus");
+    fs::create_dir(&directory).unwrap();
+    let owner = StopOnDrop(LocalDaemon::new(
+        profile.join("owner"),
+        None,
+        DaemonHome::default_home(),
+        None,
+    ));
+    let reserved = reserve_loopback_port();
+    let port = reserved.local_addr().unwrap().port();
+    let workspace = profile.join("shared-workspace");
     fs::create_dir(&workspace).unwrap();
     fs::write(
         directory.join("config.toml"),
@@ -213,28 +440,36 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
     )
     .unwrap();
     tauri::async_runtime::block_on(async {
-        let address = owner.0.start_if_needed(true).unwrap().unwrap();
+        drop(reserved);
+        let address = owner
+            .0
+            .start_if_needed(LaunchIntent::Pair)
+            .unwrap()
+            .unwrap();
         let id = owner.0.wait_for_daemon(address).await.unwrap().unwrap();
         assert_eq!(address.port(), port);
+        assert_eq!(
+            fs::read_to_string(directory.join("instance-id")).unwrap(),
+            id.to_string()
+        );
+        let settings_token = fs::read_to_string(directory.join("settings-token")).unwrap();
+        assert!(directory.join("metheus.sqlite3").is_file());
         assert!(fs::read_to_string(directory.join("logs/agent-daemon.log"))
             .unwrap()
             .contains("Agent Daemon ready"));
 
-        let args = ["--instance-root".into(), directory.as_os_str().to_owned()];
-        let attached = LocalDaemon::new(
-            fixture.path().join("attached"),
-            None,
-            explicit_root(&args),
-            None,
-        );
+        let attached = launcher(&profile.join("attached"), &directory);
         attached.set_autostart(false).unwrap();
-        assert_eq!(attached.start_if_needed(true).unwrap(), Some(address));
+        assert_eq!(
+            attached.start_if_needed(LaunchIntent::Pair).unwrap(),
+            Some(address)
+        );
         assert_eq!(attached.wait_for_daemon(address).await.unwrap(), Some(id));
         assert!(attached.child.lock().unwrap().is_none());
         let origin = format!("http://{address}");
-        attached.connect_saved_listener(id, &origin).await.unwrap();
+        attached.verified_client(id, &origin).await.unwrap();
         assert!(attached
-            .connect_saved_listener(Uuid::nil(), &origin)
+            .verified_client(Uuid::nil(), &origin)
             .await
             .is_err());
 
@@ -249,41 +484,36 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
             .await
             .unwrap();
         assert_eq!(paired.local_instance_id, Some(id));
-        let mut session = attached.connect_saved_listener(id, &origin).await.unwrap();
-        let instance = attached.root().unwrap().open().unwrap();
-        let devices: serde_json::Value = session
-            .request(
-                Request::get("/api/devices/paired").header(
-                    header::AUTHORIZATION,
-                    format!("Bearer {}", instance.token.as_str()),
-                ),
-                Bytes::new(),
-                "the daemon refused to list paired devices",
-            )
-            .await
-            .unwrap();
+        let client = attached.verified_client(id, &origin).await.unwrap();
+        let devices: serde_json::Value = request_json(
+            client
+                .get(format!("{origin}/api/devices/paired"))
+                .bearer_auth(settings_token),
+            "the daemon refused to list paired devices",
+        )
+        .await
+        .unwrap();
         assert_eq!(
             devices["devices"][0]["name"],
             format!("Metheus ({})", std::env::consts::OS)
         );
-        let bearer = format!("Bearer {}", paired.token);
-        let permissions: serde_json::Value = session
-            .request(
-                Request::get("/settings/bot-permissions").header(header::AUTHORIZATION, &bearer),
-                Bytes::new(),
-                "the daemon refused to read bot permissions",
-            )
-            .await
-            .unwrap();
+        let permissions: serde_json::Value = request_json(
+            client
+                .get(format!("{origin}/settings/bot-permissions"))
+                .bearer_auth(&paired.token),
+            "the daemon refused to read bot permissions",
+        )
+        .await
+        .unwrap();
         assert_eq!(permissions["mode"], "automatic_review");
-        let catalog: Vec<serde_json::Value> = session
-            .request(
-                Request::get("/settings/mcp").header(header::AUTHORIZATION, &bearer),
-                Bytes::new(),
-                "the daemon refused to read the MCP catalog",
-            )
-            .await
-            .unwrap();
+        let catalog: Vec<serde_json::Value> = request_json(
+            client
+                .get(format!("{origin}/settings/mcp"))
+                .bearer_auth(&paired.token),
+            "the daemon refused to read the MCP catalog",
+        )
+        .await
+        .unwrap();
         assert!(catalog
             .iter()
             .any(|app| app["official"]["setupReason"].is_string()));
@@ -292,11 +522,9 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
         child.kill().unwrap();
         child.wait().unwrap();
         *owner.0.child.lock().unwrap() = Some(
-            owner
-                .0
-                .command(&directory)
+            LocalDaemon::command()
                 .unwrap()
-                .current_dir(fixture.path())
+                .current_dir(&profile)
                 .spawn()
                 .unwrap(),
         );
@@ -314,25 +542,19 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
         assert_eq!(manually_paired.local_instance_id, Some(id));
         assert!(attached.child.lock().unwrap().is_none());
 
-        let mut session = attached.connect_saved_listener(id, &origin).await.unwrap();
+        let client = attached.verified_client(id, &origin).await.unwrap();
         tokio::time::timeout(REQUEST_TIMEOUT, async {
-            let mut response = session
-                .send(
-                    Request::get("/api/desktop-tools").header(
-                        header::AUTHORIZATION,
-                        format!("Bearer {}", manually_paired.token),
-                    ),
-                    Bytes::new(),
-                )
+            let mut response = client
+                .get(format!("{origin}/api/desktop-tools"))
+                .bearer_auth(&manually_paired.token)
+                .send()
                 .await
                 .unwrap();
-            assert_eq!(response.status(), hyper::StatusCode::OK);
+            assert_eq!(response.status(), reqwest::StatusCode::OK);
             let mut event = Vec::new();
             while !event.contains(&b'\n') {
-                let frame = response.body_mut().frame().await.unwrap().unwrap();
-                if let Ok(bytes) = frame.into_data() {
-                    event.extend_from_slice(&bytes);
-                }
+                let chunk = response.chunk().await.unwrap().unwrap();
+                event.extend_from_slice(&chunk);
             }
             assert!(event.starts_with(b"event: ready\n"));
         })
