@@ -58,7 +58,6 @@ fn reflection_sources(
 }
 
 pub(super) fn initialize(connection: &Connection) -> Result<()> {
-    // Import the old generation once. Its original sources remain available to Recall.
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS memory_observations (
              bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
@@ -85,13 +84,7 @@ pub(super) fn initialize(connection: &Connection) -> Result<()> {
          WHERE NOT EXISTS (SELECT 1 FROM memory_reports r WHERE r.message_id = m.id);
          CREATE TABLE IF NOT EXISTS memory_superseded_reports (
              message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE
-         );
-         INSERT INTO memory_observations (bot_id, after_id, through_id, text, active)
-         SELECT old.bot_id, 0, old.through, old.summary, 1 FROM observations old
-         JOIN messages m ON m.id = old.through AND m.bot_id = old.bot_id
-         WHERE old.through > 0 AND length(trim(old.summary)) > 0
-           AND NOT EXISTS (SELECT 1 FROM memory_observations n WHERE n.bot_id = old.bot_id);
-         DELETE FROM observations;",
+         );",
     )?;
     Ok(())
 }

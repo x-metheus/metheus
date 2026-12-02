@@ -2,6 +2,7 @@ use std::fs;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Utc;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -193,8 +194,8 @@ async fn offline_backup_restores_only_one_active_deployment() {
     assert!(restored.join(LOG).is_file());
     fs::remove_dir_all(restored.join("cache")).unwrap();
     fs::remove_dir_all(restored.join("logs")).unwrap();
-    let token = "rotated-operator-token";
-    fs::write(restored.join("settings-token"), token).unwrap();
+    let token = URL_SAFE_NO_PAD.encode([1; 32]);
+    fs::write(restored.join("settings-token"), &token).unwrap();
     let daemon = Daemon::launch(Daemon::command(&restored_db, &restore_provider)).await;
     assert_eq!(instance_id(&daemon).await, original_id);
     let endpoint = format!("{}/bots/{id}", daemon.url);
@@ -211,7 +212,7 @@ async fn offline_backup_restores_only_one_active_deployment() {
     let rotated_client = unauthenticated_client();
     let conversation: Value = rotated_client
         .get(&endpoint)
-        .bearer_auth(token)
+        .bearer_auth(&token)
         .send()
         .await
         .unwrap()
@@ -223,7 +224,7 @@ async fn offline_backup_restores_only_one_active_deployment() {
     assert_eq!(conversation, restored_conversation);
     let saved_settings = rotated_client
         .get(format!("{}/settings", daemon.url))
-        .bearer_auth(token)
+        .bearer_auth(&token)
         .send()
         .await
         .unwrap();

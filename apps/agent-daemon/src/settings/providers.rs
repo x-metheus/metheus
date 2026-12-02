@@ -372,21 +372,7 @@ pub(crate) fn initialize(db: &Connection) -> rusqlite::Result<()> {
             slot INTEGER PRIMARY KEY CHECK (slot = 1),
             configuration_id BLOB NOT NULL REFERENCES provider_configurations(id)
         );",
-    )?;
-    for column in ["context_window", "max_input_tokens", "max_output_tokens"] {
-        let exists: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('provider_configurations') WHERE name = ?1)",
-            [column],
-            |row| row.get(0),
-        )?;
-        if !exists {
-            db.execute(
-                &format!("ALTER TABLE provider_configurations ADD COLUMN {column} INTEGER"),
-                [],
-            )?;
-        }
-    }
-    Ok(())
+    )
 }
 
 fn current_id(db: &Connection) -> rusqlite::Result<Option<Uuid>> {
@@ -750,24 +736,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn custom_limits_follow_saved_models_across_schema_upgrade_and_restart() {
-        const LEGACY_MODEL: &str = "legacy-alias";
+    async fn custom_limits_follow_saved_models_across_edits_and_restart() {
+        const SAVED_MODEL: &str = "saved-alias";
         const FRESH_MODEL: &str = "new-alias";
         const KEY: &str = "test-fixture-provider-key";
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
-        let legacy_base_url = format!("{base_url}/legacy");
+        let saved_base_url = format!("{base_url}/saved");
         let app = Router::new().route(
             "/{service}/models",
             get(|Path(service): Path<String>, headers: HeaderMap| async move {
                 let auth = headers.get("authorization").map(|value| value.to_str().unwrap());
                 match service.as_str() {
-                    "legacy" => assert_eq!(auth, Some(format!("Bearer {KEY}").as_str())),
+                    "saved" => assert_eq!(auth, Some(format!("Bearer {KEY}").as_str())),
                     "fresh" => assert_eq!(auth, None),
                     _ => panic!("unexpected fixture provider: {service}"),
                 }
                 Json(json!({"data": [
-                    {"id": LEGACY_MODEL, "context_window": "invalid", "context_length": 114_688,
+                    {"id": SAVED_MODEL, "context_window": "invalid", "context_length": 114_688,
                      "max_input_tokens": -5, "max_output_tokens": 0, "max_completion_tokens": 4_096},
                     {"id": FRESH_MODEL, "context_window": 196_608, "context_length": 300_000,
                      "max_input_tokens": 131_072, "max_output_tokens": 32_768, "max_completion_tokens": 8_192}
@@ -778,47 +764,36 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("metheus.sqlite3");
         let mut db = Connection::open(&path).unwrap();
-        let legacy_id = Uuid::new_v4();
-        db.execute_batch(
-            "CREATE TABLE provider_configurations (
-                id BLOB PRIMARY KEY NOT NULL, name TEXT NOT NULL, base_url TEXT NOT NULL,
-                model TEXT NOT NULL, api_key TEXT, revision INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE TABLE current_provider_configuration (
-                slot INTEGER PRIMARY KEY CHECK (slot = 1),
-                configuration_id BLOB NOT NULL REFERENCES provider_configurations(id)
-            );",
-        )
-        .unwrap();
+        let saved_id = Uuid::new_v4();
+        Store::initialize(&db).unwrap();
         db.execute(
             "INSERT INTO provider_configurations (id, name, base_url, model, api_key)
-             VALUES (?1, 'Legacy provider', ?2, ?3, ?4)",
-            params![legacy_id.as_bytes(), legacy_base_url, LEGACY_MODEL, KEY],
+             VALUES (?1, 'Saved provider', ?2, ?3, ?4)",
+            params![saved_id.as_bytes(), saved_base_url, SAVED_MODEL, KEY],
         )
         .unwrap();
-        super::select(&db, legacy_id).unwrap();
-        Store::initialize(&db).unwrap();
+        super::select(&db, saved_id).unwrap();
         let mut settings = Settings::load(&db).unwrap();
-        assert_limits(&settings, LEGACY_MODEL, ModelTokenLimits::default());
+        assert_limits(&settings, SAVED_MODEL, ModelTokenLimits::default());
 
-        let legacy_edit = SaveInput {
-            name: "Legacy provider".into(),
-            model: LEGACY_MODEL.into(),
-            base_url: legacy_base_url,
+        let saved_edit = SaveInput {
+            name: "Saved provider".into(),
+            model: SAVED_MODEL.into(),
+            base_url: saved_base_url,
             authentication: Authentication::ApiKey,
             api_key: None,
             revision: Some(0),
         };
-        let edit = super::prepare_save(&db, Some(legacy_id), legacy_edit).unwrap();
+        let edit = super::prepare_save(&db, Some(saved_id), saved_edit).unwrap();
         settings
             .mutate_provider(&mut db, edit.validate().await.unwrap(), Default::default())
             .unwrap();
-        let legacy_limits = ModelTokenLimits {
+        let saved_limits = ModelTokenLimits {
             context_window: Some(114_688),
             max_input_tokens: None,
             max_output_tokens: Some(4_096),
         };
-        assert_limits(&settings, LEGACY_MODEL, legacy_limits);
+        assert_limits(&settings, SAVED_MODEL, saved_limits);
 
         let fresh = SaveInput {
             name: "New provider".into(),
@@ -842,7 +817,7 @@ mod tests {
             .find(|config| config.model == FRESH_MODEL)
             .unwrap()
             .id;
-        assert_limits(&settings, LEGACY_MODEL, legacy_limits);
+        assert_limits(&settings, SAVED_MODEL, saved_limits);
         settings
             .mutate_provider(&mut db, Mutation::Activate(fresh_id), Default::default())
             .unwrap();
@@ -861,8 +836,8 @@ mod tests {
         let mut restored = Settings::load(&db).unwrap();
         assert_limits(&restored, FRESH_MODEL, fresh_limits);
         restored
-            .mutate_provider(&mut db, Mutation::Activate(legacy_id), Default::default())
+            .mutate_provider(&mut db, Mutation::Activate(saved_id), Default::default())
             .unwrap();
-        assert_limits(&restored, LEGACY_MODEL, legacy_limits);
+        assert_limits(&restored, SAVED_MODEL, saved_limits);
     }
 }

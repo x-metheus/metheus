@@ -399,7 +399,7 @@ fn valid_model(model: &str) -> bool {
     !model.is_empty() && model.trim() == model && !model.chars().any(char::is_control)
 }
 
-fn valid_header_token(token: &str) -> bool {
+pub(crate) fn valid_header_token(token: &str) -> bool {
     !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_graphic())
 }
 

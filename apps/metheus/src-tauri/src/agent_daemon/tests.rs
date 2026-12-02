@@ -1,8 +1,7 @@
-use std::net::TcpListener;
 use std::path::Path;
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpListener as AsyncTcpListener;
+use tokio::net::{TcpListener as AsyncTcpListener, TcpSocket};
 
 use super::*;
 
@@ -25,12 +24,10 @@ fn configure(home: &Path, port: u16) {
     fs::write(home.join("config.toml"), format!("listen_port = {port}\n")).unwrap();
 }
 
-fn available_port() -> u16 {
-    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+fn reserve_loopback_port() -> TcpSocket {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+    socket
 }
 
 #[test]
@@ -45,7 +42,8 @@ fn an_unselected_or_disabled_local_launch_leaves_the_daemon_home_alone() {
     assert!(!home.exists());
 
     fs::create_dir(&home).unwrap();
-    configure(&home, available_port());
+    let reserved = reserve_loopback_port();
+    configure(&home, reserved.local_addr().unwrap().port());
     daemon.set_autostart(false).unwrap();
     assert!(daemon
         .start_if_needed(LaunchIntent::Pair)
@@ -68,7 +66,7 @@ fn local_launch_rejects_an_unknown_config_setting() {
     assert!(daemon.child.lock().unwrap().is_none());
 }
 
-async fn report_health(listener: &AsyncTcpListener, service: &str, id: Uuid) {
+async fn accept_health_request(listener: &AsyncTcpListener) -> tokio::net::TcpStream {
     let (stream, _) = tokio::time::timeout(REQUEST_TIMEOUT * 2, listener.accept())
         .await
         .expect("expected health connection before deadline")
@@ -95,16 +93,129 @@ async fn report_health(listener: &AsyncTcpListener, service: &str, id: Uuid) {
             "the health request carried authorization"
         );
     }
+    reader.into_inner()
+}
+
+async fn report_health(listener: &AsyncTcpListener, service: &str, id: Uuid) {
+    let mut stream = accept_health_request(listener).await;
     let body = serde_json::json!({"service": service, "instanceId": id}).to_string();
     let response = format!(
         "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
-    reader
-        .get_mut()
-        .write_all(response.as_bytes())
-        .await
+    stream.write_all(response.as_bytes()).await.unwrap();
+}
+
+#[test]
+fn readiness_retries_when_the_health_body_stalls() {
+    const WAIT_FOR_STDIN: &str = "METHEUS_TEST_DAEMON_WAIT_FOR_STDIN";
+    if std::env::var_os(WAIT_FOR_STDIN).is_some() {
+        std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).unwrap();
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let daemon = StopOnDrop(launcher(home.path(), home.path()));
+    *daemon.0.child.lock().unwrap() = Some(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "agent_daemon::tests::readiness_retries_when_the_health_body_stalls",
+            ])
+            .env(WAIT_FOR_STDIN, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let id = Uuid::new_v4();
+    fs::write(home.path().join("instance-id"), id.to_string()).unwrap();
+    tauri::async_runtime::block_on(async {
+        let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        configure(home.path(), address.port());
+        let server = tokio::spawn(async move {
+            let mut stalled = accept_health_request(&listener).await;
+            stalled
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{")
+                .await
+                .unwrap();
+            report_health(&listener, SERVICE, id).await;
+        });
+        assert_eq!(daemon.0.wait_for_daemon(address).await.unwrap(), Some(id));
+        server.await.unwrap();
+    });
+}
+
+#[test]
+fn readiness_attaches_when_a_standalone_daemon_wins_the_lock() {
+    const CONTENDED_HOME: &str = "METHEUS_TEST_DAEMON_CONTENDED_HOME";
+    if let Some(home) = std::env::var_os(CONTENDED_HOME) {
+        let error = DaemonHome::at(home).unwrap().lock().unwrap_err();
+        assert_eq!(error.code(), "daemon_already_running");
+        std::process::exit(1);
+    }
+    let home = tempfile::tempdir().unwrap();
+    let daemon = launcher(home.path(), home.path());
+    let mut standalone = DaemonHome::at(home.path()).unwrap().lock().unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "agent_daemon::tests::readiness_attaches_when_a_standalone_daemon_wins_the_lock",
+        ])
+        .env(CONTENDED_HOME, home.path())
+        .stdout(Stdio::null())
+        .spawn()
         .unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+    *daemon.child.lock().unwrap() = Some(child);
+    tauri::async_runtime::block_on(async {
+        let socket = reserve_loopback_port();
+        let address = socket.local_addr().unwrap();
+        configure(home.path(), address.port());
+        let wait = daemon.wait_for_daemon(address);
+        tokio::pin!(wait);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), &mut wait)
+                .await
+                .is_err(),
+            "the desktop stopped waiting before the lock holder could listen"
+        );
+        let id = standalone.initialize(|| Ok("A".repeat(43))).unwrap().id;
+        let listener = socket.listen(1).unwrap();
+        let (result, ()) = tokio::join!(wait, report_health(&listener, SERVICE, id));
+        assert_eq!(result.unwrap(), Some(id));
+    });
+}
+
+#[test]
+fn readiness_reports_the_child_exit_if_no_daemon_becomes_ready() {
+    let home = tempfile::tempdir().unwrap();
+    let daemon = launcher(home.path(), home.path());
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .arg("--invalid-test-option")
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let exit = child.wait().unwrap();
+    assert!(!exit.success());
+    *daemon.child.lock().unwrap() = Some(child);
+    tauri::async_runtime::block_on(async {
+        let socket = reserve_loopback_port();
+        let address = socket.local_addr().unwrap();
+        let error = tokio::time::timeout(
+            READINESS_TIMEOUT + REQUEST_TIMEOUT,
+            daemon.wait_for_daemon(address),
+        )
+        .await
+        .expect("readiness deadline elapsed")
+        .unwrap_err();
+        assert_eq!(
+            error,
+            format!("The local Agent Daemon exited before becoming ready ({exit}).")
+        );
+    });
 }
 
 #[test]
@@ -115,7 +226,11 @@ fn a_listener_with_a_mismatched_health_identity_receives_no_settings_token() {
     fs::create_dir(&directory).unwrap();
     let id = Uuid::new_v4();
     fs::write(directory.join("instance-id"), id.to_string()).unwrap();
-    fs::write(directory.join("settings-token"), "fixture-token").unwrap();
+    fs::write(
+        directory.join("settings-token"),
+        "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+    )
+    .unwrap();
     tauri::async_runtime::block_on(async {
         let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
@@ -165,7 +280,8 @@ fn an_offline_replacement_is_detected_with_autostart_disabled() {
     let home = fixture.path().join(".metheus");
     fs::create_dir(&home).unwrap();
     fs::write(home.join("instance-id"), Uuid::new_v4().to_string()).unwrap();
-    let port = available_port();
+    let reserved = reserve_loopback_port();
+    let port = reserved.local_addr().unwrap().port();
     configure(&home, port);
     let daemon = LocalDaemon::new(
         fixture.path().into(),
@@ -242,7 +358,8 @@ fn daemon_stderr_reaches_the_original_sink_after_the_launcher_exits() {
     let profile = tempfile::tempdir().unwrap();
     let directory = profile.path().join(".metheus");
     fs::create_dir(&directory).unwrap();
-    configure(&directory, available_port());
+    let reserved = reserve_loopback_port();
+    configure(&directory, reserved.local_addr().unwrap().port());
     let fixture = profile.path().join("stderr-fixture");
     fs::write(
         &fixture,
@@ -310,7 +427,8 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
         DaemonHome::default_home(),
         None,
     ));
-    let port = available_port();
+    let reserved = reserve_loopback_port();
+    let port = reserved.local_addr().unwrap().port();
     let workspace = profile.join("shared-workspace");
     fs::create_dir(&workspace).unwrap();
     fs::write(
@@ -322,6 +440,7 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
     )
     .unwrap();
     tauri::async_runtime::block_on(async {
+        drop(reserved);
         let address = owner
             .0
             .start_if_needed(LaunchIntent::Pair)

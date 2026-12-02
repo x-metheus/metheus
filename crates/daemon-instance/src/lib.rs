@@ -124,7 +124,15 @@ pub struct Health {
     pub instance_id: Uuid,
 }
 
-pub const SERVICE: &str = "omarchy-agent-daemon";
+pub const SERVICE: &str = "metheus-agent-daemon";
+
+/// Provider credential variables excluded from Shell processes on the daemon and desktop.
+pub const PROVIDER_CREDENTIAL_ENV: [&str; 4] = [
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "BRAVE_API_KEY",
+    "TAVILY_API_KEY",
+];
 
 #[cfg(test)]
 mod tests {

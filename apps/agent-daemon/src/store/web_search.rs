@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use zeroize::Zeroizing;
 
 use super::Store;
-use crate::settings::Source;
+use crate::settings::{Source, valid_header_token};
 
 /// A supported public Web Search provider.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
@@ -58,7 +58,7 @@ impl<'de> Deserialize<'de> for KeyUpdate {
 impl KeyUpdate {
     fn valid(&self) -> bool {
         match self {
-            Self::Replace(key) => valid_key(key),
+            Self::Replace(key) => valid_header_token(key),
             Self::Preserve | Self::Remove => true,
         }
     }
@@ -137,7 +137,7 @@ impl Configuration {
             env::var(name)
                 .ok()
                 .map(Zeroizing::new)
-                .filter(|key| valid_key(key))
+                .filter(|key| valid_header_token(key))
         };
         let mut config = Self {
             brave: key("BRAVE_API_KEY"),
@@ -167,7 +167,10 @@ impl Configuration {
             return Ok(Self::default());
         };
         ensure!(
-            brave.iter().chain(&tavily).all(|key| valid_key(key)),
+            brave
+                .iter()
+                .chain(&tavily)
+                .all(|key| valid_header_token(key)),
             "invalid saved Web Search API key"
         );
         let default_provider = match default_provider.as_str() {
@@ -189,10 +192,6 @@ impl Configuration {
             (Self::environment(), Source::Environment)
         }
     }
-}
-
-fn valid_key(key: &str) -> bool {
-    !key.is_empty() && key.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
 pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {

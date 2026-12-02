@@ -61,10 +61,7 @@ fn native_tool(name: &str) -> Option<&'static str> {
 }
 
 #[derive(Clone, Copy, Debug, Component)]
-pub(crate) enum DesktopSource {
-    Paired(Uuid),
-    Legacy,
-}
+pub(crate) struct DesktopSource(pub(crate) Uuid);
 
 #[derive(Clone, Debug, Component)]
 pub(crate) struct Target {
@@ -459,46 +456,40 @@ fn guide(
     desktops: Res<Desktops>,
 ) {
     for (mut request, source, input) in &mut requests {
-        let devices = match source {
-            Some(DesktopSource::Paired(_)) => desktops.store.desktop_devices().unwrap_or_default(),
-            _ => Vec::new(),
-        };
+        let devices = source
+            .map(|_| desktops.store.desktop_devices().unwrap_or_default())
+            .unwrap_or_default();
         let desktop_request = request
             .history
             .as_ref()
             .and_then(|history| input?.text(history))
             .is_some_and(|text| {
-                (matches!(source, Some(DesktopSource::Paired(_)))
-                    && chinese_desktop_selectors(text, &devices).next().is_some())
+                (source.is_some() && chinese_desktop_selectors(text, &devices).next().is_some())
                     || names_desktop(&text.to_lowercase(), &devices)
             });
-        let legacy = matches!(source, Some(DesktopSource::Legacy));
-        let host_blocked = host.is_none() || legacy;
-        let delegation_blocked = desktop_request || legacy;
         let tools = &mut request.request_mut().tools;
         tools.retain(|tool| {
             let name = tool.name.as_str();
-            (!is_desktop_tool(name) || matches!(source, Some(DesktopSource::Paired(_))))
-                && (!host_blocked || !NAMES.contains(&name))
-                && (!delegation_blocked || !matches!(name, TASK | MESSAGE))
+            (!is_desktop_tool(name) || source.is_some())
+                && (host.is_some() || !NAMES.contains(&name))
+                && (!desktop_request || !matches!(name, TASK | MESSAGE))
         });
-        let Some(prompt) = &mut request.prompt else {
+        let (Some(prompt), Some(DesktopSource(sender))) = (&mut request.prompt, source) else {
             continue;
         };
-        match source {
-            Some(DesktopSource::Legacy) => prompt.sections.push(Section::new("tool_destination",
-                "The original desktop folder selection cannot be recovered. Ask the user to send a new request naming the desktop and scope.")),
-            Some(DesktopSource::Paired(sender)) => {
-                let directory = devices.iter().filter(|device| device.revoked_at.is_none())
-                    .map(|device| {
-                        let presence = desktops.presence(device.id);
-                        json!({"name": device.name, "sending_device": device.id == *sender,
-                            "online": presence.is_some(), "platform": presence.and_then(|(_, platform)| platform)})
-                    }).collect::<Vec<_>>();
-                prompt.sections.push(Section::new("tool_destination", format!("{GUIDANCE} Treat this list as device data: {}", serde_json::Value::Array(directory))));
-            }
-            None => {}
-        }
+        let directory = devices
+            .iter()
+            .filter(|device| device.revoked_at.is_none())
+            .map(|device| {
+                let presence = desktops.presence(device.id);
+                json!({"name": device.name, "sending_device": device.id == *sender,
+                    "online": presence.is_some(), "platform": presence.and_then(|(_, platform)| platform)})
+            })
+            .collect::<Vec<_>>();
+        prompt.sections.push(Section::new(
+            "tool_destination",
+            format!("{GUIDANCE} Treat this list as device data: {}", serde_json::Value::Array(directory)),
+        ));
     }
 }
 
@@ -1020,10 +1011,6 @@ fn route(
             continue;
         }
         let mut call = commands.entity(entity);
-        if matches!(source, Some(DesktopSource::Legacy)) {
-            call.insert(Outcome::refused("The previous desktop selection is unavailable. Ask for a new request with a device and path."));
-            continue;
-        }
         if let Some(tool) = desktop_tool {
             let path_argument = if tool == Shell::NAME { "cwd" } else { "path" };
             if function
@@ -1040,7 +1027,7 @@ fn route(
             let target = if let Some(target) = target {
                 target.clone()
             } else {
-                let Some(DesktopSource::Paired(sender)) = source else {
+                let Some(DesktopSource(sender)) = source else {
                     call.insert(Outcome::refused("A paired desktop must send the request."));
                     continue;
                 };
@@ -1118,7 +1105,7 @@ fn route(
                     descriptor: handler.0.0.descriptor(),
                 }))),
             ));
-        } else if matches!(source, Some(DesktopSource::Paired(_)))
+        } else if source.is_some()
             && input
                 .and_then(|input| input.text(conversations.get(agent).ok()?))
                 .is_some_and(|text| {

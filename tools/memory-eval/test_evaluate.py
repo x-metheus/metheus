@@ -10,47 +10,42 @@ import evaluate
 
 
 class DaemonStartupTest(unittest.TestCase):
-    def test_current_and_historical_binaries_start_in_isolated_homes(self):
-        for legacy in (False, True):
-            with self.subTest(legacy=legacy), tempfile.TemporaryDirectory() as directory:
+    def test_each_sample_starts_directly_in_an_isolated_daemon_home(self):
+        for with_recall in (False, True):
+            with self.subTest(with_recall=with_recall), tempfile.TemporaryDirectory() as directory:
                 home = Path(directory).resolve()
                 binary = home / "fixture-daemon"
-                daemon_home = home / ("daemon" if legacy else ".metheus")
-                token_path = daemon_home / ("secrets/settings-token" if legacy else "settings-token")
-                command = [str(binary)]
-                if legacy:
-                    command += ["--instance-root", str(daemon_home)]
-                cfg = SimpleNamespace(daemon=binary, legacy_daemon_env=legacy, recall_model=None,
-                                      **dict.fromkeys(evaluate.POLICY))
+                recall_model = home / "assets" if with_recall else None
+                cfg = SimpleNamespace(daemon=binary, recall_model=recall_model, **dict.fromkeys(evaluate.POLICY))
+                daemon_home = home / ".metheus"
                 process = MagicMock()
                 process.__enter__.return_value = process
-                process.stdout = io.StringIO("LISTENING http://127.0.0.1:12345\n")
-
-                def initialize(args, **kwargs):
-                    self.assertEqual(args, [*command, "--init"])
-                    self.assertEqual(kwargs["env"]["HOME"], str(home))
-                    token_path.parent.mkdir(parents=True)
+                base = "http://127.0.0.1:12345"
+                process.stdout = io.StringIO(f"LISTENING {base}\n")
 
                 def start(args, *, env, stdout, text):
-                    self.assertEqual(args, [*command, "--file-logs"])
+                    self.assertEqual(args, [str(binary), "--file-logs"])
                     self.assertEqual(env["HOME"], str(home))
                     self.assertEqual(env["USERPROFILE"], str(home))
-                    model_var = "OMARCHY_AGENT_MODEL" if legacy else "METHEUS_AGENT_MODEL"
-                    self.assertEqual(env[model_var], "fixture-model")
+                    self.assertEqual(env["OPENAI_BASE_URL"], "http://127.0.0.1:12346/v1")
+                    self.assertNotIn("OPENAI_API_KEY", env)
+                    self.assertNotIn("METHEUS_AGENT_MODEL", env)
+                    self.assertEqual(env.get("METHEUS_AGENT_RECALL_MODEL_DIR"), str(recall_model) if with_recall else None)
                     config = (daemon_home / "config.toml").read_text(encoding="utf-8")
-                    self.assertIn("listen_port = 0\n", config)
-                    self.assertIn("host_tools_enabled = true\n", config)
-                    self.assertEqual("layout_version" in config, legacy)
-                    token_path.write_text("fixture-token\n", encoding="utf-8")
+                    self.assertEqual(config, "listen_port = 0\nhost_tools_enabled = true\n")
+                    (daemon_home / "settings-token").write_text("fixture-token\n", encoding="utf-8")
                     self.assertEqual(stdout, subprocess.PIPE)
                     self.assertTrue(text)
                     return process
 
-                with patch.object(subprocess, "run", side_effect=initialize) as init, \
-                     patch.object(subprocess, "Popen", side_effect=start):
+                with (patch.object(subprocess, "run") as run, patch.object(subprocess, "Popen", side_effect=start),
+                      patch.object(evaluate, "post") as settings):
                     workload = {"model": "fixture-model", "tool_steps": ["fixture tool"]}
                     provider = SimpleNamespace(server_port=12346)
                     with evaluate.daemon(cfg, workload, provider, home) as running:
-                        self.assertEqual(running, ("http://127.0.0.1:12345", "fixture-token", daemon_home))
-                    self.assertEqual(init.call_count, int(legacy))
+                        self.assertEqual(running, (base, "fixture-token", daemon_home))
+                        settings.assert_called_once_with(base + "/settings", {
+                            "provider": "openai", "model": "fixture-model", "apiKey": evaluate.LOOPBACK_KEY,
+                        }, "fixture-token", "PUT")
+                    run.assert_not_called()
                     process.terminate.assert_called_once()

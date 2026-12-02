@@ -96,7 +96,7 @@ async fn ordinary_start_bootstraps_a_flat_daemon_home() {
         assert!(home.join(file).is_file(), "missing {file}");
     }
     let token = fs::read_to_string(home.join("settings-token")).unwrap();
-    assert_eq!(URL_SAFE_NO_PAD.decode(token).unwrap().len(), 32);
+    assert_eq!(URL_SAFE_NO_PAD.decode(&token).unwrap().len(), 32);
     let id = fs::read_to_string(home.join("instance-id")).unwrap();
     assert_eq!(uuid::Uuid::parse_str(&id).unwrap().get_version_num(), 4);
     assert!(home.join("workspace").is_dir());
@@ -117,6 +117,12 @@ async fn ordinary_start_bootstraps_a_flat_daemon_home() {
     }
     assert!(!unused.exists());
     child.kill().await.unwrap();
+
+    let truncated = &token[..token.len() - 1];
+    let token_file = home.join("settings-token");
+    fs::write(&token_file, truncated).unwrap();
+    failed(daemon(profile.path()), "settings_token_invalid").await;
+    assert_eq!(fs::read_to_string(token_file).unwrap(), truncated);
 }
 
 async fn instance_id(client: &Client, endpoint: &str) -> String {

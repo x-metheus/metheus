@@ -35,7 +35,7 @@ pub(crate) enum Permission {
 pub(crate) enum Authentication {
     None,
     Bearer,
-    #[serde(rename = "oauth", alias = "o_auth")]
+    #[serde(rename = "oauth")]
     OAuth,
 }
 
@@ -84,8 +84,6 @@ pub(crate) struct Configuration {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) struct Binding {
-    // Keep the stored key used by pending retry inputs.
-    #[serde(rename = "app")]
     pub(crate) connection: Uuid,
     pub(crate) connection_revision: i64,
 }

@@ -46,7 +46,9 @@ async fn start_automatic(directory: &Path, provider: &Provider, model: &str) -> 
     let mut command = settings_command(&db, provider);
     command
         .env("METHEUS_AGENT_MODEL", model)
-        .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY);
+        .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY)
+        .env("BRAVE_API_KEY", "fixture-brave-key")
+        .env("TAVILY_API_KEY", "fixture-tavily-key");
     (Daemon::launch(command).await, work)
 }
 
@@ -810,9 +812,9 @@ pub(super) fn latest_result(call: &ProviderCall) -> &str {
 }
 
 #[cfg(unix)]
-const SHELL_COMMAND: &str = r#"test -z "${OPENAI_API_KEY+x}" || exit 29; cat result.txt; printf 'stderr-marker\n' >&2; exit 7"#;
+const SHELL_COMMAND: &str = r#"test -z "${OPENAI_API_KEY+x}${BRAVE_API_KEY+x}${TAVILY_API_KEY+x}" || exit 29; cat result.txt; printf 'stderr-marker\n' >&2; exit 7"#;
 #[cfg(windows)]
-const SHELL_COMMAND: &str = "if (Test-Path Env:OPENAI_API_KEY) { exit 29 }; Get-Content -Raw -LiteralPath 'result.txt'; [Console]::Error.WriteLine('stderr-marker'); exit 7";
+const SHELL_COMMAND: &str = "if ((Test-Path Env:OPENAI_API_KEY) -or (Test-Path Env:BRAVE_API_KEY) -or (Test-Path Env:TAVILY_API_KEY)) { exit 29 }; Get-Content -Raw -LiteralPath 'result.txt'; [Console]::Error.WriteLine('stderr-marker'); exit 7";
 #[cfg(unix)]
 const TIMEOUT_COMMAND: &str = "printf 'before-timeout\\n'; sleep 10";
 #[cfg(windows)]

@@ -1211,7 +1211,7 @@ async fn an_incomplete_provider_reply_never_commits() {
     assert_eq!(stream.expect("committed").await["text"], "Goodbye.");
 }
 
-const SETTINGS_TOKEN: &str = "fixture-local-settings-bearer";
+const SETTINGS_TOKEN: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
 const BOOTSTRAP_KEY: &str = "fixture-openai-bootstrap-credential";
 const OPENAI_KEY: &str = "fixture-openai-initial-credential";
 const REPLACEMENT_KEY: &str = "fixture-openai-replacement-credential";

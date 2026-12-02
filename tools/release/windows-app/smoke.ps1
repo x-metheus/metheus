@@ -10,17 +10,15 @@ $ownsCredential = $false
 $daemon = $null
 $smokeHome = $null
 $previousUserProfile = $env:USERPROFILE
-$target = 'agent-daemon-connection.com.omarchy.bot'
+$target = 'agent-daemon-connection.com.metheus.desktop'
 try {
   $lane = [IO.Path]::GetFullPath((Join-Path $root '.lane/windows-app'))
   $evidence = "$lane/evidence"
   New-Item -ItemType Directory -Force $evidence | Out-Null
   $build = Get-Content "$lane/build-result.json" -Raw | ConvertFrom-Json
   $installDir = Join-Path $lane 'installed'
-  $schemeKeys = 'metheus', 'omarchy-bot' | ForEach-Object { "Registry::HKEY_CURRENT_USER\Software\Classes\$_" }
-  foreach ($scheme in $schemeKeys) {
-    if (Test-Path $scheme) { throw 'Use a disposable Windows account without an existing Metheus install.' }
-  }
+  $scheme = 'Registry::HKEY_CURRENT_USER\Software\Classes\metheus'
+  if (Test-Path $scheme) { throw 'Use a disposable Windows account without an existing Metheus install.' }
   $installer = Start-Process -FilePath $build.artifact -ArgumentList @('/S', "/D=$installDir") -Wait -PassThru
   if ($installer.ExitCode -ne 0) { throw "NSIS install failed: $($installer.ExitCode)" }
   $installed = $true
@@ -30,11 +28,9 @@ try {
   if (-not (Test-Path $daemon)) { throw 'Agent Daemon missing from NSIS installation.' }
   & $daemon --verify-recall-model "$installDir/recall-model"
   if ($LASTEXITCODE) { throw 'Bundled Recall validation failed.' }
-  foreach ($scheme in $schemeKeys) {
-    $command = (Get-Item "$scheme\shell\open\command").GetValue('')
-    if (-not $command.Contains('metheus.exe') -or -not $command.Contains('%1') -or -not $command.Contains($installDir)) { throw 'NSIS did not register the installed URL scheme handler.' }
-    if (-not (Get-Item $scheme).GetValueNames().Contains('URL Protocol')) { throw 'NSIS URL Protocol marker missing.' }
-  }
+  $command = (Get-Item "$scheme\shell\open\command").GetValue('')
+  if (-not $command.Contains('metheus.exe') -or -not $command.Contains('%1') -or -not $command.Contains($installDir)) { throw 'NSIS did not register the installed URL scheme handler.' }
+  if (-not (Get-Item $scheme).GetValueNames().Contains('URL Protocol')) { throw 'NSIS URL Protocol marker missing.' }
   @{ installerSha256 = (Get-FileHash $build.artifact).Hash; installed = $true; schemeRegistered = $true; authenticode = (Get-AuthenticodeSignature $build.artifact).Status.ToString(); label = $build.label } | ConvertTo-Json | Set-Content "$evidence/install.json"
   if (-not $InstallOnly) {
     $credential = & pwsh -NoProfile -File "$PSScriptRoot/native.ps1" credential -CredentialTarget $target
@@ -84,9 +80,7 @@ try {
           if (-not (Test-Path $uninstaller)) { throw 'NSIS uninstaller missing.' }
           $uninstall = Start-Process -FilePath $uninstaller -ArgumentList @('/S', "_?=$installDir") -Wait -PassThru
           if ($uninstall.ExitCode -ne 0) { throw 'NSIS uninstall failed.' }
-          foreach ($scheme in $schemeKeys) {
-            if (Test-Path $scheme) { throw 'Uninstall left the URL scheme registered.' }
-          }
+          if (Test-Path $scheme) { throw 'Uninstall left the URL scheme registered.' }
           @{ schemeRemoved = $true } | ConvertTo-Json | Set-Content "$evidence/uninstall.json"
         }
       } finally { Pop-Location }

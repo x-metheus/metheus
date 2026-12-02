@@ -97,7 +97,7 @@ If the source used an external Workspace, set `workspace = "workspace"` in the r
 
 #### Rotate the operator token
 
-To replace a restored operator token before startup, run the following against the staged Daemon Home.
+The operator token consists of 32 random bytes encoded as 43 unpadded base64url characters. To rotate it, stop the daemon, set `restore_home` to the target Daemon Home, and run the following.
 
 ```sh
 (
@@ -106,7 +106,10 @@ To replace a restored operator token before startup, run the following against t
   : "${restore_home:?}"
   token_tmp=$(mktemp "$restore_home/.settings-token.XXXXXX")
   trap 'rm -f "$token_tmp"' EXIT
-  openssl rand -hex 32 > "$token_tmp"
+  encoded=$(openssl rand -base64 32)
+  token=$(printf '%s' "${encoded%=}" | tr '/+' '_-')
+  test "${#token}" -eq 43
+  printf '%s' "$token" > "$token_tmp"
   mv -f "$token_tmp" "$restore_home/settings-token"
 )
 ```
@@ -147,7 +150,7 @@ cargo test --locked -p metheus-agent-daemon --test conversation \
 
 Desktop release packages include the daemon executable and verified Recall model. For source builds, place the executable beside the desktop binary, add it to the desktop process's `PATH`, or set `METHEUS_AGENT_DAEMON_BIN` to its absolute path. Desktop-managed and standalone launches use the same Daemon Home for the account.
 
-Choose **Start or check local daemon** to start the daemon when needed. Then choose **Pair local daemon** to connect to the verified listener, including a daemon already started from the terminal. The desktop checks `GET /health` on the configured loopback address for the `omarchy-agent-daemon` service and an `instanceId` matching `~/.metheus/instance-id` before requesting a pairing code with the local operator token. A previously paired local daemon can start when Metheus opens. Use **Start the local daemon on launch** to control this preference. A launched daemon can keep working after the desktop closes.
+Choose **Start or check local daemon** to start the daemon when needed. Then choose **Pair local daemon** to connect to the verified listener, including a daemon already started from the terminal. The desktop checks `GET /health` on the configured loopback address for the `metheus-agent-daemon` service and an `instanceId` matching `~/.metheus/instance-id` before requesting a pairing code with the local operator token. A previously paired local daemon can start when Metheus opens. Use **Start the local daemon on launch** to control this preference. A launched daemon can keep working after the desktop closes.
 
 To pair manually, enter the operator's pairing code and the local daemon's `http://127.0.0.1` or `http://localhost` address with the configured port. The desktop verifies the listener before submitting the code. For a remote daemon, enter its HTTPS address and pairing code.
 

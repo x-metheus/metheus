@@ -32,7 +32,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
     let instance_id: uuid::Uuid = serde_json::from_value(health["instanceId"].clone()).unwrap();
     assert_eq!(
         health,
-        json!({"service": "omarchy-agent-daemon", "instanceId": instance_id})
+        json!({"service": "metheus-agent-daemon", "instanceId": instance_id})
     );
     let client = http_client();
     let bots = format!("{}/bots", daemon.url);

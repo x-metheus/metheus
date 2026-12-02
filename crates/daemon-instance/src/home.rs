@@ -4,6 +4,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -71,7 +72,7 @@ impl DaemonHome {
     pub fn default_home() -> Result<Self, DaemonHomeError> {
         let home =
             std::env::home_dir().ok_or_else(|| DaemonHomeError::new("daemon_home_unavailable"))?;
-        Self::at(home.join(".metheus"))
+        Self::from_path(home.join(".metheus"))
     }
 
     /// Constructs a Daemon Home directly for in-process fixtures.
@@ -79,9 +80,12 @@ impl DaemonHome {
     /// # Errors
     ///
     /// Returns `daemon_home_unavailable` if the supplied path is relative.
-    #[doc(hidden)]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn at(path: impl Into<PathBuf>) -> Result<Self, DaemonHomeError> {
-        let path = path.into();
+        Self::from_path(path.into())
+    }
+
+    fn from_path(path: PathBuf) -> Result<Self, DaemonHomeError> {
         if !path.is_absolute() {
             return Err(DaemonHomeError::new("daemon_home_unavailable"));
         }
@@ -140,7 +144,11 @@ impl DaemonHome {
 
     fn settings_token(&self) -> Result<Zeroizing<String>, DaemonHomeError> {
         let token = self.read_bootstrap_file(SETTINGS_TOKEN, "settings_token_invalid")?;
-        if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+        let mut decoded = Zeroizing::new([0; 32]);
+        if !matches!(
+            URL_SAFE_NO_PAD.decode_slice(token.as_bytes(), decoded.as_mut()),
+            Ok(32)
+        ) {
             return Err(DaemonHomeError::new("settings_token_invalid"));
         }
         Ok(token)
@@ -208,7 +216,7 @@ impl DaemonHome {
 impl LockedDaemonHome {
     /// Bootstraps missing files and loads startup settings, identity, and operator credentials.
     ///
-    /// The generator provides a non-empty printable ASCII token when `settings-token` is missing.
+    /// The generator supplies 32 random bytes encoded as unpadded base64url when `settings-token` is missing.
     /// Keep the guard alive while serving requests and using the database.
     ///
     /// # Errors
@@ -468,7 +476,9 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let path = profile.path().join(".metheus");
         let mut home = DaemonHome::at(&path).unwrap().lock().unwrap();
-        let instance = home.initialize(|| Ok("fixture-token".to_owned())).unwrap();
+        let instance = home
+            .initialize(|| Ok(URL_SAFE_NO_PAD.encode([0; 32])))
+            .unwrap();
         assert_eq!(instance.config.listen_port, 8765);
         assert!(!instance.config.host_tools_enabled);
         assert_eq!(
@@ -494,22 +504,49 @@ mod tests {
     }
 
     #[test]
+    fn reads_only_complete_unpadded_base64url_operator_tokens() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = DaemonHome::at(directory.path()).unwrap();
+        let id = Uuid::new_v4();
+        fs::write(directory.path().join(INSTANCE_ID), id.to_string()).unwrap();
+        let path = directory.path().join(SETTINGS_TOKEN);
+        let token = URL_SAFE_NO_PAD.encode([255; 32]);
+        fs::write(&path, format!("{token}\r\n")).unwrap();
+        assert_eq!(home.settings_token_for(id).unwrap().as_str(), token);
+
+        for invalid in [
+            token[..token.len() - 1].to_owned(),
+            format!("{token}="),
+            "!".repeat(43),
+            "B".repeat(43),
+            "aB".repeat(32),
+        ] {
+            fs::write(&path, invalid).unwrap();
+            assert_eq!(
+                home.settings_token_for(id).unwrap_err().code(),
+                "settings_token_invalid"
+            );
+        }
+    }
+
+    #[test]
     fn a_replaced_home_cannot_supply_the_token_for_a_verified_identity() {
         let profile = tempfile::tempdir().unwrap();
         let path = profile.path().join(".metheus");
         let home = DaemonHome::at(&path).unwrap();
         fs::create_dir(&path).unwrap();
         fs::write(path.join(INSTANCE_ID), Uuid::new_v4().to_string()).unwrap();
-        fs::write(path.join(SETTINGS_TOKEN), "original-token").unwrap();
+        let original = URL_SAFE_NO_PAD.encode([1; 32]);
+        fs::write(path.join(SETTINGS_TOKEN), &original).unwrap();
         let verified = home.instance_id().unwrap();
         assert_eq!(
             home.settings_token_for(verified).unwrap().as_str(),
-            "original-token"
+            original
         );
 
         fs::rename(&path, profile.path().join("old-home")).unwrap();
         fs::create_dir(&path).unwrap();
-        fs::write(path.join(SETTINGS_TOKEN), "replacement-token").unwrap();
+        fs::write(path.join(SETTINGS_TOKEN), URL_SAFE_NO_PAD.encode([2; 32])).unwrap();
         assert_eq!(
             home.settings_token_for(verified).unwrap_err().code(),
             "instance_id_invalid"
@@ -536,7 +573,10 @@ mod tests {
             set_mode(&path.join(name), 0o755).unwrap();
         }
         let files = [
-            ("settings-token", "fixture-token"),
+            (
+                "settings-token",
+                "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+            ),
             ("instance-id", "00000000-0000-4000-8000-000000000000"),
             ("metheus.sqlite3", ""),
             ("metheus.sqlite3-wal", ""),

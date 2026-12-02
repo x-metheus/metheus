@@ -560,10 +560,10 @@ async fn saved_custom_model_limits_select_observational_memory_defaults() {
     let db = directory.path().join("settings/.metheus/metheus.sqlite3");
     let client = http_client();
     let flags = [
-        "OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS",
-        "OMARCHY_AGENT_REFLECTION_OBSERVATION_TOKENS",
-        "OMARCHY_AGENT_OBSERVATION_BATCH_TOKENS",
-        "OMARCHY_AGENT_OBSERVATION_RETAIN_TOKENS",
+        "METHEUS_AGENT_OBSERVATION_MESSAGE_TOKENS",
+        "METHEUS_AGENT_REFLECTION_OBSERVATION_TOKENS",
+        "METHEUS_AGENT_OBSERVATION_BATCH_TOKENS",
+        "METHEUS_AGENT_OBSERVATION_RETAIN_TOKENS",
     ];
     let memory_command = |upstream: &Upstream| {
         let mut command = settings_command(&db, &upstream.provider);

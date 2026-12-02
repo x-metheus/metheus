@@ -34,7 +34,7 @@ Single files live flat at the root of `~/.metheus/`. Subdirectories exist only f
 | --- | --- |
 | `config.toml` | Optional operator-owned startup settings (`listen_port`, `workspace`, `host_tools_enabled`, `mcp_read_tools`, `mcp_oauth`). Read once at startup; defaults apply when the file is absent or omits fields. |
 | `metheus.sqlite3` | Durable state for **Bots**, **Conversations**, attachments, work, **Scheduled Tasks**, pairing records, **Provider Configurations**, **MCP Connections**, **Bot Approval Rules**, and Web Search. The daemon pre-creates the database and sets it and any existing SQLite sidecars to `0600` on Unix. New sidecars inherit the database permissions. |
-| `settings-token` | Persistent operator Bearer token generated from 32 random bytes and stored as text (`0600` on Unix). It authorizes operator HTTP routes and derives **Scheduled Task** webhook signing keys. |
+| `settings-token` | Persistent operator Bearer token stored as text (`0600` on Unix). The token consists of 32 random bytes encoded as 43 unpadded base64url characters. Readers ignore trailing line endings. The token authorizes operator HTTP routes and derives **Scheduled Task** webhook signing keys. |
 | `instance-id` | Plain-text UUID (`0600` on Unix) generated on first startup so the local desktop client can detect when `~/.metheus` was wiped and recreated. |
 | `daemon.lock` | OS advisory lock file opened read+write and locked with `std::fs::File::try_lock()` for the lifetime of the running daemon. |
 | `workspace/` | Default **Agent Workspace**, shared by all **Bots** on the host. |
@@ -49,7 +49,7 @@ Run the **Agent Daemon** directly. Each startup initializes missing state and va
 2. Open or create `~/.metheus/daemon.lock` with read+write access (required for Windows `LockFileEx`) and acquire a non-blocking exclusive OS lock (`File::try_lock()`). Exit immediately with `daemon_already_running` if another process holds the lock.
 3. Read `config.toml` and apply defaults for missing fields or an absent file (`listen_port = 8765`, `workspace = "workspace"`, `host_tools_enabled = false`). Resolve the configured Workspace and ensure the default `workspace/` directory exists at `0700` on Unix.
 4. Create any missing `settings-token` and `instance-id` atomically using a temporary file, `sync_all`, and rename. Tighten both files to `0600` on Unix and validate them on read. Invalid files fail with `settings_token_invalid` or `instance_id_invalid`.
-5. Prepare `metheus.sqlite3` and its existing sidecars with `0600` permissions on Unix. Bind the loopback HTTP listener, open and migrate the database, then start serving.
+5. Prepare `metheus.sqlite3` and its existing sidecars with `0600` permissions on Unix. Bind the loopback HTTP listener, open the database, initialize its schema, then start serving.
 
 Because the kernel releases `File::try_lock()` automatically when a process exits or is killed, crashes leave no stale lock state.
 
@@ -57,7 +57,7 @@ Because the kernel releases `File::try_lock()` automatically when a process exit
 
 - The daemon enforces directory mode `0700` and sensitive file mode `0600` on Unix on each startup. On Windows it relies on the user-profile ACL.
 - Provider, MCP, and Web Search credentials are stored directly in `metheus.sqlite3` without application-level encryption. Access is protected by OS file permissions.
-- The desktop launcher uses `~/.metheus` and starts the daemon when needed. For local attachment it uses the configured loopback address and checks `GET /health` for `service` equal to `omarchy-agent-daemon` and `instanceId` equal to the local `instance-id` before sending `Authorization: Bearer <settings-token>`.
+- The desktop launcher uses `~/.metheus` and starts the daemon when needed. For local attachment it uses the configured loopback address and checks `GET /health` for `service` equal to `metheus-agent-daemon` and `instanceId` equal to the local `instance-id` before sending `Authorization: Bearer <settings-token>`.
 - `GET /settings/web-search` returns effective provider status and `PUT /settings/web-search` saves the default and keys in SQLite. Tool calls use live settings. When there are no saved search keys, the daemon uses `BRAVE_API_KEY` and `TAVILY_API_KEY` from its environment. [Web Search Settings API](../../apps/agent-daemon/README.md#public-web-search)
 
 ## Configuration and Workspace
@@ -70,6 +70,6 @@ Use `workspace = "workspace"` for the default **Agent Workspace**. If the defaul
 
 ## Clean break and recovery
 
-The predecessor layout requires fresh setup. Treat flat-layout database snapshots as credentials. Back up `config.toml` if present, a consistent SQLite snapshot, `settings-token`, `instance-id`, and the **Agent Workspace**. Use SQLite backup or `VACUUM INTO` for a consistent database snapshot. A raw copy requires a stopped daemon and includes any matching SQLite sidecars present. `cache/`, `logs/`, and `daemon.lock` are disposable. [Offline backup and restore](../../apps/agent-daemon/README.md#offline-backup-and-restore)
+Installations from before this change require a fresh Daemon Home and a new desktop pairing. The Metheus desktop bundle and OS keychain service use `com.metheus.desktop`. Treat database snapshots as credentials. Back up `config.toml` if present, a consistent SQLite snapshot, `settings-token`, `instance-id`, and the **Agent Workspace**. Use SQLite backup or `VACUUM INTO` for a consistent database snapshot. A raw copy requires a stopped daemon and includes any matching SQLite sidecars present. `cache/`, `logs/`, and `daemon.lock` are disposable. [Offline backup and restore](../../apps/agent-daemon/README.md#offline-backup-and-restore)
 
 [Architecture decision](../agents/adr/0021-simplify-daemon-home-and-startup.md) · [Superseded ADR 0019](../agents/adr/0019-use-one-root-per-daemon-instance.md)

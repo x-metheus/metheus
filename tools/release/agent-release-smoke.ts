@@ -108,7 +108,7 @@ async function request(origin: string, route: string, token?: string, body?: obj
 async function ready(origin: string) {
   return until("Agent Daemon listener", async () => {
     const health = await (await request(origin, "/health")).json();
-    return health.service === "omarchy-agent-daemon" && health;
+    return health.service === "metheus-agent-daemon" && health;
   });
 }
 async function recallReady(origin: string, token: string) {
@@ -294,8 +294,8 @@ try {
     await click("Pair local daemon");
     await until("paired device stored by the native shell", () => {
       const credential = process.platform === "win32"
-        ? command(["pwsh", "-NoProfile", "-File", nativeScript, "credential", "-CredentialTarget", "agent-daemon-connection.com.omarchy.bot"])
-        : command(["secret-tool", "lookup", "service", "com.omarchy.bot", "username", "agent-daemon-connection"]);
+        ? command(["pwsh", "-NoProfile", "-File", nativeScript, "credential", "-CredentialTarget", "agent-daemon-connection.com.metheus.desktop"])
+        : command(["secret-tool", "lookup", "service", "com.metheus.desktop", "username", "agent-daemon-connection"]);
       return JSON.parse(credential)?.baseUrl === local;
     });
     await closeDesktop();

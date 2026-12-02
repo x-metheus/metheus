@@ -170,40 +170,6 @@ async fn record_catalog(
 }
 
 #[tokio::test]
-async fn a_legacy_summary_keeps_its_coverage_after_upgrade() {
-    let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
-    let client = http_client();
-    let daemon = Daemon::start(&db, &provider).await;
-    let created = daemon.create(&client).await;
-    let bot = bot_id(&created);
-    let mut stream = ReplyStream::new(daemon.send(&client, bot, "Notebook marker D-122").await);
-    chat_reply(provider.next().await, &mut stream, "Notebook stored").await;
-    let original = daemon.read(&client, bot).await;
-    daemon.stop().await;
-    {
-        let fixture = rusqlite::Connection::open(&db).unwrap();
-        let through = original["messages"][1]["id"].as_i64().unwrap();
-        fixture
-            .execute(
-                "INSERT INTO observations SELECT id, ?1, 'Legacy notebook decision' FROM bots",
-                [through],
-            )
-            .unwrap();
-    }
-    let daemon = Daemon::start(&db, &provider).await;
-    let mut stream = ReplyStream::new(daemon.send(&client, bot, "Continue").await);
-    let chat = provider.next().await;
-    assert!(system_prompt(&chat).contains("Legacy notebook decision"));
-    chat.assert_messages(&[("user", "Continue")]);
-    chat_reply(chat, &mut stream, "Ready").await;
-    let history = daemon.read(&client, bot).await;
-    assert_eq!(history["messages"][0], original["messages"][0]);
-    daemon.stop().await;
-}
-
-#[tokio::test]
 async fn reflection_replaces_its_prefix_and_keeps_newer_observations() {
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let directory = tempfile::tempdir().unwrap();
@@ -213,8 +179,8 @@ async fn reflection_replaces_its_prefix_and_keeps_newer_observations() {
     command
         .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS", "250")
-        .env("OMARCHY_AGENT_REFLECTION_OBSERVATION_TOKENS", "420");
+        .env("METHEUS_AGENT_OBSERVATION_MESSAGE_TOKENS", "250")
+        .env("METHEUS_AGENT_REFLECTION_OBSERVATION_TOKENS", "420");
     let daemon = Daemon::launch(command).await;
     let created = daemon.create(&client).await;
     let bot = bot_id(&created);
@@ -304,8 +270,8 @@ async fn cadence_counts_pending_sources_before_limiting_the_transcript() {
     command
         .env("METHEUS_AGENT_MODEL", "gpt-4.1-mini")
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS", "70000")
-        .env("OMARCHY_AGENT_OBSERVATION_BATCH_TOKENS", "45000");
+        .env("METHEUS_AGENT_OBSERVATION_MESSAGE_TOKENS", "70000")
+        .env("METHEUS_AGENT_OBSERVATION_BATCH_TOKENS", "45000");
     let daemon = Daemon::launch(command).await;
     let created = daemon.create(&client).await;
     let bot = bot_id(&created);
@@ -342,7 +308,7 @@ async fn prepared_observation_waits_for_activation_and_retains_the_raw_tail() {
     command
         .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS", "2500");
+        .env("METHEUS_AGENT_OBSERVATION_MESSAGE_TOKENS", "2500");
     let daemon = Daemon::launch(command).await;
     let created = daemon.create(&client).await;
     let bot = bot_id(&created);
@@ -401,8 +367,8 @@ async fn raw_backstop_waits_for_a_slow_observer_even_when_history_fits() {
     command
         .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS", "1000")
-        .env("OMARCHY_AGENT_OBSERVATION_BATCH_TOKENS", "700");
+        .env("METHEUS_AGENT_OBSERVATION_MESSAGE_TOKENS", "1000")
+        .env("METHEUS_AGENT_OBSERVATION_BATCH_TOKENS", "700");
     let daemon = Daemon::launch(command).await;
     let created = daemon.create(&client).await;
     let bot = bot_id(&created);
@@ -1060,7 +1026,7 @@ async fn start_reflection_daemon(
     command
         .env("METHEUS_AGENT_MODEL", model)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("OMARCHY_AGENT_REFLECTION_OBSERVATION_TOKENS", threshold);
+        .env("METHEUS_AGENT_REFLECTION_OBSERVATION_TOKENS", threshold);
     Daemon::launch(command).await
 }
 
@@ -1136,7 +1102,7 @@ async fn start_memory_daemon(db: &Path, provider: &Provider) -> Daemon {
     command
         .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("OMARCHY_AGENT_OBSERVATION_MESSAGE_TOKENS", "1450");
+        .env("METHEUS_AGENT_OBSERVATION_MESSAGE_TOKENS", "1450");
     Daemon::launch(command).await
 }
 

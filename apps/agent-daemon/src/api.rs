@@ -355,7 +355,7 @@ async fn send_message(
         ));
     }
     let SendMessage { text, attachments } = input;
-    let desktop = device.map(|Extension(PairedDevice(id))| DesktopSource::Paired(id));
+    let desktop = device.map(|Extension(PairedDevice(id))| DesktopSource(id));
     let submissions = if attachments.is_empty() {
         Vec::new()
     } else {

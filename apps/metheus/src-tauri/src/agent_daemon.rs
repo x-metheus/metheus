@@ -162,24 +162,30 @@ impl LocalDaemon {
     async fn wait_for_daemon(&self, address: SocketAddr) -> Result<Option<Uuid>, String> {
         let client = local_client()?;
         let deadline = tokio::time::Instant::now() + READINESS_TIMEOUT;
+        let mut child_exit = None;
         loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
                 break;
             }
             let probe_timeout = remaining.min(REQUEST_TIMEOUT);
-            match self.live_instance(address, &client, probe_timeout).await? {
-                HealthProbe::Ready(id) => return Ok(Some(id)),
-                HealthProbe::NotListening => {
-                    if !self.check_spawned_child()? {
-                        return Ok(None);
-                    }
-                }
-                HealthProbe::TimedOut => {
-                    if !self.check_spawned_child()? {
-                        return Err(UNVERIFIED.into());
-                    }
-                }
+            let probe = self.live_instance(address, &client, probe_timeout).await?;
+            if let HealthProbe::Ready(id) = probe {
+                return Ok(Some(id));
+            }
+            if child_exit.is_none() {
+                let mut child = self
+                    .child
+                    .lock()
+                    .map_err(|_| "Local launch is unavailable.")?;
+                let Some(process) = child.as_mut() else {
+                    return match probe {
+                        HealthProbe::NotListening => Ok(None),
+                        _ => Err(UNVERIFIED.into()),
+                    };
+                };
+                // A standalone daemon may hold daemon.lock and still be initializing.
+                child_exit = process.try_wait().map_err(|error| error.to_string())?;
             }
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
@@ -187,24 +193,12 @@ impl LocalDaemon {
             }
             tokio::time::sleep(remaining.min(Duration::from_millis(50))).await;
         }
-        Err("The local Agent Daemon did not become ready.".into())
-    }
-
-    fn check_spawned_child(&self) -> Result<bool, String> {
-        let mut child = self
-            .child
-            .lock()
-            .map_err(|_| "Local launch is unavailable.")?;
-        let Some(process) = child.as_mut() else {
-            return Ok(false);
-        };
-        if let Some(exit) = process.try_wait().map_err(|error| error.to_string())? {
-            *child = None;
+        if let Some(exit) = child_exit {
             return Err(format!(
                 "The local Agent Daemon exited before becoming ready ({exit})."
             ));
         }
-        Ok(true)
+        Err("The local Agent Daemon did not become ready.".into())
     }
 
     async fn readiness(
@@ -269,9 +263,13 @@ impl LocalDaemon {
             Err(error) if error.is_timeout() => return Ok(HealthProbe::TimedOut),
             Err(_) => return Err(UNVERIFIED.into()),
         };
-        let health: Health = read_json(response, UNVERIFIED)
-            .await
-            .map_err(|_| UNVERIFIED)?;
+        let health: Health = match read_json(response).await {
+            Ok(health) => health,
+            Err(JsonResponseError::TimedOut) => return Ok(HealthProbe::TimedOut),
+            Err(JsonResponseError::Refused | JsonResponseError::Invalid) => {
+                return Err(UNVERIFIED.into())
+            }
+        };
         if health.service != SERVICE {
             return Err(UNVERIFIED.into());
         }
@@ -383,10 +381,7 @@ fn configured_address(home: &DaemonHome) -> Result<SocketAddr, String> {
 }
 
 fn daemon_binary() -> Result<PathBuf, String> {
-    if let Some(path) = std::env::var_os("METHEUS_AGENT_DAEMON_BIN")
-        .or_else(|| std::env::var_os("OMARCHY_BOT_AGENT_DAEMON_BIN"))
-        .map(PathBuf::from)
-    {
+    if let Some(path) = std::env::var_os("METHEUS_AGENT_DAEMON_BIN").map(PathBuf::from) {
         if path.is_absolute() && path.is_file() {
             return Ok(path);
         }
@@ -450,30 +445,37 @@ async fn request_json<T: DeserializeOwned>(
                 "Could not reach the local Agent Daemon."
             }
         })?;
-    read_json(response, refused).await
+    read_json(response).await.map_err(|error| match error {
+        JsonResponseError::Refused => refused.into(),
+        JsonResponseError::TimedOut => NO_RESPONSE.into(),
+        JsonResponseError::Invalid => INVALID_RESPONSE.into(),
+    })
 }
 
-async fn read_json<T: DeserializeOwned>(
-    mut response: Response,
-    refused: &'static str,
-) -> Result<T, String> {
+enum JsonResponseError {
+    Refused,
+    TimedOut,
+    Invalid,
+}
+
+async fn read_json<T: DeserializeOwned>(mut response: Response) -> Result<T, JsonResponseError> {
     if !response.status().is_success() {
-        return Err(refused.into());
+        return Err(JsonResponseError::Refused);
     }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|error| {
         if error.is_timeout() {
-            NO_RESPONSE
+            JsonResponseError::TimedOut
         } else {
-            INVALID_RESPONSE
+            JsonResponseError::Invalid
         }
     })? {
         if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
-            return Err(INVALID_RESPONSE.into());
+            return Err(JsonResponseError::Invalid);
         }
         body.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&body).map_err(|_| INVALID_RESPONSE.into())
+    serde_json::from_slice(&body).map_err(|_| JsonResponseError::Invalid)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

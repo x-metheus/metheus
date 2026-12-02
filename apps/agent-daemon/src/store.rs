@@ -140,11 +140,6 @@ impl Store {
                      text TEXT NOT NULL
                  );
                  CREATE INDEX IF NOT EXISTS messages_by_bot ON messages(bot_id, id);
-                 CREATE TABLE IF NOT EXISTS observations (
-                     bot_id BLOB PRIMARY KEY NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-                     through INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-                     summary TEXT NOT NULL
-                 );
                  CREATE TABLE IF NOT EXISTS recall_vectors (
                      message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
                      revision TEXT NOT NULL,
@@ -154,8 +149,7 @@ impl Store {
                      one INTEGER PRIMARY KEY CHECK (one = 1),
                      high_water INTEGER NOT NULL
                  );
-                 INSERT OR IGNORE INTO message_order
-                     SELECT 1, coalesce(max(id), 0) FROM messages;
+                 INSERT OR IGNORE INTO message_order (one, high_water) VALUES (1, 0);
                  CREATE TRIGGER IF NOT EXISTS advance_message_order AFTER INSERT ON messages
                  BEGIN
                      UPDATE message_order SET high_water = max(high_water, NEW.id) WHERE one = 1;
@@ -185,18 +179,6 @@ impl Store {
                  );",
             )
             .context("initialize SQLite database schema")?;
-        let has_duties = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('bots') WHERE name = 'duties')",
-                [],
-                |row| row.get::<_, bool>(0),
-            )
-            .context("inspect Bot profile schema")?;
-        if !has_duties {
-            connection
-                .execute("ALTER TABLE bots ADD COLUMN duties TEXT", [])
-                .context("add duties to existing Bot profiles")?;
-        }
         autonomous_tasks::initialize(connection).context("initialize autonomous task settings")?;
         deletion::initialize(connection).context("initialize Conversation deletion")?;
         events::initialize(connection).context("initialize Conversation event storage")?;
@@ -220,8 +202,6 @@ impl Store {
             .context("open SQLite database")?;
         Self::initialize(&connection)?;
         let settings = Settings::load(&connection)?;
-        mcp::migrate_official_connections(&mut connection)
-            .context("separate official MCP applications and connections")?;
         work::restart(&mut connection, settings.connection().is_some())
             .context("recover Conversation work")?;
         scheduled_tasks::restart(&mut connection, chrono::Utc::now())
@@ -450,7 +430,7 @@ impl Store {
                     )?;
                 }
                 work::admit(&transaction, UserMessageSource { bot, message_id })?;
-                if let Some(DesktopSource::Paired(sender)) = desktop {
+                if let Some(DesktopSource(sender)) = desktop {
                     transaction.execute(
                         "INSERT INTO desktop_work (message_id, sender) VALUES (?1, ?2)",
                         params![message_id, sender.as_bytes()],

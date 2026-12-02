@@ -219,37 +219,12 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
              enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
              active_run BLOB,
              read_only INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
-             request_message_id INTEGER
+             request_message_id INTEGER,
+             event_trigger TEXT,
+             event_revision BLOB
          );
-         CREATE INDEX IF NOT EXISTS scheduled_tasks_by_bot ON scheduled_tasks(bot_id, deadline, id);",
-    )?;
-    let mut schema = db.prepare("PRAGMA table_info(scheduled_tasks)")?;
-    let columns: Vec<String> = schema
-        .query_map([], |row| row.get(1))?
-        .collect::<rusqlite::Result<_>>()?;
-    if !columns.iter().any(|column| column == "recurrence") {
-        db.execute_batch(
-            "ALTER TABLE scheduled_tasks ADD COLUMN recurrence TEXT;
-             ALTER TABLE scheduled_tasks ADD COLUMN anchor INTEGER;
-             ALTER TABLE scheduled_tasks ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1));
-             ALTER TABLE scheduled_tasks ADD COLUMN active_run BLOB;
-             UPDATE scheduled_tasks SET deadline = deadline * 1000;",
-        )?;
-    }
-    if !columns.iter().any(|column| column == "read_only") {
-        db.execute_batch(
-            "ALTER TABLE scheduled_tasks ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1));
-             ALTER TABLE scheduled_tasks ADD COLUMN request_message_id INTEGER;",
-        )?;
-    }
-    if !columns.iter().any(|column| column == "event_trigger") {
-        db.execute_batch(
-            "ALTER TABLE scheduled_tasks ADD COLUMN event_trigger TEXT;
-             ALTER TABLE scheduled_tasks ADD COLUMN event_revision BLOB;",
-        )?;
-    }
-    db.execute_batch(
-        "CREATE UNIQUE INDEX IF NOT EXISTS scheduled_tasks_by_active_run ON scheduled_tasks(active_run)
+         CREATE INDEX IF NOT EXISTS scheduled_tasks_by_bot ON scheduled_tasks(bot_id, deadline, id);
+         CREATE UNIQUE INDEX IF NOT EXISTS scheduled_tasks_by_active_run ON scheduled_tasks(active_run)
          WHERE active_run IS NOT NULL;
          CREATE TABLE IF NOT EXISTS scheduled_task_new_findings_mode (
              task_id BLOB PRIMARY KEY NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE
@@ -1201,11 +1176,10 @@ fn deadline(local: &str, zone: Tz) -> Result<DateTime<Utc>, &'static str> {
 mod tests {
     use super::{
         History, PermissionMode, Report, ReportingMode, SpawnSubagent, Store, SubagentFailure,
-        deadline, initialize, list,
+        deadline,
     };
-    use chrono::DateTime;
     use chrono_tz::America::New_York;
-    use rusqlite::{Connection, params};
+    use rusqlite::Connection;
     use uuid::Uuid;
 
     #[tokio::test]
@@ -1533,33 +1507,4 @@ mod tests {
         assert!(deadline("2026-03-08T02:30:00", New_York).is_err());
     }
 
-    #[test]
-    fn existing_one_time_deadlines_keep_their_occurrence_on_upgrade() {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(
-            "CREATE TABLE scheduled_tasks (
-                id BLOB PRIMARY KEY, bot_id BLOB, name TEXT, instructions TEXT,
-                time_zone TEXT, deadline INTEGER, running INTEGER
-             );",
-        )
-        .unwrap();
-        let id = Uuid::new_v4();
-        let bot = Uuid::new_v4();
-        let deadline = 1_900_000_000;
-        db.execute(
-            "INSERT INTO scheduled_tasks VALUES (?1, ?2, 'Parcel', 'Check the parcel', 'Etc/UTC', ?3, 0)",
-            params![id.as_bytes(), bot.as_bytes(), deadline],
-        ).unwrap();
-        initialize(&db).unwrap();
-        initialize(&db).unwrap();
-        let plans = list(&db, Some(bot)).unwrap();
-        assert_eq!(plans[0].id, id);
-        assert_eq!(
-            plans[0].next_occurrence,
-            DateTime::from_timestamp_secs(deadline)
-        );
-        assert!(plans[0].enabled);
-        assert!(plans[0].recurrence.is_none());
-        assert_eq!(plans[0].permission_mode, PermissionMode::Normal);
-    }
 }
