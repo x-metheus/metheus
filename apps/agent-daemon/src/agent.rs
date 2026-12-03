@@ -2,6 +2,7 @@ pub(crate) mod autonomous_tasks;
 pub(crate) mod conversation;
 pub(crate) mod execution_permissions;
 pub(crate) mod host_approval;
+pub(crate) mod http_request;
 pub(crate) mod memory;
 mod recovery;
 mod redirect;
@@ -70,5 +71,6 @@ pub(crate) fn headless_app(
     memory::install(&mut app, store);
     duties::register(&mut app);
     web_fetch::register(&mut app);
+    http_request::register_list(&mut app);
     app
 }

@@ -21,6 +21,8 @@ pub struct Config {
     pub listen_port: u16,
     pub workspace: PathBuf,
     pub host_tools_enabled: bool,
+    /// Whether Bots can dispatch authenticated HTTP requests using bound Vault Credentials.
+    pub http_request_enabled: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mcp_read_tools: Vec<McpReadTool>,
     /// Operator-supplied settings for MCP OAuth validation.
@@ -34,6 +36,7 @@ impl Default for Config {
             listen_port: 8765,
             workspace: WORKSPACE.into(),
             host_tools_enabled: false,
+            http_request_enabled: true,
             mcp_read_tools: Vec::new(),
             mcp_oauth: McpOAuthConfig::default(),
         }

@@ -1,0 +1,857 @@
+use std::io;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::{Body, Bytes, to_bytes};
+use axum::extract::{Request, State};
+use axum::http::header::{CONTENT_TYPE, LOCATION};
+use axum::response::Response;
+use base64::Engine;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+use reqwest::Client;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+
+use super::host_tools::{latest_result, next_tool_event, pair, tool};
+use super::scheduled_tasks::{chat_tool, tool_definition};
+use super::{
+    BOOTSTRAP_KEY, DEADLINE, Daemon, ObserverReplies, Provider, ProviderCall, ReplyStream,
+    StatusCode, assert_secret_free, bot_id, chat_reply, daemon_home, http_client,
+    provision_settings, settings_command, settings_json,
+};
+
+const TOKEN: &str = "vault-http-use>>? +&";
+const LITERAL: &str = "{{secret:vault:unlisted.token}}";
+const BAD_HEADER: &str = "vault-http-crlf\r\nfixture";
+const HTTP: &str = "http_request";
+const LIST: &str = "vault_list";
+const MODEL_ID: &str = "gpt-4.1-mini";
+
+fn echoes() -> &'static [String] {
+    static ECHOES: LazyLock<Vec<String>> = LazyLock::new(|| {
+        let form: String = url::form_urlencoded::byte_serialize(TOKEN.as_bytes()).collect();
+        vec![
+            TOKEN.to_owned(),
+            form.replace('+', "%20"),
+            form,
+            STANDARD.encode(TOKEN),
+            STANDARD_NO_PAD.encode(TOKEN),
+            URL_SAFE.encode(TOKEN),
+            URL_SAFE_NO_PAD.encode(TOKEN),
+        ]
+    });
+    &ECHOES
+}
+
+pub(super) fn assert_no_echoes(bytes: &[u8]) {
+    for value in echoes()
+        .iter()
+        .map(String::as_str)
+        .chain([LITERAL, BAD_HEADER, "vault-http-crlf"])
+    {
+        assert!(
+            !bytes
+                .windows(value.len())
+                .any(|window| window == value.as_bytes()),
+            "daemon leaked a bound HTTP fixture value"
+        );
+    }
+}
+
+struct Server {
+    port: u16,
+    hits: Arc<Mutex<Vec<Hit>>>,
+    task: JoinHandle<()>,
+}
+
+struct Hit {
+    method: String,
+    uri: axum::http::Uri,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+}
+
+#[derive(Clone)]
+struct Upstream {
+    port: u16,
+    other_port: u16,
+    hits: Arc<Mutex<Vec<Hit>>>,
+}
+
+impl Server {
+    async fn start(other_port: u16) -> Self {
+        let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let hits = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new().fallback(upstream).with_state(Upstream {
+            port,
+            other_port,
+            hits: hits.clone(),
+        });
+        let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        Self { port, hits, task }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{path}", self.port)
+    }
+
+    fn take(&self) -> Vec<Hit> {
+        std::mem::take(&mut *self.hits.lock().unwrap())
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn upstream(State(state): State<Upstream>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let path = parts.uri.path().to_owned();
+    let body = to_bytes(body, 512 * 1024).await.unwrap();
+    state.hits.lock().unwrap().push(Hit {
+        method: parts.method.to_string(),
+        uri: parts.uri,
+        headers: parts.headers,
+        body,
+    });
+    let location = match path.as_str() {
+        "/other-host" => Some(format!(
+            "http://127.0.0.1:{}/destination?{}",
+            state.port,
+            echoes()[1]
+        )),
+        "/other-port" => Some(format!(
+            "http://localhost:{}/destination?{}",
+            state.other_port,
+            echoes()[1]
+        )),
+        _ => path
+            .strip_prefix("/chain/")
+            .map(|hop| format!("/chain/{}", hop.parse::<u8>().unwrap() + 1)),
+    };
+    if let Some(location) = location.filter(|_| path != "/chain/5") {
+        return Response::builder()
+            .status(307)
+            .header(LOCATION, location)
+            .body(Body::empty())
+            .unwrap();
+    }
+    match path.as_str() {
+        "/large" => {
+            let mut text = echoes().join("\n");
+            text.push('\n');
+            text.push_str(&"x".repeat(512 * 1024));
+            let body = tokio_stream::iter([Ok::<_, io::Error>(Bytes::from(text))]);
+            let body = tokio_stream::StreamExt::chain(body, tokio_stream::pending());
+            Response::builder()
+                .header(CONTENT_TYPE, "text/plain")
+                .header("x-upstream-echo", &echoes()[2])
+                .header("Set-Cookie", "fixture-private-cookie")
+                .body(Body::from_stream(body))
+                .unwrap()
+        }
+        "/broken" => {
+            let body = tokio_stream::iter([
+                Ok(Bytes::from(echoes().join(" "))),
+                Err(io::Error::other(echoes().join(" "))),
+            ]);
+            Response::builder()
+                .header(CONTENT_TYPE, "text/plain")
+                .body(Body::from_stream(body))
+                .unwrap()
+        }
+        "/binary" => Response::builder()
+            .header(CONTENT_TYPE, "application/octet-stream")
+            .body(Body::from(vec![0u8, 159, 0, 255]))
+            .unwrap(),
+        _ => Response::builder()
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from("{\"fixture\":true}"))
+            .unwrap(),
+    }
+}
+
+async fn save(client: &Client, daemon: &Daemon, input: Value) -> Value {
+    settings_json(
+        client
+            .post(format!("{}/settings/credential-vault", daemon.url))
+            .json(&input)
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+fn api_token(name: &str, origin: &str) -> Value {
+    json!({"kind":"api_token", "name":name, "description":"Bound demo account", "allowedHosts":[origin],
+        "fields":[{"name":"token", "value":TOKEN}, {"name":"header_name", "value":"X-Private-Token"}]})
+}
+
+fn field(handle: &str, name: &str) -> String {
+    format!("{{{{secret:{handle}.{name}}}}}")
+}
+
+fn auth(url: String, method: &str, handle: &str) -> Value {
+    json!({"url":url, "method":method, "credentials":[handle],
+        "headers":{"X-Private-Token":field(handle, "token")}})
+}
+
+async fn call_tool(
+    provider: &mut Provider,
+    call: ProviderCall,
+    index: usize,
+    name: &str,
+    input: Value,
+) -> (ProviderCall, Value) {
+    tool(call, index, name, input).await;
+    let call = tokio::time::timeout(DEADLINE, provider.calls.recv())
+        .await
+        .unwrap_or_else(|_| panic!("provider did not continue after {name} call {index}"))
+        .expect("scripted provider is running");
+    assert_secret_free(call.body.to_string().as_bytes());
+    let value = serde_json::from_str(latest_result(&call))
+        .expect("fixture receives a structured tool result");
+    (call, value)
+}
+
+async fn sync_event(stream: &mut ReplyStream, expected: &str) -> Value {
+    loop {
+        let (name, data) = stream
+            .next()
+            .await
+            .expect("Message History stream stays open");
+        if name == expected {
+            return data;
+        }
+    }
+}
+
+#[tokio::test]
+async fn dispatches_bound_http_and_scrubs_model_events_history_and_logs() {
+    let rejected = Server::start(0).await;
+    let upstream = Server::start(rejected.port).await;
+    let proxy = Server::start(0).await;
+    let origin = format!("http://localhost:{}", upstream.port);
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
+    let mut command = settings_command(&db, &provider);
+    let proxy_url = proxy.url("");
+    command
+        .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
+        .env("METHEUS_AGENT_MODEL", MODEL_ID)
+        .env("METHEUS_AGENT_OBSERVATION_MESSAGE_TOKENS", "180")
+        .env("HTTP_PROXY", &proxy_url)
+        .env("http_proxy", &proxy_url)
+        .env("ALL_PROXY", &proxy_url)
+        .env("all_proxy", &proxy_url)
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1");
+    let daemon = Daemon::launch(command).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let bot = bot_id(&bot);
+    let mut input = api_token("Demo token", &origin);
+    input["allowInQuery"] = json!(true);
+    input["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"literal", "value":LITERAL}));
+    let saved = save(&client, &daemon, input).await;
+    let handle = saved["handle"].as_str().unwrap();
+    let placeholder = field(handle, "token");
+    let request = format!(
+        "Check the bound demo endpoint. {}",
+        "Record the outcome of the integration check. ".repeat(80)
+    );
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, &request).await);
+    let call = provider.next().await;
+    assert!(tool_definition(&call, HTTP).is_some());
+    assert!(tool_definition(&call, "shell").is_none());
+    let (call, listed) = call_tool(
+        &mut provider,
+        call,
+        1,
+        LIST,
+        json!({"filter":"DeMO account"}),
+    )
+    .await;
+    let entries = listed["credentials"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["handle"], handle);
+    assert_eq!(entries[0]["allowedHosts"], json!([origin]));
+    assert_eq!(
+        entries[0]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["name"] == "header_name")
+            .unwrap()["value"],
+        "X-Private-Token"
+    );
+    assert!(entries[0].get("revision").is_none());
+    assert_eq!(listed["truncated"], false);
+
+    let mut args = auth(
+        format!("{origin}/large?inline={placeholder}"),
+        "POST",
+        handle,
+    );
+    args["headers"]["Authorization"] = json!(format!("Bearer {placeholder}"));
+    args["headers"]["Cookie"] = json!("fixture-request-cookie");
+    args["headers"]["Proxy-Authorization"] = json!("fixture-request-proxy");
+    args["body"] = json!(format!("payload {}", field(handle, "literal")));
+    args["query"] = json!({"token": placeholder});
+    let (mut call, output) = call_tool(&mut provider, call, 2, HTTP, args.clone()).await;
+    let hits = upstream.take();
+    assert_eq!(hits.len(), 1);
+    let hit = &hits[0];
+    assert_eq!(hit.method, "POST");
+    assert!(hit.headers["x-private-token"] == TOKEN);
+    assert!(hit.headers["authorization"] == format!("Bearer {TOKEN}"));
+    assert!(hit.body.as_ref() == format!("payload {LITERAL}").as_bytes());
+    let query: Vec<_> = url::form_urlencoded::parse(hit.uri.query().unwrap().as_bytes()).collect();
+    assert!(
+        query
+            .iter()
+            .map(|(key, value)| (key.as_ref(), value.as_ref()))
+            .eq([("inline", TOKEN), ("token", TOKEN)])
+    );
+    let original = call
+        .chat_messages()
+        .iter()
+        .find_map(|message| {
+            message["tool_calls"]
+                .as_array()?
+                .iter()
+                .find(|tool| tool["id"] == "call_fixture_2")
+        })
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(original["function"]["arguments"].as_str().unwrap()).unwrap(),
+        args
+    );
+    assert_eq!(output["status"], 200);
+    assert_eq!(output["truncated"], true);
+    let text = output["untrusted_content"]["text"].as_str().unwrap();
+    assert_eq!(text.len(), 24 * 1024);
+    assert!(text.starts_with("[redacted]\n[redacted]"));
+    assert_eq!(
+        output["request"]["header_names"],
+        json!(vec!["[redacted]"; 4])
+    );
+    assert!(
+        output["untrusted_content"]["headers"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(["x-upstream-echo", "[redacted]"]))
+    );
+    assert!(!output.to_string().contains("fixture-private-cookie"));
+
+    for (index, path, expected) in [
+        (3, "/other-host", "redirect_origin_refused"),
+        (4, "/other-port", "redirect_origin_refused"),
+        (5, "/chain/0", ""),
+        (6, "/chain/6", "redirect_limit"),
+        (7, "/binary", ""),
+        (8, "/broken", "http_transport_failed"),
+    ] {
+        let (next, value) = call_tool(
+            &mut provider,
+            call,
+            index,
+            HTTP,
+            auth(format!("{origin}{path}"), "GET", handle),
+        )
+        .await;
+        call = next;
+        let hits = upstream.take();
+        if path.starts_with("/chain/") {
+            assert_eq!(hits.len(), 6);
+            assert!(
+                hits.iter()
+                    .all(|hit| hit.headers["x-private-token"] == TOKEN)
+            );
+        } else {
+            assert_eq!(hits.len(), 1);
+        }
+        if expected.is_empty() {
+            assert_eq!(value["status"], 200);
+        } else {
+            assert_eq!(value["code"], expected);
+        }
+        match path {
+            "/other-host" => assert_eq!(
+                value["untrusted_redirect_target"],
+                json!({"scheme":"http", "host":"127.0.0.1", "port":upstream.port})
+            ),
+            "/other-port" => assert_eq!(
+                value["untrusted_redirect_target"],
+                json!({"scheme":"http", "host":"localhost", "port":rejected.port})
+            ),
+            "/binary" => assert!(value["untrusted_content"]["omitted"].is_string()),
+            _ => {}
+        }
+    }
+    assert!(proxy.take().is_empty());
+    assert!(rejected.take().is_empty());
+    let current = client
+        .get(format!("{}/settings/credential-vault/{handle}", daemon.url))
+        .send()
+        .await
+        .unwrap();
+    let current = settings_json(current, StatusCode::OK).await;
+    assert!(current["lastUsedAt"].is_string());
+    assert_eq!(current["revision"], saved["revision"]);
+    chat_reply(
+        call,
+        &mut stream,
+        "Checked the bound demo endpoint and received redacted results.",
+    )
+    .await;
+
+    let mut events = daemon.events(&client, bot, 0).await;
+    loop {
+        let (name, data) = tokio::time::timeout(DEADLINE, events.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_secret_free(data.to_string().as_bytes());
+        if name == "committed" {
+            break;
+        }
+        assert_ne!(name, "approval");
+    }
+    let history = daemon.read(&client, bot).await;
+    assert_secret_free(history.to_string().as_bytes());
+    // Push the completed exchange into the observer's input window.
+    let longer = "The demo endpoint returned redacted results. ".repeat(190);
+    let mut followup = ReplyStream::new(daemon.send(&client, bot, &longer).await);
+    let mut observed = false;
+    loop {
+        let call = provider.next().await;
+        assert_secret_free(call.body.to_string().as_bytes());
+        if call.is_observation() || call.is_reflection() {
+            observed |= call
+                .body
+                .to_string()
+                .contains("Check the bound demo endpoint");
+            call.text("The demo endpoint returned redacted results.")
+                .await;
+            call.finish().await;
+        } else {
+            chat_reply(call, &mut followup, "The demo results are recorded.").await;
+            break;
+        }
+    }
+    if !observed {
+        let call = provider.next().await;
+        assert!(call.is_observation());
+        assert!(
+            call.body
+                .to_string()
+                .contains("Check the bound demo endpoint")
+        );
+        assert_secret_free(call.body.to_string().as_bytes());
+        call.text("The demo endpoint returned redacted results.")
+            .await;
+        call.finish().await;
+    }
+    let sqlite = rusqlite::Connection::open(&db).unwrap();
+    let observations = tokio::time::timeout(DEADLINE, async {
+        loop {
+            let text: Option<String> = sqlite
+                .query_row(
+                    "SELECT group_concat(text, char(10)) FROM memory_observations",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            if let Some(text) = text {
+                break text;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the observation was stored");
+    assert_secret_free(observations.as_bytes());
+    daemon.stop().await;
+    let persisted: String = sqlite
+        .query_row(
+            "SELECT input FROM tool_retry_inputs
+         WHERE json_extract(input, '$.function.arguments.url') LIKE '%/broken'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_secret_free(persisted.as_bytes());
+    let persisted: Value = serde_json::from_str(&persisted).unwrap();
+    assert_eq!(
+        persisted["function"]["arguments"],
+        auth(format!("{origin}/broken"), "GET", handle)
+    );
+    let source: String = sqlite
+        .query_row(
+            "SELECT group_concat(text, char(10)) FROM conversation_messages",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(source.contains("Checked the bound demo endpoint"));
+    assert_secret_free(source.as_bytes());
+}
+
+#[tokio::test]
+async fn refuses_ineligible_templates_atomically_and_bounds_metadata() {
+    let server = Server::start(0).await;
+    let origin = server.url("");
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let mut command = settings_command(&db, &provider);
+    command
+        .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
+        .env("METHEUS_AGENT_MODEL", MODEL_ID);
+    let daemon = Daemon::launch(command).await;
+    let client = http_client();
+    let mut token = api_token("Alpha", &origin);
+    token["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"invalid", "value":BAD_HEADER}));
+    let saved = save(&client, &daemon, token).await;
+    let handle = saved["handle"].as_str().unwrap();
+    let secret = field(handle, "token");
+    let unbound = save(
+        &client,
+        &daemon,
+        json!({"kind":"custom", "name":"Shell only", "fields":[{"name":"token", "value":TOKEN}]}),
+    )
+    .await;
+    let unbound = unbound["handle"].as_str().unwrap();
+    let other = save(
+        &client,
+        &daemon,
+        api_token("Different port", "http://127.0.0.1:1"),
+    )
+    .await;
+    let other = other["handle"].as_str().unwrap();
+    for i in 0..51 {
+        save(
+            &client,
+            &daemon,
+            json!({"kind":"custom", "name":format!("Batch sample {i:02}")}),
+        )
+        .await;
+    }
+    let bot = daemon.create(&client).await;
+    let bot = bot_id(&bot);
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, "Inspect the demo vault.").await);
+    let call = provider.next().await;
+    let (mut call, output) = call_tool(
+        &mut provider,
+        call,
+        1,
+        LIST,
+        json!({"filter":"batch sample"}),
+    )
+    .await;
+    assert_eq!(output["credentials"].as_array().unwrap().len(), 50);
+    assert_eq!(output["truncated"], true);
+    let nominal = auth(format!("{origin}/destination"), "POST", handle);
+    let cases = [
+        (
+            "invalid_url",
+            "url",
+            json!(format!("http://{secret}/destination")),
+        ),
+        (
+            "invalid_placeholder_location",
+            "url",
+            json!(format!("{origin}/{secret}")),
+        ),
+        (
+            "invalid_placeholder_location",
+            "url",
+            json!(format!("{origin}/destination?{secret}=value")),
+        ),
+        (
+            "credential_query_disallowed",
+            "query",
+            json!({"token":secret}),
+        ),
+        (
+            "invalid_header",
+            "headers",
+            json!({"x-demo":field(handle,"invalid")}),
+        ),
+        ("invalid_header", "headers", json!({"host":secret})),
+        (
+            "credential_handles_mismatch",
+            "credentials",
+            json!([handle, other]),
+        ),
+        ("credential_handles_mismatch", "credentials", json!([other])),
+    ];
+    for (index, (code, key, value)) in cases.into_iter().enumerate() {
+        let mut input = nominal.clone();
+        input[key] = value;
+        let (next, outcome) = call_tool(&mut provider, call, index + 2, HTTP, input).await;
+        call = next;
+        assert_eq!(outcome["code"], code, "case {index}");
+    }
+    for (index, other) in [unbound, other].into_iter().enumerate() {
+        let mut input = nominal.clone();
+        input["credentials"] = json!([handle, other]);
+        input["body"] = json!(field(other, "token"));
+        let (next, outcome) = call_tool(&mut provider, call, index + 10, HTTP, input).await;
+        call = next;
+        assert_eq!(outcome["code"], "credential_host_mismatch");
+    }
+    assert!(server.take().is_empty());
+    let current = client
+        .get(format!("{}/settings/credential-vault/{handle}", daemon.url))
+        .send()
+        .await
+        .unwrap();
+    assert!(settings_json(current, StatusCode::OK).await["lastUsedAt"].is_null());
+    chat_reply(call, &mut stream, "The ineligible requests were refused.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn unattended_run_refuses_prompting_and_confirmed_retry_uses_current_settings() {
+    let server = Server::start(0).await;
+    let origin = server.url("");
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let mut provider = Provider::start().await;
+    let mut command = settings_command(&db, &provider);
+    command
+        .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
+        .env("METHEUS_AGENT_MODEL", MODEL_ID);
+    let daemon = Daemon::launch(command).await;
+    let client = http_client();
+    let mut gated = api_token("Needs approval", &origin);
+    gated["requireApprovalOnUse"] = json!(true);
+    let gated = save(&client, &daemon, gated).await;
+    let gated = gated["handle"].as_str().unwrap();
+    let normal = save(&client, &daemon, api_token("Ready", &origin)).await;
+    let normal = normal["handle"].as_str().unwrap();
+    let bot = daemon.create(&client).await;
+    let bot = bot_id(&bot);
+    let request = "Use a webhook to check the demo endpoint in a read-only run.";
+    let (mut reply, call, saved) = chat_tool(&daemon, &client, bot, &mut provider, request,
+        json!({"action":"create", "name":"Demo check", "instructions":"Check the bound demo endpoint.", "evidence":request,
+            "trigger":{"kind":"webhook"}, "permissionMode":"read_only", "reportingMode":"new_findings"})).await;
+    chat_reply(call, &mut reply, "The demo webhook is ready.").await;
+    let plan = saved["plan"]["id"].as_str().unwrap();
+    let hook: Value = client
+        .get(format!(
+            "{}/bots/{bot}/scheduled-tasks/{plan}/webhook",
+            daemon.url
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let fire = || {
+        client
+            .post(format!("{}{}", daemon.url, hook["path"].as_str().unwrap()))
+            .bearer_auth(hook["token"].as_str().unwrap())
+            .json(&json!({"event":"demo"}))
+            .send()
+    };
+    let paired = pair(&daemon, &client, "Vault demo notifications").await;
+    let url = server.url("/destination");
+    assert_eq!(fire().await.unwrap().status(), StatusCode::ACCEPTED);
+    let call = provider.next().await;
+    assert!(tool_definition(&call, LIST).is_some());
+    assert!(tool_definition(&call, HTTP).is_some());
+    let (mut call, output) =
+        call_tool(&mut provider, call, 1, LIST, json!({"filter":"Ready"})).await;
+    assert_eq!(output["credentials"][0]["handle"], normal);
+    for (index, method) in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
+        .into_iter()
+        .enumerate()
+    {
+        let (next, outcome) = call_tool(
+            &mut provider,
+            call,
+            index + 2,
+            HTTP,
+            auth(url.clone(), method, normal),
+        )
+        .await;
+        call = next;
+        if matches!(method, "GET" | "HEAD") {
+            assert_eq!(outcome["status"], 200);
+        } else {
+            assert_eq!(outcome["code"], "READ_ONLY_REFUSAL");
+        }
+    }
+    let hits = server.take();
+    assert_eq!(
+        hits.iter()
+            .map(|hit| hit.method.as_str())
+            .collect::<Vec<_>>(),
+        ["GET", "HEAD"]
+    );
+    let mut events = daemon.events(&client, bot, 0).await;
+    let mut refusals = 0;
+    while refusals < 4 {
+        let event = next_tool_event(&mut events).await;
+        if event["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("READ_ONLY_REFUSAL"))
+        {
+            refusals += 1;
+        }
+    }
+
+    let notifications = super::unauthenticated_client();
+    let mut global = ReplyStream::new(
+        notifications
+            .get(format!("{}/conversations/events", daemon.url))
+            .bearer_auth(&paired)
+            .send()
+            .await
+            .unwrap(),
+    );
+    sync_event(&mut global, "caught_up").await;
+    let missing = "vault:00000000-0000-0000-0000-000000000000";
+    let mut approval_retry = None;
+    for (index, (handle, code)) in [
+        (gated, "vault_approval_required"),
+        (missing, "vault_credential_missing"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (next, refusal) = call_tool(
+            &mut provider,
+            call,
+            index + 8,
+            HTTP,
+            auth(url.clone(), "GET", handle),
+        )
+        .await;
+        call = next;
+        assert_eq!(refusal["code"], code);
+        assert!(
+            refusal["recovery"]
+                .as_str()
+                .unwrap()
+                .contains("Desktop Settings")
+        );
+        assert!(
+            refusal["recovery"]
+                .as_str()
+                .unwrap()
+                .contains("confirm Retry")
+        );
+        assert_eq!(
+            sync_event(&mut global, "device_notification").await["kind"],
+            "actionable_failure"
+        );
+        loop {
+            let event = next_tool_event(&mut events).await;
+            if event["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains(code))
+            {
+                assert_eq!(event["retry"]["outcomeUnknown"], false);
+                if handle == gated {
+                    approval_retry = event["id"].as_str().map(str::to_owned);
+                }
+                break;
+            }
+        }
+    }
+    assert!(server.take().is_empty());
+    call.text(r#"{"findings":[]}"#).await;
+    call.finish().await;
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(200),
+            sync_event(&mut global, "device_notification")
+        )
+        .await
+        .is_err()
+    );
+    let sqlite = rusqlite::Connection::open(&db).unwrap();
+    let approval_events: i64 = sqlite
+        .query_row(
+            "SELECT count(*) FROM conversation_events WHERE name = 'approval'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(approval_events, 0);
+    let retry = approval_retry.unwrap();
+    let update = client
+        .patch(format!("{}/settings/credential-vault/{gated}", daemon.url))
+        .json(&json!({"requireApprovalOnUse":false}))
+        .send()
+        .await
+        .unwrap();
+    settings_json(update, StatusCode::OK).await;
+    let confirm = || {
+        client
+            .post(format!("{}/bots/{bot}/tools/{retry}/retry", daemon.url))
+            .send()
+    };
+    assert_eq!(confirm().await.unwrap().status(), StatusCode::ACCEPTED);
+    loop {
+        let event = next_tool_event(&mut events).await;
+        if event["retryOf"] == retry && event["status"] != "running" {
+            assert_eq!(event["status"], "completed");
+            break;
+        }
+    }
+    assert_eq!(confirm().await.unwrap().status(), StatusCode::CONFLICT);
+    let hits = server.take();
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].headers["x-private-token"] == TOKEN);
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn disabled_http_keeps_metadata_and_host_tools_available() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    provision_settings(&db);
+    std::fs::write(
+        daemon_home(&db).join("config.toml"),
+        "listen_port = 0\nhost_tools_enabled = true\nhttp_request_enabled = false\n",
+    )
+    .unwrap();
+    let mut provider = Provider::start().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let bot = bot_id(&bot);
+    let mut reply = ReplyStream::new(
+        daemon
+            .send(&client, bot, "Show the available local tools.")
+            .await,
+    );
+    let call = provider.next().await;
+    assert!(tool_definition(&call, HTTP).is_none());
+    assert!(tool_definition(&call, LIST).is_some());
+    assert!(tool_definition(&call, "read").is_some());
+    chat_reply(call, &mut reply, "Local tools are available.").await;
+    daemon.stop().await;
+}

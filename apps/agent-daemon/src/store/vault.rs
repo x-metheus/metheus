@@ -1,6 +1,7 @@
 //! Private SQLite storage and safe metadata reads for the Credential Vault.
 
 mod hosts;
+mod tool_reads;
 
 use std::collections::HashSet;
 use std::fmt;
@@ -12,7 +13,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
-use self::hosts::normalize_host_binding;
+pub(crate) use self::hosts::{normalize_host_binding, plaintext_ip};
+pub(crate) use self::tool_reads::{References, ResolvedCredential, ResolvedField};
 use super::Store;
 
 /// Template used by the daemon to classify credential fields.

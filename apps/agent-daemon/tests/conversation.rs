@@ -50,6 +50,8 @@ mod source_recall;
 mod subagent_retry;
 #[path = "conversation/user_memory.rs"]
 mod user_memory;
+#[path = "conversation/vault_http.rs"]
+mod vault_http;
 #[path = "conversation/vault_settings.rs"]
 mod vault_settings;
 
@@ -1274,6 +1276,7 @@ fn assert_secret_free(bytes: &[u8]) {
             "daemon leaked a fixture credential"
         );
     }
+    vault_http::assert_no_echoes(bytes);
 }
 
 fn daemon_home(db: &Path) -> &Path {

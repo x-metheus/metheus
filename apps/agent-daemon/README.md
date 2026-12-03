@@ -26,6 +26,7 @@ Create or edit `config.toml` while the daemon is stopped. Changes apply on resta
 listen_port = 8765
 workspace = "workspace"
 host_tools_enabled = false
+http_request_enabled = true
 ```
 
 The daemon prints `LISTENING http://127.0.0.1:<port>` when ready. Use `listen_port = 0` to get an available port for standalone tests. Desktop launch and attach require a fixed port. Use `--file-logs` to write `~/.metheus/logs/agent-daemon.log`. With an empty provider configuration, an authenticated desktop can create Bots and read Conversations. Sending a message requires an active provider.
@@ -220,6 +221,14 @@ Open **Settings → Credential Vault** on a paired desktop to add, edit, rotate,
 API Token and Login credentials require at least one host binding. Use an exact host such as `api.example.com` or a wildcard for one immediate subdomain such as `*.internal.example`. Wildcards use HTTPS on the default port. Exact bindings can include a port. An explicit `http://` binding is for a loopback or private destination. Custom Key-Value credentials may be saved without hosts. Per-use approval and query substitution are both off by default.
 
 Paired clients and operators can list and create credentials with `GET` and `POST /settings/credential-vault`. Use `GET`, `PATCH`, or `DELETE /settings/credential-vault/{handle}` for an individual credential. Creates take `kind` (`api_token`, `login`, or `custom`), `name`, `allowedHosts`, and `fields` with `name`, an optional `label`, and `value`. Responses contain the opaque handle, revision, metadata, values for public fields, and `hasValue` for secret fields. To rotate one field, send only that field with its new value. Send `null` as a field value to clear it. Pass the current `revision` with a patch to reject stale edits. [Credential Vault specification](../../docs/specs/credential-vault.md)
+
+### Bound HTTP tools
+
+Bots can call `vault_list` with an optional substring `filter` on the name or description. The list returns up to 50 saved credentials and signals truncation. It exposes handles, approved metadata, field descriptors, and public template values.
+
+`http_request` supports `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, and `DELETE`. Pass the bound `url`, the `method`, and exactly the `credentials` handles used in `{{secret:<handle>.<field>}}` placeholders. Placeholders work in `headers` values, the text `body`, and `query` values when the credential allows query use. The daemon pins checked addresses, bypasses environment proxies, and follows at most five redirects within the same origin. It returns bounded, untrusted content and scrubs known echoes of injected secrets. An upstream can transform a secret in ways that bypass this scrubbing.
+
+Set `http_request_enabled = false` in `config.toml` and restart to disable `http_request`. The default is `true`, independent of `host_tools_enabled`. `vault_list` remains available. Read-only Runs can use `vault_list`, `GET`, and `HEAD`. HTTP calls that need per-use approval are refused. If a Scheduled Task cannot use a saved credential, add or adjust it in Desktop Settings and confirm Retry in Conversation activity. Retry replays the original handles, so a replacement with a new handle requires a fresh selection.
 
 ## Live smoke for both protocols
 

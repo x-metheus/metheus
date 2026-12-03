@@ -149,6 +149,9 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
         scratch.path(),
         &store,
     );
+    if instance.config.http_request_enabled {
+        agent::http_request::register(&mut app);
+    }
     app.insert_resource(recall.clone());
     recall::register(&mut app);
     mcp::register(&mut app, mcp.clone());

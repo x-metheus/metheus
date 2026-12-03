@@ -47,7 +47,7 @@ Run the **Agent Daemon** directly. Each startup initializes missing state and va
 
 1. Resolve `~/.metheus` via `std::env::home_dir()`, verify it is absolute, create it if missing, and enforce `0700` on Unix.
 2. Open or create `~/.metheus/daemon.lock` with read+write access (required for Windows `LockFileEx`) and acquire a non-blocking exclusive OS lock (`File::try_lock()`). Exit immediately with `daemon_already_running` if another process holds the lock.
-3. Read `config.toml` and apply defaults for missing fields or an absent file (`listen_port = 8765`, `workspace = "workspace"`, `host_tools_enabled = false`). Resolve the configured Workspace and ensure the default `workspace/` directory exists at `0700` on Unix.
+3. Read `config.toml` and apply defaults for missing fields or an absent file (`listen_port = 8765`, `workspace = "workspace"`, `host_tools_enabled = false`, `http_request_enabled = true`). Resolve the configured Workspace and ensure the default `workspace/` directory exists at `0700` on Unix.
 4. Create any missing `settings-token` and `instance-id` atomically using a temporary file, `sync_all`, and rename. Tighten both files to `0600` on Unix and validate them on read. Invalid files fail with `settings_token_invalid` or `instance_id_invalid`.
 5. Prepare `metheus.sqlite3` and its existing sidecars with `0600` permissions on Unix. Bind the loopback HTTP listener, open the database, initialize its schema, then start serving.
 
@@ -68,6 +68,8 @@ Startup parses `config.toml` strictly and applies defaults for omitted keys. Unk
 Use `workspace = "workspace"` for the default **Agent Workspace**. If the default `~/.metheus/workspace` already exists, it must canonicalize to the `workspace` directory under the canonical Daemon Home. An external **Agent Workspace** must be an existing absolute directory. Its canonical path and the canonical Daemon Home must be disjoint, including ancestry.
 
 `host_tools_enabled` defaults to `false` in both desktop-managed and standalone launches. When enabled, daemon-host tools require authenticated requests and use **Bot** approval. [Tool and approval behavior](mcp-and-cross-device-execution.md)
+
+`http_request_enabled` defaults to `true`. Set it to `false` and restart to disable bound HTTP dispatch independently of daemon-host tools. [Bound HTTP tools](../../apps/agent-daemon/README.md#bound-http-tools)
 
 ## Clean break and recovery
 

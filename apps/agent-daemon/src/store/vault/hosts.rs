@@ -87,6 +87,11 @@ fn valid_label(label: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
+/// Checks the IP classes permitted with an explicit plaintext binding.
+pub(crate) fn plaintext_ip(ip: IpAddr) -> bool {
+    allowed_ip(ip, true)
+}
+
 fn allowed_ip(ip: IpAddr, plaintext: bool) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(ip) => {

@@ -1,6 +1,6 @@
 //! Built-in reading of publicly reachable Web pages.
 
-mod network;
+pub(super) mod network;
 mod page;
 #[cfg(test)]
 mod tests;
@@ -28,6 +28,8 @@ use crate::approvals::{self, Check, Proposal, ReviewArguments};
 use crate::store::Store;
 
 pub(super) const NAME: &str = "web_fetch";
+pub(super) const BODY_LIMIT: usize = 512 * 1024;
+pub(super) const TEXT_LIMIT: usize = 24 * 1024;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

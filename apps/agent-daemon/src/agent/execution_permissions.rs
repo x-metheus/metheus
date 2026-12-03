@@ -38,6 +38,8 @@ impl PermissionMode {
                     | WAIT
                     | crate::host_tools::READ
                     | super::web_fetch::NAME
+                    | super::http_request::LIST
+                    | super::http_request::REQUEST
                     | crate::web_search::NAME
                     | crate::mcp::LIST
                     | crate::mcp::CALL

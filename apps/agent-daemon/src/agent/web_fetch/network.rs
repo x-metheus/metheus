@@ -36,7 +36,7 @@ pub(super) fn public_url(mut url: Url) -> Result<Url, Failure> {
     }
 }
 
-pub(super) fn client() -> Result<Client, reqwest::Error> {
+pub(in crate::agent) fn client_builder() -> reqwest::ClientBuilder {
     Client::builder()
         .no_proxy()
         .no_gzip()
@@ -48,6 +48,10 @@ pub(super) fn client() -> Result<Client, reqwest::Error> {
         .retry(reqwest::retry::never())
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(REQUEST_TIMEOUT)
+}
+
+pub(super) fn client() -> Result<Client, reqwest::Error> {
+    client_builder()
         .dns_resolver(PublicDns)
         .build()
 }
@@ -107,7 +111,7 @@ fn public_name(host: &str) -> bool {
         && !host.ends_with(".home.arpa")
 }
 
-fn public_ip(ip: IpAddr) -> bool {
+pub(in crate::agent) fn public_ip(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(ip) => {
             let [a, b, c, _] = ip.octets();
