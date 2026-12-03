@@ -13,6 +13,7 @@ use tokio::task::AbortHandle;
 use uuid::Uuid;
 
 use super::conversation::{BotAgent, ConversationTools, ModelUserInput, UserMessageSource};
+use super::credential_scopes::CredentialScopeOwner;
 use super::execution_permissions::ExecutionScope;
 use super::recovery::Journal;
 use super::subagent_retry::{CommittedReport, Work};
@@ -128,7 +129,10 @@ pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<Conversatio
             ToolOptions::default(),
             manage,
         )
-        .add_systems(AgentPass, hide_until_discovered.in_set(PrepareSystems::Edit))
+        .add_systems(
+            AgentPass,
+            hide_until_discovered.in_set(PrepareSystems::Edit),
+        )
         .add_systems(AgentPass, gate_action.in_set(GateSystems::After))
         .add_observer(connect_spawned_run)
         .add_observer(on_spawn_settled)
@@ -386,6 +390,9 @@ pub(super) fn stop(world: &mut World, run: Uuid) {
         if let Some(mut run) = world.get_mut::<ScheduledRun>(agent) {
             run.stopped = true;
         }
+        if let Some(owner) = world.get::<CredentialScopeOwner>(agent) {
+            owner.close();
+        }
         world.trigger(StopTurn::new(agent));
         return;
     }
@@ -565,9 +572,12 @@ fn connect_spawned_run(
 ) {
     if let Ok((&SpawnedAgent(agent), model, run)) = runs.get(spawned.entity) {
         // The parent may still be using the connection of an older chat Turn.
-        commands
-            .entity(agent)
-            .insert((model.clone(), ModelChoice(model.spec.reference()), run.0));
+        commands.entity(agent).insert((
+            model.clone(),
+            ModelChoice(model.spec.reference()),
+            run.0,
+            CredentialScopeOwner::default(),
+        ));
         if run.0.reporting_mode == ReportingMode::NewFindings {
             // Keep result formatting out of the work brief saved for a confirmed retry.
             commands.spawn((
@@ -618,7 +628,11 @@ impl Writer {
         result.recv().map_err(|_| UNAVAILABLE)?
     }
 
-    fn finish(&self, id: Uuid, report: ScheduledReport) -> Result<Option<Published>, ApiError> {
+    pub(super) fn finish(
+        &self,
+        id: Uuid,
+        report: ScheduledReport,
+    ) -> Result<Option<Published>, ApiError> {
         let (reply, result) = sync::sync_channel(1);
         self.0
             .send(ConversationCommand::FinishScheduled { id, report, reply })
@@ -657,17 +671,20 @@ pub(super) fn scheduled_id(agent: &str) -> Option<Uuid> {
     agent.strip_suffix(AGENT_SUFFIX)?.parse().ok()
 }
 
+type ReportingRun = (
+    &'static AgentId,
+    &'static Conversation,
+    Option<&'static Work>,
+    &'static ScheduledRun,
+    &'static ExecutionScope,
+    &'static CredentialScopeOwner,
+);
+
 fn on_report(
     added: On<Add<Report>>,
     mut reports: Query<(&mut Incoming, &ForAgent)>,
     roots: Query<&BotAgent>,
-    work: Query<(
-        &AgentId,
-        &Conversation,
-        Option<&Work>,
-        &ScheduledRun,
-        &ExecutionScope,
-    )>,
+    work: Query<ReportingRun>,
     writer: Res<Writer>,
     mut commands: Commands,
 ) {
@@ -681,10 +698,14 @@ fn on_report(
         return;
     };
     let execution = work.iter().find(|(agent, ..)| agent.0 == sender);
-    let failure = execution.and_then(|(_, conversation, work, _, _)| work?.failure(conversation));
+    if let Some((_, _, _, _, _, owner)) = execution {
+        owner.close();
+    }
+    let failure =
+        execution.and_then(|(_, conversation, work, _, _, _)| work?.failure(conversation));
     let report = if let Some(failure) = failure {
         ScheduledReport::Failed(Box::new(failure))
-    } else if let Some((_, _, work, run, scope)) = execution
+    } else if let Some((_, _, work, run, scope, _)) = execution
         && run.reporting_mode == ReportingMode::NewFindings
         && !matches!(incoming.author.kind, AuthorKind::Plugin(_))
     {
@@ -736,4 +757,75 @@ pub(super) fn discard_report(
         }
         world.despawn(report);
     });
+}
+
+#[cfg(test)]
+mod credential_scope_tests {
+    use bevy_ecs::system::SystemState;
+
+    use super::*;
+    use crate::agent::credential_scopes::{self, CredentialScopes};
+    use crate::credential_requests::Request;
+    use crate::ephemeral_credentials::{OneTimeCapture, ResolutionError, resolve_credentials};
+
+    #[tokio::test(start_paused = true)]
+    async fn one_time_credentials_are_bound_to_one_live_run_and_evicted_on_stop() {
+        let mut app = App::new();
+        credential_scopes::install(&mut app);
+        let world = app.world_mut();
+        let run = Uuid::new_v4();
+        let spawn = |world: &mut World, id| {
+            let agent = world
+                .spawn((
+                    agent_id(id),
+                    ScheduledRun {
+                        id,
+                        task: Uuid::nil(),
+                        recurring: false,
+                        stopped: false,
+                        reporting_mode: ReportingMode::default(),
+                    },
+                    CredentialScopeOwner::default(),
+                ))
+                .id();
+            let turn = world.spawn(TurnOf(agent)).id();
+            (agent, world.spawn(CallOf(turn)).id())
+        };
+        let (agent, call) = spawn(world, run);
+        let (other, other_call) = spawn(world, Uuid::new_v4());
+        let mut state = SystemState::<CredentialScopes>::new(world);
+        let scopes = state.get(world).unwrap();
+        let owner = scopes.for_capture(call, agent).unwrap();
+        let unrelated = scopes.for_capture(other_call, other).unwrap();
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "kind":"api_token", "persistence":"ephemeral", "label":"Reports", "reason":"Read reports", "fields":[]
+        })).unwrap();
+        let (capture, fulfilled) = OneTimeCapture::prepare(
+            &request.validate().unwrap(),
+            vec!["reports.example.test".into()],
+            serde_json::from_value(serde_json::json!({"token":"run-fixture-secret"})).unwrap(),
+            tokio::time::Instant::now(),
+        )
+        .unwrap();
+        owner.publish(capture, || Ok(())).unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let vault = crate::store::Store::open(file.path()).unwrap().vault();
+        let refs = || [(fulfilled.handle.clone(), ["token".into()].into())].into();
+        let resolved = resolve_credentials(&vault, Some(&owner), refs())
+            .await
+            .unwrap();
+        assert_eq!(
+            resolved[&fulfilled.handle].fields["token"].secret(),
+            Some("run-fixture-secret")
+        );
+        assert!(matches!(
+            resolve_credentials(&vault, Some(&unrelated), refs()).await,
+            Err(ResolutionError::EphemeralUnavailable)
+        ));
+        stop(world, run);
+        assert!(matches!(
+            resolve_credentials(&vault, Some(&owner), refs()).await,
+            Err(ResolutionError::EphemeralUnavailable)
+        ));
+    }
 }

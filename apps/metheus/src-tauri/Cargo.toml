@@ -22,20 +22,23 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 dirs = "7"
 base64.workspace = true
+metheus-credential-redaction.workspace = true
 metheus-daemon-instance.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 rig-core.workspace = true
 rig-tools = "=0.47.1"
+ring = "0.17"
 metheus-logging.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rustls-native-certs = "0.8"
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "sync", "time"] }
 tracing.workspace = true
 uuid.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 metheus-daemon-instance = { workspace = true, features = ["test-util"] }
-tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "=3.6.3", features = ["sync-secret-service", "crypto-rust", "vendored"] }

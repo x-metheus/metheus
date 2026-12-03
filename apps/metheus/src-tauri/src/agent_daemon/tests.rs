@@ -484,6 +484,7 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
             .await
             .unwrap();
         assert_eq!(paired.local_instance_id, Some(id));
+        assert!(paired.native_credential.is_none());
         let client = attached.verified_client(id, &origin).await.unwrap();
         let devices: serde_json::Value = request_json(
             client

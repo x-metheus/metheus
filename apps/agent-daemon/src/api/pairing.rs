@@ -213,12 +213,19 @@ async fn issue(
 #[derive(Deserialize)]
 struct Exchange {
     code: String,
+    #[serde(default, rename = "nativeCredentialDigest")]
+    native_credential_digest: Option<[u8; 32]>,
 }
 
 #[derive(Serialize)]
 struct Paired {
     token: String,
     device: Device,
+    #[serde(
+        rename = "nativeCredentialEnrolled",
+        skip_serializing_if = "Option::is_none"
+    )]
+    native_credential_enrolled: Option<bool>,
 }
 
 async fn exchange(
@@ -228,7 +235,12 @@ async fn exchange(
     let token = secret::<32>()?;
     let device = daemon
         .store
-        .exchange_pairing_code(hash(input.code.trim()), hash(&token), now())
+        .exchange_pairing_code(
+            hash(input.code.trim()),
+            hash(&token),
+            input.native_credential_digest,
+            now(),
+        )
         .await
         .map_err(store_error)?;
     let device = device.ok_or(ApiError(
@@ -238,7 +250,11 @@ async fn exchange(
             "the pairing code is invalid or expired",
         ),
     ))?;
-    Ok(Json(Paired { token, device }))
+    Ok(Json(Paired {
+        token,
+        device,
+        native_credential_enrolled: input.native_credential_digest.map(|_| true),
+    }))
 }
 
 async fn devices(State(daemon): State<Daemon>) -> Result<Json<Devices>, ApiError> {

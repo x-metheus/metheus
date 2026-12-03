@@ -1005,10 +1005,13 @@ fn publish(
         }
     };
     let name = &task.name;
-    let origin = if failure.is_some() {
-        ReplyOrigin::BackgroundFailure
-    } else {
-        ReplyOrigin::ScheduledTask
+    let (origin, failure) = match failure {
+        Some(failure) if failure.credential_recovery => (
+            ReplyOrigin::CredentialFailure(tools::offer_subagent(tx, bot, failure)?),
+            None,
+        ),
+        Some(failure) => (ReplyOrigin::BackgroundFailure, Some(failure)),
+        None => (ReplyOrigin::ScheduledTask, None),
     };
     let (_, message) = insert_reply(
         tx,

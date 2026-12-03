@@ -18,6 +18,8 @@ use rig_tools::{Edit, EditArgs, Read, ReadArgs, Seen, Shell, ShellArgs, Write, W
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::credentials::{CredentialFiles, FILE_ENV_PREFIX, Payload};
+
 const SHELL_TIMEOUT_SECS: u64 = 120;
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -177,6 +179,8 @@ impl Operation {
     pub(super) async fn execute(
         self,
         seen: &Mutex<HashMap<PathBuf, Seen>>,
+        files: &CredentialFiles,
+        payload: Option<Payload>,
     ) -> Result<ToolOutput, ToolExecutionError> {
         let seen = seen
             .lock()
@@ -188,6 +192,7 @@ impl Operation {
         let _lease = Lease(cancelled.clone());
         let workspace = Arc::new(DesktopWorkspace {
             directory: self.directory.into(),
+            credential_root: files.canonical_root().into(),
             cancelled,
         });
         let root = Root::from(workspace.clone() as Arc<dyn Workspace>);
@@ -203,19 +208,50 @@ impl Operation {
                 .await
                 .map(ToolOutput::text),
             Action::Shell(mut args) => {
+                // Keep ordinary desktop shells out of the credential file's lifetime.
+                let _ordinary;
+                let _exclusive;
+                if payload.is_some() {
+                    _exclusive = files.shell.write().await;
+                } else {
+                    _ordinary = files.shell.read().await;
+                }
                 args.timeout_secs = Some(
                     args.timeout_secs
                         .unwrap_or(SHELL_TIMEOUT_SECS)
                         .min(SHELL_TIMEOUT_SECS),
                 );
-                let shell = Shell {
+                let mut shell = Shell {
                     workspace,
                     launcher: Launcher::default()
                         .in_dir(".")
                         .without_env(PROVIDER_CREDENTIAL_ENV),
                     ..Shell::default()
                 };
-                shell.call(&mut context, args).await.map(ToolOutput::text)
+                let attachment = if let Some(payload) = payload {
+                    let attachment = files.attach(&payload).map_err(|_| {
+                        ToolExecutionError::other(
+                            "Could not prepare the private desktop credential file.",
+                        )
+                    })?;
+                    for (index, path) in attachment.paths().enumerate() {
+                        shell.launcher = shell
+                            .launcher
+                            .with_env(format!("{FILE_ENV_PREFIX}{}", index + 1), path);
+                    }
+                    shell.filter = Some(attachment.output_filter(payload));
+                    Some(attachment)
+                } else {
+                    None
+                };
+                let output = shell.call(&mut context, args).await;
+                if attachment.is_some() {
+                    output.map(ToolOutput::text).map_err(|_| {
+                        ToolExecutionError::other("Could not run the approved desktop command.")
+                    })
+                } else {
+                    output.map(ToolOutput::text)
+                }
             }
         }
     }
@@ -232,6 +268,7 @@ impl Drop for Lease {
 #[derive(Debug)]
 struct DesktopWorkspace {
     directory: Arc<Path>,
+    credential_root: PathBuf,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -256,16 +293,22 @@ impl DesktopWorkspace {
             return Err(permission_denied());
         }
         let mut scoped = self.directory.to_path_buf();
+        let mut existing = self.directory.to_path_buf();
         for part in path.components() {
             if let Component::Normal(part) = part {
                 scoped.push(part);
                 match fs::symlink_metadata(&scoped) {
                     Ok(metadata) if metadata.is_symlink() => return Err(permission_denied()),
-                    Ok(_) => {}
+                    Ok(_) => existing.clone_from(&scoped),
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                     Err(error) => return Err(error),
                 }
             }
+        }
+        let canonical = existing.canonicalize()?;
+        if scoped.starts_with(&self.credential_root) || canonical.starts_with(&self.credential_root)
+        {
+            return Err(permission_denied());
         }
         Ok(scoped)
     }
@@ -381,6 +424,7 @@ mod tests {
         .expect("resolve a native Documents path");
         assert_eq!(directory.join(relative), path);
         let seen = Mutex::default();
+        let credentials = CredentialFiles::start(root.join("private"));
         let read = Name::Read
             .decode(&json!({"path": path}))
             .expect("read the described file")
@@ -388,7 +432,10 @@ mod tests {
             .await
             .expect("resolve the scope");
         assert_eq!(read.scope(), path);
-        let output = read.execute(&seen).await.expect("read the sample");
+        let output = read
+            .execute(&seen, &credentials, None)
+            .await
+            .expect("read the sample");
         assert!(
             output
                 .as_text()
@@ -414,7 +461,7 @@ mod tests {
             .resolve()
             .await
             .expect("resolve the scope");
-        assert!(write.execute(&seen).await.is_err());
+        assert!(write.execute(&seen, &credentials, None).await.is_err());
         assert_eq!(
             fs::read_to_string(path).expect("read the preserved sample"),
             "changed after read\n"
@@ -440,9 +487,142 @@ mod tests {
             .await
             .expect("resolve the fixture volume");
         let error = read
-            .execute(&Mutex::default())
+            .execute(
+                &Mutex::default(),
+                &CredentialFiles::start(fixture.path().join("private")),
+                None,
+            )
             .await
             .expect_err("the OS must deny the file read");
         assert_eq!(error.kind(), ToolErrorKind::PermissionDenied);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn desktop_credential_files_stay_private_through_exit_timeout_and_abort() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::time::Duration;
+        use zeroize::Zeroizing;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("credentials");
+        let orphan = root.join("execution-stale");
+        fs::create_dir_all(&orphan).unwrap();
+        fs::write(orphan.join("1"), "crash fixture").unwrap();
+        let files = CredentialFiles::start(root.clone());
+        assert!(files.available());
+        assert!(
+            !orphan.exists(),
+            "startup must sweep the old execution directory"
+        );
+        assert_eq!(
+            fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let cwd = fixture.path().join("workspace");
+        fs::create_dir(&cwd).unwrap();
+        let seen = Mutex::default();
+        let payload = || {
+            Payload::parse(
+                Zeroizing::new(br#"["sample fixture+\nsecond fixture"]"#.to_vec()),
+                1,
+            )
+            .unwrap()
+        };
+
+        let output = Name::Shell.decode(&json!({"cwd":cwd,"command":
+            "cat \"$METHEUS_CREDENTIAL_FILE_1\" && printf '\\nfixture ran\\n'; printf 'sample+fixture%%2B\\nsecond+fixture\\nc2FtcGxlIGZpeHR1cmUr\\n' >&2"}))
+            .unwrap().resolve().await.unwrap().execute(&seen, &files, Some(payload())).await.unwrap();
+        let text = output.as_text().unwrap();
+        assert!(
+            text.contains("fixture ran"),
+            "the command must be able to read the file"
+        );
+        assert!(text.contains("[redacted]"));
+        for variant in [
+            "sample fixture+",
+            "second fixture",
+            "second+fixture",
+            "sample+fixture%2B",
+            "c2FtcGxlIGZpeHR1cmUr",
+        ] {
+            assert!(
+                !text.contains(variant),
+                "both output streams must be scrubbed"
+            );
+        }
+        let execution = || {
+            fs::read_dir(&root)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| path.is_dir())
+        };
+        assert!(execution().is_none());
+
+        let timed = Name::Shell
+            .decode(&json!({"cwd":cwd,"command":"sleep 10","timeout_secs":1}))
+            .unwrap()
+            .resolve()
+            .await
+            .unwrap()
+            .execute(&seen, &files, Some(payload()))
+            .await
+            .unwrap();
+        assert!(timed.as_text().unwrap().contains("timed out"));
+        assert!(execution().is_none());
+
+        let blocked = Name::Shell
+            .decode(&json!({"cwd":cwd,"command":"sleep 10"}))
+            .unwrap()
+            .resolve()
+            .await
+            .unwrap();
+        let mut running = Box::pin(blocked.execute(&seen, &files, Some(payload())));
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+            _ = &mut running => panic!("fixture command must still be running"),
+        }
+        let dir = execution().expect("the running command holds its attachment");
+        let path = dir.join("1");
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(!dir.starts_with(&cwd));
+        let alias = cwd.join("alias");
+        symlink(&dir, &alias).unwrap();
+        for path in [path, alias.join("1")] {
+            let read = Name::Read
+                .decode(&json!({"path":path}))
+                .unwrap()
+                .resolve()
+                .await
+                .unwrap();
+            let error = read
+                .execute(&seen, &files, None)
+                .await
+                .expect_err("deny file-tool access to the private root");
+            assert_eq!(error.kind(), ToolErrorKind::PermissionDenied);
+        }
+        let ordinary = Name::Shell
+            .decode(&json!({"cwd":cwd,"command":"printf ordinary-fixture"}))
+            .unwrap()
+            .resolve()
+            .await
+            .unwrap();
+        let mut ordinary = Box::pin(ordinary.execute(&seen, &files, None));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut ordinary)
+                .await
+                .is_err()
+        );
+        drop(running);
+        assert!(execution().is_none());
+        let output = ordinary.await.unwrap();
+        assert!(output.as_text().unwrap().contains("ordinary-fixture"));
     }
 }

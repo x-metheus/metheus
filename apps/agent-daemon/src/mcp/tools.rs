@@ -220,6 +220,7 @@ impl Registry {
                     operation,
                     status: approvals::Status::Pending,
                     reason: "Connect Apps requires approval for this operation.".into(),
+                    credential_detail: None,
                 };
                 if !approvals::ask(self.store(), event, None, check.clone()).await? {
                     return Err(DENIED);
@@ -294,6 +295,7 @@ impl Registry {
                 retry: None,
                 retry_of: None,
                 subagent: false,
+                credential_recovery: false,
             });
             let input = ToolInput {
                 function: call.function,

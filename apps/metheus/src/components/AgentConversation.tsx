@@ -1,23 +1,25 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpIcon, BotIcon, CheckIcon, CircleAlertIcon, ClockIcon, FileIcon, FileTextIcon, ImageIcon, PaperclipIcon, RefreshCwIcon, WrenchIcon, XIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { Message, MessageContent } from "@/components/ui/message";
-import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from "@/components/ui/message-scroller";
+import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport, useMessageScroller } from "@/components/ui/message-scroller";
 import { Spinner } from "@/components/ui/spinner";
 import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { attachmentAccept, isAttachmentImage, type AgentAttachment } from "../lib/agentAttachments.ts";
 import type { AgentBot, AgentMessage, AgentWork, ApprovalDecision, BotApproval, ToolProgress } from "../lib/agentDaemon.ts";
 import { mapToolStatusToTrace, useConversationSession, type ConversationFeed } from "../lib/conversationSession.ts";
+import { getShell } from "../lib/shell.ts";
 import { AgentAttachmentPreview } from "./AgentAttachmentPreview.tsx";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
+import { CredentialRequestCard } from "./CredentialRequestCard.tsx";
 
 const workLabel = {
   queued: "Queued",
@@ -38,11 +40,12 @@ const toolLabel = {
 
 const approvalLabel = { pending: "Approval requested", allowed: "Allowed", denied: "Denied", stale: "Approval expired" };
 
-export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksChanged }: {
+export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksChanged, target }: {
   bot: AgentBot;
   feed: ConversationFeed;
   onMissing: (botId: string) => void;
   onScheduledTasksChanged: (botId: string) => void;
+  target: { messageId: string } | undefined;
 }) {
   const session = useConversationSession(bot.id, feed, { onMissing, onScheduledTasksChanged });
   const [viewing, setViewing] = useState<AgentAttachment>();
@@ -53,6 +56,11 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
   const duties = session.bot ? session.bot.duties : bot.duties;
   const pendingApprovals = session.approvals.filter(approval => approval.status === "pending");
   const pastApprovals = session.approvals.filter(approval => approval.status !== "pending");
+  const waitingForUser = pendingApprovals.length > 0 || session.credentialRequests.some(request => request.status === "pending");
+  const toolTarget = target?.messageId.startsWith("tool-")
+    ? timeline.find(part => part.kind === "tools" && part.tools.some(tool => `tool-${tool.id}` === target.messageId))
+    : undefined;
+  const toolAnchor = toolTarget?.kind === "tools" ? `tools-${toolTarget.tools[0]?.id}` : undefined;
 
   return <section aria-label={`Conversation with ${bot.name}`} className="flex h-full min-h-0 flex-col">
     {connection === "offline" && <div className="mx-auto w-full max-w-3xl px-4 pt-3 sm:px-8">
@@ -117,13 +125,13 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
                     <TraceTitle>{`${approvalLabel[approval.status]} · ${approval.tool}`}</TraceTitle>
                     <TraceDescription>{approval.target}</TraceDescription>
                   </TraceLine>
-                  <p className="wrap-break-word pl-6 text-sm whitespace-pre-wrap text-muted-foreground">{approval.operation}{"\n"}{approval.reason}</p>
+                  <p className="wrap-break-word pl-6 text-sm whitespace-pre-wrap text-muted-foreground"><ApprovalDetails approval={approval} /></p>
                 </div>)}
               </Trace>
             </MessageScrollerItem>}
-            {(delta || (working && pendingApprovals.length === 0)) && <MessageScrollerItem messageId="streaming-reply" className="flex flex-col gap-2">
+            {(delta || (working && !waitingForUser)) && <MessageScrollerItem messageId="streaming-reply" className="flex flex-col gap-2">
               {delta && <ConversationMessage role="assistant" text={delta} />}
-              {working && pendingApprovals.length === 0 && <Marker role="status">
+              {working && !waitingForUser && <Marker role="status">
                 <MarkerIcon><Spinner /></MarkerIcon>
                 <MarkerContent>{workLabel.running}</MarkerContent>
               </Marker>}
@@ -131,7 +139,13 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
             {pendingApprovals.map(approval => <MessageScrollerItem key={approval.id} messageId={`approval-${approval.id}`}>
               <ApprovalPrompt approval={approval} disabled={connection !== "connected"} respond={session.respondApproval} />
             </MessageScrollerItem>)}
+            {session.credentialRequests.map(request => <MessageScrollerItem key={request.id} messageId={`credential-request-${request.id}`}
+              id={`credential-request-${request.id}`} tabIndex={-1}>
+              <CredentialRequestCard request={request} daemon={getShell().service.baseUrl()} disabled={connection !== "connected"} />
+            </MessageScrollerItem>)}
           </MessageScrollerContent>
+          {target && (!target.messageId.startsWith("tool-") || toolAnchor) &&
+            <ConversationTarget target={target} anchorId={toolAnchor} />}
         </MessageScrollerViewport>
         <MessageScrollerButton />
       </MessageScroller>
@@ -183,6 +197,17 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
   </section>;
 }
 
+function ConversationTarget({ target, anchorId }: { target: { messageId: string }; anchorId: string | undefined }) {
+  const { scrollToMessage } = useMessageScroller();
+  useEffect(() => {
+    const item = document.getElementById(target.messageId);
+    if (!item) return;
+    scrollToMessage(anchorId ?? target.messageId);
+    item.focus({ preventScroll: !anchorId });
+  }, [target, anchorId, scrollToMessage]);
+  return null;
+}
+
 function ConversationMessage({ role, text, children }: Pick<AgentMessage, "role" | "text"> & { children?: ReactNode }) {
   const fromUser = role === "user";
   const align = fromUser ? "end" : "start";
@@ -207,7 +232,21 @@ function WorkNotice({ work, retry }: { work: AgentWork; retry: () => void }) {
   </Marker>;
 }
 
-function ApprovalPrompt({ approval, disabled, respond }: {
+function ApprovalDetails({ approval }: { approval: BotApproval }) {
+  const detail = approval.credentialDetail;
+  return <>
+    {detail?.method && detail.targetHost ? `${detail.method} ${detail.targetHost}` : approval.operation}
+    {detail && <>
+      {detail.plaintextCommandAccess && detail.credentialLabels.length === detail.fieldNames.length
+        ? detail.fieldNames.map((field, index) => `\nMETHEUS_CREDENTIAL_FILE_${index + 1}: ${JSON.stringify(detail.credentialLabels[index])} / ${JSON.stringify(field)}`).join("")
+        : `\nCredentials: ${detail.credentialLabels.join(", ")}\nFields: ${detail.fieldNames.join(", ")}`}
+      {detail.plaintextCommandAccess && "\nThe command process will read plaintext credentials and may copy or return them to the Bot."}
+    </>}
+    {"\n"}{approval.reason}
+  </>;
+}
+
+export function ApprovalPrompt({ approval, disabled, respond }: {
   approval: BotApproval;
   disabled: boolean;
   respond: (id: string, decision: ApprovalDecision) => Promise<boolean>;
@@ -223,7 +262,7 @@ function ApprovalPrompt({ approval, disabled, respond }: {
     <ItemContent className="min-w-0 basis-52">
       <ItemTitle>{approval.botName} requests {approval.tool}</ItemTitle>
       <ItemDescription className="line-clamp-none wrap-break-word whitespace-pre-wrap">
-        {approval.target}{"\n"}{approval.operation}{"\n"}{approval.reason}
+        {approval.target}{"\n"}<ApprovalDetails approval={approval} />
       </ItemDescription>
     </ItemContent>
     <ItemActions>
@@ -246,13 +285,15 @@ function ToolActivity({ tool, disabled, retry }: {
   const Icon = tool.status === "completed" ? CheckIcon : status === "error" ? CircleAlertIcon : activityIcon;
   const name = tool.subagent ? `Subagent “${tool.name}”` : tool.name.replace(/^desktop_/, "");
   const label = `${name} (${tool.id.slice(0, 8)})`;
-  return <div className="flex max-w-full flex-col gap-1">
+  return <div id={`tool-${tool.id}`} tabIndex={-1} className="flex max-w-full flex-col gap-1">
     <div className="flex flex-wrap items-center gap-2">
       <TraceLine {...(status ? { status } : {})}>
         <TraceIcon>{status === "running" ? <Spinner /> : <Icon />}</TraceIcon>
         <TraceTitle title={name}>{tool.retryOf ? `Retry of ${name}` : name}</TraceTitle>
         <TraceDescription>{toolLabel[tool.status]}{tool.device ? ` · ${tool.device}` : ""}{tool.retry ? ` · ${tool.id.slice(0, 8)}` : ""}</TraceDescription>
       </TraceLine>
+      {tool.credentialRecovery && tool.retry && <a href="#/settings/credential-vault"
+        className={buttonVariants({ variant: "outline", size: "xs" })}>Open Credential Vault Settings</a>}
       {tool.retry && <AlertDialog open={open} onOpenChange={setOpen}>
         <AlertDialogTrigger render={<Button size="xs" variant="outline" disabled={disabled || sending} />}
           aria-label={`Retry ${label}`}>Retry</AlertDialogTrigger>
@@ -260,9 +301,11 @@ function ToolActivity({ tool, disabled, retry }: {
           <AlertDialogHeader>
             <AlertDialogTitle>Retry {label}?</AlertDialogTitle>
             <AlertDialogDescription>
-              {tool.subagent
-                ? "This starts a fresh Subagent using the instructions in effect when the previous attempt failed."
-                : "This requests another attempt with the original inputs."}
+              {tool.credentialRecovery
+                ? "This starts a fresh attempt with the original Run permissions and looks up the current Vault Credential."
+                : tool.subagent
+                  ? "This starts a fresh Subagent using the instructions in effect when the previous attempt failed."
+                  : "This requests another attempt with the original inputs."}
               {tool.retry.outcomeUnknown && " The previous attempt may have already changed something outside the Conversation. Retrying may repeat those changes."}
               {tool.retry.desktop && ` You can confirm here. ${tool.device ?? "The original paired desktop"} must be connected and will ask for approval before running the call.`}
             </AlertDialogDescription>

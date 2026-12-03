@@ -9,12 +9,13 @@ use rig_harness::prelude::*;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
+use super::execution_permissions::ExecutionScopes;
 use super::memory::{IncompleteContext, LiveSources};
 use super::recovery::{DeliveredReports, Journal};
 use super::scheduled_tasks::{self, Alarm};
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
 use crate::attachments::Stored as StoredAttachment;
-use crate::desktop_tools::DesktopSource;
+use crate::desktop_tools::{DESKTOP_SHELL, DesktopSource};
 use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
 use crate::store::{
@@ -204,7 +205,16 @@ pub(super) fn add(
         .iter_mut(world)
         .find(|tool| tool.0.name.as_str() == TASK)
     {
-        Arc::make_mut(&mut task.0).description = TASK_DESCRIPTION.into();
+        let definition = Arc::make_mut(&mut task.0);
+        definition.description = TASK_DESCRIPTION.into();
+        if let Some(serde_json::Value::Object(properties)) =
+            definition.parameters.get_mut("properties")
+        {
+            properties.insert(super::credential_scopes::INLINE.into(), serde_json::json!({
+                "type": "boolean",
+                "description": "Share one-time credentials only if needed. Access ends with the originating Turn or Run. Defaults to false."
+            }));
+        }
     }
     app.insert_resource(Conversations {
         roots: HashMap::new(),
@@ -369,8 +379,25 @@ fn deliver(world: &mut World) {
                         }
                     }
                 }
-                AgentCommand::RetryTool(retry) => {
-                    let root = conversations.roots.get(&retry.bot).copied();
+                AgentCommand::RetryTool(mut retry) => {
+                    let bot = retry.bot;
+                    let mut root = conversations.roots.get(&bot).copied();
+                    if retry.capture_turn.is_some() {
+                        if root.is_some_and(|root| {
+                            blocked.contains(&bot)
+                                || first.contains(&bot)
+                                || world.get::<ActiveTurn>(root).is_some()
+                        }) {
+                            conversations
+                                .deferred
+                                .push_back(AgentCommand::RetryTool(retry));
+                            continue;
+                        }
+                        let (history, model) =
+                            retry.capture_turn.take().expect("capture admission");
+                        root = Some(conversations.root(world, bot, history, model, &mut first));
+                        blocked.insert(bot);
+                    }
                     super::tool_progress::dispatch(world, *retry, root);
                     continue;
                 }
@@ -501,7 +528,9 @@ impl Conversations {
             }
             return agent;
         }
-        let profile = history.expect("admission restores the profile for a new root").bot;
+        let profile = history
+            .expect("admission restores the profile for a new root")
+            .bot;
         let tools = world.resource::<ConversationTools>();
         let tools = ToolAccess::only(tools.shared.iter().chain(&tools.root_only).copied());
         let choice = ModelChoice(model.spec.reference());
@@ -606,15 +635,23 @@ fn limit_subagent_tools(
     spawned: Query<&SpawnedAgent>,
     access: Query<&ToolAccess>,
     tools: Res<ConversationTools>,
+    scopes: ExecutionScopes,
+    parents: Query<&ForAgent>,
     mut commands: Commands,
 ) {
     let Ok(&SpawnedAgent(child)) = spawned.get(added.entity) else {
         return;
     };
     if let Ok(access) = access.get(child) {
-        commands
-            .entity(child)
-            .insert(access.narrow(tools.shared.iter().copied()));
+        let scheduled = parents
+            .get(added.entity)
+            .is_ok_and(|parent| scopes.for_call(added.entity, parent.0).is_some());
+        let allowed = tools
+            .shared
+            .iter()
+            .copied()
+            .chain(scheduled.then_some(DESKTOP_SHELL));
+        commands.entity(child).insert(access.narrow(allowed));
     }
 }
 

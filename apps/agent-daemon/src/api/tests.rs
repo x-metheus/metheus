@@ -133,6 +133,7 @@ impl Fixture {
             retry: None,
             retry_of: None,
             subagent: false,
+            credential_recovery: false,
         };
         let offer = input.offer(true);
         self.store

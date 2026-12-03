@@ -11,7 +11,7 @@ The Daemon Home is under the running account's home directory. On Linux and macO
 | Path in the Daemon Home | Contents |
 | --- | --- |
 | `config.toml` | Optional startup settings. Omitted fields use defaults. |
-| `metheus.sqlite3` | Bots, Conversations, Settings, device pairing, and Scheduled Tasks. Provider, MCP, and Web Search credentials are stored here without application-level encryption. |
+| `metheus.sqlite3` | Bots, Conversations, Settings, device pairing, Scheduled Tasks, and the Credential Vault. Vault Credentials and Provider, MCP, and Web Search credentials are stored here without application-level encryption. |
 | `settings-token` | Persistent operator Bearer token used for HTTP authorization and to derive Scheduled Task webhook credentials. |
 | `instance-id` | Stable UUID reported by `GET /health` and used by the desktop to detect a reset. |
 | `daemon.lock` | OS lock held for the lifetime of the process. A second launch using the same home fails with `daemon_already_running`. |
@@ -26,6 +26,7 @@ Create or edit `config.toml` while the daemon is stopped. Changes apply on resta
 listen_port = 8765
 workspace = "workspace"
 host_tools_enabled = false
+http_request_enabled = true
 ```
 
 The daemon prints `LISTENING http://127.0.0.1:<port>` when ready. Use `listen_port = 0` to get an available port for standalone tests. Desktop launch and attach require a fixed port. Use `--file-logs` to write `~/.metheus/logs/agent-daemon.log`. With an empty provider configuration, an authenticated desktop can create Bots and read Conversations. Sending a message requires an active provider.
@@ -152,7 +153,15 @@ Desktop release packages include the daemon executable and verified Recall model
 
 Choose **Start or check local daemon** to start the daemon when needed. Then choose **Pair local daemon** to connect to the verified listener, including a daemon already started from the terminal. The desktop checks `GET /health` on the configured loopback address for the `metheus-agent-daemon` service and an `instanceId` matching `~/.metheus/instance-id` before requesting a pairing code with the local operator token. A previously paired local daemon can start when Metheus opens. Use **Start the local daemon on launch** to control this preference. A launched daemon can keep working after the desktop closes.
 
-To pair manually, enter the operator's pairing code and the local daemon's `http://127.0.0.1` or `http://localhost` address with the configured port. The desktop verifies the listener before submitting the code. For a remote daemon, enter its HTTPS address and pairing code.
+To pair manually, enter the operator's pairing code and the local daemon's `http://127.0.0.1` or `http://localhost` address with the configured port. The desktop verifies the listener before submitting the code. For a remote daemon, enter its HTTPS address and pairing code in the Desktop App. The native App creates a separate credential for approving attachments and stores it in the OS keyring. The daemon stores only its verifier.
+
+Credential attachments for `desktop_shell` require a paired Desktop App using a certificate-validated HTTPS URL. The daemon has a loopback HTTP listener, so set up the trusted HTTPS reverse proxy on the daemon host before pairing the Desktop App to the HTTPS URL.
+
+- Generate a dedicated 32-byte random token, represented as 64 hexadecimal digits (for example, `openssl rand -hex 32`). Set `METHEUS_DESKTOP_HTTPS_INGRESS_TOKEN` in the daemon's service environment and share the value privately with the proxy. Restart the daemon after changing it.
+- On the HTTPS virtual host, replace every incoming `X-Metheus-Desktop-Https-Ingress` header with the proxy token before forwarding `GET /api/desktop-tools` and `POST /api/desktop-tools/{session}/{call}/authorize` to the loopback listener. Preserve the paired device's `Authorization` header and `X-Metheus-Native-Credential` on those two routes. Strip the ingress and native credential headers from every other forwarded request. An HTTP virtual host may redirect to HTTPS without forwarding requests to the daemon. Keep the backend listener private and trust the local accounts that can access it.
+- Exclude authorization headers, ingress tokens, native credentials, and secret payloads from logs, tracing, and caches. Bypass response caching and disable SSE buffering for these routes. The App validates the HTTPS certificate and the daemon checks the native credential and proxy token at registration and again after **Allow once**, before releasing the payload to the same session and call.
+
+Ordinary desktop tools still work with existing pairings, including verified loopback HTTP. To enable attachments on an existing HTTPS pairing, pair again in the updated Desktop App using a fresh code. If you reuse a device name, revoke the superseded pairing and request a fresh call for the newly paired device. Retry targets the original device. Product-managed desktop file tools deny access to the private credential directory. The Desktop App waits for its other shell calls to finish before creating an attachment file and waits for cleanup before starting another shell. Commands run with the Desktop App user's OS privileges. Separate processes running as that user, including surviving shell descendants, are outside this protection.
 
 On the daemon host, set `base` to the loopback URL printed at startup. Mint a code using the operator token in the Daemon Home. The POSIX example uses `curl` and `jq`.
 
@@ -212,6 +221,42 @@ Each configuration in the collection has `id`, `name`, `baseUrl`, `authenticatio
 Each save verifies the selected Model ID with a fresh model list from the proposed connection. An edit returns `409 provider_configuration_changed` if its revision is stale or another write changes the configuration during discovery. Reload the configuration before retrying. Model discovery uses a 10 second timeout and returns `502 provider_model_list_too_large` if a successful upstream response body exceeds 8 MiB. Upstream authentication failures return `502 provider_authentication_failed`. Failed saves preserve the previous configuration and selection.
 
 The first save activates its configuration when no model is current. Other creates leave the selection as it was. Activation and edits to the current configuration apply to new Turns. An admitted Turn retains its connection. `PUT /settings` selects a built-in model and clears `currentId`. The daemon restores its configurations and current selection from SQLite on restart.
+
+### Credential Vault
+
+Open **Settings → Credential Vault** on a paired desktop to add, edit, rotate, or delete credentials shared by the Bots on that Agent Daemon. The daemon uses the selected template to classify fields. Login usernames and an API Token's header name and client ID are visible to Bots. Unknown and Custom Key-Value fields are secret. Names, descriptions, bound hosts, and visible values may go to the model provider and appear in Message History.
+
+API Token and Login credentials require at least one host binding. Use an exact host such as `api.example.com` or a wildcard for one immediate subdomain such as `*.internal.example`. Wildcards use HTTPS on the default port. Exact bindings can include a port. An explicit `http://` binding is for a loopback or private destination. Custom Key-Value credentials may be saved without hosts. Per-use approval and query substitution are both off by default.
+
+Paired clients and operators can list and create credentials with `GET` and `POST /settings/credential-vault`. Use `GET`, `PATCH`, or `DELETE /settings/credential-vault/{handle}` for an individual credential. Creates take `kind` (`api_token`, `login`, or `custom`), `name`, `allowedHosts`, and `fields` with `name`, an optional `label`, and `value`. Responses contain the opaque handle, revision, metadata, values for public fields, and `hasValue` for secret fields. To rotate one field, send only that field with its new value. Send `null` as a field value to clear it. Pass the current `revision` with a patch to reject stale edits. [Credential Vault specification](../../docs/specs/credential-vault.md)
+
+### Bound HTTP tools
+
+Bots can call `vault_list` with an optional substring `filter` on the name or description. The response is limited to 50 credentials and 24 KiB. It exposes handles, approved metadata, field descriptors, and public template values. New entries must fit in the response on their own. The list skips oversized entries saved by older versions and signals truncation. Settings still allows changes that do not increase their size, including rotating secret values and requiring approval.
+
+`http_request` supports `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, and `DELETE`. Pass the bound `url`, the `method`, and exactly the `credentials` handles used in `{{secret:<handle>.<field>}}` placeholders. Placeholders work in `headers` values, the text `body`, and `query` values when the credential allows query use. The daemon pins checked addresses, bypasses environment proxies, and follows at most five redirects within the same origin. It returns bounded, untrusted content and scrubs known echoes of injected secrets. An upstream can transform a secret in ways that bypass this scrubbing.
+
+Set `http_request_enabled = false` in `config.toml` and restart to disable `http_request`. The default is `true`, independent of `host_tools_enabled`. `vault_list` remains available. Read-only Runs can use `vault_list`, `GET`, and `HEAD`. Interactive calls that reference a Vault Credential requiring approval pause for manual approval and recheck all saved revisions and one-time scopes before dispatch. If an unattended Run cannot use a saved credential, add or adjust it in Desktop Settings and confirm Retry in Conversation activity. Retry replays the original handles, so a replacement with a new handle requires a fresh selection.
+
+### Conversation Credential Requests
+
+An interactive Bot can call `request_credential` to pause while a paired user supplies a one-time credential, saves a new entry, selects a compatible saved entry, or declines. The card shows the actual host bindings and lets the user change the proposed persistence before Submit. New saved API Tokens and Logins require a host binding. One-time credentials with no host binding cannot be used over HTTP. Both modes return the opaque handle, resolved persistence, actual hosts, and approved visible fields to the Bot.
+
+One-time credentials stay in daemon memory for the originating Turn or Run and expire ten minutes after submission or when the work ends, whichever comes first. `task` with `inline: true` shares that scope with the Subagent's initial Turn. Default background tasks and confirmed tool retries cannot reuse the scope. An expired HTTP handle returns `ephemeral_credential_unavailable` and directs the Bot to make a fresh Credential Request.
+
+A decline suppresses further prompts in the same Turn. Stopping the owning work or restarting the daemon expires the request. When the Bot is idle, confirm Retry in Conversation activity to open a fresh request in a new Turn. The Bot continues that Turn after you submit a saved or one-time credential, and the original request stays expired. Scheduled Runs direct the user to Credential Vault Settings and confirmed Retry.
+
+The paired capture endpoint `POST /bots/{bot}/credential-requests/{id}` accepts `decision: "save"` with `persistence: "vault"` or `"ephemeral"`, `name`, `allowedHosts`, and an object of `fields` by name. `decision: "select"` takes the reviewed `handle` and `revision`. `decision: "decline"` takes no other fields. Success returns an empty `202 Accepted`. `POST /credential-requests/host-bindings` accepts an array of binding strings and returns their canonical forms for the card preview.
+
+Paired clients can catch up with `GET /bots/{bot}/credential-requests?status=pending`. The response is an array of active request metadata. The global Conversation Sync stream sends live `credential_request_required` Device Notifications with `bot` and `requestId`, plus `credential_request` status changes. In the desktop Bot sidebar, the alert icon takes you to the pending card. A fulfilled card shows the saved credential name or **Used once**, based on the actual resolution. Request snapshots, status changes, and notifications exclude submitted field values.
+
+#### Credential Request integration
+
+The per-Bot `credential_request` event carries metadata and `pending`, `fulfilled`, `declined`, or `stale` status. For cross-device catch-up, read `pending_credential_requests` alongside the live waiter check in the request store. Merge snapshots and SSE by request ID through `upsertCredentialRequest` in the per-Bot `ConversationFeed`. A terminal event takes precedence over pending snapshots. [Daemon lifecycle](src/store/credential_requests.rs) · [Desktop cache](../metheus/src/lib/credentialRequests.ts) · [Native card](../metheus/src/components/CredentialRequestCard.tsx)
+
+`resolve_credential_request` commits saved creation and its terminal event in one SQLite transaction. One-time capture uses the same waiter and terminal event with a work-scoped memory handle. Pending and terminal events carry request metadata only. [Resolution types](src/credential_requests.rs) · [Vault capture](src/store/vault/capture.rs)
+
+Execution adapters obtain the live capability from the original tool call with `CredentialScopes::for_call` and use `resolve_credentials` with the exact handle and field references. Resolve again after any approval wait. The resolver supplies a display name and selected fields for each handle. Only saved handles carry a revision for the Vault's separate revision and usage checks. [Work scope](src/agent/credential_scopes.rs) · [Shared resolver](src/ephemeral_credentials.rs)
 
 ## Live smoke for both protocols
 

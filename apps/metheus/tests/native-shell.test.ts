@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { pairService } from "../src/lib/pairing.ts";
 import type { Shell } from "../src/lib/shell.ts";
 
 function install(initial: Record<string, unknown> = {}, fetcher: (input: string | URL | Request, options?: RequestInit) => Promise<Response> = globalThis.fetch) {
@@ -15,6 +16,7 @@ function install(initial: Record<string, unknown> = {}, fetcher: (input: string 
         if (command === "save_attachment") return "/home/test/Downloads/1-report.txt";
         if (command === "open_browser") return;
         if (command === "certificate_untrusted") return true;
+        if (command === "show_device_notification") return;
         if (command === "ensure_local_daemon") return { attached: true };
         if (command === "store_connection") return;
         throw new Error(`Unexpected native command: ${command}`);
@@ -36,6 +38,27 @@ test("remote connection storage leaves local startup alone", async () => {
   await shell.service.store("https://service.example", "paired-device-fixture");
   expect(shell.agentDaemon.paired).toBe(false);
   expect(calls.map(call => call.command)).toEqual(["store_connection"]);
+});
+
+test("HTTPS pairing stays in the native shell", async () => {
+  const { shell, calls } = install();
+  const originalShell = globalThis.__METHEUS_SHELL__;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = Object.assign(() => {
+    throw new Error("Pairing used the WebView network");
+  }, { preconnect: originalFetch.preconnect });
+  globalThis.__METHEUS_SHELL__ = shell;
+  try {
+    await pairService({ serviceUrl: "https://service.example", code: " fixture-code " });
+    expect(calls).toEqual([{
+      command: "pair_remote_connection",
+      args: { baseUrl: "https://service.example", code: "fixture-code" },
+    }]);
+    expect(shell.service.deviceToken()).toBeUndefined();
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.__METHEUS_SHELL__ = originalShell;
+  }
 });
 
 test("checking a saved local pairing does not request initialization", async () => {
@@ -97,6 +120,22 @@ test("native shell exposes startup notices and certificate diagnosis through the
   const { shell } = install({ error: "The OS keychain is unavailable.", revoked: "https://service.example" });
   expect(shell.service.status()).toEqual({ error: "The OS keychain is unavailable.", revoked: true });
   expect(await shell.service.certificateUntrusted("https://service.example")).toBe(true);
+});
+
+test("credential notifications send an address and route their native activation", async () => {
+  const { shell, window, calls } = install();
+  const address = { bot: "reports", requestId: "sign-in" };
+  const detail = { ...address, toolId: null };
+  await shell.notifications.show({ botName: "Reports", kind: "credential_request_required", sequence: "1", ...address });
+  expect(calls).toEqual([{
+    command: "show_device_notification", args: { botName: "Reports", kind: "credential_request_required", target: detail },
+  }]);
+  const received: unknown[] = [];
+  const stop = shell.notifications.onOpen(target => received.push(target));
+  window.dispatchEvent(new CustomEvent("metheus-notification-open", { detail }));
+  stop();
+  window.dispatchEvent(new CustomEvent("metheus-notification-open", { detail }));
+  expect(received).toEqual([detail]);
 });
 
 test("native shell rejects failed or unpaired attachment downloads before writing", async () => {

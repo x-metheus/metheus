@@ -226,6 +226,7 @@ impl Definition {
                 reason:
                     "A model-free Precheck needs approval under the current Bot Approval Rules."
                         .to_owned(),
+                credential_detail: None,
             };
             if !approvals::ask(store, event, Some(revision), active.clone())
                 .await

@@ -1,4 +1,5 @@
 mod approvals;
+mod credential_requests;
 mod desktop;
 mod events;
 mod mcp;
@@ -7,6 +8,7 @@ mod providers;
 mod scheduled_tasks;
 #[cfg(test)]
 mod tests;
+mod vault;
 mod web_search;
 mod webhooks;
 
@@ -93,6 +95,7 @@ pub(crate) fn router(
         .merge(webhooks::setup_routes());
     let settings_router = providers::routes()
         .merge(mcp::routes())
+        .merge(vault::routes())
         .merge(web_search::routes())
         .route("/settings", get(read_settings).put(write_settings))
         .route(
@@ -102,6 +105,7 @@ pub(crate) fn router(
     pairing
         .protect(conversations_router, Access::Conversation)
         .merge(pairing.protect(settings_router, Access::Settings))
+        .merge(pairing.protect(credential_requests::routes(), Access::Device))
         .merge(pairing.protect(desktop::routes(), Access::Device))
         .merge(mcp::browser_routes())
         .merge(webhooks::ingress_routes())
@@ -989,13 +993,19 @@ pub(crate) async fn run_conversations(
                     .confirm_tool_retry(bot, call, caller, desktops.clone(), history)
                     .await
                 {
-                    Ok(ToolConfirmation::Accepted(retry)) => turns
-                        .send(AgentCommand::RetryTool(retry))
-                        .map_err(|_| UNAVAILABLE)
-                        .map(|()| {
-                            wake.wake();
-                            StatusCode::ACCEPTED
-                        }),
+                    Ok(ToolConfirmation::Accepted(retry)) => {
+                        let capture = retry.capture_turn.is_some();
+                        turns
+                            .send(AgentCommand::RetryTool(retry))
+                            .map_err(|_| UNAVAILABLE)
+                            .map(|()| {
+                                if capture {
+                                    live.insert(bot);
+                                }
+                                wake.wake();
+                                StatusCode::ACCEPTED
+                            })
+                    }
                     Ok(ToolConfirmation::Subagent(retry)) => turns
                         .send(AgentCommand::RetrySubagent(retry))
                         .map_err(|_| UNAVAILABLE)

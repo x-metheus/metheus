@@ -10,11 +10,9 @@ use scraper::{Html, Node, Selector};
 use serde::Serialize;
 use url::Url;
 
-use super::{Failure, network};
+use super::{BODY_LIMIT, Failure, TEXT_LIMIT, network};
 
 const MAX_REDIRECTS: usize = 5;
-const BODY_LIMIT: usize = 512 * 1024;
-const TEXT_LIMIT: usize = 24 * 1024;
 
 #[derive(Debug, Serialize)]
 pub(super) struct Page {

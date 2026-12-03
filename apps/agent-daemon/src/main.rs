@@ -2,12 +2,16 @@ mod agent;
 mod api;
 mod approvals;
 mod attachments;
+mod credential_attachments;
+mod credential_requests;
 mod desktop_tools;
 mod duties;
+mod ephemeral_credentials;
 mod file_changes;
 mod host_tools;
 mod logging;
 mod mcp;
+mod network;
 mod precheck;
 mod recall;
 mod recall_assets;
@@ -35,6 +39,8 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
 use crate::store::Store;
+
+const DESKTOP_INGRESS_ENV: &str = "METHEUS_DESKTOP_HTTPS_INGRESS_TOKEN";
 
 fn main() -> AppExit {
     let command = command();
@@ -149,11 +155,25 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
         scratch.path(),
         &store,
     );
+    if instance.config.http_request_enabled {
+        agent::http_request::register(&mut app);
+    }
     app.insert_resource(recall.clone());
     recall::register(&mut app);
     mcp::register(&mut app, mcp.clone());
     web_search::register(&mut app, &store)?;
     let desktops = desktop_tools::Desktops::new(store.clone());
+    match host_tools::CredentialFiles::prepare(
+        &home,
+        &instance.workspace,
+        instance.config.host_tools_enabled,
+    ) {
+        Ok(Some(files)) => {
+            app.insert_resource(files);
+        }
+        Ok(None) => {}
+        Err(error) => tracing::warn!(%error, "Private shell credential files are unavailable"),
+    }
     let workspace = instance
         .config
         .host_tools_enabled
@@ -162,7 +182,7 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
     host_tools::register(&mut app, workspace);
     agent::host_approval::install(&mut app, instance.id);
     desktop_tools::install(&mut app, desktops.clone());
-    let router = api::router(
+    let mut router = api::router(
         store.clone(),
         conversations,
         settings_token,
@@ -171,6 +191,13 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
         desktops.clone(),
     )
     .layer(axum::Extension(mcp.clone()));
+    match env::var(DESKTOP_INGRESS_ENV) {
+        Ok(token) if token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+            router = router.layer(axum::Extension(token_digest(&token)));
+        }
+        Err(env::VarError::NotPresent) => {}
+        _ => anyhow::bail!("{DESKTOP_INGRESS_ENV} must contain 64 hexadecimal digits"),
+    }
     let wake = app.world().resource::<Wake>().clone();
     let subscriptions = runtime.spawn(mcp::resources::watch(mcp, turns.clone(), wake.clone()));
     let conversation_loop = runtime.spawn(api::run_conversations(

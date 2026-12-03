@@ -1,12 +1,13 @@
 //! Journal tool attempts and dispatch user-confirmed retries through Rig.
 
 use std::collections::HashMap;
-use std::sync::mpsc as sync;
+use std::sync::{Arc, mpsc as sync};
 
 use rig_basics::subagents::{MESSAGE, TASK, WAIT};
+use rig_core::completion::{CompletionResponse, FinishReason};
 use rig_core::effect::{Answered, Disposition, EffectId};
 use rig_core::error::ErrorKind;
-use rig_core::message::ToolCall;
+use rig_core::message::{Origin, ToolCall};
 use rig_core::tool::ToolErrorKind;
 use rig_harness::prelude::*;
 use tokio::sync::mpsc;
@@ -25,6 +26,7 @@ struct Attempt {
     offer: Option<ToolOffer>,
     desktop_approval: Option<DesktopApproval>,
     retry: Option<ActiveRetry>,
+    scheduled: bool,
 }
 
 struct ActiveRetry {
@@ -36,6 +38,7 @@ struct ActiveRetry {
 pub(super) struct Progress {
     outgoing: mpsc::UnboundedSender<ConversationCommand>,
     active: HashMap<EffectId, Attempt>,
+    capture_replies: HashMap<EffectId, Attempt>,
 }
 
 /// Recall retains the original upper bound on the searchable message history.
@@ -54,8 +57,10 @@ pub(super) fn add(app: &mut App, outgoing: mpsc::UnboundedSender<ConversationCom
     app.insert_resource(Progress {
         outgoing,
         active: HashMap::new(),
+        capture_replies: HashMap::new(),
     })
     .add_observer(started)
+    .add_observer(bind_capture_retry)
     .add_observer(|added: On<Add<BotAgent>>, mut commands: Commands| {
         commands.spawn((
             PromptSection::new(
@@ -67,6 +72,19 @@ pub(super) fn add(app: &mut App, outgoing: mpsc::UnboundedSender<ConversationCom
         ));
     })
     .add_systems(AgentPass, journal.in_set(GateSystems::After));
+}
+
+fn bind_capture_retry(
+    added: On<Add<ToolRequest>>,
+    calls: Query<&Effect>,
+    mut progress: ResMut<Progress>,
+) {
+    if let Ok(effect) = calls.get(added.entity)
+        && let Some(parent) = effect.parent
+        && let Some(attempt) = progress.capture_replies.remove(&parent)
+    {
+        progress.active.insert(effect.id(), attempt);
+    }
 }
 
 pub(crate) fn owning_bot(
@@ -92,6 +110,7 @@ fn running(request: &ToolRequest) -> ToolProgress {
         retry: None,
         retry_of: None,
         subagent: false,
+        credential_recovery: false,
     }
 }
 
@@ -175,6 +194,7 @@ fn journal(
             offer: Some(input.offer(true)),
             desktop_approval: target.map(|target| target.approval.clone()),
             retry: None,
+            scheduled: input.execution.is_some(),
         };
         let (committed, result) = sync::sync_channel(1);
         if progress
@@ -230,6 +250,7 @@ fn started(
             offer: None,
             desktop_approval: None,
             retry: None,
+            scheduled: false,
         },
     );
 }
@@ -248,6 +269,7 @@ pub(super) fn dispatch(world: &mut World, retry: ToolRetry, root: Option<Entity>
         mut event,
         input,
         desktop,
+        ..
     } = retry;
     let name = input.function.name.as_str();
     let tools = world.resource::<ConversationTools>();
@@ -272,7 +294,42 @@ pub(super) fn dispatch(world: &mut World, retry: ToolRetry, root: Option<Entity>
         return;
     }
     let offer = input.offer(true);
-    // A tool without a CallOf runs through normal Prepare and Gate without continuing a model turn.
+    if name == super::credential_requests::NAME && input.execution.is_none() {
+        let agent = root.expect("capture retry was admitted to a Bot Conversation");
+        let turn = world.spawn(TurnOf(agent)).id();
+        let call = ToolCall::from_wire(format!("retry_{}", event.id.simple()), input.function);
+        // Let Rig commit the confirmed call as a tool-only reply and own its continuation.
+        let confirmed = CompletionResponse::new(
+            vec![AssistantContent::ToolCall(call)],
+            Default::default(),
+            Origin::new("metheus.retry", "metheus", "confirmed-credential-request"),
+            serde_json::Value::Null,
+        )
+        .with_finish_reason(FinishReason::ToolCalls);
+        let effect = world
+            .spawn((
+                TurnCall,
+                CallOf(turn),
+                ForAgent(agent),
+                Effect::default().with_purpose("credential-retry"),
+                Outcome(Ok(Answered::Completion(Arc::new(confirmed)))),
+            ))
+            .get::<Effect>()
+            .expect("TurnCall effect")
+            .id();
+        world.resource_mut::<Progress>().capture_replies.insert(
+            effect,
+            Attempt {
+                bot,
+                event,
+                offer: Some(offer),
+                desktop_approval: None,
+                retry: None,
+                scheduled: false,
+            },
+        );
+        return;
+    }
     let agent = root.unwrap_or_else(|| {
         let work_dir = world
             .get_resource::<WorkspaceRoot>()
@@ -322,20 +379,26 @@ pub(super) fn dispatch(world: &mut World, retry: ToolRetry, root: Option<Entity>
             offer: Some(offer),
             desktop_approval,
             retry: Some(retry),
+            scheduled: false,
         },
     );
 }
 
 pub(super) fn discard_bot(world: &mut World, bot: Uuid) {
-    let agents: Vec<_> = world
+    let retries: Vec<_> = world
         .resource::<Progress>()
         .active
         .values()
         .filter(|attempt| attempt.bot == bot)
-        .filter_map(|attempt| attempt.retry.as_ref()?.temporary_agent)
+        .filter_map(|attempt| {
+            attempt
+                .retry
+                .as_ref()
+                .map(|retry| retry.temporary_agent.unwrap_or(retry.call))
+        })
         .collect();
-    for agent in agents {
-        world.despawn(agent);
+    for retry in retries {
+        world.despawn(retry);
     }
 }
 
@@ -345,13 +408,18 @@ pub(super) fn settled(
     mut commands: Commands,
 ) {
     for EffectRecorded(record) in records.read() {
+        let mut capture_interrupted = false;
         let Some(Attempt {
             bot,
             mut event,
             offer,
             desktop_approval,
             retry,
-        }) = progress.active.remove(&record.id)
+            scheduled,
+        }) = progress.active.remove(&record.id).or_else(|| {
+            capture_interrupted = true;
+            progress.capture_replies.remove(&record.id)
+        })
         else {
             continue;
         };
@@ -361,12 +429,23 @@ pub(super) fn settled(
                 .try_despawn();
         }
         let outcome = record.reviewed.as_ref().unwrap_or(&record.outcome);
-        if matches!(
-            record.disposition,
-            Disposition::Cancelled | Disposition::Superseded | Disposition::AnsweredWhileRunning
-        ) {
+        if capture_interrupted
+            || matches!(
+                record.disposition,
+                Disposition::Cancelled
+                    | Disposition::Superseded
+                    | Disposition::AnsweredWhileRunning
+            )
+        {
             event.status = ToolStatus::Cancelled;
-            if desktop_approval.is_some_and(|approval| approval.cancel())
+            if event.name == super::credential_requests::NAME {
+                event.status = ToolStatus::Interrupted;
+                event.reason = Some(
+                    "Credential capture ended. Confirm Retry in Conversation activity to open a new request."
+                        .to_owned(),
+                );
+                event.retry = offer;
+            } else if desktop_approval.is_some_and(|approval| approval.cancel())
                 && let Some(offer) = offer.filter(|offer| offer.outcome_unknown)
             {
                 event.status = ToolStatus::Interrupted;
@@ -436,6 +515,12 @@ pub(super) fn settled(
                         && !interrupted_before_approval;
                     offer
                 });
+                if scheduled
+                    && matches!(outcome, Ok(Answered::ToolResult { result })
+                        if super::subagent_retry::credential_failure(&event.name, result).is_some())
+                {
+                    event.retry = None;
+                }
             }
         }
         let _ = progress.outgoing.send(ConversationCommand::Tool {

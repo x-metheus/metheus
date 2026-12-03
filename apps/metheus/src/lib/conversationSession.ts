@@ -18,6 +18,7 @@ import {
   type SharedMessage,
   type ToolProgress,
 } from "./agentDaemon.ts";
+import { upsertCredentialRequest, type CredentialRequest } from "./credentialRequests.ts";
 
 export type ConversationConnection = "connecting" | "connected" | "offline";
 export type TraceStatus = "running" | "error" | "pending" | undefined;
@@ -34,6 +35,7 @@ export interface ConversationFeed {
   work: Map<number, AgentWork>;
   tools: Map<string, { position: bigint; tool: ToolProgress }>;
   approvals: Map<string, BotApproval>;
+  credentialRequests: Map<string, CredentialRequest>;
   delta: string;
   error: string;
   draft: string;
@@ -71,6 +73,7 @@ export function createConversationFeed(): ConversationFeed {
     work: new Map(),
     tools: new Map(),
     approvals: new Map(),
+    credentialRequests: new Map(),
     delta: "",
     error: "",
     draft: "",
@@ -101,6 +104,13 @@ export function receiveSharedMessage(feeds: Map<string, ConversationFeed>, { bot
   if (feed.messages.has(message.id)) return;
   feed.messages.set(message.id, message);
   notifyConversationFeed(feed);
+}
+
+/** Merge a paired-client update and report whether the request is still pending. */
+export function receiveCredentialRequest(feeds: Map<string, ConversationFeed>, request: CredentialRequest): boolean {
+  const feed = conversationFeed(feeds, request.bot);
+  if (upsertCredentialRequest(feed.credentialRequests, request)) notifyConversationFeed(feed);
+  return feed.credentialRequests.get(request.id)?.status === "pending";
 }
 
 export interface FrameEffect {
@@ -155,6 +165,8 @@ export function applyConversationFrame(feed: ConversationFeed, frame: Conversati
       feed.approvals.set(approval.id, approval);
       return { needsRefresh: false, changed: true };
     }
+    case "credential_request":
+      return { needsRefresh: false, changed: upsertCredentialRequest(feed.credentialRequests, frame.data as CredentialRequest) };
     default:
       return { needsRefresh: false, changed: false };
   }
@@ -420,6 +432,7 @@ export function useConversationSession(
     work: feed.work,
     delta: feed.delta,
     approvals: [...feed.approvals.values()],
+    credentialRequests: [...feed.credentialRequests.values()],
     connection,
     submitting: feed.submitting,
     hasHistory: feed.bot !== undefined,

@@ -4,8 +4,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use rig_core::effect::{EffectId, EffectKind};
-use rig_core::serve::{BeforeServe, Intercept};
+use rig_core::serve::{BeforeServe, ErasedHandler, Intercept, adapters::ToolAdapter};
 use rig_core::tool::ToolExecutionError;
+use rig_ecs::effects::Handler;
 use rig_harness::prelude::*;
 use serde_json::Value;
 use tokio::runtime::Handle;
@@ -13,12 +14,15 @@ use tokio::task::AbortHandle;
 use uuid::Uuid;
 
 use super::conversation::{BotAgent, UserMessageSource};
+use super::credential_scopes::CredentialScopes;
 use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
 use super::tool_progress::owning_bot;
 use crate::approvals::{self, Proposal, ReviewArguments, Source};
 use crate::desktop_tools::Target;
-use crate::host_tools::{NAMES, WorkspaceRoot};
+use crate::host_tools::{
+    CredentialFiles, CredentialShell, NAMES, WorkspaceRoot, credential_attempt,
+};
 use crate::store::Store;
 
 #[derive(Resource)]
@@ -50,10 +54,14 @@ type Calls<'w, 's> = Query<
 fn guard(
     calls: Calls,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    scopes: ExecutionScopes,
-    (host, workspace): (Res<Host>, Option<Res<WorkspaceRoot>>),
-    journal: Res<Journal>,
-    runtime: Res<TokioRuntime>,
+    (scopes, credential_scopes): (ExecutionScopes, CredentialScopes),
+    (host, workspace, files): (
+        Res<Host>,
+        Option<Res<WorkspaceRoot>>,
+        Option<Res<CredentialFiles>>,
+    ),
+    (processes, output): (Res<Processes>, Res<ShellOutput>),
+    (journal, runtime): (Res<Journal>, Res<TokioRuntime>),
     mut commands: Commands,
 ) {
     let Some(workspace) = workspace else {
@@ -74,6 +82,27 @@ fn guard(
             commands.entity(entity).insert(Outcome::refused(
                 "This call is outside the configured Agent Workspace.",
             ));
+            continue;
+        }
+        let function = &request.call.function;
+        if credential_attempt(function.name.as_str(), &function.arguments) {
+            let tool = CredentialShell {
+                store: journal.store.clone(),
+                runtime: runtime.0.clone(),
+                host: host.0,
+                bot,
+                place: place.clone(),
+                scope: credential_scopes.for_call(entity, agent),
+                unattended: scopes.for_call(entity, agent).is_some(),
+                files: files.as_deref().cloned(),
+                processes: processes.as_ref().clone(),
+                output: output.as_ref().clone(),
+            };
+            commands
+                .entity(entity)
+                .insert(CallHandler(Handler(ErasedHandler::new(ToolAdapter::new(
+                    tool,
+                )))));
             continue;
         }
         let mut handler = handler.clone();
@@ -106,7 +135,7 @@ impl Drop for AbortOnDrop {
     }
 }
 
-fn resolve(place: &CallPlace, path: &str) -> Result<PathBuf, ToolExecutionError> {
+pub(crate) fn resolve(place: &CallPlace, path: &str) -> Result<PathBuf, ToolExecutionError> {
     if !place.base.is_dir() || place.workspace.canonical(&place.base) != place.base {
         return Err(ToolExecutionError::refused(
             "The configured Agent Workspace is unavailable or has moved.",
@@ -125,10 +154,24 @@ impl Intercept for HostCall {
         let EffectKind::ToolCall { name, args } = kind else {
             return BeforeServe::deny("Expected a Daemon-host tool call.");
         };
-        let Ok(arguments) = serde_json::from_str::<Value>(args) else {
+        let Ok(mut arguments) = serde_json::from_str::<Value>(args) else {
             return BeforeServe::deny("Invalid Daemon-host tool arguments.");
         };
         let shell = name == "shell";
+        let patch = if shell
+            && arguments.as_object_mut().is_some_and(|args| {
+                args.get("credentials")
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty)
+                    && args.remove("credentials").is_some()
+            }) {
+            BeforeServe::Patch(EffectKind::ToolCall {
+                name: name.clone(),
+                args: arguments.to_string(),
+            })
+        } else {
+            BeforeServe::Proceed
+        };
         let path = if shell {
             arguments["cwd"].as_str().unwrap_or(".")
         } else if let Some(path) = arguments["path"].as_str() {
@@ -176,7 +219,7 @@ impl Intercept for HostCall {
             Ok(Some(_)) => {
                 // The binding must still name the same scope after the reviewer or user responds.
                 match resolve(&self.place, &path) {
-                    Ok(current) if current == canonical => BeforeServe::Proceed,
+                    Ok(current) if current == canonical => patch,
                     _ => {
                         BeforeServe::deny("The Workspace path changed while waiting for approval.")
                     }

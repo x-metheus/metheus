@@ -1,4 +1,5 @@
 import { AttachmentSelectionError, maxMessageBytes, prepareAttachment, type AgentAttachment, type DraftAttachment } from "./agentAttachments.ts";
+import type { CredentialRequest, CredentialResolution } from "./credentialRequests.ts";
 import { deviceRevoked } from "./pairing.ts";
 import { getShell } from "./shell.ts";
 
@@ -38,6 +39,7 @@ export interface ToolProgress {
   retry?: { desktop: boolean; outcomeUnknown: boolean };
   retryOf?: string;
   subagent?: true;
+  credentialRecovery?: true;
 }
 export interface BotPermissionSettings {
   mode: "automatic_review" | "run_all";
@@ -86,6 +88,13 @@ export type McpAppUpdate = Pick<McpApp, "name" | "description" | "endpoint" | "a
   credential?: string;
 };
 export type ApprovalDecision = "approve" | "deny";
+export interface CredentialApprovalDetail {
+  credentialLabels: string[];
+  fieldNames: string[];
+  method?: string;
+  targetHost?: string;
+  plaintextCommandAccess: boolean;
+}
 export interface BotApproval {
   id: string;
   bot: string;
@@ -95,6 +104,7 @@ export interface BotApproval {
   operation: string;
   status: "pending" | "allowed" | "denied" | "stale";
   reason: string;
+  credentialDetail?: CredentialApprovalDetail;
 }
 export type Provider = "openai" | "anthropic";
 export interface AgentSettings {
@@ -124,6 +134,33 @@ export interface ProviderConnection {
 }
 
 type ProviderConfigurationUpdate = ProviderConnection & Pick<ProviderConfiguration, "name" | "model">;
+
+export type VaultCredentialKind = "api_token" | "login" | "custom";
+export type VaultField = { name: string; label: string } & (
+  | { secret: true; hasValue: boolean }
+  | { secret: false; value?: string }
+);
+export interface VaultCredential {
+  handle: string;
+  revision: number;
+  kind: VaultCredentialKind;
+  name: string;
+  description: string | null;
+  allowedHosts: string[];
+  requireApprovalOnUse: boolean;
+  allowInQuery: boolean;
+  fields: VaultField[];
+  createdAt: string;
+  updatedAt: string;
+  lastUsedAt: string | null;
+}
+export type VaultCredentialUpdate = Pick<VaultCredential,
+  "name" | "description" | "allowedHosts" | "requireApprovalOnUse" | "allowInQuery"
+> & {
+  kind?: VaultCredentialKind;
+  revision?: number;
+  fields: { name: string; label: string; value: string | null }[];
+};
 
 export class DaemonError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
@@ -159,6 +196,8 @@ const mcpAppPath = (id: string) => `${mcpAppsPath}/${encodeURIComponent(id)}`;
 const mcpConnectionPath = (app: string, connection: string) => `${mcpAppPath(app)}/connections/${encodeURIComponent(connection)}`;
 const mcpAuthorizationPath = (id: string) => `${mcpAppsPath}/authorization/${encodeURIComponent(id)}`;
 const switchPath = (path: string, confirmed: boolean) => confirmed ? `${path}?confirmSwitch=true` : path;
+const vaultPath = "/settings/credential-vault";
+const vaultCredentialPath = (handle: string) => `${vaultPath}/${encodeURIComponent(handle)}`;
 
 export const agentDaemon = {
   bots: (signal?: AbortSignal) => json<AgentBot[]>("/bots", signal ? { signal } : {}),
@@ -213,6 +252,35 @@ export const agentDaemon = {
   saveBotPermissions: (permissions: BotPermissionSettings) => json<BotPermissionSettings>("/settings/bot-permissions", {
     method: "PUT", body: JSON.stringify(permissions),
   }),
+  vaultCredentials: (daemon: string, signal: AbortSignal) => json<VaultCredential[]>(vaultPath, { signal }, daemon),
+  saveVaultCredential: (daemon: string, update: VaultCredentialUpdate, handle?: string) =>
+    json<VaultCredential>(handle ? vaultCredentialPath(handle) : vaultPath, {
+      method: handle ? "PATCH" : "POST", body: JSON.stringify(update),
+    }, daemon),
+  async pendingCredentialRequests(daemon: string, signal: AbortSignal): Promise<CredentialRequest[]> {
+    const bots = await json<AgentBot[]>("/bots", { signal }, daemon);
+    const requests = await Promise.all(bots.map(async ({ id }) => {
+      try {
+        return await json<CredentialRequest[]>(`${botPath(id)}/credential-requests?status=pending`, { signal }, daemon);
+      } catch (error) {
+        if (error instanceof DaemonError && error.status === 404) return [];
+        throw error;
+      }
+    }));
+    return requests.flat();
+  },
+  pendingCredentialRecoveries: (daemon: string, signal: AbortSignal) =>
+    json<CredentialRecovery[]>("/credential-recoveries", { signal }, daemon),
+  validateCredentialBindings: (daemon: string, allowedHosts: string[], signal: AbortSignal) =>
+    json<string[]>("/credential-requests/host-bindings", { method: "POST", body: JSON.stringify(allowedHosts), signal }, daemon),
+  async resolveCredentialRequest(daemon: string, { bot, id }: Pick<CredentialRequest, "bot" | "id">, resolution: CredentialResolution) {
+    await request(`${botPath(bot)}/credential-requests/${encodeURIComponent(id)}`, {
+      method: "POST", body: JSON.stringify(resolution),
+    }, daemon);
+  },
+  async removeVaultCredential(daemon: string, handle: string) {
+    await request(vaultCredentialPath(handle), { method: "DELETE" }, daemon);
+  },
   mcpApps: (daemon: string, signal: AbortSignal) => json<McpApp[]>(mcpAppsPath, { signal }, daemon),
   mcpApp: (daemon: string, id: string, signal: AbortSignal) => json<McpApp>(mcpAppPath(id), { signal }, daemon),
   createMcpApp: (daemon: string, app: McpAppUpdate) =>
@@ -261,14 +329,16 @@ export const agentDaemon = {
 
 export interface ConversationFrame { id: string; event: string; data: unknown }
 export interface SharedMessage { botId: string; message: AgentMessage }
-export interface DeviceNotification {
-  sequence: string;
-  botName: string;
-  kind: "background_result" | "actionable_failure" | "approval_required" | "desktop_approval_required";
-}
+export interface CredentialRecovery { bot: string; botName: string; toolId: string }
+export type DeviceNotification = { sequence: string; botName: string } & (
+  | { kind: "credential_request_required"; bot: string; requestId: string }
+  | { kind: "actionable_failure"; bot: string; toolId: string }
+  | { kind: "background_result" | "actionable_failure" | "approval_required" | "desktop_approval_required"; bot?: string; toolId?: never }
+);
 export type MessageHistoryFrame =
   | { event: "message"; id: string; data: SharedMessage }
   | { event: "device_notification"; data: DeviceNotification }
+  | { event: "credential_request"; data: CredentialRequest }
   | { event: "caught_up" };
 
 export async function followConversation(
@@ -297,6 +367,7 @@ export async function followMessageHistory(
     if (event === "message") received({ event, id, data: data as SharedMessage });
   }, {
     caughtUp: () => received({ event: "caught_up" }),
+    credentialRequest: data => received({ event: "credential_request", data }),
     notification: data => received({ event: "device_notification", data }),
   });
 }
@@ -305,10 +376,11 @@ async function readConversationEvents(
   response: Response,
   cursor: string,
   received: (frame: ConversationFrame) => void,
-  { connected, caughtUp, notification }: {
+  { connected, caughtUp, notification, credentialRequest }: {
     connected?: () => void;
     caughtUp?: () => void;
     notification?: (data: DeviceNotification) => void;
+    credentialRequest?: (data: CredentialRequest) => void;
   },
 ): Promise<void> {
   if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
@@ -338,6 +410,10 @@ async function readConversationEvents(
         const data = fields.filter(line => line.startsWith("data: ")).map(line => line.slice(6)).join("\n");
         if (event === "device_notification" && !id) {
           notification?.(JSON.parse(data));
+          continue;
+        }
+        if (event === "credential_request" && !id) {
+          credentialRequest?.(JSON.parse(data));
           continue;
         }
         if (!id || !event || !/^\d+$/.test(id) || BigInt(id) <= BigInt(cursor)) continue;

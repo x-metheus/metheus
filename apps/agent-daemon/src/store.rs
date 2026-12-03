@@ -1,6 +1,7 @@
 mod approvals;
 pub(crate) mod autonomous_tasks;
 mod conversation_sync;
+mod credential_requests;
 mod deletion;
 mod devices;
 mod events;
@@ -10,13 +11,14 @@ mod observations;
 mod recall_index;
 pub(crate) mod scheduled_tasks;
 mod tools;
+pub(crate) mod vault;
 pub(crate) mod web_search;
 pub(crate) mod work;
 
 pub(crate) use conversation_sync::SharedMessage;
 pub(crate) use devices::Device;
 pub(crate) use events::ConversationEvent;
-pub(crate) use notifications::Notification;
+pub(crate) use notifications::LiveEvent;
 pub(crate) use tools::{
     SubagentFailure, SubagentInput, SubagentRetry, ToolConfirmation, ToolDestination, ToolInput,
     ToolOffer, ToolProgress, ToolRetry, ToolStatus,
@@ -116,6 +118,7 @@ struct Database {
     connection: Connection,
     settings: Settings,
     pending_approvals: HashMap<Uuid, approvals::Pending>,
+    pending_credential_requests: HashMap<Uuid, credential_requests::Pending>,
 }
 
 #[derive(Clone)]
@@ -183,11 +186,13 @@ impl Store {
         deletion::initialize(connection).context("initialize Conversation deletion")?;
         events::initialize(connection).context("initialize Conversation event storage")?;
         approvals::initialize(connection).context("recover Bot approval requests")?;
+        credential_requests::initialize(connection).context("recover Credential Requests")?;
         devices::initialize(connection).context("initialize device pairing storage")?;
         tools::initialize(connection).context("recover Conversation tool progress")?;
         work::initialize(connection).context("initialize Conversation work storage")?;
         observations::initialize(connection).context("initialize Observational Memory")?;
         providers::initialize(connection).context("initialize provider configurations")?;
+        vault::initialize(connection).context("initialize Credential Vault")?;
         web_search::initialize(connection).context("initialize Web Search settings")?;
         mcp::initialize(connection).context("initialize Custom MCP settings")?;
         scheduled_tasks::initialize(connection).context("initialize Scheduled Tasks")?;
@@ -212,6 +217,7 @@ impl Store {
                 connection,
                 settings,
                 pending_approvals: HashMap::new(),
+                pending_credential_requests: HashMap::new(),
             })),
             user_memory,
             watch::Sender::new(0),
@@ -513,6 +519,13 @@ impl Store {
         .await
     }
 
+    pub(crate) async fn with_connection<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.run(move |db| operation(&mut db.connection)).await
+    }
+
     async fn run<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&mut Database) -> Result<T> + Send + 'static,
@@ -611,6 +624,7 @@ enum ReplyOrigin {
     ScheduledTask,
     SubagentRetry,
     BackgroundFailure,
+    CredentialFailure(Uuid),
     InterruptedScheduledTask,
 }
 
@@ -649,6 +663,10 @@ fn insert_reply(
             Some(notifications::Kind::BackgroundResult)
         }
         ReplyOrigin::BackgroundFailure => Some(notifications::Kind::ActionableFailure),
+        ReplyOrigin::CredentialFailure(tool) => {
+            notifications::append_credential_failure(db, bot, tool)?;
+            None
+        }
     };
     if let Some(kind) = notification {
         notifications::append(db, bot, kind)?;

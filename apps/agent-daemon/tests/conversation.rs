@@ -22,6 +22,8 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_stream::wrappers::ReceiverStream;
 
+#[path = "conversation/credential_requests.rs"]
+mod credential_requests;
 #[path = "conversation/deletion.rs"]
 mod deletion;
 #[path = "conversation/desktop_tools.rs"]
@@ -50,6 +52,10 @@ mod source_recall;
 mod subagent_retry;
 #[path = "conversation/user_memory.rs"]
 mod user_memory;
+#[path = "conversation/vault_http.rs"]
+mod vault_http;
+#[path = "conversation/vault_settings.rs"]
+mod vault_settings;
 
 #[path = "conversation/web_search.rs"]
 mod web_search;
@@ -58,7 +64,8 @@ mod web_search;
 mod work_control;
 
 const DEADLINE: Duration = Duration::from_secs(15);
-const MODEL: &str = "scripted-model";
+// Ordinary protocol fixtures use a catalog model with room for the actual tool definitions.
+const MODEL: &str = "gpt-4.1-mini";
 
 struct ManagedChild(Child);
 
@@ -281,8 +288,12 @@ impl ProviderCall {
     }
 
     fn assert_messages(&self, expected: &[(&str, &str)]) {
+        self.assert_model_messages(MODEL, expected);
+    }
+
+    fn assert_model_messages(&self, model: &str, expected: &[(&str, &str)]) {
         assert_eq!(self.body["stream"], true);
-        assert_eq!(self.body["model"], MODEL);
+        assert_eq!(self.body["model"], model);
         let messages: Vec<_> = self
             .chat_messages()
             .iter()
@@ -554,6 +565,19 @@ impl ReplyStream {
         let (name, body) = self.next().await.expect("expected another reply event");
         assert_eq!(name, event);
         body
+    }
+
+    async fn until(&mut self, event: &str) -> Value {
+        tokio::time::timeout(DEADLINE, async {
+            loop {
+                let (name, body) = self.next().await.expect("expected another reply event");
+                if name == event {
+                    return body;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {event}"))
     }
 }
 
@@ -1261,7 +1285,11 @@ fn assert_secret_free(bytes: &[u8]) {
         ANTHROPIC_KEY,
         REJECTED_API_KEY,
         ROLLBACK_KEY,
-    ] {
+    ]
+    .into_iter()
+    .chain(vault_settings::SECRETS.iter().copied())
+    .chain(credential_requests::SECRETS.iter().copied())
+    {
         assert!(
             !bytes
                 .windows(key.len())
@@ -1269,6 +1297,7 @@ fn assert_secret_free(bytes: &[u8]) {
             "daemon leaked a fixture credential"
         );
     }
+    vault_http::assert_no_echoes(bytes);
 }
 
 fn daemon_home(db: &Path) -> &Path {

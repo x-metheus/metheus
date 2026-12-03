@@ -151,6 +151,25 @@ async fn ordinary_start_bootstraps_a_flat_daemon_home() {
     assert_eq!(fs::read_to_string(token_file).unwrap(), truncated);
 }
 
+#[tokio::test]
+async fn startup_cleans_stale_shell_attachments_with_host_tools_disabled() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = configured_home(profile.path());
+    let cache = home.join("cache");
+    fs::create_dir(&cache).unwrap();
+    let attachments = cache.join("secrets");
+    let (mut child, _) = listening(daemon(profile.path())).await;
+    assert!(!attachments.exists());
+    child.kill().unwrap();
+
+    let stale_execution = attachments.join("execution-interrupted");
+    fs::create_dir_all(&stale_execution).unwrap();
+    fs::write(stale_execution.join("field-0"), b"fixture secret").unwrap();
+    let (mut restarted, _) = listening(daemon(profile.path())).await;
+    assert!(!stale_execution.exists());
+    restarted.kill().unwrap();
+}
+
 async fn instance_id(client: &Client, endpoint: &str) -> String {
     let health: Value = client
         .get(format!("{endpoint}/health"))

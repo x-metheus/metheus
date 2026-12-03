@@ -20,6 +20,7 @@ export interface Shell {
     deviceToken(): string | undefined;
     status(): { error?: string | undefined; revoked: boolean };
     certificateUntrusted(origin: string): Promise<boolean>;
+    pair?(baseUrl: string, code: string): Promise<void>;
     store(baseUrl: string, token: string): Promise<void>;
     clear(): Promise<void>;
   };
@@ -30,7 +31,10 @@ export interface Shell {
     receive(id: string): Promise<string>;
     cancel(id: string): Promise<void>;
   };
-  readonly notifications: { show(notification: Omit<DeviceNotification, "sequence">): Promise<void> };
+  readonly notifications: {
+    show(notification: DeviceNotification): Promise<void>;
+    onOpen(listener: (target: { bot: string; requestId: string | null; toolId: string | null }) => void): () => void;
+  };
   readonly attachments: { save(url: string, filename: string): Promise<string> };
   readonly updates: {
     check(): Promise<UpdateStatus>;

@@ -1,5 +1,6 @@
 //! Native consent, execution, and lifetime for the paired desktop connection.
 
+pub(super) mod credentials;
 mod executor;
 #[cfg(test)]
 mod tests;
@@ -9,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use reqwest::header::HeaderValue;
 use reqwest::{Client, Method, Response, StatusCode};
 use rig_core::tool::{ToolErrorKind, ToolOutput};
 use rig_tools::Seen;
@@ -21,10 +23,12 @@ use tauri_plugin_dialog::{
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
+use self::credentials::{CredentialFiles, Detail, MAX_PAYLOAD_BYTES, Payload};
 use self::executor::Name;
-use crate::agent_daemon::{http_client_builder, LocalDaemon};
 use crate::Connection;
+use crate::agent_daemon::{LocalDaemon, https_client};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -100,6 +104,8 @@ struct Request {
     id: Uuid,
     name: Name,
     arguments: Value,
+    #[serde(rename = "credentialDetail")]
+    credential_detail: Option<Detail>,
 }
 
 #[derive(Deserialize)]
@@ -137,13 +143,15 @@ impl Peer {
         connection: &Connection,
         approval: &Arc<tokio::sync::Mutex<()>>,
     ) -> Result<(Self, Events), ConnectError> {
-        let path = if matches!(std::env::consts::OS, "linux" | "macos" | "windows") {
-            format!("{CHANNEL_PATH}?platform={}", std::env::consts::OS)
-        } else {
-            CHANNEL_PATH.into()
-        };
+        let platform = std::env::consts::OS;
+        let proof = credential_proof(connection);
+        let mut path = format!("{CHANNEL_PATH}?credentials={}", proof.is_some());
+        if matches!(platform, "linux" | "macos" | "windows") {
+            path.push_str("&platform=");
+            path.push_str(platform);
+        }
         let (ready, events) = tokio::time::timeout(CONNECT_TIMEOUT, async {
-            let response = send(client, local, connection, Method::GET, &path, None).await?;
+            let response = send(client, local, connection, Method::GET, &path, None, proof).await?;
             let status = response.status();
             if status == StatusCode::UNAUTHORIZED {
                 return Err(ConnectError::Unauthorized);
@@ -230,6 +238,42 @@ impl Peer {
         self.update(local, Method::POST, &path, None).await == Some(StatusCode::NO_CONTENT)
     }
 
+    async fn authorize_credentials(
+        &self,
+        local: &LocalDaemon,
+        id: Uuid,
+        fields: usize,
+    ) -> Option<Payload> {
+        let proof = credential_proof(&self.connection)?;
+        let path = format!("{}/{id}/authorize", self.session_path);
+        tokio::time::timeout(CONNECT_TIMEOUT, async {
+            let mut response = send(
+                &self.client,
+                local,
+                &self.connection,
+                Method::POST,
+                &path,
+                None,
+                Some(proof),
+            )
+            .await
+            .ok()?;
+            if response.status() != StatusCode::OK || response.url().scheme() != "https" {
+                return None;
+            }
+            let mut payload = Zeroizing::new(Vec::new());
+            while let Some(chunk) = response.chunk().await.ok()? {
+                if chunk.len() > MAX_PAYLOAD_BYTES - payload.len() {
+                    return None;
+                }
+                payload.extend_from_slice(&chunk);
+            }
+            Payload::parse(payload, fields)
+        })
+        .await
+        .ok()?
+    }
+
     async fn submit(&self, local: &LocalDaemon, id: Uuid, result: &Execution) -> bool {
         let path = format!("{}/{id}", self.session_path);
         matches!(
@@ -253,7 +297,15 @@ impl Peer {
     ) -> Option<StatusCode> {
         tokio::time::timeout(
             CONNECT_TIMEOUT,
-            send(&self.client, local, &self.connection, method, path, result),
+            send(
+                &self.client,
+                local,
+                &self.connection,
+                method,
+                path,
+                result,
+                None,
+            ),
         )
         .await
         .ok()?
@@ -265,13 +317,31 @@ impl Peer {
         let refused = |message: &str| Execution::Refused {
             message: message.into(),
         };
+        let files = app.state::<CredentialFiles>();
+        let warning = if let Some(detail) = &request.credential_detail {
+            if !matches!(request.name, Name::Shell) || credential_proof(&self.connection).is_none()
+            {
+                return refused(
+                    "Credential delivery requires a Desktop App paired over trusted HTTPS.",
+                );
+            }
+            if !files.available() {
+                return refused("The private desktop credential directory is unavailable.");
+            }
+            let Some(warning) = detail.warning() else {
+                return refused("The credential attachment is missing its approval details.");
+            };
+            warning
+        } else {
+            String::new()
+        };
         let operation = match request.name.decode(&request.arguments) {
             Ok(operation) => operation,
             Err(error) => return refused(error),
         };
         let arguments =
             serde_json::to_string_pretty(&request.arguments).expect("serialize tool arguments");
-        if arguments.len() > MAX_APPROVAL_BYTES {
+        if arguments.len() + warning.len() > MAX_APPROVAL_BYTES {
             return refused(
                 "The desktop tool arguments are too long to review. Request a smaller operation.",
             );
@@ -281,7 +351,7 @@ impl Peer {
             Err(error) => return refused(&error.to_string()),
         };
         let dialog = format!(
-            "Paired device: {}\nAgent Daemon: {}\nRequested scope: {:?}\n\n{}\n{}{}",
+            "Paired device: {}\nAgent Daemon: {}\nRequested scope: {:?}\n\n{}\n{}{}{}",
             self.ready.device,
             self.connection.base_url,
             operation.scope(),
@@ -292,12 +362,20 @@ impl Peer {
             } else {
                 ""
             },
+            warning,
         );
         let gate = self.approval.clone().lock_owned().await;
         let Some(window) = app.get_webview_window("main") else {
             return Execution::Denied;
         };
         let (decision, approved) = oneshot::channel();
+        // rfd 0.17.2 passes the description to GTK as a printf format string.
+        #[cfg(target_os = "linux")]
+        let dialog = if dialog.contains('%') {
+            dialog.replace('%', "%%")
+        } else {
+            dialog
+        };
         window
             .dialog()
             .message(dialog)
@@ -315,13 +393,22 @@ impl Peer {
         if approved.await != Ok(true) {
             return Execution::Denied;
         }
-        if !self
-            .authorize(&app.state::<LocalDaemon>(), request.id)
-            .await
-        {
-            return refused(UNAVAILABLE);
-        }
-        match operation.execute(&self.seen).await {
+        let local = app.state::<LocalDaemon>();
+        let payload = if let Some(detail) = request.credential_detail {
+            let Some(payload) = self
+                .authorize_credentials(&local, request.id, detail.fields())
+                .await
+            else {
+                return refused(UNAVAILABLE);
+            };
+            Some(payload)
+        } else {
+            if !self.authorize(&local, request.id).await {
+                return refused(UNAVAILABLE);
+            }
+            None
+        };
+        match operation.execute(&self.seen, &files, payload).await {
             Ok(output) => Execution::Completed { output },
             Err(error) if error.kind() == ToolErrorKind::PermissionDenied => {
                 refused(&error.to_string())
@@ -340,6 +427,7 @@ async fn send(
     method: Method,
     path: &str,
     result: Option<&Execution>,
+    native_proof: Option<&str>,
 ) -> Result<Response, ConnectError> {
     let local_client;
     let client = if let Some(id) = connection.local_instance_id {
@@ -355,6 +443,12 @@ async fn send(
     let mut request = client
         .request(method, format!("{}{path}", connection.base_url))
         .bearer_auth(&connection.token);
+    if let Some(native_proof) = native_proof {
+        let mut value =
+            HeaderValue::from_str(native_proof).map_err(|_| ConnectError::Unavailable)?;
+        value.set_sensitive(true);
+        request = request.header("x-metheus-native-credential", value);
+    }
     if let Some(result) = result {
         request = request.json(result);
     }
@@ -391,10 +485,12 @@ impl Events {
 }
 
 fn client() -> Result<Client, Box<dyn std::error::Error + Send + Sync>> {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-    Ok(http_client_builder(roots)?
-        .https_only(true)
-        .connect_timeout(CONNECT_TIMEOUT)
-        .build()?)
+    https_client(CONNECT_TIMEOUT)
+}
+
+fn credential_proof(connection: &Connection) -> Option<&str> {
+    if connection.local_instance_id.is_some() || !connection.base_url.starts_with("https://") {
+        return None;
+    }
+    connection.native_credential.as_deref()
 }

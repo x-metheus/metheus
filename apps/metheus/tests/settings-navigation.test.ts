@@ -8,6 +8,7 @@ test.each([
   ["#/settings/bot", "Bot permissions"],
   ["#/settings/bot/permissions/", "Bot permissions"],
   ["#/settings/connect-apps", "Connect Apps"],
+  ["#/settings/credential-vault", "Credential Vault"],
   ["#/settings/unknown", "General"],
 ])("opens %s in the %s section", (hash, title) => {
   expect(resolveSettingsSection(hash)?.title).toBe(title);
@@ -23,6 +24,7 @@ test.each([
   ["proVIDers", ["settings-providers"]],
   ["theme", ["appearance-label"]],
   ["store   MCP", ["settings-connect-apps"]],
+  ["rotate login", ["settings-credential-vault"]],
   ["always ask", ["rules-always-ask"]],
   ["approval rules", ["rules-always-ask", "rules-allow"]],
   ["model MCP", []],

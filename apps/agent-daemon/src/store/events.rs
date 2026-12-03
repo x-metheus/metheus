@@ -23,8 +23,9 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
              data TEXT NOT NULL
          );
          CREATE INDEX IF NOT EXISTS conversation_events_by_bot ON conversation_events(bot_id, id);
-         CREATE INDEX IF NOT EXISTS conversation_device_notifications ON conversation_events(id)
-             WHERE name = 'device_notification';",
+         CREATE INDEX IF NOT EXISTS conversation_live_events ON conversation_events(id)
+             WHERE name IN ('device_notification', 'credential_request');
+         DROP INDEX IF EXISTS conversation_device_notifications;",
     )
 }
 

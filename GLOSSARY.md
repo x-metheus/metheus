@@ -111,3 +111,19 @@ The permission mode for all tools in one **MCP App Store** entry, shared across 
 **Bot Approval Rule**
 
 A user-authored instruction that tells **Bots** when an operation under automatic review should ask for approval or proceed without asking.
+
+**Credential Vault**
+
+The **Agent Daemon**-level store of user-provided credentials shared across **Bots**, separate from provider, MCP, and Web Search infrastructure keys.
+
+**Vault Credential**
+
+A saved credential entry in the **Credential Vault** that a **Bot** references by an opaque handle.
+
+**Ephemeral Secret**
+
+A temporary, memory-only secret scoped to one originating **Conversation** turn or **Scheduled Task** **Run** (with a 10-minute hard TTL) and discarded afterward without being saved to the **Credential Vault**.
+
+**Credential Request**
+
+A prompt raised during a **Conversation** asking the user to supply a **Vault Credential** or **Ephemeral Secret** (or select an existing **Vault Credential**) without exposing secret values to the model or **Message History**.

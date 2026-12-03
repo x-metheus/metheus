@@ -591,7 +591,7 @@ async fn saved_custom_model_limits_select_observational_memory_defaults() {
         ),
         (
             "unknown-limits",
-            json!({"id": MODEL}),
+            json!({"id": "scripted-model"}),
             [4_608, 3_072, 922, 922],
         ),
         (
@@ -602,11 +602,12 @@ async fn saved_custom_model_limits_select_observational_memory_defaults() {
         ),
     ];
     for (service, model, _) in &cases {
+        let slug = model["id"].as_str().unwrap();
         let save = request(&client, &daemon, Method::POST, "")
             .bearer_auth(SETTINGS_TOKEN)
             .json(
                 &json!({"name": service, "baseUrl": upstream.base_url(service),
-                          "authentication": "none", "model": MODEL}),
+                          "authentication": "none", "model": slug}),
             );
         let (response, ()) = tokio::join!(save.send(), async {
             upstream
@@ -639,7 +640,7 @@ async fn saved_custom_model_limits_select_observational_memory_defaults() {
         let mut reply =
             ReplyStream::new(daemon.send(&client, super::bot_id(&bot), "Continue.").await);
         responses_reply(
-            upstream.turn(service, None, MODEL).await,
+            upstream.turn(service, None, slug).await,
             &mut reply,
             "Ready.",
         )

@@ -37,6 +37,7 @@ impl Fixture {
                 base_url: format!("http://{address}"),
                 local_instance_id: Some(instance_id),
                 token: "synthetic-fixture-token".into(),
+                native_credential: None,
             },
             _directory: directory,
             instance_id,
@@ -104,7 +105,7 @@ async fn open_channel(
             report_health(listener, fixture.instance_id).await;
             let mut socket = BufReader::new(listener.accept().await.unwrap().0);
             let (line, bearer) = request(&mut socket).await.unwrap();
-            assert!(line.starts_with("GET /api/desktop-tools"));
+            assert!(line.starts_with("GET /api/desktop-tools?credentials=false"));
             assert!(bearer, "the matching listener should receive authorization");
             let id = fixture.instance_id;
             socket
@@ -165,9 +166,15 @@ async fn local_submissions_never_send_a_bearer_to_a_replacement_with_the_wrong_i
         let listener = listen((Ipv4Addr::LOCALHOST, 0).into());
         let address = listener.local_addr().unwrap();
         let fixture = Fixture::new(address);
-        let (peer, _events, _socket) =
+        let (mut peer, _events, _socket) =
             open_channel(&fixture, &listener, &client().unwrap(), &Arc::default()).await;
+        peer.connection.native_credential = Some("inert-native-fixture".into());
 
+        assert!(
+            peer.authorize_credentials(&fixture.local, Uuid::new_v4(), 1)
+                .await
+                .is_none()
+        );
         let id = Uuid::new_v4();
         let ((approved, submitted), ()) = tokio::join!(
             async {

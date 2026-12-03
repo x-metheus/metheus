@@ -1,3 +1,6 @@
+#[path = "desktop_tools/credentials.rs"]
+mod credentials;
+
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 
@@ -8,6 +11,17 @@ use super::{
 };
 
 async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String {
+    let device = pair_exchange(daemon, client, name, None).await;
+    assert!(device.get("nativeCredentialEnrolled").is_none());
+    device["token"].as_str().unwrap().to_owned()
+}
+
+async fn pair_exchange(
+    daemon: &Daemon,
+    client: &Client,
+    name: &str,
+    native_digest: Option<&[u8]>,
+) -> Value {
     let code: Value = client
         .post(format!("{}/api/pairing/codes", daemon.url))
         .bearer_auth(SETTINGS_TOKEN)
@@ -20,9 +34,13 @@ async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String {
         .json()
         .await
         .unwrap();
-    let device: Value = client
+    let mut input = json!({"code": code["code"]});
+    if let Some(digest) = native_digest {
+        input["nativeCredentialDigest"] = json!(digest);
+    }
+    client
         .post(format!("{}/api/pairing/exchange", daemon.url))
-        .json(&json!({"code": code["code"]}))
+        .json(&input)
         .send()
         .await
         .unwrap()
@@ -30,8 +48,7 @@ async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String {
         .unwrap()
         .json()
         .await
-        .unwrap();
-    device["token"].as_str().unwrap().to_owned()
+        .unwrap()
 }
 
 async fn next_tool(events: &mut ReplyStream, operation: &str, status: &str) -> Value {

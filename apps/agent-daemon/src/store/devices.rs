@@ -4,6 +4,7 @@ use anyhow::Result;
 use ring::digest::Digest;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
+use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use super::Store;
@@ -30,6 +31,10 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
             digest BLOB UNIQUE NOT NULL,
             created_at INTEGER NOT NULL,
             revoked_at INTEGER
+         );
+         CREATE TABLE IF NOT EXISTS paired_device_native_credentials (
+            device BLOB PRIMARY KEY NOT NULL REFERENCES paired_devices(id) ON DELETE CASCADE,
+            digest BLOB NOT NULL
          );",
     )
 }
@@ -65,6 +70,7 @@ impl Store {
         &self,
         code: Digest,
         token: Digest,
+        native_digest: Option<[u8; 32]>,
         now: u64,
     ) -> Result<Option<Device>> {
         self.run(move |db| {
@@ -78,6 +84,12 @@ impl Store {
                 "INSERT INTO paired_devices (id, name, digest, created_at) VALUES (?1, ?2, ?3, ?4)",
                 params![id.as_bytes(), name, token.as_ref(), now],
             )?;
+            if let Some(digest) = native_digest {
+                tx.execute(
+                    "INSERT INTO paired_device_native_credentials (device, digest) VALUES (?1, ?2)",
+                    params![id.as_bytes(), digest.as_slice()],
+                )?;
+            }
             tx.commit()?;
             Ok(Some(Device { id, name, created_at: now, revoked_at: None }))
         }).await
@@ -93,6 +105,28 @@ impl Store {
                     device_id,
                 )
                 .optional()?)
+        })
+        .await
+    }
+
+    pub(crate) async fn authenticate_native_credential(
+        &self,
+        device: Uuid,
+        digest: Digest,
+    ) -> Result<bool> {
+        self.run(move |db| {
+            let expected: Option<[u8; 32]> = db
+                .connection
+                .query_row(
+                    "SELECT native.digest FROM paired_device_native_credentials native
+                 JOIN paired_devices device ON device.id = native.device
+                 WHERE device.id = ?1 AND device.revoked_at IS NULL",
+                    [device.as_bytes()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(expected
+                .is_some_and(|expected| bool::from(expected.as_slice().ct_eq(digest.as_ref()))))
         })
         .await
     }

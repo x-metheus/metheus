@@ -38,9 +38,13 @@ impl PermissionMode {
                     | WAIT
                     | crate::host_tools::READ
                     | super::web_fetch::NAME
+                    | super::http_request::LIST
+                    | super::http_request::REQUEST
                     | crate::web_search::NAME
                     | crate::mcp::LIST
                     | crate::mcp::CALL
+                    // This tool's Run handler always refuses capture and records recovery guidance.
+                    | super::credential_requests::NAME
             )
     }
 
@@ -237,8 +241,13 @@ fn guard(
         if decision.is_decided() || scope.mode == PermissionMode::Normal {
             continue;
         }
-        let name = tool.call.function.name.as_str();
-        if !scope.mode.allows_tool(name) {
+        let function = &tool.call.function;
+        let name = function.name.as_str();
+        // Shell adapters refuse attachments for any Run and supply their own recovery guidance.
+        if !scope.mode.allows_tool(name)
+            && !crate::host_tools::credential_attempt(name, &function.arguments)
+            && !crate::desktop_tools::credential_attempt(function)
+        {
             decision.decide(
                 Decider::plugin("scheduled_tasks"),
                 Outcome::refused(READ_ONLY_REFUSAL),

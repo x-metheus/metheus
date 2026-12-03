@@ -1,7 +1,10 @@
 pub(crate) mod autonomous_tasks;
 pub(crate) mod conversation;
+mod credential_requests;
+pub(crate) mod credential_scopes;
 pub(crate) mod execution_permissions;
 pub(crate) mod host_approval;
+pub(crate) mod http_request;
 pub(crate) mod memory;
 mod recovery;
 mod redirect;
@@ -60,15 +63,18 @@ pub(crate) fn headless_app(
     recovery::register(&mut app, store, conversations.clone());
     tool_progress::add(&mut app, conversations.clone());
     conversation::add(&mut app, pending, conversations.clone());
+    credential_scopes::install(&mut app);
     execution_permissions::install(&mut app);
     execution_permissions::install_budget(&mut app);
     scheduled_tasks::install(&mut app, conversations.clone());
     subagent_retry::install(&mut app, conversations);
     work_control::install(&mut app);
+    credential_requests::register(&mut app);
     redirect::install(&mut app);
     user_memory::install(&mut app, store);
     memory::install(&mut app, store);
     duties::register(&mut app);
     web_fetch::register(&mut app);
+    http_request::register_list(&mut app);
     app
 }

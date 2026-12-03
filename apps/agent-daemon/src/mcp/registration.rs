@@ -109,6 +109,7 @@ async fn confirm(
         reason:
             "Confirm this exact name and endpoint. Enter any required credentials in Connect Apps."
                 .into(),
+        credential_detail: None,
     };
     // Only a manual decision can authorize these exact, validated values.
     if !approvals::ask(
