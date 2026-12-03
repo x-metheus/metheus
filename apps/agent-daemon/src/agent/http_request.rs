@@ -5,14 +5,12 @@ mod transport;
 #[cfg(test)]
 mod vault_http_policy;
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::Engine;
-use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use bevy_tasks::AsyncComputeTaskPool;
+use metheus_credential_redaction::Scrubber;
 use reqwest::header::{
     ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_TYPE, HeaderName, HeaderValue, LOCATION,
 };
@@ -361,7 +359,13 @@ async fn dispatch(
         header_summary,
         body,
     } = prepared;
-    let scrubber = Scrubber::new(resolved);
+    let scrubber = Scrubber::new(
+        resolved
+            .values()
+            .flat_map(|credential| credential.fields.values())
+            .filter_map(|field| field.secret())
+            .map(|value| Zeroizing::new(value.to_owned())),
+    );
     let summary = json!({
         "method": method.as_str(), "origin": destination.origin(&scrubber),
         "header_names": header_summary.iter().map(|name| scrubber.redact(name)).collect::<Vec<_>>(),
@@ -465,50 +469,6 @@ fn sensitive_header(resolved: &BTreeMap<String, ResolvedCredential>, name: &Head
             .as_ref()
             .is_some_and(|header| header.eq_ignore_ascii_case(name.as_str()))
     })
-}
-
-pub(crate) struct Scrubber(Vec<Zeroizing<String>>);
-
-impl Scrubber {
-    fn new(resolved: &BTreeMap<String, ResolvedCredential>) -> Self {
-        Self::from_values(
-            resolved
-                .values()
-                .flat_map(|credential| credential.fields.values())
-                .filter_map(|field| field.secret()),
-        )
-    }
-
-    pub(crate) fn from_values<'a>(values: impl IntoIterator<Item = &'a str>) -> Self {
-        let mut patterns = Vec::new();
-        for value in values {
-            if value.is_empty() {
-                continue;
-            }
-            patterns.push(Zeroizing::new(value.to_owned()));
-            let encoded: String = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
-            patterns.push(Zeroizing::new(encoded.replace('+', "%20")));
-            patterns.push(Zeroizing::new(encoded));
-            for engine in [STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD] {
-                patterns.push(Zeroizing::new(engine.encode(value.as_bytes())));
-            }
-        }
-        patterns.sort_unstable_by(|left, right| {
-            right.len().cmp(&left.len()).then_with(|| left.cmp(right))
-        });
-        patterns.dedup();
-        Self(patterns)
-    }
-
-    pub(crate) fn redact(&self, text: &str) -> String {
-        let mut text = Cow::Borrowed(text);
-        for pattern in &self.0 {
-            if text.contains(pattern.as_str()) {
-                text = Cow::Owned(text.replace(pattern.as_str(), "[redacted]"));
-            }
-        }
-        text.into_owned()
-    }
 }
 
 #[derive(Debug)]

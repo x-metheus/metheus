@@ -31,6 +31,7 @@ encoding_rs = "0.8"
 fastembed = { version = "=4.9.1", default-features = false, optional = true }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+metheus-credential-redaction.workspace = true
 metheus-daemon-instance.workspace = true
 metheus-logging.workspace = true
 mime = "0.3"

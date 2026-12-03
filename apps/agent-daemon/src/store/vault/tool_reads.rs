@@ -10,12 +10,14 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use std::sync::Arc;
 
-use super::{CredentialKind, Metadata, VaultStore, credential};
+use super::{Credential, CredentialKind, Metadata, VaultStore, WriteError, credential};
 
 const ENTRY_LIMIT: usize = 50;
 const METADATA_LIMIT: usize = 24 * 1024;
+const LIST_START: &str = "{\"credentials\":[";
 const LIST_END: &str = "],\"truncated\":false}";
 const TRUNCATED_END: &str = "],\"truncated\":true}";
+const MAX_ENTRY_BYTES: usize = METADATA_LIMIT - LIST_START.len() - LIST_END.len();
 
 pub(crate) type References = BTreeMap<String, BTreeSet<String>>;
 
@@ -66,59 +68,114 @@ struct BotField<'a> {
     value: Option<&'a str>,
 }
 
-impl VaultStore {
-    /// Lists only model-visible metadata, bounded by entry count and encoded size.
-    pub(crate) async fn list_for_bot(&self, filter: Option<String>) -> Result<String> {
-        self.0.run(move |db| {
-            let db = &db.connection;
-            let mut stmt = db.prepare(
-                "SELECT handle, revision, metadata, created_at, updated_at, last_used_at
-                 FROM vault_credentials ORDER BY created_at, handle",
-            )?;
-            let filter = filter.as_deref().map(str::trim).filter(|text| !text.is_empty()).map(str::to_lowercase);
-            let mut rows = stmt.query([])?;
-            let mut output = String::from("{\"credentials\":[");
-            let mut count = 0;
-            let mut truncated = false;
-            while let Some(row) = rows.next()? {
-                if let Some(filter) = &filter {
-                    let metadata: Metadata = serde_json::from_str(row.get_ref(2)?.as_str()?)?;
-                    if !metadata.name.to_lowercase().contains(filter)
-                        && !metadata.description.as_ref().is_some_and(|text| text.to_lowercase().contains(filter))
-                    {
-                        continue;
-                    }
-                }
-                if count == ENTRY_LIMIT {
-                    truncated = true;
-                    break;
-                }
-                let saved = credential(db, row)?;
-                let fields: Vec<_> = saved.fields.iter().map(|field| BotField {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BotEntry<'a> {
+    handle: &'a str,
+    name: &'a str,
+    kind: CredentialKind,
+    description: Option<&'a str>,
+    allowed_hosts: &'a [String],
+    require_approval_on_use: bool,
+    last_used_at: Option<&'a str>,
+    fields: Vec<BotField<'a>>,
+}
+
+impl Credential {
+    fn bot_entry(&self) -> BotEntry<'_> {
+        BotEntry {
+            handle: &self.handle,
+            name: &self.metadata.name,
+            kind: self.metadata.kind,
+            description: self.metadata.description.as_deref(),
+            allowed_hosts: &self.metadata.allowed_hosts,
+            require_approval_on_use: self.metadata.require_approval_on_use,
+            last_used_at: self.last_used_at.as_deref(),
+            fields: self
+                .fields
+                .iter()
+                .map(|field| BotField {
                     name: &field.name,
                     label: &field.label,
                     secret: field.secret,
                     value: field.value.as_deref(),
-                }).collect();
-                let entry = serde_json::json!({
-                    "handle": saved.handle, "name": saved.metadata.name, "kind": saved.metadata.kind,
-                    "description": saved.metadata.description, "allowedHosts": saved.metadata.allowed_hosts,
-                    "requireApprovalOnUse": saved.metadata.require_approval_on_use,
-                    "lastUsedAt": saved.last_used_at, "fields": fields,
-                }).to_string();
-                if output.len() + entry.len() + 1 + LIST_END.len() > METADATA_LIMIT {
-                    truncated = true;
-                    break;
+                })
+                .collect(),
+        }
+    }
+
+    pub(super) fn validate_bot_entry(&self) -> Result<()> {
+        let mut entry = self.bot_entry();
+        // Reserve space for the timestamp added or replaced on dispatch.
+        entry.last_used_at = Some("9999-12-31T23:59:59.999999999+00:00");
+        let size = serde_json::to_vec(&entry)?.len();
+        if size > MAX_ENTRY_BYTES {
+            return Err(WriteError::Invalid(
+                "vault_metadata_too_large",
+                "Shorten the credential metadata or public field values so the entry fits in a 24 KiB Vault list response.",
+            ).into());
+        }
+        Ok(())
+    }
+}
+
+impl VaultStore {
+    /// Lists only model-visible metadata, bounded by entry count and encoded size.
+    pub(crate) async fn list_for_bot(&self, filter: Option<String>) -> Result<String> {
+        self.0
+            .run(move |db| {
+                let db = &db.connection;
+                let mut stmt = db.prepare(
+                    "SELECT handle, revision, metadata, created_at, updated_at, last_used_at
+                 FROM vault_credentials ORDER BY created_at, handle",
+                )?;
+                let filter = filter
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_lowercase);
+                let mut rows = stmt.query([])?;
+                let mut output = String::from(LIST_START);
+                let mut count = 0;
+                let mut truncated = false;
+                while let Some(row) = rows.next()? {
+                    if let Some(filter) = &filter {
+                        let metadata: Metadata = serde_json::from_str(row.get_ref(2)?.as_str()?)?;
+                        if !metadata.name.to_lowercase().contains(filter)
+                            && !metadata
+                                .description
+                                .as_ref()
+                                .is_some_and(|text| text.to_lowercase().contains(filter))
+                        {
+                            continue;
+                        }
+                    }
+                    if count == ENTRY_LIMIT {
+                        truncated = true;
+                        break;
+                    }
+                    let saved = credential(db, row)?;
+                    let entry = serde_json::to_string(&saved.bot_entry())?;
+                    if entry.len() > MAX_ENTRY_BYTES {
+                        truncated = true;
+                        continue;
+                    }
+                    if output.len() + entry.len() + usize::from(count != 0) + LIST_END.len()
+                        > METADATA_LIMIT
+                    {
+                        truncated = true;
+                        break;
+                    }
+                    if count != 0 {
+                        output.push(',');
+                    }
+                    output.push_str(&entry);
+                    count += 1;
                 }
-                if count != 0 {
-                    output.push(',');
-                }
-                output.push_str(&entry);
-                count += 1;
-            }
-            output.push_str(if truncated { TRUNCATED_END } else { LIST_END });
-            Ok(output)
-        }).await
+                output.push_str(if truncated { TRUNCATED_END } else { LIST_END });
+                Ok(output)
+            })
+            .await
     }
 
     /// Resolves every requested saved field from one SQLite snapshot.

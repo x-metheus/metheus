@@ -628,6 +628,69 @@ async fn refuses_ineligible_templates_atomically_and_bounds_metadata() {
 }
 
 #[tokio::test]
+async fn vault_list_skips_oversized_legacy_metadata_and_settings_rejects_new_oversized_entries() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let mut provider = Provider::start().await;
+    let mut command = settings_command(&db, &provider);
+    command
+        .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
+        .env("METHEUS_AGENT_MODEL", MODEL_ID);
+    let daemon = Daemon::launch(command).await;
+    let client = http_client();
+    let settings = format!("{}/settings/credential-vault", daemon.url);
+    // JSON escaping makes this exceed the budget even though the input text is smaller.
+    let description = "\"".repeat(13 * 1024);
+    let response = client
+        .post(&settings)
+        .json(&json!({"kind":"custom", "name":"Rejected", "description":description}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        settings_json(response, StatusCode::BAD_REQUEST).await["code"],
+        "vault_metadata_too_large"
+    );
+
+    let legacy = save(&client, &daemon, json!({"kind":"custom", "name":"Legacy"})).await;
+    let current = save(&client, &daemon, json!({"kind":"custom", "name":"Current"})).await;
+    let current_url = format!("{settings}/{}", current["handle"].as_str().unwrap());
+    let response = client
+        .patch(&current_url)
+        .json(&json!({"description":description}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        settings_json(response, StatusCode::BAD_REQUEST).await["code"],
+        "vault_metadata_too_large"
+    );
+    let response = client.get(current_url).send().await.unwrap();
+    assert_eq!(settings_json(response, StatusCode::OK).await, current);
+
+    // Simulate data saved before the entry limit, ordered before the ordinary entry.
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "UPDATE vault_credentials SET metadata = json_set(metadata, '$.description', ?1),
+             created_at = '1970-01-01T00:00:00Z' WHERE handle = ?2",
+            rusqlite::params![description, legacy["handle"].as_str().unwrap()],
+        )
+        .unwrap();
+
+    let bot = daemon.create(&client).await;
+    let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), "List my vault.").await);
+    let call = provider.next().await;
+    let (call, output) = call_tool(&mut provider, call, 1, LIST, json!({})).await;
+    let entries = output["credentials"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["handle"], current["handle"]);
+    assert_eq!(output["truncated"], true);
+    chat_reply(call, &mut stream, "The current entry remains available.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn interactive_http_requires_fresh_approval_for_the_entire_credential_set() {
     let server = Server::start(0).await;
     let other = Server::start(0).await;

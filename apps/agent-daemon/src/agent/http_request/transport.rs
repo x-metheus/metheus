@@ -4,12 +4,13 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use encoding_rs::{Encoding, UTF_8};
+use metheus_credential_redaction::Scrubber;
 use reqwest::header::{CONTENT_ENCODING, CONTENT_TYPE, HeaderMap, HeaderName};
 use reqwest::{Client, Response};
 use serde_json::{Value, json};
 use url::{Host, Url};
 
-use super::{Failure, Scrubber};
+use super::Failure;
 use crate::agent::web_fetch::{BODY_LIMIT, TEXT_LIMIT, network};
 use crate::store::vault::{allowed_ip, normalize_host_binding};
 

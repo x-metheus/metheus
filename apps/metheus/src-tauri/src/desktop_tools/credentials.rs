@@ -4,7 +4,7 @@ use std::fs::{self, DirBuilder, File, Metadata, OpenOptions};
 use std::io::{self, Seek, Write};
 use std::path::{Path, PathBuf};
 
-use base64::{Engine, engine::general_purpose};
+use metheus_credential_redaction::Scrubber;
 use rig_tools::LineFilter;
 use serde::Deserialize;
 use zeroize::Zeroizing;
@@ -226,64 +226,12 @@ impl Attachment {
     }
 
     pub(super) fn output_filter(&self, payload: Payload) -> LineFilter {
-        let mut patterns: Vec<_> = self
-            .paths()
-            .map(|path| Zeroizing::new(path.to_string_lossy().into_owned()))
-            .collect();
-        for Field(value) in payload.0 {
-            if value.contains('\n') {
-                for line in value.lines().filter(|line| !line.is_empty()) {
-                    add_patterns(&mut patterns, Zeroizing::new(line.to_owned()));
-                }
-            }
-            if !value.is_empty() {
-                add_patterns(&mut patterns, value);
-            }
-        }
-        patterns.sort_unstable_by(|left, right| {
-            right.len().cmp(&left.len()).then_with(|| left.cmp(right))
-        });
-        patterns.dedup();
-        LineFilter::new(move |line| {
-            let mut text = line.to_owned();
-            for pattern in &patterns {
-                if text.contains(pattern.as_str()) {
-                    text = text.replace(pattern.as_str(), "[redacted]");
-                }
-            }
-            text
-        })
+        let scrubber = Scrubber::for_lines(
+            payload.0.into_iter().map(|Field(value)| value),
+            self.paths().map(|path| path.to_string_lossy().into_owned()),
+        );
+        LineFilter::new(move |line| scrubber.redact(line))
     }
-}
-
-fn add_patterns(patterns: &mut Vec<Zeroizing<String>>, value: Zeroizing<String>) {
-    patterns.push(Zeroizing::new(
-        url::form_urlencoded::byte_serialize(value.as_bytes()).collect(),
-    ));
-    patterns.push(Zeroizing::new(percent_encode(value.as_bytes())));
-    for encoder in [
-        general_purpose::STANDARD,
-        general_purpose::STANDARD_NO_PAD,
-        general_purpose::URL_SAFE,
-        general_purpose::URL_SAFE_NO_PAD,
-    ] {
-        patterns.push(Zeroizing::new(encoder.encode(value.as_bytes())));
-    }
-    patterns.push(value);
-}
-
-fn percent_encode(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-
-    let mut encoded = String::new();
-    for &byte in bytes {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            encoded.push(char::from(byte));
-        } else {
-            let _ = write!(encoded, "%{byte:02X}");
-        }
-    }
-    encoded
 }
 
 struct SecretFile {

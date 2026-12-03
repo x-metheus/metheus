@@ -232,7 +232,7 @@ Paired clients and operators can list and create credentials with `GET` and `POS
 
 ### Bound HTTP tools
 
-Bots can call `vault_list` with an optional substring `filter` on the name or description. The list returns up to 50 saved credentials and signals truncation. It exposes handles, approved metadata, field descriptors, and public template values.
+Bots can call `vault_list` with an optional substring `filter` on the name or description. The response is limited to 50 credentials and 24 KiB. It exposes handles, approved metadata, field descriptors, and public template values. New saves and edits must fit a single entry in that response. Older entries that exceed the limit remain editable in Settings and are skipped with a truncation flag.
 
 `http_request` supports `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, and `DELETE`. Pass the bound `url`, the `method`, and exactly the `credentials` handles used in `{{secret:<handle>.<field>}}` placeholders. Placeholders work in `headers` values, the text `body`, and `query` values when the credential allows query use. The daemon pins checked addresses, bypasses environment proxies, and follows at most five redirects within the same origin. It returns bounded, untrusted content and scrubs known echoes of injected secrets. An upstream can transform a secret in ways that bypass this scrubbing.
 

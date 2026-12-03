@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use metheus_credential_redaction::Scrubber;
 use rig_core::tool::{Tool, ToolContext, ToolExecutionError, args_schema};
 use rig_harness::prelude::{CallPlace, Processes, ShellOutput, ToolDef, World};
 use rig_harness::rig_tools::{LineFilter, Shell, ShellArgs};
@@ -13,10 +14,10 @@ use serde_json::{Map, Value, json};
 use tokio::runtime::Handle;
 use tokio::task::AbortHandle;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use super::CredentialFiles;
 use crate::agent::host_approval::resolve;
-use crate::agent::http_request::Scrubber;
 use crate::approvals::{self, CredentialDetail};
 use crate::ephemeral_credentials::{CredentialScope, ResolutionError, resolve_credentials};
 use crate::store::Store;
@@ -184,15 +185,11 @@ impl Tool for CredentialShell {
             let path = lease.write(index, value).map_err(|_| files_unavailable())?;
             launcher = launcher.with_env(format!("{FILE_ENV_PREFIX}{index}"), path);
         }
-        let scrubber = Arc::new(Scrubber::from_values(
-            values.clone().chain(
-                values
-                    .filter(|value| value.contains('\n'))
-                    .flat_map(str::lines),
-            ),
+        let scrubber = Arc::new(Scrubber::for_lines(
+            values.map(|value| Zeroizing::new(value.to_owned())),
+            [lease.path().to_string_lossy().into_owned()],
         ));
         drop(resolved);
-        let private_path = lease.path().to_string_lossy().into_owned();
         let place = self.place.clone();
         #[cfg(windows)]
         let place = super::windows::powershell(place);
@@ -203,11 +200,6 @@ impl Tool for CredentialShell {
             cut: self.output.cut(),
             filter: Some(LineFilter::new(move |text| {
                 let text = line_scrubber.redact(text);
-                let text = if text.contains(&private_path) {
-                    text.replace(&private_path, "[redacted]")
-                } else {
-                    text
-                };
                 match &filter {
                     Some(filter) => filter.apply(&text),
                     None => text,

@@ -322,7 +322,9 @@ impl VaultStore {
             params![handle, serde_json::to_string(&metadata)?, Utc::now().to_rfc3339()],
         )?;
         write_fields(tx, &handle, kind, input.fields)?;
-        read(tx, &handle)
+        let saved = read(tx, &handle)?;
+        saved.validate_bot_entry()?;
+        Ok(saved)
     }
 
     /// Applies metadata changes and field mutations atomically.
@@ -344,6 +346,7 @@ impl VaultStore {
             )?;
             write_fields(&tx, &handle, metadata.kind, input.fields)?;
             let saved = read(&tx, &handle)?;
+            saved.validate_bot_entry()?;
             let expired = approvals::expire_stale(&tx, &db.pending_approvals)?;
             tx.commit()?;
             let changed = !expired.is_empty();
