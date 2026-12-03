@@ -7,7 +7,7 @@ export interface LocalAgentDaemon {
   baseUrl: string;
   autostart: boolean;
   paired: boolean;
-  ensure(initialize: boolean): Promise<{ attached: boolean } | null>;
+  ensure(initialize: boolean, retry?: true): Promise<{ attached: boolean; protocolVersion?: number } | null>;
   setAutostart(enabled: boolean): Promise<void>;
   pairingCode(): Promise<PairingRequest>;
   pair(baseUrl: string, code: string, localInstanceId?: string): Promise<void>;

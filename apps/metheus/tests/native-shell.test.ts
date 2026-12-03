@@ -25,6 +25,7 @@ function install(initial: Record<string, unknown> = {}, fetcher: (input: string 
   });
   const source = readFileSync(new URL("../src-tauri/src/shell.js", import.meta.url), "utf8");
   vm.runInContext(`(${source})(${JSON.stringify({
+    protocolVersion: 1, protocolVersionHeader: "x-metheus-protocol-version",
     connection: null, localDaemon: { baseUrl: "http://127.0.0.1:8765", autostart: false, paired: false },
     ...initial,
   })})`, context);
@@ -82,7 +83,7 @@ test("native attachment saves authenticated bytes and returns the Downloads coll
   }
   await expect(shell.attachments.save("/api/attachments/att_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "report.txt")).rejects.toThrow("paired Service");
   expect(requests).toEqual(paths.map(path => ({ url: `https://service.example${path}`,
-    options: { headers: { authorization: "Bearer private-token" }, redirect: "error", cache: "no-store" },
+    options: { headers: { authorization: "Bearer private-token", "x-metheus-protocol-version": "1" }, redirect: "error", cache: "no-store" },
   })));
   expect(calls.filter(call => call.command === "save_attachment").map(call => call.args)).toEqual(paths.map(() => ({
     filename: "report.txt", bytes: Array.from(new TextEncoder().encode("report bytes")),

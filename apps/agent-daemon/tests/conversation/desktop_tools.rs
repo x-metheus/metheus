@@ -1,3 +1,4 @@
+use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 
@@ -55,7 +56,13 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     let token = pair(&daemon, &client, "Mac mini").await;
     let other = pair(&daemon, &client, "Windows").await;
     let url = format!("{}/api/desktop-tools", daemon.url);
-    let connect = |token: &str| client.get(&url).bearer_auth(token).send();
+    let connect = |token: &str| {
+        client
+            .get(&url)
+            .bearer_auth(token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+            .send()
+    };
     assert_eq!(
         connect(SETTINGS_TOKEN).await.unwrap().status(),
         StatusCode::UNAUTHORIZED
@@ -73,6 +80,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
         client
             .post(format!("{}/bots/{bot}/messages", daemon.url))
             .bearer_auth(&other)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .json(&json!({"text": text}))
             .send()
     };
@@ -108,6 +116,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
         client
             .post(format!("{url}/{session}/{id}"))
             .bearer_auth(token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .json(&json!({"status":"denied"}))
             .send()
     };
@@ -154,6 +163,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
         client
             .post(&result_url)
             .bearer_auth(token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .json(&json!({"status":"completed", "output":[{"type":"text", "text":text}]}))
             .send()
     };
@@ -161,6 +171,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
         client
             .post(format!("{result_url}/authorize"))
             .bearer_auth(token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .send()
     };
     assert_eq!(
@@ -223,6 +234,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
         client
             .post(format!("{result_url}/authorize"))
             .bearer_auth(&token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .send()
             .await
             .unwrap()
@@ -233,6 +245,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
         client
             .post(result_url)
             .bearer_auth(&token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .json(
                 &json!({"status":"refused", "message":"Permission denied by the operating system."})
             )
@@ -261,6 +274,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
         client
             .post(format!("{pending}/authorize"))
             .bearer_auth(&token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .send()
             .await
             .unwrap()
@@ -317,7 +331,13 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
         daemon.url,
         disconnect.as_str().unwrap()
     );
-    let confirm = |token: &str| client.post(&retry_url).bearer_auth(token).send();
+    let confirm = |token: &str| {
+        client
+            .post(&retry_url)
+            .bearer_auth(token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+            .send()
+    };
     let offline = settings_json(confirm(&other).await.unwrap(), StatusCode::CONFLICT).await;
     assert_eq!(offline["code"], "retry_desktop_required");
     assert_eq!(
@@ -374,14 +394,19 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     let new_id = retried["id"].as_str().unwrap();
     let result_url = format!("{url}/{new_session}/{new_id}");
     let complete = || {
-        client.post(&result_url).bearer_auth(&token)
-        .json(&json!({"status":"completed", "output":[{"type":"text", "text":"desktop write fixture"}]})).send()
+        client
+            .post(&result_url)
+            .bearer_auth(&token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+            .json(&json!({"status":"completed", "output":[{"type":"text", "text":"desktop write fixture"}]}))
+            .send()
     };
     assert_eq!(complete().await.unwrap().status(), StatusCode::NOT_FOUND);
     let authorize = |session: &str, token: &str| {
         client
             .post(format!("{url}/{session}/{new_id}/authorize"))
             .bearer_auth(token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .send()
     };
     assert_eq!(
@@ -421,6 +446,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
         client
             .delete(format!("{url}/{sender_session}"))
             .bearer_auth(&other)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .send()
             .await
             .unwrap()
@@ -464,6 +490,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
                 pending["id"].as_str().unwrap()
             ))
             .bearer_auth(&token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .send()
             .await
             .unwrap()
@@ -489,7 +516,13 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
         daemon.url,
         revoked_call["id"].as_str().unwrap()
     );
-    let confirm_revoked = |token: &str| client.post(&retry_revoked).bearer_auth(token).send();
+    let confirm_revoked = |token: &str| {
+        client
+            .post(&retry_revoked)
+            .bearer_auth(token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+            .send()
+    };
     assert_eq!(
         confirm_revoked(&token).await.unwrap().status(),
         StatusCode::UNAUTHORIZED
@@ -537,6 +570,7 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
         client
             .get(format!("{url}?platform=macos"))
             .bearer_auth(&mac)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .send()
             .await
             .unwrap(),
@@ -546,6 +580,7 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
         client
             .get(format!("{url}?platform=windows"))
             .bearer_auth(&windows)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .send()
             .await
             .unwrap(),
@@ -557,6 +592,7 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
         client
             .post(format!("{}/bots/{bot}/messages", daemon.url))
             .bearer_auth(&windows)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .json(&json!({"text": text}))
             .send()
     };
@@ -654,6 +690,7 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
                 request["id"].as_str().unwrap()
             ))
             .bearer_auth(token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .json(&json!({"status":"denied"}))
             .send()
             .await
@@ -713,6 +750,7 @@ async fn mixed_requests_keep_desktop_and_workspace_operations_separate() {
             client
                 .post(format!("{}/bots/{bot}/messages", daemon.url))
                 .bearer_auth(&sender)
+                .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
                 .json(&json!({"text": text}))
                 .send()
                 .await
@@ -792,6 +830,7 @@ async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
         client
             .post(format!("{}/bots/{bot}/messages", daemon.url))
             .bearer_auth(&windows)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .json(&json!({"text": text}))
             .send()
     };
@@ -836,6 +875,7 @@ async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
         client
             .get(format!("{url}?platform={platform}"))
             .bearer_auth(token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .send()
     };
     let mut mac_peer = ReplyStream::new(connect(&mac, "macos").await.unwrap());
@@ -940,6 +980,7 @@ async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
             client
                 .post(&result_url)
                 .bearer_auth(target)
+                .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
                 .json(&json!({"status":"completed", "output":[{"type":"text", "text":text}]}))
                 .send()
         };
@@ -947,6 +988,7 @@ async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
             client
                 .post(format!("{result_url}/authorize"))
                 .bearer_auth(token)
+                .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
                 .send()
         };
         assert_eq!(

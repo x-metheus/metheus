@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::{Client, Method, Response, StatusCode};
 use rig_core::tool::{ToolErrorKind, ToolOutput};
 use rig_tools::Seen;
@@ -23,7 +24,7 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use self::executor::Name;
-use crate::agent_daemon::{http_client_builder, LocalDaemon};
+use crate::agent_daemon::{http_client_builder, supports_protocol, LocalDaemon};
 use crate::Connection;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -143,6 +144,11 @@ impl Peer {
             CHANNEL_PATH.into()
         };
         let (ready, events) = tokio::time::timeout(CONNECT_TIMEOUT, async {
+            if connection.local_instance_id.is_none()
+                && !supports_protocol(client, &connection.base_url).await
+            {
+                return Err(ConnectError::Unavailable);
+            }
             let response = send(client, local, connection, Method::GET, &path, None).await?;
             let status = response.status();
             if status == StatusCode::UNAUTHORIZED {
@@ -354,6 +360,7 @@ async fn send(
 
     let mut request = client
         .request(method, format!("{}{path}", connection.base_url))
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION.to_string())
         .bearer_auth(&connection.token);
     if let Some(result) = result {
         request = request.json(result);

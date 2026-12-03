@@ -1,4 +1,8 @@
 import { AttachmentSelectionError, maxMessageBytes, prepareAttachment, type AgentAttachment, type DraftAttachment } from "./agentAttachments.ts";
+import {
+  isProtocolVersion, nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, protocolMismatchCode,
+  protocolVersion, protocolVersionHeader, reportProtocolMismatch,
+} from "./daemonProtocol.ts";
 import { deviceRevoked } from "./pairing.ts";
 import { getShell } from "./shell.ts";
 
@@ -133,16 +137,25 @@ async function request(path: string, options: RequestInit = {}, daemon?: string)
   const service = getShell().service;
   const baseUrl = service.baseUrl();
   if (daemon !== undefined && baseUrl !== daemon) throw new Error("The daemon connection changed. Reopen Settings.");
+  const mismatch = protocolMismatch();
+  if (mismatch) throw mismatch;
   const token = service.deviceToken();
   const headers = new Headers(options.headers);
-  if (token) headers.set("Authorization", `Bearer ${token}`);
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+    headers.set(protocolVersionHeader, String(protocolVersion));
+  }
   if (options.body) headers.set("Content-Type", "application/json");
   const response = await fetch(`${baseUrl}${path}`, { ...options, headers, redirect: "error", cache: "no-store" });
   if (response.ok) return response;
   if (response.status === 401 && (daemon === undefined || (service.baseUrl() === baseUrl && service.deviceToken() === token))) {
     deviceRevoked();
   }
-  const problem: { code?: string; message?: string } | undefined = await response.json().catch(() => undefined);
+  const problem: { code?: string; message?: string; protocolVersion?: unknown } | undefined = await response.json().catch(() => undefined);
+  if (response.status === 409 && problem?.code === protocolMismatchCode && isProtocolVersion(problem.protocolVersion)
+    && !options.signal?.aborted && service.baseUrl() === baseUrl && service.deviceToken() === token) {
+    throw reportProtocolMismatch(baseUrl, problem.protocolVersion);
+  }
   throw new DaemonError(response.status, problem?.message ?? `Agent Daemon request failed (${response.status}).`, problem?.code);
 }
 
@@ -201,9 +214,20 @@ export const agentDaemon = {
     });
   },
   attachment: (botId: string, id: string, signal: AbortSignal) => request(attachmentPath(botId, id), { signal }),
-  saveAttachment(botId: string, id: string, filename: string) {
+  async saveAttachment(botId: string, id: string, filename: string) {
+    const mismatch = protocolMismatch();
+    if (mismatch) throw mismatch;
     const shell = getShell();
-    return shell.attachments.save(`${shell.service.baseUrl()}${attachmentPath(botId, id)}`, filename);
+    const baseUrl = shell.service.baseUrl();
+    const token = shell.service.deviceToken();
+    try {
+      return await shell.attachments.save(`${baseUrl}${attachmentPath(botId, id)}`, filename);
+    } catch (error) {
+      if (shell.service.baseUrl() === baseUrl && shell.service.deviceToken() === token) {
+        throw nativeProtocolMismatch(error, baseUrl) ?? error;
+      }
+      throw error;
+    }
   },
   async retry(id: string, messageId: number) { await request(`${botPath(id)}/work/${messageId}/retry`, { method: "POST" }); },
   async retryTool(id: string, call: string) {
@@ -278,9 +302,11 @@ export async function followConversation(
   connected: () => void,
   received: (frame: ConversationFrame) => void,
 ): Promise<void> {
+  const baseUrl = getShell().service.baseUrl();
+  await probeDaemonProtocol(baseUrl, signal);
   const response = await request(`${botPath(botId)}/events`, {
     headers: { "Last-Event-ID": cursor }, signal,
-  });
+  }, baseUrl);
   await readConversationEvents(response, cursor, received, { connected });
 }
 
@@ -290,6 +316,7 @@ export async function followMessageHistory(
   signal: AbortSignal,
   received: (frame: MessageHistoryFrame) => void,
 ): Promise<void> {
+  await probeDaemonProtocol(baseUrl, signal);
   const response = await request("/conversations/events", {
     headers: { "Last-Event-ID": cursor }, signal,
   }, baseUrl);

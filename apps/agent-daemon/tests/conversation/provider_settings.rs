@@ -14,6 +14,7 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::{Client, Method, RequestBuilder};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -199,6 +200,7 @@ fn request(client: &Client, daemon: &Daemon, method: Method, path: &str) -> Requ
 async fn status(client: &Client, daemon: &Daemon, key: &str) -> Value {
     let response = request(client, daemon, Method::GET, "")
         .bearer_auth(key)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
         .send()
         .await
         .unwrap();
@@ -297,7 +299,10 @@ async fn saves_and_switches_custom_providers_across_restart_and_turns() {
         "settings_unauthorized"
     );
     upstream.assert_no_discovery();
-    let (response, ()) = tokio::join!(discovery.bearer_auth(device_token).send(), async {
+    let discovery = discovery
+        .bearer_auth(device_token)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION);
+    let (response, ()) = tokio::join!(discovery.send(), async {
         upstream
             .list("first", Some(OPENAI_KEY))
             .await
@@ -321,6 +326,7 @@ async fn saves_and_switches_custom_providers_across_restart_and_turns() {
     first["model"] = json!(MODEL);
     let save = request(&client, &daemon, Method::POST, "")
         .bearer_auth(device_token)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
         .json(&first);
     let (response, ()) = tokio::join!(save.send(), async {
         upstream
@@ -498,6 +504,7 @@ async fn saves_and_switches_custom_providers_across_restart_and_turns() {
     let reuse = json!({"id": first_id, "baseUrl": first_base, "authentication": "apiKey"});
     let discovery = request(&client, &daemon, Method::POST, "/models")
         .bearer_auth(device_token)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
         .json(&reuse);
     let (response, ()) = tokio::join!(discovery.try_clone().unwrap().send(), async {
         upstream
@@ -523,6 +530,7 @@ async fn saves_and_switches_custom_providers_across_restart_and_turns() {
     assert_eq!(revoked.status(), StatusCode::NO_CONTENT);
     let denied_save = request(&client, &daemon, Method::POST, "")
         .bearer_auth(device_token)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
         .json(&first);
     assert_eq!(
         denied_save.send().await.unwrap().status(),
@@ -742,6 +750,7 @@ async fn validates_edits_against_the_exact_connection_and_preserves_committed_se
 
     let discovery = request(&client, &daemon, Method::POST, "/models")
         .bearer_auth(device_token)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
         .json(&json!({"id": id, "baseUrl": base, "authentication": "apiKey"}));
     let (response, ()) = tokio::join!(discovery.try_clone().unwrap().send(), async {
         upstream.list("first", Some(OPENAI_KEY)).await.reply(&[]);
@@ -827,6 +836,7 @@ async fn validates_edits_against_the_exact_connection_and_preserves_committed_se
 
     let stale_request = request(&client, &daemon, Method::PUT, &format!("/{id}"))
         .bearer_auth(device_token)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
         .json(&lost);
     let stale = tokio::spawn(stale_request.try_clone().unwrap().send());
     let pending = upstream.list("first", Some(OPENAI_KEY)).await;
@@ -852,6 +862,7 @@ async fn validates_edits_against_the_exact_connection_and_preserves_committed_se
             &format!("/{id}?confirmSwitch=true")
         )
         .bearer_auth(device_token)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
         .json(&lost)
         .send(),
         async {

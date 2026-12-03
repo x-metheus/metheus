@@ -18,6 +18,7 @@ import {
   type SharedMessage,
   type ToolProgress,
 } from "./agentDaemon.ts";
+import { ProtocolMismatch } from "./daemonProtocol.ts";
 
 export type ConversationConnection = "connecting" | "connected" | "offline";
 export type TraceStatus = "running" | "error" | "pending" | undefined;
@@ -309,7 +310,7 @@ export function useConversationSession(
           );
         } catch (error) {
           if (signal.aborted) return;
-          if (error instanceof DaemonError && error.status === 401) return;
+          if (error instanceof ProtocolMismatch || (error instanceof DaemonError && error.status === 401)) return;
           if (error instanceof DaemonError && error.status === 404) {
             onMissing(botId);
             return;

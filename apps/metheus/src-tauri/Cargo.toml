@@ -29,13 +29,13 @@ rig-tools = "=0.47.1"
 metheus-logging.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rustls-native-certs = "0.8"
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "sync", "time"] }
 tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 metheus-daemon-instance = { workspace = true, features = ["test-util"] }
-tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "=3.6.3", features = ["sync-secret-service", "crypto-rust", "vendored"] }

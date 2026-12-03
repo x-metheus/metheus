@@ -7,6 +7,7 @@ use axum::http::header::{HOST, LOCATION, WWW_AUTHENTICATE};
 use axum::routing::get;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::{Method, Url};
 use ring::digest::{SHA256, digest};
 use uuid::Uuid;
@@ -400,7 +401,8 @@ impl Settings<'_> {
         let request = self
             .client
             .request(method, format!("{}/settings/mcp{tail}", self.daemon.url))
-            .bearer_auth(self.token);
+            .bearer_auth(self.token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION);
         let request = match body {
             Some(body) => request.json(&body),
             None => request,
@@ -540,6 +542,7 @@ async fn new_message(settings: &Settings<'_>, bot: &str) -> ReplyStream {
         .client
         .post(format!("{}/bots/{bot}/messages", settings.daemon.url))
         .bearer_auth(settings.token)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
         .json(&json!({"text":"How many bolts are in Warehouse A?"}))
         .send()
         .await
@@ -662,6 +665,7 @@ async fn loopback_grant_survives_restart_and_drives_a_conversation() {
             pending["id"].as_str().unwrap()
         ))
         .bearer_auth(&desktop)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
         .json(&json!({"decision":"approve"}))
         .send()
         .await

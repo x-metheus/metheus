@@ -1,4 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
 import { followMessageHistory, type AgentBot, type AgentMessage, type DeviceNotification, type ToolProgress } from "../src/lib/agentDaemon.ts";
 import { syncConversations } from "../src/lib/conversationSync.ts";
 import {
@@ -11,6 +15,7 @@ import {
   selectOrderedMessages,
   type ConversationFeed,
 } from "../src/lib/conversationSession.ts";
+import { clearProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
 import type { Shell } from "../src/lib/shell.ts";
 
 const bot: AgentBot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
@@ -79,13 +84,14 @@ test("startup and reconnect replay from the last processed message before live d
     service: { baseUrl: () => baseUrl, deviceToken: () => "fixture-pairing" },
   } as Shell;
   const fetcher = spyOn(globalThis, "fetch");
-  fetcher.mockResolvedValue(sse(""))
-    .mockResolvedValueOnce(sse(alert("100", "background_result") + event(bot.id, user) + marker + liveAlert))
-    .mockResolvedValueOnce(sse(
-      event(bot.id, user) + event(bot.id, reply) + alert("121", "actionable_failure")
-      + marker + liveAlert + alert("121", "actionable_failure")
-      + alert("122", "background_result") + event("another-bot", report),
-    ));
+  let streams = 0;
+  fetcher.mockImplementation((async (url: string | URL | Request) => String(url).endsWith("/health")
+    ? Response.json({ protocolVersion: 1 })
+    : sse(++streams === 1
+      ? alert("100", "background_result") + event(bot.id, user) + marker + liveAlert
+      : event(bot.id, user) + event(bot.id, reply) + alert("121", "actionable_failure")
+        + marker + liveAlert + alert("121", "actionable_failure")
+        + alert("122", "background_result") + event("another-bot", report))) as typeof fetch);
   const deliveries: [id: string, phase: string][] = [];
   const notifications: DeviceNotification[] = [];
 
@@ -104,10 +110,12 @@ test("startup and reconnect replay from the last processed message before live d
     );
     expect(fetcher.mock.calls.map(([url, options]) => {
       const headers = new Headers(options?.headers);
-      return [url, headers.get("Authorization"), headers.get("Last-Event-ID")];
+      return [url, headers.get("Authorization"), headers.get("Last-Event-ID"), headers.get("x-metheus-protocol-version")];
     })).toEqual([
-      [`${baseUrl}/conversations/events`, "Bearer fixture-pairing", "0"],
-      [`${baseUrl}/conversations/events`, "Bearer fixture-pairing", "5"],
+      [`${baseUrl}/health`, null, null, null],
+      [`${baseUrl}/conversations/events`, "Bearer fixture-pairing", "0", "1"],
+      [`${baseUrl}/health`, null, null, null],
+      [`${baseUrl}/conversations/events`, "Bearer fixture-pairing", "5", "1"],
     ]);
     expect(deliveries).toEqual([["5", "replay"], ["9", "replay"], ["12", "live"]]);
     expect(notifications).toEqual([
@@ -115,6 +123,47 @@ test("startup and reconnect replay from the last processed message before live d
       { sequence: "122", botName: "Another Bot", kind: "background_result" },
     ]);
   } finally {
+    fetcher.mockRestore();
+    globalThis.__METHEUS_SHELL__ = originalShell;
+  }
+});
+
+test.each([
+  { name: "version-0 remote at startup", local: false, reconnect: false, health: {}, version: 0, guidance: "on the host" },
+  { name: "version-0 local at startup", local: true, reconnect: false, health: {}, version: 0, guidance: "Stop the running Agent Daemon" },
+  { name: "newer daemon on reconnect", local: false, reconnect: true, health: { protocolVersion: 2 }, version: 2, guidance: "Check for updates" },
+])("$name blocks the desktop", async ({ local, reconnect, health, version, guidance }) => {
+  const baseUrl = local ? "http://127.0.0.1:8765" : "https://daemon.example";
+  const daemon = { baseUrl: "http://127.0.0.1:8765", paired: local, autostart: true } as Shell["agentDaemon"];
+  const originalShell = globalThis.__METHEUS_SHELL__;
+  globalThis.__METHEUS_SHELL__ = { service: { baseUrl: () => baseUrl, deviceToken: () => "fixture-pairing" } } as Shell;
+  const fetcher = spyOn(globalThis, "fetch");
+  if (reconnect) {
+    fetcher.mockResolvedValueOnce(Response.json({ protocolVersion: 1 }))
+      .mockResolvedValueOnce(new Response("", { headers: { "content-type": "text/event-stream" } }));
+  }
+  fetcher.mockImplementation((async (url: string | URL | Request) => {
+    if (String(url) !== `${baseUrl}/health`) throw new Error("An incompatible daemon must not receive an authenticated request");
+    return Response.json(health);
+  }) as typeof fetch);
+  try {
+    await syncConversations(
+      (cursor, signal, receive) => followMessageHistory(baseUrl, cursor, signal, receive),
+      AbortSignal.timeout(1000),
+      { receive: () => {}, reconnectDelayMs: 0 },
+    );
+    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() },
+      createElement(AgentDesktop, { daemon, paired: true, baseUrl })));
+    expect(html).toContain(guidance);
+    expect(html).toContain(`>Protocol ${version}<`);
+    expect(html).not.toContain("New Bot");
+    expect(html).not.toContain("Connect to an Agent Daemon");
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(reconnect
+      ? [`${baseUrl}/health`, `${baseUrl}/conversations/events`, `${baseUrl}/health`]
+      : [`${baseUrl}/health`]);
+  } finally {
+    const mismatch = protocolMismatch();
+    if (mismatch) clearProtocolMismatch(mismatch);
     fetcher.mockRestore();
     globalThis.__METHEUS_SHELL__ = originalShell;
   }

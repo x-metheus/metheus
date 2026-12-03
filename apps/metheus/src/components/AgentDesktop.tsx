@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BotIcon, CircleAlertIcon, ClockIcon, EllipsisIcon, MessageSquareIcon, PencilIcon, PlusIcon, RefreshCwIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -15,10 +15,14 @@ import { Switch } from "@/components/ui/switch";
 import { agentDaemon, followMessageHistory, type AgentBot, type BotUpdate } from "../lib/agentDaemon.ts";
 import { conversationFeed, receiveSharedMessage, type ConversationFeed } from "../lib/conversationSession.ts";
 import { syncConversations } from "../lib/conversationSync.ts";
+import {
+  clearProtocolMismatch, probeDaemonProtocol, ProtocolMismatch, protocolMismatch, protocolVersion, subscribeProtocolMismatch,
+} from "../lib/daemonProtocol.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
 import { getShell, type LocalAgentDaemon } from "../lib/shell.ts";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
+import { ProtocolUpgrade } from "./ProtocolUpgrade.tsx";
 import { ScheduledTasks, scheduledTasksKey } from "./ScheduledTasks.tsx";
 import { SettingsDialog, useSettingsDialog } from "./settings/Settings.tsx";
 
@@ -28,6 +32,47 @@ export function AgentDesktop({ daemon, paired, baseUrl }: {
   baseUrl: string;
 }) {
   const local = useLocalDaemon(daemon, paired);
+  const mismatch = useSyncExternalStore(subscribeProtocolMismatch, protocolMismatch, protocolMismatch);
+  const localMismatch = mismatch?.baseUrl === daemon.baseUrl;
+  const { check, checking } = local;
+  const compatibility = useQuery({
+    queryKey: ["daemon-protocol", baseUrl],
+    queryFn: ({ signal }) => probeDaemonProtocol(baseUrl, signal),
+    enabled: paired && !daemon.paired && !mismatch,
+    retry: (attempt, error) => attempt === 0 && !(error instanceof ProtocolMismatch),
+  });
+
+  useEffect(() => {
+    if (!mismatch || !localMismatch || mismatch.daemonVersion >= protocolVersion || checking) return;
+    const timer = setTimeout(() => void check(!paired, true), 2000);
+    return () => clearTimeout(timer);
+  }, [check, checking, localMismatch, mismatch, paired]);
+
+  if (mismatch) return <ProtocolUpgrade key={mismatch.baseUrl} mismatch={mismatch} local={localMismatch}
+    checking={localMismatch && checking} localError={localMismatch ? local.error : ""} retry={async () => {
+      if (localMismatch) {
+        await check(!paired, true);
+      } else {
+        try {
+          await probeDaemonProtocol(mismatch.baseUrl);
+          clearProtocolMismatch(mismatch);
+        } catch (error) {
+          if (!(error instanceof ProtocolMismatch)) throw error;
+        }
+      }
+    }} />;
+
+  if (paired && (daemon.paired ? checking && !local.attached : !compatibility.data)) {
+    return <main className="grid min-h-dvh place-items-center p-4">
+      {compatibility.isError && !compatibility.isFetching
+        ? <div className="flex flex-col items-center gap-3">
+          <p role="alert">Could not check the Agent Daemon connection.</p>
+          <Button variant="outline" onClick={() => void compatibility.refetch()}>Try again</Button>
+        </div>
+        : <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> Checking the Agent Daemon…</p>}
+    </main>;
+  }
+
   return paired && (!daemon.paired || local.attached)
     ? <AgentWorkspace key={baseUrl} baseUrl={baseUrl} local={local} />
     : <AddService local={local} />;

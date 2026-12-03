@@ -1,4 +1,5 @@
 import { DaemonError, type DeviceNotification, type MessageHistoryFrame } from "./agentDaemon.ts";
+import { ProtocolMismatch } from "./daemonProtocol.ts";
 
 type MessageDelivery = Extract<MessageHistoryFrame, { event: "message" }> & {
   phase: "replay" | "live";
@@ -40,7 +41,7 @@ export async function syncConversations(
         }
       });
     } catch (error) {
-      if (error instanceof DaemonError && error.status === 401) return;
+      if (error instanceof ProtocolMismatch || (error instanceof DaemonError && error.status === 401)) return;
     }
     if (signal.aborted) return;
     const { promise, resolve } = Promise.withResolvers<void>();

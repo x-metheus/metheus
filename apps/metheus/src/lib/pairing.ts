@@ -1,3 +1,4 @@
+import { nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch } from "./daemonProtocol.ts";
 import { getShell, type PairingRequest } from "./shell.ts";
 import { serviceFetch } from "./serviceFetch.ts";
 
@@ -32,7 +33,7 @@ function publish(next: ConnectionState): void {
 }
 
 export async function pairService({ serviceUrl, code, localInstanceId }: PairingRequest): Promise<void> {
-  if (connectionState().pending) return;
+  if (connectionState().pending || protocolMismatch()) return;
   publish({ paired: false, pending: true, serviceUrl });
   try {
     const startupError = getShell().service.status().error;
@@ -46,6 +47,7 @@ export async function pairService({ serviceUrl, code, localInstanceId }: Pairing
       await getShell().agentDaemon.pair(address.origin, code.trim(), localInstanceId);
       return;
     }
+    await probeDaemonProtocol(address.origin);
     const response = await serviceFetch(`${address.origin}/api/pairing/exchange`, {
       method: "POST",
       redirect: "error",
@@ -64,6 +66,7 @@ export async function pairService({ serviceUrl, code, localInstanceId }: Pairing
     });
     publish({ paired: true, pending: false, serviceUrl: address.origin });
   } catch (error) {
+    nativeProtocolMismatch(error);
     const message = error instanceof Error ? error.message : typeof error === "string" ? error : "Pairing failed.";
     publish({ paired: false, pending: false, serviceUrl, message });
   }

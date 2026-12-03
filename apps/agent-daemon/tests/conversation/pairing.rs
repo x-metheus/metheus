@@ -1,9 +1,11 @@
+use metheus_daemon_instance::{Health, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
+use reqwest::{Method, StatusCode, header};
+use serde_json::{Value, json};
+
 use super::{
     BOOTSTRAP_KEY, Daemon, MODEL, Provider, ReplyStream, SETTINGS_TOKEN, http_client,
-    provision_settings, settings_command,
+    provision_settings, settings_command, settings_json, unauthenticated_client,
 };
-use reqwest::StatusCode;
-use serde_json::{Value, json};
 
 #[tokio::test]
 async fn device_access_survives_restart_and_revocation_closes_both_streams() {
@@ -19,7 +21,8 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
         command
     };
     let daemon = Daemon::launch(start()).await;
-    let health: Value = super::unauthenticated_client()
+    let anonymous = unauthenticated_client();
+    let health: Value = anonymous
         .get(format!("{}/health", daemon.url))
         .send()
         .await
@@ -32,13 +35,38 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
     let instance_id: uuid::Uuid = serde_json::from_value(health["instanceId"].clone()).unwrap();
     assert_eq!(
         health,
-        json!({"service": "metheus-agent-daemon", "instanceId": instance_id})
+        json!({"service": "metheus-agent-daemon", "instanceId": instance_id, "protocolVersion": 1})
     );
+    let pre_negotiation: Health = serde_json::from_value(json!({
+        "service": "metheus-agent-daemon",
+        "instanceId": instance_id,
+    }))
+    .unwrap();
+    assert_eq!(pre_negotiation.protocol_version, 0);
     let client = http_client();
     let bots = format!("{}/bots", daemon.url);
     assert_eq!(
-        super::unauthenticated_client().get(&bots).send().await.unwrap().status(),
+        anonymous.get(&bots).send().await.unwrap().status(),
         StatusCode::UNAUTHORIZED
+    );
+    let preflight = anonymous
+        .request(Method::OPTIONS, &bots)
+        .header(header::ORIGIN, "http://tauri.localhost")
+        .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
+        .header(
+            header::ACCESS_CONTROL_REQUEST_HEADERS,
+            PROTOCOL_VERSION_HEADER,
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(preflight.status(), StatusCode::NO_CONTENT);
+    assert!(
+        preflight.headers()[header::ACCESS_CONTROL_ALLOW_HEADERS]
+            .to_str()
+            .unwrap()
+            .split(',')
+            .any(|name| name.trim() == PROTOCOL_VERSION_HEADER)
     );
     let code: Value = client
         .post(format!("{}/api/pairing/codes", daemon.url))
@@ -53,7 +81,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
         .await
         .unwrap();
     let exchange = || {
-        client
+        anonymous
             .post(format!("{}/api/pairing/exchange", daemon.url))
             .json(&json!({"code":code["code"]}))
             .send()
@@ -72,6 +100,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
     let created: Value = client
         .post(&bots)
         .bearer_auth(token)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
         .json(&json!({"name":"Fixture Bot"}))
         .send()
         .await
@@ -86,6 +115,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
         client
             .get(format!("{}/api/devices/paired", daemon.url))
             .bearer_auth(token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .send()
             .await
             .unwrap()
@@ -97,9 +127,29 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
     let daemon = Daemon::launch(start()).await;
     let bots = format!("{}/bots", daemon.url);
     let url = format!("{bots}/{bot}");
+    let settings = format!("{}/settings", daemon.url);
+    let events = format!("{url}/events");
+    let desktop = format!("{}/api/desktop-tools", daemon.url);
+    for (endpoint, version) in [
+        (&bots, None),
+        (&settings, Some("invalid")),
+        (&events, Some("0")),
+        (&desktop, None),
+    ] {
+        let request = client.get(endpoint).bearer_auth(token);
+        let request = match version {
+            Some(version) => request.header(PROTOCOL_VERSION_HEADER, version),
+            None => request,
+        };
+        let response = request.send().await.unwrap();
+        let error = settings_json(response, StatusCode::CONFLICT).await;
+        assert_eq!(error["code"], "protocol_version_mismatch", "{endpoint}");
+        assert_eq!(error["protocolVersion"], 1, "{endpoint}");
+    }
     let list: Value = client
         .get(&bots)
         .bearer_auth(token)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
         .send()
         .await
         .unwrap()
@@ -109,11 +159,11 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
         .await
         .unwrap();
     assert_eq!(list, json!([created]));
-    let settings = format!("{}/settings", daemon.url);
     assert_eq!(
         client
             .get(&settings)
             .bearer_auth(token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .send()
             .await
             .unwrap()
@@ -122,8 +172,9 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
     );
     let mut conversation = ReplyStream::new(
         client
-            .get(format!("{url}/events"))
+            .get(&events)
             .bearer_auth(token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .send()
             .await
             .unwrap(),
@@ -132,6 +183,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
         client
             .post(format!("{url}/messages"))
             .bearer_auth(token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .json(&json!({"text":"Name the reference swatch."}))
             .send()
             .await
@@ -156,11 +208,12 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
     );
     assert!(reply.next().await.is_none());
     assert!(conversation.next().await.is_none());
-    for endpoint in [&url, &settings, &format!("{url}/events")] {
+    for endpoint in [&url, &settings, &events] {
         assert_eq!(
             client
                 .get(endpoint)
                 .bearer_auth(token)
+                .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
                 .send()
                 .await
                 .unwrap()
@@ -170,7 +223,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
     }
     let mut operator = ReplyStream::new(
         client
-            .get(format!("{url}/events"))
+            .get(&events)
             .bearer_auth(SETTINGS_TOKEN)
             .header("Last-Event-ID", cursor)
             .send()

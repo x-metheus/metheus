@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
 
@@ -170,6 +171,7 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
             client
                 .get(format!("{url}/events"))
                 .bearer_auth(token)
+                .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
                 .send()
         };
         let mut events = ReplyStream::new(follow(&sender).await.unwrap());
@@ -177,6 +179,7 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
             client
                 .post(format!("{url}/messages"))
                 .bearer_auth(&sender)
+                .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
                 .json(&json!({"text": REQUEST}))
                 .send()
                 .await
@@ -241,7 +244,9 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
                     .post(format!("{}/bots/{bot}/approvals/{approval_id}", daemon.url))
                     .json(&json!({"decision": "approve"}));
                 match token {
-                    Some(token) => request.bearer_auth(token),
+                    Some(token) => request
+                        .bearer_auth(token)
+                        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION),
                     None => request,
                 }
                 .send()

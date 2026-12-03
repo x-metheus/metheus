@@ -10,7 +10,7 @@ mod notifications;
 #[cfg(target_os = "linux")]
 use gio::prelude::*;
 use agent_daemon::LocalDaemon;
-use metheus_daemon_instance::DaemonHome;
+use metheus_daemon_instance::{DaemonHome, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
@@ -141,10 +141,10 @@ async fn pair_local_connection(
     base_url: String,
     code: String,
     local_instance_id: Option<uuid::Uuid>,
-) -> Result<(), String> {
+) -> Result<(), agent_daemon::LocalPairingError> {
     let connection = daemon.exchange_pairing_code(&base_url, &code, local_instance_id).await?;
     save_connection(&app, &state, connection).map_err(|error| {
-        format!("The code was used, but this device could not store its token. {error} Ask the Service Host for a new code.")
+        format!("The code was used, but this device could not store its token. {error} Ask the Service Host for a new code.").into()
     })
 }
 
@@ -393,7 +393,7 @@ fn main() {
         connection.local_instance_id.map(|id| (id, connection.base_url.clone()))
     });
     let mut policy = context.config().app.security.csp.clone().expect("CSP configured").to_string();
-    let network = origin.as_deref().unwrap_or("https://*:*/api/pairing/exchange");
+    let network = origin.as_deref().unwrap_or("https://*:*/health https://*:*/api/pairing/exchange");
     policy = policy.replace("connect-src 'self' ipc: http://ipc.localhost", &format!("connect-src 'self' ipc: http://ipc.localhost {network}"));
     if let Some(origin) = &origin { policy = policy.replace("img-src 'self' data: blob:", &format!("img-src 'self' data: blob: {origin}")); }
     context.config_mut().app.security.csp = Some(tauri::utils::config::Csp::Policy(policy));
@@ -458,7 +458,11 @@ fn main() {
                 std::fs::read_to_string(app.path().app_config_dir()?.join("revoked-agent-daemon")).ok()
                     .and_then(|origin| service_origin(&origin).ok()).map(|url| url.origin().ascii_serialization())
             } else { None };
-            let initial = serde_json::json!({ "connection": connection, "pairing": incoming, "error": error, "revoked": revoked, "localDaemon": local });
+            let initial = serde_json::json!({
+                "connection": connection, "pairing": incoming, "error": error, "revoked": revoked,
+                "localDaemon": local, "protocolVersion": PROTOCOL_VERSION,
+                "protocolVersionHeader": PROTOCOL_VERSION_HEADER,
+            });
             let script = format!("({})({});", include_str!("shell.js"), initial);
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(app.package_info().name.as_str()).inner_size(1200.0, 800.0).min_inner_size(480.0, 480.0)

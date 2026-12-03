@@ -44,20 +44,24 @@ impl Fixture {
     }
 }
 
-async fn request(socket: &mut BufReader<TcpStream>) -> Option<(String, bool)> {
+async fn request(socket: &mut BufReader<TcpStream>) -> Option<(String, bool, Option<String>)> {
     let mut line = String::new();
     if socket.read_line(&mut line).await.unwrap() == 0 {
         return None;
     }
     let request_line = std::mem::take(&mut line);
     let mut bearer = false;
+    let mut protocol_version = None;
     loop {
         assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
         if line == "\r\n" {
-            return Some((request_line, bearer));
+            return Some((request_line, bearer, protocol_version));
         }
-        if let Some((name, _)) = line.split_once(':') {
+        if let Some((name, value)) = line.split_once(':') {
             bearer |= name.eq_ignore_ascii_case("authorization");
+            if name.eq_ignore_ascii_case(PROTOCOL_VERSION_HEADER) {
+                protocol_version = Some(value.trim().to_owned());
+            }
         }
         line.clear();
     }
@@ -78,10 +82,11 @@ async fn reply(socket: &mut BufReader<TcpStream>, status: &str, body: &str) {
 
 async fn report_health(listener: &TcpListener, id: Uuid) {
     let mut socket = BufReader::new(listener.accept().await.unwrap().0);
-    let (line, bearer) = request(&mut socket).await.unwrap();
+    let (line, bearer, version) = request(&mut socket).await.unwrap();
     assert_eq!(line.trim_end(), "GET /health HTTP/1.1");
     assert!(!bearer, "the health request carried authorization");
-    let body = serde_json::json!({"service": SERVICE, "instanceId": id});
+    assert_eq!(version, None, "the health request carried a protocol version");
+    let body = serde_json::json!({"service": SERVICE, "instanceId": id, "protocolVersion": PROTOCOL_VERSION});
     reply(&mut socket, "200 OK", &body.to_string()).await;
 }
 
@@ -103,9 +108,10 @@ async fn open_channel(
         async {
             report_health(listener, fixture.instance_id).await;
             let mut socket = BufReader::new(listener.accept().await.unwrap().0);
-            let (line, bearer) = request(&mut socket).await.unwrap();
+            let (line, bearer, version) = request(&mut socket).await.unwrap();
             assert!(line.starts_with("GET /api/desktop-tools"));
             assert!(bearer, "the matching listener should receive authorization");
+            assert_eq!(version.as_deref(), Some("1"));
             let id = fixture.instance_id;
             socket
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
@@ -192,12 +198,13 @@ async fn local_submissions_never_send_a_bearer_to_a_replacement_with_the_wrong_i
 async fn accept_update(listener: &TcpListener, id: Uuid, expected: &str, body: &[u8]) {
     report_health(listener, id).await;
     let mut socket = BufReader::new(listener.accept().await.unwrap().0);
-    let (line, bearer) = request(&mut socket).await.unwrap();
+    let (line, bearer, version) = request(&mut socket).await.unwrap();
     assert_eq!(line.trim_end(), expected);
     assert!(
         bearer,
         "the authentic listener should receive authorization"
     );
+    assert_eq!(version.as_deref(), Some("1"));
     let mut payload = vec![0; body.len()];
     socket.read_exact(&mut payload).await.unwrap();
     assert_eq!(payload, body);
@@ -272,12 +279,13 @@ async fn manually_paired_selected_instance_opens_its_desktop_channel() {
             async {
                 report_health(&listener, fixture.instance_id).await;
                 let mut socket = BufReader::new(listener.accept().await.unwrap().0);
-                let (line, bearer) = request(&mut socket).await.unwrap();
+                let (line, bearer, version) = request(&mut socket).await.unwrap();
                 assert_eq!(line.trim_end(), "POST /api/pairing/exchange HTTP/1.1");
                 assert!(
                     !bearer,
                     "pairing exchange should only send the single-use code"
                 );
+                assert_eq!(version, None, "pairing bootstrap carried a protocol version");
                 const EXPECTED: &[u8] = br#"{"code":"fixture-code"}"#;
                 let mut body = [0; EXPECTED.len()];
                 socket.read_exact(&mut body).await.unwrap();
@@ -332,7 +340,7 @@ async fn manual_pairing_requires_the_selected_local_origin() {
             .local
             .exchange_pairing_code(&origin, "fixture-code", None)
             .await;
-        let Err(error) = pairing else {
+        let Err(crate::agent_daemon::LocalPairingError::Message(error)) = pairing else {
             panic!("unrelated origin accepted: {origin}")
         };
         assert!(error.contains("~/.metheus/config.toml"));

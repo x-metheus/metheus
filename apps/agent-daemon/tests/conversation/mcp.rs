@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use axum::body::Body;
 use axum::response::Response;
+use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::Method;
 
 use super::host_tools::{approval, latest_result, pair, review, set_permissions, tool};
@@ -197,6 +198,7 @@ async fn send_text(daemon: &Daemon, bot: &str, token: &str, text: &str) -> Reply
         http_client()
             .post(format!("{}/bots/{bot}/messages", daemon.url))
             .bearer_auth(token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .json(&json!({"text":text}))
             .send()
             .await
@@ -209,6 +211,7 @@ async fn answer(daemon: &Daemon, bot: &str, event: &Value, token: &str) -> Statu
     http_client()
         .post(format!("{}/bots/{bot}/approvals/{id}", daemon.url))
         .bearer_auth(token)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
         .json(&json!({"decision":"approve"}))
         .send()
         .await
@@ -571,6 +574,7 @@ async fn mcp_permissions_approval_binding_and_unknown_retry() {
                 bot_id(&bot)
             ))
             .bearer_auth(&peer)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .send()
     };
     replaced["permission"] = json!("blocked");
@@ -658,6 +662,7 @@ async fn mcp_revocation_and_replacement_prevent_dispatch_of_saved_work() {
     let response = client
         .post(format!("{}/bots/{id}/tools/{attempt}/retry", daemon.url))
         .bearer_auth(&peer)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
         .send()
         .await
         .unwrap();
