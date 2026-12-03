@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 
 use reqwest::Client;
@@ -10,21 +11,21 @@ use uuid::Uuid;
 
 use super::{
     BOOTSTRAP_KEY, CHAT_PATH, DEADLINE, Daemon, MODEL, ObserverReplies, Provider, ProviderCall,
-    ReplyStream, bot_id, chat_reply, http_client, put_settings, recall_status, transcript,
+    ReplyStream, bot_id, chat_reply, daemon_home, http_client, put_settings, recall_status,
+    transcript,
 };
 
 const CATALOG_ID: &str = "BUD-917-X";
+// The unknown-model fallback gives the pressure fixtures an 8K context window.
+const SMALL_MODEL: &str = "scripted-model";
 
 #[tokio::test]
 async fn an_oversized_active_turn_fails_before_dispatch() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let daemon = Daemon::start(
-        &directory.path().join("daemon/.metheus/metheus.sqlite3"),
-        &provider,
-    )
-    .await;
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
+    let daemon = Daemon::launch(memory_command(&db, &provider, SMALL_MODEL)).await;
     let bot = daemon.create(&client).await;
     let input = "active context ".repeat(2_000).trim_end().to_owned();
     let bot = bot_id(&bot);
@@ -41,7 +42,7 @@ async fn an_oversized_active_turn_fails_before_dispatch() {
         call = provider.next() => call,
         error = follow_up.expect("error") => panic!("independent input was refused: {error}"),
     };
-    chat.assert_messages(&[("user", "Hello")]);
+    chat.assert_model_messages(SMALL_MODEL, &[("user", "Hello")]);
     chat_reply(chat, &mut follow_up, "Hi").await;
     put_settings(
         &client,
@@ -80,10 +81,10 @@ fn system_prompt(call: &ProviderCall) -> &str {
 
 #[tokio::test]
 async fn dense_tool_result_is_refused_without_replaying_a_completed_write() {
-    use super::host_tools::{latest_result, start, tool};
+    use super::host_tools::{latest_result, start_for_model, tool};
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let (daemon, workspace) = start(directory.path(), &provider).await;
+    let (daemon, workspace) = start_for_model(directory.path(), &provider, SMALL_MODEL).await;
     std::fs::write(workspace.join("dense.txt"), "🫠".repeat(4_000)).unwrap();
     let client = http_client();
     let bot = daemon.create(&client).await;
@@ -406,7 +407,7 @@ async fn catch_up_commits_multiple_disjoint_batches_before_dispatch() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
     let client = http_client();
-    let daemon = Daemon::start(&db, &provider).await;
+    let daemon = Daemon::launch(memory_command(&db, &provider, SMALL_MODEL)).await;
     let created = daemon.create(&client).await;
     let bot = bot_id(&created);
     let pages = ["ALPHA", "BETA", "GAMMA", "DELTA"]
@@ -594,7 +595,7 @@ async fn smaller_model_reflects_a_fitting_prefix_with_its_own_output_budget() {
     let bot = bot_id(&created);
     let notes = ["ALPHA", "BETA", "GAMMA", "DELTA"].map(|label| {
         // Leave room for the built-in tool definitions after the prefix is condensed.
-        let repeats = if label == "DELTA" { 330 } else { 490 };
+        let repeats = if label == "DELTA" { 210 } else { 490 };
         format!("Observation {label}. {}", "detail ".repeat(repeats))
     });
     seed_history(
@@ -611,7 +612,7 @@ async fn smaller_model_reflects_a_fitting_prefix_with_its_own_output_budget() {
     put_settings(
         &client,
         &daemon,
-        json!({"provider":"openai", "model":MODEL, "apiKey":BOOTSTRAP_KEY}),
+        json!({"provider":"openai", "model":SMALL_MODEL, "apiKey":BOOTSTRAP_KEY}),
         reqwest::StatusCode::OK,
     )
     .await;
@@ -694,7 +695,7 @@ async fn smaller_model_compacts_one_oversized_active_reflection_atomically() {
     put_settings(
         &client,
         &daemon,
-        json!({"provider":"openai", "model":MODEL, "apiKey":BOOTSTRAP_KEY}),
+        json!({"provider":"openai", "model":SMALL_MODEL, "apiKey":BOOTSTRAP_KEY}),
         reqwest::StatusCode::OK,
     )
     .await;
@@ -748,7 +749,7 @@ async fn smaller_model_compacts_one_oversized_active_reflection_atomically() {
         last.text(condensed).await;
         last.finish().await;
         let chat = provider.next().await;
-        chat.assert_request(CHAT_PATH, MODEL, BOOTSTRAP_KEY);
+        chat.assert_request(CHAT_PATH, SMALL_MODEL, BOOTSTRAP_KEY);
         let system = system_prompt(&chat);
         assert_eq!(system.matches(condensed).count(), 1);
         assert_eq!(system.matches(tail).count(), 1);
@@ -823,7 +824,7 @@ async fn oversized_range_is_enough(older_count: usize, threshold: &str) {
     put_settings(
         &client,
         &daemon,
-        json!({"provider":"openai", "model":MODEL, "apiKey":BOOTSTRAP_KEY}),
+        json!({"provider":"openai", "model":SMALL_MODEL, "apiKey":BOOTSTRAP_KEY}),
         reqwest::StatusCode::OK,
     )
     .await;
@@ -837,7 +838,7 @@ async fn oversized_range_is_enough(older_count: usize, threshold: &str) {
         error = stream.expect("error") => panic!("request failed after compacting the oversized range: {error}"),
         call = provider.next() => call,
     };
-    chat.assert_request(CHAT_PATH, MODEL, BOOTSTRAP_KEY);
+    chat.assert_request(CHAT_PATH, SMALL_MODEL, BOOTSTRAP_KEY);
     assert!(!chat.is_reflection() && !chat.is_observation());
     let system = system_prompt(&chat);
     for note in &older {
@@ -903,7 +904,7 @@ async fn compact_both_ranges(unchanged: Option<&str>) {
     put_settings(
         &client,
         &daemon,
-        json!({"provider":"openai", "model":MODEL, "apiKey":BOOTSTRAP_KEY}),
+        json!({"provider":"openai", "model":SMALL_MODEL, "apiKey":BOOTSTRAP_KEY}),
         reqwest::StatusCode::OK,
     )
     .await;
@@ -958,7 +959,7 @@ async fn compact_both_ranges(unchanged: Option<&str>) {
         assert!(!raw.contains("Original "));
         assert_eq!(system_prompt(&chat).matches(note).count(), 1);
     } else {
-        chat.assert_messages(&[("user", "Read all ranges")]);
+        chat.assert_model_messages(SMALL_MODEL, &[("user", "Read all ranges")]);
     }
     let system = system_prompt(&chat);
     assert_eq!(system.matches(old_summary).count(), 1);
@@ -1011,9 +1012,23 @@ async fn next_reflection_fragment(
         call = provider.next() => call,
     };
     assert!(call.is_reflection());
-    call.assert_request(CHAT_PATH, MODEL, BOOTSTRAP_KEY);
+    call.assert_request(CHAT_PATH, SMALL_MODEL, BOOTSTRAP_KEY);
     assert!(transcript_sent_to_observer(&call).len() < 12_000);
     call
+}
+
+fn memory_command(db: &Path, provider: &Provider, model: &str) -> Command {
+    let mut command = Daemon::command(db, provider);
+    // Keep the unrelated HTTP tool schema out of the memory request budget.
+    std::fs::write(
+        daemon_home(db).join("config.toml"),
+        "listen_port = 0\nhttp_request_enabled = false\n",
+    )
+    .unwrap();
+    command
+        .env("METHEUS_AGENT_MODEL", model)
+        .env("OPENAI_API_KEY", BOOTSTRAP_KEY);
+    command
 }
 
 async fn start_reflection_daemon(
@@ -1022,11 +1037,8 @@ async fn start_reflection_daemon(
     model: &str,
     threshold: &str,
 ) -> Daemon {
-    let mut command = Daemon::command(db, provider);
-    command
-        .env("METHEUS_AGENT_MODEL", model)
-        .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("METHEUS_AGENT_REFLECTION_OBSERVATION_TOKENS", threshold);
+    let mut command = memory_command(db, provider, model);
+    command.env("METHEUS_AGENT_REFLECTION_OBSERVATION_TOKENS", threshold);
     Daemon::launch(command).await
 }
 
@@ -1098,11 +1110,8 @@ async fn wait_for_staged_work(db: &Path, pending: &str) {
 }
 
 async fn start_memory_daemon(db: &Path, provider: &Provider) -> Daemon {
-    let mut command = Daemon::command(db, provider);
-    command
-        .env("METHEUS_AGENT_MODEL", MODEL)
-        .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("METHEUS_AGENT_OBSERVATION_MESSAGE_TOKENS", "1450");
+    let mut command = memory_command(db, provider, SMALL_MODEL);
+    command.env("METHEUS_AGENT_OBSERVATION_MESSAGE_TOKENS", "1450");
     Daemon::launch(command).await
 }
 
@@ -1169,23 +1178,29 @@ async fn observe_committed_prefix(recall_model: Option<OsString>) {
         ),
     );
     assert!(!observed.contains(recent));
-    chat.assert_messages(&[
-        ("user", &oldest),
-        ("assistant", "Catalog label saved"),
-        ("user", recent),
-    ]);
+    chat.assert_model_messages(
+        SMALL_MODEL,
+        &[
+            ("user", &oldest),
+            ("assistant", "Catalog label saved"),
+            ("user", recent),
+        ],
+    );
     chat_reply(chat, &mut stream, "Envelope saved").await;
 
     let during = "Check the envelope again";
     let mut stream = ReplyStream::new(daemon.send(&client, bot, during).await);
     let chat = provider.next().await;
-    chat.assert_messages(&[
-        ("user", &oldest),
-        ("assistant", "Catalog label saved"),
-        ("user", recent),
-        ("assistant", "Envelope saved"),
-        ("user", during),
-    ]);
+    chat.assert_model_messages(
+        SMALL_MODEL,
+        &[
+            ("user", &oldest),
+            ("assistant", "Catalog label saved"),
+            ("user", recent),
+            ("assistant", "Envelope saved"),
+            ("user", during),
+        ],
+    );
     chat_reply(chat, &mut stream, "Checked").await;
 
     let summary = "Historical catalog observation";
@@ -1218,11 +1233,8 @@ async fn observe_committed_prefix(recall_model: Option<OsString>) {
 
     let with_recall = recall_model.is_some();
     let daemon = if let Some(path) = recall_model {
-        let mut command = Daemon::command(&db, &provider);
-        command
-            .env("METHEUS_AGENT_MODEL", MODEL)
-            .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-            .env("METHEUS_AGENT_RECALL_MODEL_DIR", path);
+        let mut command = memory_command(&db, &provider, SMALL_MODEL);
+        command.env("METHEUS_AGENT_RECALL_MODEL_DIR", path);
         let daemon = Daemon::launch(command).await;
         recall_status(&client, &daemon, "ready").await;
         daemon
@@ -1374,7 +1386,7 @@ async fn a_slow_observation_resumes_the_request_without_blocking_another_bot() {
         call = provider.next() => call,
         error = pending.expect("error") => panic!("the first Bot was refused before the independent request: {error}"),
     };
-    chat.assert_messages(&[("user", "Independent request")]);
+    chat.assert_model_messages(SMALL_MODEL, &[("user", "Independent request")]);
     chat_reply(chat, &mut other, "Independent reply").await;
     assert_waits_for_slow_worker(&mut provider, &mut pending).await;
     observer.text("The historical catalog was confirmed.").await;
@@ -1410,7 +1422,7 @@ async fn a_stuck_observer_cannot_extend_the_deadline_for_a_later_batch() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
     let client = http_client();
-    let daemon = Daemon::start(&db, &provider).await;
+    let daemon = Daemon::launch(memory_command(&db, &provider, SMALL_MODEL)).await;
     let created = daemon.create(&client).await;
     let bot = bot_id(&created);
     let page = "An original shelf page. ".repeat(400);
@@ -1458,11 +1470,14 @@ async fn observation_stops_before_interrupted_work_after_restart() {
 
     let interrupted = daemon.send(&client, bot, INTERRUPTED).await;
     let (observation, chat) = observation_and_chat(&mut provider).await;
-    chat.assert_messages(&[
-        ("user", &oldest),
-        ("assistant", "Catalog label saved"),
-        ("user", INTERRUPTED),
-    ]);
+    chat.assert_model_messages(
+        SMALL_MODEL,
+        &[
+            ("user", &oldest),
+            ("assistant", "Catalog label saved"),
+            ("user", INTERRUPTED),
+        ],
+    );
     daemon.stop().await;
     drop((interrupted, observation, chat));
 
@@ -1470,11 +1485,14 @@ async fn observation_stops_before_interrupted_work_after_restart() {
     let later = "Later catalog label G7.".to_owned();
     let mut stream = ReplyStream::new(daemon.send(&client, bot, &later).await);
     let (observation, chat) = observation_and_chat(&mut provider).await;
-    chat.assert_messages(&[
-        ("user", &oldest),
-        ("assistant", "Catalog label saved"),
-        ("user", &later),
-    ]);
+    chat.assert_model_messages(
+        SMALL_MODEL,
+        &[
+            ("user", &oldest),
+            ("assistant", "Catalog label saved"),
+            ("user", &later),
+        ],
+    );
     chat_reply(chat, &mut stream, "G7 recorded").await;
     daemon.stop().await;
     drop(observation);
@@ -1485,13 +1503,16 @@ async fn observation_stops_before_interrupted_work_after_restart() {
     let recent = "Check the current catalog";
     let mut stream = ReplyStream::new(daemon.send(&client, bot, recent).await);
     let (observation, chat) = observation_and_chat(&mut provider).await;
-    chat.assert_messages(&[
-        ("user", &oldest),
-        ("assistant", "Catalog label saved"),
-        ("user", &later),
-        ("assistant", "G7 recorded"),
-        ("user", recent),
-    ]);
+    chat.assert_model_messages(
+        SMALL_MODEL,
+        &[
+            ("user", &oldest),
+            ("assistant", "Catalog label saved"),
+            ("user", &later),
+            ("assistant", "G7 recorded"),
+            ("user", recent),
+        ],
+    );
     let input = transcript_sent_to_observer(&observation);
     assert!(input.contains(&oldest));
     assert!(input.contains("Catalog label saved"));

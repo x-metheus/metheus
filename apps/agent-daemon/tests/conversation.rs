@@ -288,8 +288,12 @@ impl ProviderCall {
     }
 
     fn assert_messages(&self, expected: &[(&str, &str)]) {
+        self.assert_model_messages(MODEL, expected);
+    }
+
+    fn assert_model_messages(&self, model: &str, expected: &[(&str, &str)]) {
         assert_eq!(self.body["stream"], true);
-        assert_eq!(self.body["model"], MODEL);
+        assert_eq!(self.body["model"], model);
         let messages: Vec<_> = self
             .chat_messages()
             .iter()

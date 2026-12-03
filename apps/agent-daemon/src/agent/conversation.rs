@@ -212,7 +212,7 @@ pub(super) fn add(
         {
             properties.insert(super::credential_scopes::INLINE.into(), serde_json::json!({
                 "type": "boolean",
-                "description": "Opt in only when this Subagent needs to share the current Turn or Run's one-time credentials. Inheritance ends when the originating work ends. Off by default."
+                "description": "Share one-time credentials only if needed. Access ends with the originating Turn or Run. Defaults to false."
             }));
         }
     }
