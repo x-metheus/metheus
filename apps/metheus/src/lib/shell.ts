@@ -14,6 +14,8 @@ export interface LocalAgentDaemon {
 }
 
 export interface Shell {
+  readonly protocol: { readonly version: number; readonly header: string };
+  setDesktopToolsEnabled(enabled: boolean): Promise<void>;
   readonly agentDaemon: LocalAgentDaemon;
   readonly service: {
     baseUrl(): string;

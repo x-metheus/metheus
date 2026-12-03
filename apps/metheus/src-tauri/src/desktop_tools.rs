@@ -38,6 +38,12 @@ const CHANNEL_PATH: &str = "/api/desktop-tools";
 #[derive(Default)]
 pub(super) struct DesktopTools {
     running: Mutex<Option<Running>>,
+    enabled: watch::Sender<bool>,
+}
+
+#[tauri::command]
+pub(super) fn set_desktop_tools_enabled(state: tauri::State<'_, DesktopTools>, enabled: bool) {
+    state.enabled.send_replace(enabled);
 }
 
 struct Running {
@@ -47,6 +53,7 @@ struct Running {
 impl DesktopTools {
     pub(super) fn start(&self, app: AppHandle, connection: Connection) {
         let (stop, mut stopped) = watch::channel(());
+        let mut enabled = self.enabled.subscribe();
         let task = tauri::async_runtime::spawn(async move {
             let Ok(client) = client() else {
                 return;
@@ -54,13 +61,21 @@ impl DesktopTools {
             let approval = Arc::new(tokio::sync::Mutex::new(()));
             let local = app.state::<LocalDaemon>();
             loop {
+                tokio::select! {
+                    biased;
+                    _ = stopped.changed() => break,
+                    result = enabled.wait_for(|enabled| *enabled) => {
+                        if result.is_err() { break; }
+                    }
+                }
                 let connected = tokio::select! {
                     biased;
                     _ = stopped.changed() => break,
+                    _ = enabled.wait_for(|enabled| !*enabled) => continue,
                     result = Peer::connect(&client, &local, &connection, &approval) => result,
                 };
                 match connected {
-                    Ok((peer, events)) => peer.run(events, app.clone(), stopped.clone()).await,
+                    Ok((peer, events)) => peer.run(events, app.clone(), stopped.clone(), enabled.clone()).await,
                     Err(ConnectError::Unauthorized) => break,
                     Err(ConnectError::Unavailable) => {}
                 }
@@ -184,7 +199,13 @@ impl Peer {
         ))
     }
 
-    async fn run(self, mut events: Events, app: AppHandle, mut stopped: watch::Receiver<()>) {
+    async fn run(
+        self,
+        mut events: Events,
+        app: AppHandle,
+        mut stopped: watch::Receiver<()>,
+        mut enabled: watch::Receiver<bool>,
+    ) {
         let peer = Arc::new(self);
         let mut jobs = JoinSet::new();
         let mut requests: HashMap<_, tokio::task::AbortHandle> = HashMap::new();
@@ -192,6 +213,7 @@ impl Peer {
             tokio::select! {
                 biased;
                 _ = stopped.changed() => break,
+                _ = enabled.wait_for(|enabled| !*enabled) => break,
                 result = jobs.join_next_with_id(), if !jobs.is_empty() => {
                     let Some(result) = result else { break; };
                     let id = match result {

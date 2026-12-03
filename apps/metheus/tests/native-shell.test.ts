@@ -16,6 +16,7 @@ function install(initial: Record<string, unknown> = {}, fetcher: (input: string 
         if (command === "open_browser") return;
         if (command === "certificate_untrusted") return true;
         if (command === "ensure_local_daemon") return { attached: true };
+        if (command === "set_desktop_tools_enabled") return;
         if (command === "store_connection") return;
         throw new Error(`Unexpected native command: ${command}`);
       } },
@@ -42,7 +43,11 @@ test("remote connection storage leaves local startup alone", async () => {
 test("checking a saved local pairing does not request initialization", async () => {
   const { shell, calls } = install({ localDaemon: { baseUrl: "http://127.0.0.1:8765", autostart: true, paired: true } });
   expect(await shell.agentDaemon.ensure(false)).toEqual({ attached: true });
-  expect(calls).toEqual([{ command: "ensure_local_daemon", args: { initialize: false } }]);
+  await shell.setDesktopToolsEnabled(false);
+  expect(calls).toEqual([
+    { command: "ensure_local_daemon", args: { initialize: false } },
+    { command: "set_desktop_tools_enabled", args: { enabled: false } },
+  ]);
 });
 
 test("startup pairing survives a subscription replaced before the microtask runs", async () => {

@@ -431,6 +431,7 @@ fn main() {
             install_update,
             agent_daemon::ensure_local_daemon,
             agent_daemon::set_daemon_autostart,
+            desktop_tools::set_desktop_tools_enabled,
             agent_daemon::local_daemon_pairing_code,
             mcp_oauth_callback::prepare_mcp_oauth_callback,
             mcp_oauth_callback::receive_mcp_oauth_callback,

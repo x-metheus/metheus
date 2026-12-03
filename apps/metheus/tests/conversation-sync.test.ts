@@ -18,6 +18,8 @@ import {
 import { clearProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
 import type { Shell } from "../src/lib/shell.ts";
 
+const protocol = { version: 1, header: "x-metheus-protocol-version" };
+const service = "metheus-agent-daemon";
 const bot: AgentBot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
 const user: AgentMessage = { id: 5, role: "user", text: "Check the draft." };
 const reply: AgentMessage = { id: 9, role: "assistant", text: "The draft reads well." };
@@ -81,12 +83,13 @@ test("startup and reconnect replay from the last processed message before live d
   const sse = (body: string) => new Response(body, { headers: { "content-type": "text/event-stream" } });
   const originalShell = globalThis.__METHEUS_SHELL__;
   globalThis.__METHEUS_SHELL__ = {
+    protocol,
     service: { baseUrl: () => baseUrl, deviceToken: () => "fixture-pairing" },
   } as Shell;
   const fetcher = spyOn(globalThis, "fetch");
   let streams = 0;
   fetcher.mockImplementation((async (url: string | URL | Request) => String(url).endsWith("/health")
-    ? Response.json({ protocolVersion: 1 })
+    ? Response.json({ service, protocolVersion: 1 })
     : sse(++streams === 1
       ? alert("100", "background_result") + event(bot.id, user) + marker + liveAlert
       : event(bot.id, user) + event(bot.id, reply) + alert("121", "actionable_failure")
@@ -129,22 +132,22 @@ test("startup and reconnect replay from the last processed message before live d
 });
 
 test.each([
-  { name: "version-0 remote at startup", local: false, reconnect: false, health: {}, version: 0, guidance: "on the host" },
-  { name: "version-0 local at startup", local: true, reconnect: false, health: {}, version: 0, guidance: "Stop the running Agent Daemon" },
+  { name: "version-0 remote on first stream connection", local: false, reconnect: false, health: {}, version: 0, guidance: "on the host" },
+  { name: "version-0 local on first stream connection", local: true, reconnect: false, health: {}, version: 0, guidance: "Stop the running Agent Daemon" },
   { name: "newer daemon on reconnect", local: false, reconnect: true, health: { protocolVersion: 2 }, version: 2, guidance: "Check for updates" },
 ])("$name blocks the desktop", async ({ local, reconnect, health, version, guidance }) => {
   const baseUrl = local ? "http://127.0.0.1:8765" : "https://daemon.example";
   const daemon = { baseUrl: "http://127.0.0.1:8765", paired: local, autostart: true } as Shell["agentDaemon"];
   const originalShell = globalThis.__METHEUS_SHELL__;
-  globalThis.__METHEUS_SHELL__ = { service: { baseUrl: () => baseUrl, deviceToken: () => "fixture-pairing" } } as Shell;
+  globalThis.__METHEUS_SHELL__ = { protocol, service: { baseUrl: () => baseUrl, deviceToken: () => "fixture-pairing" } } as Shell;
   const fetcher = spyOn(globalThis, "fetch");
   if (reconnect) {
-    fetcher.mockResolvedValueOnce(Response.json({ protocolVersion: 1 }))
+    fetcher.mockResolvedValueOnce(Response.json({ service, protocolVersion: 1 }))
       .mockResolvedValueOnce(new Response("", { headers: { "content-type": "text/event-stream" } }));
   }
   fetcher.mockImplementation((async (url: string | URL | Request) => {
     if (String(url) !== `${baseUrl}/health`) throw new Error("An incompatible daemon must not receive an authenticated request");
-    return Response.json(health);
+    return Response.json({ service, ...health });
   }) as typeof fetch);
   try {
     await syncConversations(

@@ -1,7 +1,7 @@
 import { AttachmentSelectionError, maxMessageBytes, prepareAttachment, type AgentAttachment, type DraftAttachment } from "./agentAttachments.ts";
 import {
   isProtocolVersion, nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, protocolMismatchCode,
-  protocolVersion, protocolVersionHeader, reportProtocolMismatch,
+  reportProtocolMismatch,
 } from "./daemonProtocol.ts";
 import { deviceRevoked } from "./pairing.ts";
 import { getShell } from "./shell.ts";
@@ -134,7 +134,7 @@ export class DaemonError extends Error {
 }
 
 async function request(path: string, options: RequestInit = {}, daemon?: string): Promise<Response> {
-  const service = getShell().service;
+  const { service, protocol } = getShell();
   const baseUrl = service.baseUrl();
   if (daemon !== undefined && baseUrl !== daemon) throw new Error("The daemon connection changed. Reopen Settings.");
   const mismatch = protocolMismatch();
@@ -143,7 +143,7 @@ async function request(path: string, options: RequestInit = {}, daemon?: string)
   const headers = new Headers(options.headers);
   if (token) {
     headers.set("Authorization", `Bearer ${token}`);
-    headers.set(protocolVersionHeader, String(protocolVersion));
+    headers.set(protocol.header, String(protocol.version));
   }
   if (options.body) headers.set("Content-Type", "application/json");
   const response = await fetch(`${baseUrl}${path}`, { ...options, headers, redirect: "error", cache: "no-store" });

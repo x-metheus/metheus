@@ -3,7 +3,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
-import { protocolVersion, type ProtocolMismatch } from "../lib/daemonProtocol.ts";
+import type { ProtocolMismatch } from "../lib/daemonProtocol.ts";
 import { getShell } from "../lib/shell.ts";
 
 export function ProtocolUpgrade({ mismatch, local, checking, localError, retry }: {
@@ -18,7 +18,7 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry }
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
-  const olderApp = mismatch.daemonVersion > protocolVersion;
+  const olderApp = mismatch.daemonVersion > mismatch.appVersion;
 
   async function recover() {
     setBusy(true);
@@ -60,7 +60,7 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry }
       <CardContent className="flex flex-col gap-3">
         <p className="break-all text-muted-foreground">{new URL(mismatch.baseUrl).host}</p>
         <dl className="grid grid-cols-[1fr_auto] gap-x-6 gap-y-1">
-          <dt>Metheus</dt><dd>Protocol {protocolVersion}</dd>
+          <dt>Metheus</dt><dd>Protocol {mismatch.appVersion}</dd>
           <dt>Agent Daemon</dt><dd>Protocol {mismatch.daemonVersion}</dd>
         </dl>
         {status && <p role="status" className="text-muted-foreground">{status}</p>}

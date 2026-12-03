@@ -4,6 +4,7 @@ function installNativeShell(initial) {
   let connection = initial.connection;
   let pending = initial.pairing;
   const listeners = new Set();
+  const protocol = { version: initial.protocolVersion, header: initial.protocolVersionHeader };
   async function receivePairing() {
     const request = await invoke("take_pairing_request");
     if (!request) return;
@@ -13,6 +14,8 @@ function installNativeShell(initial) {
   window.addEventListener("metheus-pair", () => { void receivePairing(); });
 
   window.__METHEUS_SHELL__ = {
+    protocol,
+    setDesktopToolsEnabled: enabled => invoke("set_desktop_tools_enabled", { enabled }),
     service: {
       baseUrl: () => connection?.baseUrl ?? initial.revoked ?? initial.localDaemon.baseUrl,
       deviceToken: () => connection?.token,
@@ -67,7 +70,7 @@ function installNativeShell(initial) {
         throw new Error("Attachments must come from the paired Service.");
       }
       const response = await window.fetch(url.href, {
-        headers: { authorization: `Bearer ${connection.token}`, [initial.protocolVersionHeader]: String(initial.protocolVersion) },
+        headers: { authorization: `Bearer ${connection.token}`, [protocol.header]: String(protocol.version) },
         redirect: "error",
         cache: "no-store",
       });

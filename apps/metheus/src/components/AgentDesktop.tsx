@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BotIcon, CircleAlertIcon, ClockIcon, EllipsisIcon, MessageSquareIcon, PencilIcon, PlusIcon, RefreshCwIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -16,7 +16,7 @@ import { agentDaemon, followMessageHistory, type AgentBot, type BotUpdate } from
 import { conversationFeed, receiveSharedMessage, type ConversationFeed } from "../lib/conversationSession.ts";
 import { syncConversations } from "../lib/conversationSync.ts";
 import {
-  clearProtocolMismatch, probeDaemonProtocol, ProtocolMismatch, protocolMismatch, protocolVersion, subscribeProtocolMismatch,
+  clearProtocolMismatch, probeDaemonProtocol, ProtocolMismatch, protocolMismatch, subscribeProtocolMismatch,
 } from "../lib/daemonProtocol.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
 import { getShell, type LocalAgentDaemon } from "../lib/shell.ts";
@@ -32,6 +32,8 @@ export function AgentDesktop({ daemon, paired, baseUrl }: {
   baseUrl: string;
 }) {
   const local = useLocalDaemon(daemon, paired);
+  // Keep Conversation drafts across a blocked reconnect to the same daemon.
+  const feeds = useMemo(() => new Map<string, ConversationFeed>(), [baseUrl, paired]);
   const mismatch = useSyncExternalStore(subscribeProtocolMismatch, protocolMismatch, protocolMismatch);
   const localMismatch = mismatch?.baseUrl === daemon.baseUrl;
   const { check, checking } = local;
@@ -41,9 +43,15 @@ export function AgentDesktop({ daemon, paired, baseUrl }: {
     enabled: paired && !daemon.paired && !mismatch,
     retry: (attempt, error) => attempt === 0 && !(error instanceof ProtocolMismatch),
   });
+  const workspaceAvailable = paired && !mismatch && (daemon.paired ? local.attached : compatibility.data === true);
+  useEffect(() => {
+    void getShell().setDesktopToolsEnabled(workspaceAvailable).catch(() => {
+      console.warn("Could not update desktop tool availability.");
+    });
+  }, [workspaceAvailable]);
 
   useEffect(() => {
-    if (!mismatch || !localMismatch || mismatch.daemonVersion >= protocolVersion || checking) return;
+    if (!mismatch || !localMismatch || mismatch.daemonVersion >= mismatch.appVersion || checking) return;
     const timer = setTimeout(() => void check(!paired, true), 2000);
     return () => clearTimeout(timer);
   }, [check, checking, localMismatch, mismatch, paired]);
@@ -73,14 +81,14 @@ export function AgentDesktop({ daemon, paired, baseUrl }: {
     </main>;
   }
 
-  return paired && (!daemon.paired || local.attached)
-    ? <AgentWorkspace key={baseUrl} baseUrl={baseUrl} local={local} />
+  return workspaceAvailable
+    ? <AgentWorkspace key={baseUrl} baseUrl={baseUrl} local={local} feeds={feeds} />
     : <AddService local={local} />;
 }
 
 type BotAction = { kind: "create" } | { kind: "edit" | "delete"; bot: AgentBot };
 
-function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemonController }) {
+function AgentWorkspace({ baseUrl, local, feeds }: { baseUrl: string; local: LocalDaemonController; feeds: Map<string, ConversationFeed> }) {
   const queryClient = useQueryClient();
   const bots = useQuery({ queryKey: ["agent-bots", baseUrl], queryFn: ({ signal }) => agentDaemon.bots(signal) });
   const selectedKey = `metheus.agent-bot:${baseUrl}`;
@@ -96,9 +104,8 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
     void queryClient.invalidateQueries({ queryKey: scheduledTasksKey(baseUrl, botId) });
   }, [baseUrl, queryClient]);
   const [action, setAction] = useState<BotAction>();
-  const feeds = useRef(new Map<string, ConversationFeed>());
   const bot = bots.data?.find(candidate => candidate.id === selected) ?? bots.data?.[0];
-  const feed = bot && conversationFeed(feeds.current, bot.id);
+  const feed = bot && conversationFeed(feeds, bot.id);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -106,7 +113,7 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
       (cursor, signal, receive) => followMessageHistory(baseUrl, cursor, signal, receive),
       controller.signal,
       {
-        receive: ({ data }) => receiveSharedMessage(feeds.current, data),
+        receive: ({ data }) => receiveSharedMessage(feeds, data),
         notify: ({ botName, kind }) => {
           void getShell().notifications.show({ botName, kind }).catch(() => {
             console.warn("Could not show a Device Notification.");
@@ -115,7 +122,7 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
       },
     );
     return () => controller.abort();
-  }, [baseUrl]);
+  }, [baseUrl, feeds]);
 
   function select(id: string) {
     setSelected(id);
@@ -123,10 +130,10 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
   }
 
   const forget = useCallback((id: string) => {
-    feeds.current.delete(id);
+    feeds.delete(id);
     queryClient.setQueryData<AgentBot[]>(["agent-bots", baseUrl], current => current?.filter(bot => bot.id !== id));
     void queryClient.invalidateQueries({ queryKey: ["agent-bots", baseUrl] });
-  }, [baseUrl, queryClient]);
+  }, [baseUrl, feeds, queryClient]);
 
   const create = () => setAction({ kind: "create" });
 
