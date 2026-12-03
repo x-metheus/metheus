@@ -8,6 +8,24 @@ use crate::network::public_ip;
 
 const BINDING_LIMIT: usize = 1024;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum AddressPolicy {
+    PublicHttps,
+    PrivateHttp,
+}
+
+impl AddressPolicy {
+    pub(crate) fn allows(self, ip: IpAddr) -> bool {
+        match self {
+            Self::PublicHttps => public_ip(ip),
+            Self::PrivateHttp => match ip.to_canonical() {
+                IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
+                IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
+            },
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct InvalidHostBinding;
 
@@ -20,11 +38,15 @@ pub(crate) fn normalize_host_binding(binding: &str) -> Result<String, InvalidHos
     {
         return Err(InvalidHostBinding);
     }
-    let (plaintext, authority) = if let Some(authority) = binding.strip_prefix("http://") {
-        (true, authority)
+    let (policy, authority) = if let Some(authority) = binding.strip_prefix("http://") {
+        (AddressPolicy::PrivateHttp, authority)
     } else {
-        (false, binding.strip_prefix("https://").unwrap_or(binding))
+        (
+            AddressPolicy::PublicHttps,
+            binding.strip_prefix("https://").unwrap_or(binding),
+        )
     };
+    let plaintext = policy == AddressPolicy::PrivateHttp;
     if authority.contains(['%', '@', '/', '\\', '?', '#']) {
         return Err(InvalidHostBinding);
     }
@@ -66,8 +88,8 @@ pub(crate) fn normalize_host_binding(binding: &str) -> Result<String, InvalidHos
             }
             Host::Domain(name)
         }
-        Host::Ipv4(ip) if !wildcard && allowed_ip(ip.into(), plaintext) => Host::Ipv4(ip),
-        Host::Ipv6(ip) if !wildcard && allowed_ip(ip.into(), plaintext) => Host::Ipv6(ip),
+        Host::Ipv4(ip) if !wildcard && policy.allows(ip.into()) => Host::Ipv4(ip),
+        Host::Ipv6(ip) if !wildcard && policy.allows(ip.into()) => Host::Ipv6(ip),
         _ => return Err(InvalidHostBinding),
     };
     let scheme = if plaintext { "http://" } else { "" };
@@ -87,15 +109,4 @@ fn valid_label(label: &str) -> bool {
         && label
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-}
-
-/// Checks the same network class at binding admission and at dispatch.
-pub(crate) fn allowed_ip(ip: IpAddr, plaintext: bool) -> bool {
-    if !plaintext {
-        return public_ip(ip);
-    }
-    match ip.to_canonical() {
-        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
-        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
-    }
 }

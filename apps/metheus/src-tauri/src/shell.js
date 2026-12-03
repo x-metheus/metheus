@@ -18,6 +18,7 @@ function installNativeShell(initial) {
       deviceToken: () => connection?.token,
       status: () => ({ error: initial.error ?? undefined, revoked: Boolean(initial.revoked) }),
       certificateUntrusted: origin => invoke("certificate_untrusted", { origin }),
+      pair: (baseUrl, code) => invoke("pair_remote_connection", { baseUrl, code }),
       async store(baseUrl, token) {
         if (initial.error) throw new Error(initial.error);
         await invoke("store_connection", { baseUrl, token });

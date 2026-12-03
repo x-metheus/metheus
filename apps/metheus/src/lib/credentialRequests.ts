@@ -6,6 +6,7 @@ export type CredentialRequest = {
   status: "pending" | "fulfilled" | "declined" | "stale";
   kind: VaultCredentialKind;
   persistence: "vault" | "ephemeral";
+  fulfillment?: { persistence: "vault"; name: string } | { persistence: "ephemeral" };
   vaultOnly?: boolean;
   label: string;
   reason: string;

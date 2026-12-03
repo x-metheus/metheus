@@ -139,7 +139,7 @@ Add an **Agent Daemon**-owned **Credential Vault** shared across **Bots**, paire
 - **Two-phase delivery for paired `desktop_shell`**:
   - **Phase 1 (pre-approval)**: the daemon sends only the command and sanitized credential descriptors (credential labels, field labels, plaintext-access warning) over the paired desktop SSE channel so the **Target Device** displays its native local approval dialog. **Zero secret bytes are transmitted in the pre-approval frame.**
   - **Phase 2 (post-approval)**: only after local `authorize()` succeeds on the same authenticated session does the daemon deliver the single-use secret payload to the **Target Device**; denied, cancelled, or stale calls never receive secret bytes, and pending-target retries never replay secret payloads.
-  - The Desktop App verifies HTTPS and the peer certificate. A trusted operator HTTPS reverse proxy proves ingress to the loopback daemon at both session registration and authorization using a dedicated shared token. See [Desktop connection setup](../../apps/agent-daemon/README.md#desktop-connection).
+  - The Desktop App verifies the HTTPS certificate. At pairing, the App stores a separate native credential in the OS keyring and the daemon stores only its verifier. The daemon requires this credential and the trusted reverse proxy's HTTPS ingress proof at session registration and authorization. See [Desktop connection setup](../../apps/agent-daemon/README.md#desktop-connection).
 - **Isolated temp directory, platform permissions, and crash cleanup**:
   - Place delivery files strictly inside a dedicated private temp directory outside every Bot-readable scope (daemon private scratch or `<DaemonHome>/cache/secrets/<execution-id>/` on the daemon host; a dedicated user-private temp directory under `%LOCALAPPDATA%` / OS temp on the **Target Device**—never inside **Agent Workspace** or an approved desktop folder scope).
   - Create the directory with `0700` and each secret file with `0600` on Unix; on Windows rely on user-profile inherited ACLs (and delete-on-close where supported by the child invocation).
@@ -156,7 +156,7 @@ Add an **Agent Daemon**-owned **Credential Vault** shared across **Bots**, paire
 - **Tool-call retry semantics**:
   - A confirmed retry of `http_request` referencing an expired or evicted **Ephemeral Secret** handle fails cleanly with a tool result instructing the Bot to raise a fresh **Credential Request**.
   - A confirmed retry of any credentialed call that requires approval (`require_approval_on_use` or shell temp-file delivery) always runs a fresh approval and revision check—never silently inheriting a prior single-use approval.
-  - A confirmed retry of `request_credential` opens a fresh request while the prior request remains `stale`.
+  - A confirmed retry of `request_credential` opens a fresh request in a new **Conversation** Turn while the prior request remains `stale`. The Bot receives the fulfillment and can use a one-time handle during that Turn.
 - **Scheduled Tasks and read-only Runs**:
   - Add `vault_list` to the read-only execution permission allowlist.
   - Permit `http_request` inside read-only **Runs** **only** when the HTTP method is `GET` or `HEAD`; any mutative method (`POST`, `PUT`, `PATCH`, `DELETE`) returns `READ_ONLY_REFUSAL`.
@@ -169,6 +169,7 @@ Add an **Agent Daemon**-owned **Credential Vault** shared across **Bots**, paire
   - Display a high-contrast destination banner directly above **Submit** showing the exact `allowed_hosts` (editable by the user) and persistence mode ("Will save to Credential Vault" vs "One-time use only — expires after this task or 10 minutes", with an optional override control).
   - Mask all `secret: true` inputs, display plain inputs for `secret: false` fields with an explicit *"Visible to Bot"* badge, allow selecting an existing compatible **Vault Credential** instead of retyping, and provide **Submit** / **Decline** actions.
   - POST directly to the daemon's write-only resolution endpoint and clear form state immediately on submission.
+  - After fulfillment, show the saved credential name or **Used once** according to the resolved persistence.
 - Add a **Credential Vault** section to **Desktop Settings** (searchable via the existing Settings search bar):
   - List saved **Vault Credentials** with name, kind, `allowed_hosts`, `last_used_at`, and approval badge, plus a brief notice that metadata is visible to the model provider.
   - Support creating a new entry (API Token, Login, Custom Key-Value), editing metadata (`name`, `description`, `allowed_hosts`, `require_approval_on_use`, `allow_in_query`), partial secret rotation (overwriting individual secret fields without revealing existing values), and deleting an entry.

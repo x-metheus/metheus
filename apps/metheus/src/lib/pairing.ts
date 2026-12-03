@@ -46,6 +46,11 @@ export async function pairService({ serviceUrl, code, localInstanceId }: Pairing
       await getShell().agentDaemon.pair(address.origin, code.trim(), localInstanceId);
       return;
     }
+    const service = getShell().service;
+    if (service.pair) {
+      await service.pair(address.origin, code.trim());
+      return;
+    }
     const response = await serviceFetch(`${address.origin}/api/pairing/exchange`, {
       method: "POST",
       redirect: "error",
@@ -58,7 +63,7 @@ export async function pairService({ serviceUrl, code, localInstanceId }: Pairing
     if (response.status === 401) throw new Error("This pairing code is invalid or has expired. Ask the Service Host for a new code.");
     const body: { token?: unknown } = await response.json();
     if (!response.ok || typeof body.token !== "string" || body.token.length === 0) throw new Error("The Service could not pair this device. Ask the Service Host for a new code.");
-    await getShell().service.store(address.origin, body.token).catch((error: unknown) => {
+    await service.store(address.origin, body.token).catch((error: unknown) => {
       const reason = error instanceof Error ? ` ${error.message}` : typeof error === "string" ? ` ${error}` : "";
       throw new Error(`The code was used, but this device could not store its token.${reason} Ask the Service Host for a new code.`);
     });

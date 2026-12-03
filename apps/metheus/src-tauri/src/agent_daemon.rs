@@ -11,11 +11,14 @@ use std::time::Duration;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use metheus_daemon_instance::{Config, DaemonHome, DaemonHomeError, Health, SERVICE};
 use reqwest::{Client, ClientBuilder, RequestBuilder, Response};
+use ring::rand::{SecureRandom, SystemRandom};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tauri::Manager;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const READINESS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -352,8 +355,72 @@ impl LocalDaemon {
             base_url: origin,
             token: paired.token,
             local_instance_id: Some(id),
+            native_credential: None,
         })
     }
+}
+
+pub(super) async fn exchange_remote_pairing_code(
+    origin: &url::Url,
+    code: &str,
+) -> Result<super::Connection, String> {
+    const UNREACHABLE: &str = "Could not reach the Service. Check the address and connection.";
+    const REFUSED: &str =
+        "The Service could not pair this device. Ask the Service Host for a new code.";
+    if origin.scheme() != "https" {
+        return Err("Use an HTTPS Service address.".into());
+    }
+    let code = code.trim();
+    if code.is_empty() || code.len() > 256 || code.chars().any(char::is_control) {
+        return Err("Enter a valid pairing code from the Agent Daemon.".into());
+    }
+
+    // The pairing API only receives the verifier, even when the pairing code came from the WebView.
+    let mut bytes = Zeroizing::new([0; 32]);
+    SystemRandom::new()
+        .fill(bytes.as_mut())
+        .map_err(|_| "Could not create a native device credential.")?;
+    let native_credential = URL_SAFE_NO_PAD.encode(bytes.as_ref());
+    let digest = ring::digest::digest(&ring::digest::SHA256, native_credential.as_bytes());
+    let base_url = origin.origin().ascii_serialization();
+    let client = https_client(Duration::from_secs(5)).map_err(|_| UNREACHABLE)?;
+    let response = client.post(format!("{base_url}/api/pairing/exchange"))
+        .timeout(Duration::from_secs(10))
+        .json(&serde_json::json!({"code": code, "nativeCredentialDigest": digest.as_ref()}))
+        .send()
+        .await
+        .map_err(|error| {
+            let mut source = std::error::Error::source(&error);
+            while let Some(cause) = source {
+                if matches!(cause.downcast_ref::<rustls::Error>(), Some(rustls::Error::InvalidCertificate(_))) {
+                    return "The Service TLS certificate is not trusted. Install a trusted certificate for the Service.";
+                }
+                source = cause.source();
+            }
+            UNREACHABLE
+        })?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(
+            "This pairing code is invalid or has expired. Ask the Service Host for a new code."
+                .into(),
+        );
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Paired {
+        token: String,
+        #[serde(default)]
+        native_credential_enrolled: bool,
+    }
+    let paired: Paired = read_json(response).await.map_err(|_| REFUSED)?;
+    Ok(super::Connection {
+        base_url,
+        token: paired.token,
+        local_instance_id: None,
+        native_credential: paired
+            .native_credential_enrolled
+            .then_some(native_credential),
+    })
 }
 
 fn address(config: &Config) -> SocketAddr {
@@ -428,6 +495,17 @@ pub(super) fn http_client_builder(
         .tls_backend_preconfigured(tls)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none()))
+}
+
+pub(super) fn https_client(
+    connect_timeout: Duration,
+) -> Result<Client, Box<dyn std::error::Error + Send + Sync>> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+    Ok(http_client_builder(roots)?
+        .https_only(true)
+        .connect_timeout(connect_timeout)
+        .build()?)
 }
 
 async fn request_json<T: DeserializeOwned>(

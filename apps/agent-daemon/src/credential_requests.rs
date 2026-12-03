@@ -13,6 +13,7 @@ use crate::store::vault::{
 };
 
 pub(crate) const EVENT: &str = "credential_request";
+pub(crate) const TOOL: &str = "request_credential";
 const MAX_FIELDS: usize = 8;
 const LABEL_LIMIT: usize = 120;
 
@@ -197,7 +198,7 @@ pub(crate) enum Status {
     Stale,
 }
 
-/// An SSE and storage record containing only Bot-authored metadata and status.
+/// An SSE and storage record containing request and fulfillment metadata.
 #[derive(Debug, Serialize)]
 pub(crate) struct Event {
     pub(crate) id: Uuid,
@@ -205,6 +206,15 @@ pub(crate) struct Event {
     pub(crate) status: Status,
     #[serde(flatten)]
     pub(crate) request: Request,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) fulfillment: Option<FulfillmentMetadata>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "persistence", rename_all = "snake_case")]
+pub(crate) enum FulfillmentMetadata {
+    Vault { name: String },
+    Ephemeral,
 }
 
 /// Capture input has no serialization or Debug implementation.

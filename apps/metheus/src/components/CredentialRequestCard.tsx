@@ -25,8 +25,11 @@ type Props = { request: CredentialRequest; daemon: string; disabled: boolean };
 export function CredentialRequestCard(props: Props) {
   const { request } = props;
   if (request.status !== "pending") {
+    const fulfillment = request.status === "fulfilled" ? request.fulfillment : undefined;
     return <p role="status" className="wrap-anywhere text-sm text-muted-foreground">
-      {terminalLabel[request.status]} · {request.label}
+      {fulfillment?.persistence === "vault" ? `Saved · ${fulfillment.name}`
+        : fulfillment?.persistence === "ephemeral" ? "Used once"
+        : `${terminalLabel[request.status]} · ${request.label}`}
     </p>;
   }
   return <CredentialCaptureForm {...props} />;

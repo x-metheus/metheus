@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use reqwest::header::HeaderValue;
 use reqwest::{Client, Method, Response, StatusCode};
 use rig_core::tool::{ToolErrorKind, ToolOutput};
 use rig_tools::Seen;
@@ -27,7 +28,7 @@ use zeroize::Zeroizing;
 use self::credentials::{CredentialFiles, Detail, MAX_PAYLOAD_BYTES, Payload};
 use self::executor::Name;
 use crate::Connection;
-use crate::agent_daemon::{LocalDaemon, http_client_builder};
+use crate::agent_daemon::{LocalDaemon, https_client};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -143,16 +144,14 @@ impl Peer {
         approval: &Arc<tokio::sync::Mutex<()>>,
     ) -> Result<(Self, Events), ConnectError> {
         let platform = std::env::consts::OS;
-        let mut path = format!(
-            "{CHANNEL_PATH}?credentials={}",
-            credential_transport(connection)
-        );
+        let proof = credential_proof(connection);
+        let mut path = format!("{CHANNEL_PATH}?credentials={}", proof.is_some());
         if matches!(platform, "linux" | "macos" | "windows") {
             path.push_str("&platform=");
             path.push_str(platform);
         }
         let (ready, events) = tokio::time::timeout(CONNECT_TIMEOUT, async {
-            let response = send(client, local, connection, Method::GET, &path, None).await?;
+            let response = send(client, local, connection, Method::GET, &path, None, proof).await?;
             let status = response.status();
             if status == StatusCode::UNAUTHORIZED {
                 return Err(ConnectError::Unauthorized);
@@ -245,9 +244,7 @@ impl Peer {
         id: Uuid,
         fields: usize,
     ) -> Option<Payload> {
-        if !credential_transport(&self.connection) {
-            return None;
-        }
+        let proof = credential_proof(&self.connection)?;
         let path = format!("{}/{id}/authorize", self.session_path);
         tokio::time::timeout(CONNECT_TIMEOUT, async {
             let mut response = send(
@@ -257,6 +254,7 @@ impl Peer {
                 Method::POST,
                 &path,
                 None,
+                Some(proof),
             )
             .await
             .ok()?;
@@ -299,7 +297,15 @@ impl Peer {
     ) -> Option<StatusCode> {
         tokio::time::timeout(
             CONNECT_TIMEOUT,
-            send(&self.client, local, &self.connection, method, path, result),
+            send(
+                &self.client,
+                local,
+                &self.connection,
+                method,
+                path,
+                result,
+                None,
+            ),
         )
         .await
         .ok()?
@@ -313,8 +319,11 @@ impl Peer {
         };
         let files = app.state::<CredentialFiles>();
         let warning = if let Some(detail) = &request.credential_detail {
-            if !matches!(request.name, Name::Shell) || !credential_transport(&self.connection) {
-                return refused("Credential delivery requires an HTTPS desktop shell session.");
+            if !matches!(request.name, Name::Shell) || credential_proof(&self.connection).is_none()
+            {
+                return refused(
+                    "Credential delivery requires a Desktop App paired over trusted HTTPS.",
+                );
             }
             if !files.available() {
                 return refused("The private desktop credential directory is unavailable.");
@@ -418,6 +427,7 @@ async fn send(
     method: Method,
     path: &str,
     result: Option<&Execution>,
+    native_proof: Option<&str>,
 ) -> Result<Response, ConnectError> {
     let local_client;
     let client = if let Some(id) = connection.local_instance_id {
@@ -433,6 +443,12 @@ async fn send(
     let mut request = client
         .request(method, format!("{}{path}", connection.base_url))
         .bearer_auth(&connection.token);
+    if let Some(native_proof) = native_proof {
+        let mut value =
+            HeaderValue::from_str(native_proof).map_err(|_| ConnectError::Unavailable)?;
+        value.set_sensitive(true);
+        request = request.header("x-metheus-native-credential", value);
+    }
     if let Some(result) = result {
         request = request.json(result);
     }
@@ -469,14 +485,12 @@ impl Events {
 }
 
 fn client() -> Result<Client, Box<dyn std::error::Error + Send + Sync>> {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-    Ok(http_client_builder(roots)?
-        .https_only(true)
-        .connect_timeout(CONNECT_TIMEOUT)
-        .build()?)
+    https_client(CONNECT_TIMEOUT)
 }
 
-fn credential_transport(connection: &Connection) -> bool {
-    connection.local_instance_id.is_none() && connection.base_url.starts_with("https://")
+fn credential_proof(connection: &Connection) -> Option<&str> {
+    if connection.local_instance_id.is_some() || !connection.base_url.starts_with("https://") {
+        return None;
+    }
+    connection.native_credential.as_deref()
 }

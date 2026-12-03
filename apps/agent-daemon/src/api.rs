@@ -993,13 +993,19 @@ pub(crate) async fn run_conversations(
                     .confirm_tool_retry(bot, call, caller, desktops.clone(), history)
                     .await
                 {
-                    Ok(ToolConfirmation::Accepted(retry)) => turns
-                        .send(AgentCommand::RetryTool(retry))
-                        .map_err(|_| UNAVAILABLE)
-                        .map(|()| {
-                            wake.wake();
-                            StatusCode::ACCEPTED
-                        }),
+                    Ok(ToolConfirmation::Accepted(retry)) => {
+                        let capture = retry.capture_turn.is_some();
+                        turns
+                            .send(AgentCommand::RetryTool(retry))
+                            .map_err(|_| UNAVAILABLE)
+                            .map(|()| {
+                                if capture {
+                                    live.insert(bot);
+                                }
+                                wake.wake();
+                                StatusCode::ACCEPTED
+                            })
+                    }
                     Ok(ToolConfirmation::Subagent(retry)) => turns
                         .send(AgentCommand::RetrySubagent(retry))
                         .map_err(|_| UNAVAILABLE)

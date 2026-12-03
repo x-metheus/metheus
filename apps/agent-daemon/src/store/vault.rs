@@ -10,12 +10,12 @@ use std::fmt;
 use anyhow::Result;
 use chrono::Utc;
 use rig_core::wire::Secret;
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use rusqlite::{Connection, Row, Transaction, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
-pub(crate) use self::hosts::{allowed_ip, normalize_host_binding};
+pub(crate) use self::hosts::{AddressPolicy, normalize_host_binding};
 pub(crate) use self::tool_reads::{References, ResolvedCredential, ResolvedField, SavedRevisions};
 use super::Store;
 use super::approvals;
@@ -323,7 +323,7 @@ impl VaultStore {
         )?;
         write_fields(tx, &handle, kind, input.fields)?;
         let saved = read(tx, &handle)?;
-        saved.validate_bot_entry()?;
+        saved.validate_bot_entry(None)?;
         Ok(saved)
     }
 
@@ -331,22 +331,20 @@ impl VaultStore {
     pub(crate) async fn update(&self, handle: String, mut input: Input) -> Result<Credential> {
         let (saved, expired) = self.0.run(move |db| {
             let tx = db.connection.transaction()?;
-            let (revision, json): (i64, String) = tx.query_row(
-                "SELECT revision, metadata FROM vault_credentials WHERE handle = ?1",
-                [&handle], |row| Ok((row.get(0)?, row.get(1)?)),
-            ).optional()?.ok_or(WriteError::NotFound)?;
-            if input.revision.is_some_and(|expected| expected != revision) {
+            let mut previous = read(&tx, &handle)?;
+            if input.revision.is_some_and(|expected| expected != previous.revision) {
                 return Err(WriteError::StaleRevision.into());
             }
-            let mut metadata = serde_json::from_str::<Metadata>(&json)?;
-            input.apply(&mut metadata)?;
+            let previous_size = previous.oversized_bot_entry_size()?;
+            let metadata = &mut previous.metadata;
+            input.apply(metadata)?;
             tx.execute(
                 "UPDATE vault_credentials SET revision = revision + 1, metadata = ?2, updated_at = ?3 WHERE handle = ?1",
-                params![handle, serde_json::to_string(&metadata)?, Utc::now().to_rfc3339()],
+                params![handle, serde_json::to_string(metadata)?, Utc::now().to_rfc3339()],
             )?;
             write_fields(&tx, &handle, metadata.kind, input.fields)?;
             let saved = read(&tx, &handle)?;
-            saved.validate_bot_entry()?;
+            saved.validate_bot_entry(previous_size)?;
             let expired = approvals::expire_stale(&tx, &db.pending_approvals)?;
             tx.commit()?;
             let changed = !expired.is_empty();

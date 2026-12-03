@@ -19,14 +19,12 @@ use zeroize::Zeroizing;
 use super::CredentialFiles;
 use crate::agent::host_approval::resolve;
 use crate::approvals::{self, CredentialDetail};
+use crate::credential_attachments::{Attachment, references};
 use crate::ephemeral_credentials::{CredentialScope, ResolutionError, resolve_credentials};
 use crate::store::Store;
-use crate::store::vault::{
-    References, ResolvedCredential, SavedRevisions, VaultStore, valid_field_name,
-};
+use crate::store::vault::{References, ResolvedCredential, SavedRevisions, VaultStore};
 
 const FILE_ENV_PREFIX: &str = "METHEUS_CREDENTIAL_FILE_";
-const MAX_ATTACHMENTS: usize = 8;
 pub(crate) const UNATTENDED: &str = "shell_credentials_unattended";
 const DESCRIPTION: &str = " Attach Vault or one-time credential fields by handle and field name. After manual approval, read their files at the paths in METHEUS_CREDENTIAL_FILE_1, METHEUS_CREDENTIAL_FILE_2, and so on. Omit credentials for ordinary shell use. Scheduled Tasks cannot attach credentials.";
 
@@ -43,15 +41,6 @@ pub(crate) struct Args {
     #[serde(default)]
     #[schemars(length(max = 8))]
     credentials: Vec<Attachment>,
-}
-
-#[derive(Clone, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct Attachment {
-    /// Opaque vault: or ephemeral: handle.
-    handle: String,
-    /// Name of the field whose raw contents the file will contain.
-    field: String,
 }
 
 pub(crate) fn credential_attempt(name: &str, args: &Map<String, Value>) -> bool {
@@ -185,21 +174,20 @@ impl Tool for CredentialShell {
             let path = lease.write(index, value).map_err(|_| files_unavailable())?;
             launcher = launcher.with_env(format!("{FILE_ENV_PREFIX}{index}"), path);
         }
-        let scrubber = Arc::new(Scrubber::for_lines(
+        let scrubber = Scrubber::for_lines(
             values.map(|value| Zeroizing::new(value.to_owned())),
             [lease.path().to_string_lossy().into_owned()],
-        ));
+        );
         drop(resolved);
         let place = self.place.clone();
         #[cfg(windows)]
         let place = super::windows::powershell(place);
         let filter = place.filter;
-        let line_scrubber = Arc::clone(&scrubber);
         let shell = Shell {
             launcher,
             cut: self.output.cut(),
             filter: Some(LineFilter::new(move |text| {
-                let text = line_scrubber.redact(text);
+                let text = scrubber.redact(text);
                 match &filter {
                     Some(filter) => filter.apply(&text),
                     None => text,
@@ -227,7 +215,7 @@ impl Tool for CredentialShell {
         }
         let output = shell.call(context, args).await;
         drop(lease);
-        output.map(|text| scrubber.redact(&text)).map_err(|_| {
+        output.map_err(|_| {
             ToolExecutionError::other("The Agent Daemon could not run the approved shell command.")
         })
     }
@@ -324,32 +312,6 @@ impl CredentialShell {
         );
         Ok((resolved, revisions))
     }
-}
-
-fn references(attachments: &[Attachment]) -> Result<References, ToolExecutionError> {
-    let invalid = || {
-        ToolExecutionError::invalid_args(
-            "Use up to eight distinct credential handle and field pairs.",
-        )
-    };
-    if attachments.len() > MAX_ATTACHMENTS {
-        return Err(invalid());
-    }
-    let mut refs = References::new();
-    for Attachment { handle, field } in attachments {
-        let valid = handle.split_once(':').is_some_and(|(kind, id)| {
-            matches!(kind, "vault" | "ephemeral") && Uuid::parse_str(id).is_ok()
-        }) && valid_field_name(field);
-        if !valid
-            || !refs
-                .entry(handle.clone())
-                .or_default()
-                .insert(field.clone())
-        {
-            return Err(invalid());
-        }
-    }
-    Ok(refs)
 }
 
 fn resolution_error(error: ResolutionError) -> ToolExecutionError {

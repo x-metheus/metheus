@@ -12,7 +12,7 @@ use url::{Host, Url};
 
 use super::Failure;
 use crate::agent::web_fetch::{BODY_LIMIT, TEXT_LIMIT, network};
-use crate::store::vault::{allowed_ip, normalize_host_binding};
+use crate::store::vault::{AddressPolicy, normalize_host_binding};
 
 const DNS_TIMEOUT: Duration = Duration::from_secs(5);
 const URL_LIMIT: usize = 8 * 1024;
@@ -94,7 +94,12 @@ impl Destination {
     }
 
     fn allows_ip(&self, ip: IpAddr) -> bool {
-        allowed_ip(ip, self.0.scheme() == "http")
+        let policy = if self.0.scheme() == "http" {
+            AddressPolicy::PrivateHttp
+        } else {
+            AddressPolicy::PublicHttps
+        };
+        policy.allows(ip)
     }
 
     pub(super) fn same_origin(&self, other: &Self) -> bool {

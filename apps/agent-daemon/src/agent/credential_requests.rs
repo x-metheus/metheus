@@ -13,14 +13,13 @@ use uuid::Uuid;
 use super::conversation::{BotAgent, ConversationTools};
 use super::credential_scopes::CredentialScopes;
 use super::execution_permissions::ExecutionScopes;
-use super::host_approval::RetryBot;
 use super::recovery::Journal;
 use super::tool_progress::owning_bot;
 use crate::credential_requests::{Admission, Answer, Event, Request, Status};
 use crate::ephemeral_credentials::CredentialScope;
 use crate::store::{Store, vault::WriteError};
 
-pub(super) const NAME: &str = "request_credential";
+pub(super) use crate::credential_requests::TOOL as NAME;
 pub(super) const UNATTENDED: &str = "credential_request_unattended";
 
 type DeclinedTurns = HashMap<Entity, Arc<AtomicBool>>;
@@ -44,7 +43,7 @@ pub(super) fn register(app: &mut App) {
 fn called(
     called: On<ToolCalled<Request>>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    context: Query<(Option<&CallOf>, Option<&RetryBot>)>,
+    context: Query<&CallOf>,
     (entities, scopes, credential_scopes, mut declined_turns): (
         Query<()>,
         ExecutionScopes,
@@ -55,10 +54,8 @@ fn called(
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
-    let (turn, retry) = context.get(called.call).unwrap_or_default();
-    let bot = retry
-        .map(|retry| retry.0)
-        .or_else(|| owning_bot(called.agent, &agents));
+    let turn = context.get(called.call).ok();
+    let bot = owning_bot(called.agent, &agents);
     let request = if scopes.for_call(called.call, called.agent).is_some() {
         Err(refused(
             UNATTENDED,
@@ -76,6 +73,7 @@ fn called(
             bot,
             status: Status::Pending,
             request,
+            fulfillment: None,
         },
         (_, Err(result)) => {
             commands.entity(called.call).insert(Outcome::from(result));

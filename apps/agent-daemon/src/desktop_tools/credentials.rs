@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use rig_core::tool::{ToolExecutionError, ToolResult};
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::approvals::CredentialDetail;
+use crate::credential_attachments::{Attachment, MAX_ATTACHMENTS, references};
 use crate::ephemeral_credentials::{CredentialScope, ResolutionError, resolve_credentials};
 use crate::store::vault::{References, SavedRevisions, VaultStore};
 
@@ -14,7 +14,6 @@ pub(super) const ARGUMENT: &str = "credentials";
 pub(super) const UNAVAILABLE: &str = "The Agent Daemon could not access the Credential Vault.";
 const STALE: &str = "An attached credential changed. Review the Credential Vault in Desktop Settings, then confirm Retry in Conversation activity for fresh approval.";
 const MAX_PAYLOAD_BYTES: usize = 512 * 1024;
-const MAX_ATTACHMENTS: usize = 8;
 pub(crate) const UNATTENDED_CODE: &str = "desktop_credential_approval_required";
 const UNATTENDED: &str = "Credentialed desktop shell commands require approval on the Target Device. Review the Credential Vault in Desktop Settings, then confirm Retry in Conversation activity. Use interactive Chat for a command that needs a desktop credential attachment.";
 
@@ -43,13 +42,6 @@ pub(super) fn schema() -> Value {
     })
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Attachment {
-    handle: String,
-    field: String,
-}
-
 pub(super) struct AttachmentRequest {
     references: References,
     entries: Vec<Attachment>,
@@ -61,25 +53,12 @@ impl AttachmentRequest {
         value: Value,
         scope: Option<CredentialScope>,
     ) -> Result<Self, ToolExecutionError> {
-        let invalid = || {
+        let entries: Vec<Attachment> = serde_json::from_value(value).map_err(|_| {
             ToolExecutionError::invalid_args(
                 "Select one or more credential handles and fields for the attachment.",
             )
-        };
-        let entries: Vec<Attachment> = serde_json::from_value(value).map_err(|_| invalid())?;
-        if entries.is_empty() || entries.len() > MAX_ATTACHMENTS {
-            return Err(invalid());
-        }
-        let mut references = References::new();
-        for Attachment { handle, field } in &entries {
-            if handle.is_empty() || field.is_empty() {
-                return Err(invalid());
-            }
-            references
-                .entry(handle.clone())
-                .or_default()
-                .insert(field.clone());
-        }
+        })?;
+        let references = references(&entries)?;
         Ok(Self {
             references,
             entries,

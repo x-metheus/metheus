@@ -16,7 +16,7 @@ use super::{
     vault::{VaultStore, WriteError},
 };
 use crate::credential_requests::{
-    Admission, Answer, EVENT, Event, Persistence, Request, Resolution, Status,
+    Admission, Answer, EVENT, Event, FulfillmentMetadata, Persistence, Request, Resolution, Status,
 };
 use crate::ephemeral_credentials::{CredentialScope, OneTimeCapture};
 
@@ -50,6 +50,7 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
             bot: Uuid::from_bytes(row.get(1)?),
             status: Status::Stale,
             request: serde_json::from_str(row.get_ref(2)?.as_str()?)?,
+            fulfillment: None,
         };
         append(db, &event)?;
     }
@@ -79,6 +80,7 @@ fn expire(db: &Connection, id: Uuid) -> Result<bool> {
             bot: Uuid::from_bytes(bot),
             status: Status::Stale,
             request: serde_json::from_str(&request)?,
+            fulfillment: None,
         },
     )?;
     Ok(true)
@@ -110,6 +112,7 @@ impl Store {
                     bot,
                     status: Status::Pending,
                     request: serde_json::from_str(row.get_ref(1)?.as_str()?)?,
+                    fulfillment: None,
                 });
             }
             Ok(Some(pending))
@@ -225,22 +228,20 @@ impl Store {
             };
             let request: Request = serde_json::from_str(&request)?;
             let mut ephemeral = None;
-            let (status, answer) = match resolution {
+            let (answer, fulfillment) = match resolution {
                 Resolution::Save {
                     persistence: Persistence::Vault,
                     name,
                     allowed_hosts,
                     fields,
-                } => (
-                    Status::Fulfilled,
-                    Answer::Fulfilled(VaultStore::save_capture(
-                        &tx,
-                        &request,
-                        name,
-                        allowed_hosts,
-                        fields,
-                    )?),
-                ),
+                } => {
+                    let (fulfilled, name) =
+                        VaultStore::save_capture(&tx, &request, name, allowed_hosts, fields)?;
+                    (
+                        Answer::Fulfilled(fulfilled),
+                        Some(FulfillmentMetadata::Vault { name }),
+                    )
+                }
                 Resolution::Save {
                     persistence: Persistence::Ephemeral,
                     allowed_hosts,
@@ -254,15 +255,25 @@ impl Store {
                     let (capture, fulfilled) =
                         OneTimeCapture::prepare(&request, allowed_hosts, fields, submitted)?;
                     ephemeral = Some((scope, capture));
-                    (Status::Fulfilled, Answer::Fulfilled(fulfilled))
+                    (
+                        Answer::Fulfilled(fulfilled),
+                        Some(FulfillmentMetadata::Ephemeral),
+                    )
                 }
-                Resolution::Select { handle, revision } => (
-                    Status::Fulfilled,
-                    Answer::Fulfilled(VaultStore::select_capture(
-                        &tx, &request, &handle, revision,
-                    )?),
-                ),
-                Resolution::Decline => (Status::Declined, Answer::Declined),
+                Resolution::Select { handle, revision } => {
+                    let (fulfilled, name) =
+                        VaultStore::select_capture(&tx, &request, &handle, revision)?;
+                    (
+                        Answer::Fulfilled(fulfilled),
+                        Some(FulfillmentMetadata::Vault { name }),
+                    )
+                }
+                Resolution::Decline => (Answer::Declined, None),
+            };
+            let status = if fulfillment.is_some() {
+                Status::Fulfilled
+            } else {
+                Status::Declined
             };
             tx.execute(
                 "DELETE FROM pending_credential_requests WHERE id = ?1",
@@ -275,6 +286,7 @@ impl Store {
                     bot,
                     status,
                     request,
+                    fulfillment,
                 },
             )?;
             // Lock order is database, capture, then ephemeral scope.

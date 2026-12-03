@@ -199,7 +199,7 @@ enum DispatchFailure {
     Busy,
     Interrupted,
     OutcomeUnknown,
-    HttpsRequired,
+    NativeConsentRequired,
 }
 
 impl Desktops {
@@ -291,7 +291,7 @@ impl Desktops {
         device: Uuid,
         session: Uuid,
         id: Uuid,
-        trusted_https: bool,
+        native_approved: bool,
     ) -> Result<Option<Vec<u8>>, AuthorizeError> {
         let proposal = {
             let mut sessions = self.sessions.lock().expect("desktop registry poisoned");
@@ -306,7 +306,7 @@ impl Desktops {
                 .ok_or(AuthorizeError::Unavailable)?;
             match &mut pending.consent {
                 Consent::Ordinary if pending.approval.authorize() => return Ok(None),
-                Consent::Credentials(proposal) if peer.credential_delivery && trusted_https => {
+                Consent::Credentials(proposal) if peer.credential_delivery && native_approved => {
                     proposal.take().ok_or(AuthorizeError::Unavailable)?
                 }
                 _ => return Err(AuthorizeError::Unavailable),
@@ -403,7 +403,7 @@ impl Desktops {
                 return Err(DispatchFailure::Offline);
             };
             if credentials.is_some() && !connected.credential_delivery {
-                return Err(DispatchFailure::HttpsRequired);
+                return Err(DispatchFailure::NativeConsentRequired);
             }
             let mut request = json!({ "id": id, "name": name, "arguments": arguments });
             let consent = if let Some(proposal) = credentials {
@@ -1380,7 +1380,7 @@ impl Serve for DesktopCall {
             Ok(Execution::Failed { message }) => ToolResult::failed(ToolExecutionError::other(format!("{name}: {message}"))),
             Err(DispatchFailure::Offline) => ToolResult::failed(ToolExecutionError::refused(format!("{name} is offline or unavailable."))),
             Err(DispatchFailure::Busy) => ToolResult::failed(ToolExecutionError::refused(format!("{name} cannot receive more tool requests."))),
-            Err(DispatchFailure::HttpsRequired) => ToolResult::failed(ToolExecutionError::refused("Credential delivery requires an HTTPS connection to the Agent Daemon and an updated Target Device. Reconnect the Target Device over HTTPS, then confirm Retry in Conversation activity.")),
+            Err(DispatchFailure::NativeConsentRequired) => ToolResult::failed(ToolExecutionError::refused("Credential delivery requires an updated Desktop App paired over trusted HTTPS. For an older pairing, pair the Target Device again over HTTPS and request a new call on the newly paired device.")),
             Err(DispatchFailure::Interrupted) => ToolResult::failed(ToolExecutionError::cancelled(format!("{name} disconnected before approval. Confirm Retry in Conversation activity once {name} reconnects, then approve the call on {name}."))),
             Err(DispatchFailure::OutcomeUnknown) => ToolResult::failed(ToolExecutionError::network(format!("{name} disconnected after approval. The result is unknown. Confirm Retry in Conversation activity once {name} reconnects, then approve the call on {name}.")).with_retryable(false)),
         };

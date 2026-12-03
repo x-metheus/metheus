@@ -44,7 +44,6 @@ pub(crate) struct CredentialScopes<'w, 's> {
 
 impl CredentialScopes<'_, '_> {
     fn owner_entity(&self, call: Entity, agent: Entity) -> Option<Entity> {
-        // Confirmed tool retries have no CallOf, even when dispatched on a live Agent.
         let &CallOf(turn) = self.calls.get(call).ok()?;
         let (&TurnOf(caller), inline) = self.turns.get(turn).ok()?;
         if caller != agent {
@@ -69,10 +68,7 @@ impl CredentialScopes<'_, '_> {
     }
 
     pub(super) fn for_capture(&self, call: Entity, agent: Entity) -> Option<CredentialScope> {
-        self.owners
-            .get(call)
-            .ok()
-            .or_else(|| self.owner(call, agent))?
+        self.owner(call, agent)?
             .0
             .get_or_init(|| Some(CredentialScope::new()))
             .clone()

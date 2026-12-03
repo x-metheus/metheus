@@ -6,6 +6,8 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     const ROTATED: &str = "rotated-desktop-sample";
     const INGRESS: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const HEADER: &str = "x-metheus-desktop-https-ingress";
+    const NATIVE: &str = "native-consent-fixture";
+    const PROOF: &str = "x-metheus-native-credential";
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     use crate::{BOOTSTRAP_KEY, MODEL, settings_command};
@@ -22,13 +24,18 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     )
     .await;
     let client = http_client();
-    let owner = pair(&daemon, &client, "Mac mini").await;
+    let digest = ring::digest::digest(&ring::digest::SHA256, NATIVE.as_bytes());
+    let owner = pair_exchange(&daemon, &client, "Mac mini", Some(digest.as_ref())).await;
+    assert_eq!(owner["nativeCredentialEnrolled"], true);
+    assert!(!owner.to_string().contains(NATIVE));
+    assert!(owner.get("nativeCredentialDigest").is_none());
+    let owner = owner["token"].as_str().unwrap();
     let other = pair(&daemon, &client, "Sender").await;
     let vault = format!("{}/settings/credential-vault", daemon.url);
     let credential = settings_json(
         client
             .post(&vault)
-            .bearer_auth(&owner)
+            .bearer_auth(owner)
             .json(&json!({
                 "kind":"custom", "name":"Sample fixture",
                 "fields":[{"name":"sample", "label":"Sample", "value":SAMPLE}]
@@ -45,20 +52,16 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     let mut activity = daemon.events(&client, bot, 0).await;
     let url = format!("{}/api/desktop-tools", daemon.url);
     // Simulate the header the TLS proxy sets on its loopback hop. Native tests cover HTTPS.
-    let connect = |trusted: bool| {
-        client
+    let connect = |trusted: bool, proof: Option<&str>| {
+        let request = client
             .get(format!("{url}?credentials=true"))
-            .bearer_auth(&owner)
-            .header(
-                HEADER,
-                if trusted {
-                    INGRESS
-                } else {
-                    "untrusted-fixture"
-                },
-            )
-            .header("x-forwarded-proto", "https")
-            .send()
+            .bearer_auth(owner)
+            .header(HEADER, if trusted { INGRESS } else { "untrusted-fixture" });
+        match proof {
+            Some(proof) => request.header(PROOF, proof),
+            None => request,
+        }
+        .send()
     };
     let send = || {
         client
@@ -71,16 +74,20 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     let mut args = command.clone();
     args["device"] = json!("Mac mini");
     args["credentials"] = json!([{"handle":handle, "field":"sample"}]);
-    let approve = |session: &Value, request: &Value, token: &str| {
-        client
+    let approve = |session: &Value, request: &Value, token: &str, proof: Option<&str>| {
+        let request = client
             .post(format!(
                 "{url}/{}/{}/authorize",
                 session.as_str().unwrap(),
                 request["id"].as_str().unwrap()
             ))
             .bearer_auth(token)
-            .header(HEADER, INGRESS)
-            .send()
+            .header(HEADER, INGRESS);
+        match proof {
+            Some(proof) => request.header(PROOF, proof),
+            None => request,
+        }
+        .send()
     };
     let submit = |session: &Value, request: &Value, outcome: Value| {
         client
@@ -89,7 +96,7 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
                 session.as_str().unwrap(),
                 request["id"].as_str().unwrap()
             ))
-            .bearer_auth(&owner)
+            .bearer_auth(owner)
             .json(&outcome)
             .send()
     };
@@ -107,27 +114,35 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
         assert!(!request.to_string().contains(ROTATED));
     };
 
-    let response = connect(false).await.unwrap();
-    assert_eq!(response.headers()["cache-control"], "no-store");
-    let mut local = ReplyStream::new(response);
-    local.expect("ready").await;
-    let mut reply = ReplyStream::new(send().await.unwrap());
-    tool(provider.next().await, 1, "desktop_shell", args.clone()).await;
-    let result = provider.next().await;
-    assert!(latest_result(&result).contains("HTTPS"));
-    chat_reply(result, &mut reply, "Credentials require HTTPS.").await;
-    next_tool(&mut activity, "desktop_shell", "running").await;
-    next_tool(&mut activity, "desktop_shell", "failed").await;
+    for (index, trusted, proof) in [(1, false, Some(NATIVE)), (5, true, None)] {
+        let response = connect(trusted, proof).await.unwrap();
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        let mut local = ReplyStream::new(response);
+        local.expect("ready").await;
+        let mut reply = ReplyStream::new(send().await.unwrap());
+        tool(provider.next().await, index, "desktop_shell", args.clone()).await;
+        let result = provider.next().await;
+        assert!(latest_result(&result).contains("pair the Target Device again over HTTPS"));
+        chat_reply(result, &mut reply, "This pairing cannot deliver credentials.").await;
+        next_tool(&mut activity, "desktop_shell", "running").await;
+        next_tool(&mut activity, "desktop_shell", "failed").await;
+    }
 
-    let mut desktop = ReplyStream::new(connect(true).await.unwrap());
+    let mut desktop = ReplyStream::new(connect(true, Some(NATIVE)).await.unwrap());
     let session = desktop.expect("ready").await["session"].clone();
     let mut reply = ReplyStream::new(send().await.unwrap());
     tool(provider.next().await, 2, "desktop_shell", args.clone()).await;
     let denied = desktop.expect("request").await;
     assert_proposal(&denied);
-    let response = approve(&session, &denied, &other).await.unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert!(response.bytes().await.unwrap().is_empty());
+    for (token, proof) in [
+        (owner, None),
+        (other.as_str(), Some(NATIVE)),
+        (owner, Some("wrong-fixture")),
+    ] {
+        let response = approve(&session, &denied, token, proof).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(response.bytes().await.unwrap().is_empty());
+    }
     assert_eq!(
         submit(&session, &denied, complete())
             .await
@@ -142,7 +157,7 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
             .status(),
         StatusCode::NO_CONTENT
     );
-    let response = approve(&session, &denied, &owner).await.unwrap();
+    let response = approve(&session, &denied, owner, Some(NATIVE)).await.unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert!(response.bytes().await.unwrap().is_empty());
     let result = provider.next().await;
@@ -155,10 +170,10 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     tool(provider.next().await, 3, "desktop_shell", args.clone()).await;
     let stale = desktop.expect("request").await;
     assert_proposal(&stale);
-    assert_eq!(client.patch(format!("{vault}/{handle}")).bearer_auth(&owner)
+    assert_eq!(client.patch(format!("{vault}/{handle}")).bearer_auth(owner)
         .json(&json!({"revision":credential["revision"], "fields":[{"name":"sample", "value":ROTATED}]}))
         .send().await.unwrap().status(), StatusCode::OK);
-    let response = approve(&session, &stale, &owner).await.unwrap();
+    let response = approve(&session, &stale, owner, Some(NATIVE)).await.unwrap();
     assert_eq!(response.status(), StatusCode::CONFLICT);
     assert!(response.bytes().await.unwrap().is_empty());
     chat_reply(
@@ -175,10 +190,10 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     let pending = desktop.expect("request").await;
     assert_proposal(&pending);
     let failed = next_tool(&mut activity, "desktop_shell", "running").await;
-    let mut replacement = ReplyStream::new(connect(true).await.unwrap());
+    let mut replacement = ReplyStream::new(connect(true, Some(NATIVE)).await.unwrap());
     let new_session = replacement.expect("ready").await["session"].clone();
     for session in [&session, &new_session] {
-        let response = approve(session, &pending, &owner).await.unwrap();
+        let response = approve(session, &pending, owner, Some(NATIVE)).await.unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert!(response.bytes().await.unwrap().is_empty());
     }
@@ -212,7 +227,8 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
             new_session.as_str().unwrap(),
             fresh["id"].as_str().unwrap()
         ))
-        .bearer_auth(&owner)
+        .bearer_auth(owner)
+        .header(PROOF, NATIVE)
         .header("x-forwarded-proto", "https")
         .send()
         .await
@@ -221,23 +237,23 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     assert!(insecure.bytes().await.unwrap().is_empty());
     let current = client
         .get(format!("{vault}/{handle}"))
-        .bearer_auth(&owner)
+        .bearer_auth(owner)
         .send()
         .await
         .unwrap();
     assert!(settings_json(current, StatusCode::OK).await["lastUsedAt"].is_null());
-    let response = approve(&new_session, &fresh, &owner).await.unwrap();
+    let response = approve(&new_session, &fresh, owner, Some(NATIVE)).await.unwrap();
     assert_eq!(response.headers()["cache-control"], "no-store");
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.json::<Value>().await.unwrap(), json!([ROTATED]));
     let current = client
         .get(format!("{vault}/{handle}"))
-        .bearer_auth(&owner)
+        .bearer_auth(owner)
         .send()
         .await
         .unwrap();
     assert!(settings_json(current, StatusCode::OK).await["lastUsedAt"].is_string());
-    let response = approve(&new_session, &fresh, &owner).await.unwrap();
+    let response = approve(&new_session, &fresh, owner, Some(NATIVE)).await.unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert!(response.bytes().await.unwrap().is_empty());
     assert_eq!(

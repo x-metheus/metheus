@@ -20,6 +20,7 @@ export interface Shell {
     deviceToken(): string | undefined;
     status(): { error?: string | undefined; revoked: boolean };
     certificateUntrusted(origin: string): Promise<boolean>;
+    pair?(baseUrl: string, code: string): Promise<void>;
     store(baseUrl: string, token: string): Promise<void>;
     clear(): Promise<void>;
   };

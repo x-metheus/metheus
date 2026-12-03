@@ -239,6 +239,15 @@ async fn credential_requests_sync_across_paired_clients() {
     assert_eq!(first_owner_chat.pending().await, json!([]));
     let entries = owning_chat.vault().await;
     assert_eq!(entries.as_array().unwrap().len(), 1);
+    assert_eq!(
+        fulfilled["fulfillment"],
+        json!({"persistence":"vault","name":entries[0]["name"]})
+    );
+    assert!(
+        !fulfilled
+            .to_string()
+            .contains(entries[0]["handle"].as_str().unwrap())
+    );
     assert_eq!(entries[0]["revision"], 1);
     let username = entries[0]["fields"]
         .as_array()
@@ -442,7 +451,12 @@ async fn credential_requests_save_once_and_reuse_only_the_reviewed_entry() {
             .status(),
         StatusCode::ACCEPTED
     );
-    assert_eq!(request(&mut events, "fulfilled").await["id"], select["id"]);
+    let fulfilled = request(&mut events, "fulfilled").await;
+    assert_eq!(fulfilled["id"], select["id"]);
+    assert_eq!(
+        fulfilled["fulfillment"],
+        json!({"persistence":"vault","name":saved["name"]})
+    );
     let followup = provider.next().await;
     assert_eq!(tool_output(&followup.body, "select"), expected);
     let mut needs_totp = login();
@@ -654,13 +668,76 @@ async fn credential_requests_refuse_invalid_and_repeated_prompts_then_retry_stal
     let retry = request(&mut events, "pending").await;
     assert_ne!(retry["id"], original["id"]);
     assert_eq!(retry["persistence"], "ephemeral");
+    assert_eq!(retry["reason"], original["reason"]);
+    assert_eq!(retry["fields"], original["fields"]);
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host = format!("http://{}", socket.local_addr().unwrap());
+    let upstream = tokio::spawn(async move {
+        let app = axum::Router::new().fallback(|headers: axum::http::HeaderMap| async move {
+            if headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                == Some(SECRETS[0])
+            {
+                StatusCode::OK
+            } else {
+                StatusCode::UNAUTHORIZED
+            }
+        });
+        axum::serve(socket, app).await.unwrap();
+    });
+    let mut input = capture(SECRETS[0], &[&host]);
+    input["persistence"] = json!("ephemeral");
     assert_eq!(
-        chat.resolve(&retry["id"], &token, json!({"decision":"save", "persistence":"ephemeral", "name":"Fixture", "allowedHosts":[], "fields":{"username":"fixture-user","password":SECRETS[0]}}))
-            .await
-            .status(),
+        chat.resolve(&retry["id"], &token, input).await.status(),
         StatusCode::ACCEPTED
     );
-    assert_eq!(request(&mut events, "fulfilled").await["id"], retry["id"]);
+    let fulfilled = request(&mut events, "fulfilled").await;
+    assert_eq!(fulfilled["id"], retry["id"]);
+    assert_eq!(fulfilled["fulfillment"], json!({"persistence":"ephemeral"}));
+    let resumed = provider.next().await;
+    let output = resumed.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .filter_map(|message| message["tool_call_id"].as_str())
+        .map(|id| tool_output(&resumed.body, id))
+        .find(|output| output["persistence"] == "ephemeral")
+        .expect("the resumed Turn receives the confirmed capture result");
+    let handle = output["handle"].as_str().unwrap();
+    assert!(!fulfilled.to_string().contains(handle));
+    let read_reports = json!({
+        "method":"GET", "url":host, "credentials":[handle],
+        "headers":{"Authorization":format!("{{{{secret:{handle}.password}}}}")}
+    });
+    resumed
+        .tools(&[("use-retry", "http_request", read_reports.clone())])
+        .await;
+    let used = provider.next().await;
+    assert_eq!(tool_output(&used.body, "use-retry")["status"], 200);
+    used.text("Reports fetched after retry.").await;
+    used.finish().await;
+    assert_eq!(
+        events.until("committed").await["text"],
+        "Reports fetched after retry."
+    );
+
+    let mut later = chat
+        .send("Check whether the one-time login is still available.")
+        .await;
+    provider
+        .next()
+        .await
+        .tools(&[("later", "http_request", read_reports)])
+        .await;
+    let expired = provider.next().await;
+    assert_eq!(
+        tool_output(&expired.body, "later")["code"],
+        "ephemeral_credential_unavailable"
+    );
+    chat_reply(expired, &mut later, "The one-time login has expired.").await;
+    upstream.abort();
     assert_eq!(chat.vault().await, json!([]));
     daemon.stop().await;
 }

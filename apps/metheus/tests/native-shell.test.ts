@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { pairService } from "../src/lib/pairing.ts";
 import type { Shell } from "../src/lib/shell.ts";
 
 function install(initial: Record<string, unknown> = {}, fetcher: (input: string | URL | Request, options?: RequestInit) => Promise<Response> = globalThis.fetch) {
@@ -37,6 +38,27 @@ test("remote connection storage leaves local startup alone", async () => {
   await shell.service.store("https://service.example", "paired-device-fixture");
   expect(shell.agentDaemon.paired).toBe(false);
   expect(calls.map(call => call.command)).toEqual(["store_connection"]);
+});
+
+test("HTTPS pairing stays in the native shell", async () => {
+  const { shell, calls } = install();
+  const originalShell = globalThis.__METHEUS_SHELL__;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = Object.assign(() => {
+    throw new Error("Pairing used the WebView network");
+  }, { preconnect: originalFetch.preconnect });
+  globalThis.__METHEUS_SHELL__ = shell;
+  try {
+    await pairService({ serviceUrl: "https://service.example", code: " fixture-code " });
+    expect(calls).toEqual([{
+      command: "pair_remote_connection",
+      args: { baseUrl: "https://service.example", code: "fixture-code" },
+    }]);
+    expect(shell.service.deviceToken()).toBeUndefined();
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.__METHEUS_SHELL__ = originalShell;
+  }
 });
 
 test("checking a saved local pairing does not request initialization", async () => {

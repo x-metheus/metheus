@@ -90,6 +90,7 @@ pub(crate) struct ToolRetry {
     pub(crate) event: ToolProgress,
     pub(crate) input: ToolInput,
     pub(crate) desktop: Option<Target>,
+    pub(crate) capture_turn: Option<(Option<RestoredConversation>, RigConnection)>,
 }
 
 /// An execution snapshot, independent of its original Agent or Scheduled Task.
@@ -636,12 +637,30 @@ impl Store {
                         };
                         ToolConfirmation::Precheck(run)
                     }
-                    RetryInput::Tool(input) => ToolConfirmation::Accepted(Box::new(ToolRetry {
-                        bot,
-                        event,
-                        input,
-                        desktop,
-                    })),
+                    RetryInput::Tool(input) => {
+                        let capture_turn = if input.function.name.as_str()
+                            == crate::credential_requests::TOOL
+                            && input.execution.is_none()
+                        {
+                            let Some(model) = db.settings.connection() else {
+                                return Ok(ToolConfirmation::Unconfigured);
+                            };
+                            let history = match history {
+                                History::Restore => restore_conversation(&tx, bot)?,
+                                History::Live => None,
+                            };
+                            Some((history, model))
+                        } else {
+                            None
+                        };
+                        ToolConfirmation::Accepted(Box::new(ToolRetry {
+                            bot,
+                            event,
+                            input,
+                            desktop,
+                            capture_turn,
+                        }))
+                    }
                     RetryInput::Subagent(input) => {
                         let Some(model) = db.settings.connection() else {
                             return Ok(ToolConfirmation::Unconfigured);

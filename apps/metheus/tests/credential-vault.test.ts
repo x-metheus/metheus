@@ -34,7 +34,7 @@ test("the Credential Vault searches names, descriptions, kinds, and bound hosts"
 
 test("the vault editor preserves omitted secrets, rotates only entered values, and sends explicit clears", async () => {
   const form = loginForm();
-  expect(vaultCredentialUpdate(form, saved.kind, saved.fields, saved)).toEqual({
+  expect(vaultCredentialUpdate(form, saved.kind, saved.fields, saved)?.update).toEqual({
     name: "Work account", description: "Team documents", allowedHosts: ["docs.example", "*.internal.corp"],
     requireApprovalOnUse: false, allowInQuery: false, revision: 1, fields: [],
   });
@@ -42,7 +42,7 @@ test("the vault editor preserves omitted secrets, rotates only entered values, a
   form.set("clear:totp_secret", "on");
   form.set("requireApprovalOnUse", "on");
   form.set("allowInQuery", "on");
-  const update = vaultCredentialUpdate(form, saved.kind, saved.fields, saved);
+  const { update } = vaultCredentialUpdate(form, saved.kind, saved.fields, saved)!;
   const daemon = "https://daemon.example";
   let selectedDaemon = daemon;
   const originalShell = globalThis.__METHEUS_SHELL__;
@@ -71,4 +71,46 @@ test("the vault editor preserves omitted secrets, rotates only entered values, a
     fetcher.mockRestore();
     globalThis.__METHEUS_SHELL__ = originalShell;
   }
+});
+
+test("retrying a vault edit requires every submitted replacement until explicitly discarded", () => {
+  const form = loginForm();
+  form.set("field:password", "fixture-password");
+  form.set("field:totp_secret", "fixture-totp");
+  const submitted = vaultCredentialUpdate(form, saved.kind, saved.fields, saved)!;
+  expect([...submitted.replacements]).toEqual(["password", "totp_secret"]);
+
+  const retry = loginForm();
+  const prepare = () => vaultCredentialUpdate(retry, saved.kind, saved.fields, saved, submitted.replacements);
+  expect(prepare()).toBeUndefined();
+  retry.set("field:password", "fixture-reentered-password");
+  expect(prepare()).toBeUndefined();
+  retry.set("clear:totp_secret", "on");
+  expect(prepare()).toBeUndefined();
+  retry.delete("clear:totp_secret");
+  retry.set("field:totp_secret", "fixture-reentered-totp");
+  expect(prepare()?.update.fields).toEqual([
+    { name: "password", label: "Password", value: "fixture-reentered-password" },
+    { name: "totp_secret", label: "TOTP secret", value: "fixture-reentered-totp" },
+  ]);
+
+  retry.delete("field:totp_secret");
+  submitted.replacements.delete("totp_secret");
+  expect(prepare()?.update.fields).toEqual([
+    { name: "password", label: "Password", value: "fixture-reentered-password" },
+  ]);
+});
+
+test("retrying vault creation also requires any optional secret that was submitted", () => {
+  const fields = [{ name: "verification_code", label: "Verification code", secret: true, hasValue: false }] as const;
+  const form = new FormData();
+  form.set("name", "New credential");
+  form.set("field:verification_code", "fixture-code");
+  const { replacements } = vaultCredentialUpdate(form, "custom", fields)!;
+  form.delete("field:verification_code");
+  expect(vaultCredentialUpdate(form, "custom", fields, undefined, replacements)).toBeUndefined();
+  replacements.delete("verification_code");
+  const retried = vaultCredentialUpdate(form, "custom", fields, undefined, replacements)?.update;
+  expect(retried).toMatchObject({ kind: "custom", fields: [] });
+  expect(retried).not.toHaveProperty("revision");
 });

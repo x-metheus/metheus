@@ -15,26 +15,39 @@ export function filterVaultCredentials(credentials: VaultCredential[], query: st
 
 export function vaultCredentialUpdate(
   form: FormData, kind: VaultCredentialKind, fields: readonly VaultField[], credential?: VaultCredential,
-): VaultCredentialUpdate {
+  requiredReplacements?: ReadonlySet<string>,
+): { update: VaultCredentialUpdate; replacements: Set<string> } | undefined {
   const value = (name: string) => String(form.get(name) ?? "");
   const changes: VaultCredentialUpdate["fields"] = [];
+  const replacements = new Set<string>();
   for (const field of fields) {
     const { name, label } = field;
     const entered = value(`field:${name}`);
     if (field.secret) {
       if (form.has(`clear:${name}`)) changes.push({ name, label, value: null });
-      else if (entered) changes.push({ name, label, value: entered });
+      else if (entered) {
+        changes.push({ name, label, value: entered });
+        replacements.add(name);
+      }
     } else if (entered !== (field.value ?? "")) {
       changes.push({ name, label, value: entered || null });
     }
   }
+  if (requiredReplacements) {
+    for (const name of requiredReplacements) {
+      if (!replacements.has(name)) return;
+    }
+  }
   return {
-    name: value("name").trim(),
-    description: value("description").trim() || null,
-    allowedHosts: value("allowedHosts").split(/[\s,]+/).filter(Boolean),
-    requireApprovalOnUse: form.has("requireApprovalOnUse"),
-    allowInQuery: form.has("allowInQuery"),
-    fields: changes,
-    ...(credential ? { revision: credential.revision } : { kind }),
+    replacements,
+    update: {
+      name: value("name").trim(),
+      description: value("description").trim() || null,
+      allowedHosts: value("allowedHosts").split(/[\s,]+/).filter(Boolean),
+      requireApprovalOnUse: form.has("requireApprovalOnUse"),
+      allowInQuery: form.has("allowInQuery"),
+      fields: changes,
+      ...(credential ? { revision: credential.revision } : { kind }),
+    },
   };
 }

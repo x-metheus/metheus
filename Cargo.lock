@@ -3963,6 +3963,7 @@ dependencies = [
  "reqwest",
  "rig-core",
  "rig-tools",
+ "ring",
  "rustls",
  "rustls-native-certs",
  "schannel",

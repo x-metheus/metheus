@@ -48,6 +48,35 @@ fn trusted_https(headers: &HeaderMap, ingress: Option<Extension<Digest>>) -> boo
     }
 }
 
+async fn native_consent(
+    daemon: &Daemon,
+    device: Uuid,
+    headers: &HeaderMap,
+    ingress: Option<Extension<Digest>>,
+) -> bool {
+    if !trusted_https(headers, ingress) {
+        return false;
+    }
+    let mut proof = headers.get_all("x-metheus-native-credential").into_iter();
+    let (Some(value), None) = (proof.next(), proof.next()) else {
+        return false;
+    };
+    let Ok(value) = value.to_str() else {
+        return false;
+    };
+    match daemon
+        .store
+        .authenticate_native_credential(device, crate::token_digest(value))
+        .await
+    {
+        Ok(authenticated) => authenticated,
+        Err(error) => {
+            let _ = super::store_error(error);
+            false
+        }
+    }
+}
+
 async fn connect(
     State(daemon): State<Daemon>,
     Extension(PairedDevice(device)): Extension<PairedDevice>,
@@ -55,7 +84,8 @@ async fn connect(
     ingress: Option<Extension<Digest>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let credentials = presence.credentials && trusted_https(&headers, ingress);
+    let credentials =
+        presence.credentials && native_consent(&daemon, device, &headers, ingress).await;
     daemon
         .desktops
         .connect(device, presence.platform, credentials)
@@ -76,10 +106,10 @@ async fn authorize(
     ingress: Option<Extension<Digest>>,
     headers: HeaderMap,
 ) -> Response {
-    let trusted = trusted_https(&headers, ingress);
+    let native_approved = native_consent(&daemon, device, &headers, ingress).await;
     match daemon
         .desktops
-        .authorize(device, session, call, trusted)
+        .authorize(device, session, call, native_approved)
         .await
     {
         Ok(None) => StatusCode::NO_CONTENT.into_response(),

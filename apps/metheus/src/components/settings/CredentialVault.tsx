@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleAlertIcon, PlusIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+import { Input, inputClassName } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
@@ -181,6 +181,8 @@ function VaultForm({ credential, disabled, saving, close, save }: {
   const [kind, setKind] = useState<VaultCredentialKind>(credential?.kind ?? "api_token");
   const [added, setAdded] = useState<VaultField[]>([]);
   const [fieldName, setFieldName] = useState("");
+  const [replacements, setReplacements] = useState(() => new Set<string>());
+  const hasReplacementsToRetry = !saving && replacements.size > 0;
   const template = templates[kind];
   const fieldKeys = new Set(template.map(field => field.name));
   const fields = [
@@ -196,18 +198,29 @@ function VaultForm({ credential, disabled, saving, close, save }: {
     setFieldName("");
   }
 
+  function discardReplacement(name: string) {
+    setReplacements(current => {
+      const next = new Set(current);
+      next.delete(name);
+      return next;
+    });
+  }
+
   return <form autoComplete="off" onSubmit={event => {
     event.preventDefault();
     if (disabled) return;
     const form = event.currentTarget;
-    const update = vaultCredentialUpdate(new FormData(form), kind, fields, credential);
+    const submission = vaultCredentialUpdate(new FormData(form), kind, fields, credential, replacements);
+    if (!submission) return;
     for (const input of form.querySelectorAll<HTMLInputElement>('input[type="password"]')) input.value = "";
-    save(update);
+    setReplacements(submission.replacements);
+    save(submission.update);
   }}>
     <FieldGroup className="gap-4">
       {credential ? <Badge variant="outline">{vaultKindLabels[kind]}</Badge> : <Field>
         <FieldLabel id={`${id}-kind`}>Credential kind</FieldLabel>
-        <ToggleGroup aria-labelledby={`${id}-kind`} value={[kind]} disabled={disabled} size="sm" variant="outline" className="flex-wrap"
+        <ToggleGroup aria-labelledby={`${id}-kind`} aria-describedby={hasReplacementsToRetry ? `${id}-kind-help` : undefined}
+          value={[kind]} disabled={disabled || hasReplacementsToRetry} size="sm" variant="outline" className="flex-wrap"
           onValueChange={([next]) => {
             if (!next || next === kind) return;
             setKind(next as VaultCredentialKind);
@@ -216,6 +229,9 @@ function VaultForm({ credential, disabled, saving, close, save }: {
           }}>
           {Object.entries(vaultKindLabels).map(([value, label]) => <ToggleGroupItem key={value} value={value}>{label}</ToggleGroupItem>)}
         </ToggleGroup>
+        {hasReplacementsToRetry && <FieldDescription id={`${id}-kind-help`}>
+          Discard the pending secret entries to change the credential kind.
+        </FieldDescription>}
       </Field>}
       <Field>
         <FieldLabel htmlFor={`${id}-name`}>Name</FieldLabel>
@@ -246,7 +262,8 @@ function VaultForm({ credential, disabled, saving, close, save }: {
         <FieldLegend>Credential fields</FieldLegend>
         <FieldGroup className="gap-4">
           {fields.map((field, index) => <VaultFieldInput key={field.name} field={field} disabled={disabled}
-            required={!credential && !!template[index]?.required} />)}
+            required={!credential && !!template[index]?.required} retry={!saving && replacements.has(field.name)}
+            discardReplacement={discardReplacement} />)}
           <Field>
             <FieldLabel htmlFor={`${id}-field-name`}>New secret field name</FieldLabel>
             <Input id={`${id}-field-name`} value={fieldName} onChange={event => setFieldName(event.target.value)}
@@ -268,20 +285,45 @@ function VaultForm({ credential, disabled, saving, close, save }: {
   </form>;
 }
 
-function VaultFieldInput({ field, required, disabled }: { field: VaultField; required: boolean; disabled: boolean }) {
+function VaultFieldInput({ field, required, disabled, retry, discardReplacement }: {
+  field: VaultField;
+  required: boolean;
+  disabled: boolean;
+  retry: boolean;
+  discardReplacement: (name: string) => void;
+}) {
   const id = useId();
+  const input = useRef<HTMLInputElement>(null);
   const [clear, setClear] = useState(false);
   const saved = field.secret && field.hasValue;
+  const discardLabel = saved ? "Keep saved value" : "Discard entry";
+  // A native password input keeps plaintext out of Base UI's field validation state.
+  const FieldInput = field.secret ? "input" : Input;
   return <Field>
     <div className="flex flex-wrap items-center gap-2">
       <FieldLabel htmlFor={id}>{field.label}</FieldLabel>
       {field.secret ? saved && <Badge variant="outline">Saved</Badge> : <Badge variant="secondary">Visible to Bot</Badge>}
     </div>
-    <Input id={id} name={`field:${field.name}`} type={field.secret ? "password" : "text"}
+    <FieldInput ref={input} id={id} data-slot="input" className={field.secret ? inputClassName : undefined}
+      name={`field:${field.name}`} type={field.secret ? "password" : "text"}
       autoComplete={field.secret ? "new-password" : "off"} defaultValue={field.secret ? undefined : field.value}
-      placeholder={saved ? "Leave blank to keep the saved value" : undefined} disabled={disabled || clear} required={required} />
+      placeholder={saved && !retry ? "Leave blank to keep the saved value" : undefined}
+      aria-describedby={retry ? `${id}-retry` : undefined} disabled={disabled || clear} required={required || retry} />
+    {retry && <>
+      <FieldDescription id={`${id}-retry`}>Your entry was cleared. Re-enter it to retry or discard this change.</FieldDescription>
+      <Button type="button" variant="outline" size="sm" className="self-start" disabled={disabled}
+        aria-label={`${discardLabel} for ${field.label}`} onClick={() => {
+          if (input.current) {
+            input.current.value = "";
+            input.current.focus();
+          }
+          discardReplacement(field.name);
+        }}>
+        {discardLabel}
+      </Button>
+    </>}
     {saved && <Field orientation="horizontal">
-      <Switch id={`${id}-clear`} name={`clear:${field.name}`} checked={clear} onCheckedChange={setClear} disabled={disabled} />
+      <Switch id={`${id}-clear`} name={`clear:${field.name}`} checked={clear} onCheckedChange={setClear} disabled={disabled || retry} />
       <FieldLabel htmlFor={`${id}-clear`}>Clear saved {field.label}</FieldLabel>
     </Field>}
   </Field>;

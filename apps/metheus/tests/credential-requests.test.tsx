@@ -41,6 +41,12 @@ test("a terminal credential event closes the native card and later pending repla
     expect(terminal.status).toBe(status);
     expect(render(terminal)).not.toContain('type="password"');
   }
+  frame("21", { ...pending, status: "fulfilled", fulfillment: { persistence: "ephemeral" } });
+  expect(render(feed.credentialRequests.get(pending.id)!)).toContain("Used once");
+  const saved = { ...pending, id: "saved", persistence: "ephemeral" } as const;
+  frame("22", saved);
+  frame("23", { ...saved, status: "fulfilled", fulfillment: { persistence: "vault", name: "Operations" } });
+  expect(render(feed.credentialRequests.get(saved.id)!)).toContain("Saved · Operations");
   const oneTime = render({ ...pending, persistence: "ephemeral" });
   expect(oneTime).toContain('type="password"');
   expect(oneTime).toContain("One-time use only — expires after this task or 10 minutes");

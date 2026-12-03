@@ -18,6 +18,7 @@ use tauri_plugin_opener::OpenerExt;
 #[cfg(desktop)]
 use tauri_plugin_updater::UpdaterExt;
 use url::Url;
+use zeroize::Zeroizing;
 
 const KEYCHAIN_SERVICE: &str = "com.metheus.desktop";
 const KEYCHAIN_USER: &str = "agent-daemon-connection";
@@ -30,6 +31,14 @@ struct Connection {
     token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     local_instance_id: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_credential: Option<String>,
+}
+
+impl Connection {
+    fn webview_connection(&self) -> serde_json::Value {
+        serde_json::json!({"baseUrl": self.base_url, "token": self.token})
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -106,7 +115,7 @@ fn read_connection() -> Result<Option<Connection>, String> {
         Err(keyring::Error::NoEntry) => return Ok(None),
         Err(error) => return Err(keychain_error(error)),
     };
-    decode_connection(&secret).map(Some)
+    decode_connection(&Zeroizing::new(secret)).map(Some)
 }
 
 fn decode_connection(secret: &str) -> Result<Connection, String> {
@@ -130,7 +139,7 @@ fn store_connection(app: tauri::AppHandle, state: tauri::State<ShellState>, base
     if state.origin.as_ref().is_some_and(|paired| paired != &origin) {
         return Err("Open a pairing deep link for the new Service before changing this connection.".into());
     }
-    save_connection(&app, &state, Connection { base_url: origin, token, local_instance_id: None })
+    save_connection(&app, &state, Connection { base_url: origin, token, local_instance_id: None, native_credential: None })
 }
 
 #[tauri::command]
@@ -143,7 +152,26 @@ async fn pair_local_connection(
     local_instance_id: Option<uuid::Uuid>,
 ) -> Result<(), String> {
     let connection = daemon.exchange_pairing_code(&base_url, &code, local_instance_id).await?;
-    save_connection(&app, &state, connection).map_err(|error| {
+    save_paired_connection(&app, &state, connection)
+}
+
+#[tauri::command]
+async fn pair_remote_connection(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, ShellState>,
+    base_url: String,
+    code: String,
+) -> Result<(), String> {
+    let origin = service_origin(&base_url)?;
+    if state.origin.as_ref().is_some_and(|paired| paired != &origin.origin().ascii_serialization()) {
+        return Err("Open a pairing deep link for the new Service before changing this connection.".into());
+    }
+    let connection = agent_daemon::exchange_remote_pairing_code(&origin, &code).await?;
+    save_paired_connection(&app, &state, connection)
+}
+
+fn save_paired_connection(app: &tauri::AppHandle, state: &ShellState, connection: Connection) -> Result<(), String> {
+    save_connection(app, state, connection).map_err(|error| {
         format!("The code was used, but this device could not store its token. {error} Ask the Service Host for a new code.")
     })
 }
@@ -151,7 +179,7 @@ async fn pair_local_connection(
 fn save_connection(app: &tauri::AppHandle, state: &ShellState, connection: Connection) -> Result<(), String> {
     if connection.token.is_empty() || connection.token.len() > 4096 { return Err("The Service returned an invalid device token.".into()); }
     let _guard = state.keychain.lock().map_err(|_| "The OS keychain is busy. Restart the app.")?;
-    let secret = serde_json::to_string(&connection).map_err(|_| "Could not encode the Service connection.")?;
+    let secret = Zeroizing::new(serde_json::to_string(&connection).map_err(|_| "Could not encode the Service connection.")?);
     keychain()?.set_password(&secret).map_err(keychain_error)?;
     if let Ok(directory) = app.path().app_config_dir() { let _ = std::fs::remove_file(directory.join("revoked-agent-daemon")); }
     app.exit(RESTART_EXIT_CODE);
@@ -421,6 +449,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             store_connection,
             pair_local_connection,
+            pair_remote_connection,
             clear_connection,
             open_browser,
             certificate_untrusted,
@@ -462,7 +491,8 @@ fn main() {
                 std::fs::read_to_string(app.path().app_config_dir()?.join("revoked-agent-daemon")).ok()
                     .and_then(|origin| service_origin(&origin).ok()).map(|url| url.origin().ascii_serialization())
             } else { None };
-            let initial = serde_json::json!({ "connection": connection, "pairing": incoming, "error": error, "revoked": revoked, "localDaemon": local });
+            let webview_connection = connection.as_ref().map(Connection::webview_connection);
+            let initial = serde_json::json!({ "connection": webview_connection, "pairing": incoming, "error": error, "revoked": revoked, "localDaemon": local });
             let script = format!("({})({});", include_str!("shell.js"), initial);
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(app.package_info().name.as_str()).inner_size(1200.0, 800.0).min_inner_size(480.0, 480.0)
@@ -527,6 +557,19 @@ fn saved_local_pairing_requires_a_daemon_identity() {
     let https = r#"{"baseUrl":"https://daemon.example","token":"fixture-token"}"#;
     assert!(decode_connection(https).is_ok());
     assert!(decode_connection("{invalid").is_err());
+}
+
+#[test]
+fn saved_native_credential_stays_out_of_webview_connection() {
+    let legacy = decode_connection(r#"{"baseUrl":"https://daemon.example","token":"fixture-token"}"#).unwrap();
+    assert!(legacy.native_credential.is_none());
+    let paired = decode_connection(
+        r#"{"baseUrl":"https://daemon.example","token":"fixture-token","nativeCredential":"native-fixture"}"#,
+    ).unwrap();
+    let stored = serde_json::to_string(&paired).unwrap();
+    let restored = decode_connection(&stored).unwrap();
+    assert_eq!(restored.native_credential.as_deref(), Some("native-fixture"));
+    assert_eq!(restored.webview_connection(), legacy.webview_connection());
 }
 
 #[test]

@@ -628,7 +628,9 @@ async fn refuses_ineligible_templates_atomically_and_bounds_metadata() {
 }
 
 #[tokio::test]
-async fn vault_list_skips_oversized_legacy_metadata_and_settings_rejects_new_oversized_entries() {
+async fn oversized_legacy_metadata_stays_editable_without_growing_and_is_skipped_by_vault_list() {
+    let upstream = Server::start(0).await;
+    let rotated_token = "fixture-rotated-legacy-token";
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join(".metheus/metheus.sqlite3");
     let mut provider = Provider::start().await;
@@ -652,7 +654,10 @@ async fn vault_list_skips_oversized_legacy_metadata_and_settings_rejects_new_ove
         "vault_metadata_too_large"
     );
 
-    let legacy = save(&client, &daemon, json!({"kind":"custom", "name":"Legacy"})).await;
+    let legacy = save(&client, &daemon, api_token("Legacy", &upstream.url(""))).await;
+    let legacy_handle = legacy["handle"].as_str().unwrap();
+    let legacy_url = format!("{settings}/{legacy_handle}");
+    let patch_legacy = |input: Value| client.patch(&legacy_url).json(&input).send();
     let current = save(&client, &daemon, json!({"kind":"custom", "name":"Current"})).await;
     let current_url = format!("{settings}/{}", current["handle"].as_str().unwrap());
     let response = client
@@ -674,9 +679,48 @@ async fn vault_list_skips_oversized_legacy_metadata_and_settings_rejects_new_ove
         .execute(
             "UPDATE vault_credentials SET metadata = json_set(metadata, '$.description', ?1),
              created_at = '1970-01-01T00:00:00Z' WHERE handle = ?2",
-            rusqlite::params![description, legacy["handle"].as_str().unwrap()],
+            rusqlite::params![description, legacy_handle],
         )
         .unwrap();
+
+    let response = patch_legacy(json!({
+        "revision": 1, "fields": [{"name":"token", "value":rotated_token}]
+    }))
+    .await
+    .unwrap();
+    let rotated = settings_json(response, StatusCode::OK).await;
+    assert_eq!(rotated["revision"], 2);
+    assert_eq!(rotated["fields"], legacy["fields"]);
+
+    let response = patch_legacy(json!({
+        "description": format!("{description}x"), "requireApprovalOnUse": true
+    }))
+    .await
+    .unwrap();
+    assert_eq!(
+        settings_json(response, StatusCode::BAD_REQUEST).await["code"],
+        "vault_metadata_too_large"
+    );
+    let response = client.get(&legacy_url).send().await.unwrap();
+    assert_eq!(settings_json(response, StatusCode::OK).await, rotated);
+
+    let response = patch_legacy(json!({
+        "revision": 2, "name": "Edited", "requireApprovalOnUse": true
+    }))
+    .await
+    .unwrap();
+    let edited = settings_json(response, StatusCode::OK).await;
+    assert_eq!(edited["name"], "Edited");
+    assert_eq!(edited["requireApprovalOnUse"], true);
+    assert_eq!(edited["revision"], 3);
+
+    let response = patch_legacy(json!({"revision":3, "requireApprovalOnUse":false}))
+        .await
+        .unwrap();
+    let edited = settings_json(response, StatusCode::OK).await;
+    assert_eq!(edited["requireApprovalOnUse"], false);
+    assert_eq!(edited["revision"], 4);
+    assert_eq!(edited["description"], description);
 
     let bot = daemon.create(&client).await;
     let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), "List my vault.").await);
@@ -686,7 +730,24 @@ async fn vault_list_skips_oversized_legacy_metadata_and_settings_rejects_new_ove
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["handle"], current["handle"]);
     assert_eq!(output["truncated"], true);
-    chat_reply(call, &mut stream, "The current entry remains available.").await;
+    let (call, output) = call_tool(
+        &mut provider,
+        call,
+        2,
+        HTTP,
+        auth(upstream.url("/legacy"), "GET", legacy_handle),
+    )
+    .await;
+    assert_eq!(output["status"], 200);
+    let hits = upstream.take();
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].headers["x-private-token"] == rotated_token);
+    chat_reply(
+        call,
+        &mut stream,
+        "The current entry remains available and the rotated token works.",
+    )
+    .await;
     daemon.stop().await;
 }
 

@@ -379,8 +379,25 @@ fn deliver(world: &mut World) {
                         }
                     }
                 }
-                AgentCommand::RetryTool(retry) => {
-                    let root = conversations.roots.get(&retry.bot).copied();
+                AgentCommand::RetryTool(mut retry) => {
+                    let bot = retry.bot;
+                    let mut root = conversations.roots.get(&bot).copied();
+                    if retry.capture_turn.is_some() {
+                        if root.is_some_and(|root| {
+                            blocked.contains(&bot)
+                                || first.contains(&bot)
+                                || world.get::<ActiveTurn>(root).is_some()
+                        }) {
+                            conversations
+                                .deferred
+                                .push_back(AgentCommand::RetryTool(retry));
+                            continue;
+                        }
+                        let (history, model) =
+                            retry.capture_turn.take().expect("capture admission");
+                        root = Some(conversations.root(world, bot, history, model, &mut first));
+                        blocked.insert(bot);
+                    }
                     super::tool_progress::dispatch(world, *retry, root);
                     continue;
                 }

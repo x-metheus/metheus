@@ -17,7 +17,7 @@ impl VaultStore {
         name: String,
         allowed_hosts: Vec<String>,
         mut values: BTreeMap<String, SecretValue>,
-    ) -> Result<Fulfillment> {
+    ) -> Result<(Fulfillment, String)> {
         if name.chars().count() > 120 {
             return Err(WriteError::Invalid(
                 "invalid_vault_name",
@@ -58,7 +58,7 @@ impl VaultStore {
         request: &Request,
         handle: &str,
         revision: i64,
-    ) -> Result<Fulfillment> {
+    ) -> Result<(Fulfillment, String)> {
         let saved = read(tx, handle)?;
         if saved.revision != revision {
             return Err(WriteError::StaleRevision.into());
@@ -95,7 +95,7 @@ impl VaultStore {
     }
 }
 
-fn fulfillment(saved: Credential, request: &Request) -> Fulfillment {
+fn fulfillment(saved: Credential, request: &Request) -> (Fulfillment, String) {
     let fields = saved
         .fields
         .into_iter()
@@ -112,10 +112,13 @@ fn fulfillment(saved: Credential, request: &Request) -> Fulfillment {
             field.value.map(|value| (field.name, value))
         })
         .collect();
-    Fulfillment {
-        handle: saved.handle,
-        persistence: Persistence::Vault,
-        allowed_hosts: saved.metadata.allowed_hosts,
-        fields,
-    }
+    (
+        Fulfillment {
+            handle: saved.handle,
+            persistence: Persistence::Vault,
+            allowed_hosts: saved.metadata.allowed_hosts,
+            fields,
+        },
+        saved.metadata.name,
+    )
 }

@@ -1,12 +1,13 @@
 //! Journal tool attempts and dispatch user-confirmed retries through Rig.
 
 use std::collections::HashMap;
-use std::sync::mpsc as sync;
+use std::sync::{Arc, mpsc as sync};
 
 use rig_basics::subagents::{MESSAGE, TASK, WAIT};
+use rig_core::completion::{CompletionResponse, FinishReason};
 use rig_core::effect::{Answered, Disposition, EffectId};
 use rig_core::error::ErrorKind;
-use rig_core::message::ToolCall;
+use rig_core::message::{Origin, ToolCall};
 use rig_core::tool::ToolErrorKind;
 use rig_harness::prelude::*;
 use tokio::sync::mpsc;
@@ -37,6 +38,7 @@ struct ActiveRetry {
 pub(super) struct Progress {
     outgoing: mpsc::UnboundedSender<ConversationCommand>,
     active: HashMap<EffectId, Attempt>,
+    capture_replies: HashMap<EffectId, Attempt>,
 }
 
 /// Recall retains the original upper bound on the searchable message history.
@@ -55,8 +57,10 @@ pub(super) fn add(app: &mut App, outgoing: mpsc::UnboundedSender<ConversationCom
     app.insert_resource(Progress {
         outgoing,
         active: HashMap::new(),
+        capture_replies: HashMap::new(),
     })
     .add_observer(started)
+    .add_observer(bind_capture_retry)
     .add_observer(|added: On<Add<BotAgent>>, mut commands: Commands| {
         commands.spawn((
             PromptSection::new(
@@ -68,6 +72,19 @@ pub(super) fn add(app: &mut App, outgoing: mpsc::UnboundedSender<ConversationCom
         ));
     })
     .add_systems(AgentPass, journal.in_set(GateSystems::After));
+}
+
+fn bind_capture_retry(
+    added: On<Add<ToolRequest>>,
+    calls: Query<&Effect>,
+    mut progress: ResMut<Progress>,
+) {
+    if let Ok(effect) = calls.get(added.entity)
+        && let Some(parent) = effect.parent
+        && let Some(attempt) = progress.capture_replies.remove(&parent)
+    {
+        progress.active.insert(effect.id(), attempt);
+    }
 }
 
 pub(crate) fn owning_bot(
@@ -252,6 +269,7 @@ pub(super) fn dispatch(world: &mut World, retry: ToolRetry, root: Option<Entity>
         mut event,
         input,
         desktop,
+        ..
     } = retry;
     let name = input.function.name.as_str();
     let tools = world.resource::<ConversationTools>();
@@ -276,7 +294,42 @@ pub(super) fn dispatch(world: &mut World, retry: ToolRetry, root: Option<Entity>
         return;
     }
     let offer = input.offer(true);
-    // A tool without a CallOf runs through normal Prepare and Gate without continuing a model turn.
+    if name == super::credential_requests::NAME && input.execution.is_none() {
+        let agent = root.expect("capture retry was admitted to a Bot Conversation");
+        let turn = world.spawn(TurnOf(agent)).id();
+        let call = ToolCall::from_wire(format!("retry_{}", event.id.simple()), input.function);
+        // Let Rig commit the confirmed call as a tool-only reply and own its continuation.
+        let confirmed = CompletionResponse::new(
+            vec![AssistantContent::ToolCall(call)],
+            Default::default(),
+            Origin::new("metheus.retry", "metheus", "confirmed-credential-request"),
+            serde_json::Value::Null,
+        )
+        .with_finish_reason(FinishReason::ToolCalls);
+        let effect = world
+            .spawn((
+                TurnCall,
+                CallOf(turn),
+                ForAgent(agent),
+                Effect::default().with_purpose("credential-retry"),
+                Outcome(Ok(Answered::Completion(Arc::new(confirmed)))),
+            ))
+            .get::<Effect>()
+            .expect("TurnCall effect")
+            .id();
+        world.resource_mut::<Progress>().capture_replies.insert(
+            effect,
+            Attempt {
+                bot,
+                event,
+                offer: Some(offer),
+                desktop_approval: None,
+                retry: None,
+                scheduled: false,
+            },
+        );
+        return;
+    }
     let agent = root.unwrap_or_else(|| {
         let work_dir = world
             .get_resource::<WorkspaceRoot>()
@@ -290,7 +343,6 @@ pub(super) fn dispatch(world: &mut World, retry: ToolRetry, root: Option<Entity>
         }
         agent.id()
     });
-    let capture = name == super::credential_requests::NAME && input.execution.is_none();
     let mut call = world.spawn((
         ToolRequest {
             call: ToolCall::from_wire("", input.function),
@@ -298,9 +350,6 @@ pub(super) fn dispatch(world: &mut World, retry: ToolRetry, root: Option<Entity>
         ForAgent(agent),
         super::host_approval::RetryBot(bot),
     ));
-    if capture {
-        call.insert(super::credential_scopes::CredentialScopeOwner::default());
-    }
     if let Some(scope) = input.execution {
         call.insert(scope);
     }
@@ -359,6 +408,7 @@ pub(super) fn settled(
     mut commands: Commands,
 ) {
     for EffectRecorded(record) in records.read() {
+        let mut capture_interrupted = false;
         let Some(Attempt {
             bot,
             mut event,
@@ -366,7 +416,10 @@ pub(super) fn settled(
             desktop_approval,
             retry,
             scheduled,
-        }) = progress.active.remove(&record.id)
+        }) = progress.active.remove(&record.id).or_else(|| {
+            capture_interrupted = true;
+            progress.capture_replies.remove(&record.id)
+        })
         else {
             continue;
         };
@@ -376,10 +429,14 @@ pub(super) fn settled(
                 .try_despawn();
         }
         let outcome = record.reviewed.as_ref().unwrap_or(&record.outcome);
-        if matches!(
-            record.disposition,
-            Disposition::Cancelled | Disposition::Superseded | Disposition::AnsweredWhileRunning
-        ) {
+        if capture_interrupted
+            || matches!(
+                record.disposition,
+                Disposition::Cancelled
+                    | Disposition::Superseded
+                    | Disposition::AnsweredWhileRunning
+            )
+        {
             event.status = ToolStatus::Cancelled;
             if event.name == super::credential_requests::NAME {
                 event.status = ToolStatus::Interrupted;
