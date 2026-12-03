@@ -22,7 +22,7 @@ use crate::host_tools::WorkspaceRoot;
 use crate::mcp::Registry;
 use crate::precheck::{Definition, Finding, Observation};
 use crate::store::{
-    History, SubagentFailure,
+    History, Reply, ReplyParts, SubagentFailure,
     scheduled_tasks::{
         Action, Arguments, INVALID_FINDINGS, Published, Report as ScheduledReport, ReportingMode,
         Run, Task,
@@ -128,7 +128,10 @@ pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<Conversatio
             ToolOptions::default(),
             manage,
         )
-        .add_systems(AgentPass, hide_until_discovered.in_set(PrepareSystems::Edit))
+        .add_systems(
+            AgentPass,
+            hide_until_discovered.in_set(PrepareSystems::Edit),
+        )
         .add_systems(AgentPass, gate_action.in_set(GateSystems::After))
         .add_observer(connect_spawned_run)
         .add_observer(on_spawn_settled)
@@ -682,20 +685,25 @@ fn on_report(
     };
     let execution = work.iter().find(|(agent, ..)| agent.0 == sender);
     let failure = execution.and_then(|(_, conversation, work, _, _)| work?.failure(conversation));
+    // Staged Subagent images and cards are wired in #120 and #123.
+    let parts = ReplyParts::default();
     let report = if let Some(failure) = failure {
         ScheduledReport::Failed(Box::new(failure))
     } else if let Some((_, _, work, run, scope)) = execution
         && run.reporting_mode == ReportingMode::NewFindings
         && !matches!(incoming.author.kind, AuthorKind::Plugin(_))
     {
-        ScheduledReport::findings(incoming.text()).unwrap_or_else(|| match work {
+        ScheduledReport::findings(incoming.text(), parts).unwrap_or_else(|| match work {
             Some(work) => {
                 ScheduledReport::Failed(Box::new(work.failed(INVALID_FINDINGS.to_owned())))
             }
             None => ScheduledReport::InvalidFindings(*scope),
         })
     } else {
-        ScheduledReport::Completed(incoming.text().to_owned())
+        ScheduledReport::Completed(Reply {
+            text: incoming.text().to_owned(),
+            parts,
+        })
     };
     // Rig emits this Report after the Subagent is finished, including when it was waiting
     // for delegated work. Commit before Inbox delivery can wake or steer the parent.

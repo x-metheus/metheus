@@ -6,14 +6,14 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::agent::execution_permissions::ExecutionScope;
-use crate::store::SubagentFailure;
+use crate::store::{Reply, ReplyParts, SubagentFailure};
 
 pub(crate) const INVALID_FINDINGS: &str = "The Subagent returned an invalid findings report.";
 
 /// The final outcome delivered by a scheduled Action.
 pub(crate) enum Report {
-    Completed(String),
-    Findings(Vec<Finding>),
+    Completed(Reply),
+    Findings(Vec<Finding>, ReplyParts),
     Failed(Box<SubagentFailure>),
     InvalidFindings(ExecutionScope),
 }
@@ -33,8 +33,12 @@ pub(crate) struct Published {
 }
 
 impl Report {
-    /// Decode the structured final answer for a new-findings Action.
-    pub(crate) fn findings(answer: &str) -> Option<Self> {
+    /// Decode a findings report and carry its staged parts to settlement.
+    pub(crate) fn findings(answer: &str, parts: ReplyParts) -> Option<Self> {
+        Self::parse_findings(answer).map(|findings| Self::Findings(findings, parts))
+    }
+
+    pub(crate) fn parse_findings(answer: &str) -> Option<Vec<Finding>> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Findings {
@@ -54,7 +58,7 @@ impl Report {
                 return None;
             }
         }
-        Some(Self::Findings(report.findings))
+        Some(report.findings)
     }
 }
 

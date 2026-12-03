@@ -9,7 +9,7 @@ use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageRead
 use rig_core::catalog::ModelSpec;
 use rig_core::message::{ImageMediaType, UserContent};
 use rig_ecs::inbox::Attachment as RigAttachment;
-use rusqlite::{Connection, OptionalExtension, Row, Rows, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -158,7 +158,8 @@ impl Stored {
 pub(crate) fn insert(db: &Connection, attachment: &Stored) -> rusqlite::Result<()> {
     let metadata = &attachment.metadata;
     db.execute(
-        "INSERT INTO attachments (id, name, media_type, content) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO attachments (id, name, media_type, content) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(id) DO NOTHING",
         params![
             metadata.id.as_bytes(),
             metadata.name,
@@ -212,39 +213,35 @@ fn stored(row: &Row<'_>) -> rusqlite::Result<Stored> {
     })
 }
 
-pub(crate) fn visit_conversation(
+/// Visit committed attachment metadata in message and attachment order.
+pub(crate) fn visit_metadata(
     db: &Connection,
-    bot: Uuid,
-    visit: impl FnMut(i64, Metadata),
-) -> rusqlite::Result<()> {
-    let mut statement = db.prepare_cached(
-        "SELECT a.id, a.name, a.media_type, a.content IS NOT NULL, ma.message_id
-         FROM messages m JOIN message_attachments ma ON ma.message_id = m.id
-         JOIN attachments a ON a.id = ma.attachment_id
-         WHERE m.bot_id = ?1 ORDER BY ma.message_id, ma.position",
-    )?;
-    visit_metadata(statement.query([bot.as_bytes()])?, visit)
-}
-
-/// Read attachment metadata for a committed page without loading attachment contents.
-pub(crate) fn visit_message_range(
-    db: &Connection,
-    after: i64,
+    bot: Option<Uuid>,
+    first: i64,
     through: i64,
-    visit: impl FnMut(i64, Metadata),
-) -> rusqlite::Result<()> {
-    let mut statement = db.prepare_cached(
-        "SELECT a.id, a.name, a.media_type, a.content IS NOT NULL, ma.message_id
-         FROM message_attachments ma JOIN attachments a ON a.id = ma.attachment_id
-         WHERE ma.message_id > ?1 AND ma.message_id <= ?2 ORDER BY ma.message_id, ma.position",
-    )?;
-    visit_metadata(statement.query(params![after, through])?, visit)
-}
-
-fn visit_metadata(
-    mut rows: Rows<'_>,
     mut visit: impl FnMut(i64, Metadata),
 ) -> rusqlite::Result<()> {
+    let mut statement;
+    let mut rows = match bot.as_ref() {
+        Some(bot) => {
+            statement = db.prepare_cached(
+                "SELECT a.id, a.name, a.media_type, a.content IS NOT NULL, ma.message_id
+                 FROM messages m JOIN message_attachments ma ON ma.message_id = m.id
+                 JOIN attachments a ON a.id = ma.attachment_id
+                 WHERE ma.message_id BETWEEN ?1 AND ?2 AND m.bot_id = ?3
+                 ORDER BY ma.message_id, ma.position",
+            )?;
+            statement.query(params![first, through, bot.as_bytes()])?
+        }
+        None => {
+            statement = db.prepare_cached(
+                "SELECT a.id, a.name, a.media_type, a.content IS NOT NULL, ma.message_id
+                 FROM message_attachments ma JOIN attachments a ON a.id = ma.attachment_id
+                 WHERE ma.message_id BETWEEN ?1 AND ?2 ORDER BY ma.message_id, ma.position",
+            )?;
+            statement.query(params![first, through])?
+        }
+    };
     while let Some(row) = rows.next()? {
         visit(row.get(4)?, metadata(row)?);
     }

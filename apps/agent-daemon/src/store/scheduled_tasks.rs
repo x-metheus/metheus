@@ -26,8 +26,8 @@ pub(super) use reporting::{FindingScope, new_finding_text};
 pub(crate) use reporting::{INVALID_FINDINGS, Published, Report};
 
 use super::{
-    History, ReplyOrigin, RestoredConversation, Store, SubagentFailure, autonomous_tasks,
-    events as conversation_events, insert_reply, restore_conversation, tools,
+    History, Reply, ReplyOrigin, RestoredConversation, Store, SubagentFailure, autonomous_tasks,
+    events as conversation_events, restore_conversation, settle_reply, tools,
 };
 use crate::agent::conversation::UserMessageSource;
 use crate::agent::execution_permissions::{ExecutionScope, PermissionMode};
@@ -409,14 +409,16 @@ pub(super) fn restart(db: &mut Connection, now: DateTime<Utc>) -> Result<()> {
     prechecks::restart(&tx)?;
     for plan in list(&tx, None)? {
         if plan.running {
-            insert_reply(
+            settle_reply(
                 &tx,
                 plan.bot,
-                format!(
+                &format!(
                     "Scheduled task **{}** was interrupted when the Agent Daemon restarted.",
                     plan.name
-                ),
+                )
+                .into(),
                 ReplyOrigin::InterruptedScheduledTask,
+                None,
             )?;
         }
         if !plan.running && plan.next_occurrence.is_none_or(|next| next > now) {
@@ -975,14 +977,13 @@ fn publish(
     report: Report,
 ) -> Result<Option<Published>> {
     let report = match report {
-        Report::Completed(text) if task.autonomous => {
-            Report::findings(&text).unwrap_or_else(|| Report::InvalidFindings(task.execution(run)))
-        }
+        Report::Completed(reply) if task.autonomous => Report::findings(&reply.text, reply.parts)
+            .unwrap_or_else(|| Report::InvalidFindings(task.execution(run))),
         report => report,
     };
-    let (text, failure) = match report {
-        Report::Completed(text) => (text, None),
-        Report::Findings(findings) => {
+    let (reply, failure) = match report {
+        Report::Completed(reply) => (reply, None),
+        Report::Findings(findings, parts) => {
             let scope = if task.autonomous {
                 FindingScope::Autonomous { bot, task: task.id }
             } else {
@@ -991,9 +992,9 @@ fn publish(
             let Some(text) = new_finding_text(tx, scope, findings)? else {
                 return Ok(None);
             };
-            (text, None)
+            (Reply { text, parts }, None)
         }
-        Report::Failed(failure) => (format!("Failed: {}", failure.reason), Some(*failure)),
+        Report::Failed(failure) => (format!("Failed: {}", failure.reason).into(), Some(*failure)),
         Report::InvalidFindings(scope) => {
             let failure = SubagentFailure::new(
                 SpawnSubagent::task(task.name.clone(), task.instructions.clone()),
@@ -1001,7 +1002,7 @@ fn publish(
                 scope.mode == PermissionMode::Normal,
                 Some(scope),
             );
-            (format!("Failed: {INVALID_FINDINGS}"), Some(failure))
+            (format!("Failed: {INVALID_FINDINGS}").into(), Some(failure))
         }
     };
     let name = &task.name;
@@ -1010,16 +1011,23 @@ fn publish(
     } else {
         ReplyOrigin::ScheduledTask
     };
-    let (_, message) = insert_reply(
+    let Some((_, message)) = settle_reply(
         tx,
         bot,
-        format!("Scheduled task **{name}**\n\n{text}"),
+        &reply,
         origin,
-    )?;
+        Some(format_args!("Scheduled task **{name}**")),
+    )?
+    else {
+        return Ok(None);
+    };
     if let Some(failure) = failure {
         tools::offer_subagent(tx, bot, failure)?;
     }
-    Ok(Some(Published { message, text }))
+    Ok(Some(Published {
+        message,
+        text: reply.text,
+    }))
 }
 
 fn release_plan(db: &Connection, mut plan: Plan) -> Result<Option<Change>> {
@@ -1222,9 +1230,9 @@ mod tests {
         assert_eq!(reset["plan"]["reportingMode"], "every_action");
 
         let task = id.as_str().unwrap().parse().unwrap();
-        for _ in 0..2 {
+        for answer in ["Still at version 1.", "Still at version 1.", ""] {
             let run = start_run(&store, bot, task).await;
-            let completion = Report::Completed("Still at version 1.".to_owned());
+            let completion = Report::Completed(answer.into());
             let result = store
                 .finish_scheduled(run, completion)
                 .await
@@ -1239,8 +1247,14 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .messages
-                .len(),
-            2
+                .iter()
+                .map(|message| message.text.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "Scheduled task **Stable releases**\n\nStill at version 1.",
+                "Scheduled task **Stable releases**\n\nStill at version 1.",
+                "Scheduled task **Stable releases**\n\n",
+            ]
         );
     }
 
@@ -1488,7 +1502,11 @@ mod tests {
             .iter()
             .map(|(key, text)| serde_json::json!({"key":key,"text":text}))
             .collect();
-        Report::findings(&serde_json::json!({"findings":entries}).to_string()).unwrap()
+        Report::findings(
+            &serde_json::json!({"findings":entries}).to_string(),
+            Default::default(),
+        )
+        .unwrap()
     }
 
     pub(super) async fn manage(
@@ -1506,5 +1524,4 @@ mod tests {
         assert_eq!(repeated.to_rfc3339(), "2026-11-01T05:30:00+00:00");
         assert!(deadline("2026-03-08T02:30:00", New_York).is_err());
     }
-
 }

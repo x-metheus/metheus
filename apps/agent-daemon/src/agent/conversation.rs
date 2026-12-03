@@ -18,7 +18,7 @@ use crate::desktop_tools::DesktopSource;
 use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
 use crate::store::{
-    Admission, History, RestoredConversation, SubagentRetry, ToolRetry,
+    Admission, History, Reply, RestoredConversation, SubagentRetry, ToolRetry,
     scheduled_tasks::{Plan, Run, Stage, events::Event as TriggerEvent},
     work::Settlement,
 };
@@ -866,8 +866,8 @@ fn finish_turns(world: &mut World) {
             let mut settled = world.entity_mut(settled);
             let answer = match settled.get::<TurnOutcome>() {
                 Some(TurnOutcome::Answered(Message::Assistant(message))) => {
-                    let text = message.text();
-                    (!text.trim().is_empty()).then_some(text)
+                    let reply = Reply::from(message.text());
+                    (!reply.is_empty()).then_some(reply)
                 }
                 _ => None,
             };

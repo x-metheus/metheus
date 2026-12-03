@@ -278,7 +278,7 @@ async fn a_change_enters_action_in_the_same_run_and_the_next_identical_read_is_q
     assert!(
         fixture
             .store
-            .finish_scheduled(run.id, Report::Completed("Unexpected report".to_owned()))
+            .finish_scheduled(run.id, Report::Completed("Unexpected report".into()))
             .await
             .unwrap()
             .is_none()
@@ -312,10 +312,7 @@ async fn a_change_enters_action_in_the_same_run_and_the_next_identical_read_is_q
     assert!(
         fixture
             .store
-            .finish_scheduled(
-                run.id,
-                Report::Completed("A release is available.".to_owned())
-            )
+            .finish_scheduled(run.id, Report::Completed("A release is available.".into()))
             .await
             .unwrap()
             .is_some()
@@ -405,7 +402,7 @@ async fn stopping_disabling_or_deleting_precheck_discards_late_observations() {
         assert!(
             fixture
                 .store
-                .finish_scheduled(run.id, Report::Completed("Late report".to_owned()))
+                .finish_scheduled(run.id, Report::Completed("Late report".into()))
                 .await
                 .unwrap()
                 .is_none()
@@ -449,7 +446,7 @@ async fn cancellation_revokes_action_eligibility_before_rig_dispatch() {
     assert!(
         fixture
             .store
-            .finish_scheduled(run.id, Report::Completed("Late report".to_owned()))
+            .finish_scheduled(run.id, Report::Completed("Late report".into()))
             .await
             .unwrap()
             .is_none()
@@ -555,9 +552,7 @@ async fn retry_removed_task(definition: Value, inputs: &[(&str, &str)]) -> Stage
             .store
             .finish_scheduled(
                 retry.id,
-                Report::Completed(
-                    "The release changed. I suggest updating version.txt.".to_owned()
-                )
+                Report::Completed("The release changed. I suggest updating version.txt.".into())
             )
             .await
             .unwrap()

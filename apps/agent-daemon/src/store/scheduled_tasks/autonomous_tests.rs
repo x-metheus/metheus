@@ -36,7 +36,7 @@ async fn save_duties(store: &Store, bot: Uuid, text: &str, evidence: &str) -> Re
     store
         .commit_reply(
             bot,
-            "Saved.".to_owned(),
+            "Saved.".into(),
             Some(duties::Update {
                 source: UserMessageSource { bot, message_id },
                 duties: "A model-written summary of the duties.".to_owned(),
@@ -297,7 +297,7 @@ async fn editing_disabling_and_retrying_preserve_permissions_and_findings() {
         json!({"findings": [{"key": "project:v1", "text": "Version 1 is out."}]}).to_string();
     assert!(
         store
-            .finish_scheduled(run.id, Report::Completed(finding.clone()))
+            .finish_scheduled(run.id, Report::Completed(finding.clone().into()))
             .await
             .unwrap()
             .unwrap()
@@ -334,7 +334,14 @@ async fn editing_disabling_and_retrying_preserve_permissions_and_findings() {
     assert_eq!(retry.input.execution, Some(scope));
     assert!(
         store
-            .finish_subagent(bot, Some(retry.event), finding, None, Some(scope), None)
+            .finish_subagent(
+                bot,
+                Some(retry.event),
+                finding.into(),
+                None,
+                Some(scope),
+                None
+            )
             .await
             .unwrap()
             .is_none()

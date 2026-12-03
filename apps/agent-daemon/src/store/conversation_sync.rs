@@ -7,7 +7,6 @@ use uuid::Uuid;
 
 use super::notifications::{self, Notification};
 use super::{Message, Store};
-use crate::attachments;
 
 /// A committed message and the Bot that owns its Conversation.
 #[derive(Serialize)]
@@ -52,30 +51,26 @@ impl Store {
 }
 
 fn read_page(db: &Connection, after: i64, through: i64) -> rusqlite::Result<Vec<SharedMessage>> {
-    let mut select = db.prepare_cached(
-        "SELECT id, bot_id, role, text FROM conversation_messages
-         WHERE id > ?1 AND id <= ?2
-         ORDER BY id LIMIT 128",
-    )?;
+    let mut select = db.prepare_cached(&format!(
+        "SELECT {}, m.bot_id FROM conversation_messages m
+         WHERE m.id > ?1 AND m.id <= ?2 ORDER BY m.id LIMIT 128",
+        Message::COLUMNS,
+    ))?;
     let mut entries = select
         .query_map(params![after, through], |row| {
             Ok(SharedMessage {
-                bot_id: Uuid::from_bytes(row.get(1)?),
-                message: Message {
-                    id: row.get(0)?,
-                    role: row.get(2)?,
-                    text: row.get(3)?,
-                    attachments: Vec::new(),
-                },
+                bot_id: Uuid::from_bytes(row.get(4)?),
+                message: Message::read(row)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     if let Some(last) = entries.last() {
-        attachments::visit_message_range(db, after, last.message.id, |id, attachment| {
-            if let Ok(index) = entries.binary_search_by_key(&id, |entry| entry.message.id) {
-                entries[index].message.attachments.push(attachment);
-            }
-        })?;
+        Message::load_attachments(
+            db,
+            None,
+            last.message.id,
+            entries.iter_mut().map(|entry| &mut entry.message),
+        )?;
     }
     Ok(entries)
 }
@@ -88,7 +83,7 @@ mod tests {
 
     use super::read_page;
     use crate::attachments::{self, Metadata, Stored};
-    use crate::store::{ReplyOrigin, Role, Store, insert_message, insert_reply};
+    use crate::store::{ReplyOrigin, Role, Store, insert_message, settle_reply};
 
     #[test]
     fn committed_history_replays_across_bots_and_resumes_after_the_cursor() {
@@ -130,21 +125,25 @@ mod tests {
             "Internal Subagent result.",
         )
         .unwrap();
-        tx.commit().unwrap();
-        let (_, report_id) = insert_reply(
-            &db,
+        let (_, report_id) = settle_reply(
+            &tx,
             second,
-            "A new finding.".into(),
+            &"A new finding.".into(),
             ReplyOrigin::ScheduledTask,
+            None,
         )
+        .unwrap()
         .unwrap();
-        let (_, reply_id) = insert_reply(
-            &db,
+        let (_, reply_id) = settle_reply(
+            &tx,
             first,
-            "The draft reads well.".into(),
+            &"The draft reads well.".into(),
             ReplyOrigin::Chat,
+            None,
         )
+        .unwrap()
         .unwrap();
+        tx.commit().unwrap();
 
         let replay = read_page(&db, 0, report_id).unwrap();
         assert_eq!(

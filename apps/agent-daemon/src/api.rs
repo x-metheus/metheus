@@ -50,8 +50,8 @@ use crate::store::scheduled_tasks::{
 };
 use crate::store::work::{Report, Retry, Settlement};
 use crate::store::{
-    Admission, Bot, BotUpdate, Conversation, History, Store, SubagentFailure, ToolConfirmation,
-    ToolInput, ToolProgress,
+    Admission, Bot, BotUpdate, Conversation, History, Reply, Store, SubagentFailure,
+    ToolConfirmation, ToolInput, ToolProgress,
 };
 
 use pairing::{Access, PairedDevice, Pairing};
@@ -474,7 +474,7 @@ pub(crate) enum ConversationCommand {
     FinishSubagent {
         bot: Uuid,
         attempt: Option<ToolProgress>,
-        text: String,
+        answer: Reply,
         failure: Option<Box<SubagentFailure>>,
         execution: Option<ExecutionScope>,
         source: Option<Report>,
@@ -543,7 +543,7 @@ pub(crate) enum ConversationCommand {
     },
     Settled {
         bot: Uuid,
-        answer: Option<String>,
+        answer: Option<Reply>,
         incomplete_context: Option<crate::agent::memory::IncompleteContext>,
         reply: Option<MessageId>,
         duties: Option<duties::Update>,
@@ -803,7 +803,7 @@ pub(crate) async fn run_conversations(
             ConversationCommand::FinishSubagent {
                 bot,
                 attempt,
-                text,
+                answer,
                 failure,
                 execution,
                 source,
@@ -813,7 +813,7 @@ pub(crate) async fn run_conversations(
                     .finish_subagent(
                         bot,
                         attempt,
-                        text,
+                        answer,
                         failure.map(|failure| *failure),
                         execution,
                         source,
@@ -1054,12 +1054,12 @@ pub(crate) async fn run_conversations(
                 streams,
             } => {
                 let terminal = match answer {
-                    Some(text) => {
+                    Some(answer) => {
                         let prompt = duties
                             .as_ref()
                             .map(|update| duties::system_prompt(Some(&update.duties)));
                         let authored_turn = !work.started.is_empty();
-                        match store.commit_reply(bot, text, duties, work).await {
+                        match store.commit_reply(bot, answer, duties, work).await {
                             Ok((record, message_id)) => {
                                 let _ = turns.send(AgentCommand::ReplyCommitted {
                                     bot,

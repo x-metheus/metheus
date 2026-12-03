@@ -155,9 +155,11 @@ async fn updates_enter_the_original_conversation_and_skip_overlapping_runs() {
         .unwrap();
     assert_eq!(action.id, run.id);
     assert!(task.admit(occurrence()).await.is_none());
-    let report =
-        Report::findings(r#"{"findings":[{"key":"release:v2","text":"Version 2 is out."}]}"#)
-            .unwrap();
+    let report = Report::findings(
+        r#"{"findings":[{"key":"release:v2","text":"Version 2 is out."}]}"#,
+        Default::default(),
+    )
+    .unwrap();
     assert!(
         task.store
             .finish_scheduled(run.id, report)
