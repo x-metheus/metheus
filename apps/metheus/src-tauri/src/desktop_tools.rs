@@ -360,6 +360,13 @@ impl Peer {
             return Execution::Denied;
         };
         let (decision, approved) = oneshot::channel();
+        // rfd 0.17.2 passes the description to GTK as a printf format string.
+        #[cfg(target_os = "linux")]
+        let dialog = if dialog.contains('%') {
+            dialog.replace('%', "%%")
+        } else {
+            dialog
+        };
         window
             .dialog()
             .message(dialog)
