@@ -130,7 +130,7 @@ pub struct Health {
 pub const SERVICE: &str = "metheus-agent-daemon";
 
 /// Protocol version shared by this release of the Agent Daemon and desktop.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Header sent with paired-device requests to the Agent Daemon.
 pub const PROTOCOL_VERSION_HEADER: &str = "x-metheus-protocol-version";

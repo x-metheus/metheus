@@ -163,6 +163,20 @@ async fn a_bot_question_commits_once_and_answers_follow_admission_order() {
                 }
             }])
         );
+        let mut bot_events = daemon.events(&client, id, 0).await;
+        loop {
+            let (name, data) = bot_events.next().await.expect("question's committed reply");
+            if name == "committed" {
+                assert_eq!(data, committed);
+                break;
+            }
+            if name == "tool" && data["name"] == "ask_question" {
+                assert!(
+                    data.get("retry").is_none(),
+                    "turn-scoped tool offers a retry: {data}"
+                );
+            }
+        }
         assert_eq!(daemon.read(&client, id).await["messages"][1], committed);
 
         let mut invalid = response.clone();
@@ -187,7 +201,6 @@ async fn a_bot_question_commits_once_and_answers_follow_admission_order() {
         );
 
         let plain = if answer_first {
-            let mut bot_events = daemon.events(&client, id, reply.cursor.unwrap()).await;
             let mut shared = live_history(&client, &daemon, reply_id.as_i64().unwrap()).await;
             let mut competing = response.clone();
             competing["requestId"] = json!(Uuid::new_v4());
@@ -341,6 +354,15 @@ async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance(
     let daemon = Daemon::start(&db, &provider).await;
     let recovered = provider.next().await;
     assert_delivered(&recovered, &original);
+    assert!(
+        recovered.chat_messages().iter().any(|message| {
+            message["role"] == "assistant"
+                && message["content"]
+                    .to_string()
+                    .contains("Preview the second draft")
+        }),
+        "the restored question should include the option the user did not choose"
+    );
     daemon.stop().await;
     drop(recovered);
 

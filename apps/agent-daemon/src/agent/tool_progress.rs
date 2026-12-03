@@ -135,6 +135,7 @@ fn journal(
                     | WAIT
                     | super::redirect::REDIRECT_WORK
                     | crate::duties::SET_DUTIES
+                    | super::bot_questions::ASK_QUESTION
                     | super::scheduled_tasks::DISCOVER_TOOL
                     | "stop_work"
                     | "work_status"

@@ -35,7 +35,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
     let instance_id: uuid::Uuid = serde_json::from_value(health["instanceId"].clone()).unwrap();
     assert_eq!(
         health,
-        json!({"service": "metheus-agent-daemon", "instanceId": instance_id, "protocolVersion": 1})
+        json!({"service": "metheus-agent-daemon", "instanceId": instance_id, "protocolVersion": PROTOCOL_VERSION})
     );
     let pre_negotiation: Health = serde_json::from_value(json!({
         "service": "metheus-agent-daemon",
@@ -134,6 +134,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
         (&bots, None),
         (&settings, Some("invalid")),
         (&events, Some("0")),
+        (&events, Some("1")),
         (&desktop, None),
     ] {
         let request = client.get(endpoint).bearer_auth(token);
@@ -144,7 +145,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
         let response = request.send().await.unwrap();
         let error = settings_json(response, StatusCode::CONFLICT).await;
         assert_eq!(error["code"], "protocol_version_mismatch", "{endpoint}");
-        assert_eq!(error["protocolVersion"], 1, "{endpoint}");
+        assert_eq!(error["protocolVersion"], PROTOCOL_VERSION, "{endpoint}");
     }
     let list: Value = client
         .get(&bots)

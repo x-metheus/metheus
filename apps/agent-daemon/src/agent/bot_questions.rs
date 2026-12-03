@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::conversation::{BotAgent, ConversationTools};
 use crate::cards::{CardPart, Question};
 
-const ASK_QUESTION: &str = "ask_question";
+pub(super) const ASK_QUESTION: &str = "ask_question";
 
 pub(super) fn register(app: &mut App) {
     app.world_mut()
