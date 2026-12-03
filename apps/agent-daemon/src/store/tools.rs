@@ -36,6 +36,8 @@ pub(crate) struct ToolProgress {
     pub(crate) retry_of: Option<Uuid>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) subagent: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) credential_recovery: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -110,6 +112,7 @@ pub(crate) struct SubagentFailure {
     pub(crate) input: SubagentInput,
     pub(crate) reason: String,
     pub(crate) outcome_unknown: bool,
+    pub(crate) credential_recovery: bool,
 }
 
 impl SubagentFailure {
@@ -127,12 +130,14 @@ impl SubagentFailure {
             input: SubagentInput { spawn, execution },
             reason,
             outcome_unknown,
+            credential_recovery: false,
         }
     }
 
     fn apply(&self, event: &mut ToolProgress) {
         event.status = ToolStatus::Failed;
         event.reason = Some(self.reason.clone());
+        event.credential_recovery = self.credential_recovery;
         event.retry = Some(ToolOffer {
             desktop: false,
             outcome_unknown: self.outcome_unknown,
@@ -267,7 +272,7 @@ pub(super) fn offer_subagent(
     tx: &Transaction<'_>,
     bot: Uuid,
     failure: SubagentFailure,
-) -> Result<()> {
+) -> Result<Uuid> {
     let mut event = ToolProgress {
         id: Uuid::new_v4(),
         name: failure.input.spawn.title.clone(),
@@ -277,6 +282,7 @@ pub(super) fn offer_subagent(
         retry: None,
         retry_of: None,
         subagent: true,
+        credential_recovery: false,
     };
     failure.apply(&mut event);
     let saved = events::append(tx, bot, "tool", serde_json::to_string(&event)?)?;
@@ -289,7 +295,7 @@ pub(super) fn offer_subagent(
             saved.id
         ],
     )?;
-    Ok(())
+    Ok(event.id)
 }
 
 pub(super) fn offer_precheck(
@@ -308,6 +314,7 @@ pub(super) fn offer_precheck(
         retry: None,
         retry_of: None,
         subagent: false,
+        credential_recovery: false,
     });
     event.status = ToolStatus::Failed;
     event.reason = Some(reason.to_owned());
@@ -425,10 +432,12 @@ impl Store {
                     if removed == 0 {
                         return Ok(None);
                     }
-                    let origin = if failure.is_some() {
-                        ReplyOrigin::BackgroundFailure
-                    } else {
-                        ReplyOrigin::SubagentRetry
+                    let origin = match &failure {
+                        Some(failure) if failure.credential_recovery => {
+                            ReplyOrigin::CredentialFailure(event.id)
+                        }
+                        Some(_) => ReplyOrigin::BackgroundFailure,
+                        None => ReplyOrigin::SubagentRetry,
                     };
                     if let Some(failure) = failure {
                         failure.apply(&mut event);
@@ -613,6 +622,7 @@ impl Store {
                     retry: None,
                     retry_of: Some(call),
                     subagent: offer.subagent,
+                    credential_recovery: offer.credential_recovery,
                 };
                 offer.retry = None;
                 append_outcome(&tx, bot, &offer)?;
@@ -719,6 +729,7 @@ mod tests {
                     retry: None,
                     retry_of: Some(Uuid::new_v4()),
                     subagent: true,
+                    credential_recovery: false,
                 };
                 append_running(&tx, bot, &event, None)?;
                 tx.commit()?;
@@ -774,6 +785,7 @@ mod tests {
             retry: None,
             retry_of: None,
             subagent: false,
+            credential_recovery: false,
         };
         assert!(store.record_tool(bot, event, Some(input)).await.unwrap());
         drop(store);

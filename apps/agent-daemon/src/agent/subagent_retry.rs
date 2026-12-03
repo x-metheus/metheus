@@ -5,6 +5,7 @@ use std::sync::mpsc as sync;
 use rig_basics::subagents::{
     Environment, MESSAGE, Report, Role, SpawnSubagent, SpawnedAgent, TASK, WAIT,
 };
+use rig_core::effect::Answered;
 use rig_core::error::{ErrorKind, ErrorReport};
 use rig_harness::prelude::*;
 use tokio::sync::mpsc;
@@ -13,6 +14,7 @@ use uuid::Uuid;
 use super::autonomous_tasks::BUDGET_EXHAUSTED;
 use super::conversation::{BotAgent, ConversationTools};
 use super::execution_permissions::{ExecutionScope, ExecutionScopes, PermissionMode};
+use super::http_request::{self, scheduled_credential_failure};
 use super::memory::LiveSources;
 use super::scheduled_tasks::{FINDINGS_PROMPT, discard_report};
 use super::tool_progress::owning_bot;
@@ -38,6 +40,7 @@ pub(super) struct Work {
     awaiting_follow_up: bool,
     outcome_unknown: bool,
     model_failure: Option<(u64, String)>,
+    credential_failure: Option<String>,
     attempt: Option<ToolProgress>,
 }
 
@@ -47,6 +50,7 @@ pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<Conversatio
         .add_observer(on_instructions)
         .add_observer(on_tool_started)
         .add_observer(on_model_failure)
+        .add_observer(on_credential_failure)
         .add_observer(on_spawn_settled)
         .add_observer(on_report)
         .add_observer(record_delivery);
@@ -78,7 +82,17 @@ pub(super) fn spawn(world: &mut World, root: Entity, input: SubagentInput, event
 impl Work {
     pub(super) fn failure(&self, conversation: &Conversation) -> Option<SubagentFailure> {
         let (_, turn) = conversation.turns().next_back()?;
-        let reason = match turn.end? {
+        let end = turn.end?;
+        if !matches!(end, TurnEnd::Stopped { .. })
+            && let Some(reason) = &self.credential_failure
+        {
+            let mut failure = self.failed(format!(
+                "{reason} Add or adjust the credential in Desktop Settings, then confirm Retry."
+            ));
+            failure.credential_recovery = true;
+            return Some(failure);
+        }
+        let reason = match end {
             TurnEnd::Failed { why } => self
                 .model_failure
                 .as_ref()
@@ -161,6 +175,16 @@ fn on_spawned(
             SectionOf(agent),
         ));
     }
+    if attempt.is_some_and(|attempt| attempt.0.credential_recovery) {
+        commands.spawn((
+            PromptSection::new(
+                PromptSection::ORDER_ROLE + 3,
+                "scheduled_credential_retry",
+                "The user confirmed Retry after a credential failure. Use vault_list to find the current saved credential for the original task before making a new HTTP request.",
+            ),
+            SectionOf(agent),
+        ));
+    }
     commands.entity(agent).insert(Work {
         spawn,
         execution,
@@ -169,6 +193,7 @@ fn on_spawned(
         awaiting_follow_up: false,
         outcome_unknown: false,
         model_failure: None,
+        credential_failure: None,
         attempt: attempt.map(|attempt| attempt.0.clone()),
     });
 }
@@ -234,6 +259,35 @@ fn on_tool_started(
         {
             // A failed operation cannot guarantee that its external effects were undone.
             work.outcome_unknown = true;
+        }
+        agent = parent.parent();
+    }
+}
+
+fn on_credential_failure(
+    settled: On<Add<Settled>>,
+    calls: Query<(&ForAgent, &ToolRequest, &Outcome), With<CallOf>>,
+    parents: Query<&SpawnedBy>,
+    mut runs: Query<&mut Work, With<ExecutionScope>>,
+) {
+    let Ok((&ForAgent(mut agent), request, outcome)) = calls.get(settled.entity) else {
+        return;
+    };
+    if request.call.function.name.as_str() != http_request::REQUEST {
+        return;
+    }
+    let Ok(Answered::ToolResult { result }) = &outcome.0 else {
+        return;
+    };
+    let Some(reason) = scheduled_credential_failure(result) else {
+        return;
+    };
+    // A nested call belongs to the Action that inherited the Run, or its confirmed retry.
+    while let Ok(parent) = parents.get(agent) {
+        if let Ok(mut work) = runs.get_mut(agent) {
+            work.credential_failure
+                .get_or_insert_with(|| reason.to_owned());
+            break;
         }
         agent = parent.parent();
     }

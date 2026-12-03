@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BotIcon, CircleAlertIcon, ClockIcon, EllipsisIcon, MessageSquareIcon, PencilIcon, PlusIcon, RefreshCwIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -55,6 +55,7 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
   const [action, setAction] = useState<BotAction>();
   const feeds = useRef(new Map<string, ConversationFeed>());
   const [credentialRequests, setCredentialRequests] = useState<ReadonlyMap<string, CredentialRequest>>(() => new Map());
+  const [credentialFailure, setCredentialFailure] = useState<{ bot: string; botName: string; toolId: string }>();
   const bot = bots.data?.find(candidate => candidate.id === selected) ?? bots.data?.[0];
   const feed = bot && conversationFeed(feeds.current, bot.id);
 
@@ -65,7 +66,16 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
       controller.signal,
       {
         receive: ({ data }) => receiveSharedMessage(feeds.current, data),
-        notify: ({ botName, kind }) => {
+        notify: notification => {
+          const { botName, kind } = notification;
+          if (kind === "actionable_failure" && notification.toolId) {
+            const { bot, toolId } = notification;
+            setCredentialFailure({ bot, botName, toolId });
+            const key = ["agent-bots", baseUrl];
+            if (!queryClient.getQueryData<AgentBot[]>(key)?.some(candidate => candidate.id === bot)) {
+              void queryClient.invalidateQueries({ queryKey: key });
+            }
+          }
           void getShell().notifications.show({ botName, kind }).catch(() => {
             console.warn("Could not show a Device Notification.");
           });
@@ -129,6 +139,16 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
           </DropdownMenu>
         </> : <h1 className="text-base font-semibold">Bots</h1>}
       </header>
+      {credentialFailure && <Alert className="mx-4 mt-4 w-auto sm:mx-6" role="status">
+        <CircleAlertIcon />
+        <AlertTitle>{credentialFailure.botName} needs a Vault Credential</AlertTitle>
+        <AlertDescription>
+          <Button type="button" variant="outline" size="sm" onClick={() => {
+            select(credentialFailure.bot, `tool-${credentialFailure.toolId}`);
+            setCredentialFailure(undefined);
+          }}>View Conversation activity</Button>
+        </AlertDescription>
+      </Alert>}
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1">
         {bot && feed ? <AgentConversationView key={bot.id} bot={bot} feed={feed} onMissing={forget} onScheduledTasksChanged={refreshTasks}

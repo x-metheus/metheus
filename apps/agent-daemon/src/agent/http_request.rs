@@ -42,6 +42,14 @@ pub(super) const LIST: &str = "vault_list";
 pub(super) const REQUEST: &str = "http_request";
 const MAX_REDIRECTS: usize = 5;
 const CALL_TIMEOUT: Duration = Duration::from_secs(45);
+const MISSING_CREDENTIAL: &str = "vault_credential_missing";
+const APPROVAL_REQUIRED: &str = "vault_approval_required";
+
+pub(super) fn scheduled_credential_failure(result: &ToolResult) -> Option<&str> {
+    let refusal = result.refusal()?;
+    matches!(refusal.code(), Some(MISSING_CREDENTIAL | APPROVAL_REQUIRED))
+        .then(|| refusal.message())
+}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -548,11 +556,11 @@ impl Failure {
                 "The destination's addresses are outside the network class allowed for this binding.",
             ),
             Self::Missing => (
-                "vault_credential_missing",
+                MISSING_CREDENTIAL,
                 "A saved Vault Credential or required field is missing.",
             ),
             Self::Approval => (
-                "vault_approval_required",
+                APPROVAL_REQUIRED,
                 "A Vault Credential requires per-use approval, which is unavailable for this call.",
             ),
             Self::ApprovalDeniedOrStale => (
@@ -588,7 +596,7 @@ impl Failure {
         let mut feedback = json!({"code": code, "message": message});
         if matches!(self, Self::Missing | Self::Approval) && unattended {
             feedback["recovery"] = json!(
-                "Add or adjust the credential in Desktop Settings, then select and confirm Retry in Conversation activity."
+                "Add or adjust the credential in Desktop Settings, then select and confirm Retry in Conversation activity. Finish this attempt and wait for the user before trying another credential."
             );
         }
         let error = match self {

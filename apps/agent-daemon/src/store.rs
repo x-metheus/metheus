@@ -617,6 +617,7 @@ enum ReplyOrigin {
     ScheduledTask,
     SubagentRetry,
     BackgroundFailure,
+    CredentialFailure(Uuid),
     InterruptedScheduledTask,
 }
 
@@ -655,6 +656,10 @@ fn insert_reply(
             Some(notifications::Kind::BackgroundResult)
         }
         ReplyOrigin::BackgroundFailure => Some(notifications::Kind::ActionableFailure),
+        ReplyOrigin::CredentialFailure(tool) => {
+            notifications::append_credential_failure(db, bot, tool)?;
+            None
+        }
     };
     if let Some(kind) = notification {
         notifications::append(db, bot, kind)?;

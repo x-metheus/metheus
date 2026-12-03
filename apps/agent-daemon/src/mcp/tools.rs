@@ -295,6 +295,7 @@ impl Registry {
                 retry: None,
                 retry_of: None,
                 subagent: false,
+                credential_recovery: false,
             });
             let input = ToolInput {
                 function: call.function,

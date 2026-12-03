@@ -916,26 +916,30 @@ async fn unattended_run_refuses_prompting_and_confirmed_retry_uses_current_setti
     let normal = normal["handle"].as_str().unwrap();
     let bot = daemon.create(&client).await;
     let bot = bot_id(&bot);
-    let request = "Use a webhook to check the demo endpoint in a read-only run.";
-    let (mut reply, call, saved) = chat_tool(&daemon, &client, bot, &mut provider, request,
-        json!({"action":"create", "name":"Demo check", "instructions":"Check the bound demo endpoint.", "evidence":request,
-            "trigger":{"kind":"webhook"}, "permissionMode":"read_only", "reportingMode":"new_findings"})).await;
-    chat_reply(call, &mut reply, "The demo webhook is ready.").await;
-    let plan = saved["plan"]["id"].as_str().unwrap();
-    let hook: Value = client
-        .get(format!(
-            "{}/bots/{bot}/scheduled-tasks/{plan}/webhook",
-            daemon.url
-        ))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let fire = || {
+    let request = "Use webhooks to check the demo endpoint.";
+    let mut hooks = Vec::new();
+    for permission_mode in ["normal", "read_only"] {
+        let (mut reply, call, saved) = chat_tool(&daemon, &client, bot, &mut provider, request,
+            json!({"action":"create", "name":format!("Demo {permission_mode}"), "instructions":"Check the bound demo endpoint.", "evidence":request,
+                "trigger":{"kind":"webhook"}, "permissionMode":permission_mode, "reportingMode":"new_findings"})).await;
+        chat_reply(call, &mut reply, "The demo webhook is ready.").await;
+        let plan = saved["plan"]["id"].as_str().unwrap();
+        let hook: Value = client
+            .get(format!(
+                "{}/bots/{bot}/scheduled-tasks/{plan}/webhook",
+                daemon.url
+            ))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        hooks.push(hook);
+    }
+    let fire = |hook: &Value| {
         client
             .post(format!("{}{}", daemon.url, hook["path"].as_str().unwrap()))
             .bearer_auth(hook["token"].as_str().unwrap())
@@ -944,7 +948,28 @@ async fn unattended_run_refuses_prompting_and_confirmed_retry_uses_current_setti
     };
     let paired = pair(&daemon, &client, "Vault demo notifications").await;
     let url = server.url("/destination");
-    assert_eq!(fire().await.unwrap().status(), StatusCode::ACCEPTED);
+    assert_eq!(
+        fire(&hooks[0]).await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+    let call = provider.next().await;
+    let (call, result) = call_tool(
+        &mut provider,
+        call,
+        1,
+        HTTP,
+        auth(url.clone(), "GET", normal),
+    )
+    .await;
+    assert_eq!(result["status"], 200);
+    call.text(r#"{"findings":[]}"#).await;
+    call.finish().await;
+    assert_eq!(server.take().len(), 1);
+
+    assert_eq!(
+        fire(&hooks[1]).await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
     let call = provider.next().await;
     assert!(tool_definition(&call, LIST).is_some());
     assert!(tool_definition(&call, HTTP).is_some());
@@ -999,66 +1024,161 @@ async fn unattended_run_refuses_prompting_and_confirmed_retry_uses_current_setti
             .unwrap(),
     );
     sync_event(&mut global, "caught_up").await;
-    let missing = "vault:00000000-0000-0000-0000-000000000000";
-    let mut approval_retry = None;
-    for (index, (handle, code)) in [
+    let confirm = |id: String| {
+        client
+            .post(format!("{}/bots/{bot}/tools/{id}/retry", daemon.url))
+            .send()
+    };
+    let unavailable = save(&client, &daemon, api_token("Old account", &origin)).await;
+    let missing = unavailable["handle"].as_str().unwrap();
+    let deleted = client
+        .delete(format!(
+            "{}/settings/credential-vault/{missing}",
+            daemon.url
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    for (attempt, (handle, code)) in [
+        (gated, "vault_approval_required"),
         (gated, "vault_approval_required"),
         (missing, "vault_credential_missing"),
     ]
     .into_iter()
     .enumerate()
     {
-        let (next, refusal) = call_tool(
+        let (report, refusal) = call_tool(
             &mut provider,
             call,
-            index + 8,
+            8,
             HTTP,
             auth(url.clone(), "GET", handle),
         )
         .await;
-        call = next;
         assert_eq!(refusal["code"], code);
-        assert!(
-            refusal["recovery"]
-                .as_str()
-                .unwrap()
-                .contains("Desktop Settings")
-        );
-        assert!(
-            refusal["recovery"]
-                .as_str()
-                .unwrap()
-                .contains("confirm Retry")
-        );
-        assert_eq!(
-            sync_event(&mut global, "device_notification").await["kind"],
-            "actionable_failure"
-        );
+        let recovery = refusal["recovery"].as_str().unwrap();
+        assert!(recovery.contains("Desktop Settings") && recovery.contains("confirm Retry"));
+        assert!(server.take().is_empty());
+        report.text(r#"{"findings":[]}"#).await;
+        report.finish().await;
+
+        let notification = sync_event(&mut global, "device_notification").await;
+        assert_eq!(notification["kind"], "actionable_failure");
+        assert_eq!(notification["bot"], bot.to_string());
+        assert!(notification.get("requestId").is_none());
+        let id = notification["toolId"].as_str().unwrap().to_owned();
         loop {
             let event = next_tool_event(&mut events).await;
-            if event["reason"]
-                .as_str()
-                .is_some_and(|reason| reason.contains(code))
+            if event["name"] == HTTP
+                && event["status"] == "failed"
+                && event["reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains(code))
             {
+                assert!(event.get("retry").is_none());
+            }
+            if event["id"] == id && event["status"] == "failed" {
+                assert_eq!(event["credentialRecovery"], true);
+                assert_eq!(event["subagent"], true);
                 assert_eq!(event["retry"]["outcomeUnknown"], false);
-                if handle == gated {
-                    approval_retry = event["id"].as_str().map(str::to_owned);
-                }
                 break;
             }
         }
-    }
-    assert!(server.take().is_empty());
-    call.text(r#"{"findings":[]}"#).await;
-    call.finish().await;
-    assert!(
-        tokio::time::timeout(
-            Duration::from_millis(200),
-            sync_event(&mut global, "device_notification")
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(200),
+                sync_event(&mut global, "device_notification")
+            )
+            .await
+            .is_err()
+        );
+
+        if attempt == 0 {
+            assert_eq!(confirm(id).await.unwrap().status(), StatusCode::ACCEPTED);
+            call = provider.next().await;
+            continue;
+        }
+
+        let replacement;
+        let eligible = if handle == missing {
+            replacement = save(&client, &daemon, api_token("Replacement", &origin)).await;
+            let replacement = replacement["handle"].as_str().unwrap();
+            assert_ne!(replacement, missing);
+            replacement
+        } else {
+            let update = client
+                .patch(format!("{}/settings/credential-vault/{gated}", daemon.url))
+                .json(&json!({"requireApprovalOnUse":false}))
+                .send()
+                .await
+                .unwrap();
+            settings_json(update, StatusCode::OK).await;
+            gated
+        };
+        assert_eq!(
+            confirm(id.clone()).await.unwrap().status(),
+            StatusCode::ACCEPTED
+        );
+        assert_eq!(
+            confirm(id.clone()).await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+        let retry = provider.next().await;
+        let filter = if handle == missing {
+            "Replacement"
+        } else {
+            "Needs approval"
+        };
+        let (retry, listed) =
+            call_tool(&mut provider, retry, 1, LIST, json!({"filter":filter})).await;
+        assert_eq!(listed["credentials"][0]["handle"], eligible);
+        let retry = if handle == missing {
+            let (retry, refused) = call_tool(
+                &mut provider,
+                retry,
+                2,
+                HTTP,
+                auth(url.clone(), "POST", eligible),
+            )
+            .await;
+            assert_eq!(refused["code"], "READ_ONLY_REFUSAL");
+            assert!(server.take().is_empty());
+            retry
+        } else {
+            retry
+        };
+        let (retry, result) = call_tool(
+            &mut provider,
+            retry,
+            3,
+            HTTP,
+            auth(url.clone(), "GET", eligible),
         )
-        .await
-        .is_err()
-    );
+        .await;
+        assert_eq!(result["status"], 200);
+        retry.text(r#"{"findings":[]}"#).await;
+        retry.finish().await;
+        loop {
+            let event = next_tool_event(&mut events).await;
+            if event["retryOf"] == id && event["status"] != "running" {
+                assert_eq!(event["status"], "completed");
+                break;
+            }
+        }
+        let hits = server.take();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].method, "GET");
+        assert_eq!(hits[0].headers["x-private-token"], TOKEN);
+        if handle == missing {
+            break;
+        }
+        assert_eq!(
+            fire(&hooks[1]).await.unwrap().status(),
+            StatusCode::ACCEPTED
+        );
+        call = provider.next().await;
+    }
     let sqlite = rusqlite::Connection::open(&db).unwrap();
     let approval_events: i64 = sqlite
         .query_row(
@@ -1068,31 +1188,6 @@ async fn unattended_run_refuses_prompting_and_confirmed_retry_uses_current_setti
         )
         .unwrap();
     assert_eq!(approval_events, 0);
-    let retry = approval_retry.unwrap();
-    let update = client
-        .patch(format!("{}/settings/credential-vault/{gated}", daemon.url))
-        .json(&json!({"requireApprovalOnUse":false}))
-        .send()
-        .await
-        .unwrap();
-    settings_json(update, StatusCode::OK).await;
-    let confirm = || {
-        client
-            .post(format!("{}/bots/{bot}/tools/{retry}/retry", daemon.url))
-            .send()
-    };
-    assert_eq!(confirm().await.unwrap().status(), StatusCode::ACCEPTED);
-    loop {
-        let event = next_tool_event(&mut events).await;
-        if event["retryOf"] == retry && event["status"] != "running" {
-            assert_eq!(event["status"], "completed");
-            break;
-        }
-    }
-    assert_eq!(confirm().await.unwrap().status(), StatusCode::CONFLICT);
-    let hits = server.take();
-    assert_eq!(hits.len(), 1);
-    assert!(hits[0].headers["x-private-token"] == TOKEN);
     daemon.stop().await;
 }
 

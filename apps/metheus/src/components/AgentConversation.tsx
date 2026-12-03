@@ -4,7 +4,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
@@ -57,6 +57,10 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
   const pendingApprovals = session.approvals.filter(approval => approval.status === "pending");
   const pastApprovals = session.approvals.filter(approval => approval.status !== "pending");
   const waitingForUser = pendingApprovals.length > 0 || session.credentialRequests.some(request => request.status === "pending");
+  const toolTarget = target?.messageId.startsWith("tool-")
+    ? timeline.find(part => part.kind === "tools" && part.tools.some(tool => `tool-${tool.id}` === target.messageId))
+    : undefined;
+  const toolAnchor = toolTarget?.kind === "tools" ? `tools-${toolTarget.tools[0]?.id}` : undefined;
 
   return <section aria-label={`Conversation with ${bot.name}`} className="flex h-full min-h-0 flex-col">
     {connection === "offline" && <div className="mx-auto w-full max-w-3xl px-4 pt-3 sm:px-8">
@@ -140,7 +144,8 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
               <CredentialRequestCard request={request} daemon={getShell().service.baseUrl()} disabled={connection !== "connected"} />
             </MessageScrollerItem>)}
           </MessageScrollerContent>
-          {target && <ConversationTarget target={target} />}
+          {target && (!target.messageId.startsWith("tool-") || toolAnchor) &&
+            <ConversationTarget target={target} anchorId={toolAnchor} />}
         </MessageScrollerViewport>
         <MessageScrollerButton />
       </MessageScroller>
@@ -192,14 +197,14 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
   </section>;
 }
 
-function ConversationTarget({ target }: { target: { messageId: string } }) {
+function ConversationTarget({ target, anchorId }: { target: { messageId: string }; anchorId: string | undefined }) {
   const { scrollToMessage } = useMessageScroller();
   useEffect(() => {
     const item = document.getElementById(target.messageId);
     if (!item) return;
-    scrollToMessage(target.messageId);
-    item.focus({ preventScroll: true });
-  }, [target, scrollToMessage]);
+    scrollToMessage(anchorId ?? target.messageId);
+    item.focus({ preventScroll: !anchorId });
+  }, [target, anchorId, scrollToMessage]);
   return null;
 }
 
@@ -279,13 +284,15 @@ function ToolActivity({ tool, disabled, retry }: {
   const Icon = tool.status === "completed" ? CheckIcon : status === "error" ? CircleAlertIcon : activityIcon;
   const name = tool.subagent ? `Subagent “${tool.name}”` : tool.name.replace(/^desktop_/, "");
   const label = `${name} (${tool.id.slice(0, 8)})`;
-  return <div className="flex max-w-full flex-col gap-1">
+  return <div id={`tool-${tool.id}`} tabIndex={-1} className="flex max-w-full flex-col gap-1">
     <div className="flex flex-wrap items-center gap-2">
       <TraceLine {...(status ? { status } : {})}>
         <TraceIcon>{status === "running" ? <Spinner /> : <Icon />}</TraceIcon>
         <TraceTitle title={name}>{tool.retryOf ? `Retry of ${name}` : name}</TraceTitle>
         <TraceDescription>{toolLabel[tool.status]}{tool.device ? ` · ${tool.device}` : ""}{tool.retry ? ` · ${tool.id.slice(0, 8)}` : ""}</TraceDescription>
       </TraceLine>
+      {tool.credentialRecovery && tool.retry && <a href="#/settings/credential-vault"
+        className={buttonVariants({ variant: "outline", size: "xs" })}>Open Credential Vault Settings</a>}
       {tool.retry && <AlertDialog open={open} onOpenChange={setOpen}>
         <AlertDialogTrigger render={<Button size="xs" variant="outline" disabled={disabled || sending} />}
           aria-label={`Retry ${label}`}>Retry</AlertDialogTrigger>
@@ -293,9 +300,11 @@ function ToolActivity({ tool, disabled, retry }: {
           <AlertDialogHeader>
             <AlertDialogTitle>Retry {label}?</AlertDialogTitle>
             <AlertDialogDescription>
-              {tool.subagent
-                ? "This starts a fresh Subagent using the instructions in effect when the previous attempt failed."
-                : "This requests another attempt with the original inputs."}
+              {tool.credentialRecovery
+                ? "This starts a fresh attempt with the original Run permissions and looks up the current Vault Credential."
+                : tool.subagent
+                  ? "This starts a fresh Subagent using the instructions in effect when the previous attempt failed."
+                  : "This requests another attempt with the original inputs."}
               {tool.retry.outcomeUnknown && " The previous attempt may have already changed something outside the Conversation. Retrying may repeat those changes."}
               {tool.retry.desktop && ` You can confirm here. ${tool.device ?? "The original paired desktop"} must be connected and will ask for approval before running the call.`}
             </AlertDialogDescription>

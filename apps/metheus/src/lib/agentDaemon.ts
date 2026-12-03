@@ -39,6 +39,7 @@ export interface ToolProgress {
   retry?: { desktop: boolean; outcomeUnknown: boolean };
   retryOf?: string;
   subagent?: true;
+  credentialRecovery?: true;
 }
 export interface BotPermissionSettings {
   mode: "automatic_review" | "run_all";
@@ -328,7 +329,8 @@ export interface ConversationFrame { id: string; event: string; data: unknown }
 export interface SharedMessage { botId: string; message: AgentMessage }
 export type DeviceNotification = { sequence: string; botName: string } & (
   | { kind: "credential_request_required"; bot: string; requestId: string }
-  | { kind: "background_result" | "actionable_failure" | "approval_required" | "desktop_approval_required"; bot?: string }
+  | { kind: "actionable_failure"; bot: string; toolId: string }
+  | { kind: "background_result" | "actionable_failure" | "approval_required" | "desktop_approval_required"; bot?: string; toolId?: never }
 );
 export type MessageHistoryFrame =
   | { event: "message"; id: string; data: SharedMessage }

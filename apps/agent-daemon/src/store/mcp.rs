@@ -225,6 +225,7 @@ impl Store {
                 retry: None,
                 retry_of: None,
                 subagent: false,
+                credential_recovery: false,
             };
             super::events::append(&db.connection, bot, "tool", serde_json::to_string(&event)?)?;
             Ok(())

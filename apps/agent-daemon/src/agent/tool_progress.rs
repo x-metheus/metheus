@@ -25,6 +25,7 @@ struct Attempt {
     offer: Option<ToolOffer>,
     desktop_approval: Option<DesktopApproval>,
     retry: Option<ActiveRetry>,
+    scheduled_http: bool,
 }
 
 struct ActiveRetry {
@@ -92,6 +93,7 @@ fn running(request: &ToolRequest) -> ToolProgress {
         retry: None,
         retry_of: None,
         subagent: false,
+        credential_recovery: false,
     }
 }
 
@@ -175,6 +177,7 @@ fn journal(
             offer: Some(input.offer(true)),
             desktop_approval: target.map(|target| target.approval.clone()),
             retry: None,
+            scheduled_http: name == super::http_request::REQUEST && input.execution.is_some(),
         };
         let (committed, result) = sync::sync_channel(1);
         if progress
@@ -230,6 +233,7 @@ fn started(
             offer: None,
             desktop_approval: None,
             retry: None,
+            scheduled_http: false,
         },
     );
 }
@@ -322,6 +326,7 @@ pub(super) fn dispatch(world: &mut World, retry: ToolRetry, root: Option<Entity>
             offer: Some(offer),
             desktop_approval,
             retry: Some(retry),
+            scheduled_http: false,
         },
     );
 }
@@ -351,6 +356,7 @@ pub(super) fn settled(
             offer,
             desktop_approval,
             retry,
+            scheduled_http,
         }) = progress.active.remove(&record.id)
         else {
             continue;
@@ -443,6 +449,13 @@ pub(super) fn settled(
                         && !interrupted_before_approval;
                     offer
                 });
+                if scheduled_http
+                    && matches!(outcome, Ok(Answered::ToolResult { result })
+                        if super::http_request::scheduled_credential_failure(result).is_some())
+                {
+                    // The Run report owns the retry so it can select a fresh handle.
+                    event.retry = None;
+                }
             }
         }
         let _ = progress.outgoing.send(ConversationCommand::Tool {

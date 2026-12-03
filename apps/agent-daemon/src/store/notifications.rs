@@ -23,6 +23,7 @@ pub(crate) enum Kind {
 #[serde(untagged)]
 enum StoredNotification {
     CredentialRequest { request_id: Uuid },
+    CredentialFailure { tool_id: Uuid },
     Kind(Kind),
 }
 
@@ -32,6 +33,7 @@ pub(crate) struct Notification {
     pub(crate) bot_name: String,
     pub(crate) kind: Kind,
     pub(crate) request_id: Option<Uuid>,
+    pub(crate) tool_id: Option<Uuid>,
 }
 
 pub(crate) enum LiveEvent {
@@ -63,6 +65,12 @@ pub(super) fn append_credential_request(
     Ok(())
 }
 
+pub(super) fn append_credential_failure(db: &Connection, bot: Uuid, tool_id: Uuid) -> Result<()> {
+    let data = serde_json::to_string(&StoredNotification::CredentialFailure { tool_id })?;
+    events::append(db, bot, EVENT, data)?;
+    Ok(())
+}
+
 pub(super) fn read_page(db: &Connection, after: i64) -> Result<Vec<LiveEvent>> {
     let mut select = db.prepare_cached(
         "SELECT e.id, b.id, e.name, e.data, b.name FROM conversation_events e
@@ -76,10 +84,14 @@ pub(super) fn read_page(db: &Connection, after: i64) -> Result<Vec<LiveEvent>> {
         let sequence = row.get(0)?;
         let name = row.get_ref(2)?.as_str()?;
         let entry = if name == EVENT {
-            let (kind, request_id) = match serde_json::from_str(row.get_ref(3)?.as_str()?)? {
-                StoredNotification::Kind(kind) => (kind, None),
+            let (kind, request_id, tool_id) = match serde_json::from_str(row.get_ref(3)?.as_str()?)?
+            {
+                StoredNotification::Kind(kind) => (kind, None, None),
                 StoredNotification::CredentialRequest { request_id } => {
-                    (Kind::CredentialRequestRequired, Some(request_id))
+                    (Kind::CredentialRequestRequired, Some(request_id), None)
+                }
+                StoredNotification::CredentialFailure { tool_id } => {
+                    (Kind::ActionableFailure, None, Some(tool_id))
                 }
             };
             LiveEvent::Notification(Notification {
@@ -88,6 +100,7 @@ pub(super) fn read_page(db: &Connection, after: i64) -> Result<Vec<LiveEvent>> {
                 bot_name: row.get(4)?,
                 kind,
                 request_id,
+                tool_id,
             })
         } else {
             LiveEvent::CredentialRequest(ConversationEvent {

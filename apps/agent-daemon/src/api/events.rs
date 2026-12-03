@@ -163,6 +163,9 @@ impl MessageHistory {
                         if let Some(request_id) = notification.request_id {
                             data["requestId"] = serde_json::json!(request_id);
                         }
+                        if let Some(tool_id) = notification.tool_id {
+                            data["toolId"] = serde_json::json!(tool_id);
+                        }
                         Event::default()
                             .event("device_notification")
                             .data(data.to_string())
