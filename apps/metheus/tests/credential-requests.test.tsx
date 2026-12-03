@@ -1,0 +1,71 @@
+import { expect, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderToStaticMarkup } from "react-dom/server";
+import { CredentialRequestCard } from "../src/components/CredentialRequestCard.tsx";
+import { agentDaemon } from "../src/lib/agentDaemon.ts";
+import { applyConversationFrame, createConversationFeed } from "../src/lib/conversationSession.ts";
+import { takeCredentialFields, type CredentialRequest } from "../src/lib/credentialRequests.ts";
+import type { Shell } from "../src/lib/shell.ts";
+
+const pending: CredentialRequest = {
+  id: "request-1", bot: "fixture-bot", status: "pending", kind: "login", persistence: "vault",
+  label: "**Log in**", reason: "<img src=x> [click](https://ignored.example)",
+  url: "https://accounts.example.test:8443/setup", allowedHosts: [],
+  fields: [{ name: "username", label: "Username", secret: false }, { name: "password", label: "Password", secret: true }],
+};
+
+test("a terminal credential event closes the native card and later pending replay cannot revive it", () => {
+  const feed = createConversationFeed();
+  const query = new QueryClient();
+  const baseUrl = "https://daemon.example";
+  const render = (request: CredentialRequest) => renderToStaticMarkup(
+    <QueryClientProvider client={query}><CredentialRequestCard request={request} daemon={baseUrl} disabled={false} /></QueryClientProvider>,
+  );
+  const frame = (id: string, data: CredentialRequest) => applyConversationFrame(feed, { id, event: "credential_request", data });
+  frame("10", pending);
+  const html = render(feed.credentialRequests.get(pending.id)!);
+  expect(html).toContain("**Log in**");
+  expect(html).toContain("&lt;img src=x&gt; [click](https://ignored.example)");
+  expect(html).not.toContain('href="https://ignored.example"');
+  expect(html).toContain('rel="noopener noreferrer nofollow"');
+  expect(html).toContain("accounts.example.test:8443");
+  expect(html).toContain('type="password"');
+  expect(html).toContain("Visible to Bot");
+  expect(html).toContain("Will save to Credential Vault");
+  for (const [index, status] of (["fulfilled", "declined", "stale"] as const).entries()) {
+    const request = { ...pending, id: `request-${index + 2}` };
+    frame(String(11 + index * 3), request);
+    frame(String(12 + index * 3), { ...request, status });
+    frame(String(13 + index * 3), request);
+    const terminal = feed.credentialRequests.get(request.id)!;
+    expect(terminal.status).toBe(status);
+    expect(render(terminal)).not.toContain('type="password"');
+  }
+  expect(render({ ...pending, persistence: "ephemeral" })).not.toContain('type="password"');
+});
+
+test("capture clears both visible and masked fields before posting only to the paired daemon", async () => {
+  const daemon = "https://daemon.example";
+  const prior = globalThis.__METHEUS_SHELL__;
+  globalThis.__METHEUS_SHELL__ = { service: { baseUrl: () => daemon, deviceToken: () => "fixture-pairing" } } as Shell;
+  const inputs = [{ name: "username", value: "analyst" }, { name: "password", value: "fixture-password" }];
+  const fetcher = spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(null, { status: 202 }));
+  try {
+    const fields = takeCredentialFields(inputs);
+    expect(inputs.map(input => input.value)).toEqual(["", ""]);
+    await agentDaemon.resolveCredentialRequest(daemon, pending, {
+      decision: "save", persistence: "vault", name: "Reports", allowedHosts: ["api.example.test"], fields,
+    });
+    const [url, options] = fetcher.mock.calls[0]!;
+    expect(url).toBe(`${daemon}/bots/fixture-bot/credential-requests/request-1`);
+    expect(options).toMatchObject({ method: "POST", redirect: "error", cache: "no-store" });
+    expect(new Headers(options?.headers).get("Authorization")).toBe("Bearer fixture-pairing");
+    expect(JSON.parse(String(options?.body))).toEqual({
+      decision: "save", persistence: "vault", name: "Reports", allowedHosts: ["api.example.test"],
+      fields: { username: "analyst", password: "fixture-password" },
+    });
+  } finally {
+    fetcher.mockRestore();
+    globalThis.__METHEUS_SHELL__ = prior;
+  }
+});

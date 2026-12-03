@@ -366,7 +366,14 @@ pub(super) fn settled(
             Disposition::Cancelled | Disposition::Superseded | Disposition::AnsweredWhileRunning
         ) {
             event.status = ToolStatus::Cancelled;
-            if desktop_approval.is_some_and(|approval| approval.cancel())
+            if event.name == super::credential_requests::NAME {
+                event.status = ToolStatus::Interrupted;
+                event.reason = Some(
+                    "Credential capture ended. Confirm Retry in Conversation activity to open a new request."
+                        .to_owned(),
+                );
+                event.retry = offer;
+            } else if desktop_approval.is_some_and(|approval| approval.cancel())
                 && let Some(offer) = offer.filter(|offer| offer.outcome_unknown)
             {
                 event.status = ToolStatus::Interrupted;

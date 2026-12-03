@@ -43,6 +43,8 @@ impl PermissionMode {
                     | crate::web_search::NAME
                     | crate::mcp::LIST
                     | crate::mcp::CALL
+                    // This tool's Run handler always refuses capture and records recovery guidance.
+                    | super::credential_requests::NAME
             )
     }
 

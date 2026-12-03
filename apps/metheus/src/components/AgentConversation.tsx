@@ -16,8 +16,10 @@ import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/com
 import { attachmentAccept, isAttachmentImage, type AgentAttachment } from "../lib/agentAttachments.ts";
 import type { AgentBot, AgentMessage, AgentWork, ApprovalDecision, BotApproval, ToolProgress } from "../lib/agentDaemon.ts";
 import { mapToolStatusToTrace, useConversationSession, type ConversationFeed } from "../lib/conversationSession.ts";
+import { getShell } from "../lib/shell.ts";
 import { AgentAttachmentPreview } from "./AgentAttachmentPreview.tsx";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
+import { CredentialRequestCard } from "./CredentialRequestCard.tsx";
 
 const workLabel = {
   queued: "Queued",
@@ -53,6 +55,7 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
   const duties = session.bot ? session.bot.duties : bot.duties;
   const pendingApprovals = session.approvals.filter(approval => approval.status === "pending");
   const pastApprovals = session.approvals.filter(approval => approval.status !== "pending");
+  const waitingForUser = pendingApprovals.length > 0 || session.credentialRequests.some(request => request.status === "pending");
 
   return <section aria-label={`Conversation with ${bot.name}`} className="flex h-full min-h-0 flex-col">
     {connection === "offline" && <div className="mx-auto w-full max-w-3xl px-4 pt-3 sm:px-8">
@@ -121,15 +124,18 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
                 </div>)}
               </Trace>
             </MessageScrollerItem>}
-            {(delta || (working && pendingApprovals.length === 0)) && <MessageScrollerItem messageId="streaming-reply" className="flex flex-col gap-2">
+            {(delta || (working && !waitingForUser)) && <MessageScrollerItem messageId="streaming-reply" className="flex flex-col gap-2">
               {delta && <ConversationMessage role="assistant" text={delta} />}
-              {working && pendingApprovals.length === 0 && <Marker role="status">
+              {working && !waitingForUser && <Marker role="status">
                 <MarkerIcon><Spinner /></MarkerIcon>
                 <MarkerContent>{workLabel.running}</MarkerContent>
               </Marker>}
             </MessageScrollerItem>}
             {pendingApprovals.map(approval => <MessageScrollerItem key={approval.id} messageId={`approval-${approval.id}`}>
               <ApprovalPrompt approval={approval} disabled={connection !== "connected"} respond={session.respondApproval} />
+            </MessageScrollerItem>)}
+            {session.credentialRequests.map(request => <MessageScrollerItem key={request.id} messageId={`credential-request-${request.id}`}>
+              <CredentialRequestCard request={request} daemon={getShell().service.baseUrl()} disabled={connection !== "connected"} />
             </MessageScrollerItem>)}
           </MessageScrollerContent>
         </MessageScrollerViewport>

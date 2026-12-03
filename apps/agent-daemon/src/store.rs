@@ -1,6 +1,7 @@
 mod approvals;
 pub(crate) mod autonomous_tasks;
 mod conversation_sync;
+mod credential_requests;
 mod deletion;
 mod devices;
 mod events;
@@ -117,6 +118,7 @@ struct Database {
     connection: Connection,
     settings: Settings,
     pending_approvals: HashMap<Uuid, approvals::Pending>,
+    pending_credential_requests: HashMap<Uuid, credential_requests::Pending>,
 }
 
 #[derive(Clone)]
@@ -184,6 +186,7 @@ impl Store {
         deletion::initialize(connection).context("initialize Conversation deletion")?;
         events::initialize(connection).context("initialize Conversation event storage")?;
         approvals::initialize(connection).context("recover Bot approval requests")?;
+        credential_requests::initialize(connection).context("recover Credential Requests")?;
         devices::initialize(connection).context("initialize device pairing storage")?;
         tools::initialize(connection).context("recover Conversation tool progress")?;
         work::initialize(connection).context("initialize Conversation work storage")?;
@@ -214,6 +217,7 @@ impl Store {
                 connection,
                 settings,
                 pending_approvals: HashMap::new(),
+                pending_credential_requests: HashMap::new(),
             })),
             user_memory,
             watch::Sender::new(0),

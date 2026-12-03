@@ -230,6 +230,18 @@ Bots can call `vault_list` with an optional substring `filter` on the name or de
 
 Set `http_request_enabled = false` in `config.toml` and restart to disable `http_request`. The default is `true`, independent of `host_tools_enabled`. `vault_list` remains available. Read-only Runs can use `vault_list`, `GET`, and `HEAD`. HTTP calls that need per-use approval are refused. If a Scheduled Task cannot use a saved credential, add or adjust it in Desktop Settings and confirm Retry in Conversation activity. Retry replays the original handles, so a replacement with a new handle requires a fresh selection.
 
+### Conversation Credential Requests
+
+An interactive Bot can call `request_credential` to pause while a paired user saves a new entry, selects a compatible saved entry, or declines. The card shows the actual host bindings before Submit. A decline suppresses further prompts in the same Turn. Stopping the owning work or restarting the daemon expires the request. Confirm Retry in Conversation activity to open a new request. Scheduled Runs direct the user to Credential Vault Settings and confirmed Retry. One-time capture is currently unavailable.
+
+The paired capture endpoint `POST /bots/{bot}/credential-requests/{id}` accepts `decision: "save"` with `persistence: "vault"`, `name`, `allowedHosts`, and an object of `fields` by name. `decision: "select"` takes the reviewed `handle` and `revision`. `decision: "decline"` takes no other fields. Success returns an empty `202 Accepted`. `POST /credential-requests/host-bindings` accepts an array of binding strings and returns their canonical forms for the card preview.
+
+#### Credential Request integration
+
+The per-Bot `credential_request` event carries metadata and `pending`, `fulfilled`, `declined`, or `stale` status. For cross-device catch-up, read `pending_credential_requests` alongside the live waiter check in the request store. Merge snapshots and SSE by request ID through `upsertCredentialRequest` in the per-Bot `ConversationFeed`. A terminal event takes precedence over pending snapshots. [Daemon lifecycle](src/store/credential_requests.rs) · [Desktop cache](../metheus/src/lib/credentialRequests.ts) · [Native card](../metheus/src/components/CredentialRequestCard.tsx)
+
+Persistence dispatch belongs in `resolve_credential_request` and the card's resolution union. Keep saved creation and its terminal event in one SQLite transaction. An ephemeral fulfillment can use the same waiter and terminal event with a work-scoped memory handle. Keep submitted values out of both the pending row and the event. Open the card for ephemeral persistence once the owning work scope and memory-backed fulfillment are available. [Resolution types](src/credential_requests.rs) · [Vault capture](src/store/vault/capture.rs)
+
 ## Live smoke for both protocols
 
 Start the daemon as above with the official endpoints or authorized gateway overrides. In a second terminal on the daemon host, set `base` as described under [Desktop connection](#desktop-connection). Use `curl`, `jq`, and Python 3. The helper prompts for provider keys without echo and sends them directly to loopback. The model names below can be replaced with IDs enabled for your account.

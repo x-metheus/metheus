@@ -1,4 +1,5 @@
 mod approvals;
+mod credential_requests;
 mod desktop;
 mod events;
 mod mcp;
@@ -104,6 +105,7 @@ pub(crate) fn router(
     pairing
         .protect(conversations_router, Access::Conversation)
         .merge(pairing.protect(settings_router, Access::Settings))
+        .merge(pairing.protect(credential_requests::routes(), Access::Device))
         .merge(pairing.protect(desktop::routes(), Access::Device))
         .merge(mcp::browser_routes())
         .merge(webhooks::ingress_routes())

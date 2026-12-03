@@ -1,5 +1,6 @@
 //! Private SQLite storage and safe metadata reads for the Credential Vault.
 
+mod capture;
 mod hosts;
 mod tool_reads;
 
@@ -9,7 +10,8 @@ use std::fmt;
 use anyhow::Result;
 use chrono::Utc;
 use rig_core::wire::Secret;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
@@ -18,7 +20,7 @@ pub(crate) use self::tool_reads::{References, ResolvedCredential, ResolvedField}
 use super::Store;
 
 /// Template used by the daemon to classify credential fields.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum CredentialKind {
     ApiToken,
@@ -38,6 +40,14 @@ impl CredentialKind {
     /// API Token and Login Vault Credentials need an explicit host binding.
     pub(crate) fn requires_host_binding(self) -> bool {
         self != Self::Custom
+    }
+
+    pub(crate) fn required_fields(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::ApiToken => &[("token", "Token")],
+            Self::Login => &[("username", "Username"), ("password", "Password")],
+            Self::Custom => &[],
+        }
     }
 }
 
@@ -188,12 +198,7 @@ impl Input {
         }
         let mut names = HashSet::new();
         for field in &self.fields {
-            if field.name.is_empty()
-                || !field
-                    .name
-                    .bytes()
-                    .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
-            {
+            if !valid_field_name(&field.name) {
                 return Err(WriteError::Invalid(
                     "invalid_vault_field",
                     "Field names can contain lowercase letters, numbers, and underscores.",
@@ -208,6 +213,10 @@ impl Input {
         }
         Ok(())
     }
+}
+
+pub(crate) fn valid_field_name(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
 }
 
 pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
@@ -269,7 +278,17 @@ impl VaultStore {
     }
 
     /// Creates a credential with a stable handle and initial revision.
-    pub(crate) async fn create(&self, mut input: Input) -> Result<Credential> {
+    pub(crate) async fn create(&self, input: Input) -> Result<Credential> {
+        self.0.run(move |db| {
+            let tx = db.connection.transaction()?;
+            let saved = Self::create_in(&tx, input)?;
+            tx.commit()?;
+            Ok(saved)
+        }).await
+    }
+
+    /// Creates a credential within the caller's transaction. The caller owns commit.
+    pub(super) fn create_in(tx: &Transaction<'_>, mut input: Input) -> Result<Credential> {
         let kind = input.kind.ok_or(WriteError::Invalid(
             "invalid_vault_kind",
             "Select a credential kind.",
@@ -283,12 +302,7 @@ impl VaultStore {
             allow_in_query: false,
         };
         input.apply(&mut metadata)?;
-        let required: &[&str] = match kind {
-            CredentialKind::ApiToken => &["token"],
-            CredentialKind::Login => &["username", "password"],
-            CredentialKind::Custom => &[],
-        };
-        if !required.iter().all(|name| {
+        if !kind.required_fields().iter().all(|(name, _)| {
             input
                 .fields
                 .iter()
@@ -300,21 +314,14 @@ impl VaultStore {
             )
             .into());
         }
-        self.0
-            .run(move |db| {
-                let tx = db.connection.transaction()?;
-                let handle = format!("vault:{}", Uuid::new_v4());
-                tx.execute(
-                "INSERT INTO vault_credentials (handle, revision, metadata, created_at, updated_at)
-                 VALUES (?1, 1, ?2, ?3, ?3)",
-                params![handle, serde_json::to_string(&metadata)?, Utc::now().to_rfc3339()],
-            )?;
-                write_fields(&tx, &handle, kind, input.fields)?;
-                let saved = read(&tx, &handle)?;
-                tx.commit()?;
-                Ok(saved)
-            })
-            .await
+        let handle = format!("vault:{}", Uuid::new_v4());
+        tx.execute(
+            "INSERT INTO vault_credentials (handle, revision, metadata, created_at, updated_at)
+             VALUES (?1, 1, ?2, ?3, ?3)",
+            params![handle, serde_json::to_string(&metadata)?, Utc::now().to_rfc3339()],
+        )?;
+        write_fields(tx, &handle, kind, input.fields)?;
+        read(tx, &handle)
     }
 
     /// Applies metadata changes and field mutations atomically.

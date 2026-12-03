@@ -93,7 +93,7 @@ fn invalid_input(error: JsonRejection) -> ApiError {
     )
 }
 
-fn vault_error(error: anyhow::Error) -> ApiError {
+pub(super) fn vault_error(error: anyhow::Error) -> ApiError {
     match error.downcast_ref::<WriteError>() {
         Some(WriteError::Invalid(code, message)) => {
             ApiError(StatusCode::BAD_REQUEST, Problem::new(code, message))

@@ -1,4 +1,5 @@
 import { AttachmentSelectionError, maxMessageBytes, prepareAttachment, type AgentAttachment, type DraftAttachment } from "./agentAttachments.ts";
+import type { CredentialRequest, CredentialResolution } from "./credentialRequests.ts";
 import { deviceRevoked } from "./pairing.ts";
 import { getShell } from "./shell.ts";
 
@@ -247,6 +248,13 @@ export const agentDaemon = {
     json<VaultCredential>(handle ? vaultCredentialPath(handle) : vaultPath, {
       method: handle ? "PATCH" : "POST", body: JSON.stringify(update),
     }, daemon),
+  validateCredentialBindings: (daemon: string, allowedHosts: string[], signal: AbortSignal) =>
+    json<string[]>("/credential-requests/host-bindings", { method: "POST", body: JSON.stringify(allowedHosts), signal }, daemon),
+  async resolveCredentialRequest(daemon: string, { bot, id }: Pick<CredentialRequest, "bot" | "id">, resolution: CredentialResolution) {
+    await request(`${botPath(bot)}/credential-requests/${encodeURIComponent(id)}`, {
+      method: "POST", body: JSON.stringify(resolution),
+    }, daemon);
+  },
   async removeVaultCredential(daemon: string, handle: string) {
     await request(vaultCredentialPath(handle), { method: "DELETE" }, daemon);
   },

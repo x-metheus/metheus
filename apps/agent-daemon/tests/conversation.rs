@@ -22,6 +22,8 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_stream::wrappers::ReceiverStream;
 
+#[path = "conversation/credential_requests.rs"]
+mod credential_requests;
 #[path = "conversation/deletion.rs"]
 mod deletion;
 #[path = "conversation/desktop_tools.rs"]
@@ -1268,6 +1270,7 @@ fn assert_secret_free(bytes: &[u8]) {
     ]
     .into_iter()
     .chain(vault_settings::SECRETS.iter().copied())
+    .chain(credential_requests::SECRETS.iter().copied())
     {
         assert!(
             !bytes
