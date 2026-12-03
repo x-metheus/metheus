@@ -27,16 +27,16 @@ export function useLocalDaemon(
   const [pairing, setPairing] = useState(false);
 
   const check = useCallback(async (initialize = true, retry?: true) => {
-    const mismatch = protocolMismatch();
-    setError("");
+    const mismatch = protocolMismatch(daemon.baseUrl);
     setChecking(true);
     try {
       const readiness = await daemon.ensure(initialize, retry);
+      setError("");
       const version = readiness?.protocolVersion;
       if (version !== undefined) reportProtocolMismatch(daemon.baseUrl, version);
       setReady(readiness !== null && version === undefined);
       setAttached(readiness?.attached === true && version === undefined);
-      if (readiness && version === undefined && mismatch?.baseUrl === daemon.baseUrl) {
+      if (readiness && version === undefined && mismatch) {
         clearProtocolMismatch(mismatch);
       }
     } catch (cause) {

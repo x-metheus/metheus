@@ -43,6 +43,7 @@ struct PairingRequest {
 
 struct ShellState {
     origin: Option<String>,
+    pairing_origin: Option<String>,
     keychain: Mutex<()>,
     pending_pairing: Mutex<Option<PairingRequest>>,
     restart_link: Mutex<Option<String>>,
@@ -127,7 +128,9 @@ fn store_connection(app: tauri::AppHandle, state: tauri::State<ShellState>, base
         return Err("Pair a local HTTP connection using its pairing code in Metheus.".into());
     }
     let origin = url.origin().ascii_serialization();
-    if state.origin.as_ref().is_some_and(|paired| paired != &origin) {
+    if state.origin.as_ref().is_some_and(|paired| paired != &origin)
+        && state.pairing_origin.as_ref() != Some(&origin)
+    {
         return Err("Open a pairing deep link for the new Service before changing this connection.".into());
     }
     save_connection(&app, &state, Connection { base_url: origin, token, local_instance_id: None })
@@ -159,20 +162,22 @@ fn save_connection(app: &tauri::AppHandle, state: &ShellState, connection: Conne
 }
 
 #[tauri::command]
-fn clear_connection(app: tauri::AppHandle, state: tauri::State<ShellState>) -> Result<(), String> {
+fn clear_connection(app: tauri::AppHandle, state: tauri::State<ShellState>, revoked: Option<bool>) -> Result<(), String> {
     let _guard = state.keychain.lock().map_err(|_| "The OS keychain is busy. Restart the app.")?;
-    // A notice is optional; it must never prevent deletion of a revoked credential.
+    // A restart notice is optional; it must never prevent credential removal.
     match keychain()?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => {},
         Err(error) => return Err(keychain_error(error)),
     }
-    if let (Some(origin), Ok(directory)) = (&state.origin, app.path().app_config_dir()) {
-        let notice = std::fs::create_dir_all(&directory).and_then(|_| std::fs::write(directory.join("revoked-agent-daemon"), origin));
-        if notice.is_err() {
-            tracing::warn!(
-                error_code = "revoked_notice_write_failed",
-                "The revoked credential was cleared, but its Service address could not be retained"
-            );
+    if revoked.unwrap_or(true) {
+        if let (Some(origin), Ok(directory)) = (&state.origin, app.path().app_config_dir()) {
+            let notice = std::fs::create_dir_all(&directory).and_then(|_| std::fs::write(directory.join("revoked-agent-daemon"), origin));
+            if notice.is_err() {
+                tracing::warn!(
+                    error_code = "revoked_notice_write_failed",
+                    "The revoked credential was cleared, but its Service address could not be retained"
+                );
+            }
         }
     }
     app.exit(RESTART_EXIT_CODE);
@@ -257,7 +262,10 @@ fn probe_certificate(url: &Url) -> Result<bool, String> {
 async fn certificate_untrusted(state: tauri::State<'_, ShellState>, origin: String) -> Result<bool, String> {
     let url = service_origin(&origin)?;
     if url.scheme() != "https" { return Ok(false); }
-    if state.origin.as_ref().is_some_and(|paired| paired != &url.origin().ascii_serialization()) {
+    let origin = url.origin().ascii_serialization();
+    if state.origin.as_ref().is_some_and(|paired| paired != &origin)
+        && state.pairing_origin.as_ref() != Some(&origin)
+    {
         return Err("The certificate probe is restricted to the paired Service.".into());
     }
     tauri::async_runtime::spawn_blocking(move || probe_certificate(&url))
@@ -385,15 +393,19 @@ fn main() {
             "Could not load the saved Agent Daemon connection"
         );
     }
-    let stored = loaded.ok().flatten();
-    // An explicit pairing link opens the connection screen while retaining the previous credential.
-    let connection = if incoming.is_some() { None } else { stored };
+    let connection = loaded.ok().flatten();
+    let pairing_origin = incoming.as_ref().map(|request| request.service_url.clone());
     let origin = connection.as_ref().map(|connection| connection.base_url.clone());
     let saved_instance = connection.as_ref().and_then(|connection| {
         connection.local_instance_id.map(|id| (id, connection.base_url.clone()))
     });
     let mut policy = context.config().app.security.csp.clone().expect("CSP configured").to_string();
-    let network = origin.as_deref().unwrap_or("https://*:*/health https://*:*/api/pairing/exchange");
+    let mut network = origin.clone().unwrap_or_else(|| "https://*:*/health https://*:*/api/pairing/exchange".into());
+    if let (Some(origin), Some(pairing)) = (&origin, &pairing_origin) {
+        if pairing != origin && pairing.starts_with("https://") {
+            network.push_str(&format!(" {pairing}/health {pairing}/api/pairing/exchange"));
+        }
+    }
     policy = policy.replace("connect-src 'self' ipc: http://ipc.localhost", &format!("connect-src 'self' ipc: http://ipc.localhost {network}"));
     if let Some(origin) = &origin { policy = policy.replace("img-src 'self' data: blob:", &format!("img-src 'self' data: blob: {origin}")); }
     context.config_mut().app.security.csp = Some(tauri::utils::config::Csp::Policy(policy));
@@ -417,7 +429,7 @@ fn main() {
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .manage(desktop_tools::DesktopTools::default())
         .manage(mcp_oauth_callback::McpOauthCallbacks::default())
-        .manage(ShellState { origin, keychain: Mutex::new(()), pending_pairing: Mutex::new(None), restart_link: Mutex::new(None) })
+        .manage(ShellState { origin, pairing_origin, keychain: Mutex::new(()), pending_pairing: Mutex::new(None), restart_link: Mutex::new(None) })
         .invoke_handler(tauri::generate_handler![
             store_connection,
             pair_local_connection,

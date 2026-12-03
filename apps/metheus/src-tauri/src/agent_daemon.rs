@@ -23,6 +23,11 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const READINESS_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RESPONSE_BYTES: usize = 16 * 1024;
 const NO_AUTOSTART: &str = "disable-autostart";
+const DAEMON_BINARY: &str = if cfg!(windows) {
+    "metheus-agent-daemon.exe"
+} else {
+    "metheus-agent-daemon"
+};
 const UNVERIFIED: &str = "The listener could not be verified as the local Agent Daemon.";
 const INVALID_RESPONSE: &str = "The Agent Daemon sent an invalid response.";
 const NO_RESPONSE: &str = "The local Agent Daemon did not respond.";
@@ -228,7 +233,8 @@ impl LocalDaemon {
             std::thread::sleep(Duration::from_millis(50));
         }
 
-        let bundled = daemon_binary(LaunchMode::Recover)?;
+        let bundled = bundled_daemon_binary()
+            .ok_or("The bundled Agent Daemon executable could not be found.")?;
         process
             .kill()
             .and_then(|()| process.wait())
@@ -452,15 +458,19 @@ fn configured_address(home: &DaemonHome) -> Result<SocketAddr, String> {
     Ok(address(&config))
 }
 
-fn daemon_binary(mode: LaunchMode) -> Result<PathBuf, String> {
-    let name = format!("metheus-agent-daemon{}", std::env::consts::EXE_SUFFIX);
-    let beside_app = std::env::current_exe()
+fn bundled_daemon_binary() -> Option<PathBuf> {
+    std::env::current_exe()
         .ok()
-        .map(|path| path.with_file_name(&name));
+        .map(|path| path.with_file_name(DAEMON_BINARY))
+        .filter(|path| path.is_file())
+}
+
+fn daemon_binary(mode: LaunchMode) -> Result<PathBuf, String> {
+    let mut bundled = bundled_daemon_binary();
     if mode != LaunchMode::Normal {
-        return beside_app
-            .filter(|path| path.is_file())
-            .ok_or_else(|| "The bundled Agent Daemon executable could not be found.".into());
+        if let Some(path) = bundled.take() {
+            return Ok(path);
+        }
     }
     if let Some(path) = std::env::var_os("METHEUS_AGENT_DAEMON_BIN").map(PathBuf::from) {
         if path.is_absolute() && path.is_file() {
@@ -471,12 +481,12 @@ fn daemon_binary(mode: LaunchMode) -> Result<PathBuf, String> {
         );
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
-    beside_app
+    bundled
         .into_iter()
         .chain(
             std::env::split_paths(&path)
                 .filter(|dir| dir.is_absolute())
-                .map(|dir| dir.join(&name)),
+                .map(|dir| dir.join(DAEMON_BINARY)),
         )
         .find(|path| path.is_file())
         .ok_or_else(|| "Install the Agent Daemon or enter the address of a running daemon.".into())
@@ -654,9 +664,10 @@ pub(super) async fn ensure_local_daemon(
         LaunchIntent::Reconnect
     };
     let mut recovering = state.recovering.lock().await;
+    let was_recovering = std::mem::take(&mut *recovering);
     let mode = if retry.unwrap_or(false) {
         LaunchMode::Retry
-    } else if *recovering {
+    } else if was_recovering {
         LaunchMode::Recover
     } else {
         LaunchMode::Normal

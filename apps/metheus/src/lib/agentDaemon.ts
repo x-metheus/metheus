@@ -137,7 +137,7 @@ async function request(path: string, options: RequestInit = {}, daemon?: string)
   const { service, protocol } = getShell();
   const baseUrl = service.baseUrl();
   if (daemon !== undefined && baseUrl !== daemon) throw new Error("The daemon connection changed. Reopen Settings.");
-  const mismatch = protocolMismatch();
+  const mismatch = protocolMismatch(baseUrl);
   if (mismatch) throw mismatch;
   const token = service.deviceToken();
   const headers = new Headers(options.headers);
@@ -215,10 +215,10 @@ export const agentDaemon = {
   },
   attachment: (botId: string, id: string, signal: AbortSignal) => request(attachmentPath(botId, id), { signal }),
   async saveAttachment(botId: string, id: string, filename: string) {
-    const mismatch = protocolMismatch();
-    if (mismatch) throw mismatch;
     const shell = getShell();
     const baseUrl = shell.service.baseUrl();
+    const mismatch = protocolMismatch(baseUrl);
+    if (mismatch) throw mismatch;
     const token = shell.service.deviceToken();
     try {
       return await shell.attachments.save(`${baseUrl}${attachmentPath(botId, id)}`, filename);
@@ -303,7 +303,7 @@ export async function followConversation(
   received: (frame: ConversationFrame) => void,
 ): Promise<void> {
   const baseUrl = getShell().service.baseUrl();
-  await probeDaemonProtocol(baseUrl, signal);
+  await probeDaemonProtocol(baseUrl, { signal });
   const response = await request(`${botPath(botId)}/events`, {
     headers: { "Last-Event-ID": cursor }, signal,
   }, baseUrl);
@@ -316,7 +316,7 @@ export async function followMessageHistory(
   signal: AbortSignal,
   received: (frame: MessageHistoryFrame) => void,
 ): Promise<void> {
-  await probeDaemonProtocol(baseUrl, signal);
+  await probeDaemonProtocol(baseUrl, { signal });
   const response = await request("/conversations/events", {
     headers: { "Last-Event-ID": cursor }, signal,
   }, baseUrl);

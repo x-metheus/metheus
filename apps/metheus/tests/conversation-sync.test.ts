@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
-import { followMessageHistory, type AgentBot, type AgentMessage, type DeviceNotification, type ToolProgress } from "../src/lib/agentDaemon.ts";
+import { agentDaemon, followMessageHistory, type AgentBot, type AgentMessage, type DeviceNotification, type ToolProgress } from "../src/lib/agentDaemon.ts";
 import { syncConversations } from "../src/lib/conversationSync.ts";
 import {
   applyConversationFrame,
@@ -16,6 +16,7 @@ import {
   type ConversationFeed,
 } from "../src/lib/conversationSession.ts";
 import { clearProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
+import { connectionState, pairService } from "../src/lib/pairing.ts";
 import type { Shell } from "../src/lib/shell.ts";
 
 const protocol = { version: 1, header: "x-metheus-protocol-version" };
@@ -74,6 +75,7 @@ test("startup and reconnect replay from the last processed message before live d
   const controller = new AbortController();
   const report: AgentMessage = { id: 12, role: "assistant", text: "A new finding." };
   const baseUrl = "https://daemon.example";
+  const otherUrl = "https://other-daemon.example";
   const marker = "event: caught_up\ndata: null\n\n";
   const event = (botId: string, message: AgentMessage) =>
     `id: ${message.id}\nevent: message\ndata: ${JSON.stringify({ botId, message })}\n\n`;
@@ -84,12 +86,14 @@ test("startup and reconnect replay from the last processed message before live d
   const originalShell = globalThis.__METHEUS_SHELL__;
   globalThis.__METHEUS_SHELL__ = {
     protocol,
-    service: { baseUrl: () => baseUrl, deviceToken: () => "fixture-pairing" },
+    service: { baseUrl: () => baseUrl, deviceToken: () => "fixture-pairing", status: () => ({ revoked: false }) },
   } as Shell;
   const fetcher = spyOn(globalThis, "fetch");
   let streams = 0;
-  fetcher.mockImplementation((async (url: string | URL | Request) => String(url).endsWith("/health")
-    ? Response.json({ service, protocolVersion: 1 })
+  fetcher.mockImplementation((async (url: string | URL | Request) => String(url) === `${otherUrl}/health`
+    ? Response.json({ service, protocolVersion: 0 })
+    : String(url) === `${baseUrl}/bots` ? Response.json([bot])
+    : String(url).endsWith("/health") ? Response.json({ service, protocolVersion: 1 })
     : sse(++streams === 1
       ? alert("100", "background_result") + event(bot.id, user) + marker + liveAlert
       : event(bot.id, user) + event(bot.id, reply) + alert("121", "actionable_failure")
@@ -99,6 +103,12 @@ test("startup and reconnect replay from the last processed message before live d
   const notifications: DeviceNotification[] = [];
 
   try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await pairService({ serviceUrl: otherUrl, code: "pairing-code" });
+      expect(connectionState()).toMatchObject({ paired: true, pending: false, serviceUrl: baseUrl });
+      expect(connectionState().message).toContain("different protocol versions");
+      expect(await agentDaemon.bots()).toEqual([bot]);
+    }
     await syncConversations(
       (cursor, signal, receive) => followMessageHistory(baseUrl, cursor, signal, receive),
       AbortSignal.any([controller.signal, AbortSignal.timeout(2000)]),
@@ -115,6 +125,10 @@ test("startup and reconnect replay from the last processed message before live d
       const headers = new Headers(options?.headers);
       return [url, headers.get("Authorization"), headers.get("Last-Event-ID"), headers.get("x-metheus-protocol-version")];
     })).toEqual([
+      [`${otherUrl}/health`, null, null, null],
+      [`${baseUrl}/bots`, "Bearer fixture-pairing", null, "1"],
+      [`${otherUrl}/health`, null, null, null],
+      [`${baseUrl}/bots`, "Bearer fixture-pairing", null, "1"],
       [`${baseUrl}/health`, null, null, null],
       [`${baseUrl}/conversations/events`, "Bearer fixture-pairing", "0", "1"],
       [`${baseUrl}/health`, null, null, null],
@@ -165,7 +179,7 @@ test.each([
       ? [`${baseUrl}/health`, `${baseUrl}/conversations/events`, `${baseUrl}/health`]
       : [`${baseUrl}/health`]);
   } finally {
-    const mismatch = protocolMismatch();
+    const mismatch = protocolMismatch(baseUrl);
     if (mismatch) clearProtocolMismatch(mismatch);
     fetcher.mockRestore();
     globalThis.__METHEUS_SHELL__ = originalShell;

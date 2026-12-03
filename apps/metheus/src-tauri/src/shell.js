@@ -26,8 +26,8 @@ function installNativeShell(initial) {
         await invoke("store_connection", { baseUrl, token });
         connection = { baseUrl, token };
       },
-      async clear() {
-        await invoke("clear_connection");
+      async clear(revoked) {
+        await invoke("clear_connection", revoked === undefined ? undefined : { revoked });
         connection = null;
       },
     },

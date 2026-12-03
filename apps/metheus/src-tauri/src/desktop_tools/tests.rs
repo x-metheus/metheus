@@ -212,7 +212,7 @@ async fn accept_update(listener: &TcpListener, id: Uuid, expected: &str, body: &
 }
 
 #[tokio::test]
-async fn authentic_local_channel_and_submissions_work_after_reconnect() {
+async fn authentic_local_channel_reports_approved_work_when_disabled_after_reconnect() {
     tokio::time::timeout(CONNECT_TIMEOUT, async {
         let listener = listen((Ipv4Addr::LOCALHOST, 0).into());
         let fixture = Fixture::new(listener.local_addr().unwrap());
@@ -229,13 +229,39 @@ async fn authentic_local_channel_and_submissions_work_after_reconnect() {
 
         let id = Uuid::new_v4();
         let session = fixture.instance_id;
+        let fixture = Arc::new(fixture);
+        let peer = Arc::new(peer);
+        let (_stop, mut stopped) = watch::channel(());
+        let (enabled, availability) = watch::channel(true);
+        let (approved, approval_received) = oneshot::channel();
+        let (finish, finished) = oneshot::channel();
+        let mut completion = Some((approved, finished));
         tokio::join!(
             async {
-                assert!(peer.authorize(&fixture.local, id).await);
-                assert!(peer.submit(&fixture.local, id, &Execution::Denied).await);
+                Peer::run_requests(&mut events, &mut stopped, availability, |request| {
+                    assert_eq!(request.id, id, "the disabled session accepted a new request");
+                    let (approved, finished) = completion.take().unwrap();
+                    let (peer, fixture) = (peer.clone(), fixture.clone());
+                    async move {
+                        assert!(peer.authorize(&fixture.local, request.id).await);
+                        approved.send(()).unwrap();
+                        finished.await.unwrap();
+                        peer.submit(
+                            &fixture.local,
+                            request.id,
+                            &Execution::Completed {
+                                output: ToolOutput::text("finished"),
+                            },
+                        )
+                        .await
+                    }
+                })
+                .await;
+                drop(events);
                 peer.disconnect(&fixture.local).await;
             },
             async {
+                send_sse(&mut socket, &format!("event: request\ndata: {{\"id\":\"{id}\",\"name\":\"read\",\"arguments\":{{}}}}\n\n")).await;
                 let call_path = format!("{CHANNEL_PATH}/{session}/{id}");
                 accept_update(
                     &listener,
@@ -244,11 +270,20 @@ async fn authentic_local_channel_and_submissions_work_after_reconnect() {
                     b"",
                 )
                 .await;
+                approval_received.await.unwrap();
+                enabled.send_replace(false);
+                let other = Uuid::new_v4();
+                send_sse(&mut socket, &format!("event: request\ndata: {{\"id\":\"{other}\",\"name\":\"read\",\"arguments\":{{}}}}\n\n")).await;
+                finish.send(()).unwrap();
+                let result = serde_json::to_vec(&Execution::Completed {
+                    output: ToolOutput::text("finished"),
+                })
+                .unwrap();
                 accept_update(
                     &listener,
                     session,
                     &format!("POST {call_path} HTTP/1.1"),
-                    br#"{"status":"denied"}"#,
+                    &result,
                 )
                 .await;
                 accept_update(

@@ -11,11 +11,11 @@ export class ProtocolMismatch extends Error {
   }
 }
 
-let mismatch: ProtocolMismatch | undefined;
+const mismatches = new Map<string, ProtocolMismatch>();
 const listeners = new Set<() => void>();
 
-export function protocolMismatch(): ProtocolMismatch | undefined {
-  return mismatch;
+export function protocolMismatch(baseUrl: string): ProtocolMismatch | undefined {
+  return mismatches.get(baseUrl);
 }
 
 export function subscribeProtocolMismatch(listener: () => void): () => void {
@@ -24,30 +24,32 @@ export function subscribeProtocolMismatch(listener: () => void): () => void {
 }
 
 export function reportProtocolMismatch(baseUrl: string, daemonVersion: number): ProtocolMismatch {
-  if (mismatch?.baseUrl === baseUrl && mismatch.daemonVersion === daemonVersion) return mismatch;
-  mismatch = new ProtocolMismatch(baseUrl, daemonVersion);
+  const previous = mismatches.get(baseUrl);
+  if (previous?.daemonVersion === daemonVersion) return previous;
+  const mismatch = new ProtocolMismatch(baseUrl, daemonVersion);
+  mismatches.set(baseUrl, mismatch);
   for (const listener of listeners) listener();
   return mismatch;
 }
 
 export function clearProtocolMismatch(checked: ProtocolMismatch): void {
-  if (mismatch !== checked) return;
-  mismatch = undefined;
+  if (mismatches.get(checked.baseUrl) !== checked) return;
+  mismatches.delete(checked.baseUrl);
   for (const listener of listeners) listener();
 }
 
-export function nativeProtocolMismatch(error: unknown, baseUrl?: string): ProtocolMismatch | undefined {
+export function nativeProtocolMismatch(error: unknown, baseUrl?: string, trackMismatch = true): ProtocolMismatch | undefined {
   if (typeof error !== "object" || !error || !("code" in error) || error.code !== protocolMismatchCode
     || !("baseUrl" in error) || typeof error.baseUrl !== "string" || (baseUrl !== undefined && error.baseUrl !== baseUrl)
     || !("protocolVersion" in error) || !isProtocolVersion(error.protocolVersion)) return;
-  return reportProtocolMismatch(error.baseUrl, error.protocolVersion);
+  return trackMismatch ? reportProtocolMismatch(error.baseUrl, error.protocolVersion) : new ProtocolMismatch(error.baseUrl, error.protocolVersion);
 }
 
 export function isProtocolVersion(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-export async function probeDaemonProtocol(baseUrl: string, signal?: AbortSignal): Promise<true> {
+export async function probeDaemonProtocol(baseUrl: string, { signal, trackMismatch = true }: { signal?: AbortSignal | undefined; trackMismatch?: boolean } = {}): Promise<true> {
   const controller = new AbortController();
   const abort = () => controller.abort();
   if (signal?.aborted) abort();
@@ -63,7 +65,9 @@ export async function probeDaemonProtocol(baseUrl: string, signal?: AbortSignal)
     const version = health.protocolVersion === undefined ? 0 : health.protocolVersion;
     if (!isProtocolVersion(version)) throw new Error("The Agent Daemon reported an invalid protocol version.");
     if (controller.signal.aborted) throw new DOMException("Protocol check cancelled.", "AbortError");
-    if (version !== getShell().protocol.version) throw reportProtocolMismatch(baseUrl, version);
+    if (version !== getShell().protocol.version) {
+      throw trackMismatch ? reportProtocolMismatch(baseUrl, version) : new ProtocolMismatch(baseUrl, version);
+    }
     return true;
   } finally {
     clearTimeout(timer);

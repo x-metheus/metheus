@@ -23,7 +23,7 @@ export interface Shell {
     status(): { error?: string | undefined; revoked: boolean };
     certificateUntrusted(origin: string): Promise<boolean>;
     store(baseUrl: string, token: string): Promise<void>;
-    clear(): Promise<void>;
+    clear(revoked?: boolean): Promise<void>;
   };
   readonly pairing: { onRequest(listener: (request: PairingRequest) => void): () => void };
   readonly browser: { open(url: string): Promise<void> };

@@ -1,4 +1,4 @@
-import { nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch } from "./daemonProtocol.ts";
+import { clearProtocolMismatch, nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, ProtocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
 import { getShell, type PairingRequest } from "./shell.ts";
 import { serviceFetch } from "./serviceFetch.ts";
 
@@ -33,8 +33,9 @@ function publish(next: ConnectionState): void {
 }
 
 export async function pairService({ serviceUrl, code, localInstanceId }: PairingRequest): Promise<void> {
-  if (connectionState().pending || protocolMismatch()) return;
-  publish({ paired: false, pending: true, serviceUrl });
+  const current = connectionState();
+  if (current.pending) return;
+  publish(current.paired ? { paired: true, pending: true, serviceUrl: current.serviceUrl } : { paired: false, pending: true, serviceUrl });
   try {
     const startupError = getShell().service.status().error;
     if (startupError) throw new Error(startupError);
@@ -45,9 +46,12 @@ export async function pairService({ serviceUrl, code, localInstanceId }: Pairing
     }
     if (address.protocol === "http:") {
       await getShell().agentDaemon.pair(address.origin, code.trim(), localInstanceId);
+      publish({ ...current, pending: false });
       return;
     }
-    await probeDaemonProtocol(address.origin);
+    const mismatch = protocolMismatch(address.origin);
+    await probeDaemonProtocol(address.origin, { trackMismatch: false });
+    if (mismatch) clearProtocolMismatch(mismatch);
     const response = await serviceFetch(`${address.origin}/api/pairing/exchange`, {
       method: "POST",
       redirect: "error",
@@ -66,9 +70,16 @@ export async function pairService({ serviceUrl, code, localInstanceId }: Pairing
     });
     publish({ paired: true, pending: false, serviceUrl: address.origin });
   } catch (error) {
-    nativeProtocolMismatch(error);
-    const message = error instanceof Error ? error.message : typeof error === "string" ? error : "Pairing failed.";
-    publish({ paired: false, pending: false, serviceUrl, message });
+    const mismatch = error instanceof ProtocolMismatch ? error : nativeProtocolMismatch(error, undefined, false);
+    const active = connectionState();
+    const result = { paired: active.paired, pending: false, serviceUrl: active.paired ? active.serviceUrl : serviceUrl };
+    if (mismatch && active.paired && mismatch.baseUrl === active.serviceUrl) {
+      reportProtocolMismatch(mismatch.baseUrl, mismatch.daemonVersion);
+      publish(result);
+      return;
+    }
+    const message = mismatch?.message ?? (error instanceof Error ? error.message : typeof error === "string" ? error : "Pairing failed.");
+    publish({ ...result, message });
   }
 }
 
