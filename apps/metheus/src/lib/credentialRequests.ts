@@ -21,7 +21,7 @@ export type CredentialResolution =
 
 export function upsertCredentialRequest(cache: Map<string, CredentialRequest>, request: CredentialRequest): boolean {
   const current = cache.get(request.id);
-  if (current && current.status !== "pending") return false;
+  if (current && (current.status !== "pending" || request.status === "pending")) return false;
   cache.set(request.id, request);
   return true;
 }

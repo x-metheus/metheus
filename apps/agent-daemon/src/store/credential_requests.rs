@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::{
-    Store, events,
+    Store, events, notifications,
     vault::{VaultStore, WriteError},
 };
 use crate::credential_requests::{
@@ -82,6 +82,38 @@ fn expire(db: &Connection, id: Uuid) -> Result<bool> {
 }
 
 impl Store {
+    pub(crate) async fn pending_credential_requests(
+        &self,
+        bot: Uuid,
+    ) -> Result<Option<Vec<Event>>> {
+        self.run(move |db| {
+            let mut select = db.connection.prepare_cached(
+                "SELECT r.id, r.request FROM bots b
+                 LEFT JOIN pending_credential_requests r ON r.bot_id = b.id WHERE b.id = ?1",
+            )?;
+            let mut rows = select.query([bot.as_bytes()])?;
+            let Some(row) = rows.next()? else {
+                return Ok(None);
+            };
+            let mut pending = Vec::new();
+            if let Some(id) = row.get::<_, Option<[u8; 16]>>(0)?.map(Uuid::from_bytes)
+                && db
+                    .pending_credential_requests
+                    .get(&id)
+                    .is_some_and(Pending::is_live)
+            {
+                pending.push(Event {
+                    id,
+                    bot,
+                    status: Status::Pending,
+                    request: serde_json::from_str(row.get_ref(1)?.as_str()?)?,
+                });
+            }
+            Ok(Some(pending))
+        })
+        .await
+    }
+
     pub(crate) async fn record_credential_request(
         &self,
         event: Event,
@@ -139,6 +171,7 @@ impl Store {
                 return Ok(Admission::Stale);
             }
             append(&tx, &event)?;
+            notifications::append_credential_request(&tx, event.bot, event.id)?;
             if !live.is_live() {
                 return Ok(Admission::Stale);
             }

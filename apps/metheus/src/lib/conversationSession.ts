@@ -106,6 +106,13 @@ export function receiveSharedMessage(feeds: Map<string, ConversationFeed>, { bot
   notifyConversationFeed(feed);
 }
 
+/** Merge a paired-client update and report whether the request is still pending. */
+export function receiveCredentialRequest(feeds: Map<string, ConversationFeed>, request: CredentialRequest): boolean {
+  const feed = conversationFeed(feeds, request.bot);
+  if (upsertCredentialRequest(feed.credentialRequests, request)) notifyConversationFeed(feed);
+  return feed.credentialRequests.get(request.id)?.status === "pending";
+}
+
 export interface FrameEffect {
   needsRefresh: boolean;
   changed: boolean;

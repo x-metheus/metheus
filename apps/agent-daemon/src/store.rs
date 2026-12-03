@@ -18,7 +18,7 @@ pub(crate) mod work;
 pub(crate) use conversation_sync::SharedMessage;
 pub(crate) use devices::Device;
 pub(crate) use events::ConversationEvent;
-pub(crate) use notifications::Notification;
+pub(crate) use notifications::LiveEvent;
 pub(crate) use tools::{
     SubagentFailure, SubagentInput, SubagentRetry, ToolConfirmation, ToolDestination, ToolInput,
     ToolOffer, ToolProgress, ToolRetry, ToolStatus,

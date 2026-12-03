@@ -13,8 +13,9 @@ import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupConte
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { agentDaemon, followMessageHistory, type AgentBot, type BotUpdate } from "../lib/agentDaemon.ts";
-import { conversationFeed, receiveSharedMessage, type ConversationFeed } from "../lib/conversationSession.ts";
+import { conversationFeed, receiveCredentialRequest, receiveSharedMessage, type ConversationFeed } from "../lib/conversationSession.ts";
 import { syncConversations } from "../lib/conversationSync.ts";
+import type { CredentialRequest } from "../lib/credentialRequests.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
 import { getShell, type LocalAgentDaemon } from "../lib/shell.ts";
 import { AddService } from "./AddService.tsx";
@@ -42,6 +43,7 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
   const [selected, setSelected] = useState(() => {
     try { return localStorage.getItem(selectedKey) ?? ""; } catch { return ""; }
   });
+  const [target, setTarget] = useState<{ bot: string; messageId: string }>();
   const settings = useSettingsDialog();
   const settingsButton = useRef<HTMLButtonElement>(null);
   const sidebarButton = useRef<HTMLButtonElement>(null);
@@ -52,6 +54,7 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
   }, [baseUrl, queryClient]);
   const [action, setAction] = useState<BotAction>();
   const feeds = useRef(new Map<string, ConversationFeed>());
+  const [credentialRequests, setCredentialRequests] = useState<ReadonlyMap<string, CredentialRequest>>(() => new Map());
   const bot = bots.data?.find(candidate => candidate.id === selected) ?? bots.data?.[0];
   const feed = bot && conversationFeed(feeds.current, bot.id);
 
@@ -67,12 +70,25 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
             console.warn("Could not show a Device Notification.");
           });
         },
+        credentials: {
+          loadPending: signal => agentDaemon.pendingCredentialRequests(baseUrl, signal),
+          receive: request => {
+            const pending = receiveCredentialRequest(feeds.current, request);
+            const key = ["agent-bots", baseUrl];
+            if (pending && !queryClient.getQueryData<AgentBot[]>(key)?.some(bot => bot.id === request.bot)) {
+              void queryClient.invalidateQueries({ queryKey: key });
+            }
+            return pending;
+          },
+          attention: setCredentialRequests,
+        },
       },
     );
     return () => controller.abort();
-  }, [baseUrl]);
+  }, [baseUrl, queryClient]);
 
-  function select(id: string) {
+  function select(id: string, messageId?: string) {
+    setTarget(messageId ? { bot: id, messageId } : undefined);
     setSelected(id);
     try { localStorage.setItem(selectedKey, id); } catch { /* Selection is still available this session. */ }
   }
@@ -87,6 +103,7 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
 
   return <SidebarProvider className="h-dvh overflow-hidden">
     <AgentBotNav bots={bots.data ?? []} selected={bot?.id} select={select} baseUrl={baseUrl}
+      credentialRequests={credentialRequests}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={settings.show} create={create} />
     <SidebarInset className="min-w-0 overflow-hidden">
       <header className="flex min-h-16 shrink-0 items-center gap-3 border-b px-4 sm:px-6">
@@ -114,7 +131,8 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
       </header>
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1">
-        {bot && feed ? <AgentConversationView key={bot.id} bot={bot} feed={feed} onMissing={forget} onScheduledTasksChanged={refreshTasks} /> :
+        {bot && feed ? <AgentConversationView key={bot.id} bot={bot} feed={feed} onMissing={forget} onScheduledTasksChanged={refreshTasks}
+          target={target?.bot === bot.id ? target : undefined} /> :
           <div className="grid h-full place-items-center overflow-auto p-4">
             {bots.isPending ? <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> Loading Bots…</p> :
               <Empty>
@@ -156,8 +174,9 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
   </SidebarProvider>;
 }
 
-function AgentBotNav({ bots, selected, select, create, settingsButton, settingsOpen, showSettings, baseUrl }: {
-  bots: AgentBot[]; selected: string | undefined; select: (id: string) => void; create: () => void;
+function AgentBotNav({ bots, selected, select, create, settingsButton, settingsOpen, showSettings, baseUrl, credentialRequests }: {
+  bots: AgentBot[]; selected: string | undefined; select: (id: string, messageId?: string) => void; create: () => void;
+  credentialRequests: ReadonlyMap<string, CredentialRequest>;
   settingsButton: RefObject<HTMLButtonElement | null>; settingsOpen: boolean; showSettings: () => void; baseUrl: string;
 }) {
   const { setOpenMobile } = useSidebar();
@@ -189,12 +208,17 @@ function AgentBotNav({ bots, selected, select, create, settingsButton, settingsO
         <SidebarGroupLabel>Bots</SidebarGroupLabel>
         <SidebarGroupContent>
           <nav aria-label="Bots">
-            <SidebarMenu>{bots.map(bot => <SidebarMenuItem key={bot.id}>
-              <SidebarMenuButton render={<button type="button" />} isActive={bot.id === selected} aria-current={bot.id === selected ? "page" : undefined}
-                aria-label={bot.name} tooltip={bot.name} onClick={() => navigate(() => select(bot.id))}>
-                <MessageSquareIcon /><span>{bot.name}</span>
-              </SidebarMenuButton>
-            </SidebarMenuItem>)}</SidebarMenu>
+            <SidebarMenu>{bots.map(bot => {
+              const request = credentialRequests.get(bot.id);
+              const label = request ? `${bot.name} · Credential requested` : bot.name;
+              return <SidebarMenuItem key={bot.id}>
+                <SidebarMenuButton render={<button type="button" />} isActive={bot.id === selected} aria-current={bot.id === selected ? "page" : undefined}
+                  aria-label={label} title={request ? label : undefined} tooltip={label}
+                  onClick={() => navigate(() => select(bot.id, request && `credential-request-${request.id}`))}>
+                  {request ? <CircleAlertIcon /> : <MessageSquareIcon />}<span>{bot.name}</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>;
+            })}</SidebarMenu>
           </nav>
         </SidebarGroupContent>
       </SidebarGroup>

@@ -5,7 +5,7 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::notifications::{self, Notification};
+use super::notifications::{self, LiveEvent};
 use super::{Message, Store};
 use crate::attachments;
 
@@ -22,30 +22,29 @@ impl Store {
     pub(crate) async fn conversation_sync_boundary(&self) -> Result<(i64, i64)> {
         self.run(|db| {
             Ok(db.connection.query_row(
-                "SELECT high_water, coalesce((
-                    SELECT max(id) FROM conversation_events WHERE name = ?1
-                 ), 0) FROM message_order WHERE one = 1",
-                [super::notifications::EVENT],
+                "SELECT high_water, coalesce((SELECT max(id) FROM conversation_events), 0)
+                 FROM message_order WHERE one = 1",
+                [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?)
         })
         .await
     }
 
-    /// Read all-Bot Message History and, during live sync, new Device Notifications.
+    /// Read all-Bot history and, during live sync, new paired-client events.
     pub(crate) async fn conversation_sync_page(
         &self,
         after: i64,
         replay_through: Option<i64>,
-        notification_after: Option<i64>,
-    ) -> Result<(Vec<SharedMessage>, Vec<Notification>)> {
+        live_after: Option<i64>,
+    ) -> Result<(Vec<SharedMessage>, Vec<LiveEvent>)> {
         self.run(move |db| {
             let messages = read_page(&db.connection, after, replay_through.unwrap_or(i64::MAX))?;
-            let notifications = match (replay_through, notification_after) {
+            let live = match (replay_through, live_after) {
                 (None, Some(after)) => notifications::read_page(&db.connection, after)?,
                 _ => Vec::new(),
             };
-            Ok((messages, notifications))
+            Ok((messages, live))
         })
         .await
     }

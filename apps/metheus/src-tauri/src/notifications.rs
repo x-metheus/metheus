@@ -9,6 +9,7 @@ pub(super) enum Kind {
     ActionableFailure,
     ApprovalRequired,
     DesktopApprovalRequired,
+    CredentialRequestRequired,
 }
 
 #[tauri::command]
@@ -24,6 +25,7 @@ pub(super) fn show_device_notification(
         Kind::DesktopApprovalRequired => {
             "An operation is waiting for approval on its target desktop."
         }
+        Kind::CredentialRequestRequired => "A Credential Request is waiting in Chat.",
     };
     app.notification()
         .builder()

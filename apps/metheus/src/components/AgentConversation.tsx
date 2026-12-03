@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpIcon, BotIcon, CheckIcon, CircleAlertIcon, ClockIcon, FileIcon, FileTextIcon, ImageIcon, PaperclipIcon, RefreshCwIcon, WrenchIcon, XIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
@@ -10,7 +10,7 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } fro
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { Message, MessageContent } from "@/components/ui/message";
-import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from "@/components/ui/message-scroller";
+import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport, useMessageScroller } from "@/components/ui/message-scroller";
 import { Spinner } from "@/components/ui/spinner";
 import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { attachmentAccept, isAttachmentImage, type AgentAttachment } from "../lib/agentAttachments.ts";
@@ -40,11 +40,12 @@ const toolLabel = {
 
 const approvalLabel = { pending: "Approval requested", allowed: "Allowed", denied: "Denied", stale: "Approval expired" };
 
-export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksChanged }: {
+export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksChanged, target }: {
   bot: AgentBot;
   feed: ConversationFeed;
   onMissing: (botId: string) => void;
   onScheduledTasksChanged: (botId: string) => void;
+  target: { messageId: string } | undefined;
 }) {
   const session = useConversationSession(bot.id, feed, { onMissing, onScheduledTasksChanged });
   const [viewing, setViewing] = useState<AgentAttachment>();
@@ -134,10 +135,12 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
             {pendingApprovals.map(approval => <MessageScrollerItem key={approval.id} messageId={`approval-${approval.id}`}>
               <ApprovalPrompt approval={approval} disabled={connection !== "connected"} respond={session.respondApproval} />
             </MessageScrollerItem>)}
-            {session.credentialRequests.map(request => <MessageScrollerItem key={request.id} messageId={`credential-request-${request.id}`}>
+            {session.credentialRequests.map(request => <MessageScrollerItem key={request.id} messageId={`credential-request-${request.id}`}
+              id={`credential-request-${request.id}`} tabIndex={-1}>
               <CredentialRequestCard request={request} daemon={getShell().service.baseUrl()} disabled={connection !== "connected"} />
             </MessageScrollerItem>)}
           </MessageScrollerContent>
+          {target && <ConversationTarget target={target} />}
         </MessageScrollerViewport>
         <MessageScrollerButton />
       </MessageScroller>
@@ -187,6 +190,17 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
     </form>
     {viewing && <AgentAttachmentPreview botId={bot.id} attachment={viewing} close={() => setViewing(undefined)} />}
   </section>;
+}
+
+function ConversationTarget({ target }: { target: { messageId: string } }) {
+  const { scrollToMessage } = useMessageScroller();
+  useEffect(() => {
+    const item = document.getElementById(target.messageId);
+    if (!item) return;
+    scrollToMessage(target.messageId);
+    item.focus({ preventScroll: true });
+  }, [target, scrollToMessage]);
+  return null;
 }
 
 function ConversationMessage({ role, text, children }: Pick<AgentMessage, "role" | "text"> & { children?: ReactNode }) {

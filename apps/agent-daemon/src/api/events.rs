@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::pairing::PairedDevice;
 use super::{ApiError, BOT_NOT_FOUND, Daemon, Problem, store_error};
-use crate::store::{ConversationEvent, Notification, SharedMessage, Store};
+use crate::store::{ConversationEvent, LiveEvent, SharedMessage, Store};
 
 // WebKitGTK can hold the tail of an SSE burst until the next network read.
 // Send a comment in a separate write after the burst, then resume the idle heartbeat.
@@ -77,7 +77,7 @@ pub(super) async fn read(
     Ok(Sse::new(events).keep_alive(KeepAlive::default()))
 }
 
-/// Send Message History for all Bots, followed by live messages and Device Notifications.
+/// Send Message History, followed by live messages and paired-client events.
 pub(super) async fn sync(
     State(daemon): State<Daemon>,
     device: Option<Extension<PairedDevice>>,
@@ -97,7 +97,7 @@ async fn message_history(
     let deletions = *changes.borrow();
     // The watch is active before the replay boundary is captured. Commits after it
     // stay available in SQLite and are delivered after the catch-up marker.
-    let (replay_through, notification_boundary) = store.conversation_sync_boundary().await?;
+    let (replay_through, live_boundary) = store.conversation_sync_boundary().await?;
     let history = MessageHistory {
         store,
         changes,
@@ -105,8 +105,8 @@ async fn message_history(
         after,
         replay_through: Some(replay_through),
         page: IntoIter::default(),
-        notification_after: paired.then_some(notification_boundary),
-        notifications: IntoIter::default(),
+        live_after: paired.then_some(live_boundary),
+        live: IntoIter::default(),
         flush_at: None,
     };
     let events = stream::unfold(history, |mut history| async move {
@@ -123,8 +123,8 @@ struct MessageHistory {
     after: i64,
     replay_through: Option<i64>,
     page: IntoIter<SharedMessage>,
-    notification_after: Option<i64>,
-    notifications: IntoIter<Notification>,
+    live_after: Option<i64>,
+    live: IntoIter<LiveEvent>,
     flush_at: Option<Instant>,
 }
 
@@ -135,7 +135,7 @@ impl MessageHistory {
             if deletions != self.deletions {
                 self.deletions = deletions;
                 self.page = IntoIter::default();
-                self.notifications = IntoIter::default();
+                self.live = IntoIter::default();
             }
             if let Some(entry) = self.page.next() {
                 self.after = entry.message.id;
@@ -148,30 +148,39 @@ impl MessageHistory {
                         .expect("serialize shared Message History entry"),
                 );
             }
-            if let Some(notification) = self.notifications.next() {
-                self.notification_after = Some(notification.sequence);
+            if let Some(entry) = self.live.next() {
+                self.live_after = Some(entry.sequence());
                 self.flush_at = Some(Instant::now() + BURST_FLUSH_DELAY);
                 // Keep Last-Event-ID reserved for committed messages.
-                return Some(
-                    Event::default()
-                        .event("device_notification")
-                        .json_data(serde_json::json!({
+                return Some(match entry {
+                    LiveEvent::Notification(notification) => {
+                        let mut data = serde_json::json!({
                             "sequence": notification.sequence.to_string(),
+                            "bot": notification.bot,
                             "botName": notification.bot_name,
                             "kind": notification.kind,
-                        }))
-                        .expect("serialize Device Notification"),
-                );
+                        });
+                        if let Some(request_id) = notification.request_id {
+                            data["requestId"] = serde_json::json!(request_id);
+                        }
+                        Event::default()
+                            .event("device_notification")
+                            .data(data.to_string())
+                    }
+                    LiveEvent::CredentialRequest(event) => {
+                        Event::default().event(event.name).data(event.data)
+                    }
+                });
             }
-            let (messages, notifications) = self
+            let (messages, live) = self
                 .store
-                .conversation_sync_page(self.after, self.replay_through, self.notification_after)
+                .conversation_sync_page(self.after, self.replay_through, self.live_after)
                 .await
                 .map_err(store_error)
                 .ok()?;
-            if !messages.is_empty() || !notifications.is_empty() {
+            if !messages.is_empty() || !live.is_empty() {
                 self.page = messages.into_iter();
-                self.notifications = notifications.into_iter();
+                self.live = live.into_iter();
             } else if self.replay_through.take().is_some() {
                 self.flush_at = Some(Instant::now() + BURST_FLUSH_DELAY);
                 return Some(Event::default().event("caught_up").data("null"));

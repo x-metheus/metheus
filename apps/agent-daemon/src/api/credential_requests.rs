@@ -1,19 +1,51 @@
 //! Write-only capture for authenticated paired clients.
 
-use axum::extract::{Path, State, rejection::JsonRejection};
+use axum::extract::{Path, Query, State, rejection::JsonRejection};
 use axum::http::StatusCode;
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
+use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{ApiError, Daemon, Problem, pairing::PairedDevice, vault::vault_error};
-use crate::credential_requests::Resolution;
+use super::{
+    ApiError, BOT_NOT_FOUND, Daemon, Problem, pairing::PairedDevice, store_error,
+    vault::vault_error,
+};
+use crate::credential_requests::{Event, Resolution};
 use crate::store::vault::normalize_allowed_hosts;
 
 pub(super) fn routes() -> Router<Daemon> {
     Router::new()
+        .route("/bots/{bot}/credential-requests", get(pending))
         .route("/bots/{bot}/credential-requests/{id}", post(resolve))
         .route("/credential-requests/host-bindings", post(host_bindings))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RequestFilter {
+    Pending,
+}
+
+#[derive(Deserialize)]
+struct RequestQuery {
+    status: RequestFilter,
+}
+
+async fn pending(
+    State(daemon): State<Daemon>,
+    Path(bot): Path<Uuid>,
+    Query(RequestQuery {
+        status: RequestFilter::Pending,
+    }): Query<RequestQuery>,
+) -> Result<Json<Vec<Event>>, ApiError> {
+    daemon
+        .store
+        .pending_credential_requests(bot)
+        .await
+        .map_err(store_error)?
+        .map(Json)
+        .ok_or(BOT_NOT_FOUND)
 }
 
 async fn host_bindings(

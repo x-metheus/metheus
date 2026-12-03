@@ -236,6 +236,8 @@ An interactive Bot can call `request_credential` to pause while a paired user sa
 
 The paired capture endpoint `POST /bots/{bot}/credential-requests/{id}` accepts `decision: "save"` with `persistence: "vault"`, `name`, `allowedHosts`, and an object of `fields` by name. `decision: "select"` takes the reviewed `handle` and `revision`. `decision: "decline"` takes no other fields. Success returns an empty `202 Accepted`. `POST /credential-requests/host-bindings` accepts an array of binding strings and returns their canonical forms for the card preview.
 
+Paired clients can catch up with `GET /bots/{bot}/credential-requests?status=pending`. The response is an array of active request metadata. The global Conversation Sync stream sends live `credential_request_required` Device Notifications with `bot` and `requestId`, plus `credential_request` status changes. In the desktop Bot sidebar, the alert icon takes you to the pending card. Request snapshots, status changes, and notifications exclude submitted values.
+
 #### Credential Request integration
 
 The per-Bot `credential_request` event carries metadata and `pending`, `fulfilled`, `declined`, or `stale` status. For cross-device catch-up, read `pending_credential_requests` alongside the live waiter check in the request store. Merge snapshots and SSE by request ID through `upsertCredentialRequest` in the per-Bot `ConversationFeed`. A terminal event takes precedence over pending snapshots. [Daemon lifecycle](src/store/credential_requests.rs) · [Desktop cache](../metheus/src/lib/credentialRequests.ts) · [Native card](../metheus/src/components/CredentialRequestCard.tsx)

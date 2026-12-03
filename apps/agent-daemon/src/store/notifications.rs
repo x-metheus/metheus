@@ -1,11 +1,11 @@
 //! Live Device Notifications share the Conversation event commit order.
 
 use anyhow::Result;
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{Store, events};
+use super::{ConversationEvent, Store, events};
 
 pub(super) const EVENT: &str = "device_notification";
 
@@ -16,12 +16,36 @@ pub(crate) enum Kind {
     ActionableFailure,
     ApprovalRequired,
     DesktopApprovalRequired,
+    CredentialRequestRequired,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum StoredNotification {
+    CredentialRequest { request_id: Uuid },
+    Kind(Kind),
 }
 
 pub(crate) struct Notification {
     pub(crate) sequence: i64,
+    pub(crate) bot: Uuid,
     pub(crate) bot_name: String,
     pub(crate) kind: Kind,
+    pub(crate) request_id: Option<Uuid>,
+}
+
+pub(crate) enum LiveEvent {
+    Notification(Notification),
+    CredentialRequest(ConversationEvent),
+}
+
+impl LiveEvent {
+    pub(crate) fn sequence(&self) -> i64 {
+        match self {
+            Self::Notification(notification) => notification.sequence,
+            Self::CredentialRequest(event) => event.id,
+        }
+    }
 }
 
 pub(super) fn append(db: &Connection, bot: Uuid, kind: Kind) -> Result<()> {
@@ -29,22 +53,52 @@ pub(super) fn append(db: &Connection, bot: Uuid, kind: Kind) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn read_page(db: &Connection, after: i64) -> Result<Vec<Notification>> {
+pub(super) fn append_credential_request(
+    db: &Connection,
+    bot: Uuid,
+    request_id: Uuid,
+) -> Result<()> {
+    let data = serde_json::to_string(&StoredNotification::CredentialRequest { request_id })?;
+    events::append(db, bot, EVENT, data)?;
+    Ok(())
+}
+
+pub(super) fn read_page(db: &Connection, after: i64) -> Result<Vec<LiveEvent>> {
     let mut select = db.prepare_cached(
-        "SELECT e.id, b.name, e.data FROM conversation_events e
+        "SELECT e.id, b.id, e.name, e.data, b.name FROM conversation_events e
          JOIN bots b ON b.id = e.bot_id
-         WHERE e.name = ?1 AND e.id > ?2 ORDER BY e.id LIMIT 128",
+         WHERE e.name IN ('device_notification', 'credential_request') AND e.id > ?1
+         ORDER BY e.id LIMIT 128",
     )?;
-    let mut rows = select.query(params![EVENT, after])?;
-    let mut notifications = Vec::new();
+    let mut rows = select.query([after])?;
+    let mut entries = Vec::new();
     while let Some(row) = rows.next()? {
-        notifications.push(Notification {
-            sequence: row.get(0)?,
-            bot_name: row.get(1)?,
-            kind: serde_json::from_str(row.get_ref(2)?.as_str()?)?,
-        });
+        let sequence = row.get(0)?;
+        let name = row.get_ref(2)?.as_str()?;
+        let entry = if name == EVENT {
+            let (kind, request_id) = match serde_json::from_str(row.get_ref(3)?.as_str()?)? {
+                StoredNotification::Kind(kind) => (kind, None),
+                StoredNotification::CredentialRequest { request_id } => {
+                    (Kind::CredentialRequestRequired, Some(request_id))
+                }
+            };
+            LiveEvent::Notification(Notification {
+                sequence,
+                bot: Uuid::from_bytes(row.get(1)?),
+                bot_name: row.get(4)?,
+                kind,
+                request_id,
+            })
+        } else {
+            LiveEvent::CredentialRequest(ConversationEvent {
+                id: sequence,
+                name: name.to_owned(),
+                data: row.get(3)?,
+            })
+        };
+        entries.push(entry);
     }
-    Ok(notifications)
+    Ok(entries)
 }
 
 impl Store {
@@ -120,7 +174,10 @@ mod tests {
         assert_eq!(
             notifications
                 .iter()
-                .map(|event| event.kind)
+                .map(|event| match event {
+                    LiveEvent::Notification(event) => event.kind,
+                    LiveEvent::CredentialRequest(_) => panic!("expected a Device Notification"),
+                })
                 .collect::<Vec<_>>(),
             [Kind::BackgroundResult]
         );
@@ -162,12 +219,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            entries.iter().map(|entry| entry.kind).collect::<Vec<_>>(),
+            entries
+                .iter()
+                .map(|entry| match entry {
+                    LiveEvent::Notification(entry) => entry.kind,
+                    LiveEvent::CredentialRequest(_) => panic!("expected a Device Notification"),
+                })
+                .collect::<Vec<_>>(),
             [Kind::BackgroundResult, Kind::ActionableFailure],
         );
         assert!(
             store
-                .conversation_sync_page(0, None, Some(entries[1].sequence))
+                .conversation_sync_page(0, None, Some(entries[1].sequence()))
                 .await
                 .unwrap()
                 .1

@@ -15,6 +15,7 @@ function install(initial: Record<string, unknown> = {}, fetcher: (input: string 
         if (command === "save_attachment") return "/home/test/Downloads/1-report.txt";
         if (command === "open_browser") return;
         if (command === "certificate_untrusted") return true;
+        if (command === "show_device_notification") return;
         if (command === "ensure_local_daemon") return { attached: true };
         if (command === "store_connection") return;
         throw new Error(`Unexpected native command: ${command}`);
@@ -97,6 +98,14 @@ test("native shell exposes startup notices and certificate diagnosis through the
   const { shell } = install({ error: "The OS keychain is unavailable.", revoked: "https://service.example" });
   expect(shell.service.status()).toEqual({ error: "The OS keychain is unavailable.", revoked: true });
   expect(await shell.service.certificateUntrusted("https://service.example")).toBe(true);
+});
+
+test("native credential alert forwards only its Bot name and kind", async () => {
+  const { shell, calls } = install();
+  await shell.notifications.show({ botName: "Reports", kind: "credential_request_required" });
+  expect(calls).toEqual([{
+    command: "show_device_notification", args: { botName: "Reports", kind: "credential_request_required" },
+  }]);
 });
 
 test("native shell rejects failed or unpaired attachment downloads before writing", async () => {
