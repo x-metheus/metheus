@@ -6,6 +6,7 @@ mod desktop_tools;
 mod logging;
 mod mcp_oauth_callback;
 mod notifications;
+mod remote_images;
 
 #[cfg(target_os = "linux")]
 use gio::prelude::*;
@@ -279,6 +280,44 @@ fn save_attachment(app: tauri::AppHandle, filename: String, bytes: Vec<u8>) -> R
 }
 
 #[tauri::command]
+async fn save_remote_image(
+    app: tauri::AppHandle,
+    url: String,
+    name: String,
+) -> Result<String, String> {
+    if name.contains(['<', '>', ':', '"', '/', '\\', '|', '?', '*'])
+        || name.chars().any(char::is_control)
+    {
+        return Err("The remote image has an invalid filename.".into());
+    }
+    let directory = app
+        .path()
+        .download_dir()
+        .map_err(|error| format!("Could not locate Downloads: {error}"))?;
+    let (extension, bytes) = remote_images::download(&url).await?;
+    let name = name.trim().trim_end_matches(['.', ' ']);
+    let name = if name.is_empty() { "image" } else { name };
+    let has_extension = name.rsplit_once('.').is_some_and(|(_, suffix)| {
+        suffix.eq_ignore_ascii_case(extension)
+            || (extension == "jpg" && suffix.eq_ignore_ascii_case("jpeg"))
+    });
+    let filename = if has_extension {
+        name.to_owned()
+    } else {
+        format!("{name}.{extension}")
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        attachments::write_attachment(&directory, &filename, &bytes)
+            .map_err(|error| {
+                error.replacen("Could not save the attachment:", "Could not save the remote image:", 1)
+            })
+            .map(|path| path.display().to_string())
+    })
+    .await
+    .map_err(|_| "Could not save the remote image.")?
+}
+
+#[tauri::command]
 fn restart_app(app: tauri::AppHandle) { app.exit(RESTART_EXIT_CODE); }
 
 #[cfg(desktop)]
@@ -439,6 +478,7 @@ fn main() {
             restart_app,
             take_pairing_request,
             save_attachment,
+            save_remote_image,
             check_update,
             install_update,
             agent_daemon::ensure_local_daemon,

@@ -35,6 +35,9 @@ pub(crate) struct Published {
 impl Report {
     /// Decode a findings report and carry its staged parts to settlement.
     pub(crate) fn findings(answer: &str, parts: ReplyParts) -> Option<Self> {
+        if answer.trim().is_empty() && !parts.attachments.is_empty() {
+            return Some(Self::Findings(Vec::new(), parts));
+        }
         Self::parse_findings(answer).map(|findings| Self::Findings(findings, parts))
     }
 

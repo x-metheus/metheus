@@ -8,6 +8,7 @@ import botCardVectors from "../../agent-daemon/tests/fixtures/bot-cards.json";
 import { AgentConversationView, BotQuestionCard, ConversationMessage } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
 import { agentDaemon, followMessageHistory, type AgentBot, type AgentMessage, type CardResponseRequest, type DeviceNotification, type DisplayBotCard, type ToolProgress } from "../src/lib/agentDaemon.ts";
+import { AgentMessageAttachments } from "../src/components/AgentMessageAttachments.tsx";
 import { syncConversations } from "../src/lib/conversationSync.ts";
 import {
   applyConversationFrame,
@@ -198,7 +199,7 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
     const feed = conversationFeed(feeds, bot.id);
     const render = async () => {
       await act(async () => root.render(createElement(Fragment, null, selectOrderedMessages(feed).map(
-        entry => createElement(ConversationMessage, { key: entry.id, ...entry }),
+        entry => createElement(ConversationMessage, { key: entry.id, message: entry }),
       ))));
       return container.querySelector(`[aria-label="${summary}"]`);
     };
@@ -372,6 +373,7 @@ test.each([
       createElement(AgentDesktop, { daemon, paired: true, baseUrl })));
     expect(html).toContain(guidance);
     expect(html).toContain(`>Protocol ${version}<`);
+    expect(html).toContain(`>Protocol ${protocol.version}<`);
     expect(html).not.toContain("New Bot");
     expect(html).not.toContain("Connect to an Agent Daemon");
     expect(fetcher.mock.calls.map(([url]) => url)).toEqual(reconnect
@@ -399,4 +401,122 @@ test("a live message is available before its Conversation is opened", () => {
   applyConversationFrame(openedLater, { id: "21", event: "committed", data: reply });
   receiveSharedMessage(feeds, { botId: bot.id, message: reply });
   expect(selectOrderedMessages(openedLater)).toEqual([user, reply]);
+});
+
+test("synced user attachments show up to three image tiles and count the dimmed tile in overflow", () => {
+  const images = ["one", "two", "three", "four", "five"].map(id => ({
+    id, name: `${id}.png`, mediaType: "image/png", available: id !== "three",
+  }));
+  const notes = { id: "notes", name: "notes.txt", mediaType: "text/plain", available: true };
+
+  for (const [count, expected] of [
+    [3, ["View one.png", "View two.png", "View three.png, content unavailable"]],
+    [5, ["View one.png", "View two.png", "View three.png and 2 more images, content unavailable"]],
+  ] as const) {
+    const feed = createConversationFeed();
+    const message = { ...user, attachments: [notes, ...images.slice(0, count)] };
+    reconcileConversationSnapshot(feed, { bot, messages: [message] });
+    const html = renderToStaticMarkup(createElement(AgentMessageAttachments, {
+      botId: bot.id,
+      message: selectOrderedMessages(feed)[0]!,
+      connected: true,
+      reuseDisabled: false,
+      onReuse: () => {},
+    }));
+
+    expect([...html.matchAll(/aria-label="(View [^"]+\.png[^"]*)"/g)].map(match => match[1])).toEqual([...expected]);
+    expect(html.match(/>\+\d+</g) ?? []).toEqual(count === 5 ? [">+3<"] : []);
+    if (count === 5) expect(html).toMatch(/>\+3<\/span><span[^>]*>Content unavailable<\/span>/);
+    expect(html).toContain('aria-label="View notes.txt"');
+    expect(html).toContain('aria-label="Reuse notes.txt"');
+  }
+});
+
+function renderSyncedReply(text: string, attachments: NonNullable<AgentMessage["attachments"]> = []) {
+  const feed = createConversationFeed();
+  reconcileConversationSnapshot(feed, { bot, messages: [{ ...reply, text, attachments }] });
+  return renderToStaticMarkup(createElement(ConversationMessage, {
+    message: selectOrderedMessages(feed)[0]!,
+    attachmentContext: { botId: bot.id, connected: true, reuseDisabled: false, onReuse: () => {} },
+  }));
+}
+
+const workspaceImages = ["chart", "graph"].map(id => ({
+  id, name: `${id}.png`, mediaType: "image/png", available: true,
+}));
+
+test("synced Bot replies move Markdown images below the text in order and show each URL once", () => {
+  const html = renderSyncedReply([
+    "Before [![First][first]](https://ci.example/run/42), between ![Second](https://[fd1::1]/second.png), after.",
+    "",
+    "- ![Duplicate](https://images.example/first.png)",
+    "",
+    "## ![Duplicate heading](https://images.example/first.png)",
+    "",
+    "[first]: https://images.example/first.png",
+  ].join("\n"), workspaceImages);
+
+  expect([...html.matchAll(/aria-label="(View [^"]+)"/g)].map(match => match[1])).toEqual([
+    "View First", "View Second", "View chart.png and 1 more image",
+  ]);
+  expect(html).toContain('Before <a href="https://ci.example/run/42">First</a>, between , after.</p>');
+  expect(html).not.toContain("Duplicate");
+  expect(html).not.toMatch(/<(li|ul|h2)\b/);
+  const images = [...html.matchAll(/<img\b[^>]*>/g)].map(([image]) => image);
+  expect(images.map(image => image.match(/\bsrc="([^"]+)"/)?.[1])).toEqual([
+    "https://images.example/first.png",
+    "https://[fd1::1]/second.png",
+  ]);
+  for (const image of images) {
+    expect(image.toLowerCase()).toContain('referrerpolicy="no-referrer"');
+    expect(html.indexOf(image)).toBeGreaterThan(html.indexOf("after."));
+  }
+});
+
+test("Bot reply images with refused destinations render as links", () => {
+  const destinations = [
+    "https://localhost./image.png",
+    "https://preview.localhost/image.png",
+    "https://printer.LOCAL./image.png",
+    "https://0x7f000001/image.png",
+    "https://0.0.0.0/image.png",
+    "https://10.0.0.1/image.png",
+    "https://172.31.0.1/image.png",
+    "https://192.168.0.1/image.png",
+    "https://169.254.0.1/image.png",
+    "https://[::1]/image.png",
+    "https://[fd00::1]/image.png",
+    "https://[febf::1]/image.png",
+    "https://[::ffff:192.168.0.1]/image.png",
+    "https://[::127.0.0.1]/image.png",
+    "http://images.example/image.png",
+  ];
+  const html = renderSyncedReply(destinations.map((url, index) => index === 0
+    ? `[Documentation ![Local image](${url})](https://docs.example/)`
+    : `![Local image](${url})`,
+  ).join("\n\n"));
+
+  expect(html).not.toContain("<img");
+  expect(html).toMatch(/<a href="https:\/\/docs\.example\/">Documentation\s*<\/a>/);
+  expect([...html.matchAll(/<a href="([^"]+)">Local image<\/a>/g)].map(match => match[1])).toEqual(destinations);
+});
+
+test("Bot replies reserve room for Workspace attachments within twenty images", () => {
+  const images = Array.from({ length: 21 }, (_, index) =>
+    `![Image ${index + 1}](https://images.example/${index + 1}.png)`,
+  );
+  const html = renderSyncedReply([...images, "![Duplicate overflow](https://images.example/19.png)"].join("\n\n"), workspaceImages);
+
+  expect(html).toContain('aria-label="View Image 3 and 17 more images"');
+  expect(html).not.toContain('<a href="https://images.example/18.png">');
+  expect(html).toContain('<a href="https://images.example/19.png">Image 19</a>');
+  expect(html).toContain('<a href="https://images.example/21.png">Image 21</a>');
+  expect(html).toContain('<a href="https://images.example/19.png">Duplicate overflow</a>');
+});
+
+test("an image-only Bot reply recovered by Conversation Sync shows the Workspace images in call order", () => {
+  const html = renderSyncedReply("", workspaceImages);
+  expect([...html.matchAll(/aria-label="(View [^"]+)"/g)].map(match => match[1])).toEqual([
+    "View chart.png", "View graph.png",
+  ]);
 });

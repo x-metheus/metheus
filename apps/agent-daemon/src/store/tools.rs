@@ -449,7 +449,7 @@ impl Store {
                     let answer = if let Some(scope) = execution.filter(|scope| scope.reports_new_findings())
                         && matches!(origin, ReplyOrigin::SubagentRetry)
                     {
-                        if matches!(event.status, ToolStatus::Cancelled) {
+                        if matches!(event.status, ToolStatus::Cancelled) || answer.is_image_only() {
                             None
                         } else {
                             let Some(findings) = ScheduledReport::parse_findings(&answer.text) else {
@@ -483,7 +483,7 @@ impl Store {
                         None
                     }
                 } else {
-                    // Delegated memory reports stay text-only until reply images and cards are wired (#120, #121).
+                    // An ordinary delegated report enters the parent Agent's model context.
                     debug_assert!(answer.parts.is_empty(), "delegated reports cannot store reply parts");
                     if let Some(failure) = failure {
                         offer_subagent(&tx, bot, failure)?;

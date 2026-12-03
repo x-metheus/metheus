@@ -173,7 +173,8 @@ fn journal(
             destination,
             source: source.map(|source| source.message_id),
             recall_through,
-            may_change_external_state: footprint.is_none_or(|footprint| !footprint.0.reads_only()),
+            may_change_external_state: name != super::reply_images::NAME
+                && footprint.is_none_or(|footprint| !footprint.0.reads_only()),
             execution: scopes.for_call(entity, agent),
         };
         let mut event = running(request);

@@ -807,6 +807,46 @@ async fn mixed_requests_keep_desktop_and_workspace_operations_separate() {
         )
         .await;
     }
+
+    super::host_tools::write_pixel(&work.join("report.png"));
+    super::host_tools::write_pixel(&work.join("chart.png"));
+    for text in [
+        "Read report.png on Mac mini, then attach chart.png in the Agent Workspace.",
+        "在 Mac mini 上读取 report.png，然后在工作区里附上 chart.png。",
+    ] {
+        let bot = daemon.create(&client).await;
+        let mut reply = ReplyStream::new(
+            client
+                .post(format!("{}/bots/{}/messages", daemon.url, bot_id(&bot)))
+                .bearer_auth(&sender)
+                .json(&json!({"text": text}))
+                .send()
+                .await
+                .unwrap(),
+        );
+        let call = provider.next().await;
+        tool(
+            call,
+            1,
+            "attach_images",
+            json!({"paths": ["report.png", "chart.png"]}),
+        )
+        .await;
+        let call = provider.next().await;
+        assert!(latest_result(&call).contains("requested desktop"), "{text}");
+        tool(call, 2, "attach_images", json!({"paths": ["chart.png"]})).await;
+        let call = provider.next().await;
+        assert!(
+            latest_result(&call).contains("Attached 1"),
+            "{text}: {}",
+            latest_result(&call)
+        );
+        call.finish().await;
+        let committed = reply.expect("committed").await;
+        let images = committed["attachments"].as_array().unwrap();
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0]["name"], "chart.png");
+    }
     daemon.stop().await;
 }
 

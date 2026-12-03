@@ -33,7 +33,10 @@ export interface Shell {
     cancel(id: string): Promise<void>;
   };
   readonly notifications: { show(notification: Omit<DeviceNotification, "sequence">): Promise<void> };
-  readonly attachments: { save(url: string, filename: string): Promise<string> };
+  readonly attachments: {
+    save(url: string, filename: string): Promise<string>;
+    saveRemoteImage(url: string, name: string): Promise<string>;
+  };
   readonly updates: {
     check(): Promise<UpdateStatus>;
     download(): Promise<void>;

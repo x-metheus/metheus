@@ -13,6 +13,7 @@ function install(initial: Record<string, unknown> = {}, fetcher: (input: string 
         calls.push({ command, args });
         if (command === "take_pairing_request") return null;
         if (command === "save_attachment") return "/home/test/Downloads/1-report.txt";
+        if (command === "save_remote_image") return "/home/test/Downloads/chart.png";
         if (command === "open_browser") return;
         if (command === "certificate_untrusted") return true;
         if (command === "ensure_local_daemon") return { attached: true };
@@ -112,4 +113,14 @@ test("native shell rejects failed or unpaired attachment downloads before writin
   const { shell, calls } = install({ connection: { baseUrl: "https://service.example", token: "private-token" } }, (async (_input: string | URL | Request, _options?: RequestInit) => new Response("revoked", { status: 401 })) as typeof fetch);
   await expect(shell.attachments.save(attachment, "report.txt")).rejects.toThrow("downloaded");
   expect(calls.some(call => call.command === "save_attachment")).toBe(false);
+});
+
+test("remote image saves use the native downloader without sending the paired token", async () => {
+  const url = "https://images.example/chart.png";
+  const name = "chart";
+  const { shell, calls } = install({ connection: { baseUrl: "https://service.example", token: "private-token" } }, () => {
+    throw new Error("Remote image saving must work without WebView fetch");
+  });
+  expect(await shell.attachments.saveRemoteImage(url, name)).toBe("/home/test/Downloads/chart.png");
+  expect(calls).toEqual([{ command: "save_remote_image", args: { url, name } }]);
 });

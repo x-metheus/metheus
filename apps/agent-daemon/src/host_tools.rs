@@ -21,6 +21,7 @@ pub(crate) struct WorkspaceRoot(pub(crate) PathBuf);
 pub(crate) fn register(app: &mut App, workspace: Option<WorkspaceRoot>) {
     if let Some(workspace) = workspace {
         app.insert_resource(workspace);
+        crate::agent::reply_images::install(app);
     }
     app.add_tool_per_call(Read::default(), ToolOptions::default())
         .add_tool_per_call(Edit::default(), ToolOptions::default())

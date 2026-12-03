@@ -37,6 +37,7 @@ impl PermissionMode {
                 TASK | MESSAGE
                     | WAIT
                     | crate::host_tools::READ
+                    | super::reply_images::NAME
                     | super::web_fetch::NAME
                     | crate::web_search::NAME
                     | crate::mcp::LIST

@@ -9,8 +9,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
-use cap_std::fs::OpenOptions;
 use ring::digest::{SHA256, digest};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -294,28 +292,7 @@ fn read_file(workspace: &Path, path: &str, limit: u64) -> Result<Vec<u8>, &'stat
         .map_err(|_| "The configured Agent Workspace is unavailable or has moved.")?;
     let file_error =
         "The Precheck needs a readable regular file without symlinks in the Agent Workspace.";
-    let (directory, name) = workspace_path::open_parent(directory, path).map_err(|_| file_error)?;
-    if !directory
-        .symlink_metadata(name)
-        .map_err(|_| file_error)?
-        .is_file()
-    {
-        return Err(file_error);
-    }
-    let mut options = OpenOptions::new();
-    options.read(true).follow(FollowSymlinks::No);
-    #[cfg(unix)]
-    {
-        use cap_std::fs::OpenOptionsExt;
-        // A file replaced by a FIFO between metadata and open must never block the worker.
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let file = directory
-        .open_with(name, &options)
-        .map_err(|_| file_error)?;
-    if !file.metadata().map_err(|_| file_error)?.is_file() {
-        return Err(file_error);
-    }
+    let (file, _) = workspace_path::open_regular(directory, path).map_err(|_| file_error)?;
     let mut reader = file.take(limit + 1);
     let mut content = Vec::new();
     reader.read_to_end(&mut content).map_err(|_| file_error)?;

@@ -138,6 +138,10 @@ impl Reply {
     pub(crate) fn is_empty(&self) -> bool {
         self.parts.is_empty() && self.text.trim().is_empty()
     }
+
+    pub(crate) fn is_image_only(&self) -> bool {
+        !self.parts.attachments.is_empty() && self.text.trim().is_empty()
+    }
 }
 
 impl From<String> for Reply {

@@ -23,6 +23,7 @@ use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use crate::agent::conversation::{ModelUserInput, UserMessageSource};
+use crate::agent::reply_images::NAME as ATTACH_IMAGES;
 use crate::host_tools::{NAMES, WorkspaceRoot};
 use crate::store::{Device, Store};
 
@@ -33,22 +34,17 @@ const DESKTOP_TOOLS: [(&str, &str); 4] = [
     ("desktop_shell", Shell::NAME),
 ];
 
-const GUIDANCE: &str = "For each requested file or shell operation, determine its location from the \
-    user's message and relevant Conversation context. Use desktop_read, desktop_edit, desktop_write \
-    or desktop_shell directly when the user names a paired desktop. Set device to the requested \
-    name or alias, or 'this computer' ('这台电脑') for the sending desktop. For example, \
-    '在 Mac mini 上读取合同' requests a desktop read on Mac mini. If the device or path is ambiguous, \
-    ask in Chat. Each desktop call needs an explicit file path or shell cwd. Use the target's \
-    absolute path, ~/..., or a named folder such as Documents, Desktop or Downloads. Search a \
-    specified folder with desktop_shell, using PowerShell on Windows and POSIX shell on macOS \
-    and Linux. Report the result's device. Keep each operation on its requested destination, \
-    including after denial, disconnect, or failure. For an interrupted call, direct the user to \
-    confirm Retry in Conversation activity from any paired desktop once the original target \
-    reconnects. Only the original target can approve and execute the new attempt. Unrelated work \
-    uses the Agent Daemon workspace when host tools are enabled. In a mixed request, use the file \
-    path or shell command the user gave for the separate Workspace operation. In Chinese, separate \
-    the operations with punctuation and name the Agent Workspace explicitly. If the scope is \
-    shared or unclear, ask in Chat before dispatch.";
+const GUIDANCE: &str = "Route each file or shell operation using the request and Conversation. \
+    For a named desktop use desktop_read, desktop_edit, desktop_write or desktop_shell. Set device \
+    to its name or alias, or 'this computer' ('这台电脑') for the sender. '在 Mac mini 上读取合同' \
+    names Mac mini. Give an explicit path or cwd: absolute, ~/..., or a named folder such as \
+    Documents, Desktop or Downloads. Search folders with desktop_shell using PowerShell on Windows \
+    and POSIX shell on macOS and Linux. Report the device. Keep the destination after denial, \
+    disconnect or failure. After interruption, have the user confirm Retry in Conversation activity \
+    from any paired desktop once the original target reconnects. Only that target approves and runs \
+    the retry. Use the enabled Agent Workspace for unrelated work. In mixed requests use the \
+    separate Workspace path or command the user gave. In Chinese, separate operations with \
+    punctuation and name the Agent Workspace explicitly. Ask in Chat if device, path or scope is unclear or shared.";
 
 pub(crate) fn is_desktop_tool(name: &str) -> bool {
     native_tool(name).is_some()
@@ -656,10 +652,10 @@ fn chinese_workspace_clause(text: &str) -> Option<(&'static str, &str)> {
 fn chinese_operation(text: &str) -> Option<(&'static str, &str)> {
     let text = text.trim_start();
     for (commands, tool) in [
-        (["读取", "查看"], Read::NAME),
-        (["编辑", "修改"], Edit::NAME),
-        (["写入", "创建"], Write::NAME),
-        (["运行", "执行"], Shell::NAME),
+        (&["读取", "查看", "附上"][..], Read::NAME),
+        (&["编辑", "修改"][..], Edit::NAME),
+        (&["写入", "创建"][..], Write::NAME),
+        (&["运行", "执行"][..], Shell::NAME),
     ] {
         if let Some(scope) = commands.iter().find_map(|command| text.strip_prefix(command)) {
             return Some((tool, scope.trim_start()));
@@ -743,7 +739,7 @@ fn operation_tool(text: &str) -> Option<&'static str> {
     let text = text.strip_prefix("please ").unwrap_or(text);
     match text.split_whitespace().next()? {
         "read" | "list" | "find" | "search" | "open" | "show" | "check" | "inspect" | "print"
-        | "count" => Some(Read::NAME),
+        | "count" | "attach" => Some(Read::NAME),
         "edit" | "update" | "append" => Some(Edit::NAME),
         "write" | "create" | "save" => Some(Write::NAME),
         "run" | "delete" | "copy" | "move" | "remove" => Some(Shell::NAME),
@@ -823,10 +819,11 @@ fn source_scope(function: &ToolFunction, name: &str) -> Option<String> {
         Read::NAME | Edit::NAME | Write::NAME => "path",
         _ => return None,
     };
-    let scope = function
-        .arguments
-        .get(argument)?
-        .as_str()?
+    normalized_scope(function.arguments.get(argument)?.as_str()?)
+}
+
+fn normalized_scope(value: &str) -> Option<String> {
+    let scope = value
         .trim()
         .trim_start_matches("./")
         .to_lowercase()
@@ -930,14 +927,35 @@ fn chinese_target_allowed(
 fn workspace_allowed(text: &str, devices: &[Device], function: &ToolFunction) -> bool {
     let text = text.to_lowercase().replace('\\', "/");
     let tool = function.name.as_str();
-    if chinese_desktop_selectors(&text, devices).next().is_some() {
+    if tool == ATTACH_IMAGES {
+        return function
+            .arguments
+            .get("paths")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .all(|path| {
+                workspace_operation_allowed(&text, devices, Read::NAME, || normalized_scope(path))
+            });
+    }
+    workspace_operation_allowed(&text, devices, tool, || source_scope(function, tool))
+}
+
+fn workspace_operation_allowed(
+    text: &str,
+    devices: &[Device],
+    tool: &str,
+    scope: impl FnOnce() -> Option<String>,
+) -> bool {
+    if chinese_desktop_selectors(text, devices).next().is_some() {
         // shortcut: require explicit Workspace scope until other mixed Chinese clauses can be resolved.
-        let Some(scope) = source_scope(function, tool) else {
+        let Some(scope) = scope() else {
             return false;
         };
         let basename = scope.rsplit('/').next().unwrap_or(&scope);
         let mut workspace = false;
-        for clause in chinese_clauses(&text) {
+        for clause in chinese_clauses(text) {
             let workspace_clause = chinese_workspace_clause(clause);
             if !chinese_mentions_scope(clause, devices, &scope)
                 && !chinese_mentions_scope(clause, devices, basename)
@@ -956,16 +974,16 @@ fn workspace_allowed(text: &str, devices: &[Device], function: &ToolFunction) ->
         }
         return workspace;
     }
-    if !names_desktop(&text, devices) {
+    if !names_desktop(text, devices) {
         return true;
     }
-    let Some(scope) = source_scope(function, tool) else {
+    let Some(scope) = scope() else {
         return false;
     };
     let mut inherited_desktop = false;
     let basename = scope.rsplit('/').next().unwrap_or(&scope);
     let mut workspace = false;
-    for operation in operations(&text, devices) {
+    for operation in operations(text, devices) {
         let operation_tool = operation_tool(operation);
         if names_desktop(operation, devices) {
             if mentions_scope(operation, &scope) || mentions_scope(operation, basename) {
@@ -1007,7 +1025,10 @@ fn route(
         let function = &request.call.function;
         let name = function.name.as_str();
         let desktop_tool = native_tool(name);
-        if desktop_tool.is_none() && !matches!(name, TASK | MESSAGE) && !NAMES.contains(&name) {
+        if desktop_tool.is_none()
+            && !matches!(name, TASK | MESSAGE | ATTACH_IMAGES)
+            && !NAMES.contains(&name)
+        {
             continue;
         }
         let mut call = commands.entity(entity);

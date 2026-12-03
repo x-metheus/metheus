@@ -423,6 +423,139 @@ printf 'daemon fallback after launcher exit\n' >&2
     assert_eq!(stderr, "daemon fallback after launcher exit\n");
 }
 
+#[cfg(unix)]
+#[test]
+fn native_launcher_recovers_from_stale_local_daemons() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    const PROFILE: &str = "METHEUS_TEST_STALE_DAEMON_PROFILE";
+    const RUNNER: &str = "METHEUS_TEST_STALE_DAEMON_RUNNER";
+    const FIXTURE: &str = "METHEUS_TEST_STALE_DAEMON_FIXTURE";
+    const TEST: &str = "agent_daemon::tests::native_launcher_recovers_from_stale_local_daemons";
+
+    let Some(profile) = std::env::var_os(PROFILE).map(PathBuf::from) else {
+        let profile = tempfile::tempdir().unwrap();
+        let runner = std::env::current_exe().unwrap();
+        let app = profile.path().join("native-launcher");
+        if fs::hard_link(&runner, &app).is_err() {
+            fs::copy(&runner, &app).unwrap();
+        }
+        for (binary, fixture) in [("legacy-daemon", "legacy"), (DAEMON_BINARY, "bundled")] {
+            let executable = profile.path().join(binary);
+            fs::write(
+                &executable,
+                format!("#!/bin/sh\n{FIXTURE}={fixture} exec \"${RUNNER}\" --exact {TEST} 3>&1 1>/dev/null\n"),
+            )
+            .unwrap();
+            fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let status = Command::new(app)
+            .args(["--exact", TEST])
+            .env(PROFILE, profile.path())
+            .env(RUNNER, runner)
+            .env(
+                "METHEUS_AGENT_DAEMON_BIN",
+                profile.path().join("legacy-daemon"),
+            )
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "isolated native launcher test failed: {status}"
+        );
+        return;
+    };
+
+    let home = profile.join(".metheus");
+    if let Some(fixture) = std::env::var_os(FIXTURE) {
+        tauri::async_runtime::block_on(async {
+            let home = DaemonHome::at(home).unwrap();
+            let address = configured_address(&home).unwrap();
+            let id = home.instance_id().unwrap();
+            let _lock = home
+                .lock()
+                .expect("only one daemon may hold the Daemon Home lock");
+            let listener = AsyncTcpListener::bind(address).await.unwrap();
+            // Keep the launcher readiness stream free of libtest's output.
+            let mut readiness = File::options().write(true).open("/dev/fd/3").unwrap();
+            writeln!(
+                readiness,
+                "LISTENING http://{}",
+                listener.local_addr().unwrap()
+            )
+            .unwrap();
+            let mut health = serde_json::json!({
+                "service": SERVICE,
+                "instanceId": id,
+            });
+            if fixture == "bundled" {
+                health["protocolVersion"] = PROTOCOL_VERSION.into();
+            }
+            let body = health.to_string();
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut request = BufReader::new(stream);
+                let mut line = String::new();
+                if request.read_line(&mut line).await.unwrap() == 0 {
+                    continue; // The launcher also probes whether the port is open.
+                }
+                assert_eq!(line.trim_end(), "GET /health HTTP/1.1");
+                while line != "\r\n" {
+                    line.clear();
+                    assert_ne!(request.read_line(&mut line).await.unwrap(), 0);
+                }
+                write_health(&mut request.into_inner(), &body).await;
+            }
+        });
+        return;
+    }
+
+    fs::create_dir(&home).unwrap();
+    let id = Uuid::new_v4();
+    fs::write(home.join("instance-id"), id.to_string()).unwrap();
+    let reserved = reserve_loopback_port();
+    let address = reserved.local_addr().unwrap();
+    configure(&home, address.port());
+    let paired_launcher = |name: &str| {
+        StopOnDrop(LocalDaemon::new(
+            profile.join(name),
+            None,
+            DaemonHome::at(&home),
+            Some((id, local_origin(address))),
+        ))
+    };
+    let intent = LaunchIntent::Reconnect;
+    let check = async |daemon: &LocalDaemon, mode, expected_version| {
+        assert_eq!(daemon.start_if_needed(intent, mode).unwrap(), Some(address));
+        let ready = daemon.readiness(address, intent).await.unwrap().unwrap();
+        assert!(ready.attached);
+        assert_eq!(ready.protocol_version, expected_version);
+    };
+    tauri::async_runtime::block_on(async {
+        drop(reserved);
+        let owner = paired_launcher("owner");
+        check(&owner.0, LaunchMode::Normal, Some(0)).await;
+        assert!(owner.0.replace_outdated_child(address).unwrap());
+        let ready = owner.0.readiness(address, intent).await.unwrap().unwrap();
+        assert!(ready.attached);
+        assert_eq!(ready.protocol_version, None);
+        drop(owner);
+
+        let standalone = paired_launcher("previous-app");
+        check(&standalone.0, LaunchMode::Normal, Some(0)).await;
+
+        let app = paired_launcher("current-app");
+        app.0.set_autostart(false).unwrap();
+        check(&app.0, LaunchMode::Normal, Some(0)).await;
+        assert!(!app.0.replace_outdated_child(address).unwrap());
+        check(&app.0, LaunchMode::Retry, Some(0)).await;
+        drop(standalone);
+
+        check(&app.0, LaunchMode::Retry, None).await;
+    });
+}
+
 #[test]
 #[ignore = "set METHEUS_AGENT_DAEMON_BIN to a locally built daemon"]
 fn native_launcher_starts_and_attaches_to_the_selected_instance() {

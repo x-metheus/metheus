@@ -1,8 +1,8 @@
 import { useRef, useState, type ReactNode } from "react";
-import { ArrowUpIcon, BotIcon, CheckIcon, CircleAlertIcon, ClockIcon, FileIcon, FileTextIcon, ImageIcon, PaperclipIcon, RefreshCwIcon, WrenchIcon, XIcon } from "@/components/icons";
+import { ArrowUpIcon, BotIcon, CheckIcon, CircleAlertIcon, ClockIcon, PaperclipIcon, RefreshCwIcon, WrenchIcon, XIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
-import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
+import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
@@ -15,10 +15,10 @@ import { Message, MessageContent } from "@/components/ui/message";
 import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from "@/components/ui/message-scroller";
 import { Spinner } from "@/components/ui/spinner";
 import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
-import { attachmentAccept, isAttachmentImage, type AgentAttachment } from "../lib/agentAttachments.ts";
+import { attachmentAccept } from "../lib/agentAttachments.ts";
 import type { AgentBot, AgentMessage, AgentWork, ApprovalDecision, BotApproval, BotQuestion, CardSelection, ToolProgress } from "../lib/agentDaemon.ts";
 import { mapToolStatusToTrace, useConversationSession, type ConversationFeed, type ConversationQuestion } from "../lib/conversationSession.ts";
-import { AgentAttachmentPreview } from "./AgentAttachmentPreview.tsx";
+import { AgentMessageAttachments, type MessageAttachmentContext } from "./AgentMessageAttachments.tsx";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
 import { BotCard } from "./BotCard.tsx";
 
@@ -48,7 +48,6 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
   onScheduledTasksChanged: (botId: string) => void;
 }) {
   const session = useConversationSession(bot.id, feed, { onMissing, onScheduledTasksChanged });
-  const [viewing, setViewing] = useState<AgentAttachment>();
   const picker = useRef<HTMLInputElement>(null);
   const { timeline, delta, connection, composerDisabled, attachments } = session;
   const working = [...session.work.values()].some(work => work.status === "running");
@@ -98,21 +97,9 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
               const { message } = part;
               const work = session.work.get(message.id);
               return <MessageScrollerItem key={message.id} messageId={String(message.id)}>
-                <ConversationMessage {...message}>
-                  {Boolean(message.attachments?.length) && <AttachmentGroup className="max-w-full">
-                    {message.attachments?.map((attachment, position) => <Attachment key={`${attachment.id}:${position}`} size="sm">
-                      <AttachmentMedia variant="icon">{isAttachmentImage(attachment.mediaType) ? <ImageIcon /> : <FileTextIcon />}</AttachmentMedia>
-                      <AttachmentContent className="max-w-48">
-                        <AttachmentTitle title={attachment.name}>{attachment.name}</AttachmentTitle>
-                        {!attachment.available && <AttachmentDescription>Content unavailable</AttachmentDescription>}
-                      </AttachmentContent>
-                      <AttachmentActions>
-                        <AttachmentAction aria-label={`View ${attachment.name}`} title={`View ${attachment.name}`} onClick={() => setViewing(attachment)}><FileIcon /></AttachmentAction>
-                        {attachment.available && <AttachmentAction aria-label={`Reuse ${attachment.name}`} title={`Reuse ${attachment.name}`}
-                          disabled={composerDisabled} onClick={() => session.attach([attachment])}><PaperclipIcon /></AttachmentAction>}
-                      </AttachmentActions>
-                    </Attachment>)}
-                  </AttachmentGroup>}
+                <ConversationMessage message={message} attachmentContext={{
+                  botId: bot.id, connected: connection === "connected", reuseDisabled: composerDisabled, onReuse: session.attach,
+                }}>
                   {part.questions?.map(question => <BotQuestionCard key={question.card.id} question={question}
                     disabled={composerDisabled || Boolean(session.cardSubmission?.submitting)}
                     attempt={session.cardSubmission?.request} respond={session.respondToCard} />)}
@@ -134,7 +121,7 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
               </Trace>
             </MessageScrollerItem>}
             {(delta || (working && pendingApprovals.length === 0)) && <MessageScrollerItem messageId="streaming-reply" className="flex flex-col gap-2">
-              {delta && <ConversationMessage role="assistant" text={delta} />}
+              {delta && <ConversationMessage message={{ role: "assistant", text: delta }} />}
               {working && pendingApprovals.length === 0 && <Marker role="status">
                 <MarkerIcon><Spinner /></MarkerIcon>
                 <MarkerContent>{workLabel.running}</MarkerContent>
@@ -191,20 +178,27 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
         </InputGroupAddon>
       </InputGroup>
     </form>
-    {viewing && <AgentAttachmentPreview botId={bot.id} attachment={viewing} close={() => setViewing(undefined)} />}
   </section>;
 }
 
-export function ConversationMessage({ role, text, cards, children }: Pick<AgentMessage, "role" | "text" | "cards"> & { children?: ReactNode }) {
+export function ConversationMessage({ message, children, attachmentContext }: {
+  message: AgentMessage | { role: "assistant"; text: string };
+  children?: ReactNode;
+  attachmentContext?: Omit<MessageAttachmentContext, "message">;
+}) {
+  const { role, text } = message;
   const fromUser = role === "user";
   const align = fromUser ? "end" : "start";
+  const attachments = attachmentContext && "id" in message && message.attachments?.length
+    ? { ...attachmentContext, message } : undefined;
 
   return <Message align={align} role="group" aria-label={fromUser ? "User message" : "Bot message"}>
     <MessageContent>
-      {(fromUser || text.trim()) && <Bubble align={align} variant={fromUser ? "secondary" : "outline"}>
+      {!fromUser && "id" in message ? <AssistantMarkdown text={text} reply attachments={attachments} /> : <Bubble align={align} variant={fromUser ? "secondary" : "outline"}>
         <BubbleContent>{fromUser ? <p className="whitespace-pre-wrap">{text}</p> : <AssistantMarkdown text={text} />}</BubbleContent>
       </Bubble>}
-      {!fromUser && cards?.map(card => card.kind === "bot_card" && <BotCard key={card.id} card={card} />)}
+      {fromUser && attachments && <AgentMessageAttachments {...attachments} />}
+      {!fromUser && "id" in message && message.cards?.map(card => card.kind === "bot_card" && <BotCard key={card.id} card={card} />)}
       {children}
     </MessageContent>
   </Message>;

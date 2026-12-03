@@ -82,7 +82,7 @@ function installNativeShell(initial) {
       }
       if (!response.ok) throw new Error("The attachment could not be downloaded. Check the Service connection and try again.");
       return invoke("save_attachment", { filename, bytes: Array.from(new Uint8Array(await response.arrayBuffer())) });
-    } },
+    }, saveRemoteImage: (url, name) => invoke("save_remote_image", { url, name }) },
     updates: {
       async check() {
         const version = await invoke("check_update");

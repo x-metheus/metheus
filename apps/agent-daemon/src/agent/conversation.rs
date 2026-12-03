@@ -12,6 +12,7 @@ use uuid::Uuid;
 use super::bot_questions::QuestionTurn;
 use super::memory::{IncompleteContext, LiveSources};
 use super::recovery::{DeliveredReports, Journal};
+use super::reply_images::StagedImages;
 use super::scheduled_tasks::{self, Alarm};
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
 use crate::attachments::Stored as StoredAttachment;
@@ -895,8 +896,15 @@ fn finish_turns(world: &mut World) {
                 None
             };
 
+            let images = match world.get::<Turn>(settled).map(|turn| turn.index) {
+                Some(turn) => world
+                    .get_mut::<StagedImages>(agent)
+                    .map_or_else(Default::default, |mut staged| staged.take(turn)),
+                None => Default::default(),
+            };
             let mut settled = world.entity_mut(settled);
             let mut parts = settled.take::<ReplyParts>().unwrap_or_default();
+            parts.attachments = images.attachments;
             let question = settled.take::<QuestionTurn>().and_then(|stage| stage.0);
             let answer = match settled.get::<TurnOutcome>() {
                 Some(TurnOutcome::Answered(Message::Assistant(message))) => {
@@ -909,10 +917,13 @@ fn finish_turns(world: &mut World) {
                     } else {
                         parts.cards.extend(question);
                     }
-                    let reply = Reply {
+                    let mut reply = Reply {
                         text: message.text(),
                         parts,
                     };
+                    if reply.is_image_only() {
+                        reply.text.clear();
+                    }
                     (!reply.is_empty()).then_some(reply)
                 }
                 _ => None,

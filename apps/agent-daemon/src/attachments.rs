@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 pub(crate) const MAX_ATTACHMENTS: usize = 8;
 const MAX_TEXT_BYTES: usize = 64 * 1024;
-const MAX_IMAGE_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_IMAGE_BYTES: usize = 1024 * 1024;
 const MAX_IMAGE_DIMENSION: u32 = 2048;
 
 #[derive(Deserialize)]
@@ -108,6 +108,22 @@ pub(crate) struct Warning {
 }
 
 impl Stored {
+    /// Validate and prepare the bytes of a Workspace image for reply settlement.
+    pub(crate) fn reply_image(name: &str, bytes: Vec<u8>) -> Option<Self> {
+        let format = image::guess_format(&bytes).ok()?;
+        let media_type = format.to_mime_type();
+        image_type(media_type)?;
+        valid_image(format, &bytes).then(|| Self {
+            metadata: Metadata {
+                id: Uuid::new_v4(),
+                name: name.to_owned(),
+                media_type: media_type.to_owned(),
+                available: true,
+            },
+            content: Some(bytes),
+        })
+    }
+
     pub(crate) fn into_part(self, model: &ModelSpec) -> Result<RigAttachment, Warning> {
         let Metadata {
             id,
@@ -279,13 +295,16 @@ fn validated_content(media_type: &str, content: String) -> Option<Vec<u8>> {
         return None;
     }
     let bytes = STANDARD.decode(content).ok()?;
-    if bytes.len() > MAX_IMAGE_BYTES || image::guess_format(&bytes).ok()? != format {
+    if image::guess_format(&bytes).ok()? != format {
         return None;
     }
     valid_image(format, &bytes).then_some(bytes)
 }
 
 fn valid_image(format: ImageFormat, bytes: &[u8]) -> bool {
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return false;
+    }
     let input = Cursor::new(bytes);
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_IMAGE_DIMENSION);

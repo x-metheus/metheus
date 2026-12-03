@@ -8,6 +8,7 @@ pub(crate) mod host_approval;
 pub(crate) mod memory;
 mod recovery;
 mod redirect;
+pub(crate) mod reply_images;
 mod scheduled_tasks;
 mod subagent_retry;
 pub(crate) mod tool_progress;
