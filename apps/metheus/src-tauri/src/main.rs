@@ -6,11 +6,12 @@ mod desktop_tools;
 mod logging;
 mod mcp_oauth_callback;
 mod notifications;
+mod remote_images;
 
 #[cfg(target_os = "linux")]
 use gio::prelude::*;
-use agent_daemon::LocalDaemon;
-use metheus_daemon_instance::DaemonHome;
+use agent_daemon::{LocalDaemon, PairingError};
+use metheus_daemon_instance::{DaemonHome, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
@@ -52,6 +53,7 @@ struct PairingRequest {
 
 struct ShellState {
     origin: Option<String>,
+    pairing_origin: Option<String>,
     keychain: Mutex<()>,
     pending_pairing: Mutex<Option<PairingRequest>>,
     restart_link: Mutex<Option<String>>,
@@ -136,7 +138,9 @@ fn store_connection(app: tauri::AppHandle, state: tauri::State<ShellState>, base
         return Err("Pair a local HTTP connection using its pairing code in Metheus.".into());
     }
     let origin = url.origin().ascii_serialization();
-    if state.origin.as_ref().is_some_and(|paired| paired != &origin) {
+    if state.origin.as_ref().is_some_and(|paired| paired != &origin)
+        && state.pairing_origin.as_ref() != Some(&origin)
+    {
         return Err("Open a pairing deep link for the new Service before changing this connection.".into());
     }
     save_connection(&app, &state, Connection { base_url: origin, token, local_instance_id: None, native_credential: None })
@@ -150,7 +154,7 @@ async fn pair_local_connection(
     base_url: String,
     code: String,
     local_instance_id: Option<uuid::Uuid>,
-) -> Result<(), String> {
+) -> Result<(), PairingError> {
     let connection = daemon.exchange_pairing_code(&base_url, &code, local_instance_id).await?;
     save_paired_connection(&app, &state, connection)
 }
@@ -161,18 +165,21 @@ async fn pair_remote_connection(
     state: tauri::State<'_, ShellState>,
     base_url: String,
     code: String,
-) -> Result<(), String> {
+) -> Result<(), PairingError> {
     let origin = service_origin(&base_url)?;
-    if state.origin.as_ref().is_some_and(|paired| paired != &origin.origin().ascii_serialization()) {
+    let base_url = origin.origin().ascii_serialization();
+    if state.origin.as_ref().is_some_and(|paired| paired != &base_url)
+        && state.pairing_origin.as_ref() != Some(&base_url)
+    {
         return Err("Open a pairing deep link for the new Service before changing this connection.".into());
     }
     let connection = agent_daemon::exchange_remote_pairing_code(&origin, &code).await?;
     save_paired_connection(&app, &state, connection)
 }
 
-fn save_paired_connection(app: &tauri::AppHandle, state: &ShellState, connection: Connection) -> Result<(), String> {
+fn save_paired_connection(app: &tauri::AppHandle, state: &ShellState, connection: Connection) -> Result<(), PairingError> {
     save_connection(app, state, connection).map_err(|error| {
-        format!("The code was used, but this device could not store its token. {error} Ask the Service Host for a new code.")
+        format!("The code was used, but this device could not store its token. {error} Ask the Service Host for a new code.").into()
     })
 }
 
@@ -187,20 +194,22 @@ fn save_connection(app: &tauri::AppHandle, state: &ShellState, connection: Conne
 }
 
 #[tauri::command]
-fn clear_connection(app: tauri::AppHandle, state: tauri::State<ShellState>) -> Result<(), String> {
+fn clear_connection(app: tauri::AppHandle, state: tauri::State<ShellState>, revoked: Option<bool>) -> Result<(), String> {
     let _guard = state.keychain.lock().map_err(|_| "The OS keychain is busy. Restart the app.")?;
-    // A notice is optional; it must never prevent deletion of a revoked credential.
+    // A restart notice is optional; it must never prevent credential removal.
     match keychain()?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => {},
         Err(error) => return Err(keychain_error(error)),
     }
-    if let (Some(origin), Ok(directory)) = (&state.origin, app.path().app_config_dir()) {
-        let notice = std::fs::create_dir_all(&directory).and_then(|_| std::fs::write(directory.join("revoked-agent-daemon"), origin));
-        if notice.is_err() {
-            tracing::warn!(
-                error_code = "revoked_notice_write_failed",
-                "The revoked credential was cleared, but its Service address could not be retained"
-            );
+    if revoked.unwrap_or(true) {
+        if let (Some(origin), Ok(directory)) = (&state.origin, app.path().app_config_dir()) {
+            let notice = std::fs::create_dir_all(&directory).and_then(|_| std::fs::write(directory.join("revoked-agent-daemon"), origin));
+            if notice.is_err() {
+                tracing::warn!(
+                    error_code = "revoked_notice_write_failed",
+                    "The revoked credential was cleared, but its Service address could not be retained"
+                );
+            }
         }
     }
     app.exit(RESTART_EXIT_CODE);
@@ -285,7 +294,10 @@ fn probe_certificate(url: &Url) -> Result<bool, String> {
 async fn certificate_untrusted(state: tauri::State<'_, ShellState>, origin: String) -> Result<bool, String> {
     let url = service_origin(&origin)?;
     if url.scheme() != "https" { return Ok(false); }
-    if state.origin.as_ref().is_some_and(|paired| paired != &url.origin().ascii_serialization()) {
+    let origin = url.origin().ascii_serialization();
+    if state.origin.as_ref().is_some_and(|paired| paired != &origin)
+        && state.pairing_origin.as_ref() != Some(&origin)
+    {
         return Err("The certificate probe is restricted to the paired Service.".into());
     }
     tauri::async_runtime::spawn_blocking(move || probe_certificate(&url))
@@ -296,6 +308,44 @@ async fn certificate_untrusted(state: tauri::State<'_, ShellState>, origin: Stri
 fn save_attachment(app: tauri::AppHandle, filename: String, bytes: Vec<u8>) -> Result<String, String> {
     let directory = app.path().download_dir().map_err(|error| format!("Could not locate Downloads: {error}"))?;
     attachments::write_attachment(&directory, &filename, &bytes).map(|path| path.display().to_string())
+}
+
+#[tauri::command]
+async fn save_remote_image(
+    app: tauri::AppHandle,
+    url: String,
+    name: String,
+) -> Result<String, String> {
+    if name.contains(['<', '>', ':', '"', '/', '\\', '|', '?', '*'])
+        || name.chars().any(char::is_control)
+    {
+        return Err("The remote image has an invalid filename.".into());
+    }
+    let directory = app
+        .path()
+        .download_dir()
+        .map_err(|error| format!("Could not locate Downloads: {error}"))?;
+    let (extension, bytes) = remote_images::download(&url).await?;
+    let name = name.trim().trim_end_matches(['.', ' ']);
+    let name = if name.is_empty() { "image" } else { name };
+    let has_extension = name.rsplit_once('.').is_some_and(|(_, suffix)| {
+        suffix.eq_ignore_ascii_case(extension)
+            || (extension == "jpg" && suffix.eq_ignore_ascii_case("jpeg"))
+    });
+    let filename = if has_extension {
+        name.to_owned()
+    } else {
+        format!("{name}.{extension}")
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        attachments::write_attachment(&directory, &filename, &bytes)
+            .map_err(|error| {
+                error.replacen("Could not save the attachment:", "Could not save the remote image:", 1)
+            })
+            .map(|path| path.display().to_string())
+    })
+    .await
+    .map_err(|_| "Could not save the remote image.")?
 }
 
 #[tauri::command]
@@ -413,15 +463,19 @@ fn main() {
             "Could not load the saved Agent Daemon connection"
         );
     }
-    let stored = loaded.ok().flatten();
-    // An explicit pairing link opens the connection screen while retaining the previous credential.
-    let connection = if incoming.is_some() { None } else { stored };
+    let connection = loaded.ok().flatten();
+    let pairing_origin = incoming.as_ref().map(|request| request.service_url.clone());
     let origin = connection.as_ref().map(|connection| connection.base_url.clone());
     let saved_instance = connection.as_ref().and_then(|connection| {
         connection.local_instance_id.map(|id| (id, connection.base_url.clone()))
     });
     let mut policy = context.config().app.security.csp.clone().expect("CSP configured").to_string();
-    let network = origin.as_deref().unwrap_or("https://*:*/api/pairing/exchange");
+    let mut network = origin.clone().unwrap_or_else(|| "https://*:*/health https://*:*/api/pairing/exchange".into());
+    if let (Some(origin), Some(pairing)) = (&origin, &pairing_origin) {
+        if pairing != origin && pairing.starts_with("https://") {
+            network.push_str(&format!(" {pairing}/health {pairing}/api/pairing/exchange"));
+        }
+    }
     policy = policy.replace("connect-src 'self' ipc: http://ipc.localhost", &format!("connect-src 'self' ipc: http://ipc.localhost {network}"));
     if let Some(origin) = &origin { policy = policy.replace("img-src 'self' data: blob:", &format!("img-src 'self' data: blob: {origin}")); }
     context.config_mut().app.security.csp = Some(tauri::utils::config::Csp::Policy(policy));
@@ -445,7 +499,7 @@ fn main() {
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .manage(desktop_tools::DesktopTools::default())
         .manage(mcp_oauth_callback::McpOauthCallbacks::default())
-        .manage(ShellState { origin, keychain: Mutex::new(()), pending_pairing: Mutex::new(None), restart_link: Mutex::new(None) })
+        .manage(ShellState { origin, pairing_origin, keychain: Mutex::new(()), pending_pairing: Mutex::new(None), restart_link: Mutex::new(None) })
         .invoke_handler(tauri::generate_handler![
             store_connection,
             pair_local_connection,
@@ -456,10 +510,12 @@ fn main() {
             restart_app,
             take_pairing_request,
             save_attachment,
+            save_remote_image,
             check_update,
             install_update,
             agent_daemon::ensure_local_daemon,
             agent_daemon::set_daemon_autostart,
+            desktop_tools::set_desktop_tools_enabled,
             agent_daemon::local_daemon_pairing_code,
             mcp_oauth_callback::prepare_mcp_oauth_callback,
             mcp_oauth_callback::receive_mcp_oauth_callback,
@@ -492,7 +548,11 @@ fn main() {
                     .and_then(|origin| service_origin(&origin).ok()).map(|url| url.origin().ascii_serialization())
             } else { None };
             let webview_connection = connection.as_ref().map(Connection::webview_connection);
-            let initial = serde_json::json!({ "connection": webview_connection, "pairing": incoming, "error": error, "revoked": revoked, "localDaemon": local });
+            let initial = serde_json::json!({
+                "connection": webview_connection, "pairing": incoming, "error": error, "revoked": revoked,
+                "localDaemon": local, "protocolVersion": PROTOCOL_VERSION,
+                "protocolVersionHeader": PROTOCOL_VERSION_HEADER,
+            });
             let script = format!("({})({});", include_str!("shell.js"), initial);
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(app.package_info().name.as_str()).inner_size(1200.0, 800.0).min_inner_size(480.0, 480.0)

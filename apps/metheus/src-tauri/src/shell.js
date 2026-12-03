@@ -4,6 +4,7 @@ function installNativeShell(initial) {
   let connection = initial.connection;
   let pending = initial.pairing;
   const listeners = new Set();
+  const protocol = { version: initial.protocolVersion, header: initial.protocolVersionHeader };
   async function receivePairing() {
     const request = await invoke("take_pairing_request");
     if (!request) return;
@@ -13,6 +14,8 @@ function installNativeShell(initial) {
   window.addEventListener("metheus-pair", () => { void receivePairing(); });
 
   window.__METHEUS_SHELL__ = {
+    protocol,
+    setDesktopToolsEnabled: enabled => invoke("set_desktop_tools_enabled", { enabled }),
     service: {
       baseUrl: () => connection?.baseUrl ?? initial.revoked ?? initial.localDaemon.baseUrl,
       deviceToken: () => connection?.token,
@@ -24,8 +27,8 @@ function installNativeShell(initial) {
         await invoke("store_connection", { baseUrl, token });
         connection = { baseUrl, token };
       },
-      async clear() {
-        await invoke("clear_connection");
+      async clear(revoked) {
+        await invoke("clear_connection", revoked === undefined ? undefined : { revoked });
         connection = null;
       },
     },
@@ -33,7 +36,7 @@ function installNativeShell(initial) {
       baseUrl: initial.localDaemon.baseUrl,
       autostart: initial.localDaemon.autostart,
       paired: initial.localDaemon.paired,
-      ensure: initialize => invoke("ensure_local_daemon", { initialize }),
+      ensure: (initialize, retry) => invoke("ensure_local_daemon", retry === undefined ? { initialize } : { initialize, retry }),
       setAutostart: enabled => invoke("set_daemon_autostart", { enabled }),
       pairingCode: () => invoke("local_daemon_pairing_code"),
       pair: (baseUrl, code, localInstanceId) => invoke("pair_local_connection", { baseUrl, code, localInstanceId }),
@@ -77,10 +80,20 @@ function installNativeShell(initial) {
       if (!connection?.token || url.origin !== connection.baseUrl || !allowedPath.test(url.pathname) || url.search || url.hash || url.username || url.password) {
         throw new Error("Attachments must come from the paired Service.");
       }
-      const response = await window.fetch(url.href, { headers: { authorization: `Bearer ${connection.token}` }, redirect: "error", cache: "no-store" });
+      const response = await window.fetch(url.href, {
+        headers: { authorization: `Bearer ${connection.token}`, [protocol.header]: String(protocol.version) },
+        redirect: "error",
+        cache: "no-store",
+      });
+      if (response.status === 409) {
+        const problem = await response.json().catch(() => null);
+        if (problem?.code === "protocol_version_mismatch" && Number.isInteger(problem.protocolVersion)) {
+          throw { code: problem.code, protocolVersion: problem.protocolVersion, baseUrl: url.origin };
+        }
+      }
       if (!response.ok) throw new Error("The attachment could not be downloaded. Check the Service connection and try again.");
       return invoke("save_attachment", { filename, bytes: Array.from(new Uint8Array(await response.arrayBuffer())) });
-    } },
+    }, saveRemoteImage: (url, name) => invoke("save_remote_image", { url, name }) },
     updates: {
       async check() {
         const version = await invoke("check_update");

@@ -6,10 +6,12 @@ mod executor;
 mod tests;
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::header::HeaderValue;
 use reqwest::{Client, Method, Response, StatusCode};
 use rig_core::tool::{ToolErrorKind, ToolOutput};
@@ -28,7 +30,7 @@ use zeroize::Zeroizing;
 use self::credentials::{CredentialFiles, Detail, MAX_PAYLOAD_BYTES, Payload};
 use self::executor::Name;
 use crate::Connection;
-use crate::agent_daemon::{LocalDaemon, https_client};
+use crate::agent_daemon::{https_client, supports_protocol, LocalDaemon};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -41,6 +43,12 @@ const CHANNEL_PATH: &str = "/api/desktop-tools";
 #[derive(Default)]
 pub(super) struct DesktopTools {
     running: Mutex<Option<Running>>,
+    enabled: watch::Sender<bool>,
+}
+
+#[tauri::command]
+pub(super) fn set_desktop_tools_enabled(state: tauri::State<'_, DesktopTools>, enabled: bool) {
+    state.enabled.send_replace(enabled);
 }
 
 struct Running {
@@ -50,6 +58,7 @@ struct Running {
 impl DesktopTools {
     pub(super) fn start(&self, app: AppHandle, connection: Connection) {
         let (stop, mut stopped) = watch::channel(());
+        let mut enabled = self.enabled.subscribe();
         let task = tauri::async_runtime::spawn(async move {
             let Ok(client) = client() else {
                 return;
@@ -57,13 +66,21 @@ impl DesktopTools {
             let approval = Arc::new(tokio::sync::Mutex::new(()));
             let local = app.state::<LocalDaemon>();
             loop {
+                tokio::select! {
+                    biased;
+                    _ = stopped.changed() => break,
+                    result = enabled.wait_for(|enabled| *enabled) => {
+                        if result.is_err() { break; }
+                    }
+                }
                 let connected = tokio::select! {
                     biased;
                     _ = stopped.changed() => break,
+                    _ = enabled.wait_for(|enabled| !*enabled) => continue,
                     result = Peer::connect(&client, &local, &connection, &approval) => result,
                 };
                 match connected {
-                    Ok((peer, events)) => peer.run(events, app.clone(), stopped.clone()).await,
+                    Ok((peer, events)) => peer.run(events, app.clone(), stopped.clone(), enabled.clone()).await,
                     Err(ConnectError::Unauthorized) => break,
                     Err(ConnectError::Unavailable) => {}
                 }
@@ -151,6 +168,11 @@ impl Peer {
             path.push_str(platform);
         }
         let (ready, events) = tokio::time::timeout(CONNECT_TIMEOUT, async {
+            if connection.local_instance_id.is_none()
+                && !supports_protocol(client, &connection.base_url).await
+            {
+                return Err(ConnectError::Unavailable);
+            }
             let response = send(client, local, connection, Method::GET, &path, None, proof).await?;
             let status = response.status();
             if status == StatusCode::UNAUTHORIZED {
@@ -186,14 +208,45 @@ impl Peer {
         ))
     }
 
-    async fn run(self, mut events: Events, app: AppHandle, mut stopped: watch::Receiver<()>) {
+    async fn run(
+        self,
+        mut events: Events,
+        app: AppHandle,
+        mut stopped: watch::Receiver<()>,
+        enabled: watch::Receiver<bool>,
+    ) {
         let peer = Arc::new(self);
+        let request_enabled = enabled.clone();
+        Self::run_requests(&mut events, &mut stopped, enabled, |request| {
+            let (peer, app) = (peer.clone(), app.clone());
+            let enabled = request_enabled.clone();
+            async move {
+                let id = request.id;
+                let result = peer.execute(request, &app, enabled).await;
+                peer.submit(&app.state::<LocalDaemon>(), id, &result).await
+            }
+        })
+        .await;
+        drop(events);
+        peer.disconnect(&app.state::<LocalDaemon>()).await;
+    }
+
+    async fn run_requests<F>(
+        events: &mut Events,
+        stopped: &mut watch::Receiver<()>,
+        mut enabled: watch::Receiver<bool>,
+        mut handle: impl FnMut(Request) -> F,
+    ) where
+        F: Future<Output = bool> + Send + 'static,
+    {
+        let mut accepting = true;
         let mut jobs = JoinSet::new();
         let mut requests: HashMap<_, tokio::task::AbortHandle> = HashMap::new();
-        loop {
+        while accepting || !jobs.is_empty() {
             tokio::select! {
                 biased;
                 _ = stopped.changed() => break,
+                _ = enabled.wait_for(|enabled| !*enabled), if accepting => accepting = false,
                 result = jobs.join_next_with_id(), if !jobs.is_empty() => {
                     let Some(result) = result else { break; };
                     let id = match result {
@@ -208,15 +261,10 @@ impl Peer {
                     let Ok(Some((name, data))) = event else { break; };
                     match name.as_str() {
                         "request" => {
+                            if !accepting { continue; }
                             let Ok(request) = serde_json::from_str::<Request>(&data) else { break; };
                             if requests.contains_key(&request.id) || requests.len() >= 16 { break; }
-                            let id = request.id;
-                            let (peer, app) = (peer.clone(), app.clone());
-                            let job = jobs.spawn(async move {
-                                let result = peer.execute(request, &app).await;
-                                peer.submit(&app.state::<LocalDaemon>(), id, &result).await
-                            });
-                            requests.insert(id, job);
+                            requests.insert(request.id, jobs.spawn(handle(request)));
                         }
                         "cancel" => {
                             let Ok(Cancel { id }) = serde_json::from_str(&data) else { break; };
@@ -229,8 +277,6 @@ impl Peer {
             }
         }
         jobs.shutdown().await;
-        drop(events);
-        peer.disconnect(&app.state::<LocalDaemon>()).await;
     }
 
     async fn authorize(&self, local: &LocalDaemon, id: Uuid) -> bool {
@@ -313,7 +359,12 @@ impl Peer {
         .map(|response| response.status())
     }
 
-    async fn execute(&self, request: Request, app: &AppHandle) -> Execution {
+    async fn execute(
+        &self,
+        request: Request,
+        app: &AppHandle,
+        mut enabled: watch::Receiver<bool>,
+    ) -> Execution {
         let refused = |message: &str| Execution::Refused {
             message: message.into(),
         };
@@ -364,7 +415,11 @@ impl Peer {
             },
             warning,
         );
-        let gate = self.approval.clone().lock_owned().await;
+        let gate = tokio::select! {
+            biased;
+            _ = enabled.wait_for(|enabled| !*enabled) => return refused(UNAVAILABLE),
+            gate = self.approval.clone().lock_owned() => gate,
+        };
         let Some(window) = app.get_webview_window("main") else {
             return Execution::Denied;
         };
@@ -390,7 +445,12 @@ impl Peer {
                 let _gate = gate;
                 let _ = decision.send(choice == MessageDialogResult::Custom("Allow once".into()));
             });
-        if approved.await != Ok(true) {
+        let approved = tokio::select! {
+            biased;
+            _ = enabled.wait_for(|enabled| !*enabled) => return refused(UNAVAILABLE),
+            approved = approved => approved,
+        };
+        if approved != Ok(true) {
             return Execution::Denied;
         }
         let local = app.state::<LocalDaemon>();
@@ -442,6 +502,7 @@ async fn send(
 
     let mut request = client
         .request(method, format!("{}{path}", connection.base_url))
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION.to_string())
         .bearer_auth(&connection.token);
     if let Some(native_proof) = native_proof {
         let mut value =

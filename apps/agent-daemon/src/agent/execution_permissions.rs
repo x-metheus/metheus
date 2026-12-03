@@ -37,6 +37,7 @@ impl PermissionMode {
                 TASK | MESSAGE
                     | WAIT
                     | crate::host_tools::READ
+                    | super::reply_images::NAME
                     | super::web_fetch::NAME
                     | super::http_request::LIST
                     | super::http_request::REQUEST
@@ -369,6 +370,10 @@ mod tests {
         let mut allowed = Vec::new();
         for name in [
             crate::host_tools::READ,
+            super::super::reply_images::NAME,
+            super::super::http_request::LIST,
+            super::super::http_request::REQUEST,
+            super::super::credential_requests::NAME,
             super::super::web_fetch::NAME,
             crate::web_search::NAME,
             crate::mcp::LIST,

@@ -2,6 +2,7 @@ mod agent;
 mod api;
 mod approvals;
 mod attachments;
+mod cards;
 mod credential_attachments;
 mod credential_requests;
 mod desktop_tools;

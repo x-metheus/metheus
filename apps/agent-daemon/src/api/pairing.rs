@@ -12,7 +12,7 @@ use axum::{
     routing::{get, post},
 };
 use futures::{StreamExt, stream};
-use metheus_daemon_instance::{Health, SERVICE};
+use metheus_daemon_instance::{Health, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, SERVICE};
 use ring::digest::Digest;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
@@ -90,6 +90,26 @@ async fn authorize(
             let mut sessions = pairing.sessions.lock().await;
             match pairing.store.authenticate_device(provided).await {
                 Ok(Some(device)) => {
+                    let mut versions = request.headers().get_all(PROTOCOL_VERSION_HEADER).iter();
+                    let version = versions
+                        .next()
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| value.parse::<u32>().ok());
+                    if version != Some(PROTOCOL_VERSION) || versions.next().is_some() {
+                        return uncached(
+                            (
+                                StatusCode::CONFLICT,
+                                Json(ProtocolMismatch {
+                                    problem: Problem::new(
+                                        "protocol_version_mismatch",
+                                        "the desktop and Agent Daemon protocol versions must match",
+                                    ),
+                                    protocol_version: PROTOCOL_VERSION,
+                                }),
+                            )
+                                .into_response(),
+                        );
+                    }
                     let mut revoked = sessions
                         .entry(device)
                         .or_insert_with(|| watch::channel(()).0)
@@ -166,10 +186,19 @@ async fn no_store(request: Request, next: Next) -> Response {
     uncached(next.run(request).await)
 }
 
+#[derive(Serialize)]
+struct ProtocolMismatch {
+    #[serde(flatten)]
+    problem: Problem,
+    #[serde(rename = "protocolVersion")]
+    protocol_version: u32,
+}
+
 async fn health(State(daemon): State<Daemon>) -> Json<Health> {
     Json(Health {
         service: SERVICE.into(),
         instance_id: daemon.pairing.instance_id,
+        protocol_version: PROTOCOL_VERSION,
     })
 }
 
@@ -344,7 +373,9 @@ pub(super) async fn cors(request: Request, next: Next) -> Response {
             );
             headers.insert(
                 header::ACCESS_CONTROL_ALLOW_HEADERS,
-                HeaderValue::from_static("authorization, content-type, last-event-id"),
+                HeaderValue::from_static(
+                    "authorization, content-type, last-event-id, x-metheus-protocol-version",
+                ),
             );
             headers.insert(
                 "access-control-allow-private-network",

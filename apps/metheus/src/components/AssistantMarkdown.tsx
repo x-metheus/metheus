@@ -1,10 +1,16 @@
 import { Children, isValidElement, useEffect, useRef, useState, type ReactNode } from "react";
 import { CircleAlertIcon } from "@/components/icons";
+import type { Element, Root, RootContent } from "hast";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockLine, CodeBlockTitle } from "@/components/ui/code-block";
 import { useHighlightedCode } from "@/hooks/use-highlighted-code";
+import { isAttachmentImage } from "../lib/agentAttachments.ts";
+import { remoteImageUrl } from "../lib/remoteImageUrl.ts";
 import { getShell } from "../lib/shell.ts";
+import { AgentMessageAttachments, type MessageAttachmentContext } from "./AgentMessageAttachments.tsx";
+import type { RemoteImage } from "./AgentAttachmentPreview.tsx";
 
 function FencedCode({ code, language }: { code: string; language: string }) {
   const lines = useHighlightedCode(code, language);
@@ -75,6 +81,107 @@ const components: Components = {
   table: MarkdownTable,
 };
 
-export function AssistantMarkdown({ text }: { text: string }) {
+const maxReplyImages = 20;
+
+type ImageLink = { fallbacks: Element["children"]; imageAlt?: string };
+
+function moveReplyImages(
+  children: RootContent[], images: RemoteImage[], seen: Set<string>, limit: number,
+  link?: ImageLink,
+): boolean {
+  let next = 0;
+  for (const node of children) {
+    if (node.type === "element") {
+      if (node.tagName === "img") {
+        // Markdown escapes IPv6 brackets. Restore them in the authority only.
+        const src = String(node.properties.src ?? "").replace(
+          /^(https?:\/\/(?:[^/?#]*@)?)%5b([\da-f:.]+)%5d(?=[:/?#]|$)/i, "$1[$2]",
+        );
+        const alt = String(node.properties.alt ?? "").trim();
+        const url = remoteImageUrl(src);
+        if (url && (seen.has(url) || images.length < limit)) {
+          if (!seen.has(url)) {
+            images.push({ url, name: alt || "Image" });
+            seen.add(url);
+          }
+          if (link) link.imageAlt ??= alt;
+          continue;
+        }
+        node.tagName = "a";
+        node.properties = { href: src };
+        node.children = [{ type: "text", value: alt || src }];
+        if (link) {
+          if (link.fallbacks.length) link.fallbacks.push({ type: "text", value: " " });
+          link.fallbacks.push(node);
+          continue;
+        }
+      } else {
+        const wrapped: ImageLink | undefined = node.tagName === "a" ? { fallbacks: [] } : undefined;
+        const removed = moveReplyImages(node.children, images, seen, limit, wrapped ?? link);
+        let empty = removed && node.children.every(child => child.type === "text" && !child.value.trim());
+        if (empty && wrapped?.imageAlt !== undefined) {
+          node.children = [{ type: "text", value: wrapped.imageAlt || String(node.properties.href ?? "") }];
+          empty = false;
+        }
+        const afterLink = wrapped?.fallbacks;
+        if (afterLink?.length) {
+          // Place fallback links beside the Markdown link to avoid nested anchors.
+          if (!empty) afterLink.unshift(node, { type: "text", value: " " });
+          children[next++] = { type: "element", tagName: "span", properties: {}, children: afterLink };
+          continue;
+        }
+        if (empty && ["p", "a", "em", "strong", "del", "li", "ul", "ol", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6"].includes(node.tagName)) continue;
+      }
+    }
+    children[next++] = node;
+  }
+  const removed = next < children.length;
+  children.length = next;
+  return removed;
+}
+
+type ReplyContent = Element & { data: { replyImages: RemoteImage[]; attachments: MessageAttachmentContext | undefined } };
+
+function rehypeReplyImages(attachments?: MessageAttachmentContext) {
+  return (tree: Root) => {
+    const images: RemoteImage[] = [];
+    const attachedCount = attachments?.message.attachments?.filter(attachment => isAttachmentImage(attachment.mediaType)).length ?? 0;
+    moveReplyImages(tree.children, images, new Set(), maxReplyImages - attachedCount);
+    // Keep the strip outside the text bubble without reparsing the Markdown.
+    const content: ReplyContent = {
+      type: "element", tagName: "div", properties: {},
+      children: tree.children.filter(node => node.type !== "doctype"),
+      data: { replyImages: images, attachments },
+    };
+    if (content.children.every(node => node.type === "text" && !node.value.trim())) content.children = [];
+    tree.children = [content];
+  };
+}
+
+const replyComponents: Components = {
+  ...components,
+  div: ({ node, children, ...props }) => {
+    const content = (node as ReplyContent | undefined)?.data;
+    if (!content?.replyImages) return <div {...props}>{children}</div>;
+    const { replyImages, attachments } = content;
+    return <>
+      {Children.count(children) > 0 && <Bubble variant="outline"><BubbleContent>
+        <div className="typeset typeset-chat min-w-0">{children}</div>
+      </BubbleContent></Bubble>}
+      {attachments ? <AgentMessageAttachments {...attachments} remoteImages={replyImages} /> :
+        replyImages.length > 0 && <AgentMessageAttachments remoteImages={replyImages} />}
+    </>;
+  },
+};
+
+export function AssistantMarkdown({ text, reply = false, attachments }: {
+  text: string;
+  reply?: boolean;
+  attachments?: MessageAttachmentContext | undefined;
+}) {
+  if (reply) {
+    return <Markdown skipHtml remarkPlugins={[remarkGfm]} rehypePlugins={[[rehypeReplyImages, attachments]]}
+      components={replyComponents}>{text}</Markdown>;
+  }
   return <div className="typeset typeset-chat min-w-0"><Markdown skipHtml remarkPlugins={[remarkGfm]} components={components}>{text}</Markdown></div>;
 }

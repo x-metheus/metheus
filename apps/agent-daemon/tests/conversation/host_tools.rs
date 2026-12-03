@@ -4,6 +4,7 @@ mod credentials;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
 
@@ -159,7 +160,8 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
     const REQUEST: &str = "Read shared.txt, then write the checked result.";
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let (daemon, work) = start_automatic(directory.path(), &provider, super::MODEL).await;
+    let (daemon, work) =
+        start_automatic(directory.path(), &provider, super::FULL_CONTEXT_MODEL).await;
     fs::write(work.join("shared.txt"), "shared by both Bots").unwrap();
     let client = super::unauthenticated_client();
     let sender = pair(&daemon, &client, "Originating desktop").await;
@@ -173,6 +175,7 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
             client
                 .get(format!("{url}/events"))
                 .bearer_auth(token)
+                .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
                 .send()
         };
         let mut events = ReplyStream::new(follow(&sender).await.unwrap());
@@ -180,6 +183,7 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
             client
                 .post(format!("{url}/messages"))
                 .bearer_auth(&sender)
+                .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
                 .json(&json!({"text": REQUEST}))
                 .send()
                 .await
@@ -244,7 +248,9 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
                     .post(format!("{}/bots/{bot}/approvals/{approval_id}", daemon.url))
                     .json(&json!({"decision": "approve"}));
                 match token {
-                    Some(token) => request.bearer_auth(token),
+                    Some(token) => request
+                        .bearer_auth(token)
+                        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION),
                     None => request,
                 }
                 .send()
@@ -1060,5 +1066,175 @@ async fn host_tools_read_forwards_the_image_as_a_multimodal_result() {
     continued.messages_reply("Red.").await;
     assert_eq!(reply.expect("delta").await, "Red.");
     assert_eq!(reply.expect("committed").await["text"], "Red.");
+    daemon.stop().await;
+}
+
+pub(super) fn write_pixel(path: &Path) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+    fs::write(path, STANDARD.decode(pixel).unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn attach_images_commits_image_only_replies_and_replays_attachment_metadata() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, workspace) = start_automatic(directory.path(), &provider, super::MODEL).await;
+    let client = http_client();
+    write_pixel(&workspace.join("first.png"));
+    write_pixel(&workspace.join("second.png"));
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "Attach both charts.").await);
+    let call = provider.next().await;
+    assert!(super::scheduled_tasks::tool_definition(&call, "attach_images").is_some());
+    tool(
+        call,
+        1,
+        "attach_images",
+        json!({"paths": ["first.png", "second.png"]}),
+    )
+    .await;
+    for path in ["first.png", "second.png"] {
+        let input = review(&mut provider, NO_MATCH).await;
+        assert_eq!(input["proposed_call"]["tool"], "read");
+        assert_eq!(input["proposed_call"]["arguments"]["path"], path);
+    }
+    let final_call = provider.next().await;
+    assert!(latest_result(&final_call).contains("2 images"));
+    assert_eq!(
+        super::transcript(&daemon.read(&client, id).await),
+        [("user", "Attach both charts.")]
+    );
+    final_call
+        .chunk(
+            json!({"role": "assistant", "reasoning_content": "Both charts are attached."}),
+            None,
+        )
+        .await;
+    final_call.finish().await;
+    let committed = reply.expect("committed").await;
+    assert_eq!(committed["text"], "");
+    let images = committed["attachments"].as_array().unwrap();
+    let names: Vec<_> = images.iter().map(|image| image["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["first.png", "second.png"]);
+    let before_commit = reply.cursor.unwrap() - 1;
+    let mut replay = daemon.events(&client, id, before_commit).await;
+    assert_eq!(replay.expect("committed").await, committed);
+    assert_eq!(daemon.read(&client, id).await["messages"][1], committed);
+
+    let mut history = ReplyStream::new(
+        client
+            .get(format!("{}/conversations/events", daemon.url))
+            .send()
+            .await
+            .unwrap(),
+    );
+    history.expect("message").await;
+    assert_eq!(
+        history.expect("message").await,
+        json!({"botId": id, "message": committed})
+    );
+    let attachment = images[0]["id"].as_str().unwrap();
+    let response = client
+        .get(format!("{}/bots/{id}/attachments/{attachment}", daemon.url))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(response.headers()["content-type"], "image/png");
+    assert_eq!(
+        response.bytes().await.unwrap().as_ref(),
+        fs::read(workspace.join("first.png")).unwrap()
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn attach_images_rejects_unsafe_and_invalid_batches_and_enforces_the_reply_limit() {
+    use super::scheduled_tasks::tool_definition;
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let client = http_client();
+    let disabled = Daemon::start(
+        &directory.path().join("disabled/.metheus/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
+    let bot = disabled.create(&client).await;
+    let mut stream = ReplyStream::new(disabled.send(&client, bot_id(&bot), "Attach a chart.").await);
+    let call = provider.next().await;
+    assert!(tool_definition(&call, "read").is_none());
+    assert!(tool_definition(&call, "attach_images").is_none());
+    tool(call, 1, "attach_images", json!({"paths":["first.png"]})).await;
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("attach_images"));
+    chat_reply(call, &mut stream, "Workspace access is disabled.").await;
+    disabled.stop().await;
+
+    let (daemon, workspace) = start(directory.path(), &provider).await;
+    let outside = directory.path().join("outside.png");
+    write_pixel(&outside);
+    write_pixel(&workspace.join("first.png"));
+    write_pixel(&workspace.join("last.png"));
+    fs::write(workspace.join("invalid.png"), "not an image").unwrap();
+    let large = workspace.join("large.png");
+    write_pixel(&large);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(large)
+        .unwrap()
+        .set_len(1024 * 1024 + 1)
+        .unwrap();
+    image::RgbImage::new(2049, 1)
+        .save(workspace.join("wide.png"))
+        .unwrap();
+    let mut invalid = vec![
+        (json!(["../outside.png"]), "relative file path"),
+        (json!([outside]), "relative file path"),
+        (json!(["https://images.example/chart.png"]), "relative file path"),
+        (json!(["first.png", "invalid.png"]), "must be a valid PNG"),
+        (json!(["large.png"]), "at most 1 MiB"),
+        (json!(["wide.png"]), "2048 pixels per side"),
+    ];
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(&outside, workspace.join("linked.png")).unwrap();
+        symlink(directory.path(), workspace.join("linked-directory")).unwrap();
+        invalid.extend([
+            (json!(["linked.png"]), "without symlinks"),
+            (json!(["linked-directory/outside.png"]), "without symlinks"),
+        ]);
+    }
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut stream = ReplyStream::new(daemon.send(&client, id, "Attach local charts.").await);
+    let mut call = provider.next().await;
+    for (index, (paths, error)) in invalid.into_iter().enumerate() {
+        tool(call, index + 1, "attach_images", json!({"paths": paths})).await;
+        call = provider.next().await;
+        assert!(latest_result(&call).contains(error), "{}", latest_result(&call));
+    }
+    call.tools(&[
+        ("batch", "attach_images", json!({"paths": vec!["first.png"; 19]})),
+        ("last", "attach_images", json!({"paths": ["last.png"]})),
+    ])
+    .await;
+    let call = provider.next().await;
+    tool(call, 12, "attach_images", json!({"paths":["first.png"]})).await;
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("at most 20"));
+    let markdown = "![Remote chart](https://images.example/chart.png)";
+    call.text(markdown).await;
+    call.finish().await;
+    assert_eq!(stream.expect("delta").await, markdown);
+    let committed = stream.expect("committed").await;
+    assert_eq!(committed["text"], markdown);
+    let attachments = committed["attachments"].as_array().unwrap();
+    let names: Vec<_> = attachments.iter().map(|image| image["name"].as_str().unwrap()).collect();
+    assert_eq!(names, [vec!["first.png"; 19], vec!["last.png"]].concat());
     daemon.stop().await;
 }

@@ -22,7 +22,7 @@ function Root() {
   return (
     <AppearanceProvider>
       <TooltipProvider>
-        <AgentDesktop daemon={getShell().agentDaemon} paired={connection.paired} baseUrl={connection.serviceUrl} />
+        <AgentDesktop daemon={getShell().agentDaemon} paired={connection.paired} baseUrl={connection.serviceUrl} pairingError={connection.message} />
       </TooltipProvider>
     </AppearanceProvider>
   );

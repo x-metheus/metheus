@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BotIcon, CircleAlertIcon, ClockIcon, EllipsisIcon, MessageSquareIcon, PencilIcon, PlusIcon, RefreshCwIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -16,27 +16,134 @@ import { agentDaemon, followMessageHistory, type AgentBot, type BotUpdate, type 
 import { conversationFeed, receiveCredentialRequest, receiveSharedMessage, type ConversationFeed } from "../lib/conversationSession.ts";
 import { syncConversations } from "../lib/conversationSync.ts";
 import type { CredentialRequest } from "../lib/credentialRequests.ts";
+import {
+  clearProtocolMismatch, probeDaemonProtocol, ProtocolMismatch, protocolMismatch, subscribeProtocolMismatch,
+} from "../lib/daemonProtocol.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
 import { getShell, type LocalAgentDaemon } from "../lib/shell.ts";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
+import { ProtocolUpgrade } from "./ProtocolUpgrade.tsx";
 import { ScheduledTasks, scheduledTasksKey } from "./ScheduledTasks.tsx";
 import { SettingsDialog, useSettingsDialog } from "./settings/Settings.tsx";
 
-export function AgentDesktop({ daemon, paired, baseUrl }: {
+export function AgentDesktop({ daemon, paired, baseUrl, pairingError }: {
   daemon: LocalAgentDaemon;
   paired: boolean;
   baseUrl: string;
+  pairingError?: string | undefined;
 }) {
   const local = useLocalDaemon(daemon, paired);
-  return paired && (!daemon.paired || local.attached)
-    ? <AgentWorkspace key={baseUrl} baseUrl={baseUrl} local={local} />
+  // Keep Conversation drafts across a blocked reconnect to the same daemon.
+  const feeds = useMemo(() => new Map<string, ConversationFeed>(), [baseUrl, paired]);
+  const getMismatch = () => protocolMismatch(paired ? baseUrl : daemon.baseUrl);
+  const mismatch = useSyncExternalStore(subscribeProtocolMismatch, getMismatch, getMismatch);
+  const localMismatch = mismatch?.baseUrl === daemon.baseUrl;
+  const { check, checking } = local;
+  const retryDelay = useRef(2000);
+  const compatibility = useQuery({
+    queryKey: ["daemon-protocol", baseUrl],
+    queryFn: ({ signal }) => probeDaemonProtocol(baseUrl, { signal }),
+    enabled: paired && !daemon.paired && !mismatch,
+    retry: (attempt, error) => attempt === 0 && !(error instanceof ProtocolMismatch),
+  });
+  const workspaceAvailable = paired && !mismatch && (daemon.paired ? local.attached : compatibility.data === true);
+  useEffect(() => {
+    void getShell().setDesktopToolsEnabled(workspaceAvailable).catch(() => {
+      console.warn("Could not update desktop tool availability.");
+    });
+  }, [workspaceAvailable]);
+
+  useEffect(() => {
+    if (!mismatch || !localMismatch || mismatch.daemonVersion >= mismatch.appVersion) {
+      retryDelay.current = 2000;
+      return;
+    }
+    if (checking) return;
+    const timer = setTimeout(() => {
+      retryDelay.current = Math.min(retryDelay.current * 2, 30_000);
+      void check(!paired, true);
+    }, retryDelay.current);
+    return () => clearTimeout(timer);
+  }, [check, checking, localMismatch, mismatch, paired]);
+
+  if (mismatch) return <ProtocolUpgrade key={mismatch.baseUrl} mismatch={mismatch} local={localMismatch}
+    actions={paired ? <DisconnectService /> : <Button variant="outline" disabled={checking}
+      onClick={() => clearProtocolMismatch(mismatch)}>Choose another service</Button>} pairingError={pairingError}
+    checking={localMismatch && checking} localError={localMismatch ? local.error : ""} retry={async () => {
+      if (localMismatch) {
+        await check(!paired, true);
+      } else {
+        try {
+          await probeDaemonProtocol(mismatch.baseUrl);
+          clearProtocolMismatch(mismatch);
+        } catch (error) {
+          if (!(error instanceof ProtocolMismatch)) throw error;
+          return `The Agent Daemon still uses protocol ${error.daemonVersion}.`;
+        }
+      }
+    }} />;
+
+  if (paired && !workspaceAvailable) {
+    return <main className="grid min-h-dvh place-items-center p-4">
+      {(daemon.paired ? !checking : compatibility.isError && !compatibility.isFetching)
+        ? <div className="flex flex-col items-center gap-3">
+          <p role="alert">{daemon.paired && local.error ? local.error : "Could not check the Agent Daemon connection."}</p>
+          {pairingError && <Alert variant="destructive" role="alert"><AlertDescription>{pairingError}</AlertDescription></Alert>}
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button variant="outline" onClick={() => void (daemon.paired ? check(false, true) : compatibility.refetch())}>Try again</Button>
+            <DisconnectService />
+          </div>
+        </div>
+        : <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> Checking the Agent Daemon…</p>}
+    </main>;
+  }
+
+  return workspaceAvailable
+    ? <AgentWorkspace key={baseUrl} baseUrl={baseUrl} local={local} feeds={feeds} pairingError={pairingError} />
     : <AddService local={local} />;
+}
+
+function DisconnectService() {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const button = useRef<HTMLButtonElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+
+  async function disconnect() {
+    setBusy(true);
+    setError("");
+    try { await getShell().service.clear(false); }
+    catch (cause) {
+      setError(typeof cause === "string" ? cause : "Could not disconnect from the Agent Daemon.");
+      setBusy(false);
+    }
+  }
+
+  return <>
+    <Button ref={button} variant="outline" onClick={() => { setError(""); setOpen(true); }}>Disconnect</Button>
+    <AlertDialog open={open} onOpenChange={next => { if (!busy) setOpen(next); }}>
+      <AlertDialogContent initialFocus={cancel} finalFocus={button}>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Disconnect from this Agent Daemon?</AlertDialogTitle>
+          <AlertDialogDescription>Metheus will restart. You’ll need a pairing code to reconnect.</AlertDialogDescription>
+        </AlertDialogHeader>
+        {error && <Alert variant="destructive" role="alert"><AlertDescription>{error}</AlertDescription></Alert>}
+        <AlertDialogFooter>
+          <Button ref={cancel} variant="outline" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>
+          <Button variant="destructive" disabled={busy} onClick={() => void disconnect()}>
+            {busy && <Spinner data-icon="inline-start" />} Disconnect
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  </>;
 }
 
 type BotAction = { kind: "create" } | { kind: "edit" | "delete"; bot: AgentBot };
 
-function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemonController }) {
+function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: string; local: LocalDaemonController; feeds: Map<string, ConversationFeed>; pairingError?: string | undefined }) {
   const queryClient = useQueryClient();
   const bots = useQuery({ queryKey: ["agent-bots", baseUrl], queryFn: ({ signal }) => agentDaemon.bots(signal) });
   const selectedKey = `metheus.agent-bot:${baseUrl}`;
@@ -53,12 +160,11 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
     void queryClient.invalidateQueries({ queryKey: scheduledTasksKey(baseUrl, botId) });
   }, [baseUrl, queryClient]);
   const [action, setAction] = useState<BotAction>();
-  const feeds = useRef(new Map<string, ConversationFeed>());
   const [credentialRequests, setCredentialRequests] = useState<ReadonlyMap<string, CredentialRequest>>(() => new Map());
   const [credentialFailures, setCredentialFailures] = useState<CredentialRecovery[]>([]);
   const credentialFailure = credentialFailures[0];
   const bot = bots.data?.find(candidate => candidate.id === selected) ?? bots.data?.[0];
-  const feed = bot && conversationFeed(feeds.current, bot.id);
+  const feed = bot && conversationFeed(feeds, bot.id);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -66,7 +172,7 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
       (cursor, signal, receive) => followMessageHistory(baseUrl, cursor, signal, receive),
       controller.signal,
       {
-        receive: ({ data }) => receiveSharedMessage(feeds.current, data),
+        receive: ({ data }) => receiveSharedMessage(feeds, data),
         notify: notification => {
           void getShell().notifications.show(notification).catch(() => {
             console.warn("Could not show a Device Notification.");
@@ -86,7 +192,7 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
         credentials: {
           loadPending: signal => agentDaemon.pendingCredentialRequests(baseUrl, signal),
           receive: request => {
-            const pending = receiveCredentialRequest(feeds.current, request);
+            const pending = receiveCredentialRequest(feeds, request);
             const key = ["agent-bots", baseUrl];
             if (pending && !queryClient.getQueryData<AgentBot[]>(key)?.some(bot => bot.id === request.bot)) {
               void queryClient.invalidateQueries({ queryKey: key });
@@ -98,7 +204,7 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
       },
     );
     return () => controller.abort();
-  }, [baseUrl, queryClient]);
+  }, [baseUrl, feeds, queryClient]);
 
   const select = useCallback((id: string, messageId?: string) => {
     setTarget(messageId ? { bot: id, messageId } : undefined);
@@ -114,10 +220,10 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
   }), [baseUrl, queryClient, select]);
 
   const forget = useCallback((id: string) => {
-    feeds.current.delete(id);
+    feeds.delete(id);
     queryClient.setQueryData<AgentBot[]>(["agent-bots", baseUrl], current => current?.filter(bot => bot.id !== id));
     void queryClient.invalidateQueries({ queryKey: ["agent-bots", baseUrl] });
-  }, [baseUrl, queryClient]);
+  }, [baseUrl, feeds, queryClient]);
 
   const create = () => setAction({ kind: "create" });
 
@@ -159,6 +265,7 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
           }}>View Conversation activity</Button>
         </AlertDescription>
       </Alert>}
+      {pairingError && <Alert variant="destructive" role="alert"><AlertDescription>{pairingError}</AlertDescription></Alert>}
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1">
         {bot && feed ? <AgentConversationView key={bot.id} bot={bot} feed={feed} onMissing={forget} onScheduledTasksChanged={refreshTasks}

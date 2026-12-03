@@ -146,6 +146,14 @@ fn journal(
 ) {
     for (entity, effect, &ForAgent(agent), request, footprint, target, source, turn) in &calls {
         let name = request.call.function.name.as_str();
+        #[cfg(debug_assertions)]
+        if matches!(
+            name,
+            super::bot_cards::SHOW_CARD | super::bot_cards::CARD_COMPONENTS
+        ) {
+            // Turn-scoped card tools cannot be retried as standalone calls.
+            continue;
+        }
         // Delegation and turn-scoped controls keep their own lifecycle and authorization.
         if progress.active.contains_key(&effect.id())
             || matches!(
@@ -154,6 +162,7 @@ fn journal(
                     | WAIT
                     | super::redirect::REDIRECT_WORK
                     | crate::duties::SET_DUTIES
+                    | super::bot_questions::ASK_QUESTION
                     | super::scheduled_tasks::DISCOVER_TOOL
                     | "stop_work"
                     | "work_status"
@@ -178,23 +187,25 @@ fn journal(
                 .and_then(TurnDelivery::first_user)
                 .map_or(i64::MAX, |user| user.message_id - 1)
         });
-        let input = ToolInput {
+        let execution = scopes.for_call(entity, agent);
+        // A standalone retry cannot attach images to the original reply.
+        let input = (name != super::reply_images::NAME).then(|| ToolInput {
             function: request.call.function.clone(),
             destination,
             source: source.map(|source| source.message_id),
             recall_through,
             may_change_external_state: footprint.is_none_or(|footprint| !footprint.0.reads_only()),
-            execution: scopes.for_call(entity, agent),
-        };
+            execution,
+        });
         let mut event = running(request);
         event.device = target.map(|target| target.name.clone());
         let attempt = Attempt {
             bot,
             event: event.clone(),
-            offer: Some(input.offer(true)),
+            offer: input.as_ref().map(|input| input.offer(true)),
             desktop_approval: target.map(|target| target.approval.clone()),
             retry: None,
-            scheduled: input.execution.is_some(),
+            scheduled: execution.is_some(),
         };
         let (committed, result) = sync::sync_channel(1);
         if progress
@@ -202,7 +213,7 @@ fn journal(
             .send(ConversationCommand::Tool {
                 bot,
                 event,
-                input: Some(input),
+                input,
                 committed: Some(committed),
             })
             .is_err()

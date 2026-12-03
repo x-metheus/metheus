@@ -57,6 +57,7 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-stream = { version = "0.1", default-features = false }
 tracing.workspace = true
+unicode-ident = "1"
 url.workspace = true
 uuid.workspace = true
 zeroize.workspace = true

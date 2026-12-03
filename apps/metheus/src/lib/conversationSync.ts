@@ -1,5 +1,6 @@
 import { DaemonError, type CredentialRecovery, type DeviceNotification, type MessageHistoryFrame } from "./agentDaemon.ts";
 import type { CredentialRequest } from "./credentialRequests.ts";
+import { ProtocolMismatch } from "./daemonProtocol.ts";
 
 type MessageDelivery = Extract<MessageHistoryFrame, { event: "message" }> & {
   phase: "replay" | "live";
@@ -92,7 +93,7 @@ export async function syncConversations(
         }
       });
     } catch (error) {
-      if (error instanceof DaemonError && error.status === 401) return;
+      if (error instanceof ProtocolMismatch || (error instanceof DaemonError && error.status === 401)) return;
     } finally {
       catchUp.abort();
     }

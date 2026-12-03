@@ -141,7 +141,7 @@ async fn scheduled_task_discovery_is_scoped_to_a_bot_turn() {
     let client = http_client();
     let mut provider = Provider::start().await;
     let db = directory.path().join("plans/.metheus/metheus.sqlite3");
-    let daemon = Daemon::start(&db, &provider).await;
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let other = daemon.create(&client).await;
@@ -582,9 +582,10 @@ async fn scheduled_tasks_validate_zone_edit_and_cancel_in_chat_and_protocol() {
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
-    let daemon = Daemon::start(
+    let daemon = Daemon::start_with_model(
         &directory.path().join("plans/.metheus/metheus.sqlite3"),
         &provider,
+        super::FULL_CONTEXT_MODEL,
     )
     .await;
     let bot = daemon.create(&client).await;
@@ -738,7 +739,12 @@ async fn a_failed_scheduled_run_publishes_its_reason_and_leaves_the_list() {
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
-    let daemon = Daemon::start(&directory.path().join("failure/.metheus/metheus.sqlite3"), &provider).await;
+    let daemon = Daemon::start_with_model(
+        &directory.path().join("failure/.metheus/metheus.sqlite3"),
+        &provider,
+        super::FULL_CONTEXT_MODEL,
+    )
+    .await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let request = "Schedule the parcel check in three seconds in Etc/UTC.";
@@ -778,7 +784,7 @@ async fn scheduled_subagent_retry_survives_one_time_plan_removal_and_daemon_rest
     let db = directory.path().join("retry/.metheus/metheus.sqlite3");
     let client = http_client();
     let mut provider = Provider::start().await;
-    let daemon = Daemon::start(&db, &provider).await;
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let request = "Schedule the parcel check in three seconds in Etc/UTC.";
@@ -811,7 +817,7 @@ async fn scheduled_subagent_retry_survives_one_time_plan_removal_and_daemon_rest
     chat_reply(call, &mut stream, "The new plan is saved.").await;
     daemon.stop().await;
 
-    let daemon = Daemon::start(&db, &provider).await;
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
     let mut events = daemon.events(&client, id, 0).await;
     let failed = offer(&mut events).await;
     assert_eq!(failed["name"], "Parcel check");
@@ -926,7 +932,12 @@ async fn recurring_retry_keeps_failed_brief_after_the_plan_is_edited() {
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
-    let daemon = Daemon::start(&directory.path().join("recurring-retry/.metheus/metheus.sqlite3"), &provider).await;
+    let daemon = Daemon::start_with_model(
+        &directory.path().join("recurring-retry/.metheus/metheus.sqlite3"),
+        &provider,
+        super::FULL_CONTEXT_MODEL,
+    )
+    .await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let request = "Check the parcel every five seconds.";
@@ -978,7 +989,12 @@ async fn recurring_scheduled_task_can_edit_calendar_rules_and_keeps_its_zone() {
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
-    let daemon = Daemon::start(&directory.path().join("calendar/.metheus/metheus.sqlite3"), &provider).await;
+    let daemon = Daemon::start_with_model(
+        &directory.path().join("calendar/.metheus/metheus.sqlite3"),
+        &provider,
+        super::FULL_CONTEXT_MODEL,
+    )
+    .await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let request = "Check parcels daily at noon in America/New_York.";
@@ -1070,7 +1086,12 @@ async fn recurring_scheduled_task_edits_future_runs_and_toggles_from_chat_and_dr
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
-    let daemon = Daemon::start(&directory.path().join("toggle/.metheus/metheus.sqlite3"), &provider).await;
+    let daemon = Daemon::start_with_model(
+        &directory.path().join("toggle/.metheus/metheus.sqlite3"),
+        &provider,
+        super::FULL_CONTEXT_MODEL,
+    )
+    .await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut events = daemon.events(&client, id, 0).await;
@@ -1541,4 +1562,129 @@ async fn recurring_scheduled_task_skips_overlap_and_downtime_then_runs_once_afte
     assert_eq!(plan["running"], false);
     assert!(provider.calls.try_recv().is_err());
     daemon.stop().await;
+}
+
+#[tokio::test]
+async fn scheduled_findings_publish_images_only_with_new_finding_text() {
+    use super::host_tools::{next_tool_event, write_pixel};
+    use super::subagent_retry::{confirm, offer};
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, workspace) =
+        super::host_tools::start_for_model(directory.path(), &provider, "gpt-4.1-mini").await;
+    write_pixel(&workspace.join("chart.png"));
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let request = "Run a read-only check when I send a webhook and report only new findings.";
+    let (mut stream, call, saved) = chat_tool(&daemon, &client, id, &mut provider, request, json!({
+        "action":"create", "name":"Charts", "instructions":"Attach the chart when it is a finding.",
+        "trigger":{"kind":"webhook"}, "reportingMode":"new_findings", "permissionMode":"read_only", "evidence":request,
+    })).await;
+    chat_reply(call, &mut stream, "The chart webhook is ready.").await;
+    let task = saved["plan"]["id"].as_str().unwrap();
+    let setup: Value = client
+        .get(format!("{}/bots/{id}/scheduled-tasks/{task}/webhook", daemon.url))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let trigger = || {
+        client
+            .post(format!("{}{}", daemon.url, setup["path"].as_str().unwrap()))
+            .bearer_auth(setup["token"].as_str().unwrap())
+            .json(&json!({}))
+            .send()
+    };
+    let mut events = daemon.events(&client, id, 0).await;
+
+    assert_eq!(trigger().await.unwrap().status(), StatusCode::ACCEPTED);
+    stage_chart(&mut provider).await.finish().await;
+    timeout(DEADLINE, async {
+        while plans(&daemon, &client, id).await[0]["running"] == true {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the image-only Run settles");
+    assert_eq!(
+        transcript(&daemon.read(&client, id).await),
+        [("user", request), ("assistant", "The chart webhook is ready.")]
+    );
+
+    assert_eq!(trigger().await.unwrap().status(), StatusCode::ACCEPTED);
+    reply(
+        stage_chart(&mut provider).await,
+        r#"{"findings":[{"key":"chart:1","text":"Chart one is ready."}]}"#,
+    )
+    .await;
+    let result = scheduled_result(&mut events).await;
+    assert_eq!(
+        result["text"].as_str().unwrap().trim(),
+        "Scheduled task **Charts**\n\nChart one is ready."
+    );
+    assert_eq!(result["attachments"][0]["name"], "chart.png");
+
+    assert_eq!(trigger().await.unwrap().status(), StatusCode::ACCEPTED);
+    reply(stage_chart(&mut provider).await, "Malformed findings").await;
+    let failed = scheduled_result(&mut events).await;
+    assert!(failed["text"].as_str().unwrap().contains("invalid findings report"));
+    assert!(failed["attachments"].is_null());
+    let mut replay = daemon.events(&client, id, 0).await;
+    let retry = offer(&mut replay).await;
+    assert_eq!(
+        confirm(&daemon, &client, id, &retry).await,
+        StatusCode::ACCEPTED
+    );
+    stage_chart(&mut provider).await.finish().await;
+    timeout(DEADLINE, async {
+        loop {
+            let event = next_tool_event(&mut events).await;
+            if event["retryOf"] == retry["id"] && event["status"] == "completed" {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the image-only retry completes successfully");
+    let snapshot = daemon.read(&client, id).await;
+    let last = snapshot["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["id"], failed["id"]);
+
+    assert_eq!(trigger().await.unwrap().status(), StatusCode::ACCEPTED);
+    let cancelled = stage_chart(&mut provider).await;
+    assert_eq!(
+        client.delete(format!("{}/bots/{id}/scheduled-tasks/{task}", daemon.url))
+            .send().await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    timeout(DEADLINE, cancelled.frames.closed())
+        .await
+        .expect("The cancelled Run stops its model call");
+    let snapshot = daemon.read(&client, id).await;
+    let committed_images: usize = snapshot["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|message| message["attachments"].as_array())
+        .map(Vec::len)
+        .sum();
+    assert_eq!(committed_images, 1);
+    daemon.stop().await;
+}
+
+async fn stage_chart(provider: &mut Provider) -> ProviderCall {
+    let run = provider.next().await;
+    assert!(tool_definition(&run, "attach_images").is_some());
+    assert!(tool_definition(&run, "write").is_none());
+    run.tools(&[("attach", "attach_images", json!({"paths":["chart.png"]}))])
+        .await;
+    let run = provider.next().await;
+    assert!(super::host_tools::latest_result(&run).contains("Attached 1"));
+    run
 }

@@ -247,12 +247,16 @@ mod tests {
 
     use axum::body::BodyDataStream;
     use futures::StreamExt;
+    use serde_json::{Value, json};
     use tokio::sync::oneshot;
     use tokio::time::timeout;
 
     use super::*;
     use crate::approvals::{self, Status};
+    use crate::attachments::{Metadata, Stored};
+    use crate::cards::CardPart;
     use crate::store::work::Settlement;
+    use crate::store::{Reply, ReplyParts};
 
     async fn next_frame(stream: &mut BodyDataStream) -> String {
         let bytes = timeout(Duration::from_secs(5), stream.next())
@@ -284,26 +288,89 @@ mod tests {
             .into_response()
             .into_body()
             .into_data_stream();
+        let attachment = Uuid::new_v4();
+        let question = json!({
+            "kind": "question", "id": Uuid::new_v4(), "question": {
+                "id": "draft", "prompt": "Which draft is ready?", "kind": "single", "required": true,
+                "options": [{"id": "first", "label": "First draft"}]
+            }
+        });
+        let display = Uuid::new_v4();
+        let messages = [
+            json!({"version": "1.0", "createSurface": {"surfaceId": display, "catalogId": "https://metheus.app/bot-card/v1"}}),
+            json!({"version": "1.0", "updateComponents": {"surfaceId": display, "components": [{"id": "root", "component": "Text", "text": "The draft is ready."}]}}),
+            json!({"version": "1.0", "updateDataModel": {"surfaceId": display, "path": "/", "value": {}}}),
+        ];
         let (_, live) = store
             .commit_reply(
                 second,
-                "Committed during replay".into(),
+                Reply {
+                    text: String::new(),
+                    parts: ReplyParts {
+                        attachments: vec![Stored {
+                            metadata: Metadata {
+                                id: attachment,
+                                name: "draft.txt".into(),
+                                media_type: "text/plain".into(),
+                                available: true,
+                            },
+                            content: Some(b"A draft".to_vec()),
+                        }],
+                        cards: vec![
+                            serde_json::from_value::<CardPart>(question.clone()).unwrap(),
+                            CardPart::BotCard {
+                                id: display,
+                                summary: "The draft is ready.".into(),
+                                catalog_version: 1,
+                                messages: messages.clone(),
+                            },
+                        ],
+                    },
+                },
                 None,
                 Settlement::default(),
             )
             .await
             .unwrap();
+        let expected = json!({
+            "id": live,
+            "role": "assistant",
+            "text": "",
+            "attachments": [{
+                "id": attachment, "name": "draft.txt", "mediaType": "text/plain", "available": true,
+            }],
+            "cards": [question, {"kind": "bot_card", "id": display, "summary": "The draft is ready.", "catalogVersion": 1, "messages": messages}],
+        });
+        let events = store.events_after(second, 0).await.unwrap();
+        assert_eq!(events[0].name, "committed");
+        assert_eq!(
+            serde_json::from_str::<Value>(&events[0].data).unwrap(),
+            expected,
+        );
+        let snapshot = store.conversation(second).await.unwrap().unwrap();
+        let snapshot = serde_json::to_value(snapshot).unwrap();
+        assert_eq!(snapshot["messages"], json!([expected]));
+
+        let memory = store
+            .memory_snapshot(second, &Default::default(), |_| None)
+            .unwrap();
+        let cards = memory.messages[0].text.strip_prefix("Reply cards: ").unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(cards).unwrap(),
+            json!([question])
+        );
 
         let mut frames = Vec::new();
-        for _ in 0..3 {
+        for index in 0..3 {
             let frame = next_frame(&mut response).await;
-            frames.push(
-                frame
-                    .lines()
-                    .take_while(|line| !line.starts_with("data: "))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            );
+            let (headers, data) = frame.split_once("\ndata: ").unwrap();
+            frames.push(headers.to_owned());
+            if index == 2 {
+                assert_eq!(
+                    serde_json::from_str::<Value>(data).unwrap(),
+                    json!({"botId": second, "message": expected}),
+                );
+            }
         }
         assert_eq!(
             frames,

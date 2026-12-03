@@ -309,7 +309,7 @@ async fn prepared_observation_waits_for_activation_and_retains_the_raw_tail() {
     command
         .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("METHEUS_AGENT_OBSERVATION_MESSAGE_TOKENS", "2500");
+        .env("METHEUS_AGENT_OBSERVATION_MESSAGE_TOKENS", "2200");
     let daemon = Daemon::launch(command).await;
     let created = daemon.create(&client).await;
     let bot = bot_id(&created);
@@ -342,7 +342,7 @@ async fn prepared_observation_waits_for_activation_and_retains_the_raw_tail() {
     );
     chat_reply(chat, &mut stream, "Ready").await;
 
-    let tail = format!("Exact ledger Z59. {}", "detail ".repeat(600));
+    let tail = format!("Exact ledger Z59. {}", "detail ".repeat(510));
     seed_history(&db, bot, &[(&tail, None)]);
     let mut stream = ReplyStream::new(daemon.send(&client, bot, "Continue the ledger").await);
     let (_observer, chat) = observation_and_chat(&mut provider).await;

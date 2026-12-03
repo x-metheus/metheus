@@ -97,9 +97,14 @@ function command(args: string[], env = process.env) {
   assert.equal(child.exitCode, 0, child.stderr.toString());
   return child.stdout.toString();
 }
-async function request(origin: string, route: string, token?: string, body?: object, method = body ? "POST" : "GET") {
+type DeviceAuthorization = { token: string; protocolVersion: number };
+
+async function request(origin: string, route: string, authorization?: string | DeviceAuthorization, body?: object, method = body ? "POST" : "GET") {
   const headers = new Headers();
-  if (token) headers.set("Authorization", `Bearer ${token}`);
+  if (authorization) {
+    headers.set("Authorization", `Bearer ${typeof authorization === "string" ? authorization : authorization.token}`);
+    if (typeof authorization !== "string") headers.set("x-metheus-protocol-version", String(authorization.protocolVersion));
+  }
   if (body) headers.set("Content-Type", "application/json");
   const response = await fetch(`${origin}${route}`, { method, headers, ...(body && { body: JSON.stringify(body) }), signal: AbortSignal.timeout(30_000) });
   assert.ok(response.ok, `${method} ${route}: ${response.status}`);
@@ -242,6 +247,7 @@ try {
   const health = await ready(origin);
   const instanceId = readFileSync(instanceIdPath, "utf8").trim();
   assert.equal(health.instanceId, instanceId);
+  assert.ok(Number.isInteger(health.protocolVersion) && health.protocolVersion > 0, "Agent Daemon declares a protocol version");
   const operator = readFileSync(tokenPath, "utf8").trim();
   writeFileSync(path.join(daemonHome, "workspace/sample.txt"), readMarker);
   await recallReady(origin, operator);
@@ -253,8 +259,9 @@ try {
   const { code } = await (await request(origin, "/api/pairing/codes", operator, { name: "Release smoke" })).json();
   const { token } = await (await request(origin, "/api/pairing/exchange", undefined, { code })).json();
   assert.ok(token);
-  const { id } = await (await request(origin, "/bots", token, { name: "Standalone fixture" })).json();
-  const turn = async (text: string, attachments?: object[]) => (await request(origin, `/bots/${id}/messages`, token, { text, attachments })).text();
+  const device = { token, protocolVersion: health.protocolVersion };
+  const { id } = await (await request(origin, "/bots", device, { name: "Standalone fixture" })).json();
+  const turn = async (text: string, attachments?: object[]) => (await request(origin, `/bots/${id}/messages`, device, { text, attachments })).text();
   assert.match(await turn(marker), /event: committed/);
   assert.match(await turn("Read the attachment", [{ type: "inline", name: "sample.txt", mediaType: "text/plain", content: readMarker }]), /event: committed/);
   const rules = { alwaysAsk: [], allowWithoutAsking: [] };
@@ -263,7 +270,7 @@ try {
   assert.match(await turn("Read the host fixture"), /The host file contains cobalt/);
   await request(origin, "/settings/bot-permissions", operator, { ...rules, mode: "automatic_review" }, "PUT");
   assert.match(await turn("Recall QN-731"), /Recalled cobalt from QN-731/);
-  const history = await (await request(origin, `/bots/${id}`, token)).json();
+  const history = await (await request(origin, `/bots/${id}`, device)).json();
   assert.equal(history.messages[0].text, marker);
   pass("Standalone archive launches, pairs, configures a provider, persists Conversation and attachments, runs a host tool, and recalls offline");
 

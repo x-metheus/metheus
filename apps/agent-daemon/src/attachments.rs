@@ -9,13 +9,13 @@ use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageRead
 use rig_core::catalog::ModelSpec;
 use rig_core::message::{ImageMediaType, UserContent};
 use rig_ecs::inbox::Attachment as RigAttachment;
-use rusqlite::{Connection, OptionalExtension, Row, Rows, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub(crate) const MAX_ATTACHMENTS: usize = 8;
 const MAX_TEXT_BYTES: usize = 64 * 1024;
-const MAX_IMAGE_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_IMAGE_BYTES: usize = 1024 * 1024;
 const MAX_IMAGE_DIMENSION: u32 = 2048;
 
 #[derive(Deserialize)]
@@ -108,6 +108,22 @@ pub(crate) struct Warning {
 }
 
 impl Stored {
+    /// Validate and prepare the bytes of a Workspace image for reply settlement.
+    pub(crate) fn reply_image(name: &str, bytes: Vec<u8>) -> Option<Self> {
+        let format = image::guess_format(&bytes).ok()?;
+        let media_type = format.to_mime_type();
+        image_type(media_type)?;
+        valid_image(format, &bytes).then(|| Self {
+            metadata: Metadata {
+                id: Uuid::new_v4(),
+                name: name.to_owned(),
+                media_type: media_type.to_owned(),
+                available: true,
+            },
+            content: Some(bytes),
+        })
+    }
+
     pub(crate) fn into_part(self, model: &ModelSpec) -> Result<RigAttachment, Warning> {
         let Metadata {
             id,
@@ -158,7 +174,8 @@ impl Stored {
 pub(crate) fn insert(db: &Connection, attachment: &Stored) -> rusqlite::Result<()> {
     let metadata = &attachment.metadata;
     db.execute(
-        "INSERT INTO attachments (id, name, media_type, content) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO attachments (id, name, media_type, content) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(id) DO NOTHING",
         params![
             metadata.id.as_bytes(),
             metadata.name,
@@ -212,39 +229,35 @@ fn stored(row: &Row<'_>) -> rusqlite::Result<Stored> {
     })
 }
 
-pub(crate) fn visit_conversation(
+/// Visit committed attachment metadata in message and attachment order.
+pub(crate) fn visit_metadata(
     db: &Connection,
-    bot: Uuid,
-    visit: impl FnMut(i64, Metadata),
-) -> rusqlite::Result<()> {
-    let mut statement = db.prepare_cached(
-        "SELECT a.id, a.name, a.media_type, a.content IS NOT NULL, ma.message_id
-         FROM messages m JOIN message_attachments ma ON ma.message_id = m.id
-         JOIN attachments a ON a.id = ma.attachment_id
-         WHERE m.bot_id = ?1 ORDER BY ma.message_id, ma.position",
-    )?;
-    visit_metadata(statement.query([bot.as_bytes()])?, visit)
-}
-
-/// Read attachment metadata for a committed page without loading attachment contents.
-pub(crate) fn visit_message_range(
-    db: &Connection,
-    after: i64,
+    bot: Option<Uuid>,
+    first: i64,
     through: i64,
-    visit: impl FnMut(i64, Metadata),
-) -> rusqlite::Result<()> {
-    let mut statement = db.prepare_cached(
-        "SELECT a.id, a.name, a.media_type, a.content IS NOT NULL, ma.message_id
-         FROM message_attachments ma JOIN attachments a ON a.id = ma.attachment_id
-         WHERE ma.message_id > ?1 AND ma.message_id <= ?2 ORDER BY ma.message_id, ma.position",
-    )?;
-    visit_metadata(statement.query(params![after, through])?, visit)
-}
-
-fn visit_metadata(
-    mut rows: Rows<'_>,
     mut visit: impl FnMut(i64, Metadata),
 ) -> rusqlite::Result<()> {
+    let mut statement;
+    let mut rows = match bot.as_ref() {
+        Some(bot) => {
+            statement = db.prepare_cached(
+                "SELECT a.id, a.name, a.media_type, a.content IS NOT NULL, ma.message_id
+                 FROM messages m JOIN message_attachments ma ON ma.message_id = m.id
+                 JOIN attachments a ON a.id = ma.attachment_id
+                 WHERE ma.message_id BETWEEN ?1 AND ?2 AND m.bot_id = ?3
+                 ORDER BY ma.message_id, ma.position",
+            )?;
+            statement.query(params![first, through, bot.as_bytes()])?
+        }
+        None => {
+            statement = db.prepare_cached(
+                "SELECT a.id, a.name, a.media_type, a.content IS NOT NULL, ma.message_id
+                 FROM message_attachments ma JOIN attachments a ON a.id = ma.attachment_id
+                 WHERE ma.message_id BETWEEN ?1 AND ?2 ORDER BY ma.message_id, ma.position",
+            )?;
+            statement.query(params![first, through])?
+        }
+    };
     while let Some(row) = rows.next()? {
         visit(row.get(4)?, metadata(row)?);
     }
@@ -282,13 +295,16 @@ fn validated_content(media_type: &str, content: String) -> Option<Vec<u8>> {
         return None;
     }
     let bytes = STANDARD.decode(content).ok()?;
-    if bytes.len() > MAX_IMAGE_BYTES || image::guess_format(&bytes).ok()? != format {
+    if image::guess_format(&bytes).ok()? != format {
         return None;
     }
     valid_image(format, &bytes).then_some(bytes)
 }
 
 fn valid_image(format: ImageFormat, bytes: &[u8]) -> bool {
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return false;
+    }
     let input = Cursor::new(bytes);
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_IMAGE_DIMENSION);

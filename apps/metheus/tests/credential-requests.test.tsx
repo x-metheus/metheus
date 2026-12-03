@@ -63,7 +63,10 @@ test("a terminal credential event closes the native card and later pending repla
 test.each(["vault", "ephemeral"] as const)("%s capture clears fields before sending them only to the paired daemon", async (persistence) => {
   const daemon = "https://daemon.example";
   const prior = globalThis.__METHEUS_SHELL__;
-  globalThis.__METHEUS_SHELL__ = { service: { baseUrl: () => daemon, deviceToken: () => "fixture-pairing" } } as Shell;
+  globalThis.__METHEUS_SHELL__ = {
+    protocol: { version: 1, header: "x-metheus-protocol-version" },
+    service: { baseUrl: () => daemon, deviceToken: () => "fixture-pairing" },
+  } as Shell;
   const inputs = [{ name: "username", value: "analyst" }, { name: "password", value: "fixture-password" }];
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(null, { status: 202 }));
   try {
@@ -76,6 +79,7 @@ test.each(["vault", "ephemeral"] as const)("%s capture clears fields before send
     expect(url).toBe(`${daemon}/bots/fixture-bot/credential-requests/request-1`);
     expect(options).toMatchObject({ method: "POST", redirect: "error", cache: "no-store" });
     expect(new Headers(options?.headers).get("Authorization")).toBe("Bearer fixture-pairing");
+    expect(new Headers(options?.headers).get("x-metheus-protocol-version")).toBe("1");
     expect(JSON.parse(String(options?.body))).toEqual({
       decision: "save", persistence, name: "Reports", allowedHosts: ["api.example.test"],
       fields: { username: "analyst", password: "fixture-password" },

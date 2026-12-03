@@ -1,0 +1,67 @@
+[
+  {
+    "name": "display summary",
+    "card": {
+      "summary": "Build summary",
+      "data": { "build/count": 42, "source": { "path": "report~draft" } },
+      "components": [
+        { "id": "root", "component": "Card", "properties": { "child": "body" } },
+        { "id": "body", "component": "Column", "properties": { "children": ["title", "divider", "row"] } },
+        { "id": "title", "component": "Text", "properties": { "text": { "@call": "formatString", "args": { "value": "${'**Build results**'} ![Preview chart](https://example.com/chart.png)" } } } },
+        { "id": "divider", "component": "Divider", "properties": {} },
+        { "id": "row", "component": "Row", "properties": { "children": ["count", "status"], "align": "center" } },
+        { "id": "count", "component": "Metric", "properties": { "label": "Checks", "value": { "@call": "formatNumber", "args": { "value": { "@path": "/build~1count" }, "decimals": 0, "grouping": { "@call": "required", "args": { "value": { "path": "report~draft" } } } } } } },
+        { "id": "status", "component": "Badge", "properties": { "label": "Passing", "variant": "secondary" } }
+      ]
+    }
+  },
+  {
+    "name": "missing root",
+    "error": "root",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "other", "component": "Divider", "properties": {} }] }
+  },
+  {
+    "name": "cycle",
+    "error": "cycle",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Card", "properties": { "child": "other" } }, { "id": "other", "component": "Row", "properties": { "children": ["root"] } }] }
+  },
+  {
+    "name": "dangling child",
+    "error": "missing",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Card", "properties": { "child": "missing" } }] }
+  },
+  {
+    "name": "orphan",
+    "error": "orphan",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Divider", "properties": {} }, { "id": "orphan", "component": "Divider", "properties": {} }] }
+  },
+  {
+    "name": "unknown component",
+    "error": "Unknown",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Unknown", "properties": {} }] }
+  },
+  {
+    "name": "invalid property",
+    "error": "axis",
+    "card": { "summary": "Invalid", "data": {}, "components": [
+      { "id": "root", "component": "Column", "properties": { "children": ["divider", "badge"] } },
+      { "id": "divider", "component": "Divider", "properties": { "axis": "diagonal" } },
+      { "id": "badge", "component": "Badge", "properties": { "label": "Status", "variant": "unknown" } }
+    ] }
+  },
+  {
+    "name": "invalid pointer",
+    "error": "pointer",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Text", "properties": { "text": { "@path": "/invalid~2" } } }] }
+  },
+  {
+    "name": "unsupported function",
+    "error": "openUrl",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Text", "properties": { "text": { "@call": "openUrl", "args": { "url": "https://example.com" } } } }] }
+  },
+  {
+    "name": "unsupported interpolation",
+    "error": "missingFormatter",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Text", "properties": { "text": { "@call": "formatString", "args": { "value": "This is ${missingFormatter()}" } } } }] }
+  }
+]

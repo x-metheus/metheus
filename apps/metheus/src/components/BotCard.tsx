@@ -1,0 +1,172 @@
+import { useMemo } from "react";
+import { A2uiSurface, createComponentImplementation } from "@a2ui/react";
+import { Catalog, ExpressionParser, MessageProcessor, isValidUax31Identifier } from "@a2ui/web_core";
+import { BASIC_FUNCTIONS } from "@a2ui/web_core/catalogs/basic/v1";
+import { CreateSurfaceMessageSchema, UpdateComponentsMessageSchema, UpdateDataModelMessageSchema } from "@a2ui/web_core/v1_0";
+import { cn } from "cn";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent } from "@/components/ui/card";
+import { Separator } from "@/components/ui/separator";
+import definition from "../../../agent-daemon/src/agent/bot-card-v1.json";
+import type { DisplayBotCard } from "../lib/agentDaemon.ts";
+import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
+
+const schema = Catalog.fromJson({ ...definition, functions: {} });
+
+function component(name: keyof typeof definition.components) {
+  const api = schema.components.get(name);
+  if (!api) throw new Error(`Missing Bot Card component schema for ${name}`);
+  return api;
+}
+
+const justify = {
+  start: "justify-start", center: "justify-center", end: "justify-end", stretch: "justify-stretch",
+  spaceBetween: "justify-between", spaceAround: "justify-around", spaceEvenly: "justify-evenly",
+};
+const align = { start: "items-start", center: "items-center", end: "items-end", stretch: "items-stretch" };
+
+function layout(name: "Row" | "Column") {
+  return createComponentImplementation(component(name), ({ props, buildChild, context }) => {
+    const { children, align: cross, justify: main } = props as {
+      children?: string[]; align?: keyof typeof align; justify?: keyof typeof justify;
+    };
+    return <div className={cn("flex min-w-0 gap-3", name === "Row" ? "flex-row flex-wrap" : "flex-col",
+      align[cross ?? "stretch"], justify[main ?? "start"])}>
+      {children?.map((id, index) => {
+        const childId = context.componentModel.properties.children[index];
+        const weight = context.dataContext.surface?.componentsModel.get(childId)?.properties.weight;
+        return <div key={index} className="flex min-w-0 flex-col" style={{ flexGrow: weight ?? (main === "stretch" ? 1 : undefined) }}>
+          {buildChild(id)}
+        </div>;
+      })}
+    </div>;
+  });
+}
+
+const catalog = schema.withEntries([
+  createComponentImplementation(component("Text"), ({ props }) => <div className={
+    props.variant === "caption" ? "text-xs text-muted-foreground" : undefined
+  }><AssistantMarkdown text={typeof props.text === "string" ? props.text : ""} /></div>),
+  layout("Row"),
+  layout("Column"),
+  createComponentImplementation(component("Card"), ({ props, buildChild }) =>
+    <Card size="sm"><CardContent>{buildChild(props.child)}</CardContent></Card>),
+  createComponentImplementation(component("Divider"), ({ props }) => {
+    const vertical = props.axis === "vertical";
+    return <Separator className={vertical ? "min-h-5" : undefined} orientation={vertical ? "vertical" : "horizontal"} />;
+  }),
+  createComponentImplementation(component("Badge"), ({ props }) =>
+    <Badge variant={props.variant}>{typeof props.label === "string" ? props.label : ""}</Badge>),
+  createComponentImplementation(component("Metric"), ({ props }) => <dl className="flex min-w-0 flex-col gap-1">
+    <dt className="text-xs text-muted-foreground">{typeof props.label === "string" ? props.label : ""}</dt>
+    <dd className="text-lg font-semibold tabular-nums">{["string", "number"].includes(typeof props.value) ? props.value : ""}</dd>
+  </dl>),
+], BASIC_FUNCTIONS.filter(fn => Object.hasOwn(definition.functions, fn.name)));
+
+const pointer = /^(?:\/(?:[^~/]|~[01])*)*$/;
+const forbiddenSegment = /^(?:__proto__|constructor|prototype)$/;
+
+function validDirectives(value: unknown, data: Record<string, unknown>, depth = 0): boolean {
+  if (depth > 47) return false;
+  if (Array.isArray(value)) return value.every(child => validDirectives(child, data, depth + 1));
+  if (!value || typeof value !== "object") return true;
+  const fields = Object.entries(value);
+  if ("@path" in value) {
+    const path = value["@path"];
+    return fields.length === 1 && typeof path === "string" && pointer.test(path)
+      && path.split("/").every(segment => !forbiddenSegment.test(segment));
+  }
+  if ("@call" in value) {
+    if (fields.length !== 2 || typeof value["@call"] !== "string" || !Object.hasOwn(definition.functions, value["@call"])
+      || !("args" in value) || !value.args || typeof value.args !== "object" || Array.isArray(value.args)
+      || !validDirectives(value.args, data, depth + 1)) return false;
+    return value["@call"] !== "formatString" || ("value" in value.args && validFormatString(value.args.value, data));
+  }
+  return fields.every(([key, child]) => (!key.startsWith("@") || key.startsWith("@@")) && validDirectives(child, data, depth + 1));
+}
+
+function validFormatString(template: unknown, data: Record<string, unknown>): boolean {
+  if (template && typeof template === "object" && "@path" in template && typeof template["@path"] === "string") {
+    if (template["@path"].length < 2) return false;
+    template = template["@path"].slice(1).split("/").reduce<unknown>((parent, token) => {
+      const key = token.replaceAll("~1", "/").replaceAll("~0", "~");
+      return parent && typeof parent === "object" && Object.hasOwn(parent, key)
+        ? (parent as Record<string, unknown>)[key] : undefined;
+    }, data);
+  }
+  if (typeof template !== "string") return false;
+  try {
+    return new ExpressionParser().parse(template).every(function supported(part: unknown): boolean {
+      if (!part || typeof part !== "object") return true;
+      if ("path" in part) return typeof part.path === "string" && !part.path.split("/").some(segment => forbiddenSegment.test(segment));
+      return "call" in part && typeof part.call === "string" && part.call !== "formatString"
+        && Object.hasOwn(definition.functions, part.call) && "args" in part && !!part.args
+        && typeof part.args === "object" && Object.values(part.args).every(supported);
+    });
+  } catch {
+    return false;
+  }
+}
+
+function withinDataDepth(value: unknown, remaining: number): boolean {
+  if (!value || typeof value !== "object") return true;
+  return remaining > 0 && Object.values(value).every(child => withinDataDepth(child, remaining - 1));
+}
+
+function cardSurface(card: DisplayBotCard) {
+  if (card.catalogVersion !== definition.catalogVersion || card.messages.length !== 3) return;
+  const create = CreateSurfaceMessageSchema.safeParse(card.messages[0]);
+  const update = UpdateComponentsMessageSchema.safeParse(card.messages[1]);
+  const data = UpdateDataModelMessageSchema.safeParse(card.messages[2]);
+  if (!create.success || !update.success || !data.success) return;
+  const { surfaceId, catalogId, ...options } = create.data.createSurface;
+  const { components } = update.data.updateComponents;
+  const { path, value } = data.data.updateDataModel;
+  if (surfaceId !== card.id || catalogId !== catalog.id || Object.keys(options).length
+    || update.data.updateComponents.surfaceId !== surfaceId || data.data.updateDataModel.surfaceId !== surfaceId
+    || path !== "/" || !value || typeof value !== "object" || Array.isArray(value) || !withinDataDepth(value, 8)
+    || components.length > 200) return;
+  const dataModel = value as Record<string, unknown>;
+
+  const graph = new Map<string, string[]>();
+  for (const { id, component, ...props } of components) {
+    if (!isValidUax31Identifier(id) || graph.has(id) || !validDirectives(props, dataModel)
+      || !schema.components.get(component)?.schema.safeParse(props).success) return;
+    if ((component === "Row" || component === "Column") && !Array.isArray(props.children)) return;
+    graph.set(id, props.children ?? (props.child === undefined ? [] : [props.child]));
+  }
+  if (!graph.has("root")) return;
+  // This catalog checks v1.0 directives explicitly. The processor's legacy path scan
+  // also treats ordinary fields named path as bindings, including inside literal arguments.
+  const processor = new MessageProcessor([catalog]);
+  if (processor.processMessagesWithErrors(card.messages).length) return;
+  const surface = processor.model.surfacesMap.get(surfaceId);
+  if (!surface || surface.componentsModel.validateReferences({ maxDepth: 49 }).length) return;
+
+  // Count rendered instances, including a component reached through multiple parents.
+  const sizes = new Map<string, { height: number; instances: number }>();
+  function size(id: string): { height: number; instances: number } {
+    const cached = sizes.get(id);
+    if (cached) return cached;
+    const subtree = { height: 1, instances: 1 };
+    for (const child of graph.get(id) ?? []) {
+      const next = size(child);
+      subtree.height = Math.max(subtree.height, next.height + 1);
+      subtree.instances += next.instances;
+      if (subtree.instances > 2_000) break;
+    }
+    sizes.set(id, subtree);
+    return subtree;
+  }
+  const root = size("root");
+  if (root.height > 50 || root.instances > 2_000) return;
+  return surface;
+}
+
+export function BotCard({ card }: { card: DisplayBotCard }) {
+  const surface = useMemo(() => cardSurface(card), [card]);
+  if (!surface) return null;
+  return <section aria-label={card.summary} className="w-full max-w-full min-w-0">
+    <A2uiSurface surface={surface} />
+  </section>;
+}

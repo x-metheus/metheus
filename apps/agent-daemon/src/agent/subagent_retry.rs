@@ -17,12 +17,13 @@ use super::conversation::{BotAgent, ConversationTools};
 use super::execution_permissions::{ExecutionScope, ExecutionScopes, PermissionMode};
 use super::http_request::{self, scheduled_credential_failure};
 use super::memory::LiveSources;
+use super::reply_images::{self, StagedImages};
 use super::scheduled_tasks::{self, FINDINGS_PROMPT, ScheduledRun, discard_report};
 use super::tool_progress::owning_bot;
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
 use crate::desktop_tools::DESKTOP_SHELL;
 use crate::store::scheduled_tasks::{INVALID_FINDINGS, Published, Report as ScheduledReport};
-use crate::store::{SubagentFailure, SubagentInput, ToolProgress, ToolStatus};
+use crate::store::{Reply, ReplyParts, SubagentFailure, SubagentInput, ToolProgress, ToolStatus};
 
 #[derive(Resource)]
 struct Writer(mpsc::UnboundedSender<ConversationCommand>);
@@ -83,7 +84,15 @@ pub(super) fn spawn(world: &mut World, root: Entity, input: SubagentInput, event
 }
 
 impl Work {
-    pub(super) fn failure(&self, conversation: &Conversation) -> Option<SubagentFailure> {
+    pub(super) fn is_retry(&self) -> bool {
+        self.attempt.is_some()
+    }
+
+    pub(super) fn failure(
+        &self,
+        conversation: &Conversation,
+        parts: &ReplyParts,
+    ) -> Option<SubagentFailure> {
         let (_, turn) = conversation.turns().next_back()?;
         let end = turn.end?;
         let reason = match end {
@@ -99,11 +108,12 @@ impl Work {
                     _ => "Rig could not complete the Subagent's work.".to_owned(),
                 }),
             TurnEnd::Answered { answer }
-                if answer
-                    .and_then(|id| conversation.index_of(id))
-                    .and_then(|at| conversation.messages().get(at))
-                    .and_then(|message| message.final_answer())
-                    .is_none() =>
+                if parts.attachments.is_empty()
+                    && answer
+                        .and_then(|id| conversation.index_of(id))
+                        .and_then(|at| conversation.messages().get(at))
+                        .and_then(|message| message.final_answer())
+                        .is_none() =>
             {
                 "The Subagent ended without a final message.".to_owned()
             }
@@ -240,7 +250,7 @@ fn on_tool_started(
         return;
     };
     let name = request.call.function.name.as_str();
-    if matches!(name, TASK | MESSAGE | WAIT)
+    if matches!(name, TASK | MESSAGE | WAIT | reply_images::NAME)
         || crate::host_tools::credential_attempt(name, &request.call.function.arguments)
             && work.get(agent).is_ok_and(|work| work.execution.is_some())
         || !tools.shared.contains(&name)
@@ -328,7 +338,7 @@ fn on_credential_failure(
                 writer.finish(
                     bot,
                     Some(attempt),
-                    text,
+                    text.into(),
                     Some(failure),
                     work.execution,
                     None,
@@ -410,7 +420,7 @@ fn on_spawn_settled(
         .finish(
             bot,
             Some(attempt.0.clone()),
-            text,
+            text.into(),
             Some(failure),
             scope.copied(),
             None,
@@ -424,7 +434,13 @@ fn on_spawn_settled(
 fn on_report(
     added: On<Add<Report>>,
     mut reports: Query<(&mut Incoming, &ForAgent)>,
-    mut agents: Query<(&AgentId, &SpawnedBy, &Conversation, &mut Work)>,
+    mut agents: Query<(
+        &AgentId,
+        &SpawnedBy,
+        &Conversation,
+        &mut Work,
+        Option<&mut StagedImages>,
+    )>,
     owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     writer: Res<Writer>,
     mut commands: Commands,
@@ -438,7 +454,7 @@ fn on_report(
     if super::scheduled_tasks::scheduled_id(sender).is_some() {
         return;
     }
-    let Some((_, _, conversation, mut work)) = agents
+    let Some((_, _, conversation, mut work, staged)) = agents
         .iter_mut()
         .find(|(id, parent, ..)| id.0 == sender && parent.parent() == recipient)
     else {
@@ -460,15 +476,20 @@ fn on_report(
     let execution = work.execution;
     let findings_retry =
         work.attempt.is_some() && execution.is_some_and(ExecutionScope::reports_new_findings);
-    let failure = work.failure(conversation).or_else(|| {
+    let reply = reply_images::report(conversation, staged, &incoming);
+    let failure = work.failure(conversation, &reply.parts).or_else(|| {
         (findings_retry
             && matches!(turn.end, Some(TurnEnd::Answered { .. }))
-            && ScheduledReport::findings(incoming.text()).is_none())
+            && !reply.is_image_only()
+            && ScheduledReport::parse_findings(&reply.text).is_none())
         .then(|| work.failed(INVALID_FINDINGS.to_owned()))
     });
-    if let Some(failure) = &failure {
+    let reply = if let Some(failure) = &failure {
         *incoming.text_mut() = format!("Failed: {}", failure.reason);
-    }
+        incoming.text().to_owned().into()
+    } else {
+        reply
+    };
     let mut attempt = work.attempt.take();
     if let Some(event) = &mut attempt
         && matches!(turn.end, Some(TurnEnd::Stopped { .. }))
@@ -492,7 +513,7 @@ fn on_report(
     match writer.finish(
         bot,
         attempt,
-        incoming.text().to_owned(),
+        reply,
         failure,
         execution,
         source,
@@ -521,7 +542,7 @@ impl Writer {
         &self,
         bot: Uuid,
         attempt: Option<ToolProgress>,
-        text: String,
+        answer: Reply,
         failure: Option<SubagentFailure>,
         execution: Option<ExecutionScope>,
         source: Option<crate::store::work::Report>,
@@ -531,7 +552,7 @@ impl Writer {
             .send(ConversationCommand::FinishSubagent {
                 bot,
                 attempt,
-                text,
+                answer,
                 failure: failure.map(Box::new),
                 execution,
                 source,

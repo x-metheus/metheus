@@ -4032,6 +4032,7 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tracing",
+ "unicode-ident",
  "url",
  "uuid",
  "zeroize",

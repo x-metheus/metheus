@@ -57,6 +57,7 @@ async fn ordinary_subagent_retry_uses_delivered_corrections_and_selects_one_fail
     let client = http_client();
     let mut provider = Provider::start().await;
     let (daemon, workspace) = start(directory.path(), &provider).await;
+    super::host_tools::write_pixel(&workspace.join("receipt.png"));
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut initial = ReplyStream::new(
@@ -71,7 +72,7 @@ async fn ordinary_subagent_retry_uses_delivered_corrections_and_selects_one_fail
             (
                 "receipt",
                 "task",
-                json!({"description": "Receipt", "prompt": BRIEF}),
+                json!({"description": "Receipt", "prompt": BRIEF, "tools": ["write", "attach_images"]}),
             ),
             (
                 "crates",
@@ -173,6 +174,17 @@ async fn ordinary_subagent_retry_uses_delivered_corrections_and_selects_one_fail
         "{brief}"
     );
     assert!(!brief.contains(OTHER), "{brief}");
+    assert!(super::scheduled_tasks::tool_definition(&attempted, "read").is_none());
+    assert!(super::scheduled_tasks::tool_definition(&attempted, "attach_images").is_none());
+    super::host_tools::tool(
+        attempted,
+        1,
+        "attach_images",
+        json!({"paths": ["receipt.png"]}),
+    )
+    .await;
+    let attempted = provider.next().await;
+    assert!(super::host_tools::latest_result(&attempted).contains("require Daemon-host reads"));
     answer(attempted, RESULT).await;
 
     let consumed = next_tool_event(&mut events).await;
@@ -180,8 +192,14 @@ async fn ordinary_subagent_retry_uses_delivered_corrections_and_selects_one_fail
     assert!(consumed.get("retry").is_none());
     let running = next_tool_event(&mut events).await;
     assert_eq!(running["retryOf"], receipt["id"]);
-    let completed = next_tool_event(&mut events).await;
-    assert_eq!(completed["id"], running["id"]);
+    let completed = loop {
+        let event = next_tool_event(&mut events).await;
+        if event["id"] == running["id"] {
+            break event;
+        }
+        assert_eq!(event["name"], "attach_images");
+        assert!(event["retry"].is_null());
+    };
     assert_eq!(completed["status"], "completed", "{completed}");
     assert!(
         transcript(&daemon.read(&client, id).await)

@@ -38,7 +38,7 @@ use crate::agent::autonomous_tasks;
 use crate::agent::conversation::UserMessageSource;
 use crate::agent::execution_permissions::ExecutionScope;
 use crate::agent::{AgentCommand, ReplySink, TurnRequest};
-use crate::attachments::{Input as AttachmentInput, MAX_ATTACHMENTS, Submission};
+use crate::attachments::{Input as AttachmentInput, MAX_ATTACHMENTS};
 use crate::desktop_tools::{DesktopSource, Desktops};
 use crate::duties;
 use crate::file_changes::{InitialSnapshot, Watches};
@@ -52,8 +52,8 @@ use crate::store::scheduled_tasks::{
 };
 use crate::store::work::{Report, Retry, Settlement};
 use crate::store::{
-    Admission, Bot, BotUpdate, Conversation, History, Store, SubagentFailure, ToolConfirmation,
-    ToolInput, ToolProgress,
+    Admission, Bot, BotUpdate, CardRejection, CardSubmission, Conversation, History, Message,
+    MessageInput, Reply, Store, SubagentFailure, ToolConfirmation, ToolInput, ToolProgress,
 };
 
 use pairing::{Access, PairedDevice, Pairing};
@@ -84,6 +84,7 @@ pub(crate) fn router(
             get(read_bot).patch(update_bot).delete(delete_bot),
         )
         .route("/bots/{bot}/messages", post(send_message))
+        .route("/bots/{bot}/card-responses", post(respond_to_card))
         .route("/bots/{bot}/work/{message}/retry", post(retry_work))
         .route("/bots/{bot}/tools/{call}/retry", post(retry_tool))
         .route("/bots/{bot}/approvals/{id}", post(approvals::respond))
@@ -359,7 +360,6 @@ async fn send_message(
         ));
     }
     let SendMessage { text, attachments } = input;
-    let desktop = device.map(|Extension(PairedDevice(id))| DesktopSource(id));
     let submissions = if attachments.is_empty() {
         Vec::new()
     } else {
@@ -373,22 +373,60 @@ async fn send_message(
         .map_err(|_| UNAVAILABLE)?
     };
     let (events, stream) = mpsc::channel(64);
+    admit_message(
+        &daemon,
+        bot,
+        device,
+        MessageInput::Text { text, submissions },
+        Some(ReplySink::new(events)),
+    )
+    .await?;
+    Ok(Sse::new(
+        ReceiverStream::new(stream).map(Ok::<_, Infallible>),
+    ))
+}
+
+async fn respond_to_card(
+    State(daemon): State<Daemon>,
+    Path(bot): Path<Uuid>,
+    device: Option<Extension<PairedDevice>>,
+    input: Result<Json<CardSubmission>, JsonRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    let Json(input) = input.map_err(|error| {
+        ApiError(
+            error.status(),
+            Problem::new(
+                "invalid_card_response",
+                "expected a request ID, card link, and selection",
+            ),
+        )
+    })?;
+    let receipt = admit_message(&daemon, bot, device, MessageInput::Card(input), None)
+        .await?
+        .ok_or(UNAVAILABLE)?;
+    Ok((StatusCode::ACCEPTED, Json(receipt)))
+}
+
+async fn admit_message(
+    daemon: &Daemon,
+    bot: Uuid,
+    device: Option<Extension<PairedDevice>>,
+    input: MessageInput,
+    stream: Option<ReplySink>,
+) -> Result<Option<Message>, ApiError> {
+    let desktop = device.map(|Extension(PairedDevice(id))| DesktopSource(id));
     let (accepted, admission) = oneshot::channel();
     daemon
         .conversations
         .send(ConversationCommand::Message {
             bot,
-            text,
-            submissions,
+            input,
             desktop,
-            stream: ReplySink::new(events),
+            stream,
             accepted,
         })
         .map_err(|_| UNAVAILABLE)?;
-    admission.await.map_err(|_| UNAVAILABLE)??;
-    Ok(Sse::new(
-        ReceiverStream::new(stream).map(Ok::<_, Infallible>),
-    ))
+    admission.await.map_err(|_| UNAVAILABLE)?
 }
 
 async fn retry_work(
@@ -478,7 +516,7 @@ pub(crate) enum ConversationCommand {
     FinishSubagent {
         bot: Uuid,
         attempt: Option<ToolProgress>,
-        text: String,
+        answer: Reply,
         failure: Option<Box<SubagentFailure>>,
         execution: Option<ExecutionScope>,
         source: Option<Report>,
@@ -521,11 +559,10 @@ pub(crate) enum ConversationCommand {
     },
     Message {
         bot: Uuid,
-        text: String,
-        submissions: Vec<Submission>,
+        input: MessageInput,
         desktop: Option<DesktopSource>,
-        stream: ReplySink,
-        accepted: oneshot::Sender<Result<(), ApiError>>,
+        stream: Option<ReplySink>,
+        accepted: oneshot::Sender<Result<Option<Message>, ApiError>>,
     },
     Tool {
         bot: Uuid,
@@ -547,7 +584,7 @@ pub(crate) enum ConversationCommand {
     },
     Settled {
         bot: Uuid,
-        answer: Option<String>,
+        answer: Option<Reply>,
         incomplete_context: Option<crate::agent::memory::IncompleteContext>,
         reply: Option<MessageId>,
         duties: Option<duties::Update>,
@@ -807,7 +844,7 @@ pub(crate) async fn run_conversations(
             ConversationCommand::FinishSubagent {
                 bot,
                 attempt,
-                text,
+                answer,
                 failure,
                 execution,
                 source,
@@ -817,7 +854,7 @@ pub(crate) async fn run_conversations(
                     .finish_subagent(
                         bot,
                         attempt,
-                        text,
+                        answer,
                         failure.map(|failure| *failure),
                         execution,
                         source,
@@ -916,8 +953,7 @@ pub(crate) async fn run_conversations(
             }
             ConversationCommand::Message {
                 bot,
-                text,
-                submissions,
+                input,
                 desktop,
                 stream,
                 accepted,
@@ -927,39 +963,60 @@ pub(crate) async fn run_conversations(
                 } else {
                     History::Restore
                 };
-                let admission = match store
-                    .accept_message(bot, text, submissions, desktop, history)
-                    .await
-                {
+                let admission = match store.accept_message(bot, input, desktop, history).await {
                     Ok(Admission::Accepted {
                         history,
                         message_id,
                         text,
+                        card_response,
                         attachments,
                         desktop,
                         model,
                     }) => {
                         recall.history_changed();
+                        let receipt = card_response.as_ref().map(|response| {
+                            Message::from_card_response(message_id, response.clone())
+                        });
                         turns
                             .send(AgentCommand::Message(TurnRequest {
                                 bot,
                                 history: history.map(|history| *history),
                                 message_id,
                                 text,
+                                card_response: card_response.map(Box::new),
                                 attachments,
                                 desktop,
                                 model,
-                                stream: Some(stream),
+                                stream,
                             }))
                             .map_err(|_| UNAVAILABLE)
                             .map(|()| {
                                 live.insert(bot);
                                 wake.wake();
+                                receipt
                             })
                     }
                     Ok(Admission::BotNotFound) => Err(BOT_NOT_FOUND),
                     Ok(Admission::AttachmentNotFound) => Err(ATTACHMENT_NOT_FOUND),
                     Ok(Admission::Unconfigured) => Err(UNCONFIGURED),
+                    Ok(Admission::CardReplay(receipt)) => Ok(Some(receipt)),
+                    Ok(Admission::CardRejected(reason)) => Err(match reason {
+                        CardRejection::NotFound => ApiError(
+                            StatusCode::NOT_FOUND,
+                            Problem::new("card_not_found", "The Bot Question could not be found."),
+                        ),
+                        CardRejection::Closed => ApiError(
+                            StatusCode::CONFLICT,
+                            Problem::new("card_closed", "This Bot Question is already closed."),
+                        ),
+                        CardRejection::InvalidSelection => ApiError(
+                            StatusCode::BAD_REQUEST,
+                            Problem::new(
+                                "invalid_card_selection",
+                                "Select an option from this Bot Question.",
+                            ),
+                        ),
+                    }),
                     Err(error) => Err(store_error(error)),
                 };
                 let _ = accepted.send(admission);
@@ -1064,12 +1121,12 @@ pub(crate) async fn run_conversations(
                 streams,
             } => {
                 let terminal = match answer {
-                    Some(text) => {
+                    Some(answer) => {
                         let prompt = duties
                             .as_ref()
                             .map(|update| duties::system_prompt(Some(&update.duties)));
                         let authored_turn = !work.started.is_empty();
-                        match store.commit_reply(bot, text, duties, work).await {
+                        match store.commit_reply(bot, answer, duties, work).await {
                             Ok((record, message_id)) => {
                                 let _ = turns.send(AgentCommand::ReplyCommitted {
                                     bot,

@@ -9,17 +9,20 @@ use rig_harness::prelude::*;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
+use super::bot_questions::QuestionTurn;
 use super::execution_permissions::ExecutionScopes;
 use super::memory::{IncompleteContext, LiveSources};
 use super::recovery::{DeliveredReports, Journal};
+use super::reply_images::StagedImages;
 use super::scheduled_tasks::{self, Alarm};
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
 use crate::attachments::Stored as StoredAttachment;
+use crate::cards::CardResponse;
 use crate::desktop_tools::{DESKTOP_SHELL, DesktopSource};
 use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
 use crate::store::{
-    Admission, History, RestoredConversation, SubagentRetry, ToolRetry,
+    Admission, History, Reply, ReplyParts, RestoredConversation, SubagentRetry, ToolRetry,
     scheduled_tasks::{Plan, Run, Stage, events::Event as TriggerEvent},
     work::Settlement,
 };
@@ -92,6 +95,7 @@ pub(crate) struct TurnRequest {
     pub(crate) history: Option<RestoredConversation>,
     pub(crate) message_id: i64,
     pub(crate) text: String,
+    pub(crate) card_response: Option<Box<CardResponse>>,
     pub(crate) attachments: Vec<StoredAttachment>,
     pub(crate) desktop: Option<DesktopSource>,
     pub(crate) model: Connection,
@@ -129,13 +133,19 @@ pub(crate) struct UserMessageSource {
     pub(crate) message_id: i64,
 }
 
-/// The authored input's Rig Conversation entry in this model request.
+/// The latest input's Rig Conversation entry and whether it contains user-authored text.
 #[derive(Component, Clone, Copy)]
-pub(crate) struct ModelUserInput(pub(crate) MessageId);
+pub(crate) struct ModelUserInput {
+    entry: MessageId,
+    authored: bool,
+}
 
 impl ModelUserInput {
     pub(crate) fn text(self, history: &rig_core::conversation::Conversation) -> Option<&str> {
-        let message = history.messages().get(history.index_of(self.0)?)?;
+        if !self.authored {
+            return None;
+        }
+        let message = history.messages().get(history.index_of(self.entry)?)?;
         let Message::User { content } = &**message else {
             return None;
         };
@@ -153,10 +163,14 @@ pub(crate) struct ConversationTools {
     pub(crate) root_only: Vec<&'static str>,
 }
 
+#[derive(Component)]
+struct CardResponseInput;
+
 struct DeliveredUser {
     id: MessageId,
     source: UserMessageSource,
     original: Entry,
+    authored: bool,
     had_attachments: bool,
     desktop: Option<DesktopSource>,
 }
@@ -349,6 +363,7 @@ fn deliver(world: &mut World) {
                             history,
                             message_id,
                             text,
+                            card_response,
                             attachments,
                             desktop,
                             model,
@@ -357,6 +372,7 @@ fn deliver(world: &mut World) {
                             history: history.map(|history| *history),
                             message_id,
                             text,
+                            card_response: card_response.map(Box::new),
                             attachments,
                             desktop,
                             model,
@@ -442,12 +458,17 @@ fn deliver(world: &mut World) {
                 history,
                 message_id,
                 text,
+                card_response,
                 attachments,
                 desktop,
                 model,
                 stream,
             } = request;
             let agent = conversations.root(world, bot, history, model, &mut first);
+            let response_input = card_response.is_some();
+            let text = card_response.map_or(text, |response| {
+                serde_json::to_string(&response).expect("serialize Card Response")
+            });
             let mut incoming = Incoming::new(text, DeliveryMode::Steer).literal();
             let connection = world
                 .get::<Connection>(agent)
@@ -471,6 +492,9 @@ fn deliver(world: &mut World) {
                 ForAgent(agent),
                 UserMessageSource { bot, message_id },
             ));
+            if response_input {
+                delivery.insert(CardResponseInput);
+            }
             if let Some(desktop) = desktop {
                 delivery.insert(desktop);
             }
@@ -669,6 +693,7 @@ fn on_delivery(
     commands.queue(move |world: &mut World| {
         let stream = world.entity_mut(entity).take::<ReplySink>();
         let desktop = world.get::<DesktopSource>(entity).copied();
+        let authored = world.get::<CardResponseInput>(entity).is_none();
         if let Some(mut observation) = world.get_mut::<LiveSources>(agent) {
             observation.committed(entry, source.message_id);
         }
@@ -699,6 +724,7 @@ fn on_delivery(
             id: entry,
             source,
             original,
+            authored,
             had_attachments,
             desktop,
         });
@@ -726,7 +752,13 @@ fn on_model_request(
             .iter()
             .rev()
             .find(|delivered| history.index_of(delivered.id).is_some())
-            .map(|delivered| (delivered.id, delivered.source, delivered.desktop))
+            .map(|delivered| {
+                let input = ModelUserInput {
+                    entry: delivered.id,
+                    authored: delivered.authored,
+                };
+                (effect.id(), delivered.source, input, delivered.desktop)
+            })
     });
     let mut call = commands.entity(built.entity);
     if delivery.started < delivery.messages.len() {
@@ -743,8 +775,7 @@ fn on_model_request(
     call.insert(ModelDelivery {
         subscribers: delivery.streams.len(),
     });
-    delivery.source = source
-        .map(|(entry, source, desktop)| (effect.id(), source, ModelUserInput(entry), desktop));
+    delivery.source = source;
     if let Some((_, source, input, desktop)) = delivery.source {
         call.insert((source, input));
         if let Some(desktop) = desktop {
@@ -900,11 +931,35 @@ fn finish_turns(world: &mut World) {
                 None
             };
 
+            let images = match world.get::<Turn>(settled).map(|turn| turn.index) {
+                Some(turn) => world
+                    .get_mut::<StagedImages>(agent)
+                    .map_or_else(Default::default, |mut staged| staged.take(turn)),
+                None => Default::default(),
+            };
             let mut settled = world.entity_mut(settled);
+            let mut parts = settled.take::<ReplyParts>().unwrap_or_default();
+            parts.attachments = images.attachments;
+            let question = settled.take::<QuestionTurn>().and_then(|stage| stage.0);
             let answer = match settled.get::<TurnOutcome>() {
                 Some(TurnOutcome::Answered(Message::Assistant(message))) => {
-                    let text = message.text();
-                    (!text.trim().is_empty()).then_some(text)
+                    if message
+                        .stop
+                        .as_ref()
+                        .is_some_and(rig_core::message::StopReason::is_failure)
+                    {
+                        parts = ReplyParts::default();
+                    } else {
+                        parts.cards.extend(question);
+                    }
+                    let mut reply = Reply {
+                        text: message.text(),
+                        parts,
+                    };
+                    if reply.is_image_only() {
+                        reply.text.clear();
+                    }
+                    (!reply.is_empty()).then_some(reply)
                 }
                 _ => None,
             };

@@ -1,3 +1,4 @@
+use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
 
@@ -47,7 +48,13 @@ async fn web_search_settings_are_authenticated_atomic_and_durable() {
     }
     assert_eq!(get(&daemon, &client).await, environment);
     let paired = pair(&daemon, &client, "Web Search Settings").await;
-    let response = client.get(&url).bearer_auth(paired).send().await.unwrap();
+    let response = client
+        .get(&url)
+        .bearer_auth(paired)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(read(response, StatusCode::OK).await, environment);
 
     let status = put(

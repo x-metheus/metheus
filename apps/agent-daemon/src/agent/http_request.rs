@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 
 use self::template::{Prepared, Template};
 use self::transport::Destination;
-use super::conversation::{BotAgent, ConversationTools};
+use super::conversation::{BotAgent, ConversationTools, UserMessageSource};
 use super::credential_scopes::CredentialScopes;
 use super::execution_permissions::{ExecutionScopes, PermissionMode, READ_ONLY_REFUSAL};
 use super::host_approval::RetryBot;
@@ -175,6 +175,7 @@ fn request_called(
     called: On<ToolCalled<RequestArgs>>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     retries: Query<&RetryBot>,
+    (sources, agent_ids): (Query<&UserMessageSource>, Query<&AgentId>),
     (scopes, credential_scopes): (ExecutionScopes, CredentialScopes),
     journal: Res<Journal>,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
@@ -200,14 +201,37 @@ fn request_called(
     let store = journal.store.clone();
     let credential_scope = credential_scopes.for_call(called.call, called.agent);
     let args = called.args.clone();
+    let source = sources.get(called.call).ok().map(|source| source.message_id);
+    let delegated = if scope.is_none() && source.is_none() && !args.credentials.is_empty() {
+        let mut agent = called.agent;
+        loop {
+            let Ok((_, Some(parent))) = agents.get(agent) else {
+                break None;
+            };
+            let parent = parent.parent();
+            if agents.get(parent).is_ok_and(|(bot, _)| bot.is_some()) {
+                break agent_ids.get(agent).ok().map(|id| id.0.clone());
+            }
+            agent = parent;
+        }
+    } else {
+        None
+    };
     commands.entity(called.call).insert(answer(
         &runtime,
         &wake,
         async move {
+            let card_response = !args.credentials.is_empty()
+                && scope.is_none()
+                && store
+                    .requires_card_credential_approval(bot, source, delegated)
+                    .await
+                    .map_err(|_| Failure::Vault)?;
             execute(
                 &store,
                 bot,
                 scope.is_some(),
+                card_response,
                 credential_scope.as_ref(),
                 args,
             )
@@ -247,6 +271,7 @@ async fn execute(
     store: &Store,
     bot: Uuid,
     unattended: bool,
+    card_response: bool,
     scope: Option<&CredentialScope>,
     args: RequestArgs,
 ) -> Result<Value, Failure> {
@@ -268,9 +293,10 @@ async fn execute(
             })
             .collect(),
     );
-    if resolved
-        .values()
-        .any(|credential| credential.require_approval_on_use)
+    if card_response
+        || resolved
+            .values()
+            .any(|credential| credential.require_approval_on_use)
     {
         if unattended {
             return Err(Failure::Approval);
@@ -301,7 +327,12 @@ async fn execute(
             tool: REQUEST.into(),
             operation: method.to_string(),
             status: approvals::Status::Pending,
-            reason: "A Vault Credential requires approval for this request.".into(),
+            reason: if card_response {
+                "Credential use requested from a Card Response requires separate approval."
+            } else {
+                "A Vault Credential requires approval for this request."
+            }
+            .into(),
             credential_detail: Some(CredentialDetail {
                 credential_labels,
                 field_names,

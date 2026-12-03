@@ -7,13 +7,15 @@ export interface LocalAgentDaemon {
   baseUrl: string;
   autostart: boolean;
   paired: boolean;
-  ensure(initialize: boolean): Promise<{ attached: boolean } | null>;
+  ensure(initialize: boolean, retry?: true): Promise<{ attached: boolean; protocolVersion?: number } | null>;
   setAutostart(enabled: boolean): Promise<void>;
   pairingCode(): Promise<PairingRequest>;
   pair(baseUrl: string, code: string, localInstanceId?: string): Promise<void>;
 }
 
 export interface Shell {
+  readonly protocol: { readonly version: number; readonly header: string };
+  setDesktopToolsEnabled(enabled: boolean): Promise<void>;
   readonly agentDaemon: LocalAgentDaemon;
   readonly service: {
     baseUrl(): string;
@@ -22,7 +24,7 @@ export interface Shell {
     certificateUntrusted(origin: string): Promise<boolean>;
     pair?(baseUrl: string, code: string): Promise<void>;
     store(baseUrl: string, token: string): Promise<void>;
-    clear(): Promise<void>;
+    clear(revoked?: boolean): Promise<void>;
   };
   readonly pairing: { onRequest(listener: (request: PairingRequest) => void): () => void };
   readonly browser: { open(url: string): Promise<void> };
@@ -35,7 +37,10 @@ export interface Shell {
     show(notification: DeviceNotification): Promise<void>;
     onOpen(listener: (target: { bot: string; requestId: string | null; toolId: string | null }) => void): () => void;
   };
-  readonly attachments: { save(url: string, filename: string): Promise<string> };
+  readonly attachments: {
+    save(url: string, filename: string): Promise<string>;
+    saveRemoteImage(url: string, name: string): Promise<string>;
+  };
   readonly updates: {
     check(): Promise<UpdateStatus>;
     download(): Promise<void>;

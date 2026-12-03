@@ -6,7 +6,9 @@ export const serviceFetch = (async (input: string | URL | Request, options?: Req
   catch (error) {
     const url = new URL(input instanceof Request ? input.url : String(input));
     const method = options?.method ?? (input instanceof Request ? input.method : "GET");
-    if (url.protocol === "https:" && url.pathname === "/api/pairing/exchange" && method === "POST"
+    const isConnectionProbe = (url.pathname === "/health" && method === "GET")
+      || (url.pathname === "/api/pairing/exchange" && method === "POST");
+    if (url.protocol === "https:" && isConnectionProbe && !options?.signal?.aborted
       && await getShell().service.certificateUntrusted(url.origin).catch(() => false)) {
       const certificateError = new Error("The Service TLS certificate is not trusted. Install a trusted certificate for the Service.");
       certificateError.name = "TlsCertificateError";

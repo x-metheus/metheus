@@ -1,11 +1,51 @@
 import { AttachmentSelectionError, maxMessageBytes, prepareAttachment, type AgentAttachment, type DraftAttachment } from "./agentAttachments.ts";
 import type { CredentialRequest, CredentialResolution } from "./credentialRequests.ts";
+import {
+  isProtocolVersion, nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, protocolMismatchCode,
+  reportProtocolMismatch,
+} from "./daemonProtocol.ts";
 import { deviceRevoked } from "./pairing.ts";
 import { getShell } from "./shell.ts";
 
 export interface AgentBot { id: string; name: string; duties: string | null; allowAutonomousTaskCreation: boolean }
 export type BotUpdate = Partial<Pick<AgentBot, "name" | "allowAutonomousTaskCreation">>;
-export interface AgentMessage { id: number; role: "user" | "assistant"; text: string; attachments?: AgentAttachment[]; background?: true }
+export interface BotQuestion {
+  kind: "question";
+  id: string;
+  question: {
+    id: string;
+    prompt: string;
+    kind: "single";
+    required: boolean;
+    options: readonly { id: string; label: string }[];
+  };
+}
+export interface DisplayBotCard {
+  kind: "bot_card";
+  id: string;
+  summary: string;
+  catalogVersion: number;
+  messages: unknown[];
+}
+export type ReplyCard = BotQuestion | DisplayBotCard;
+export interface CardSelection {
+  card: { messageId: number; cardId: string };
+  selection: { questionId: string; optionId: string };
+}
+export interface CardResponseRequest extends CardSelection { requestId: string }
+export interface CardResponse extends CardSelection {
+  enteredValues: Record<string, never>;
+  botAuthored: { prompt: string; optionLabel: string };
+}
+export interface AgentMessage {
+  id: number;
+  role: "user" | "assistant";
+  text: string;
+  attachments?: AgentAttachment[];
+  background?: true;
+  cards?: ReplyCard[];
+  cardResponse?: CardResponse;
+}
 export interface AgentConversation { bot: AgentBot; messages: AgentMessage[] }
 export type ScheduleRecurrence =
   | { kind: "daily"; time: string }
@@ -167,19 +207,28 @@ export class DaemonError extends Error {
 }
 
 async function request(path: string, options: RequestInit = {}, daemon?: string): Promise<Response> {
-  const service = getShell().service;
+  const { service, protocol } = getShell();
   const baseUrl = service.baseUrl();
   if (daemon !== undefined && baseUrl !== daemon) throw new Error("The daemon connection changed. Reopen Settings.");
+  const mismatch = protocolMismatch(baseUrl);
+  if (mismatch) throw mismatch;
   const token = service.deviceToken();
   const headers = new Headers(options.headers);
-  if (token) headers.set("Authorization", `Bearer ${token}`);
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+    headers.set(protocol.header, String(protocol.version));
+  }
   if (options.body) headers.set("Content-Type", "application/json");
   const response = await fetch(`${baseUrl}${path}`, { ...options, headers, redirect: "error", cache: "no-store" });
   if (response.ok) return response;
   if (response.status === 401 && (daemon === undefined || (service.baseUrl() === baseUrl && service.deviceToken() === token))) {
     deviceRevoked();
   }
-  const problem: { code?: string; message?: string } | undefined = await response.json().catch(() => undefined);
+  const problem: { code?: string; message?: string; protocolVersion?: unknown } | undefined = await response.json().catch(() => undefined);
+  if (response.status === 409 && problem?.code === protocolMismatchCode && isProtocolVersion(problem.protocolVersion)
+    && !options.signal?.aborted && service.baseUrl() === baseUrl && service.deviceToken() === token) {
+    throw reportProtocolMismatch(baseUrl, problem.protocolVersion);
+  }
   throw new DaemonError(response.status, problem?.message ?? `Agent Daemon request failed (${response.status}).`, problem?.code);
 }
 
@@ -227,6 +276,8 @@ export const agentDaemon = {
     // The per-Bot feed already carries these replies and stays open across submissions.
     void response.body?.cancel().catch(() => undefined);
   },
+  respondToCard: (id: string, response: CardResponseRequest) =>
+    json<AgentMessage>(`${botPath(id)}/card-responses`, { method: "POST", body: JSON.stringify(response) }),
   scheduledTasks: (id: string, signal: AbortSignal) =>
     json<ScheduledTask[]>(`${botPath(id)}/scheduled-tasks`, { signal }),
   webhookSetup: (baseUrl: string, botId: string, taskId: string) =>
@@ -240,9 +291,20 @@ export const agentDaemon = {
     });
   },
   attachment: (botId: string, id: string, signal: AbortSignal) => request(attachmentPath(botId, id), { signal }),
-  saveAttachment(botId: string, id: string, filename: string) {
+  async saveAttachment(botId: string, id: string, filename: string) {
     const shell = getShell();
-    return shell.attachments.save(`${shell.service.baseUrl()}${attachmentPath(botId, id)}`, filename);
+    const baseUrl = shell.service.baseUrl();
+    const mismatch = protocolMismatch(baseUrl);
+    if (mismatch) throw mismatch;
+    const token = shell.service.deviceToken();
+    try {
+      return await shell.attachments.save(`${baseUrl}${attachmentPath(botId, id)}`, filename);
+    } catch (error) {
+      if (shell.service.baseUrl() === baseUrl && shell.service.deviceToken() === token) {
+        throw nativeProtocolMismatch(error, baseUrl) ?? error;
+      }
+      throw error;
+    }
   },
   async retry(id: string, messageId: number) { await request(`${botPath(id)}/work/${messageId}/retry`, { method: "POST" }); },
   async retryTool(id: string, call: string) {
@@ -348,9 +410,11 @@ export async function followConversation(
   connected: () => void,
   received: (frame: ConversationFrame) => void,
 ): Promise<void> {
+  const baseUrl = getShell().service.baseUrl();
+  await probeDaemonProtocol(baseUrl, { signal });
   const response = await request(`${botPath(botId)}/events`, {
     headers: { "Last-Event-ID": cursor }, signal,
-  });
+  }, baseUrl);
   await readConversationEvents(response, cursor, received, { connected });
 }
 
@@ -360,6 +424,7 @@ export async function followMessageHistory(
   signal: AbortSignal,
   received: (frame: MessageHistoryFrame) => void,
 ): Promise<void> {
+  await probeDaemonProtocol(baseUrl, { signal });
   const response = await request("/conversations/events", {
     headers: { "Last-Event-ID": cursor }, signal,
   }, baseUrl);

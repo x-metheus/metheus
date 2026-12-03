@@ -164,7 +164,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{ReplyOrigin, insert_reply};
+    use crate::store::{ReplyOrigin, settle_reply};
 
     #[tokio::test]
     async fn only_detached_delegated_replies_notify_as_background_results() {
@@ -234,22 +234,30 @@ mod tests {
         store
             .run(move |db| {
                 let tx = db.connection.transaction()?;
-                insert_reply(&tx, bot, "Chat reply".into(), ReplyOrigin::Chat)?;
-                insert_reply(
+                settle_reply(&tx, bot, &"Chat reply".into(), ReplyOrigin::Chat, None)?;
+                settle_reply(
                     &tx,
                     bot,
-                    "Recovered Run".into(),
+                    &"Recovered Run".into(),
                     ReplyOrigin::InterruptedScheduledTask,
+                    None,
                 )?;
                 // A quiet Run can update its schedule without publishing a message.
                 events::append(&tx, bot, "scheduled_tasks", "null".into())?;
                 events::append(&tx, bot, "tool", r#"{"status":"failed"}"#.into())?;
-                insert_reply(&tx, bot, "New finding".into(), ReplyOrigin::ScheduledTask)?;
-                insert_reply(
+                settle_reply(
                     &tx,
                     bot,
-                    "Run needs attention".into(),
+                    &"New finding".into(),
+                    ReplyOrigin::ScheduledTask,
+                    None,
+                )?;
+                settle_reply(
+                    &tx,
+                    bot,
+                    &"Run needs attention".into(),
                     ReplyOrigin::BackgroundFailure,
+                    None,
                 )?;
                 tx.commit()?;
                 Ok(())

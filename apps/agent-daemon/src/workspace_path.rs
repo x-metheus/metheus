@@ -1,11 +1,11 @@
-//! Workspace paths shared by model-free Prechecks and file Triggers.
+//! Descriptor-relative access to files in the Agent Workspace.
 
 use std::io;
 use std::path::Path;
 
-use cap_fs_ext::DirExt;
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
-use cap_std::fs::Dir;
+use cap_std::fs::{Dir, File, OpenOptions};
 
 pub(crate) fn validate(path: &str) -> Result<(), &'static str> {
     if path.len() > 1024
@@ -46,4 +46,25 @@ pub(crate) fn open_parent(mut directory: Dir, path: &str) -> io::Result<(Dir, &s
         directory = directory.open_dir_nofollow(part)?;
     }
     Ok((directory, name))
+}
+
+/// Open a regular file at a validated path without following directory or file symlinks.
+pub(crate) fn open_regular(directory: Dir, path: &str) -> io::Result<(File, &str)> {
+    let (directory, name) = open_parent(directory, path)?;
+    if !directory.symlink_metadata(name)?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        // A file replaced by a FIFO between metadata and open must never block the worker.
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = directory.open_with(name, &options)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok((file, name))
 }

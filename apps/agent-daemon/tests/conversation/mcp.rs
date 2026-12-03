@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use axum::body::Body;
 use axum::response::Response;
+use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::Method;
 
 use super::host_tools::{approval, latest_result, pair, review, set_permissions, tool};
@@ -153,7 +154,10 @@ async fn start(root: &Path, provider: &Provider, reviewed: &Mcp) -> (Daemon, Pat
         "listen_port = 0\n[[mcp_read_tools]]\nendpoint = {:?}\nname = {:?}\ninput_schema = '{SCHEMA}'\n",
         reviewed.endpoint, reviewed.state.name,
     )).unwrap();
-    (Daemon::start(&db, provider).await, db)
+    (
+        Daemon::start_with_model(&db, provider, super::FULL_CONTEXT_MODEL).await,
+        db,
+    )
 }
 
 async fn settings(
@@ -197,6 +201,7 @@ async fn send_text(daemon: &Daemon, bot: &str, token: &str, text: &str) -> Reply
         http_client()
             .post(format!("{}/bots/{bot}/messages", daemon.url))
             .bearer_auth(token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .json(&json!({"text":text}))
             .send()
             .await
@@ -209,6 +214,7 @@ async fn answer(daemon: &Daemon, bot: &str, event: &Value, token: &str) -> Statu
     http_client()
         .post(format!("{}/bots/{bot}/approvals/{id}", daemon.url))
         .bearer_auth(token)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
         .json(&json!({"decision":"approve"}))
         .send()
         .await
@@ -237,6 +243,12 @@ async fn scheduled_task_discovery_rejects_an_unlisted_mcp_resource() {
     let server = Mcp::start("find_item").await;
     let (daemon, _) = start(dir.path(), &provider, &server).await;
     let client = http_client();
+    put_settings(
+        &client,
+        &daemon,
+        json!({"provider":"openai", "model":"gpt-4.1-mini", "apiKey":BOOTSTRAP_KEY}),
+        StatusCode::OK,
+    ).await;
     let connection = app(&daemon, Method::POST, "", Some(server.draft())).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
@@ -571,6 +583,7 @@ async fn mcp_permissions_approval_binding_and_unknown_retry() {
                 bot_id(&bot)
             ))
             .bearer_auth(&peer)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .send()
     };
     replaced["permission"] = json!("blocked");
@@ -658,6 +671,7 @@ async fn mcp_revocation_and_replacement_prevent_dispatch_of_saved_work() {
     let response = client
         .post(format!("{}/bots/{id}/tools/{attempt}/retry", daemon.url))
         .bearer_auth(&peer)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
         .send()
         .await
         .unwrap();

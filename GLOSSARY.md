@@ -61,6 +61,21 @@ The ordered record of original messages in a **Conversation**, shared by the cli
 
 The process by which each paired client catches up with a **Conversation**'s shared **Message History**.
 
+**Bot Question**
+
+A set of questions a **Bot** asks the user in a **Conversation**, each answered by choosing from offered options or entering a short reply. It is skipped when the user sends another message instead of answering.
+_Avoid_: question card, poll
+
+**Bot Card**
+
+Structured content that a **Bot** composes in a **Conversation**, optionally offering the user one single-use action. A **Bot Card** that offers an action is skipped when the user sends another message instead of taking it. A **Bot Card** that only displays information is never skipped.
+_Avoid_: surface, widget, card
+
+**Card Response**
+
+The user's answer to a **Bot Question** or action on a **Bot Card**, delivered to the **Bot** as user input.
+_Avoid_: card submission, card reply
+
 **Device Notification**
 
 A system alert on a paired device for a new event that may need the user's attention.

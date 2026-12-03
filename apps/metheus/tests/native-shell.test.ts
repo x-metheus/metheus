@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { pairService } from "../src/lib/pairing.ts";
 import type { Shell } from "../src/lib/shell.ts";
 
 function install(initial: Record<string, unknown> = {}, fetcher: (input: string | URL | Request, options?: RequestInit) => Promise<Response> = globalThis.fetch) {
@@ -14,10 +13,13 @@ function install(initial: Record<string, unknown> = {}, fetcher: (input: string 
         calls.push({ command, args });
         if (command === "take_pairing_request") return null;
         if (command === "save_attachment") return "/home/test/Downloads/1-report.txt";
+        if (command === "save_remote_image") return "/home/test/Downloads/chart.png";
         if (command === "open_browser") return;
         if (command === "certificate_untrusted") return true;
         if (command === "show_device_notification") return;
         if (command === "ensure_local_daemon") return { attached: true };
+        if (command === "set_desktop_tools_enabled") return;
+        if (command === "pair_remote_connection") return;
         if (command === "store_connection") return;
         throw new Error(`Unexpected native command: ${command}`);
       } },
@@ -27,6 +29,7 @@ function install(initial: Record<string, unknown> = {}, fetcher: (input: string 
   });
   const source = readFileSync(new URL("../src-tauri/src/shell.js", import.meta.url), "utf8");
   vm.runInContext(`(${source})(${JSON.stringify({
+    protocolVersion: 1, protocolVersionHeader: "x-metheus-protocol-version",
     connection: null, localDaemon: { baseUrl: "http://127.0.0.1:8765", autostart: false, paired: false },
     ...initial,
   })})`, context);
@@ -41,30 +44,25 @@ test("remote connection storage leaves local startup alone", async () => {
 });
 
 test("HTTPS pairing stays in the native shell", async () => {
-  const { shell, calls } = install();
-  const originalShell = globalThis.__METHEUS_SHELL__;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = Object.assign(() => {
+  const { shell, calls } = install({}, () => {
     throw new Error("Pairing used the WebView network");
-  }, { preconnect: originalFetch.preconnect });
-  globalThis.__METHEUS_SHELL__ = shell;
-  try {
-    await pairService({ serviceUrl: "https://service.example", code: " fixture-code " });
-    expect(calls).toEqual([{
-      command: "pair_remote_connection",
-      args: { baseUrl: "https://service.example", code: "fixture-code" },
-    }]);
-    expect(shell.service.deviceToken()).toBeUndefined();
-  } finally {
-    globalThis.fetch = originalFetch;
-    globalThis.__METHEUS_SHELL__ = originalShell;
-  }
+  });
+  await shell.service.pair!("https://service.example", "fixture-code");
+  expect(calls).toEqual([{
+    command: "pair_remote_connection",
+    args: { baseUrl: "https://service.example", code: "fixture-code" },
+  }]);
+  expect(shell.service.deviceToken()).toBeUndefined();
 });
 
 test("checking a saved local pairing does not request initialization", async () => {
   const { shell, calls } = install({ localDaemon: { baseUrl: "http://127.0.0.1:8765", autostart: true, paired: true } });
   expect(await shell.agentDaemon.ensure(false)).toEqual({ attached: true });
-  expect(calls).toEqual([{ command: "ensure_local_daemon", args: { initialize: false } }]);
+  await shell.setDesktopToolsEnabled(false);
+  expect(calls).toEqual([
+    { command: "ensure_local_daemon", args: { initialize: false } },
+    { command: "set_desktop_tools_enabled", args: { enabled: false } },
+  ]);
 });
 
 test("startup pairing survives a subscription replaced before the microtask runs", async () => {
@@ -105,7 +103,7 @@ test("native attachment saves authenticated bytes and returns the Downloads coll
   }
   await expect(shell.attachments.save("/api/attachments/att_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "report.txt")).rejects.toThrow("paired Service");
   expect(requests).toEqual(paths.map(path => ({ url: `https://service.example${path}`,
-    options: { headers: { authorization: "Bearer private-token" }, redirect: "error", cache: "no-store" },
+    options: { headers: { authorization: "Bearer private-token", "x-metheus-protocol-version": "1" }, redirect: "error", cache: "no-store" },
   })));
   expect(calls.filter(call => call.command === "save_attachment").map(call => call.args)).toEqual(paths.map(() => ({
     filename: "report.txt", bytes: Array.from(new TextEncoder().encode("report bytes")),
@@ -145,4 +143,14 @@ test("native shell rejects failed or unpaired attachment downloads before writin
   const { shell, calls } = install({ connection: { baseUrl: "https://service.example", token: "private-token" } }, (async (_input: string | URL | Request, _options?: RequestInit) => new Response("revoked", { status: 401 })) as typeof fetch);
   await expect(shell.attachments.save(attachment, "report.txt")).rejects.toThrow("downloaded");
   expect(calls.some(call => call.command === "save_attachment")).toBe(false);
+});
+
+test("remote image saves use the native downloader without sending the paired token", async () => {
+  const url = "https://images.example/chart.png";
+  const name = "chart";
+  const { shell, calls } = install({ connection: { baseUrl: "https://service.example", token: "private-token" } }, () => {
+    throw new Error("Remote image saving must work without WebView fetch");
+  });
+  expect(await shell.attachments.saveRemoteImage(url, name)).toBe("/home/test/Downloads/chart.png");
+  expect(calls).toEqual([{ command: "save_remote_image", args: { url, name } }]);
 });

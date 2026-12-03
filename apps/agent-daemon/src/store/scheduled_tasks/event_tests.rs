@@ -157,9 +157,11 @@ async fn overlap_is_skipped_during_both_stages_and_reports_use_the_plan_policy()
     assert!(matches!(action.stage, Stage::Action(_)));
     assert!(start().await.unwrap().is_none());
 
-    let report =
-        Report::findings(r#"{"findings":[{"key":"release:v1","text":"Version 1 is out."}]}"#)
-            .unwrap();
+    let report = Report::findings(
+        r#"{"findings":[{"key":"release:v1","text":"Version 1 is out."}]}"#,
+        Default::default(),
+    )
+    .unwrap();
     assert!(
         store
             .finish_scheduled(run.id, report)
@@ -240,7 +242,7 @@ async fn usual_controls_update_the_registration_and_stop_the_active_run() {
     );
     assert!(
         store
-            .finish_scheduled(run.id, Report::Completed("Late".to_owned()))
+            .finish_scheduled(run.id, Report::Completed("Late".into()))
             .await
             .unwrap()
             .is_none()
@@ -270,7 +272,7 @@ async fn usual_controls_update_the_registration_and_stop_the_active_run() {
     );
     assert!(
         store
-            .finish_scheduled(next.id, Report::Completed("Late".to_owned()))
+            .finish_scheduled(next.id, Report::Completed("Late".into()))
             .await
             .unwrap()
             .is_none()

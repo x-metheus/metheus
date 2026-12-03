@@ -26,7 +26,7 @@ use crate::host_tools::{
 use crate::store::Store;
 
 #[derive(Resource)]
-struct Host(Uuid);
+pub(super) struct Host(pub(super) Uuid);
 
 #[derive(Component)]
 pub(crate) struct RetryBot(pub(crate) Uuid);
@@ -127,7 +127,7 @@ struct HostCall {
     place: CallPlace,
 }
 
-struct AbortOnDrop(AbortHandle);
+pub(super) struct AbortOnDrop(pub(super) AbortHandle);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {

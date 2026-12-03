@@ -16,6 +16,7 @@ use super::conversation::{BotAgent, ConversationTools, ModelUserInput, UserMessa
 use super::credential_scopes::CredentialScopeOwner;
 use super::execution_permissions::ExecutionScope;
 use super::recovery::Journal;
+use super::reply_images::{self, StagedImages};
 use super::subagent_retry::{CommittedReport, Work};
 use super::work_control::authored_evidence;
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
@@ -40,7 +41,8 @@ Return {"findings":[]} when there are no findings to report.
 Give each finding a stable key based on its source, such as a repository and release tag or a feed and entry ID.
 Reuse that key every time you observe the same finding, even when its description changes.
 Include the observed version when each version is a distinct finding. Follow any identity rules in the task instructions.
-Keep wording and check timestamps out of the key. The Daemon filters previously reported keys before publishing."#;
+Keep wording and check timestamps out of the key. The Daemon filters previously reported keys before publishing.
+Images staged with attach_images are published only if the reply contains a new finding."#;
 
 #[derive(Resource)]
 pub(super) struct Writer(mpsc::UnboundedSender<ConversationCommand>);
@@ -671,20 +673,25 @@ pub(super) fn scheduled_id(agent: &str) -> Option<Uuid> {
     agent.strip_suffix(AGENT_SUFFIX)?.parse().ok()
 }
 
-type ReportingRun = (
-    &'static AgentId,
-    &'static Conversation,
-    Option<&'static Work>,
-    &'static ScheduledRun,
-    &'static ExecutionScope,
-    &'static CredentialScopeOwner,
-);
+type ScheduledReports<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static AgentId,
+        &'static Conversation,
+        Option<&'static Work>,
+        &'static ScheduledRun,
+        &'static ExecutionScope,
+        &'static CredentialScopeOwner,
+        Option<&'static mut StagedImages>,
+    ),
+>;
 
 fn on_report(
     added: On<Add<Report>>,
     mut reports: Query<(&mut Incoming, &ForAgent)>,
     roots: Query<&BotAgent>,
-    work: Query<ReportingRun>,
+    mut work: ScheduledReports,
     writer: Res<Writer>,
     mut commands: Commands,
 ) {
@@ -697,26 +704,31 @@ fn on_report(
     let (Some(id), Ok(&BotAgent(bot))) = (scheduled_id(sender), roots.get(root)) else {
         return;
     };
-    let execution = work.iter().find(|(agent, ..)| agent.0 == sender);
-    if let Some((_, _, _, _, _, owner)) = execution {
-        owner.close();
-    }
-    let failure =
-        execution.and_then(|(_, conversation, work, _, _, _)| work?.failure(conversation));
+    let mut execution = work.iter_mut().find(|(agent, ..)| agent.0 == sender);
+    let reply = execution.as_mut().map_or_else(
+        || incoming.text().to_owned().into(),
+        |(_, conversation, _, _, _, owner, staged)| {
+            owner.close();
+            reply_images::report(conversation, staged.take(), &incoming)
+        },
+    );
+    let failure = execution.as_ref().and_then(|(_, conversation, work, ..)| {
+        work.as_ref()?.failure(conversation, &reply.parts)
+    });
     let report = if let Some(failure) = failure {
         ScheduledReport::Failed(Box::new(failure))
-    } else if let Some((_, _, work, run, scope, _)) = execution
+    } else if let Some((_, _, work, run, scope, ..)) = execution
         && run.reporting_mode == ReportingMode::NewFindings
         && !matches!(incoming.author.kind, AuthorKind::Plugin(_))
     {
-        ScheduledReport::findings(incoming.text()).unwrap_or_else(|| match work {
+        ScheduledReport::findings(&reply.text, reply.parts).unwrap_or_else(|| match work {
             Some(work) => {
                 ScheduledReport::Failed(Box::new(work.failed(INVALID_FINDINGS.to_owned())))
             }
             None => ScheduledReport::InvalidFindings(*scope),
         })
     } else {
-        ScheduledReport::Completed(incoming.text().to_owned())
+        ScheduledReport::Completed(reply)
     };
     // Rig emits this Report after the Subagent is finished, including when it was waiting
     // for delegated work. Commit before Inbox delivery can wake or steer the parent.

@@ -1,7 +1,9 @@
 use std::time::Duration;
 use std::{fs, future::Future};
 
-use metheus_daemon_instance::{DaemonHome, LockedDaemonHome};
+use metheus_daemon_instance::{
+    DaemonHome, LockedDaemonHome, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER,
+};
 use reqwest::{Client, Response};
 use rig_core::message::{ToolFunction, ToolName};
 use rig_harness::prelude::{App, Entity, Running, ToolRequest, With};
@@ -151,6 +153,7 @@ impl Fixture {
         self.client
             .post(format!("{}/bots/{}/tools/{call}/retry", self.url, self.bot))
             .bearer_auth(token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
     }
 
     fn run(&mut self, turns: mpsc::UnboundedSender<AgentCommand>) -> tokio::task::JoinHandle<()> {
@@ -288,6 +291,7 @@ async fn cancelling_a_desktop_write_after_approval_keeps_the_unknown_outcome_off
             .client
             .get(&desktop_url)
             .bearer_auth(token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .send()
             .await
             .unwrap(),
@@ -299,6 +303,7 @@ async fn cancelling_a_desktop_write_after_approval_keeps_the_unknown_outcome_off
             .client
             .get(format!("{}/bots/{}/events", fixture.url, fixture.bot))
             .bearer_auth(caller)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .send()
             .await
             .unwrap(),
@@ -343,6 +348,7 @@ async fn cancelling_a_desktop_write_after_approval_keeps_the_unknown_outcome_off
                 .client
                 .post(format!("{desktop_url}/{session}/{request_id}/authorize"))
                 .bearer_auth(token)
+                .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
                 .send()
         };
         let applied = fixture.directory.path().join(path);

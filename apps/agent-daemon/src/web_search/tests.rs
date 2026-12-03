@@ -14,7 +14,7 @@ use crate::store::web_search::{
     Provider::{Brave, Tavily},
     Update,
 };
-use crate::store::{Admission, History};
+use crate::store::{Admission, History, MessageInput};
 
 const BRAVE: &[u8] = br#"{
     "type": "search",
@@ -150,8 +150,10 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
     let Admission::Accepted { message_id, .. } = store
         .accept_message(
             bot,
-            "Find solar eclipse maps with Tavily.".into(),
-            vec![],
+            MessageInput::Text {
+                text: "Find solar eclipse maps with Tavily.".into(),
+                submissions: vec![],
+            },
             None,
             History::Live,
         )

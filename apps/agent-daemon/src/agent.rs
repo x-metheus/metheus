@@ -1,4 +1,7 @@
 pub(crate) mod autonomous_tasks;
+#[cfg(debug_assertions)]
+mod bot_cards;
+mod bot_questions;
 pub(crate) mod conversation;
 mod credential_requests;
 pub(crate) mod credential_scopes;
@@ -8,6 +11,7 @@ pub(crate) mod http_request;
 pub(crate) mod memory;
 mod recovery;
 mod redirect;
+pub(crate) mod reply_images;
 mod scheduled_tasks;
 mod subagent_retry;
 pub(crate) mod tool_progress;
@@ -74,7 +78,10 @@ pub(crate) fn headless_app(
     user_memory::install(&mut app, store);
     memory::install(&mut app, store);
     duties::register(&mut app);
+    bot_questions::register(&mut app);
     web_fetch::register(&mut app);
     http_request::register_list(&mut app);
+    #[cfg(debug_assertions)]
+    bot_cards::register(&mut app);
     app
 }

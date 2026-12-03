@@ -10,8 +10,17 @@ struct StopOnDrop(LocalDaemon);
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
         if let Ok(Some(process)) = self.0.child.get_mut() {
-            let _ = process.kill();
-            let _ = process.wait();
+            let _ = process.process.kill();
+            let _ = process.process.wait();
+        }
+    }
+}
+
+impl From<Child> for LocalChild {
+    fn from(process: Child) -> Self {
+        Self {
+            process,
+            readiness: None,
         }
     }
 }
@@ -36,7 +45,7 @@ fn an_unselected_or_disabled_local_launch_leaves_the_daemon_home_alone() {
     let home = profile.path().join(".metheus");
     let daemon = launcher(profile.path(), &home);
     assert!(daemon
-        .start_if_needed(LaunchIntent::Reconnect)
+        .start_if_needed(LaunchIntent::Reconnect, LaunchMode::Normal)
         .unwrap()
         .is_none());
     assert!(!home.exists());
@@ -46,7 +55,7 @@ fn an_unselected_or_disabled_local_launch_leaves_the_daemon_home_alone() {
     configure(&home, reserved.local_addr().unwrap().port());
     daemon.set_autostart(false).unwrap();
     assert!(daemon
-        .start_if_needed(LaunchIntent::Pair)
+        .start_if_needed(LaunchIntent::Pair, LaunchMode::Normal)
         .unwrap()
         .is_none());
     assert_eq!(fs::read_dir(home).unwrap().count(), 1);
@@ -60,7 +69,7 @@ fn local_launch_rejects_an_unknown_config_setting() {
     fs::create_dir(&directory).unwrap();
     fs::write(directory.join("config.toml"), "unknown_setting = true\n").unwrap();
     assert!(daemon
-        .start_if_needed(LaunchIntent::Pair)
+        .start_if_needed(LaunchIntent::Pair, LaunchMode::Normal)
         .unwrap_err()
         .contains("daemon_config_invalid_toml"));
     assert!(daemon.child.lock().unwrap().is_none());
@@ -92,18 +101,58 @@ async fn accept_health_request(listener: &AsyncTcpListener) -> tokio::net::TcpSt
             !line.to_ascii_lowercase().starts_with("authorization:"),
             "the health request carried authorization"
         );
+        assert!(
+            !line.to_ascii_lowercase().starts_with(PROTOCOL_VERSION_HEADER),
+            "the health request carried a protocol version header"
+        );
     }
     reader.into_inner()
 }
 
 async fn report_health(listener: &AsyncTcpListener, service: &str, id: Uuid) {
     let mut stream = accept_health_request(listener).await;
-    let body = serde_json::json!({"service": service, "instanceId": id}).to_string();
+    let body = serde_json::json!({"service": service, "instanceId": id, "protocolVersion": PROTOCOL_VERSION});
+    write_health(&mut stream, &body.to_string()).await;
+}
+
+async fn write_health(stream: &mut tokio::net::TcpStream, body: &str) {
     let response = format!(
         "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(response.as_bytes()).await.unwrap();
+}
+
+#[tokio::test]
+async fn remote_pairing_rejects_an_incompatible_daemon_before_exchanging_the_code() {
+    tokio::time::timeout(REQUEST_TIMEOUT * 2, async {
+        let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let base_url = local_origin(listener.local_addr().unwrap());
+        let client = local_client().unwrap();
+        let (paired, ()) = tokio::join!(
+            exchange_remote_code(&client, base_url.clone(), "fixture-code"),
+            async {
+                let mut stream = accept_health_request(&listener).await;
+                let body = serde_json::json!({"service": SERVICE, "instanceId": Uuid::new_v4()});
+                write_health(&mut stream, &body.to_string()).await;
+            },
+        );
+        let Err(error) = paired else {
+            panic!("remote pairing accepted a daemon without a protocol version");
+        };
+        assert_eq!(
+            serde_json::to_value(error).unwrap(),
+            serde_json::json!({
+                "code": "protocol_version_mismatch", "baseUrl": base_url, "protocolVersion": 0,
+            }),
+        );
+        assert!(matches!(
+            listener.into_std().unwrap().accept(),
+            Err(error) if error.kind() == ErrorKind::WouldBlock
+        ));
+    })
+    .await
+    .expect("the loopback fixture should finish without a timeout");
 }
 
 #[test]
@@ -125,7 +174,8 @@ fn readiness_retries_when_the_health_body_stalls() {
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .spawn()
-            .unwrap(),
+            .unwrap()
+            .into(),
     );
     let id = Uuid::new_v4();
     fs::write(home.path().join("instance-id"), id.to_string()).unwrap();
@@ -143,7 +193,9 @@ fn readiness_retries_when_the_health_body_stalls() {
                 .unwrap();
             report_health(&listener, SERVICE, id).await;
         });
-        assert_eq!(daemon.0.wait_for_daemon(address).await.unwrap(), Some(id));
+        let health = daemon.0.wait_for_daemon(address).await.unwrap().unwrap();
+        assert_eq!(health.instance_id, id);
+        assert_eq!(health.protocol_version, PROTOCOL_VERSION);
         server.await.unwrap();
     });
 }
@@ -169,12 +221,12 @@ fn readiness_attaches_when_a_standalone_daemon_wins_the_lock() {
         .spawn()
         .unwrap();
     assert_eq!(child.wait().unwrap().code(), Some(1));
-    *daemon.child.lock().unwrap() = Some(child);
+    *daemon.child.lock().unwrap() = Some(child.into());
     tauri::async_runtime::block_on(async {
         let socket = reserve_loopback_port();
         let address = socket.local_addr().unwrap();
         configure(home.path(), address.port());
-        let wait = daemon.wait_for_daemon(address);
+        let wait = daemon.readiness(address, LaunchIntent::Pair);
         tokio::pin!(wait);
         assert!(
             tokio::time::timeout(Duration::from_millis(150), &mut wait)
@@ -184,8 +236,13 @@ fn readiness_attaches_when_a_standalone_daemon_wins_the_lock() {
         );
         let id = standalone.initialize(|| Ok("A".repeat(43))).unwrap().id;
         let listener = socket.listen(1).unwrap();
-        let (result, ()) = tokio::join!(wait, report_health(&listener, SERVICE, id));
-        assert_eq!(result.unwrap(), Some(id));
+        let (result, ()) = tokio::join!(wait, async {
+            let mut stream = accept_health_request(&listener).await;
+            let legacy = serde_json::json!({"service": SERVICE, "instanceId": id});
+            write_health(&mut stream, &legacy.to_string()).await;
+        });
+        assert_eq!(result.unwrap().unwrap().protocol_version, Some(0));
+        assert!(!daemon.replace_outdated_child(address).unwrap());
     });
 }
 
@@ -200,7 +257,7 @@ fn readiness_reports_the_child_exit_if_no_daemon_becomes_ready() {
         .unwrap();
     let exit = child.wait().unwrap();
     assert!(!exit.success());
-    *daemon.child.lock().unwrap() = Some(child);
+    *daemon.child.lock().unwrap() = Some(child.into());
     tauri::async_runtime::block_on(async {
         let socket = reserve_loopback_port();
         let address = socket.local_addr().unwrap();
@@ -256,10 +313,10 @@ fn a_listener_with_a_mismatched_health_identity_receives_no_settings_token() {
             UNVERIFIED
         );
         for _ in 0..2 {
-            assert_eq!(
-                daemon.pairing_code("Metheus").await.err().unwrap(),
-                UNVERIFIED
-            );
+            assert!(matches!(
+                daemon.pairing_code("Metheus").await,
+                Err(PairingError::Message(message)) if message == UNVERIFIED
+            ));
         }
         let listener = tokio::time::timeout(REQUEST_TIMEOUT * 2, server)
             .await
@@ -291,7 +348,9 @@ fn an_offline_replacement_is_detected_with_autostart_disabled() {
     );
     daemon.set_autostart(false).unwrap();
 
-    let error = daemon.start_if_needed(LaunchIntent::Reconnect).unwrap_err();
+    let error = daemon
+        .start_if_needed(LaunchIntent::Reconnect, LaunchMode::Normal)
+        .unwrap_err();
     assert!(error.contains("Pair this desktop again"));
 }
 
@@ -351,7 +410,7 @@ fn daemon_stderr_reaches_the_original_sink_after_the_launcher_exits() {
     if let Some(profile) = std::env::var_os(PROFILE) {
         let profile = PathBuf::from(profile);
         launcher(&profile, &profile.join(".metheus"))
-            .start_if_needed(LaunchIntent::Pair)
+            .start_if_needed(LaunchIntent::Pair, LaunchMode::Normal)
             .unwrap();
         return;
     }
@@ -394,6 +453,139 @@ printf 'daemon fallback after launcher exit\n' >&2
         .read_to_string(&mut stderr)
         .unwrap();
     assert_eq!(stderr, "daemon fallback after launcher exit\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn native_launcher_recovers_from_stale_local_daemons() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    const PROFILE: &str = "METHEUS_TEST_STALE_DAEMON_PROFILE";
+    const RUNNER: &str = "METHEUS_TEST_STALE_DAEMON_RUNNER";
+    const FIXTURE: &str = "METHEUS_TEST_STALE_DAEMON_FIXTURE";
+    const TEST: &str = "agent_daemon::tests::native_launcher_recovers_from_stale_local_daemons";
+
+    let Some(profile) = std::env::var_os(PROFILE).map(PathBuf::from) else {
+        let profile = tempfile::tempdir().unwrap();
+        let runner = std::env::current_exe().unwrap();
+        let app = profile.path().join("native-launcher");
+        if fs::hard_link(&runner, &app).is_err() {
+            fs::copy(&runner, &app).unwrap();
+        }
+        for (binary, fixture) in [("legacy-daemon", "legacy"), (DAEMON_BINARY, "bundled")] {
+            let executable = profile.path().join(binary);
+            fs::write(
+                &executable,
+                format!("#!/bin/sh\n{FIXTURE}={fixture} exec \"${RUNNER}\" --exact {TEST} 3>&1 1>/dev/null\n"),
+            )
+            .unwrap();
+            fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let status = Command::new(app)
+            .args(["--exact", TEST])
+            .env(PROFILE, profile.path())
+            .env(RUNNER, runner)
+            .env(
+                "METHEUS_AGENT_DAEMON_BIN",
+                profile.path().join("legacy-daemon"),
+            )
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "isolated native launcher test failed: {status}"
+        );
+        return;
+    };
+
+    let home = profile.join(".metheus");
+    if let Some(fixture) = std::env::var_os(FIXTURE) {
+        tauri::async_runtime::block_on(async {
+            let home = DaemonHome::at(home).unwrap();
+            let address = configured_address(&home).unwrap();
+            let id = home.instance_id().unwrap();
+            let _lock = home
+                .lock()
+                .expect("only one daemon may hold the Daemon Home lock");
+            let listener = AsyncTcpListener::bind(address).await.unwrap();
+            // Keep the launcher readiness stream free of libtest's output.
+            let mut readiness = File::options().write(true).open("/dev/fd/3").unwrap();
+            writeln!(
+                readiness,
+                "LISTENING http://{}",
+                listener.local_addr().unwrap()
+            )
+            .unwrap();
+            let mut health = serde_json::json!({
+                "service": SERVICE,
+                "instanceId": id,
+            });
+            if fixture == "bundled" {
+                health["protocolVersion"] = PROTOCOL_VERSION.into();
+            }
+            let body = health.to_string();
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut request = BufReader::new(stream);
+                let mut line = String::new();
+                if request.read_line(&mut line).await.unwrap() == 0 {
+                    continue; // The launcher also probes whether the port is open.
+                }
+                assert_eq!(line.trim_end(), "GET /health HTTP/1.1");
+                while line != "\r\n" {
+                    line.clear();
+                    assert_ne!(request.read_line(&mut line).await.unwrap(), 0);
+                }
+                write_health(&mut request.into_inner(), &body).await;
+            }
+        });
+        return;
+    }
+
+    fs::create_dir(&home).unwrap();
+    let id = Uuid::new_v4();
+    fs::write(home.join("instance-id"), id.to_string()).unwrap();
+    let reserved = reserve_loopback_port();
+    let address = reserved.local_addr().unwrap();
+    configure(&home, address.port());
+    let paired_launcher = |name: &str| {
+        StopOnDrop(LocalDaemon::new(
+            profile.join(name),
+            None,
+            DaemonHome::at(&home),
+            Some((id, local_origin(address))),
+        ))
+    };
+    let intent = LaunchIntent::Reconnect;
+    let check = async |daemon: &LocalDaemon, mode, expected_version| {
+        assert_eq!(daemon.start_if_needed(intent, mode).unwrap(), Some(address));
+        let ready = daemon.readiness(address, intent).await.unwrap().unwrap();
+        assert!(ready.attached);
+        assert_eq!(ready.protocol_version, expected_version);
+    };
+    tauri::async_runtime::block_on(async {
+        drop(reserved);
+        let owner = paired_launcher("owner");
+        check(&owner.0, LaunchMode::Normal, Some(0)).await;
+        assert!(owner.0.replace_outdated_child(address).unwrap());
+        let ready = owner.0.readiness(address, intent).await.unwrap().unwrap();
+        assert!(ready.attached);
+        assert_eq!(ready.protocol_version, None);
+        drop(owner);
+
+        let standalone = paired_launcher("previous-app");
+        check(&standalone.0, LaunchMode::Normal, Some(0)).await;
+
+        let app = paired_launcher("current-app");
+        app.0.set_autostart(false).unwrap();
+        check(&app.0, LaunchMode::Normal, Some(0)).await;
+        assert!(!app.0.replace_outdated_child(address).unwrap());
+        check(&app.0, LaunchMode::Retry, Some(0)).await;
+        drop(standalone);
+
+        check(&app.0, LaunchMode::Retry, None).await;
+    });
 }
 
 #[test]
@@ -443,10 +635,16 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
         drop(reserved);
         let address = owner
             .0
-            .start_if_needed(LaunchIntent::Pair)
+            .start_if_needed(LaunchIntent::Pair, LaunchMode::Normal)
             .unwrap()
             .unwrap();
-        let id = owner.0.wait_for_daemon(address).await.unwrap().unwrap();
+        let id = owner
+            .0
+            .wait_for_daemon(address)
+            .await
+            .unwrap()
+            .unwrap()
+            .instance_id;
         assert_eq!(address.port(), port);
         assert_eq!(
             fs::read_to_string(directory.join("instance-id")).unwrap(),
@@ -461,10 +659,13 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
         let attached = launcher(&profile.join("attached"), &directory);
         attached.set_autostart(false).unwrap();
         assert_eq!(
-            attached.start_if_needed(LaunchIntent::Pair).unwrap(),
+            attached.start_if_needed(LaunchIntent::Pair, LaunchMode::Normal).unwrap(),
             Some(address)
         );
-        assert_eq!(attached.wait_for_daemon(address).await.unwrap(), Some(id));
+        assert_eq!(
+            attached.wait_for_daemon(address).await.unwrap().unwrap().instance_id,
+            id
+        );
         assert!(attached.child.lock().unwrap().is_none());
         let origin = format!("http://{address}");
         attached.verified_client(id, &origin).await.unwrap();
@@ -501,7 +702,8 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
         let permissions: serde_json::Value = request_json(
             client
                 .get(format!("{origin}/settings/bot-permissions"))
-                .bearer_auth(&paired.token),
+                .bearer_auth(&paired.token)
+                .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION.to_string()),
             "the daemon refused to read bot permissions",
         )
         .await
@@ -510,7 +712,8 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
         let catalog: Vec<serde_json::Value> = request_json(
             client
                 .get(format!("{origin}/settings/mcp"))
-                .bearer_auth(&paired.token),
+                .bearer_auth(&paired.token)
+                .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION.to_string()),
             "the daemon refused to read the MCP catalog",
         )
         .await
@@ -519,17 +722,20 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
             .iter()
             .any(|app| app["official"]["setupReason"].is_string()));
 
-        let mut child = owner.0.child.lock().unwrap().take().unwrap();
+        let mut child = owner.0.child.lock().unwrap().take().unwrap().process;
         child.kill().unwrap();
         child.wait().unwrap();
         *owner.0.child.lock().unwrap() = Some(
-            LocalDaemon::command()
-                .unwrap()
+            LocalDaemon::command(daemon_binary(LaunchMode::Normal).unwrap())
                 .current_dir(&profile)
                 .spawn()
-                .unwrap(),
+                .unwrap()
+                .into(),
         );
-        assert_eq!(owner.0.wait_for_daemon(address).await.unwrap(), Some(id));
+        assert_eq!(
+            owner.0.wait_for_daemon(address).await.unwrap().unwrap().instance_id,
+            id
+        );
         let code = owner
             .0
             .pairing_code("Standalone desktop")
@@ -548,6 +754,7 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
             let mut response = client
                 .get(format!("{origin}/api/desktop-tools"))
                 .bearer_auth(&manually_paired.token)
+                .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION.to_string())
                 .send()
                 .await
                 .unwrap();

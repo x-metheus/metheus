@@ -752,6 +752,64 @@ async fn oversized_legacy_metadata_stays_editable_without_growing_and_is_skipped
 }
 
 #[tokio::test]
+async fn a_card_response_requires_separate_approval_for_an_automatic_vault_credential() {
+    let server = Server::start(0).await;
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let credential = save(&client, &daemon, api_token("Reports", &server.url(""))).await;
+    assert_eq!(credential["requireApprovalOnUse"], false);
+    let bot = daemon.create(&client).await;
+    let bot = bot_id(&bot);
+    let mut events = daemon.events(&client, bot, 0).await;
+    let mut reply = ReplyStream::new(daemon.send(&client, bot, "Ask what to do next.").await);
+    tool(
+        provider.next().await,
+        1,
+        "ask_question",
+        json!({"questions": [{"id": "reports", "kind": "single", "prompt": "Use the reports token?",
+            "options": [{"id": "use", "label": "Approve credential use"}, {"id": "skip", "label": "Skip"}]}]}),
+    )
+    .await;
+    provider.next().await.finish().await;
+    let card = reply.expect("committed").await;
+    let response = client
+        .post(format!("{}/bots/{bot}/card-responses", daemon.url))
+        .json(&json!({"requestId": uuid::Uuid::new_v4(),
+            "card": {"messageId": card["id"], "cardId": card["cards"][0]["id"]},
+            "selection": {"questionId": "reports", "optionId": "use"},
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    tool(
+        provider.next().await,
+        2,
+        HTTP,
+        auth(server.url("/report"), "GET", credential["handle"].as_str().unwrap()),
+    )
+    .await;
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(pending["tool"], HTTP);
+    assert!(server.take().is_empty());
+    let response = client
+        .post(format!("{}/bots/{bot}/approvals/{}", daemon.url, pending["id"].as_str().unwrap()))
+        .json(&json!({"decision": "deny"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let result = provider.next().await;
+    assert!(latest_result(&result).contains("vault_approval_denied_or_stale"));
+    assert!(server.take().is_empty());
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn interactive_http_requires_fresh_approval_for_the_entire_credential_set() {
     let server = Server::start(0).await;
     let other = Server::start(0).await;

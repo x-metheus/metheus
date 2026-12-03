@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUpIcon, BotIcon, CheckIcon, CircleAlertIcon, ClockIcon, FileIcon, FileTextIcon, ImageIcon, PaperclipIcon, RefreshCwIcon, WrenchIcon, XIcon } from "@/components/icons";
+import { ArrowUpIcon, BotIcon, CheckIcon, CircleAlertIcon, ClockIcon, PaperclipIcon, RefreshCwIcon, WrenchIcon, XIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
-import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
+import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
+import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
@@ -13,12 +15,13 @@ import { Message, MessageContent } from "@/components/ui/message";
 import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport, useMessageScroller } from "@/components/ui/message-scroller";
 import { Spinner } from "@/components/ui/spinner";
 import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
-import { attachmentAccept, isAttachmentImage, type AgentAttachment } from "../lib/agentAttachments.ts";
-import type { AgentBot, AgentMessage, AgentWork, ApprovalDecision, BotApproval, ToolProgress } from "../lib/agentDaemon.ts";
-import { mapToolStatusToTrace, useConversationSession, type ConversationFeed } from "../lib/conversationSession.ts";
+import { attachmentAccept } from "../lib/agentAttachments.ts";
+import type { AgentBot, AgentMessage, AgentWork, ApprovalDecision, BotApproval, BotQuestion, CardSelection, ToolProgress } from "../lib/agentDaemon.ts";
+import { mapToolStatusToTrace, useConversationSession, type ConversationFeed, type ConversationQuestion } from "../lib/conversationSession.ts";
 import { getShell } from "../lib/shell.ts";
-import { AgentAttachmentPreview } from "./AgentAttachmentPreview.tsx";
+import { AgentMessageAttachments, type MessageAttachmentContext } from "./AgentMessageAttachments.tsx";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
+import { BotCard } from "./BotCard.tsx";
 import { CredentialRequestCard } from "./CredentialRequestCard.tsx";
 
 const workLabel = {
@@ -48,7 +51,6 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
   target: { messageId: string } | undefined;
 }) {
   const session = useConversationSession(bot.id, feed, { onMissing, onScheduledTasksChanged });
-  const [viewing, setViewing] = useState<AgentAttachment>();
   const picker = useRef<HTMLInputElement>(null);
   const { timeline, delta, connection, composerDisabled, attachments } = session;
   const working = [...session.work.values()].some(work => work.status === "running");
@@ -94,24 +96,21 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
                   </Trace>
                 </MessageScrollerItem>;
               }
+              if (part.kind === "response-work") {
+                const { work } = part;
+                return <MessageScrollerItem key={work.messageId} messageId={String(work.messageId)}>
+                  <WorkNotice work={work} retry={() => void session.retry(work.messageId)} />
+                </MessageScrollerItem>;
+              }
               const { message } = part;
               const work = session.work.get(message.id);
               return <MessageScrollerItem key={message.id} messageId={String(message.id)}>
-                <ConversationMessage role={message.role} text={message.text}>
-                  {Boolean(message.attachments?.length) && <AttachmentGroup className="max-w-full">
-                    {message.attachments?.map((attachment, position) => <Attachment key={`${attachment.id}:${position}`} size="sm">
-                      <AttachmentMedia variant="icon">{isAttachmentImage(attachment.mediaType) ? <ImageIcon /> : <FileTextIcon />}</AttachmentMedia>
-                      <AttachmentContent className="max-w-48">
-                        <AttachmentTitle title={attachment.name}>{attachment.name}</AttachmentTitle>
-                        {!attachment.available && <AttachmentDescription>Content unavailable</AttachmentDescription>}
-                      </AttachmentContent>
-                      <AttachmentActions>
-                        <AttachmentAction aria-label={`View ${attachment.name}`} title={`View ${attachment.name}`} onClick={() => setViewing(attachment)}><FileIcon /></AttachmentAction>
-                        {attachment.available && <AttachmentAction aria-label={`Reuse ${attachment.name}`} title={`Reuse ${attachment.name}`}
-                          disabled={composerDisabled} onClick={() => session.attach([attachment])}><PaperclipIcon /></AttachmentAction>}
-                      </AttachmentActions>
-                    </Attachment>)}
-                  </AttachmentGroup>}
+                <ConversationMessage message={message} attachmentContext={{
+                  botId: bot.id, connected: connection === "connected", reuseDisabled: composerDisabled, onReuse: session.attach,
+                }}>
+                  {part.questions?.map(question => <BotQuestionCard key={question.card.id} question={question}
+                    disabled={composerDisabled || Boolean(session.cardSubmission?.submitting)}
+                    attempt={session.cardSubmission?.request} respond={session.respondToCard} />)}
                   {work && work.status !== "running" && work.status !== "completed" &&
                     <WorkNotice work={work} retry={() => void session.retry(message.id)} />}
                 </ConversationMessage>
@@ -130,7 +129,7 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
               </Trace>
             </MessageScrollerItem>}
             {(delta || (working && !waitingForUser)) && <MessageScrollerItem messageId="streaming-reply" className="flex flex-col gap-2">
-              {delta && <ConversationMessage role="assistant" text={delta} />}
+              {delta && <ConversationMessage message={{ role: "assistant", text: delta }} />}
               {working && !waitingForUser && <Marker role="status">
                 <MarkerIcon><Spinner /></MarkerIcon>
                 <MarkerContent>{workLabel.running}</MarkerContent>
@@ -193,7 +192,6 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
         </InputGroupAddon>
       </InputGroup>
     </form>
-    {viewing && <AgentAttachmentPreview botId={bot.id} attachment={viewing} close={() => setViewing(undefined)} />}
   </section>;
 }
 
@@ -208,18 +206,65 @@ function ConversationTarget({ target, anchorId }: { target: { messageId: string 
   return null;
 }
 
-function ConversationMessage({ role, text, children }: Pick<AgentMessage, "role" | "text"> & { children?: ReactNode }) {
+export function ConversationMessage({ message, children, attachmentContext }: {
+  message: AgentMessage | { role: "assistant"; text: string };
+  children?: ReactNode;
+  attachmentContext?: Omit<MessageAttachmentContext, "message">;
+}) {
+  const { role, text } = message;
   const fromUser = role === "user";
   const align = fromUser ? "end" : "start";
+  const attachments = attachmentContext && "id" in message && message.attachments?.length
+    ? { ...attachmentContext, message } : undefined;
 
   return <Message align={align} role="group" aria-label={fromUser ? "User message" : "Bot message"}>
     <MessageContent>
-      <Bubble align={align} variant={fromUser ? "secondary" : "outline"}>
+      {!fromUser && "id" in message ? <AssistantMarkdown text={text} reply attachments={attachments} /> : <Bubble align={align} variant={fromUser ? "secondary" : "outline"}>
         <BubbleContent>{fromUser ? <p className="whitespace-pre-wrap">{text}</p> : <AssistantMarkdown text={text} />}</BubbleContent>
-      </Bubble>
+      </Bubble>}
+      {fromUser && attachments && <AgentMessageAttachments {...attachments} />}
+      {!fromUser && "id" in message && message.cards?.map(card => card.kind === "bot_card" && <BotCard key={card.id} card={card} />)}
       {children}
     </MessageContent>
   </Message>;
+}
+
+export function BotQuestionCard({ question: { card, messageId, outcome }, disabled, attempt, respond }: {
+  question: ConversationQuestion;
+  disabled: boolean;
+  attempt: CardSelection | undefined;
+  respond: (input: CardSelection) => Promise<void>;
+}) {
+  const { question } = card;
+  const promptId = `question-${card.id}`;
+  const noticeId = `${promptId}-notice`;
+  const skipped = outcome === "skipped";
+  const pending = outcome === "pending";
+  function renderOption(option: BotQuestion["question"]["options"][number]) {
+    const retry = attempt?.card.cardId === card.id && attempt.selection.optionId === option.id;
+    return <Button key={option.id} type="button" variant="outline" size="sm"
+      className="h-auto min-h-7 justify-start whitespace-normal wrap-anywhere text-left"
+      disabled={disabled || skipped || (Boolean(attempt) && !retry)}
+      onClick={() => respond({ card: { messageId, cardId: card.id }, selection: { questionId: question.id, optionId: option.id } })}>
+      {retry ? `Retry ${option.label}` : option.label}
+    </Button>;
+  }
+
+  return <Card size="sm" role="group" aria-labelledby={promptId} aria-describedby={pending ? noticeId : undefined}
+    data-skipped={skipped ? "" : undefined} className="w-fit max-w-full data-[skipped]:opacity-60">
+    <CardHeader>
+      <CardTitle id={promptId} className="wrap-anywhere">{question.prompt}</CardTitle>
+      {skipped && <Badge variant="secondary">Skipped</Badge>}
+    </CardHeader>
+    <CardContent className="flex min-w-0 flex-col gap-2">
+      {typeof outcome !== "string"
+        ? <Badge className="h-auto max-w-full whitespace-normal wrap-anywhere">{outcome.botAuthored.optionLabel}</Badge>
+        : <div className="flex flex-wrap gap-2">{question.options.map(renderOption)}</div>}
+    </CardContent>
+    {pending && <CardFooter>
+      <CardDescription id={noticeId}>Answers are sent to the Bot and kept in the Conversation. Do not share passwords or one-time codes.</CardDescription>
+    </CardFooter>}
+  </Card>;
 }
 
 function WorkNotice({ work, retry }: { work: AgentWork; retry: () => void }) {

@@ -119,15 +119,24 @@ impl fmt::Debug for Instance {
     }
 }
 
-/// Identity reported by the Agent Daemon’s unauthenticated health endpoint.
+/// Identity and compatibility reported by the Agent Daemon’s health endpoint.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Health {
     pub service: String,
     #[serde(rename = "instanceId")]
     pub instance_id: Uuid,
+    /// Zero identifies a health response from before protocol negotiation.
+    #[serde(rename = "protocolVersion", default)]
+    pub protocol_version: u32,
 }
 
 pub const SERVICE: &str = "metheus-agent-daemon";
+
+/// Protocol version shared by this release of the Agent Daemon and desktop.
+pub const PROTOCOL_VERSION: u32 = 2;
+
+/// Header sent with paired-device requests to the Agent Daemon.
+pub const PROTOCOL_VERSION_HEADER: &str = "x-metheus-protocol-version";
 
 /// Provider credential variables excluded from Shell processes on the daemon and desktop.
 pub const PROVIDER_CREDENTIAL_ENV: [&str; 4] = [

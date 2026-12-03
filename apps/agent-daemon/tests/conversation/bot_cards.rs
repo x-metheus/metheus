@@ -1,0 +1,318 @@
+use super::{Daemon, Provider, ReplyStream, bot_id, http_client};
+use serde_json::{Value, json};
+
+#[tokio::test]
+async fn bot_cards_follow_the_committed_reply_across_history_views() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut stream = ReplyStream::new(daemon.send(&client, id, "Show the build summary.").await);
+    let call = provider.next().await;
+    let tools = call.body["tools"].as_array().unwrap();
+    let tool = |name| tools.iter().find(|tool| tool["function"]["name"] == name);
+    assert_eq!(tool("show_card").is_some(), cfg!(debug_assertions));
+    assert_eq!(tool("card_components").is_some(), cfg!(debug_assertions));
+    if !cfg!(debug_assertions) {
+        super::chat_reply(call, &mut stream, "Card tools are unavailable.").await;
+        return;
+    }
+    let component = &tool("show_card").unwrap()["function"]["parameters"]["properties"]["components"]
+        ["items"]["properties"];
+    assert_eq!(component["component"]["enum"].as_array().unwrap().len(), 7);
+    assert_eq!(component["properties"]["type"], "object");
+    call.tools(&[(
+        "reference",
+        "card_components",
+        json!({"components": ["Divider"]}),
+    )])
+    .await;
+    let call = provider.next().await;
+    let reference = call.last_message()["content"].as_str().unwrap();
+    for expected in ["axis", "vertical", "example"] {
+        assert!(reference.contains(expected), "{reference}");
+    }
+
+    let vectors: Vec<Value> =
+        serde_json::from_str(include_str!("../fixtures/bot-cards.json")).unwrap();
+    let mut calls: Vec<_> = vectors
+        .iter()
+        .map(|vector| {
+            (
+                vector["name"].as_str().unwrap(),
+                "show_card",
+                vector["card"].clone(),
+            )
+        })
+        .collect();
+    calls.push((
+        "question",
+        "ask_question",
+        json!({"questions": [{"id": "build", "prompt": "Inspect the build?", "kind": "single", "options": [{"id": "inspect", "label": "Inspect"}]}]}),
+    ));
+    call.tools(&calls).await;
+    let call = provider.next().await;
+    for vector in &vectors {
+        let result = call
+            .chat_messages()
+            .iter()
+            .find(|message| message["tool_call_id"] == vector["name"])
+            .unwrap();
+        let result = result["content"].as_str().unwrap();
+        let expected = vector["error"].as_str().unwrap_or("Bot Card staged");
+        assert!(result.contains(expected), "{}: {result}", vector["name"]);
+        if vector["name"] == "invalid property" {
+            for expected in ["vertical", "badge", "destructive"] {
+                assert!(result.contains(expected), "{result}");
+            }
+        }
+    }
+    assert_eq!(
+        daemon.read(&client, id).await["messages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    call.finish().await;
+    let committed = stream.expect("committed").await;
+    assert_eq!(committed["text"], "");
+    let cards = committed["cards"].as_array().unwrap();
+    assert_eq!(cards.len(), 2);
+    assert_eq!(cards[1]["kind"], "question");
+    assert_eq!(cards[1]["question"]["prompt"], "Inspect the build?");
+    let card = &cards[0];
+    assert_eq!(card["kind"], "bot_card");
+    assert_eq!(card["catalogVersion"], 1);
+    assert_eq!(card["summary"], "Build summary");
+    let surface = &card["messages"][0]["createSurface"];
+    assert_eq!(card["messages"][0]["version"], "1.0");
+    assert_eq!(surface["catalogId"], "https://metheus.app/bot-card/v1");
+    assert_eq!(surface["surfaceId"], card["id"]);
+    assert_eq!(
+        card["messages"][1]["updateComponents"]["components"][0],
+        json!({"id": "root", "component": "Card", "child": "body"})
+    );
+    assert_eq!(
+        card["messages"][2]["updateDataModel"]["value"],
+        vectors[0]["card"]["data"]
+    );
+    assert_eq!(
+        client
+            .post(format!("{}/bots/{id}/card-responses", daemon.url))
+            .json(&json!({
+                "requestId": uuid::Uuid::new_v4(),
+                "card": {"messageId": committed["id"], "cardId": card["id"]},
+                "selection": {"questionId": "build", "optionId": "inspect"},
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::NOT_FOUND,
+    );
+
+    let mut later = ReplyStream::new(daemon.send(&client, id, "Thanks.").await);
+    super::chat_reply(provider.next().await, &mut later, "You're welcome.").await;
+    let snapshot = daemon.read(&client, id).await;
+    assert_eq!(snapshot["messages"][1], committed);
+    let mut bot_events = daemon.events(&client, id, 0).await;
+    while let Some((event, body)) = bot_events.next().await {
+        if event == "committed" {
+            assert_eq!(body, committed);
+            break;
+        }
+    }
+    let mut history = ReplyStream::new(
+        client
+            .get(format!("{}/conversations/events", daemon.url))
+            .send()
+            .await
+            .unwrap(),
+    );
+    for message in snapshot["messages"].as_array().unwrap() {
+        assert_eq!(
+            history.expect("message").await,
+            json!({"botId": id, "message": message})
+        );
+    }
+    history.expect("caught_up").await;
+    daemon.stop().await;
+}
+
+#[cfg(debug_assertions)]
+fn text_card(text: &str) -> Value {
+    json!({"components": [{"id": "root", "component": "Text", "properties": {"text": text}}], "data": {}, "summary": "Fixture"})
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn bot_card_limits_apply_before_the_reply_commits() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let db = directory.path().join("limits/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+
+    let depth = |count: usize| {
+        let mut parts =
+            vec![json!({"id": "root", "component": "Card", "properties": {"child": "node1"}})];
+        for i in 1..count - 1 {
+            parts.push(json!({"id": format!("node{i}"), "component": "Card", "properties": {"child": format!("node{}", i + 1)}}));
+        }
+        parts.push(
+            json!({"id": format!("node{}", count - 1), "component": "Divider", "properties": {}}),
+        );
+        json!({"components": parts, "data": {}, "summary": format!("Depth {count}")})
+    };
+    let components = |count: usize| {
+        let children: Vec<_> = (1..count).map(|index| format!("node{index}")).collect();
+        let mut parts = vec![
+            json!({"id": "root", "component": "Column", "properties": {"children": children}}),
+        ];
+        parts.extend(
+            children
+                .iter()
+                .map(|child| json!({"id": child, "component": "Divider", "properties": {}})),
+        );
+        json!({"components": parts, "data": {}, "summary": format!("Components {count}")})
+    };
+    let data_depth = |count: usize| {
+        let mut card = text_card("Nested data");
+        card["data"] = (0..count).fold(json!("value"), |data, _| json!({"nested": data}));
+        card["summary"] = json!(format!("Data depth {count}"));
+        card
+    };
+    let mut stream = ReplyStream::new(daemon.send(&client, id, "Try the structural limits.").await);
+    provider
+        .next()
+        .await
+        .tools(&[
+            ("depth_ok", "show_card", depth(50)),
+            ("depth_over", "show_card", depth(51)),
+            ("count_ok", "show_card", components(200)),
+            ("count_over", "show_card", components(201)),
+            ("data_ok", "show_card", data_depth(8)),
+            ("data_over", "show_card", data_depth(9)),
+        ])
+        .await;
+    let call = provider.next().await;
+    for (id, expected) in [
+        ("depth_over", "nesting limit of 50"),
+        ("count_over", "200 components"),
+        ("data_over", "at most 8 levels"),
+    ] {
+        expect_tool_result(&call, id, expected);
+    }
+    call.finish().await;
+    let committed = stream.expect("committed").await;
+    assert_eq!(
+        committed["cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|card| card["summary"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["Depth 50", "Components 200", "Data depth 8"]
+    );
+
+    let surface = "00000000-0000-0000-0000-000000000000";
+    let data = json!({"largeNumber": 1e20});
+    let overhead = json!({"kind": "bot_card", "id": surface, "catalogVersion": 1, "summary": "Fixture", "messages": [
+        {"version": "1.0", "createSurface": {"surfaceId": surface, "catalogId": "https://metheus.app/bot-card/v1"}},
+        {"version": "1.0", "updateComponents": {"surfaceId": surface, "components": [{"id": "root", "component": "Text", "text": ""}]}},
+        {"version": "1.0", "updateDataModel": {"surfaceId": surface, "path": "/", "value": data}}
+    ]}).to_string().len();
+    let at_limit = 64 * 1024 - overhead;
+    let sized_card = |size| {
+        let mut card = text_card(&"x".repeat(size));
+        card["data"] = data.clone();
+        card
+    };
+    let mut stream = ReplyStream::new(daemon.send(&client, id, "Try the byte limits.").await);
+    provider
+        .next()
+        .await
+        .tools(&[
+            ("over", "show_card", sized_card(at_limit + 1)),
+            ("one", "show_card", sized_card(at_limit)),
+            ("two", "show_card", sized_card(at_limit)),
+            ("three", "show_card", sized_card(at_limit)),
+            ("reply_over", "show_card", sized_card(at_limit - 4)),
+            ("reply_ok", "show_card", sized_card(at_limit - 5)),
+        ])
+        .await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "over", "64 KiB");
+    expect_tool_result(&call, "reply_over", "256 KiB");
+    call.finish().await;
+    let committed = stream.expect("committed").await;
+    assert_eq!(committed["cards"].as_array().unwrap().len(), 4);
+    assert_eq!(committed["cards"][0].to_string().len(), 64 * 1024);
+    assert_eq!(committed["cards"].to_string().len(), 256 * 1024);
+    daemon.stop().await;
+}
+
+#[cfg(debug_assertions)]
+fn expect_tool_result(call: &super::ProviderCall, id: &str, expected: &str) {
+    let result = call
+        .chat_messages()
+        .iter()
+        .find(|message| message["tool_call_id"] == id)
+        .unwrap_or_else(|| panic!("missing tool result for {id}"));
+    let result = result["content"].as_str().unwrap();
+    assert!(result.contains(expected), "{id}: {result}");
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn bot_cards_from_a_failed_or_interrupted_reply_do_not_commit() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let db = directory
+        .path()
+        .join("interrupted/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut stream = ReplyStream::new(daemon.send(&client, id, "Try to show a card.").await);
+    provider
+        .next()
+        .await
+        .tools(&[("stage", "show_card", text_card("Failed"))])
+        .await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "stage", "staged");
+    call.text("Unfinished").await;
+    assert_eq!(stream.expect("delta").await, "Unfinished");
+    drop(call);
+    assert_eq!(stream.expect("error").await["code"], "turn_failed");
+    assert!(stream.next().await.is_none());
+
+    let _interrupted = ReplyStream::new(daemon.send(&client, id, "Try again.").await);
+    provider
+        .next()
+        .await
+        .tools(&[("stage", "show_card", text_card("Interrupted"))])
+        .await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "stage", "staged");
+    daemon.stop().await;
+    drop(call);
+
+    let daemon = Daemon::start(&db, &provider).await;
+    let snapshot = daemon.read(&client, id).await;
+    assert_eq!(
+        super::transcript(&snapshot),
+        [("user", "Try to show a card."), ("user", "Try again.")]
+    );
+    daemon.stop().await;
+}

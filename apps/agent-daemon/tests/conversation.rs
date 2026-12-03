@@ -14,6 +14,7 @@ use axum::response::sse::Event;
 use axum::response::{IntoResponse, Response as FixtureResponse, Sse};
 use axum::routing::post;
 use axum::{Json, Router};
+use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::{Client, Response};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -22,6 +23,10 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_stream::wrappers::ReceiverStream;
 
+#[path = "conversation/bot_cards.rs"]
+mod bot_cards;
+#[path = "conversation/bot_questions.rs"]
+mod bot_questions;
 #[path = "conversation/credential_requests.rs"]
 mod credential_requests;
 #[path = "conversation/deletion.rs"]
@@ -65,7 +70,8 @@ mod work_control;
 
 const DEADLINE: Duration = Duration::from_secs(15);
 // Ordinary protocol fixtures use a catalog model with room for the actual tool definitions.
-const MODEL: &str = "gpt-4.1-mini";
+const MODEL: &str = FULL_CONTEXT_MODEL;
+const FULL_CONTEXT_MODEL: &str = "gpt-4.1-mini";
 
 struct ManagedChild(Child);
 
@@ -117,9 +123,13 @@ impl Daemon {
     }
 
     async fn start(db: &Path, provider: &Provider) -> Self {
+        Self::start_with_model(db, provider, MODEL).await
+    }
+
+    async fn start_with_model(db: &Path, provider: &Provider, model: &str) -> Self {
         let mut command = Self::command(db, provider);
         command
-            .env("METHEUS_AGENT_MODEL", MODEL)
+            .env("METHEUS_AGENT_MODEL", model)
             .env("OPENAI_API_KEY", BOOTSTRAP_KEY);
         Self::launch(command).await
     }
@@ -587,7 +597,13 @@ fn http_client() -> Client {
     token.set_sensitive(true);
     http_client_builder()
         .default_headers(
-            [(reqwest::header::AUTHORIZATION, token)]
+            [
+                (reqwest::header::AUTHORIZATION, token),
+                (
+                    reqwest::header::HeaderName::from_static(PROTOCOL_VERSION_HEADER),
+                    protocol_version_header(),
+                ),
+            ]
                 .into_iter()
                 .collect(),
         )
@@ -596,7 +612,21 @@ fn http_client() -> Client {
 }
 
 fn unauthenticated_client() -> Client {
-    http_client_builder().build().unwrap()
+    http_client_builder()
+        .default_headers(
+            [(
+                reqwest::header::HeaderName::from_static(PROTOCOL_VERSION_HEADER),
+                protocol_version_header(),
+            )]
+            .into_iter()
+            .collect(),
+        )
+        .build()
+        .unwrap()
+}
+
+fn protocol_version_header() -> reqwest::header::HeaderValue {
+    reqwest::header::HeaderValue::from(PROTOCOL_VERSION)
 }
 
 fn http_client_builder() -> reqwest::ClientBuilder {
@@ -1228,6 +1258,74 @@ async fn independent_subagents_report_to_the_same_conversation_after_a_new_reque
     assert_eq!(sent.matches("Tile B is violet.").count(), 1);
     chat_reply(chat, &mut stream, "Both reports are available.").await;
     daemon.stop().await;
+}
+
+#[tokio::test]
+async fn committed_replies_match_all_history_views_and_empty_replies_are_dropped() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let daemon = Daemon::start(
+        &directory
+            .path()
+            .join("conversation/.metheus/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+
+    let mut empty = ReplyStream::new(daemon.send(&client, id, "Say nothing.").await);
+    let call = provider.next().await;
+    call.text(" ").await;
+    call.finish().await;
+    assert_eq!(empty.expect("delta").await, " ");
+    assert_eq!(empty.expect("error").await["code"], "turn_failed");
+    assert!(empty.next().await.is_none());
+
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "Say hello.").await);
+    let call = provider.next().await;
+    call.text("Hello.").await;
+    call.finish().await;
+    assert_eq!(reply.expect("delta").await, "Hello.");
+    let committed = reply.expect("committed").await;
+    assert_eq!(committed["text"], "Hello.");
+
+    let snapshot = daemon.read(&client, id).await;
+    assert_eq!(
+        transcript(&snapshot),
+        [
+            ("user", "Say nothing."),
+            ("user", "Say hello."),
+            ("assistant", "Hello."),
+        ]
+    );
+    assert_eq!(snapshot["messages"][2], committed);
+
+    let mut bot_events = daemon.events(&client, id, 0).await;
+    while let Some((name, message)) = bot_events.next().await {
+        if name == "committed" {
+            assert_eq!(message, committed);
+            break;
+        }
+    }
+    assert!(reply.cursor.is_some());
+    assert_eq!(bot_events.cursor, reply.cursor);
+
+    let mut shared_history = ReplyStream::new(
+        client
+            .get(format!("{}/conversations/events", daemon.url))
+            .send()
+            .await
+            .unwrap(),
+    );
+    for message in snapshot["messages"].as_array().unwrap() {
+        assert_eq!(
+            shared_history.expect("message").await,
+            json!({"botId": id, "message": message})
+        );
+    }
+    shared_history.expect("caught_up").await;
 }
 
 #[tokio::test]

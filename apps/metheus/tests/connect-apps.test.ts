@@ -51,6 +51,7 @@ test("MCP Settings CRUD uses the selected daemon and its device pairing", async 
   let selectedDaemon = daemon;
   const originalShell = globalThis.__METHEUS_SHELL__;
   globalThis.__METHEUS_SHELL__ = {
+    protocol: { version: 1, header: "x-metheus-protocol-version" },
     service: { baseUrl: () => selectedDaemon, deviceToken: () => "fixture-pairing" },
   } as Shell;
   const fetcher = spyOn(globalThis, "fetch");
@@ -84,12 +85,13 @@ test("MCP Settings CRUD uses the selected daemon and its device pairing", async 
     const calls = fetcher.mock.calls.map(([url, options]) => ({
       url, method: options?.method ?? "GET", body: options?.body,
       authorization: new Headers(options?.headers).get("authorization"), signal: options?.signal,
+      protocol: new Headers(options?.headers).get("x-metheus-protocol-version"),
     }));
     expect(calls.map(({ url, method }) => [url, method])).toEqual([
       [settingsPath, "GET"], [settingsPath, "POST"], [appPath, "GET"], [appPath, "PUT"], [appPath, "DELETE"],
       [officialPath, "PATCH"], [connectionPath, "DELETE"],
     ]);
-    expect(calls.every(call => call.authorization === "Bearer fixture-pairing")).toBe(true);
+    expect(calls.every(call => call.authorization === "Bearer fixture-pairing" && call.protocol === "1")).toBe(true);
     expect(calls[0]?.signal).toBe(signal);
     expect(calls[2]?.signal).toBe(signal);
     expect(JSON.parse(String(calls[1]?.body))).not.toHaveProperty("credential");
