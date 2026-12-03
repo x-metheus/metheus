@@ -467,18 +467,21 @@ fn sensitive_header(resolved: &BTreeMap<String, ResolvedCredential>, name: &Head
     })
 }
 
-struct Scrubber(Vec<Zeroizing<String>>);
+pub(crate) struct Scrubber(Vec<Zeroizing<String>>);
 
 impl Scrubber {
     fn new(resolved: &BTreeMap<String, ResolvedCredential>) -> Self {
+        Self::from_values(
+            resolved
+                .values()
+                .flat_map(|credential| credential.fields.values())
+                .filter_map(|field| field.secret()),
+        )
+    }
+
+    pub(crate) fn from_values<'a>(values: impl IntoIterator<Item = &'a str>) -> Self {
         let mut patterns = Vec::new();
-        for field in resolved
-            .values()
-            .flat_map(|credential| credential.fields.values())
-        {
-            let Some(value) = field.secret() else {
-                continue;
-            };
+        for value in values {
             if value.is_empty() {
                 continue;
             }
@@ -497,7 +500,7 @@ impl Scrubber {
         Self(patterns)
     }
 
-    fn redact(&self, text: &str) -> String {
+    pub(crate) fn redact(&self, text: &str) -> String {
         let mut text = Cow::Borrowed(text);
         for pattern in &self.0 {
             if text.contains(pattern.as_str()) {

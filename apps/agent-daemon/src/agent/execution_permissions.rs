@@ -242,7 +242,10 @@ fn guard(
             continue;
         }
         let name = tool.call.function.name.as_str();
-        if !scope.mode.allows_tool(name) {
+        // The shell adapter refuses attachments for any Run and supplies its own recovery guidance.
+        if !scope.mode.allows_tool(name)
+            && !crate::host_tools::credential_attempt(name, &tool.call.function.arguments)
+        {
             decision.decide(
                 Decider::plugin("scheduled_tasks"),
                 Outcome::refused(READ_ONLY_REFUSAL),

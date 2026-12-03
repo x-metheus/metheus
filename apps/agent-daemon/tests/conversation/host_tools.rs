@@ -1,3 +1,6 @@
+#[path = "host_tools/credentials.rs"]
+mod credentials;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -840,7 +843,7 @@ const TIMEOUT_COMMAND: &str = "[Console]::WriteLine('before-timeout'); Start-Sle
 async fn host_tools_complete_a_confined_file_and_shell_workflow() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let (daemon, work) = start(directory.path(), &provider).await;
+    let (daemon, work) = start_for_model(directory.path(), &provider, "gpt-4.1-mini").await;
     let sample = work.join("sample.txt");
     fs::write(&sample, "initial sample\n").unwrap();
     let outside = directory.path().join("outside.txt");
@@ -941,7 +944,7 @@ async fn host_tools_complete_a_confined_file_and_shell_workflow() {
         outside_edit,
         7,
         "shell",
-        json!({"command": SHELL_COMMAND, "cwd": "sub"}),
+        json!({"command": SHELL_COMMAND, "cwd": "sub", "credentials": []}),
     )
     .await;
     let ran = provider.next().await;

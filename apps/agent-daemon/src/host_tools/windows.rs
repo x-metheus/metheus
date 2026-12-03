@@ -21,10 +21,7 @@ impl PerCallTool for WindowsShell {
     const LIVE: bool = PerCallShell::LIVE;
 
     fn at(&self, place: CallPlace) -> Self {
-        Self(self.0.at(CallPlace {
-            workspace: Arc::new(WindowsWorkspace(place.workspace)),
-            ..place
-        }))
+        Self(self.0.at(powershell(place)))
     }
 }
 
@@ -52,8 +49,15 @@ impl Tool for WindowsShell {
         &self,
         context: &mut ToolContext,
         args: ShellArgs,
-    ) -> Result<String, Self::Error> {
+    ) -> Result<String, ToolExecutionError> {
         self.0.call(context, args).await
+    }
+}
+
+pub(super) fn powershell(place: CallPlace) -> CallPlace {
+    CallPlace {
+        workspace: Arc::new(WindowsWorkspace(place.workspace)),
+        ..place
     }
 }
 
