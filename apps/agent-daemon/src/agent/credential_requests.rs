@@ -14,11 +14,13 @@ use tokio::{runtime::Handle, sync::oneshot, task::AbortHandle};
 use uuid::Uuid;
 
 use super::conversation::{BotAgent, ConversationTools};
+use super::credential_scopes::CredentialScopes;
 use super::execution_permissions::ExecutionScopes;
 use super::host_approval::RetryBot;
 use super::recovery::Journal;
 use super::tool_progress::owning_bot;
-use crate::credential_requests::{Admission, Answer, Event, Persistence, Request, Status};
+use crate::credential_requests::{Admission, Answer, Event, Request, Status};
+use crate::ephemeral_credentials::CredentialScope;
 use crate::store::{Store, vault::WriteError};
 
 pub(super) const NAME: &str = "request_credential";
@@ -32,9 +34,10 @@ pub(super) fn register(app: &mut App) {
         .push(NAME);
     app.add_open_tool(
         NAME,
-        "Pause for the user to enter or choose a saved Credential Vault entry. Describe why it is needed, \
-         request only the required fields, and suggest destination host bindings if known. Never ask the user \
-         to paste a secret into chat. Only vault persistence is available. Scheduled Runs cannot prompt the user.",
+        "Pause for the user to enter a one-time credential, save one to the Credential Vault or choose a saved one. \
+         Describe why it is needed, request only the required fields, and suggest destination host bindings if known. \
+         Use ephemeral persistence for one-time credentials. Never ask the user to paste a secret into chat. \
+         Scheduled Runs cannot prompt the user.",
         ToolOptions { footprint: Some(Touches::Independent) },
         called,
     );
@@ -44,7 +47,12 @@ fn called(
     called: On<ToolCalled<Request>>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     context: Query<(Option<&CallOf>, Option<&RetryBot>)>,
-    (entities, scopes, mut declined_turns): (Query<()>, ExecutionScopes, Local<DeclinedTurns>),
+    (entities, scopes, credential_scopes, mut declined_turns): (
+        Query<()>,
+        ExecutionScopes,
+        CredentialScopes,
+        Local<DeclinedTurns>,
+    ),
     journal: Res<Journal>,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
@@ -58,18 +66,13 @@ fn called(
             "credential_request_unattended",
             "A Scheduled Task cannot ask for a credential. Add or adjust it in Desktop Settings → Credential Vault, then confirm Retry in Conversation activity.",
         ))
-    } else if called.args.persistence == Persistence::Ephemeral {
-        Err(refused(
-            "ephemeral_unsupported",
-            "One-time credential capture is unavailable. Ask for vault persistence if saving the credential is appropriate.",
-        ))
     } else {
         called.args.clone().validate().map_err(|error| match error {
             WriteError::Invalid(code, message) => refused(code, message),
             _ => unavailable(),
         })
     };
-    let event = match (bot, request) {
+    let mut event = match (bot, request) {
         (Some(bot), Ok(request)) => Event {
             id: Uuid::new_v4(),
             bot,
@@ -87,6 +90,10 @@ fn called(
             return;
         }
     };
+    let scope = credential_scopes.for_capture(called.call, called.agent);
+    if scope.is_none() {
+        event.request.limit_to_vault();
+    }
     declined_turns.retain(|turn, _| entities.get(*turn).is_ok());
     let declined = turn.map(|turn| declined_turns.entry(turn.0).or_default().clone());
     let store = journal.store.clone();
@@ -97,6 +104,7 @@ fn called(
         event,
         cancelled.clone(),
         declined,
+        scope,
     ));
     let mut guard = Capture {
         store,
@@ -126,10 +134,11 @@ async fn wait_for_answer(
     event: Event,
     cancelled: Arc<AtomicBool>,
     declined: Option<Arc<AtomicBool>>,
+    scope: Option<CredentialScope>,
 ) -> ToolResult {
     let (send, receive) = oneshot::channel();
     match store
-        .record_credential_request(event, cancelled, declined, send)
+        .record_credential_request(event, cancelled, declined, scope, send)
         .await
     {
         Ok(Admission::Started) => {}

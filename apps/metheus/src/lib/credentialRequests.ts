@@ -6,6 +6,7 @@ export type CredentialRequest = {
   status: "pending" | "fulfilled" | "declined" | "stale";
   kind: VaultCredentialKind;
   persistence: "vault" | "ephemeral";
+  vaultOnly?: boolean;
   label: string;
   reason: string;
   url?: string;
@@ -15,7 +16,7 @@ export type CredentialRequest = {
 };
 
 export type CredentialResolution =
-  | { decision: "save"; persistence: "vault"; name: string; allowedHosts: string[]; fields: Record<string, string> }
+  | { decision: "save"; persistence: CredentialRequest["persistence"]; name: string; allowedHosts: string[]; fields: Record<string, string> }
   | { decision: "select"; handle: string; revision: number }
   | { decision: "decline" };
 

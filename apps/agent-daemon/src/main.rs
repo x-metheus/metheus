@@ -5,6 +5,7 @@ mod attachments;
 mod credential_requests;
 mod desktop_tools;
 mod duties;
+mod ephemeral_credentials;
 mod file_changes;
 mod host_tools;
 mod logging;

@@ -2,12 +2,12 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use rig_core::wire::Secret;
 use schemars::JsonSchema;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use url::Url;
 use uuid::Uuid;
 
+use crate::ephemeral_credentials::SecretValue;
 use crate::store::vault::{
     CredentialKind, WriteError, normalize_allowed_hosts, normalize_host_binding, valid_field_name,
 };
@@ -28,7 +28,7 @@ pub(crate) enum Persistence {
 pub(crate) struct Request {
     pub(crate) kind: CredentialKind,
     pub(crate) persistence: Persistence,
-    label: String,
+    pub(crate) label: String,
     reason: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     url: Option<String>,
@@ -41,6 +41,9 @@ pub(crate) struct Request {
     #[serde(rename(serialize = "allowedHosts"), alias = "allowedHosts", default)]
     allowed_hosts: Vec<String>,
     pub(crate) fields: Vec<Field>,
+    #[schemars(skip)]
+    #[serde(rename = "vaultOnly", default, skip_serializing_if = "Option::is_none")]
+    vault_only: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
@@ -127,7 +130,36 @@ impl Request {
             ));
         }
         self.fields.extend(missing);
+        self.vault_only = None;
         Ok(self)
+    }
+
+    pub(crate) fn limit_to_vault(&mut self) {
+        self.persistence = Persistence::Vault;
+        self.vault_only = Some(true);
+    }
+
+    pub(crate) fn validate_capture_fields(
+        &self,
+        values: &BTreeMap<String, SecretValue>,
+    ) -> Result<(), WriteError> {
+        if self.fields.iter().any(|field| {
+            values
+                .get(&field.name)
+                .is_none_or(|value| value.expose().is_empty())
+        }) {
+            return Err(WriteError::Invalid(
+                "credential_request_fields_required",
+                "Enter a value for each requested field.",
+            ));
+        }
+        if values.len() != self.fields.len() {
+            return Err(WriteError::Invalid(
+                "unexpected_credential_request_fields",
+                "Submit only the requested fields.",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -188,21 +220,13 @@ pub(crate) enum Resolution {
         persistence: Persistence,
         name: String,
         allowed_hosts: Vec<String>,
-        fields: BTreeMap<String, CaptureValue>,
+        fields: BTreeMap<String, SecretValue>,
     },
     Select {
         handle: String,
         revision: i64,
     },
     Decline,
-}
-
-#[derive(Deserialize)]
-#[serde(transparent)]
-pub(crate) struct CaptureValue(#[serde(deserialize_with = "capture_value")] pub(crate) Secret);
-
-fn capture_value<'de, D: Deserializer<'de>>(input: D) -> Result<Secret, D::Error> {
-    String::deserialize(input).map(Secret::from)
 }
 
 /// Only the awaiting tool receives this projection of a successful fulfillment.

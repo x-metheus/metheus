@@ -3,10 +3,12 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
+use rig_core::wire::Secret;
 use rusqlite::Transaction;
 
 use super::{Credential, FieldInput, Input, VaultStore, WriteError, normalize_allowed_hosts, read};
-use crate::credential_requests::{CaptureValue, Fulfillment, Persistence, Request};
+use crate::credential_requests::{Fulfillment, Persistence, Request};
+use crate::ephemeral_credentials::SecretValue;
 
 impl VaultStore {
     pub(in crate::store) fn save_capture(
@@ -14,7 +16,7 @@ impl VaultStore {
         request: &Request,
         name: String,
         allowed_hosts: Vec<String>,
-        mut values: BTreeMap<String, CaptureValue>,
+        mut values: BTreeMap<String, SecretValue>,
     ) -> Result<Fulfillment> {
         if name.chars().count() > 120 {
             return Err(WriteError::Invalid(
@@ -23,31 +25,18 @@ impl VaultStore {
             )
             .into());
         }
+        request.validate_capture_fields(&values)?;
         let fields = request
             .fields
             .iter()
-            .map(|field| {
-                let value = values
+            .map(|field| FieldInput {
+                name: field.name.clone(),
+                label: Some(field.label.clone()),
+                value: values
                     .remove(&field.name)
-                    .filter(|value| !value.0.is_empty())
-                    .ok_or(WriteError::Invalid(
-                        "credential_request_fields_required",
-                        "Enter a value for each requested field.",
-                    ))?;
-                Ok(FieldInput {
-                    name: field.name.clone(),
-                    label: Some(field.label.clone()),
-                    value: Some(Some(value.0)),
-                })
+                    .map(|value| Some(Secret::from(value.expose()))),
             })
-            .collect::<Result<Vec<_>, WriteError>>()?;
-        if !values.is_empty() {
-            return Err(WriteError::Invalid(
-                "unexpected_credential_request_fields",
-                "Submit only the requested fields.",
-            )
-            .into());
-        }
+            .collect();
         let saved = Self::create_in(
             tx,
             Input {

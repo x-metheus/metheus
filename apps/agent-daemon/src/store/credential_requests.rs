@@ -8,6 +8,7 @@ use std::sync::{
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::{
@@ -17,10 +18,12 @@ use super::{
 use crate::credential_requests::{
     Admission, Answer, EVENT, Event, Persistence, Request, Resolution, Status,
 };
+use crate::ephemeral_credentials::{CredentialScope, OneTimeCapture};
 
 pub(super) struct Pending {
     cancelled: Arc<AtomicBool>,
     declined: Option<Arc<AtomicBool>>,
+    scope: Option<CredentialScope>,
     response: oneshot::Sender<Answer>,
 }
 
@@ -119,6 +122,7 @@ impl Store {
         event: Event,
         cancelled: Arc<AtomicBool>,
         declined: Option<Arc<AtomicBool>>,
+        scope: Option<CredentialScope>,
         response: oneshot::Sender<Answer>,
     ) -> Result<Admission> {
         let store = self.clone();
@@ -126,6 +130,7 @@ impl Store {
             let live = Pending {
                 cancelled,
                 declined,
+                scope,
                 response,
             };
             if !live.is_live() {
@@ -194,6 +199,7 @@ impl Store {
         resolution: Resolution,
     ) -> Result<bool> {
         let store = self.clone();
+        let submitted = Instant::now();
         self.run(move |db| {
             let Some(live) = db
                 .pending_credential_requests
@@ -215,6 +221,7 @@ impl Store {
                 return Ok(false);
             };
             let request: Request = serde_json::from_str(&request)?;
+            let mut ephemeral = None;
             let (status, answer) = match resolution {
                 Resolution::Save {
                     persistence: Persistence::Vault,
@@ -233,13 +240,18 @@ impl Store {
                 ),
                 Resolution::Save {
                     persistence: Persistence::Ephemeral,
+                    allowed_hosts,
+                    fields,
                     ..
                 } => {
-                    return Err(WriteError::Invalid(
-                        "ephemeral_unsupported",
-                        "One-time credential capture is unavailable.",
-                    )
-                    .into());
+                    let scope = live.scope.as_ref().ok_or(WriteError::Invalid(
+                        "ephemeral_scope_unavailable",
+                        "Start a new Turn to request a one-time credential.",
+                    ))?;
+                    let (capture, fulfilled) =
+                        OneTimeCapture::prepare(&request, allowed_hosts, fields, submitted)?;
+                    ephemeral = Some((scope, capture));
+                    (Status::Fulfilled, Answer::Fulfilled(fulfilled))
                 }
                 Resolution::Select { handle, revision } => (
                     Status::Fulfilled,
@@ -266,7 +278,11 @@ impl Store {
             if !live.is_live() {
                 return Ok(false);
             }
-            tx.commit()?;
+            if let Some((scope, capture)) = ephemeral {
+                scope.publish(capture, || tx.commit())?;
+            } else {
+                tx.commit()?;
+            }
             let live = db
                 .pending_credential_requests
                 .remove(&id)

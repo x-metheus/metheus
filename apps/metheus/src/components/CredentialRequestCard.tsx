@@ -7,6 +7,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { agentDaemon, DaemonError, type VaultCredential } from "../lib/agentDaemon.ts";
 import { compatibleVaultCredentials, takeCredentialFields, type CredentialRequest, type CredentialResolution } from "../lib/credentialRequests.ts";
@@ -28,15 +29,15 @@ export function CredentialRequestCard(props: Props) {
       {terminalLabel[request.status]} · {request.label}
     </p>;
   }
-  if (request.persistence !== "vault") return null;
-  return <VaultCaptureForm {...props} />;
+  return <CredentialCaptureForm {...props} />;
 }
 
-function VaultCaptureForm({ request, daemon, disabled }: Props) {
+function CredentialCaptureForm({ request, daemon, disabled }: Props) {
   const id = useId();
   const submitLock = useRef(false);
   const [sending, setSending] = useState(false);
   const [selection, setSelection] = useState<VaultCredential>();
+  const [persistence, setPersistence] = useState(request.persistence);
   const [bindings, setBindings] = useState(request.allowedHosts.join("\n"));
   const [error, setError] = useState("");
   const requestedHosts = bindings.split(/[\s,]+/).filter(Boolean);
@@ -56,7 +57,9 @@ function VaultCaptureForm({ request, daemon, disabled }: Props) {
   const choices = compatibleVaultCredentials(vault.data ?? [], request);
   const selected = selection && choices.find(item => item.handle === selection.handle && item.revision === selection.revision);
   const actualHosts = selection ? selected?.allowedHosts : requestedHosts.length ? bindingsPreview.data : [];
-  const canSubmit = enabled && !!actualHosts && (request.kind === "custom" || actualHosts.length > 0);
+  const oneTime = persistence === "ephemeral";
+  const needsHost = !oneTime && request.kind !== "custom";
+  const canSubmit = enabled && !!actualHosts && (!needsHost || actualHosts.length > 0);
   const link = request.url ? URL.parse(request.url) : null;
   const safeLink = link?.protocol === "https:" && !link.username && !link.password ? link : null;
 
@@ -96,9 +99,9 @@ function VaultCaptureForm({ request, daemon, disabled }: Props) {
         void resolve({ decision: "select", handle: selected.handle, revision: selected.revision });
       } else {
         const form = event.currentTarget;
-        const name = form.querySelector<HTMLInputElement>("[data-credential-name]")?.value.trim() ?? "";
+        const name = oneTime ? "" : form.querySelector<HTMLInputElement>("[data-credential-name]")?.value.trim() ?? "";
         const fields = takeCredentialFields(form.querySelectorAll<HTMLInputElement>("[data-credential-field]"));
-        void resolve({ decision: "save", persistence: "vault", name, allowedHosts: actualHosts, fields });
+        void resolve({ decision: "save", persistence, name, allowedHosts: actualHosts, fields });
       }
     }}>
       <CardContent>
@@ -109,10 +112,10 @@ function VaultCaptureForm({ request, daemon, disabled }: Props) {
             <Select value={selection?.handle ?? "new"} disabled={!enabled}
               onValueChange={handle => { setSelection(choices.find(choice => choice.handle === handle)); setError(""); }}>
               <SelectTrigger id={`${id}-selection`} className="max-w-full">
-                <SelectValue>{selection?.name ?? "Save a new credential"}</SelectValue>
+                <SelectValue>{selection?.name ?? "Supply a new credential"}</SelectValue>
               </SelectTrigger>
               <SelectContent><SelectGroup>
-                <SelectItem value="new">Save a new credential</SelectItem>
+                <SelectItem value="new">Supply a new credential</SelectItem>
                 {choices.map(choice => <SelectItem key={choice.handle} value={choice.handle}>{choice.name}</SelectItem>)}
               </SelectGroup></SelectContent>
             </Select>
@@ -120,9 +123,9 @@ function VaultCaptureForm({ request, daemon, disabled }: Props) {
           {vault.isError && <Button type="button" variant="outline" size="sm" className="self-start" disabled={!enabled || vault.isFetching}
             onClick={() => void vault.refetch()}>Reload saved credentials</Button>}
           {!selection ? <>
-            <Field>
+            <Field hidden={oneTime}>
               <FieldLabel htmlFor={`${id}-name`}>Name</FieldLabel>
-              <Input id={`${id}-name`} data-credential-name defaultValue={request.suggestedName} required disabled={!enabled} />
+              <Input id={`${id}-name`} data-credential-name defaultValue={request.suggestedName} required={!oneTime} disabled={!enabled} />
             </Field>
             {request.fields.map(field => <Field key={field.name}>
               <div className="flex flex-wrap items-center gap-2">
@@ -135,14 +138,21 @@ function VaultCaptureForm({ request, daemon, disabled }: Props) {
             <Field data-invalid={bindingsPreview.isError || undefined}>
               <FieldLabel htmlFor={`${id}-hosts`}>Bound hosts</FieldLabel>
               <Textarea id={`${id}-hosts`} value={bindings} onChange={event => setBindings(event.target.value)}
-                placeholder="One binding per line" required={request.kind !== "custom"} disabled={!enabled}
+                placeholder="One binding per line" required={needsHost} disabled={!enabled}
                 autoCapitalize="none" spellCheck={false} aria-invalid={bindingsPreview.isError || undefined} />
             </Field>
           </> : request.fields.filter(field => !field.secret).map(field => <div key={field.name} className="flex flex-wrap items-center gap-2 text-sm">
             <span className="whitespace-pre-wrap">{field.label}</span><Badge variant="secondary">Visible to Bot</Badge>
           </div>)}
+          {!selection && !request.vaultOnly && <Field orientation="horizontal" data-disabled={!enabled || undefined}>
+            <Switch id={`${id}-one-time`} checked={oneTime} disabled={!enabled}
+              onCheckedChange={checked => { setPersistence(checked ? "ephemeral" : "vault"); setError(""); }} />
+            <FieldLabel htmlFor={`${id}-one-time`}>One-time use</FieldLabel>
+          </Field>}
           <Alert className="border-foreground">
-            <AlertTitle>{selection ? "Will use the saved Vault Credential" : "Will save to Credential Vault"}</AlertTitle>
+            <AlertTitle>{selection ? "Will use the saved Vault Credential"
+              : oneTime ? "One-time use only — expires after this task or 10 minutes"
+              : "Will save to Credential Vault"}</AlertTitle>
             <AlertDescription className="wrap-anywhere">
               {actualHosts ? `Bound hosts: ${actualHosts.join(", ") || "None"}`
                 : selection ? "This credential changed. Select it again to review its current bindings."

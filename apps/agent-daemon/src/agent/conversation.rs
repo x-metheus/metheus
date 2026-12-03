@@ -204,7 +204,16 @@ pub(super) fn add(
         .iter_mut(world)
         .find(|tool| tool.0.name.as_str() == TASK)
     {
-        Arc::make_mut(&mut task.0).description = TASK_DESCRIPTION.into();
+        let definition = Arc::make_mut(&mut task.0);
+        definition.description = TASK_DESCRIPTION.into();
+        if let Some(serde_json::Value::Object(properties)) =
+            definition.parameters.get_mut("properties")
+        {
+            properties.insert(super::credential_scopes::INLINE.into(), serde_json::json!({
+                "type": "boolean",
+                "description": "Opt in only when this Subagent needs to share the current Turn or Run's one-time credentials. Inheritance ends when the originating work ends. Off by default."
+            }));
+        }
     }
     app.insert_resource(Conversations {
         roots: HashMap::new(),
@@ -501,7 +510,9 @@ impl Conversations {
             }
             return agent;
         }
-        let profile = history.expect("admission restores the profile for a new root").bot;
+        let profile = history
+            .expect("admission restores the profile for a new root")
+            .bot;
         let tools = world.resource::<ConversationTools>();
         let tools = ToolAccess::only(tools.shared.iter().chain(&tools.root_only).copied());
         let choice = ModelChoice(model.spec.reference());

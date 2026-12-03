@@ -41,7 +41,17 @@ test("a terminal credential event closes the native card and later pending repla
     expect(terminal.status).toBe(status);
     expect(render(terminal)).not.toContain('type="password"');
   }
-  expect(render({ ...pending, persistence: "ephemeral" })).not.toContain('type="password"');
+  const oneTime = render({ ...pending, persistence: "ephemeral" });
+  expect(oneTime).toContain('type="password"');
+  expect(oneTime).toContain("One-time use only — expires after this task or 10 minutes");
+  expect(oneTime).toContain("Bound hosts: None");
+  expect(oneTime).toContain('role="switch"');
+  expect(oneTime).toContain('aria-checked="true"');
+  expect(html).toContain('aria-checked="false"');
+  const submitButton = /<button[^>]*type="submit"[^>]*>Submit<\/button>/;
+  expect(html.match(submitButton)?.[0]).toContain(' disabled=""');
+  expect(oneTime.match(submitButton)?.[0]).toBeDefined();
+  expect(oneTime.match(submitButton)?.[0]).not.toContain(' disabled=""');
 });
 
 test("capture clears both visible and masked fields before posting only to the paired daemon", async () => {

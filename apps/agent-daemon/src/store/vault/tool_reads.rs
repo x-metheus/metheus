@@ -22,9 +22,10 @@ pub(crate) type References = BTreeMap<String, BTreeSet<String>>;
 /// Saved credential handles and revisions captured for one tool call.
 pub(crate) type SavedRevisions = BTreeMap<String, i64>;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum ResolvedField {
     Secret(Secret),
+    Ephemeral(crate::ephemeral_credentials::SecretValue),
     Public(String),
 }
 
@@ -32,14 +33,23 @@ impl ResolvedField {
     pub(crate) fn value(&self) -> &str {
         match self {
             Self::Secret(value) => value.expose(),
+            Self::Ephemeral(value) => value.expose(),
             Self::Public(value) => value,
+        }
+    }
+
+    pub(crate) fn secret(&self) -> Option<&str> {
+        match self {
+            Self::Secret(value) => Some(value.expose()),
+            Self::Ephemeral(value) => Some(value.expose()),
+            Self::Public(_) => None,
         }
     }
 }
 
 pub(crate) struct ResolvedCredential {
     pub(crate) name: String,
-    pub(crate) revision: i64,
+    pub(crate) revision: Option<i64>,
     pub(crate) allowed_hosts: Vec<String>,
     pub(crate) allow_in_query: bool,
     pub(crate) require_approval_on_use: bool,
@@ -154,7 +164,7 @@ impl VaultStore {
                 }
                 resolved.insert(handle, ResolvedCredential {
                     name: metadata.name,
-                    revision,
+                    revision: Some(revision),
                     allowed_hosts: metadata.allowed_hosts,
                     allow_in_query: metadata.allow_in_query,
                     require_approval_on_use: metadata.require_approval_on_use,

@@ -1,5 +1,8 @@
 use std::path::Path;
 
+#[path = "credential_requests/one_time.rs"]
+mod one_time;
+
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 
@@ -13,6 +16,7 @@ use super::{
 pub(super) const SECRETS: &[&str] = &[
     "fixture-captured-login-secret",
     "fixture-losing-login-secret",
+    "fixture-one-time-login-secret",
 ];
 const TOOL: &str = "request_credential";
 const EVENT: &str = "credential_request";
@@ -299,12 +303,18 @@ async fn credential_requests_save_once_and_reuse_only_the_reviewed_entry() {
     .events(0)
     .await;
     let _reply = chat.send("Set up a credential for reports.").await;
+    let mut proposed = login();
+    proposed["persistence"] = json!("ephemeral");
     provider
         .next()
         .await
-        .tools(&[("capture", TOOL, login()), ("concurrent", TOOL, login())])
+        .tools(&[
+            ("capture", TOOL, proposed.clone()),
+            ("concurrent", TOOL, proposed),
+        ])
         .await;
     let pending = request(&mut events, "pending").await;
+    assert_eq!(pending["persistence"], "ephemeral");
     assert_eq!(request(&mut other_events, "pending").await, pending);
     assert_eq!(
         pending["fields"],
@@ -347,11 +357,13 @@ async fn credential_requests_save_once_and_reuse_only_the_reviewed_entry() {
         settings_json(status, StatusCode::BAD_REQUEST).await["code"],
         "vault_hosts_required"
     );
-    let mut unsupported = body.clone();
-    unsupported["persistence"] = json!("ephemeral");
+    let mut bad_binding = body.clone();
+    bad_binding["persistence"] = json!("ephemeral");
+    bad_binding["allowedHosts"] = json!(["*.com"]);
+    let rejected = chat.resolve(id, &token, bad_binding).await;
     assert_eq!(
-        chat.resolve(id, &token, unsupported).await.status(),
-        StatusCode::BAD_REQUEST
+        settings_json(rejected, StatusCode::BAD_REQUEST).await["code"],
+        "invalid_vault_host"
     );
     let mut missing = body.clone();
     missing["fields"]
@@ -483,7 +495,7 @@ async fn credential_requests_save_once_and_reuse_only_the_reviewed_entry() {
 }
 
 #[tokio::test]
-async fn credential_requests_refuse_invalid_ephemeral_and_repeated_prompts_then_retry_stale_work() {
+async fn credential_requests_refuse_invalid_and_repeated_prompts_then_retry_stale_work() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join(".metheus/metheus.sqlite3");
     let mut provider = Provider::start().await;
@@ -529,7 +541,6 @@ async fn credential_requests_refuse_invalid_ephemeral_and_repeated_prompts_then_
             "fields",
             json!([{"name":"password","label":"Password","secret":false}]),
         ),
-        ("ephemeral", "persistence", json!("ephemeral")),
     ];
     let calls: Vec<_> = variants
         .into_iter()
@@ -541,10 +552,6 @@ async fn credential_requests_refuse_invalid_ephemeral_and_repeated_prompts_then_
         .collect();
     provider.next().await.tools(&calls).await;
     let call = provider.next().await;
-    assert_eq!(
-        tool_output(&call.body, "ephemeral")["code"],
-        "ephemeral_unsupported"
-    );
     for (id, code) in [
         ("url", "invalid_credential_request_url"),
         ("hosts", "invalid_vault_host"),
