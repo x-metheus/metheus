@@ -152,7 +152,7 @@ async fn one_time_http_is_scoped_to_live_work() {
     mixed["credentials"] = json!([handle, saved]);
     mixed["headers"]["x-report-client"] = json!(format!("{{{{secret:{saved}.token}}}}"));
     root.tools(&[("mixed", HTTP, mixed)]).await;
-    let approval = events.expect("approval").await;
+    let approval = super::super::host_tools::approval(&mut events).await;
     assert_eq!(approval["status"], "pending");
     assert_eq!(
         approval["credentialDetail"]["credentialLabels"],
@@ -188,6 +188,8 @@ async fn one_time_http_is_scoped_to_live_work() {
         } else {
             (second, first)
         };
+        let target = json!({"agent": root.started_agent()});
+        root.tools(&[(id, "wait", target)]).await;
         child.tools(&[(id, HTTP, request_args.clone())]).await;
         let child = provider.next().await;
         let output = tool_output(&child.body, id);
@@ -198,6 +200,8 @@ async fn one_time_http_is_scoped_to_live_work() {
         }
         child.text("Reports check finished.").await;
         child.finish().await;
+        root = provider.next().await;
+        assert!(root.body.to_string().contains("Reports check finished."));
     }
     chat_reply(root, &mut reply, "Reports checked.").await;
 

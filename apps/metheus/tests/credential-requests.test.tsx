@@ -54,7 +54,7 @@ test("a terminal credential event closes the native card and later pending repla
   expect(oneTime.match(submitButton)?.[0]).not.toContain(' disabled=""');
 });
 
-test("capture clears both visible and masked fields before posting only to the paired daemon", async () => {
+test.each(["vault", "ephemeral"] as const)("%s capture clears fields before sending them only to the paired daemon", async (persistence) => {
   const daemon = "https://daemon.example";
   const prior = globalThis.__METHEUS_SHELL__;
   globalThis.__METHEUS_SHELL__ = { service: { baseUrl: () => daemon, deviceToken: () => "fixture-pairing" } } as Shell;
@@ -64,14 +64,14 @@ test("capture clears both visible and masked fields before posting only to the p
     const fields = takeCredentialFields(inputs);
     expect(inputs.map(input => input.value)).toEqual(["", ""]);
     await agentDaemon.resolveCredentialRequest(daemon, pending, {
-      decision: "save", persistence: "vault", name: "Reports", allowedHosts: ["api.example.test"], fields,
+      decision: "save", persistence, name: "Reports", allowedHosts: ["api.example.test"], fields,
     });
     const [url, options] = fetcher.mock.calls[0]!;
     expect(url).toBe(`${daemon}/bots/fixture-bot/credential-requests/request-1`);
     expect(options).toMatchObject({ method: "POST", redirect: "error", cache: "no-store" });
     expect(new Headers(options?.headers).get("Authorization")).toBe("Bearer fixture-pairing");
     expect(JSON.parse(String(options?.body))).toEqual({
-      decision: "save", persistence: "vault", name: "Reports", allowedHosts: ["api.example.test"],
+      decision: "save", persistence, name: "Reports", allowedHosts: ["api.example.test"],
       fields: { username: "analyst", password: "fixture-password" },
     });
   } finally {

@@ -754,3 +754,74 @@ pub(super) fn discard_report(
         world.despawn(report);
     });
 }
+
+#[cfg(test)]
+mod credential_scope_tests {
+    use bevy_ecs::system::SystemState;
+
+    use super::*;
+    use crate::agent::credential_scopes::{self, CredentialScopes};
+    use crate::credential_requests::Request;
+    use crate::ephemeral_credentials::{OneTimeCapture, ResolutionError, resolve_credentials};
+
+    #[tokio::test(start_paused = true)]
+    async fn one_time_credentials_are_bound_to_one_live_run_and_evicted_on_stop() {
+        let mut app = App::new();
+        credential_scopes::install(&mut app);
+        let world = app.world_mut();
+        let run = Uuid::new_v4();
+        let spawn = |world: &mut World, id| {
+            let agent = world
+                .spawn((
+                    agent_id(id),
+                    ScheduledRun {
+                        id,
+                        task: Uuid::nil(),
+                        recurring: false,
+                        stopped: false,
+                        reporting_mode: ReportingMode::default(),
+                    },
+                    CredentialScopeOwner::default(),
+                ))
+                .id();
+            let turn = world.spawn(TurnOf(agent)).id();
+            (agent, world.spawn(CallOf(turn)).id())
+        };
+        let (agent, call) = spawn(world, run);
+        let (other, other_call) = spawn(world, Uuid::new_v4());
+        let mut state = SystemState::<CredentialScopes>::new(world);
+        let scopes = state.get(world).unwrap();
+        let owner = scopes.for_capture(call, agent).unwrap();
+        let unrelated = scopes.for_capture(other_call, other).unwrap();
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "kind":"api_token", "persistence":"ephemeral", "label":"Reports", "reason":"Read reports", "fields":[]
+        })).unwrap();
+        let (capture, fulfilled) = OneTimeCapture::prepare(
+            &request.validate().unwrap(),
+            vec!["reports.example.test".into()],
+            serde_json::from_value(serde_json::json!({"token":"run-fixture-secret"})).unwrap(),
+            tokio::time::Instant::now(),
+        )
+        .unwrap();
+        owner.publish(capture, || Ok(())).unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let vault = crate::store::Store::open(file.path()).unwrap().vault();
+        let refs = || [(fulfilled.handle.clone(), ["token".into()].into())].into();
+        let resolved = resolve_credentials(&vault, Some(&owner), refs())
+            .await
+            .unwrap();
+        assert_eq!(
+            resolved[&fulfilled.handle].fields["token"].secret(),
+            Some("run-fixture-secret")
+        );
+        assert!(matches!(
+            resolve_credentials(&vault, Some(&unrelated), refs()).await,
+            Err(ResolutionError::EphemeralUnavailable)
+        ));
+        stop(world, run);
+        assert!(matches!(
+            resolve_credentials(&vault, Some(&owner), refs()).await,
+            Err(ResolutionError::EphemeralUnavailable)
+        ));
+    }
+}
