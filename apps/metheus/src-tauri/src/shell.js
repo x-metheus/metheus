@@ -59,7 +59,17 @@ function installNativeShell(initial) {
       receive: id => invoke("receive_mcp_oauth_callback", { id }),
       cancel: id => invoke("cancel_mcp_oauth_callback", { id }),
     },
-    notifications: { show: ({ botName, kind }) => invoke("show_device_notification", { botName, kind }) },
+    notifications: {
+      show: ({ botName, kind, bot, requestId, toolId }) => invoke("show_device_notification", {
+        botName, kind, target: bot && (requestId || toolId)
+          ? { bot, requestId: requestId ?? null, toolId: toolId ?? null } : null,
+      }),
+      onOpen(listener) {
+        const receive = event => listener(event.detail);
+        window.addEventListener("metheus-notification-open", receive);
+        return () => window.removeEventListener("metheus-notification-open", receive);
+      },
+    },
     attachments: { async save(value, filename) {
       const url = new URL(value, connection?.baseUrl ?? initial.localDaemon.baseUrl);
       const allowedPath = /^\/bots\/[0-9a-f-]{36}\/attachments\/[0-9a-f-]{36}$/;

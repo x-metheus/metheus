@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { agentDaemon, followMessageHistory, type AgentBot, type BotUpdate } from "../lib/agentDaemon.ts";
+import { agentDaemon, followMessageHistory, type AgentBot, type BotUpdate, type CredentialRecovery } from "../lib/agentDaemon.ts";
 import { conversationFeed, receiveCredentialRequest, receiveSharedMessage, type ConversationFeed } from "../lib/conversationSession.ts";
 import { syncConversations } from "../lib/conversationSync.ts";
 import type { CredentialRequest } from "../lib/credentialRequests.ts";
@@ -55,7 +55,8 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
   const [action, setAction] = useState<BotAction>();
   const feeds = useRef(new Map<string, ConversationFeed>());
   const [credentialRequests, setCredentialRequests] = useState<ReadonlyMap<string, CredentialRequest>>(() => new Map());
-  const [credentialFailure, setCredentialFailure] = useState<{ bot: string; botName: string; toolId: string }>();
+  const [credentialFailures, setCredentialFailures] = useState<CredentialRecovery[]>([]);
+  const credentialFailure = credentialFailures[0];
   const bot = bots.data?.find(candidate => candidate.id === selected) ?? bots.data?.[0];
   const feed = bot && conversationFeed(feeds.current, bot.id);
 
@@ -67,18 +68,20 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
       {
         receive: ({ data }) => receiveSharedMessage(feeds.current, data),
         notify: notification => {
-          const { botName, kind } = notification;
-          if (kind === "actionable_failure" && notification.toolId) {
-            const { bot, toolId } = notification;
-            setCredentialFailure({ bot, botName, toolId });
-            const key = ["agent-bots", baseUrl];
-            if (!queryClient.getQueryData<AgentBot[]>(key)?.some(candidate => candidate.id === bot)) {
-              void queryClient.invalidateQueries({ queryKey: key });
-            }
-          }
-          void getShell().notifications.show({ botName, kind }).catch(() => {
+          void getShell().notifications.show(notification).catch(() => {
             console.warn("Could not show a Device Notification.");
           });
+        },
+        recoveries: {
+          loadPending: signal => agentDaemon.pendingCredentialRecoveries(baseUrl, signal),
+          attention: pending => {
+            setCredentialFailures(pending);
+            const key = ["agent-bots", baseUrl];
+            const known = queryClient.getQueryData<AgentBot[]>(key);
+            if (pending.some(entry => !known?.some(bot => bot.id === entry.bot))) {
+              void queryClient.invalidateQueries({ queryKey: key });
+            }
+          },
         },
         credentials: {
           loadPending: signal => agentDaemon.pendingCredentialRequests(baseUrl, signal),
@@ -97,11 +100,18 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
     return () => controller.abort();
   }, [baseUrl, queryClient]);
 
-  function select(id: string, messageId?: string) {
+  const select = useCallback((id: string, messageId?: string) => {
     setTarget(messageId ? { bot: id, messageId } : undefined);
     setSelected(id);
     try { localStorage.setItem(selectedKey, id); } catch { /* Selection is still available this session. */ }
-  }
+  }, [selectedKey]);
+
+  useEffect(() => getShell().notifications.onOpen(({ bot, requestId, toolId }) => {
+    if (requestId || toolId) {
+      select(bot, requestId ? `credential-request-${requestId}` : `tool-${toolId}`);
+      void queryClient.invalidateQueries({ queryKey: ["agent-bots", baseUrl] });
+    }
+  }), [baseUrl, queryClient, select]);
 
   const forget = useCallback((id: string) => {
     feeds.current.delete(id);
@@ -141,11 +151,11 @@ function AgentWorkspace({ baseUrl, local }: { baseUrl: string; local: LocalDaemo
       </header>
       {credentialFailure && <Alert className="mx-4 mt-4 w-auto sm:mx-6" role="status">
         <CircleAlertIcon />
-        <AlertTitle>{credentialFailure.botName} needs a Vault Credential</AlertTitle>
+        <AlertTitle>{credentialFailure.botName} needs credential recovery</AlertTitle>
         <AlertDescription>
           <Button type="button" variant="outline" size="sm" onClick={() => {
             select(credentialFailure.bot, `tool-${credentialFailure.toolId}`);
-            setCredentialFailure(undefined);
+            setCredentialFailures(current => current.filter(entry => entry.toolId !== credentialFailure.toolId));
           }}>View Conversation activity</Button>
         </AlertDescription>
       </Alert>}

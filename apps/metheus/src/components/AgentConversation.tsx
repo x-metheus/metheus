@@ -237,8 +237,9 @@ function ApprovalDetails({ approval }: { approval: BotApproval }) {
   return <>
     {detail?.method && detail.targetHost ? `${detail.method} ${detail.targetHost}` : approval.operation}
     {detail && <>
-      {"\n"}Credentials: {detail.credentialLabels.join(", ")}
-      {"\n"}Fields: {detail.fieldNames.join(", ")}
+      {detail.plaintextCommandAccess && detail.credentialLabels.length === detail.fieldNames.length
+        ? detail.fieldNames.map((field, index) => `\nMETHEUS_CREDENTIAL_FILE_${index + 1}: ${JSON.stringify(detail.credentialLabels[index])} / ${JSON.stringify(field)}`).join("")
+        : `\nCredentials: ${detail.credentialLabels.join(", ")}\nFields: ${detail.fieldNames.join(", ")}`}
       {detail.plaintextCommandAccess && "\nThe command process will read plaintext credentials and may copy or return them to the Bot."}
     </>}
     {"\n"}{approval.reason}

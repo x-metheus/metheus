@@ -1,4 +1,4 @@
-import { DaemonError, type DeviceNotification, type MessageHistoryFrame } from "./agentDaemon.ts";
+import { DaemonError, type CredentialRecovery, type DeviceNotification, type MessageHistoryFrame } from "./agentDaemon.ts";
 import type { CredentialRequest } from "./credentialRequests.ts";
 
 type MessageDelivery = Extract<MessageHistoryFrame, { event: "message" }> & {
@@ -15,7 +15,7 @@ type FollowMessageHistory = (
 export async function syncConversations(
   follow: FollowMessageHistory,
   signal: AbortSignal,
-  { receive, notify, credentials, reconnectDelayMs = 1000 }: {
+  { receive, notify, credentials, recoveries, reconnectDelayMs = 1000 }: {
     receive: (delivery: MessageDelivery) => void;
     notify?: (notification: DeviceNotification) => void;
     credentials?: {
@@ -23,17 +23,23 @@ export async function syncConversations(
       receive: (request: CredentialRequest) => boolean;
       attention: (pending: ReadonlyMap<string, CredentialRequest>) => void;
     };
+    recoveries?: {
+      loadPending: (signal: AbortSignal) => Promise<CredentialRecovery[]>;
+      attention: (pending: CredentialRecovery[]) => void;
+    };
     reconnectDelayMs?: number;
   },
 ): Promise<void> {
   let cursor = "0";
   let lastNotification = 0n;
   const pending = new Map<string, CredentialRequest>();
+  const recoveryItems = new Map<string, CredentialRecovery>();
   while (!signal.aborted) {
     let phase: MessageDelivery["phase"] = "replay";
     const catchUp = new AbortController();
     const catchUpSignal = AbortSignal.any([signal, catchUp.signal]);
     const liveBots = new Set<string>();
+    const liveRecoveries = new Map<string, CredentialRecovery>();
     try {
       await follow(cursor, signal, frame => {
         if (signal.aborted) return;
@@ -50,11 +56,24 @@ export async function syncConversations(
             }
             credentials.attention(new Map(pending));
           }, () => { /* Keep the live feed usable if catch-up fails. */ });
+          if (recoveries) void recoveries.loadPending(catchUpSignal).then(snapshot => {
+            if (catchUpSignal.aborted) return;
+            recoveryItems.clear();
+            for (const entry of [...liveRecoveries.values(), ...snapshot]) recoveryItems.set(entry.toolId, entry);
+            recoveries.attention([...recoveryItems.values()]);
+          }, () => { /* Retry catch-up on the next connection. */ });
         } else if (frame.event === "device_notification") {
           const { sequence } = frame.data;
           if (!/^\d+$/.test(sequence) || BigInt(sequence) <= lastNotification) return;
           lastNotification = BigInt(sequence);
-          if (phase === "live") notify?.(frame.data);
+          if (phase !== "live") return;
+          const item = frame.data;
+          if (recoveries && item.kind === "actionable_failure" && item.toolId) {
+            liveRecoveries.set(item.toolId, item);
+            recoveryItems.set(item.toolId, item);
+            recoveries.attention([...recoveryItems.values()]);
+          }
+          notify?.(item);
         } else if (frame.event === "credential_request") {
           if (phase !== "live" || !credentials) return;
           const request = frame.data;

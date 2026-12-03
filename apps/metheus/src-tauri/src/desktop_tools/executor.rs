@@ -208,6 +208,14 @@ impl Operation {
                 .await
                 .map(ToolOutput::text),
             Action::Shell(mut args) => {
+                // Keep ordinary desktop shells out of the credential file's lifetime.
+                let _ordinary;
+                let _exclusive;
+                if payload.is_some() {
+                    _exclusive = files.shell.write().await;
+                } else {
+                    _ordinary = files.shell.read().await;
+                }
                 args.timeout_secs = Some(
                     args.timeout_secs
                         .unwrap_or(SHELL_TIMEOUT_SECS)
@@ -514,11 +522,16 @@ mod tests {
         let cwd = fixture.path().join("workspace");
         fs::create_dir(&cwd).unwrap();
         let seen = Mutex::default();
-        let payload =
-            || Payload::parse(Zeroizing::new(br#"["sample fixture+"]"#.to_vec()), 1).unwrap();
+        let payload = || {
+            Payload::parse(
+                Zeroizing::new(br#"["sample fixture+\nsecond fixture"]"#.to_vec()),
+                1,
+            )
+            .unwrap()
+        };
 
         let output = Name::Shell.decode(&json!({"cwd":cwd,"command":
-            "cat \"$METHEUS_CREDENTIAL_FILE_1\" && printf '\\nfixture ran\\n'; printf 'sample+fixture%%2B\\nc2FtcGxlIGZpeHR1cmUr\\n' >&2"}))
+            "cat \"$METHEUS_CREDENTIAL_FILE_1\" && printf '\\nfixture ran\\n'; printf 'sample+fixture%%2B\\nsecond+fixture\\nc2FtcGxlIGZpeHR1cmUr\\n' >&2"}))
             .unwrap().resolve().await.unwrap().execute(&seen, &files, Some(payload())).await.unwrap();
         let text = output.as_text().unwrap();
         assert!(
@@ -528,6 +541,8 @@ mod tests {
         assert!(text.contains("[redacted]"));
         for variant in [
             "sample fixture+",
+            "second fixture",
+            "second+fixture",
             "sample+fixture%2B",
             "c2FtcGxlIGZpeHR1cmUr",
         ] {
@@ -593,7 +608,21 @@ mod tests {
                 .expect_err("deny file-tool access to the private root");
             assert_eq!(error.kind(), ToolErrorKind::PermissionDenied);
         }
+        let ordinary = Name::Shell
+            .decode(&json!({"cwd":cwd,"command":"printf ordinary-fixture"}))
+            .unwrap()
+            .resolve()
+            .await
+            .unwrap();
+        let mut ordinary = Box::pin(ordinary.execute(&seen, &files, None));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut ordinary)
+                .await
+                .is_err()
+        );
         drop(running);
         assert!(execution().is_none());
+        let output = ordinary.await.unwrap();
+        assert!(output.as_text().unwrap().contains("ordinary-fixture"));
     }
 }

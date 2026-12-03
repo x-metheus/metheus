@@ -9,12 +9,13 @@ use rig_harness::prelude::*;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
+use super::execution_permissions::ExecutionScopes;
 use super::memory::{IncompleteContext, LiveSources};
 use super::recovery::{DeliveredReports, Journal};
 use super::scheduled_tasks::{self, Alarm};
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
 use crate::attachments::Stored as StoredAttachment;
-use crate::desktop_tools::DesktopSource;
+use crate::desktop_tools::{DESKTOP_SHELL, DesktopSource};
 use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
 use crate::store::{
@@ -617,15 +618,23 @@ fn limit_subagent_tools(
     spawned: Query<&SpawnedAgent>,
     access: Query<&ToolAccess>,
     tools: Res<ConversationTools>,
+    scopes: ExecutionScopes,
+    parents: Query<&ForAgent>,
     mut commands: Commands,
 ) {
     let Ok(&SpawnedAgent(child)) = spawned.get(added.entity) else {
         return;
     };
     if let Ok(access) = access.get(child) {
-        commands
-            .entity(child)
-            .insert(access.narrow(tools.shared.iter().copied()));
+        let scheduled = parents
+            .get(added.entity)
+            .is_ok_and(|parent| scopes.for_call(added.entity, parent.0).is_some());
+        let allowed = tools
+            .shared
+            .iter()
+            .copied()
+            .chain(scheduled.then_some(DESKTOP_SHELL));
+        commands.entity(child).insert(access.narrow(allowed));
     }
 }
 

@@ -4,10 +4,23 @@ use super::*;
 async fn desktop_credentials_require_fresh_native_consent_on_the_original_session() {
     const SAMPLE: &str = "simulated-desktop-sample";
     const ROTATED: &str = "rotated-desktop-sample";
+    const INGRESS: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const HEADER: &str = "x-metheus-desktop-https-ingress";
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    // This fixture sets Bot Approval Rules to Run all.
-    let (daemon, _) = start_for_model(directory.path(), &provider, "gpt-4.1-mini").await;
+    use crate::{BOOTSTRAP_KEY, MODEL, settings_command};
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let mut launch = settings_command(&db, &provider);
+    launch
+        .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
+        .env("METHEUS_AGENT_MODEL", MODEL)
+        .env("METHEUS_DESKTOP_HTTPS_INGRESS_TOKEN", INGRESS);
+    let daemon = Daemon::launch(launch).await;
+    crate::host_tools::set_permissions(
+        &daemon,
+        json!({"mode":"run_all", "alwaysAsk":[], "allowWithoutAsking":[]}),
+    )
+    .await;
     let client = http_client();
     let owner = pair(&daemon, &client, "Mac mini").await;
     let other = pair(&daemon, &client, "Sender").await;
@@ -31,11 +44,20 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     let bot = bot_id(&bot);
     let mut activity = daemon.events(&client, bot, 0).await;
     let url = format!("{}/api/desktop-tools", daemon.url);
-    // The paired client simulates the application protocol. Native tests cover the HTTPS gate.
-    let connect = |credentials: bool| {
+    // Simulate the header the TLS proxy sets on its loopback hop. Native tests cover HTTPS.
+    let connect = |trusted: bool| {
         client
-            .get(format!("{url}?credentials={credentials}"))
+            .get(format!("{url}?credentials=true"))
             .bearer_auth(&owner)
+            .header(
+                HEADER,
+                if trusted {
+                    INGRESS
+                } else {
+                    "untrusted-fixture"
+                },
+            )
+            .header("x-forwarded-proto", "https")
             .send()
     };
     let send = || {
@@ -57,6 +79,7 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
                 request["id"].as_str().unwrap()
             ))
             .bearer_auth(token)
+            .header(HEADER, INGRESS)
             .send()
     };
     let submit = |session: &Value, request: &Value, outcome: Value| {
@@ -84,7 +107,9 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
         assert!(!request.to_string().contains(ROTATED));
     };
 
-    let mut local = ReplyStream::new(connect(false).await.unwrap());
+    let response = connect(false).await.unwrap();
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let mut local = ReplyStream::new(response);
     local.expect("ready").await;
     let mut reply = ReplyStream::new(send().await.unwrap());
     tool(provider.next().await, 1, "desktop_shell", args.clone()).await;
@@ -181,9 +206,37 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     let fresh = replacement.expect("request").await;
     assert_proposal(&fresh);
     assert_ne!(fresh["id"], pending["id"]);
+    let insecure = client
+        .post(format!(
+            "{url}/{}/{}/authorize",
+            new_session.as_str().unwrap(),
+            fresh["id"].as_str().unwrap()
+        ))
+        .bearer_auth(&owner)
+        .header("x-forwarded-proto", "https")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(insecure.status(), StatusCode::NOT_FOUND);
+    assert!(insecure.bytes().await.unwrap().is_empty());
+    let current = client
+        .get(format!("{vault}/{handle}"))
+        .bearer_auth(&owner)
+        .send()
+        .await
+        .unwrap();
+    assert!(settings_json(current, StatusCode::OK).await["lastUsedAt"].is_null());
     let response = approve(&new_session, &fresh, &owner).await.unwrap();
+    assert_eq!(response.headers()["cache-control"], "no-store");
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.json::<Value>().await.unwrap(), json!([ROTATED]));
+    let current = client
+        .get(format!("{vault}/{handle}"))
+        .bearer_auth(&owner)
+        .send()
+        .await
+        .unwrap();
+    assert!(settings_json(current, StatusCode::OK).await["lastUsedAt"].is_string());
     let response = approve(&new_session, &fresh, &owner).await.unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert!(response.bytes().await.unwrap().is_empty());
@@ -281,23 +334,7 @@ async fn desktop_scheduled_credentials_fail_actionably_without_a_native_request(
             }),
         )
         .await;
-        let refusal = provider.next().await;
-        let feedback: Value = serde_json::from_str(latest_result(&refusal)).unwrap();
-        assert_eq!(feedback["code"], "desktop_credential_approval_required");
-        let message = feedback["message"].as_str().unwrap();
-        assert!(message.contains("Desktop Settings") && message.contains("confirm Retry"));
-        refusal.text(r#"{"findings":[]}"#).await;
-        refusal.finish().await;
-        let notification = tokio::time::timeout(crate::DEADLINE, async {
-            loop {
-                let (event, body) = global.next().await.expect("the paired feed must stay open");
-                if event == "device_notification" {
-                    break body;
-                }
-            }
-        })
-        .await
-        .expect("the unsuccessful Run sends an actionable notification");
+        let notification = global.until("device_notification").await;
         assert_eq!(notification["kind"], "actionable_failure");
         assert_eq!(notification["bot"], bot);
         assert!(notification["toolId"].is_string());

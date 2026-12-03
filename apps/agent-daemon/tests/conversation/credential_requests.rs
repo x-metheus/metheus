@@ -514,6 +514,16 @@ async fn credential_requests_refuse_invalid_and_repeated_prompts_then_retry_stal
     let variants = [
         ("url", "url", json!("http://accounts.example.test")),
         ("hosts", "allowed_hosts", json!(["*.com"])),
+        (
+            "https_private",
+            "allowed_hosts",
+            json!(["https://127.0.0.1:8443"]),
+        ),
+        (
+            "https_mapped",
+            "allowed_hosts",
+            json!(["https://[::ffff:192.168.0.1]"]),
+        ),
         ("label", "label", json!("字".repeat(121))),
         ("reason", "reason", json!("x".repeat(401))),
         ("suggested", "suggested_name", json!("x".repeat(121))),
@@ -555,6 +565,8 @@ async fn credential_requests_refuse_invalid_and_repeated_prompts_then_retry_stal
     for (id, code) in [
         ("url", "invalid_credential_request_url"),
         ("hosts", "invalid_vault_host"),
+        ("https_private", "invalid_vault_host"),
+        ("https_mapped", "invalid_vault_host"),
         ("label", "invalid_credential_request_text"),
         ("reason", "invalid_credential_request_text"),
         ("suggested", "invalid_credential_request_text"),
@@ -594,11 +606,13 @@ async fn credential_requests_refuse_invalid_and_repeated_prompts_then_retry_stal
         "credential_request_declined_this_turn"
     );
     chat_reply(call, &mut reply, "Nothing saved.").await;
+    let mut ephemeral = login();
+    ephemeral["persistence"] = json!("ephemeral");
     let _reply = chat.send("Try again in a new turn.").await;
     provider
         .next()
         .await
-        .tools(&[("restart", TOOL, login())])
+        .tools(&[("restart", TOOL, ephemeral)])
         .await;
     let original = request(&mut events, "pending").await;
     let cursor = events.cursor.unwrap();
@@ -639,13 +653,14 @@ async fn credential_requests_refuse_invalid_and_repeated_prompts_then_retry_stal
     assert_eq!(response.status(), StatusCode::ACCEPTED);
     let retry = request(&mut events, "pending").await;
     assert_ne!(retry["id"], original["id"]);
+    assert_eq!(retry["persistence"], "ephemeral");
     assert_eq!(
-        chat.resolve(&retry["id"], &token, json!({"decision":"decline"}))
+        chat.resolve(&retry["id"], &token, json!({"decision":"save", "persistence":"ephemeral", "name":"Fixture", "allowedHosts":[], "fields":{"username":"fixture-user","password":SECRETS[0]}}))
             .await
             .status(),
         StatusCode::ACCEPTED
     );
-    assert_eq!(request(&mut events, "declined").await["id"], retry["id"]);
+    assert_eq!(request(&mut events, "fulfilled").await["id"], retry["id"]);
     assert_eq!(chat.vault().await, json!([]));
     daemon.stop().await;
 }
@@ -789,27 +804,23 @@ async fn credential_requests_refuse_unattended_read_only_runs_and_notify_the_pai
     let call = provider.next().await;
     assert!(tool_definition(&call, TOOL).is_some());
     call.tools(&[("unattended", TOOL, login())]).await;
-    let continued = provider.next().await;
-    let refusal = tool_output(&continued.body, "unattended");
-    assert_eq!(refusal["code"], "credential_request_unattended");
-    let message = refusal["message"].as_str().unwrap();
-    assert!(message.contains("Desktop Settings") && message.contains("confirm Retry"));
-    loop {
+    let failed = loop {
         let (name, data) = events.next().await.unwrap();
         assert_ne!(name, EVENT, "unattended Runs never open a request");
-        if name == "tool" && data["name"] == TOOL && data["status"] == "failed" {
+        if name == "tool" && data["credentialRecovery"] == true && data["status"] == "failed" {
             assert!(data["retry"].is_object());
-            break;
+            assert!(
+                data["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Desktop Settings")
+            );
+            break data;
         }
-    }
-    assert_eq!(
-        alerts.expect("device_notification").await["kind"],
-        "actionable_failure"
-    );
+    };
+    let notification = alerts.until("device_notification").await;
+    assert_eq!(notification["kind"], "actionable_failure");
+    assert_eq!(notification["toolId"], failed["id"]);
     assert_eq!(chat.vault().await, json!([]));
-    continued
-        .text("Set up the credential in Settings before retrying.")
-        .await;
-    continued.finish().await;
     daemon.stop().await;
 }

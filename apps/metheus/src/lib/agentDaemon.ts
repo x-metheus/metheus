@@ -269,6 +269,8 @@ export const agentDaemon = {
     }));
     return requests.flat();
   },
+  pendingCredentialRecoveries: (daemon: string, signal: AbortSignal) =>
+    json<CredentialRecovery[]>("/credential-recoveries", { signal }, daemon),
   validateCredentialBindings: (daemon: string, allowedHosts: string[], signal: AbortSignal) =>
     json<string[]>("/credential-requests/host-bindings", { method: "POST", body: JSON.stringify(allowedHosts), signal }, daemon),
   async resolveCredentialRequest(daemon: string, { bot, id }: Pick<CredentialRequest, "bot" | "id">, resolution: CredentialResolution) {
@@ -327,6 +329,7 @@ export const agentDaemon = {
 
 export interface ConversationFrame { id: string; event: string; data: unknown }
 export interface SharedMessage { botId: string; message: AgentMessage }
+export interface CredentialRecovery { bot: string; botName: string; toolId: string }
 export type DeviceNotification = { sequence: string; botName: string } & (
   | { kind: "credential_request_required"; bot: string; requestId: string }
   | { kind: "actionable_failure"; bot: string; toolId: string }

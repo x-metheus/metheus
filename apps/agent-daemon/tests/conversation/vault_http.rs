@@ -1040,28 +1040,9 @@ async fn unattended_run_refuses_prompting_and_confirmed_retry_uses_current_setti
         .await
         .unwrap();
     assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
-    for (attempt, (handle, code)) in [
-        (gated, "vault_approval_required"),
-        (gated, "vault_approval_required"),
-        (missing, "vault_credential_missing"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let (report, refusal) = call_tool(
-            &mut provider,
-            call,
-            8,
-            HTTP,
-            auth(url.clone(), "GET", handle),
-        )
-        .await;
-        assert_eq!(refusal["code"], code);
-        let recovery = refusal["recovery"].as_str().unwrap();
-        assert!(recovery.contains("Desktop Settings") && recovery.contains("confirm Retry"));
+    for (attempt, handle) in [gated, gated, missing].into_iter().enumerate() {
+        tool(call, 8, HTTP, auth(url.clone(), "GET", handle)).await;
         assert!(server.take().is_empty());
-        report.text(r#"{"findings":[]}"#).await;
-        report.finish().await;
 
         let notification = sync_event(&mut global, "device_notification").await;
         assert_eq!(notification["kind"], "actionable_failure");
@@ -1072,9 +1053,10 @@ async fn unattended_run_refuses_prompting_and_confirmed_retry_uses_current_setti
             let event = next_tool_event(&mut events).await;
             if event["name"] == HTTP
                 && event["status"] == "failed"
-                && event["reason"]
-                    .as_str()
-                    .is_some_and(|reason| reason.contains(code))
+                && event["reason"].as_str().is_some_and(|reason| {
+                    reason.contains("vault_approval_required")
+                        || reason.contains("vault_credential_missing")
+                })
             {
                 assert!(event.get("retry").is_none());
             }
@@ -1085,6 +1067,23 @@ async fn unattended_run_refuses_prompting_and_confirmed_retry_uses_current_setti
                 break;
             }
         }
+        let pending = || {
+            notifications
+                .get(format!("{}/credential-recoveries", daemon.url))
+                .bearer_auth(&paired)
+                .send()
+        };
+        let recoveries: Value = pending()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(recoveries.as_array().unwrap().len(), 1);
+        assert_eq!(recoveries[0]["toolId"], id);
+        assert_eq!(recoveries[0]["bot"], bot.to_string());
         assert!(
             tokio::time::timeout(
                 Duration::from_millis(200),
@@ -1096,6 +1095,15 @@ async fn unattended_run_refuses_prompting_and_confirmed_retry_uses_current_setti
 
         if attempt == 0 {
             assert_eq!(confirm(id).await.unwrap().status(), StatusCode::ACCEPTED);
+            let recoveries: Value = pending()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(recoveries, json!([]));
             call = provider.next().await;
             continue;
         }

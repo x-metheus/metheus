@@ -1,7 +1,7 @@
 //! Serialize credential capture with Conversation events and the live tool waiter.
 
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -21,7 +21,7 @@ use crate::credential_requests::{
 use crate::ephemeral_credentials::{CredentialScope, OneTimeCapture};
 
 pub(super) struct Pending {
-    cancelled: Arc<AtomicBool>,
+    cancelled: Arc<Mutex<bool>>,
     declined: Option<Arc<AtomicBool>>,
     scope: Option<CredentialScope>,
     response: oneshot::Sender<Answer>,
@@ -29,7 +29,7 @@ pub(super) struct Pending {
 
 impl Pending {
     fn is_live(&self) -> bool {
-        !self.cancelled.load(Ordering::Acquire) && !self.response.is_closed()
+        !*self.cancelled.lock().expect("capture lock poisoned") && !self.response.is_closed()
     }
 }
 
@@ -120,7 +120,7 @@ impl Store {
     pub(crate) async fn record_credential_request(
         &self,
         event: Event,
-        cancelled: Arc<AtomicBool>,
+        cancelled: Arc<Mutex<bool>>,
         declined: Option<Arc<AtomicBool>>,
         scope: Option<CredentialScope>,
         response: oneshot::Sender<Answer>,
@@ -177,10 +177,13 @@ impl Store {
             }
             append(&tx, &event)?;
             notifications::append_credential_request(&tx, event.bot, event.id)?;
-            if !live.is_live() {
-                return Ok(Admission::Stale);
+            {
+                let cancelled = live.cancelled.lock().expect("capture lock poisoned");
+                if *cancelled || live.response.is_closed() {
+                    return Ok(Admission::Stale);
+                }
+                tx.commit()?;
             }
-            tx.commit()?;
             if let Some(id) = previous {
                 db.pending_credential_requests.remove(&id);
             }
@@ -274,8 +277,10 @@ impl Store {
                     request,
                 },
             )?;
-            // Cancellation that wins before resolution commits must roll back the Vault write too.
-            if !live.is_live() {
+            // Lock order is database, capture, then ephemeral scope.
+            let cancelled = Arc::clone(&live.cancelled);
+            let cancelled = cancelled.lock().expect("capture lock poisoned");
+            if *cancelled || live.response.is_closed() {
                 return Ok(false);
             }
             if let Some((scope, capture)) = ephemeral {

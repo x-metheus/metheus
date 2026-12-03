@@ -61,8 +61,7 @@ fn guard(
         Option<Res<CredentialFiles>>,
     ),
     (processes, output): (Res<Processes>, Res<ShellOutput>),
-    journal: Res<Journal>,
-    runtime: Res<TokioRuntime>,
+    (journal, runtime): (Res<Journal>, Res<TokioRuntime>),
     mut commands: Commands,
 ) {
     let Some(workspace) = workspace else {

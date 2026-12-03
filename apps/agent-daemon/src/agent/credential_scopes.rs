@@ -69,7 +69,10 @@ impl CredentialScopes<'_, '_> {
     }
 
     pub(super) fn for_capture(&self, call: Entity, agent: Entity) -> Option<CredentialScope> {
-        self.owner(call, agent)?
+        self.owners
+            .get(call)
+            .ok()
+            .or_else(|| self.owner(call, agent))?
             .0
             .get_or_init(|| Some(CredentialScope::new()))
             .clone()

@@ -1,10 +1,7 @@
 //! The interactive tool and its Rig call lifetime.
 
 use std::collections::HashMap;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
 use bevy_tasks::AsyncComputeTaskPool;
 use rig_core::tool::{ToolExecutionError, ToolResult};
@@ -24,6 +21,7 @@ use crate::ephemeral_credentials::CredentialScope;
 use crate::store::{Store, vault::WriteError};
 
 pub(super) const NAME: &str = "request_credential";
+pub(super) const UNATTENDED: &str = "credential_request_unattended";
 
 type DeclinedTurns = HashMap<Entity, Arc<AtomicBool>>;
 
@@ -63,7 +61,7 @@ fn called(
         .or_else(|| owning_bot(called.agent, &agents));
     let request = if scopes.for_call(called.call, called.agent).is_some() {
         Err(refused(
-            "credential_request_unattended",
+            UNATTENDED,
             "A Scheduled Task cannot ask for a credential. Add or adjust it in Desktop Settings → Credential Vault, then confirm Retry in Conversation activity.",
         ))
     } else {
@@ -98,7 +96,7 @@ fn called(
     let declined = turn.map(|turn| declined_turns.entry(turn.0).or_default().clone());
     let store = journal.store.clone();
     let id = event.id;
-    let cancelled = Arc::new(AtomicBool::new(false));
+    let cancelled = Arc::new(Mutex::new(false));
     let work = runtime.0.spawn(wait_for_answer(
         store.clone(),
         event,
@@ -132,7 +130,7 @@ fn called(
 async fn wait_for_answer(
     store: Store,
     event: Event,
-    cancelled: Arc<AtomicBool>,
+    cancelled: Arc<Mutex<bool>>,
     declined: Option<Arc<AtomicBool>>,
     scope: Option<CredentialScope>,
 ) -> ToolResult {
@@ -170,14 +168,14 @@ struct Capture {
     store: Store,
     runtime: Handle,
     abort: AbortHandle,
-    cancelled: Arc<AtomicBool>,
+    cancelled: Arc<Mutex<bool>>,
     id: Option<Uuid>,
 }
 
 impl Drop for Capture {
     fn drop(&mut self) {
         let Some(id) = self.id else { return };
-        self.cancelled.store(true, Ordering::Release);
+        *self.cancelled.lock().expect("capture lock poisoned") = true;
         self.abort.abort();
         let store = self.store.clone();
         self.runtime.spawn(async move {
@@ -189,9 +187,13 @@ impl Drop for Capture {
 }
 
 fn refused(code: &str, message: &str) -> ToolResult {
-    ToolResult::failed(ToolExecutionError::refused(message).with_model_feedback(
-        json!({"status": "refused", "code": code, "message": message}).to_string(),
-    ))
+    ToolResult::failed(
+        ToolExecutionError::refused(message)
+            .with_code(code)
+            .with_model_feedback(
+                json!({"status": "refused", "code": code, "message": message}).to_string(),
+            ),
+    )
 }
 
 fn stale() -> ToolResult {

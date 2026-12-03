@@ -232,3 +232,28 @@ test("paired desktop catches up on other Bots and keeps terminal requests closed
     globalThis.__METHEUS_SHELL__ = originalShell;
   }
 });
+
+test("reconnect restores unresolved credential recovery without replaying native notifications", async () => {
+  const controller = new AbortController();
+  const missed = { bot: "reports", botName: "Reports", toolId: "missed" };
+  const settled = { bot: "reports", botName: "Reports", toolId: "settled" };
+  const snapshots: unknown[] = [];
+  let connections = 0;
+  await syncConversations(async (_, _signal, receive) => {
+    ++connections;
+    receive({ event: "caught_up" });
+    await Promise.resolve();
+  }, AbortSignal.any([controller.signal, AbortSignal.timeout(1000)]), {
+    receive: () => {},
+    notify: () => { throw new Error("A recovery snapshot must not show another Device Notification"); },
+    reconnectDelayMs: 0,
+    recoveries: {
+      loadPending: async () => connections === 1 ? [settled] : [missed],
+      attention: pending => {
+        snapshots.push(pending);
+        if (connections === 2) controller.abort();
+      },
+    },
+  });
+  expect(snapshots).toEqual([[settled], [missed]]);
+});

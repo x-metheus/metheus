@@ -7,6 +7,7 @@ use rig_basics::subagents::{
 };
 use rig_core::effect::Answered;
 use rig_core::error::{ErrorKind, ErrorReport};
+use rig_core::tool::ToolResult;
 use rig_harness::prelude::*;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -16,9 +17,10 @@ use super::conversation::{BotAgent, ConversationTools};
 use super::execution_permissions::{ExecutionScope, ExecutionScopes, PermissionMode};
 use super::http_request::{self, scheduled_credential_failure};
 use super::memory::LiveSources;
-use super::scheduled_tasks::{FINDINGS_PROMPT, discard_report};
+use super::scheduled_tasks::{self, FINDINGS_PROMPT, ScheduledRun, discard_report};
 use super::tool_progress::owning_bot;
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
+use crate::desktop_tools::DESKTOP_SHELL;
 use crate::store::scheduled_tasks::{INVALID_FINDINGS, Published, Report as ScheduledReport};
 use crate::store::{SubagentFailure, SubagentInput, ToolProgress, ToolStatus};
 
@@ -40,7 +42,7 @@ pub(super) struct Work {
     awaiting_follow_up: bool,
     outcome_unknown: bool,
     model_failure: Option<(u64, String)>,
-    credential_failure: Option<String>,
+    recovery_settled: bool,
     attempt: Option<ToolProgress>,
 }
 
@@ -62,7 +64,8 @@ pub(super) fn spawn(world: &mut World, root: Entity, input: SubagentInput, event
         let shared = &world.resource::<ConversationTools>().shared;
         let access = world.get::<ToolAccess>(root);
         tools.retain(|name| {
-            shared.contains(&name.as_str()) && access.is_some_and(|access| access.keeps(name))
+            (shared.contains(&name.as_str()) || input.execution.is_some() && name == DESKTOP_SHELL)
+                && access.is_some_and(|access| access.keeps(name))
         });
     }
     if input
@@ -83,15 +86,6 @@ impl Work {
     pub(super) fn failure(&self, conversation: &Conversation) -> Option<SubagentFailure> {
         let (_, turn) = conversation.turns().next_back()?;
         let end = turn.end?;
-        if !matches!(end, TurnEnd::Stopped { .. })
-            && let Some(reason) = &self.credential_failure
-        {
-            let mut failure = self.failed(format!(
-                "{reason} Add or adjust the credential in Desktop Settings, then confirm Retry."
-            ));
-            failure.credential_recovery = true;
-            return Some(failure);
-        }
         let reason = match end {
             TurnEnd::Failed { why } => self
                 .model_failure
@@ -154,17 +148,18 @@ fn on_spawned(
     let mut spawn = spawn.clone();
     // A nested retry starts under the Bot root. Preserve the child's narrower access
     // and let Rig intersect it with the root's current permissions.
+    let execution = scopes.for_call(added.entity, parent);
     spawn.tools = Some(
         tools
             .shared
             .iter()
             .copied()
+            .chain(execution.is_some().then_some(DESKTOP_SHELL))
             .filter(|tool| access.keeps(tool))
             .map(str::to_owned)
             .collect(),
     );
     spawn.environment = environment.map(|environment| environment.0.clone());
-    let execution = scopes.for_call(added.entity, parent);
     if attempt.is_some() && execution.is_some_and(ExecutionScope::reports_new_findings) {
         commands.spawn((
             PromptSection::new(
@@ -193,7 +188,7 @@ fn on_spawned(
         awaiting_follow_up: false,
         outcome_unknown: false,
         model_failure: None,
-        credential_failure: None,
+        recovery_settled: false,
         attempt: attempt.map(|attempt| attempt.0.clone()),
     });
 }
@@ -246,6 +241,8 @@ fn on_tool_started(
     };
     let name = request.call.function.name.as_str();
     if matches!(name, TASK | MESSAGE | WAIT)
+        || crate::host_tools::credential_attempt(name, &request.call.function.arguments)
+            && work.get(agent).is_ok_and(|work| work.execution.is_some())
         || !tools.shared.contains(&name)
         || footprint.is_some_and(|footprint| footprint.0.reads_only())
     {
@@ -264,11 +261,30 @@ fn on_tool_started(
     }
 }
 
+pub(super) fn credential_failure<'a>(name: &str, result: &'a ToolResult) -> Option<&'a str> {
+    match name {
+        http_request::REQUEST => scheduled_credential_failure(result),
+        DESKTOP_SHELL => crate::desktop_tools::scheduled_credential_failure(name, result),
+        "shell" | super::credential_requests::NAME => {
+            let refusal = result.refusal()?;
+            matches!(
+                refusal.code(),
+                Some(crate::host_tools::UNATTENDED | super::credential_requests::UNATTENDED)
+            )
+            .then(|| refusal.message())
+        }
+        _ => None,
+    }
+}
+
 fn on_credential_failure(
     settled: On<Add<Settled>>,
     calls: Query<(&ForAgent, &ToolRequest, &Outcome), With<CallOf>>,
     parents: Query<&SpawnedBy>,
-    mut runs: Query<&mut Work, With<ExecutionScope>>,
+    mut runs: Query<(&mut Work, Option<&ScheduledRun>), With<ExecutionScope>>,
+    owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
+    (scheduled_writer, writer): (Res<scheduled_tasks::Writer>, Res<Writer>),
+    mut commands: Commands,
 ) {
     let Ok((&ForAgent(mut agent), request, outcome)) = calls.get(settled.entity) else {
         return;
@@ -276,21 +292,55 @@ fn on_credential_failure(
     let Ok(Answered::ToolResult { result }) = &outcome.0 else {
         return;
     };
-    let name = request.call.function.name.as_str();
-    let reason = if name == http_request::REQUEST {
-        scheduled_credential_failure(result)
-    } else {
-        crate::desktop_tools::scheduled_credential_failure(name, result)
-    };
-    let Some(reason) = reason else {
+    let Some(reason) = credential_failure(request.call.function.name.as_str(), result) else {
         return;
     };
     // A nested call belongs to the Action that inherited the Run, or its confirmed retry.
     while let Ok(parent) = parents.get(agent) {
-        if let Ok(mut work) = runs.get_mut(agent) {
-            work.credential_failure
-                .get_or_insert_with(|| reason.to_owned());
-            break;
+        if let Ok((mut work, run)) = runs.get_mut(agent) {
+            if work.recovery_settled || run.is_some_and(|run| run.stopped) {
+                return;
+            }
+            let reason = if request.call.function.name.as_str() == http_request::REQUEST {
+                format!(
+                    "{reason} Add or adjust the credential in Desktop Settings, then confirm Retry in Conversation activity."
+                )
+            } else {
+                reason.to_owned()
+            };
+            let mut failure = work.failed(reason);
+            failure.credential_recovery = true;
+            let finished = if let Some(run) = run {
+                let id = run.id;
+                let finished =
+                    scheduled_writer.finish(id, ScheduledReport::Failed(Box::new(failure)));
+                commands.queue(move |world: &mut World| scheduled_tasks::stop(world, id));
+                finished
+            } else if let (Some(attempt), Some(bot)) =
+                (work.attempt.take(), owning_bot(agent, &owners))
+            {
+                let text = format!("Failed: {}", failure.reason);
+                commands.trigger(StopTurn::plugin(
+                    agent,
+                    "scheduled_tasks",
+                    "Credential recovery required",
+                ));
+                writer.finish(
+                    bot,
+                    Some(attempt),
+                    text,
+                    Some(failure),
+                    work.execution,
+                    None,
+                )
+            } else {
+                return;
+            };
+            work.recovery_settled = true;
+            if finished.is_err() {
+                commands.write_message(rig_harness::AppExit::error());
+            }
+            return;
         }
         agent = parent.parent();
     }
@@ -394,6 +444,10 @@ fn on_report(
     else {
         return;
     };
+    if work.recovery_settled {
+        discard_report(&mut commands, recipient, added.entity, sender.to_owned());
+        return;
+    }
     let Some((_, turn)) = conversation.turns().next_back() else {
         return;
     };

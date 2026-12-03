@@ -1,7 +1,7 @@
 //! Public-only transport for anonymous Web requests.
 
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
@@ -11,6 +11,7 @@ use tokio::net::lookup_host;
 use url::{Host, Url};
 
 use super::Failure;
+use crate::network::public_ip;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -109,35 +110,4 @@ fn public_name(host: &str) -> bool {
         "localhost" | "local" | "internal" | "lan" | "onion" | "test" | "invalid" | "example"
     ) && host != "home.arpa"
         && !host.ends_with(".home.arpa")
-}
-
-pub(in crate::agent) fn public_ip(ip: IpAddr) -> bool {
-    match ip.to_canonical() {
-        IpAddr::V4(ip) => {
-            let [a, b, c, _] = ip.octets();
-            !ip.is_private()
-                // Non-public special-purpose ranges and cloud metadata endpoints.
-                && !matches!(
-                    (a, b, c),
-                    (0 | 127 | 224..=255, _, _)
-                        | (100, 64..=127, _)
-                        | (169, 254, _)
-                        | (192, 0, 0 | 2)
-                        | (192, 88, 99)
-                        | (198, 18 | 19, _)
-                        | (198, 51, 100)
-                        | (203, 0, 113)
-                )
-                && ip.octets() != [168, 63, 129, 16]
-        }
-        IpAddr::V6(ip) => {
-            let [first, second, ..] = ip.segments();
-            // Global unicast, excluding special-purpose, tunnel and documentation ranges.
-            first & 0xe000 == 0x2000
-                && !matches!(
-                    (first, second),
-                    (0x2001, 0..=0x01ff | 0x0db8) | (0x2002 | 0x3fff, _)
-                )
-        }
-    }
 }

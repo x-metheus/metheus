@@ -20,7 +20,7 @@ async fn save(daemon: &Daemon, client: &Client) -> Value {
             .bearer_auth(SETTINGS_TOKEN)
             .json(
                 &json!({"kind":"custom", "name":"Fixture sign-in", "fields":[
-                    {"name":"token", "value":SECRET}
+                    {"name":"token", "value":SECRET}, {"name":"account", "value":"fixture account"}
                 ]}),
             )
             .send()
@@ -71,7 +71,12 @@ async fn host_tools_credentials_require_fresh_manual_approval_and_scrub_output()
             )
             .await;
         }
-        tool(call, attempt, "shell", args(READ_FILE, handle)).await;
+        let mut input = args(READ_FILE, handle);
+        input["credentials"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"handle":handle,"field":"account"}));
+        tool(call, attempt, "shell", input).await;
         let pending = approval(&mut events).await;
         assert_eq!(pending["status"], "pending");
         assert_ne!(pending["id"], previous);
@@ -87,9 +92,12 @@ async fn host_tools_credentials_require_fresh_manual_approval_and_scrub_output()
         );
         assert_eq!(
             pending["credentialDetail"]["credentialLabels"],
-            json!(["Fixture sign-in"])
+            json!(["Fixture sign-in", "Fixture sign-in"])
         );
-        assert_eq!(pending["credentialDetail"]["fieldNames"], json!(["token"]));
+        assert_eq!(
+            pending["credentialDetail"]["fieldNames"],
+            json!(["token", "account"])
+        );
         assert_eq!(pending["credentialDetail"]["plaintextCommandAccess"], true);
         assert_secret_free(pending.to_string().as_bytes());
         assert!(empty(&root));
@@ -143,6 +151,16 @@ async fn host_tools_credentials_require_fresh_manual_approval_and_scrub_output()
             assert!(output.contains("denied or"), "{output}");
         }
         assert!(empty(&root));
+        let current = client
+            .get(format!("{}/settings/credential-vault/{handle}", daemon.url))
+            .bearer_auth(SETTINGS_TOKEN)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            settings_json(current, StatusCode::OK).await["lastUsedAt"].is_string(),
+            decision == "approve"
+        );
     }
     chat_reply(call, &mut reply, "Fixture checked.").await;
 
@@ -426,27 +444,17 @@ async fn host_tools_credentials_refuse_unattended_runs_and_offer_confirmed_retry
         .unwrap();
     assert_eq!(triggered.status(), StatusCode::ACCEPTED);
     tool(provider.next().await, 1, "shell", call).await;
-    let continued = provider.next().await;
-    let refusal: Value = serde_json::from_str(latest_result(&continued)).unwrap();
-    assert_eq!(refusal["code"], "shell_credentials_unattended");
-    let message = refusal["message"].as_str().unwrap();
-    assert!(message.contains("Desktop Settings") && message.contains("Confirm Retry"));
     let failed = loop {
         let (kind, event) = events.next().await.unwrap();
         assert_ne!(kind, "approval");
-        if kind == "tool" && event["name"] == "shell" && event["status"] == "failed" {
+        if kind == "tool" && event["credentialRecovery"] == true && event["status"] == "failed" {
             break event;
         }
     };
     assert_eq!(failed["retry"]["outcomeUnknown"], false);
-    assert_eq!(
-        alerts.expect("device_notification").await["kind"],
-        "actionable_failure"
-    );
+    let notification = alerts.until("device_notification").await;
+    assert_eq!(notification["kind"], "actionable_failure");
+    assert_eq!(notification["toolId"], failed["id"]);
     assert!(empty(&vault_files(directory.path())));
-    continued
-        .text("The Run needs a credential permitted for unattended use.")
-        .await;
-    continued.finish().await;
     daemon.stop().await;
 }

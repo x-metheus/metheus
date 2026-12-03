@@ -30,9 +30,10 @@ use crate::agent::credential_scopes::CredentialScopes;
 use crate::agent::execution_permissions::ExecutionScopes;
 use crate::ephemeral_credentials::CredentialScope;
 use crate::host_tools::{NAMES, WorkspaceRoot};
+use crate::store::vault::VaultStore;
 use crate::store::{Device, Store};
 
-const DESKTOP_SHELL: &str = "desktop_shell";
+pub(crate) const DESKTOP_SHELL: &str = "desktop_shell";
 const DESKTOP_TOOLS: [(&str, &str); 4] = [
     ("desktop_read", Read::NAME),
     ("desktop_edit", Edit::NAME),
@@ -290,6 +291,7 @@ impl Desktops {
         device: Uuid,
         session: Uuid,
         id: Uuid,
+        trusted_https: bool,
     ) -> Result<Option<Vec<u8>>, AuthorizeError> {
         let proposal = {
             let mut sessions = self.sessions.lock().expect("desktop registry poisoned");
@@ -304,15 +306,15 @@ impl Desktops {
                 .ok_or(AuthorizeError::Unavailable)?;
             match &mut pending.consent {
                 Consent::Ordinary if pending.approval.authorize() => return Ok(None),
-                Consent::Credentials(proposal) if peer.credential_delivery => {
+                Consent::Credentials(proposal) if peer.credential_delivery && trusted_https => {
                     proposal.take().ok_or(AuthorizeError::Unavailable)?
                 }
                 _ => return Err(AuthorizeError::Unavailable),
             }
         };
 
-        let payload = match proposal.deliver(&self.store.vault()).await {
-            Ok(payload) => payload,
+        let (payload, revisions) = match proposal.deliver(&self.store.vault()).await {
+            Ok(delivery) => delivery,
             Err(message) => {
                 self.result(
                     device,
@@ -325,16 +327,40 @@ impl Desktops {
                 return Err(AuthorizeError::CredentialsChanged);
             }
         };
-        let sessions = self.sessions.lock().expect("desktop registry poisoned");
-        let pending = sessions
-            .get(&device)
-            .filter(|peer| peer.id == session && !peer.events.is_closed())
-            .and_then(|peer| peer.pending.get(&id))
-            .ok_or(AuthorizeError::Unavailable)?;
-        if pending.result.is_closed() || !pending.approval.authorize() {
-            return Err(AuthorizeError::Unavailable);
+        let desktops = self.clone();
+        let release = self
+            .store
+            .with_connection(move |db| {
+                let sessions = desktops.sessions.lock().expect("desktop registry poisoned");
+                let Some(pending) = sessions
+                    .get(&device)
+                    .filter(|peer| peer.id == session && !peer.events.is_closed())
+                    .and_then(|peer| peer.pending.get(&id))
+                else {
+                    return Ok(Err(AuthorizeError::Unavailable));
+                };
+                let mut approval = pending
+                    .approval
+                    .0
+                    .lock()
+                    .expect("desktop approval poisoned");
+                if pending.result.is_closed() || *approval != ApprovalState::Pending {
+                    return Ok(Err(AuthorizeError::Unavailable));
+                }
+                if !revisions.is_empty() && !VaultStore::mark_used_in(db, &revisions)? {
+                    return Ok(Err(AuthorizeError::CredentialsChanged));
+                }
+                *approval = ApprovalState::Approved;
+                Ok(Ok(Some(payload)))
+            })
+            .await
+            .unwrap_or(Err(AuthorizeError::CredentialsChanged));
+        if matches!(release, Err(AuthorizeError::CredentialsChanged)) {
+            self.result(device, session, id, Execution::Refused {
+                message: "An attached credential could not be released. Review the Credential Vault in Desktop Settings and confirm Retry.".into(),
+            });
         }
-        Ok(Some(payload))
+        release
     }
 
     pub(crate) fn result(&self, device: Uuid, session: Uuid, id: Uuid, outcome: Execution) -> bool {
@@ -522,10 +548,12 @@ pub(crate) fn install(app: &mut App, desktops: Desktops) {
         );
     }
     let mut tools = world.resource_mut::<super::agent::conversation::ConversationTools>();
-    tools
-        .root_only
-        .extend(["desktop_read", "desktop_edit", "desktop_write"]);
-    tools.shared.push(DESKTOP_SHELL);
+    tools.root_only.extend([
+        "desktop_read",
+        "desktop_edit",
+        "desktop_write",
+        DESKTOP_SHELL,
+    ]);
     app.insert_resource(desktops)
         .add_systems(AgentPass, (guide, route).in_set(PrepareSystems::Edit));
 }
@@ -1130,10 +1158,12 @@ fn route(
         let mut call = commands.entity(entity);
         if let Some(tool) = desktop_tool {
             let attaches_credentials = credential_attempt(function);
-            if attaches_credentials && scopes.for_call(entity, agent).is_some() {
-                call.insert(Outcome(Ok(Answered::ToolResult {
-                    result: credentials::unattended_result(),
-                })));
+            if name == DESKTOP_SHELL && scopes.for_call(entity, agent).is_some() {
+                call.insert(if attaches_credentials {
+                    Outcome::from(credentials::unattended_result())
+                } else {
+                    Outcome::refused("Scheduled Tasks cannot run commands on a paired desktop.")
+                });
                 continue;
             }
             let path_argument = if tool == Shell::NAME { "cwd" } else { "path" };

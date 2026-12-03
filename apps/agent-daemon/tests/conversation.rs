@@ -64,7 +64,8 @@ mod web_search;
 mod work_control;
 
 const DEADLINE: Duration = Duration::from_secs(15);
-const MODEL: &str = "scripted-model";
+// Ordinary protocol fixtures use a catalog model with room for the actual tool definitions.
+const MODEL: &str = "gpt-4.1-mini";
 
 struct ManagedChild(Child);
 
@@ -560,6 +561,19 @@ impl ReplyStream {
         let (name, body) = self.next().await.expect("expected another reply event");
         assert_eq!(name, event);
         body
+    }
+
+    async fn until(&mut self, event: &str) -> Value {
+        tokio::time::timeout(DEADLINE, async {
+            loop {
+                let (name, body) = self.next().await.expect("expected another reply event");
+                if name == event {
+                    return body;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {event}"))
     }
 }
 

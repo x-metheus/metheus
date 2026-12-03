@@ -44,7 +44,11 @@ impl Detail {
             .zip(&self.field_names)
             .enumerate()
         {
-            let _ = write!(warning, "\n{}: {label:?} / {name:?}", index + 1);
+            let _ = write!(
+                warning,
+                "\n{FILE_ENV_PREFIX}{}: {label:?} / {name:?}",
+                index + 1
+            );
         }
         Some(warning)
     }
@@ -71,6 +75,7 @@ pub(crate) struct CredentialFiles {
     root: PathBuf,
     canonical_root: PathBuf,
     lock: Option<File>,
+    pub(super) shell: tokio::sync::RwLock<()>,
 }
 
 impl CredentialFiles {
@@ -80,6 +85,7 @@ impl CredentialFiles {
                 root,
                 canonical_root,
                 lock: Some(lock),
+                shell: Default::default(),
             },
             Err(error) => {
                 tracing::warn!(kind = ?error.kind(), "Private desktop credential files are unavailable");
@@ -87,6 +93,7 @@ impl CredentialFiles {
                     canonical_root: root.canonicalize().unwrap_or_else(|_| root.clone()),
                     root,
                     lock: None,
+                    shell: Default::default(),
                 }
             }
         }
@@ -224,22 +231,14 @@ impl Attachment {
             .map(|path| Zeroizing::new(path.to_string_lossy().into_owned()))
             .collect();
         for Field(value) in payload.0 {
-            if value.is_empty() {
-                continue;
+            if value.contains('\n') {
+                for line in value.lines().filter(|line| !line.is_empty()) {
+                    add_patterns(&mut patterns, Zeroizing::new(line.to_owned()));
+                }
             }
-            patterns.push(Zeroizing::new(
-                url::form_urlencoded::byte_serialize(value.as_bytes()).collect(),
-            ));
-            patterns.push(Zeroizing::new(percent_encode(value.as_bytes())));
-            for encoder in [
-                general_purpose::STANDARD,
-                general_purpose::STANDARD_NO_PAD,
-                general_purpose::URL_SAFE,
-                general_purpose::URL_SAFE_NO_PAD,
-            ] {
-                patterns.push(Zeroizing::new(encoder.encode(value.as_bytes())));
+            if !value.is_empty() {
+                add_patterns(&mut patterns, value);
             }
-            patterns.push(value);
         }
         patterns.sort_unstable_by(|left, right| {
             right.len().cmp(&left.len()).then_with(|| left.cmp(right))
@@ -255,6 +254,22 @@ impl Attachment {
             text
         })
     }
+}
+
+fn add_patterns(patterns: &mut Vec<Zeroizing<String>>, value: Zeroizing<String>) {
+    patterns.push(Zeroizing::new(
+        url::form_urlencoded::byte_serialize(value.as_bytes()).collect(),
+    ));
+    patterns.push(Zeroizing::new(percent_encode(value.as_bytes())));
+    for encoder in [
+        general_purpose::STANDARD,
+        general_purpose::STANDARD_NO_PAD,
+        general_purpose::URL_SAFE,
+        general_purpose::URL_SAFE_NO_PAD,
+    ] {
+        patterns.push(Zeroizing::new(encoder.encode(value.as_bytes())));
+    }
+    patterns.push(value);
 }
 
 fn percent_encode(bytes: &[u8]) -> String {

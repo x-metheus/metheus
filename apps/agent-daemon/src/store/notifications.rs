@@ -36,6 +36,14 @@ pub(crate) struct Notification {
     pub(crate) tool_id: Option<Uuid>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CredentialRecovery {
+    bot: Uuid,
+    bot_name: String,
+    tool_id: Uuid,
+}
+
 pub(crate) enum LiveEvent {
     Notification(Notification),
     CredentialRequest(ConversationEvent),
@@ -115,6 +123,28 @@ pub(super) fn read_page(db: &Connection, after: i64) -> Result<Vec<LiveEvent>> {
 }
 
 impl Store {
+    pub(crate) async fn pending_credential_recoveries(&self) -> Result<Vec<CredentialRecovery>> {
+        self.run(|db| {
+            let mut select = db.connection.prepare_cached(
+                "SELECT b.id, b.name, r.id FROM tool_retry_inputs r
+                 JOIN bots b ON b.id = r.bot_id
+                 JOIN conversation_events e ON e.id = r.offer_event_id
+                 WHERE json_extract(e.data, '$.credentialRecovery') = 1
+                 ORDER BY e.id DESC",
+            )?;
+            Ok(select
+                .query_map([], |row| {
+                    Ok(CredentialRecovery {
+                        bot: Uuid::from_bytes(row.get(0)?),
+                        bot_name: row.get(1)?,
+                        tool_id: Uuid::from_bytes(row.get(2)?),
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
     pub(crate) fn record_desktop_approval_notification(
         &self,
         bot: Uuid,

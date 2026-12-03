@@ -628,7 +628,11 @@ impl Writer {
         result.recv().map_err(|_| UNAVAILABLE)?
     }
 
-    fn finish(&self, id: Uuid, report: ScheduledReport) -> Result<Option<Published>, ApiError> {
+    pub(super) fn finish(
+        &self,
+        id: Uuid,
+        report: ScheduledReport,
+    ) -> Result<Option<Published>, ApiError> {
         let (reply, result) = sync::sync_channel(1);
         self.0
             .send(ConversationCommand::FinishScheduled { id, report, reply })

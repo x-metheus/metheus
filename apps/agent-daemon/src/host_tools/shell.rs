@@ -26,6 +26,7 @@ use crate::store::vault::{
 
 const FILE_ENV_PREFIX: &str = "METHEUS_CREDENTIAL_FILE_";
 const MAX_ATTACHMENTS: usize = 8;
+pub(crate) const UNATTENDED: &str = "shell_credentials_unattended";
 const DESCRIPTION: &str = " Attach Vault or one-time credential fields by handle and field name. After manual approval, read their files at the paths in METHEUS_CREDENTIAL_FILE_1, METHEUS_CREDENTIAL_FILE_2, and so on. Omit credentials for ordinary shell use. Scheduled Tasks cannot attach credentials.";
 
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -122,12 +123,14 @@ impl Tool for CredentialShell {
         }
         if self.unattended {
             let message = "Scheduled Tasks cannot attach credentials to shell commands. Add or adjust credentials in Desktop Settings → Credential Vault. Confirm Retry in Conversation activity to retry the original call with its Run restrictions. Use an interactive Conversation to approve a shell attachment.";
-            return Err(ToolExecutionError::refused(message).with_model_feedback(
-                json!({
-                    "status": "refused", "code": "shell_credentials_unattended", "message": message,
-                })
-                .to_string(),
-            ));
+            return Err(ToolExecutionError::refused(message)
+                .with_code(UNATTENDED)
+                .with_model_feedback(
+                    json!({
+                        "status": "refused", "code": UNATTENDED, "message": message,
+                    })
+                    .to_string(),
+                ));
         }
         let files = self.files.as_ref().ok_or_else(files_unavailable)?;
         if timeout_secs == Some(0) {
@@ -144,11 +147,19 @@ impl Tool for CredentialShell {
         let checked_target = canonical.clone();
         let task = self.runtime.spawn(async move {
             approved
-                .authorize(references, operation, checked_path, checked_target)
+                .authorize(
+                    references,
+                    &credentials,
+                    operation,
+                    checked_path,
+                    checked_target,
+                )
                 .await
+                .map(|resolved| (credentials, resolved))
         });
         let _abort = AbortOnDrop(task.abort_handle());
-        let resolved = task.await.map_err(|_| approval_unavailable())??;
+        let (credentials, (resolved, revisions)) =
+            task.await.map_err(|_| approval_unavailable())??;
         if resolve(&self.place, path)? != canonical {
             return Err(ToolExecutionError::refused(
                 "The Workspace path changed while waiting for approval.",
@@ -208,6 +219,20 @@ impl Tool for CredentialShell {
             workspace: place.workspace,
             confine: place.confine,
         };
+        if !revisions.is_empty() {
+            let vault = self.store.vault();
+            let record = self
+                .runtime
+                .spawn(async move { vault.mark_used(revisions).await });
+            let _abort = AbortOnDrop(record.abort_handle());
+            let current = record
+                .await
+                .map_err(|_| approval_unavailable())?
+                .map_err(|_| approval_unavailable())?;
+            if !current {
+                return Err(credential_changed());
+            }
+        }
         let output = shell.call(context, args).await;
         drop(lease);
         output.map(|text| scrubber.redact(&text)).map_err(|_| {
@@ -220,12 +245,14 @@ impl CredentialShell {
     async fn authorize(
         &self,
         mut references: References,
+        credentials: &[Attachment],
         operation: String,
         path: String,
         canonical: PathBuf,
-    ) -> Result<BTreeMap<String, ResolvedCredential>, ToolExecutionError> {
+    ) -> Result<(BTreeMap<String, ResolvedCredential>, Arc<SavedRevisions>), ToolExecutionError>
+    {
         let vault = self.store.vault();
-        let (revisions, credential_labels) = {
+        let (revisions, (credential_labels, field_names)) = {
             let resolved = resolve_credentials(&vault, self.scope.as_ref(), references.clone())
                 .await
                 .map_err(resolution_error)?;
@@ -237,11 +264,11 @@ impl CredentialShell {
                         .map(|revision| (handle.clone(), revision))
                 })
                 .collect();
-            let labels = resolved
-                .into_values()
-                .map(|credential| credential.name)
-                .collect();
-            (Arc::new(revisions), labels)
+            let details = credentials
+                .iter()
+                .map(|entry| (resolved[&entry.handle].name.clone(), entry.field.clone()))
+                .unzip();
+            (Arc::new(revisions), details)
         };
         let (_, _, bot_name, _, _) = self
             .store
@@ -259,7 +286,7 @@ impl CredentialShell {
             reason: "This command can read the attached plaintext. It can copy the secret or return it to the Bot beyond the file's lifetime.".into(),
             credential_detail: Some(CredentialDetail {
                 credential_labels,
-                field_names: references.values().flatten().cloned().collect(),
+                field_names,
                 method: None,
                 target_host: None,
                 plaintext_command_access: true,
@@ -296,16 +323,14 @@ impl CredentialShell {
             .iter()
             .any(|(handle, revision)| resolved[handle].revision != Some(*revision))
         {
-            return Err(ToolExecutionError::refused(
-                "A Vault Credential changed before execution. Confirm Retry to request fresh approval.",
-            ));
+            return Err(credential_changed());
         }
         resolved.extend(
             resolve_credentials(&vault, self.scope.as_ref(), ephemeral)
                 .await
                 .map_err(resolution_error)?,
         );
-        Ok(resolved)
+        Ok((resolved, revisions))
     }
 }
 
@@ -345,6 +370,12 @@ fn resolution_error(error: ResolutionError) -> ToolExecutionError {
         ),
         ResolutionError::Vault => approval_unavailable(),
     }
+}
+
+fn credential_changed() -> ToolExecutionError {
+    ToolExecutionError::refused(
+        "A Vault Credential changed before execution. Confirm Retry to request fresh approval.",
+    )
 }
 
 fn approval_unavailable() -> ToolExecutionError {

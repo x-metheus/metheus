@@ -519,6 +519,13 @@ impl Store {
         .await
     }
 
+    pub(crate) async fn with_connection<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.run(move |db| operation(&mut db.connection)).await
+    }
+
     async fn run<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&mut Database) -> Result<T> + Send + 'static,

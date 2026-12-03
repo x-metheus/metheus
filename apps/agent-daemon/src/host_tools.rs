@@ -14,7 +14,7 @@ use rig_harness::prelude::{App, AppPerCallExt, PerCallShell, Processes, Resource
 use rig_harness::rig_tools::{Edit, Read, Shell, Write};
 
 pub(crate) use self::credential_files::CredentialFiles;
-pub(crate) use self::shell::{CredentialShell, credential_attempt};
+pub(crate) use self::shell::{CredentialShell, UNATTENDED, credential_attempt};
 
 use crate::agent::conversation::ConversationTools;
 
@@ -33,7 +33,12 @@ pub(crate) fn register(app: &mut App, workspace: Option<WorkspaceRoot>) {
         .add_tool_per_call(Write::default(), ToolOptions::default());
     let shell = PerCallShell::new(Shell::default(), app.world_mut());
     let processes = app.world().resource::<Processes>();
-    processes.set(processes.launcher().without_env(PROVIDER_CREDENTIAL_ENV));
+    processes.set(
+        processes
+            .launcher()
+            .without_env(PROVIDER_CREDENTIAL_ENV)
+            .without_env([crate::DESKTOP_INGRESS_ENV]),
+    );
     #[cfg(windows)]
     let shell = windows::WindowsShell(shell);
     app.add_tool_per_call(shell, ToolOptions::default());

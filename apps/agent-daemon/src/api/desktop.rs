@@ -1,11 +1,13 @@
 //! Paired desktop transport. A connection ID is only valid for its own device.
 
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Extension, Json, Router};
+use ring::digest::Digest;
 use serde::Deserialize;
+use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use super::Daemon;
@@ -33,14 +35,30 @@ struct Presence {
     credentials: bool,
 }
 
+// The operator's TLS terminator replaces this header with a private shared token.
+fn trusted_https(headers: &HeaderMap, ingress: Option<Extension<Digest>>) -> bool {
+    let mut proof = headers
+        .get_all("x-metheus-desktop-https-ingress")
+        .into_iter();
+    match (ingress, proof.next(), proof.next()) {
+        (Some(Extension(expected)), Some(value), None) => value.to_str().is_ok_and(|value| {
+            bool::from(crate::token_digest(value).as_ref().ct_eq(expected.as_ref()))
+        }),
+        _ => false,
+    }
+}
+
 async fn connect(
     State(daemon): State<Daemon>,
     Extension(PairedDevice(device)): Extension<PairedDevice>,
     Query(presence): Query<Presence>,
+    ingress: Option<Extension<Digest>>,
+    headers: HeaderMap,
 ) -> impl IntoResponse {
+    let credentials = presence.credentials && trusted_https(&headers, ingress);
     daemon
         .desktops
-        .connect(device, presence.platform, presence.credentials)
+        .connect(device, presence.platform, credentials)
 }
 
 async fn disconnect(
@@ -55,8 +73,15 @@ async fn authorize(
     State(daemon): State<Daemon>,
     Extension(PairedDevice(device)): Extension<PairedDevice>,
     Path((session, call)): Path<(Uuid, Uuid)>,
+    ingress: Option<Extension<Digest>>,
+    headers: HeaderMap,
 ) -> Response {
-    match daemon.desktops.authorize(device, session, call).await {
+    let trusted = trusted_https(&headers, ingress);
+    match daemon
+        .desktops
+        .authorize(device, session, call, trusted)
+        .await
+    {
         Ok(None) => StatusCode::NO_CONTENT.into_response(),
         Ok(Some(payload)) => {
             ([(header::CONTENT_TYPE, "application/json")], payload).into_response()

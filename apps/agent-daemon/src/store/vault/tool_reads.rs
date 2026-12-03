@@ -197,22 +197,24 @@ impl VaultStore {
     /// Records use immediately before first dispatch if every saved revision still matches.
     pub(crate) async fn mark_used(&self, revisions: Arc<SavedRevisions>) -> Result<bool> {
         self.0
-            .run(move |db| {
-                let tx = db.connection.transaction()?;
-                let now = Utc::now().to_rfc3339();
-                {
-                    let mut update = tx.prepare_cached(
-                        "UPDATE vault_credentials SET last_used_at = ?2 WHERE handle = ?1 AND revision = ?3",
-                    )?;
-                    for (handle, revision) in revisions.iter() {
-                        if update.execute(params![handle, now, revision])? == 0 {
-                            return Ok(false);
-                        }
-                    }
-                }
-                tx.commit()?;
-                Ok(true)
-            })
+            .with_connection(move |db| Self::mark_used_in(db, &revisions))
             .await
+    }
+
+    pub(crate) fn mark_used_in(db: &mut Connection, revisions: &SavedRevisions) -> Result<bool> {
+        let tx = db.transaction()?;
+        let now = Utc::now().to_rfc3339();
+        {
+            let mut update = tx.prepare_cached(
+                "UPDATE vault_credentials SET last_used_at = ?2 WHERE handle = ?1 AND revision = ?3",
+            )?;
+            for (handle, revision) in revisions {
+                if update.execute(params![handle, now, revision])? == 0 {
+                    return Ok(false);
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(true)
     }
 }

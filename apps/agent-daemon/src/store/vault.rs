@@ -15,7 +15,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
-pub(crate) use self::hosts::{normalize_host_binding, plaintext_ip};
+pub(crate) use self::hosts::{allowed_ip, normalize_host_binding};
 pub(crate) use self::tool_reads::{References, ResolvedCredential, ResolvedField, SavedRevisions};
 use super::Store;
 use super::approvals;

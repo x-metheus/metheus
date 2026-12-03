@@ -438,6 +438,7 @@ fn main() {
             notifications::show_device_notification,
         ])
         .setup(move |app| {
+            notifications::install(app.handle())?;
             app.manage(desktop_tools::credentials::CredentialFiles::start(
                 app.path().app_local_data_dir()?.join("credential-executions"),
             ));

@@ -125,7 +125,10 @@ pub(super) struct Proposal {
 }
 
 impl Proposal {
-    pub(super) async fn deliver(self, vault: &VaultStore) -> Result<Vec<u8>, &'static str> {
+    pub(super) async fn deliver(
+        self,
+        vault: &VaultStore,
+    ) -> Result<(Vec<u8>, Arc<SavedRevisions>), &'static str> {
         let AttachmentRequest {
             mut references,
             entries,
@@ -147,14 +150,6 @@ impl Proposal {
         {
             return Err(STALE);
         }
-        if !self.revisions.is_empty()
-            && !vault
-                .mark_used(self.revisions)
-                .await
-                .map_err(|_| UNAVAILABLE)?
-        {
-            return Err(STALE);
-        }
         let ephemeral = resolve_credentials(vault, scope.as_ref(), references)
             .await
             .map_err(refusal)?;
@@ -169,7 +164,7 @@ impl Proposal {
                 "The credential attachment is too large. Select fewer fields and confirm a fresh operation.",
             );
         }
-        Ok(bytes)
+        Ok((bytes, self.revisions))
     }
 }
 

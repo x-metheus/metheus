@@ -4,6 +4,8 @@ use std::net::IpAddr;
 
 use url::Host;
 
+use crate::network::public_ip;
+
 const BINDING_LIMIT: usize = 1024;
 
 #[derive(Debug)]
@@ -87,23 +89,13 @@ fn valid_label(label: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
-/// Checks the IP classes permitted with an explicit plaintext binding.
-pub(crate) fn plaintext_ip(ip: IpAddr) -> bool {
-    allowed_ip(ip, true)
-}
-
-fn allowed_ip(ip: IpAddr, plaintext: bool) -> bool {
+/// Checks the same network class at binding admission and at dispatch.
+pub(crate) fn allowed_ip(ip: IpAddr, plaintext: bool) -> bool {
+    if !plaintext {
+        return public_ip(ip);
+    }
     match ip.to_canonical() {
-        IpAddr::V4(ip) => {
-            let [a, b, _, _] = ip.octets();
-            !matches!((a, b), (0 | 224..=255, _) | (100, 64..=127) | (169, 254))
-                && (!plaintext || ip.is_loopback() || ip.is_private())
-        }
-        IpAddr::V6(ip) => {
-            !ip.is_unspecified()
-                && !ip.is_unicast_link_local()
-                && !ip.is_multicast()
-                && (!plaintext || ip.is_loopback() || ip.is_unique_local())
-        }
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
     }
 }

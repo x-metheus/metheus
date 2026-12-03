@@ -100,12 +100,20 @@ test("native shell exposes startup notices and certificate diagnosis through the
   expect(await shell.service.certificateUntrusted("https://service.example")).toBe(true);
 });
 
-test("native credential alert forwards only its Bot name and kind", async () => {
-  const { shell, calls } = install();
-  await shell.notifications.show({ botName: "Reports", kind: "credential_request_required" });
+test("credential notifications send an address and route their native activation", async () => {
+  const { shell, window, calls } = install();
+  const address = { bot: "reports", requestId: "sign-in" };
+  const detail = { ...address, toolId: null };
+  await shell.notifications.show({ botName: "Reports", kind: "credential_request_required", sequence: "1", ...address });
   expect(calls).toEqual([{
-    command: "show_device_notification", args: { botName: "Reports", kind: "credential_request_required" },
+    command: "show_device_notification", args: { botName: "Reports", kind: "credential_request_required", target: detail },
   }]);
+  const received: unknown[] = [];
+  const stop = shell.notifications.onOpen(target => received.push(target));
+  window.dispatchEvent(new CustomEvent("metheus-notification-open", { detail }));
+  stop();
+  window.dispatchEvent(new CustomEvent("metheus-notification-open", { detail }));
+  expect(received).toEqual([detail]);
 });
 
 test("native shell rejects failed or unpaired attachment downloads before writing", async () => {

@@ -25,7 +25,7 @@ struct Attempt {
     offer: Option<ToolOffer>,
     desktop_approval: Option<DesktopApproval>,
     retry: Option<ActiveRetry>,
-    scheduled_http: bool,
+    scheduled: bool,
 }
 
 struct ActiveRetry {
@@ -177,7 +177,7 @@ fn journal(
             offer: Some(input.offer(true)),
             desktop_approval: target.map(|target| target.approval.clone()),
             retry: None,
-            scheduled_http: name == super::http_request::REQUEST && input.execution.is_some(),
+            scheduled: input.execution.is_some(),
         };
         let (committed, result) = sync::sync_channel(1);
         if progress
@@ -233,7 +233,7 @@ fn started(
             offer: None,
             desktop_approval: None,
             retry: None,
-            scheduled_http: false,
+            scheduled: false,
         },
     );
 }
@@ -290,6 +290,7 @@ pub(super) fn dispatch(world: &mut World, retry: ToolRetry, root: Option<Entity>
         }
         agent.id()
     });
+    let capture = name == super::credential_requests::NAME && input.execution.is_none();
     let mut call = world.spawn((
         ToolRequest {
             call: ToolCall::from_wire("", input.function),
@@ -297,6 +298,9 @@ pub(super) fn dispatch(world: &mut World, retry: ToolRetry, root: Option<Entity>
         ForAgent(agent),
         super::host_approval::RetryBot(bot),
     ));
+    if capture {
+        call.insert(super::credential_scopes::CredentialScopeOwner::default());
+    }
     if let Some(scope) = input.execution {
         call.insert(scope);
     }
@@ -326,21 +330,26 @@ pub(super) fn dispatch(world: &mut World, retry: ToolRetry, root: Option<Entity>
             offer: Some(offer),
             desktop_approval,
             retry: Some(retry),
-            scheduled_http: false,
+            scheduled: false,
         },
     );
 }
 
 pub(super) fn discard_bot(world: &mut World, bot: Uuid) {
-    let agents: Vec<_> = world
+    let retries: Vec<_> = world
         .resource::<Progress>()
         .active
         .values()
         .filter(|attempt| attempt.bot == bot)
-        .filter_map(|attempt| attempt.retry.as_ref()?.temporary_agent)
+        .filter_map(|attempt| {
+            attempt
+                .retry
+                .as_ref()
+                .map(|retry| retry.temporary_agent.unwrap_or(retry.call))
+        })
         .collect();
-    for agent in agents {
-        world.despawn(agent);
+    for retry in retries {
+        world.despawn(retry);
     }
 }
 
@@ -356,7 +365,7 @@ pub(super) fn settled(
             offer,
             desktop_approval,
             retry,
-            scheduled_http,
+            scheduled,
         }) = progress.active.remove(&record.id)
         else {
             continue;
@@ -449,11 +458,10 @@ pub(super) fn settled(
                         && !interrupted_before_approval;
                     offer
                 });
-                if scheduled_http
+                if scheduled
                     && matches!(outcome, Ok(Answered::ToolResult { result })
-                        if super::http_request::scheduled_credential_failure(result).is_some())
+                        if super::subagent_retry::credential_failure(&event.name, result).is_some())
                 {
-                    // The Run report owns the retry so it can select a fresh handle.
                     event.retry = None;
                 }
             }
