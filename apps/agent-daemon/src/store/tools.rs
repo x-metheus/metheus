@@ -483,6 +483,8 @@ impl Store {
                         None
                     }
                 } else {
+                    // Delegated memory reports stay text-only until reply images and cards are wired (#120, #121).
+                    debug_assert!(answer.parts.is_empty(), "delegated reports cannot store reply parts");
                     if let Some(failure) = failure {
                         offer_subagent(&tx, bot, failure)?;
                         notifications::append(&tx, bot, notifications::Kind::ActionableFailure)?;
@@ -675,7 +677,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn a_scheduled_action_retry_only_publishes_new_findings_for_a_user_created_task() {
+    async fn a_scheduled_action_retry_respects_the_tasks_reporting_mode() {
         use crate::store::scheduled_tasks::ReportingMode;
 
         let database = tempfile::NamedTempFile::new().unwrap();
@@ -710,30 +712,22 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let event = store
-            .run(move |db| {
-                let tx = db.connection.transaction()?;
-                let event = ToolProgress {
-                    id: Uuid::new_v4(),
-                    name: "Releases".into(),
-                    status: ToolStatus::Running,
-                    device: None,
-                    reason: None,
-                    retry: None,
-                    retry_of: Some(Uuid::new_v4()),
-                    subagent: true,
-                };
-                append_running(&tx, bot, &event, None)?;
-                tx.commit()?;
-                Ok(event)
-            })
-            .await
-            .unwrap();
+        let event = ToolProgress {
+            id: Uuid::new_v4(),
+            name: "Releases".into(),
+            status: ToolStatus::Running,
+            device: None,
+            reason: None,
+            retry: None,
+            retry_of: Some(Uuid::new_v4()),
+            subagent: true,
+        };
+        assert!(store.record_tool(bot, event.clone(), None).await.unwrap());
         assert!(
             store
                 .finish_subagent(
                     bot,
-                    Some(event),
+                    Some(event.clone()),
                     render("A new v1 release.").into(),
                     None,
                     Some(scope),
@@ -743,6 +737,37 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+
+        let next_attempt = ToolProgress {
+            id: Uuid::new_v4(),
+            ..event
+        };
+        assert!(
+            store
+                .record_tool(bot, next_attempt.clone(), None)
+                .await
+                .unwrap()
+        );
+        let scope = ExecutionScope {
+            reporting_mode: ReportingMode::EveryAction,
+            ..scope
+        };
+        let published = store
+            .finish_subagent(bot, Some(next_attempt), "".into(), None, Some(scope), None)
+            .await
+            .unwrap()
+            .expect("empty non-findings retry is published");
+        assert_eq!(published.text, "");
+        let message = store
+            .conversation(bot)
+            .await
+            .unwrap()
+            .unwrap()
+            .messages
+            .pop()
+            .unwrap();
+        assert_eq!(message.id, published.message);
+        assert_eq!(message.text, "Retry of Subagent **Releases**\n\n");
     }
 
     #[tokio::test]

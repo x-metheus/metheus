@@ -128,7 +128,10 @@ pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<Conversatio
             ToolOptions::default(),
             manage,
         )
-        .add_systems(AgentPass, hide_until_discovered.in_set(PrepareSystems::Edit))
+        .add_systems(
+            AgentPass,
+            hide_until_discovered.in_set(PrepareSystems::Edit),
+        )
         .add_systems(AgentPass, gate_action.in_set(GateSystems::After))
         .add_observer(connect_spawned_run)
         .add_observer(on_spawn_settled)
@@ -682,6 +685,7 @@ fn on_report(
     };
     let execution = work.iter().find(|(agent, ..)| agent.0 == sender);
     let failure = execution.and_then(|(_, conversation, work, _, _)| work?.failure(conversation));
+    // Staged Subagent images and cards are wired in #120 and #123.
     let parts = ReplyParts::default();
     let report = if let Some(failure) = failure {
         ScheduledReport::Failed(Box::new(failure))

@@ -158,7 +158,8 @@ impl Stored {
 pub(crate) fn insert(db: &Connection, attachment: &Stored) -> rusqlite::Result<()> {
     let metadata = &attachment.metadata;
     db.execute(
-        "INSERT INTO attachments (id, name, media_type, content) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO attachments (id, name, media_type, content) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(id) DO NOTHING",
         params![
             metadata.id.as_bytes(),
             metadata.name,

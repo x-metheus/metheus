@@ -125,9 +125,7 @@ pub(crate) struct Reply {
 
 impl Reply {
     pub(crate) fn is_empty(&self) -> bool {
-        self.parts.attachments.is_empty()
-            && self.parts.cards.is_empty()
-            && self.text.trim().is_empty()
+        self.parts.is_empty() && self.text.trim().is_empty()
     }
 }
 
@@ -152,6 +150,12 @@ impl From<&str> for Reply {
 pub(crate) struct ReplyParts {
     pub(crate) attachments: Vec<Stored>,
     pub(crate) cards: Vec<Value>,
+}
+
+impl ReplyParts {
+    fn is_empty(&self) -> bool {
+        self.attachments.is_empty() && self.cards.is_empty()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -677,9 +681,6 @@ fn settle_reply(
     origin: ReplyOrigin,
     heading: Option<fmt::Arguments<'_>>,
 ) -> Result<Option<(ConversationEvent, i64)>> {
-    if reply.is_empty() {
-        return Ok(None);
-    }
     let headed;
     let text = if let Some(heading) = heading {
         headed = format!("{heading}\n\n{}", reply.text);
@@ -687,6 +688,9 @@ fn settle_reply(
     } else {
         &reply.text
     };
+    if text.trim().is_empty() && reply.parts.is_empty() {
+        return Ok(None);
+    }
     let id = insert_message(tx, bot, Role::Assistant, text)?;
     for (position, attachment) in reply.parts.attachments.iter().enumerate() {
         attachments::insert(tx, attachment)?;

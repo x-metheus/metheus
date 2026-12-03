@@ -1230,9 +1230,9 @@ mod tests {
         assert_eq!(reset["plan"]["reportingMode"], "every_action");
 
         let task = id.as_str().unwrap().parse().unwrap();
-        for _ in 0..2 {
+        for answer in ["Still at version 1.", "Still at version 1.", ""] {
             let run = start_run(&store, bot, task).await;
-            let completion = Report::Completed("Still at version 1.".into());
+            let completion = Report::Completed(answer.into());
             let result = store
                 .finish_scheduled(run, completion)
                 .await
@@ -1247,8 +1247,14 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .messages
-                .len(),
-            2
+                .iter()
+                .map(|message| message.text.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "Scheduled task **Stable releases**\n\nStill at version 1.",
+                "Scheduled task **Stable releases**\n\nStill at version 1.",
+                "Scheduled task **Stable releases**\n\n",
+            ]
         );
     }
 
@@ -1519,4 +1525,3 @@ mod tests {
         assert!(deadline("2026-03-08T02:30:00", New_York).is_err());
     }
 }
-
