@@ -7,6 +7,7 @@ mod providers;
 mod scheduled_tasks;
 #[cfg(test)]
 mod tests;
+mod vault;
 mod web_search;
 mod webhooks;
 
@@ -93,6 +94,7 @@ pub(crate) fn router(
         .merge(webhooks::setup_routes());
     let settings_router = providers::routes()
         .merge(mcp::routes())
+        .merge(vault::routes())
         .merge(web_search::routes())
         .route("/settings", get(read_settings).put(write_settings))
         .route(

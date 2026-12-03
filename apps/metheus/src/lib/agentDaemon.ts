@@ -125,6 +125,33 @@ export interface ProviderConnection {
 
 type ProviderConfigurationUpdate = ProviderConnection & Pick<ProviderConfiguration, "name" | "model">;
 
+export type VaultCredentialKind = "api_token" | "login" | "custom";
+export type VaultField = { name: string; label: string } & (
+  | { secret: true; hasValue: boolean }
+  | { secret: false; value?: string }
+);
+export interface VaultCredential {
+  handle: string;
+  revision: number;
+  kind: VaultCredentialKind;
+  name: string;
+  description: string | null;
+  allowedHosts: string[];
+  requireApprovalOnUse: boolean;
+  allowInQuery: boolean;
+  fields: VaultField[];
+  createdAt: string;
+  updatedAt: string;
+  lastUsedAt: string | null;
+}
+export type VaultCredentialUpdate = Pick<VaultCredential,
+  "name" | "description" | "allowedHosts" | "requireApprovalOnUse" | "allowInQuery"
+> & {
+  kind?: VaultCredentialKind;
+  revision?: number;
+  fields: { name: string; label: string; value: string | null }[];
+};
+
 export class DaemonError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
 }
@@ -159,6 +186,8 @@ const mcpAppPath = (id: string) => `${mcpAppsPath}/${encodeURIComponent(id)}`;
 const mcpConnectionPath = (app: string, connection: string) => `${mcpAppPath(app)}/connections/${encodeURIComponent(connection)}`;
 const mcpAuthorizationPath = (id: string) => `${mcpAppsPath}/authorization/${encodeURIComponent(id)}`;
 const switchPath = (path: string, confirmed: boolean) => confirmed ? `${path}?confirmSwitch=true` : path;
+const vaultPath = "/settings/credential-vault";
+const vaultCredentialPath = (handle: string) => `${vaultPath}/${encodeURIComponent(handle)}`;
 
 export const agentDaemon = {
   bots: (signal?: AbortSignal) => json<AgentBot[]>("/bots", signal ? { signal } : {}),
@@ -213,6 +242,14 @@ export const agentDaemon = {
   saveBotPermissions: (permissions: BotPermissionSettings) => json<BotPermissionSettings>("/settings/bot-permissions", {
     method: "PUT", body: JSON.stringify(permissions),
   }),
+  vaultCredentials: (daemon: string, signal: AbortSignal) => json<VaultCredential[]>(vaultPath, { signal }, daemon),
+  saveVaultCredential: (daemon: string, update: VaultCredentialUpdate, handle?: string) =>
+    json<VaultCredential>(handle ? vaultCredentialPath(handle) : vaultPath, {
+      method: handle ? "PATCH" : "POST", body: JSON.stringify(update),
+    }, daemon),
+  async removeVaultCredential(daemon: string, handle: string) {
+    await request(vaultCredentialPath(handle), { method: "DELETE" }, daemon);
+  },
   mcpApps: (daemon: string, signal: AbortSignal) => json<McpApp[]>(mcpAppsPath, { signal }, daemon),
   mcpApp: (daemon: string, id: string, signal: AbortSignal) => json<McpApp>(mcpAppPath(id), { signal }, daemon),
   createMcpApp: (daemon: string, app: McpAppUpdate) =>

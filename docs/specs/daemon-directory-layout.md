@@ -59,6 +59,7 @@ Because the kernel releases `File::try_lock()` automatically when a process exit
 - Provider, MCP, Web Search, and **Vault Credentials** are stored directly in `metheus.sqlite3` without application-level encryption. Access is protected by OS file permissions.
 - The desktop launcher uses `~/.metheus` and starts the daemon when needed. For local attachment it uses the configured loopback address and checks `GET /health` for `service` equal to `metheus-agent-daemon` and `instanceId` equal to the local `instance-id` before sending `Authorization: Bearer <settings-token>`.
 - `GET /settings/web-search` returns effective provider status and `PUT /settings/web-search` saves the default and keys in SQLite. Tool calls use live settings. When there are no saved search keys, the daemon uses `BRAVE_API_KEY` and `TAVILY_API_KEY` from its environment. [Web Search Settings API](../../apps/agent-daemon/README.md#public-web-search)
+- **Vault Credentials** use dedicated tables in `metheus.sqlite3`. Paired clients manage them in **Settings → Credential Vault** through the write-only Settings API, which returns metadata, public field values, and secret presence indicators. [Credential Vault Settings API](../../apps/agent-daemon/README.md#credential-vault)
 
 ## Configuration and Workspace
 

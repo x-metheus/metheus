@@ -50,6 +50,8 @@ mod source_recall;
 mod subagent_retry;
 #[path = "conversation/user_memory.rs"]
 mod user_memory;
+#[path = "conversation/vault_settings.rs"]
+mod vault_settings;
 
 #[path = "conversation/web_search.rs"]
 mod web_search;
@@ -1261,7 +1263,10 @@ fn assert_secret_free(bytes: &[u8]) {
         ANTHROPIC_KEY,
         REJECTED_API_KEY,
         ROLLBACK_KEY,
-    ] {
+    ]
+    .into_iter()
+    .chain(vault_settings::SECRETS.iter().copied())
+    {
         assert!(
             !bytes
                 .windows(key.len())

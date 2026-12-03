@@ -11,7 +11,7 @@ The Daemon Home is under the running account's home directory. On Linux and macO
 | Path in the Daemon Home | Contents |
 | --- | --- |
 | `config.toml` | Optional startup settings. Omitted fields use defaults. |
-| `metheus.sqlite3` | Bots, Conversations, Settings, device pairing, and Scheduled Tasks. Provider, MCP, and Web Search credentials are stored here without application-level encryption. |
+| `metheus.sqlite3` | Bots, Conversations, Settings, device pairing, Scheduled Tasks, and the Credential Vault. Vault Credentials and Provider, MCP, and Web Search credentials are stored here without application-level encryption. |
 | `settings-token` | Persistent operator Bearer token used for HTTP authorization and to derive Scheduled Task webhook credentials. |
 | `instance-id` | Stable UUID reported by `GET /health` and used by the desktop to detect a reset. |
 | `daemon.lock` | OS lock held for the lifetime of the process. A second launch using the same home fails with `daemon_already_running`. |
@@ -212,6 +212,14 @@ Each configuration in the collection has `id`, `name`, `baseUrl`, `authenticatio
 Each save verifies the selected Model ID with a fresh model list from the proposed connection. An edit returns `409 provider_configuration_changed` if its revision is stale or another write changes the configuration during discovery. Reload the configuration before retrying. Model discovery uses a 10 second timeout and returns `502 provider_model_list_too_large` if a successful upstream response body exceeds 8 MiB. Upstream authentication failures return `502 provider_authentication_failed`. Failed saves preserve the previous configuration and selection.
 
 The first save activates its configuration when no model is current. Other creates leave the selection as it was. Activation and edits to the current configuration apply to new Turns. An admitted Turn retains its connection. `PUT /settings` selects a built-in model and clears `currentId`. The daemon restores its configurations and current selection from SQLite on restart.
+
+### Credential Vault
+
+Open **Settings → Credential Vault** on a paired desktop to add, edit, rotate, or delete credentials shared by the Bots on that Agent Daemon. The daemon uses the selected template to classify fields. Login usernames and an API Token's header name and client ID are visible to Bots. Unknown and Custom Key-Value fields are secret. Names, descriptions, bound hosts, and visible values may go to the model provider and appear in Message History.
+
+API Token and Login credentials require at least one host binding. Use an exact host such as `api.example.com` or a wildcard for one immediate subdomain such as `*.internal.example`. Wildcards use HTTPS on the default port. Exact bindings can include a port. An explicit `http://` binding is for a loopback or private destination. Custom Key-Value credentials may be saved without hosts. Per-use approval and query substitution are both off by default.
+
+Paired clients and operators can list and create credentials with `GET` and `POST /settings/credential-vault`. Use `GET`, `PATCH`, or `DELETE /settings/credential-vault/{handle}` for an individual credential. Creates take `kind` (`api_token`, `login`, or `custom`), `name`, `allowedHosts`, and `fields` with `name`, an optional `label`, and `value`. Responses contain the opaque handle, revision, metadata, values for public fields, and `hasValue` for secret fields. To rotate one field, send only that field with its new value. Send `null` as a field value to clear it. Pass the current `revision` with a patch to reject stale edits. [Credential Vault specification](../../docs/specs/credential-vault.md)
 
 ## Live smoke for both protocols
 

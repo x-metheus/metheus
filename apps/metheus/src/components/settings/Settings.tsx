@@ -10,6 +10,7 @@ import { Sidebar, SidebarContent, SidebarHeader, SidebarMenu, SidebarMenuButton,
 import type { LocalDaemonController } from "../../lib/localDaemon.ts";
 import { BotPermissions } from "./BotPermissions.tsx";
 import { ConnectApps } from "./ConnectApps.tsx";
+import { CredentialVault } from "./CredentialVault.tsx";
 import { GeneralSettings } from "./GeneralSettings.tsx";
 import { ProviderSettings } from "./ProviderSettings.tsx";
 
@@ -40,6 +41,11 @@ const sections: readonly SettingsSection[] = [
   {
     id: "connect-apps", title: "Connect Apps", Icon: LinkIcon, View: ConnectApps,
     items: [{ id: "settings-connect-apps", title: "MCP App Store", keywords: "official custom connections accounts" }],
+  },
+  {
+    id: "credential-vault", title: "Credential Vault", Icon: KeyRoundIcon,
+    View: ({ baseUrl }) => <CredentialVault key={baseUrl} baseUrl={baseUrl} />,
+    items: [{ id: "settings-credential-vault", title: "Credential Vault", keywords: "rotate login API token password secrets host binding" }],
   },
   {
     id: "bot", title: "Bot permissions", Icon: KeyRoundIcon, View: BotPermissions,
