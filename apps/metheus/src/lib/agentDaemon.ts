@@ -248,6 +248,18 @@ export const agentDaemon = {
     json<VaultCredential>(handle ? vaultCredentialPath(handle) : vaultPath, {
       method: handle ? "PATCH" : "POST", body: JSON.stringify(update),
     }, daemon),
+  async pendingCredentialRequests(daemon: string, signal: AbortSignal): Promise<CredentialRequest[]> {
+    const bots = await json<AgentBot[]>("/bots", { signal }, daemon);
+    const requests = await Promise.all(bots.map(async ({ id }) => {
+      try {
+        return await json<CredentialRequest[]>(`${botPath(id)}/credential-requests?status=pending`, { signal }, daemon);
+      } catch (error) {
+        if (error instanceof DaemonError && error.status === 404) return [];
+        throw error;
+      }
+    }));
+    return requests.flat();
+  },
   validateCredentialBindings: (daemon: string, allowedHosts: string[], signal: AbortSignal) =>
     json<string[]>("/credential-requests/host-bindings", { method: "POST", body: JSON.stringify(allowedHosts), signal }, daemon),
   async resolveCredentialRequest(daemon: string, { bot, id }: Pick<CredentialRequest, "bot" | "id">, resolution: CredentialResolution) {
@@ -306,14 +318,14 @@ export const agentDaemon = {
 
 export interface ConversationFrame { id: string; event: string; data: unknown }
 export interface SharedMessage { botId: string; message: AgentMessage }
-export interface DeviceNotification {
-  sequence: string;
-  botName: string;
-  kind: "background_result" | "actionable_failure" | "approval_required" | "desktop_approval_required";
-}
+export type DeviceNotification = { sequence: string; botName: string } & (
+  | { kind: "credential_request_required"; bot: string; requestId: string }
+  | { kind: "background_result" | "actionable_failure" | "approval_required" | "desktop_approval_required"; bot?: string }
+);
 export type MessageHistoryFrame =
   | { event: "message"; id: string; data: SharedMessage }
   | { event: "device_notification"; data: DeviceNotification }
+  | { event: "credential_request"; data: CredentialRequest }
   | { event: "caught_up" };
 
 export async function followConversation(
@@ -342,6 +354,7 @@ export async function followMessageHistory(
     if (event === "message") received({ event, id, data: data as SharedMessage });
   }, {
     caughtUp: () => received({ event: "caught_up" }),
+    credentialRequest: data => received({ event: "credential_request", data }),
     notification: data => received({ event: "device_notification", data }),
   });
 }
@@ -350,10 +363,11 @@ async function readConversationEvents(
   response: Response,
   cursor: string,
   received: (frame: ConversationFrame) => void,
-  { connected, caughtUp, notification }: {
+  { connected, caughtUp, notification, credentialRequest }: {
     connected?: () => void;
     caughtUp?: () => void;
     notification?: (data: DeviceNotification) => void;
+    credentialRequest?: (data: CredentialRequest) => void;
   },
 ): Promise<void> {
   if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
@@ -383,6 +397,10 @@ async function readConversationEvents(
         const data = fields.filter(line => line.startsWith("data: ")).map(line => line.slice(6)).join("\n");
         if (event === "device_notification" && !id) {
           notification?.(JSON.parse(data));
+          continue;
+        }
+        if (event === "credential_request" && !id) {
+          credentialRequest?.(JSON.parse(data));
           continue;
         }
         if (!id || !event || !/^\d+$/.test(id) || BigInt(id) <= BigInt(cursor)) continue;

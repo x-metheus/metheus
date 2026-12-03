@@ -30,7 +30,7 @@ export interface Shell {
     receive(id: string): Promise<string>;
     cancel(id: string): Promise<void>;
   };
-  readonly notifications: { show(notification: Omit<DeviceNotification, "sequence">): Promise<void> };
+  readonly notifications: { show(notification: Pick<DeviceNotification, "botName" | "kind">): Promise<void> };
   readonly attachments: { save(url: string, filename: string): Promise<string> };
   readonly updates: {
     check(): Promise<UpdateStatus>;

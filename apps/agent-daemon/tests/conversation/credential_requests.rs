@@ -49,6 +49,30 @@ impl Chat<'_> {
         )
     }
 
+    async fn sync(&self) -> ReplyStream {
+        let mut stream = ReplyStream::new(
+            self.client
+                .get(format!("{}/conversations/events", self.daemon.url))
+                .bearer_auth(self.token)
+                .send()
+                .await
+                .unwrap(),
+        );
+        while stream.next().await.unwrap().0 != "caught_up" {}
+        stream
+    }
+
+    async fn pending(&self) -> Value {
+        let response = self
+            .client
+            .get(self.url("/credential-requests?status=pending"))
+            .bearer_auth(self.token)
+            .send()
+            .await
+            .unwrap();
+        settings_json(response, StatusCode::OK).await
+    }
+
     async fn send(&self, text: &str) -> ReplyStream {
         ReplyStream::new(
             self.client
@@ -126,6 +150,128 @@ fn tool_output(body: &Value, id: &str) -> Value {
     let output = tool_text(body, id);
     serde_json::from_str(output)
         .unwrap_or_else(|_| panic!("expected a structured tool outcome: {output}"))
+}
+
+#[tokio::test]
+async fn credential_requests_sync_across_paired_clients() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let mut provider = Provider::start().await;
+    let daemon = start(&db, &provider).await;
+    let first_client = unauthenticated_client();
+    let second_client = unauthenticated_client();
+    let first_token = pair(&daemon, &first_client, "Other Bot desktop").await;
+    let second_token = pair(&daemon, &second_client, "Owning Bot desktop").await;
+    let owner = daemon.create(&second_client).await;
+    let other = daemon.create(&first_client).await;
+    let owning_chat = Chat {
+        daemon: &daemon,
+        client: &second_client,
+        token: &second_token,
+        bot: bot_id(&owner),
+    };
+    let other_chat = Chat {
+        client: &first_client,
+        token: &first_token,
+        bot: bot_id(&other),
+        ..owning_chat
+    };
+    let mut first_sync = other_chat.sync().await;
+    let mut second_sync = owning_chat.sync().await;
+    let _other_conversation = other_chat.events(0).await;
+    let mut owner_events = owning_chat.events(0).await;
+    let _reply = owning_chat.send("Set up a credential for reports.").await;
+    provider
+        .next()
+        .await
+        .tools(&[("capture", TOOL, login())])
+        .await;
+    let pending = request(&mut owner_events, "pending").await;
+    let id = &pending["id"];
+
+    for sync in [&mut first_sync, &mut second_sync] {
+        assert_eq!(request(sync, "pending").await, pending);
+        let notice = sync.expect("device_notification").await;
+        assert_eq!(notice["kind"], "credential_request_required");
+        assert_eq!(notice["bot"], owning_chat.bot);
+        assert_eq!(notice["requestId"], *id);
+        assert_eq!(notice["botName"], owner["name"]);
+        assert_eq!(sync.cursor, None);
+    }
+    assert_eq!(other_chat.pending().await, json!([]));
+    drop(first_sync);
+    let mut first_sync = other_chat.sync().await;
+    let first_owner_chat = Chat {
+        bot: owning_chat.bot,
+        ..other_chat
+    };
+    assert_eq!(first_owner_chat.pending().await, json!([pending]));
+    let mut first_owner_events = first_owner_chat.events(0).await;
+    assert_eq!(request(&mut first_owner_events, "pending").await, pending);
+
+    let mut second_capture = capture(SECRETS[1], &["api.example.test"]);
+    second_capture["fields"]["username"] = json!("second-analyst");
+    let (first, second) = tokio::join!(
+        first_owner_chat.resolve(id, &first_token, capture(SECRETS[0], &["api.example.test"])),
+        owning_chat.resolve(id, &second_token, second_capture),
+    );
+    let first_won = first.status() == StatusCode::ACCEPTED;
+    let (accepted, rejected) = if first_won {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!(accepted.status(), StatusCode::ACCEPTED);
+    assert!(accepted.bytes().await.unwrap().is_empty());
+    assert_eq!(
+        settings_json(rejected, StatusCode::CONFLICT).await["code"],
+        "credential_request_stale"
+    );
+    let fulfilled = request(&mut owner_events, "fulfilled").await;
+    assert_eq!(fulfilled["id"], *id);
+    for events in [&mut first_owner_events, &mut first_sync, &mut second_sync] {
+        assert_eq!(request(events, "fulfilled").await, fulfilled);
+    }
+    assert_eq!(first_owner_chat.pending().await, json!([]));
+    let entries = owning_chat.vault().await;
+    assert_eq!(entries.as_array().unwrap().len(), 1);
+    assert_eq!(entries[0]["revision"], 1);
+    let username = entries[0]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["name"] == "username")
+        .unwrap();
+    assert_eq!(
+        username["value"],
+        if first_won {
+            "analyst"
+        } else {
+            "second-analyst"
+        }
+    );
+
+    provider
+        .next()
+        .await
+        .tools(&[("decline", TOOL, login())])
+        .await;
+    let pending = request(&mut owner_events, "pending").await;
+    assert_ne!(pending["id"], *id);
+    assert_eq!(
+        first_owner_chat
+            .resolve(&pending["id"], &first_token, json!({"decision":"decline"}))
+            .await
+            .status(),
+        StatusCode::ACCEPTED
+    );
+    let declined = request(&mut owner_events, "declined").await;
+    for events in [&mut first_owner_events, &mut first_sync, &mut second_sync] {
+        assert_eq!(request(events, "pending").await, pending);
+        assert_eq!(request(events, "declined").await, declined);
+    }
+    assert_eq!(first_owner_chat.pending().await, json!([]));
+    daemon.stop().await;
 }
 
 #[tokio::test]
@@ -460,6 +606,7 @@ async fn credential_requests_refuse_invalid_ephemeral_and_repeated_prompts_then_
     };
     let mut events = chat.events(cursor).await;
     assert_eq!(request(&mut events, "stale").await["id"], original["id"]);
+    assert_eq!(chat.pending().await, json!([]));
     assert_eq!(
         chat.resolve(
             &original["id"],
@@ -504,6 +651,7 @@ async fn credential_requests_stale_when_the_user_stops_the_owning_subagent() {
     let daemon = start(&db, &provider).await;
     let client = unauthenticated_client();
     let token = pair(&daemon, &client, "Capture desktop").await;
+    let second = pair(&daemon, &client, "Other desktop").await;
     let bot = daemon.create(&client).await;
     let chat = Chat {
         daemon: &daemon,
@@ -512,6 +660,11 @@ async fn credential_requests_stale_when_the_user_stops_the_owning_subagent() {
         bot: bot_id(&bot),
     };
     let mut events = chat.events(0).await;
+    let other_chat = Chat {
+        token: &second,
+        ..chat
+    };
+    let mut other_sync = other_chat.sync().await;
     let mut setup = chat.send("Delegate the credential setup.").await;
     provider
         .next()
@@ -532,6 +685,7 @@ async fn credential_requests_stale_when_the_user_stops_the_owning_subagent() {
     let agent = root.started_agent().to_owned();
     child.tools(&[("capture", TOOL, login())]).await;
     let pending = request(&mut events, "pending").await;
+    assert_eq!(request(&mut other_sync, "pending").await, pending);
     chat_reply(root, &mut setup, "Reports setup is underway.").await;
     let cancellation = "Stop the Reports setup.";
     let _reply = chat.send(cancellation).await;
@@ -544,7 +698,10 @@ async fn credential_requests_stale_when_the_user_stops_the_owning_subagent() {
             json!({"agent":agent,"evidence":cancellation}),
         )])
         .await;
-    assert_eq!(request(&mut events, "stale").await["id"], pending["id"]);
+    let stale = request(&mut events, "stale").await;
+    assert_eq!(stale["id"], pending["id"]);
+    assert_eq!(request(&mut other_sync, "stale").await, stale);
+    assert_eq!(other_chat.pending().await, json!([]));
     assert_eq!(
         chat.resolve(
             &pending["id"],
