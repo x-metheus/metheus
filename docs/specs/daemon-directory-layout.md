@@ -32,8 +32,8 @@ Single files live flat at the root of `~/.metheus/`. Subdirectories exist only f
 
 | Path | Owner and contents |
 | --- | --- |
-| `config.toml` | Optional operator-owned startup settings (`listen_port`, `workspace`, `host_tools_enabled`, `mcp_read_tools`, `mcp_oauth`). Read once at startup; defaults apply when the file is absent or omits fields. |
-| `metheus.sqlite3` | Durable state for **Bots**, **Conversations**, attachments, work, **Scheduled Tasks**, pairing records, **Provider Configurations**, **MCP Connections**, **Bot Approval Rules**, and Web Search. The daemon pre-creates the database and sets it and any existing SQLite sidecars to `0600` on Unix. New sidecars inherit the database permissions. |
+| `config.toml` | Optional operator-owned startup settings (`listen_port`, `workspace`, `host_tools_enabled`, `http_request_enabled`, `mcp_read_tools`, `mcp_oauth`). Read once at startup; defaults apply when the file is absent or omits fields. |
+| `metheus.sqlite3` | Durable state for **Bots**, **Conversations**, attachments, work, **Scheduled Tasks**, pairing records, **Provider Configurations**, **MCP Connections**, **Bot Approval Rules**, Web Search, and **Vault Credentials**. The daemon pre-creates the database and sets it and any existing SQLite sidecars to `0600` on Unix. New sidecars inherit the database permissions. |
 | `settings-token` | Persistent operator Bearer token stored as text (`0600` on Unix). The token consists of 32 random bytes encoded as 43 unpadded base64url characters. Readers ignore trailing line endings. The token authorizes operator HTTP routes and derives **Scheduled Task** webhook signing keys. |
 | `instance-id` | Plain-text UUID (`0600` on Unix) generated on first startup so the local desktop client can detect when `~/.metheus` was wiped and recreated. |
 | `daemon.lock` | OS advisory lock file opened read+write and locked with `std::fs::File::try_lock()` for the lifetime of the running daemon. |
@@ -56,7 +56,7 @@ Because the kernel releases `File::try_lock()` automatically when a process exit
 ## Security and credentials
 
 - The daemon enforces directory mode `0700` and sensitive file mode `0600` on Unix on each startup. On Windows it relies on the user-profile ACL.
-- Provider, MCP, and Web Search credentials are stored directly in `metheus.sqlite3` without application-level encryption. Access is protected by OS file permissions.
+- Provider, MCP, Web Search, and **Vault Credentials** are stored directly in `metheus.sqlite3` without application-level encryption. Access is protected by OS file permissions.
 - The desktop launcher uses `~/.metheus` and starts the daemon when needed. For local attachment it uses the configured loopback address and checks `GET /health` for `service` equal to `metheus-agent-daemon` and `instanceId` equal to the local `instance-id` before sending `Authorization: Bearer <settings-token>`.
 - `GET /settings/web-search` returns effective provider status and `PUT /settings/web-search` saves the default and keys in SQLite. Tool calls use live settings. When there are no saved search keys, the daemon uses `BRAVE_API_KEY` and `TAVILY_API_KEY` from its environment. [Web Search Settings API](../../apps/agent-daemon/README.md#public-web-search)
 
