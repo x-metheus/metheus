@@ -240,7 +240,7 @@ async fn usual_controls_update_the_registration_and_stop_the_active_run() {
     );
     assert!(
         store
-            .finish_scheduled(run.id, Report::Completed("Late".to_owned()))
+            .finish_scheduled(run.id, Report::Completed("Late".into()))
             .await
             .unwrap()
             .is_none()
@@ -270,7 +270,7 @@ async fn usual_controls_update_the_registration_and_stop_the_active_run() {
     );
     assert!(
         store
-            .finish_scheduled(next.id, Report::Completed("Late".to_owned()))
+            .finish_scheduled(next.id, Report::Completed("Late".into()))
             .await
             .unwrap()
             .is_none()

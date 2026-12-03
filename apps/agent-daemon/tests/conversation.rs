@@ -1207,6 +1207,74 @@ async fn independent_subagents_report_to_the_same_conversation_after_a_new_reque
 }
 
 #[tokio::test]
+async fn committed_replies_match_all_history_views_and_empty_replies_are_dropped() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let daemon = Daemon::start(
+        &directory
+            .path()
+            .join("conversation/.metheus/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+
+    let mut empty = ReplyStream::new(daemon.send(&client, id, "Say nothing.").await);
+    let call = provider.next().await;
+    call.text(" ").await;
+    call.finish().await;
+    assert_eq!(empty.expect("delta").await, " ");
+    assert_eq!(empty.expect("error").await["code"], "turn_failed");
+    assert!(empty.next().await.is_none());
+
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "Say hello.").await);
+    let call = provider.next().await;
+    call.text("Hello.").await;
+    call.finish().await;
+    assert_eq!(reply.expect("delta").await, "Hello.");
+    let committed = reply.expect("committed").await;
+    assert_eq!(committed["text"], "Hello.");
+
+    let snapshot = daemon.read(&client, id).await;
+    assert_eq!(
+        transcript(&snapshot),
+        [
+            ("user", "Say nothing."),
+            ("user", "Say hello."),
+            ("assistant", "Hello."),
+        ]
+    );
+    assert_eq!(snapshot["messages"][2], committed);
+
+    let mut bot_events = daemon.events(&client, id, 0).await;
+    while let Some((name, message)) = bot_events.next().await {
+        if name == "committed" {
+            assert_eq!(message, committed);
+            break;
+        }
+    }
+    assert!(reply.cursor.is_some());
+    assert_eq!(bot_events.cursor, reply.cursor);
+
+    let mut shared_history = ReplyStream::new(
+        client
+            .get(format!("{}/conversations/events", daemon.url))
+            .send()
+            .await
+            .unwrap(),
+    );
+    for message in snapshot["messages"].as_array().unwrap() {
+        assert_eq!(
+            shared_history.expect("message").await,
+            json!({"botId": id, "message": message})
+        );
+    }
+    shared_history.expect("caught_up").await;
+}
+
+#[tokio::test]
 async fn an_incomplete_provider_reply_never_commits() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();

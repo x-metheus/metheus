@@ -23,6 +23,7 @@ pub(crate) use tools::{
 };
 
 use std::collections::HashMap;
+use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -30,8 +31,9 @@ use anyhow::{Context, Result};
 use rig_core::providers::openai::OpenAI;
 use rig_ecs::model::Connection as RigConnection;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
+use serde_json::Value;
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -70,6 +72,86 @@ pub(crate) struct Message {
     pub(crate) text: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     attachments: Vec<Metadata>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    cards: Vec<Value>,
+}
+
+impl Message {
+    const COLUMNS: &str = "m.id, m.role, m.text,
+        (SELECT cards FROM message_cards WHERE message_id = m.id)";
+
+    fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
+        let cards = match row.get_ref(3)? {
+            ValueRef::Null => Vec::new(),
+            value => serde_json::from_str(value.as_str()?).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(3, value.data_type(), Box::new(error))
+            })?,
+        };
+        Ok(Self {
+            id: row.get(0)?,
+            role: row.get(1)?,
+            text: row.get(2)?,
+            attachments: Vec::new(),
+            cards,
+        })
+    }
+
+    // Both inputs are in message order. A hidden Subagent report may be absent from the projection.
+    fn load_attachments<'message>(
+        db: &Connection,
+        bot: Option<Uuid>,
+        through: i64,
+        messages: impl Iterator<Item = &'message mut Self>,
+    ) -> rusqlite::Result<()> {
+        let mut messages = messages.peekable();
+        let Some(first) = messages.peek() else {
+            return Ok(());
+        };
+        let first_id = first.id;
+        attachments::visit_metadata(db, bot, first_id, through, |id, attachment| {
+            while messages.next_if(|message| message.id < id).is_some() {}
+            if let Some(message) = messages.peek_mut().filter(|message| message.id == id) {
+                message.attachments.push(attachment);
+            }
+        })
+    }
+}
+
+/// An assistant's answer and the parts held in memory until publication.
+pub(crate) struct Reply {
+    pub(crate) text: String,
+    pub(crate) parts: ReplyParts,
+}
+
+impl Reply {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.parts.attachments.is_empty()
+            && self.parts.cards.is_empty()
+            && self.text.trim().is_empty()
+    }
+}
+
+impl From<String> for Reply {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            parts: ReplyParts::default(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl From<&str> for Reply {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+/// Reply attachments and card payloads staged together with the assistant text.
+#[derive(Default)]
+pub(crate) struct ReplyParts {
+    pub(crate) attachments: Vec<Stored>,
+    pub(crate) cards: Vec<Value>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -140,6 +222,10 @@ impl Store {
                      text TEXT NOT NULL
                  );
                  CREATE INDEX IF NOT EXISTS messages_by_bot ON messages(bot_id, id);
+                 CREATE TABLE IF NOT EXISTS message_cards (
+                     message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+                     cards TEXT NOT NULL
+                 );
                  CREATE TABLE IF NOT EXISTS recall_vectors (
                      message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
                      revision TEXT NOT NULL,
@@ -350,27 +436,8 @@ impl Store {
     }
 
     pub(crate) async fn conversation(&self, bot: Uuid) -> Result<Option<Conversation>> {
-        self.run(move |db| {
-            let Some(mut conversation) = load_conversation(&db.connection, bot, History::Live)?
-            else {
-                return Ok(None);
-            };
-            let mut messages = conversation.messages.iter_mut().peekable();
-            attachments::visit_conversation(&db.connection, bot, |message_id, attachment| {
-                while messages
-                    .next_if(|message| message.id < message_id)
-                    .is_some()
-                {}
-                if let Some(message) = messages
-                    .peek_mut()
-                    .filter(|message| message.id == message_id)
-                {
-                    message.attachments.push(attachment);
-                }
-            })?;
-            Ok(Some(conversation))
-        })
-        .await
+        self.run(move |db| Ok(load_conversation(&db.connection, bot)?))
+            .await
     }
 
     pub(crate) async fn attachment(&self, bot: Uuid, id: Uuid) -> Result<Option<Stored>> {
@@ -456,7 +523,7 @@ impl Store {
     pub(crate) async fn commit_reply(
         &self,
         bot: Uuid,
-        text: String,
+        reply: Reply,
         duties: Option<crate::duties::Update>,
         work: work::Settlement,
     ) -> Result<(ConversationEvent, i64)> {
@@ -468,7 +535,8 @@ impl Store {
                 } else {
                     ReplyOrigin::Chat
                 };
-                let (event, id) = insert_reply(&transaction, bot, text, origin)?;
+                let (event, id) = settle_reply(&transaction, bot, &reply, origin, None)?
+                    .context("chat reply has no text or staged parts")?;
                 if let Some(duties) = duties {
                     autonomous_tasks::save_duties(&transaction, bot, duties)?;
                 }
@@ -568,11 +636,7 @@ fn read_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
     })
 }
 
-fn load_conversation(
-    connection: &Connection,
-    id: Uuid,
-    history: History,
-) -> rusqlite::Result<Option<Conversation>> {
+fn load_conversation(connection: &Connection, id: Uuid) -> rusqlite::Result<Option<Conversation>> {
     let key = id.as_bytes().as_slice();
     let Some(bot) = connection
         .query_row(
@@ -584,24 +648,16 @@ fn load_conversation(
     else {
         return Ok(None);
     };
-    // Pending inputs are delivered by Rig once. Interrupted inputs require an explicit retry.
-    let mut statement = connection.prepare_cached(
-        "SELECT id, role, text FROM conversation_messages m WHERE bot_id = ?1
-         AND (?2 OR NOT EXISTS (
-             SELECT 1 FROM conversation_work w
-             WHERE w.message_id = m.id AND w.status IN ('queued', 'interrupted')
-         )) ORDER BY id",
-    )?;
-    let messages = statement
-        .query_map(params![key, matches!(history, History::Live)], |row| {
-            Ok(Message {
-                id: row.get(0)?,
-                role: row.get(1)?,
-                text: row.get(2)?,
-                attachments: Vec::new(),
-            })
-        })?
+    let mut statement = connection.prepare_cached(&format!(
+        "SELECT {} FROM conversation_messages m WHERE m.bot_id = ?1 ORDER BY m.id",
+        Message::COLUMNS,
+    ))?;
+    let mut messages = statement
+        .query_map([key], Message::read)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    if let Some(last) = messages.last() {
+        Message::load_attachments(connection, Some(id), last.id, messages.iter_mut())?;
+    }
     Ok(Some(Conversation { bot, messages }))
 }
 
@@ -614,20 +670,43 @@ enum ReplyOrigin {
     InterruptedScheduledTask,
 }
 
-fn insert_reply(
-    db: &Connection,
+fn settle_reply(
+    tx: &Transaction<'_>,
     bot: Uuid,
-    text: String,
+    reply: &Reply,
     origin: ReplyOrigin,
-) -> Result<(ConversationEvent, i64)> {
-    let role = Role::Assistant;
-    let id = insert_message(db, bot, role, &text)?;
-    let message = Message {
-        id,
-        role,
-        text,
-        attachments: Vec::new(),
+    heading: Option<fmt::Arguments<'_>>,
+) -> Result<Option<(ConversationEvent, i64)>> {
+    if reply.is_empty() {
+        return Ok(None);
+    }
+    let headed;
+    let text = if let Some(heading) = heading {
+        headed = format!("{heading}\n\n{}", reply.text);
+        &headed
+    } else {
+        &reply.text
     };
+    let id = insert_message(tx, bot, Role::Assistant, text)?;
+    for (position, attachment) in reply.parts.attachments.iter().enumerate() {
+        attachments::insert(tx, attachment)?;
+        attachments::associate(tx, id, position, attachment.metadata.id)?;
+    }
+    if !reply.parts.cards.is_empty() {
+        tx.execute(
+            "INSERT INTO message_cards (message_id, cards) VALUES (?1, ?2)",
+            params![id, serde_json::to_string(&reply.parts.cards)?],
+        )?;
+    }
+    let mut message = tx
+        .prepare_cached(&format!(
+            "SELECT {} FROM messages m WHERE m.id = ?1",
+            Message::COLUMNS,
+        ))?
+        .query_row([id], Message::read)?;
+    if !reply.parts.attachments.is_empty() {
+        Message::load_attachments(tx, None, id, std::iter::once(&mut message))?;
+    }
     #[derive(Serialize)]
     struct BackgroundReply<'a> {
         #[serde(flatten)]
@@ -642,7 +721,7 @@ fn insert_reply(
             background: true,
         })?
     };
-    let event = events::append(db, bot, "committed", data)?;
+    let event = events::append(tx, bot, "committed", data)?;
     let notification = match origin {
         ReplyOrigin::Chat | ReplyOrigin::InterruptedScheduledTask => None,
         ReplyOrigin::ScheduledTask | ReplyOrigin::SubagentRetry | ReplyOrigin::DelegatedReport => {
@@ -651,9 +730,9 @@ fn insert_reply(
         ReplyOrigin::BackgroundFailure => Some(notifications::Kind::ActionableFailure),
     };
     if let Some(kind) = notification {
-        notifications::append(db, bot, kind)?;
+        notifications::append(tx, bot, kind)?;
     }
-    Ok((event, id))
+    Ok(Some((event, id)))
 }
 
 fn insert_message(

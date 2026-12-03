@@ -13,8 +13,8 @@ use super::scheduled_tasks::{
     prechecks::{self, PrecheckInput},
 };
 use super::{
-    History, ReplyOrigin, RestoredConversation, Store, events, insert_reply, notifications,
-    restore_conversation,
+    History, Reply, ReplyOrigin, RestoredConversation, Store, events, notifications,
+    restore_conversation, settle_reply,
 };
 use crate::agent::conversation::UserMessageSource;
 use crate::agent::execution_permissions::{ExecutionScope, PermissionMode};
@@ -409,7 +409,7 @@ impl Store {
         &self,
         bot: Uuid,
         attempt: Option<ToolProgress>,
-        text: String,
+        mut answer: Reply,
         failure: Option<SubagentFailure>,
         execution: Option<ExecutionScope>,
         source: Option<super::work::Report>,
@@ -443,16 +443,16 @@ impl Store {
                         event.status = ToolStatus::Completed;
                     }
                     append_outcome(&tx, bot, &event)?;
-                    let text = if let Some(scope) =
-                        execution.filter(|scope| scope.reports_new_findings())
+                    if matches!(event.status, ToolStatus::Failed | ToolStatus::Cancelled) {
+                        answer.parts = Default::default();
+                    }
+                    let answer = if let Some(scope) = execution.filter(|scope| scope.reports_new_findings())
                         && matches!(origin, ReplyOrigin::SubagentRetry)
                     {
                         if matches!(event.status, ToolStatus::Cancelled) {
                             None
                         } else {
-                            let Some(ScheduledReport::Findings(findings)) =
-                                ScheduledReport::findings(&text)
-                            else {
+                            let Some(findings) = ScheduledReport::parse_findings(&answer.text) else {
                                 anyhow::bail!("Scheduled Task retry did not provide a findings report");
                             };
                             let finding_scope = if scope.autonomous {
@@ -466,28 +466,30 @@ impl Store {
                                 FindingScope::Plan(plan_exists.then_some(scope.task))
                             };
                             new_finding_text(&tx, finding_scope, findings)?
+                                .map(|text| Reply { text, parts: answer.parts })
                         }
                     } else {
-                        Some(text)
+                        Some(answer)
                     };
-                    text.map(|text| {
-                        let (_, message) = insert_reply(
+                    if let Some(answer) = answer {
+                        settle_reply(
                             &tx,
                             bot,
-                            format!("Retry of Subagent **{}**\n\n{text}", event.name),
+                            &answer,
                             origin,
-                        )?;
-                        Ok::<_, anyhow::Error>(Published { message, text })
-                    })
-                    .transpose()?
+                            Some(format_args!("Retry of Subagent **{}**", event.name)),
+                        )?.map(|(_, message)| Published { message, text: answer.text })
+                    } else {
+                        None
+                    }
                 } else {
                     if let Some(failure) = failure {
                         offer_subagent(&tx, bot, failure)?;
                         notifications::append(&tx, bot, notifications::Kind::ActionableFailure)?;
                     }
                     source.map(|report| {
-                        let message = super::observations::insert_report(&tx, bot, report, &text)?;
-                        Ok::<_, rusqlite::Error>(Published { message, text })
+                        let message = super::observations::insert_report(&tx, bot, report, &answer.text)?;
+                        Ok::<_, rusqlite::Error>(Published { message, text: answer.text })
                     }).transpose()?
                 };
                 tx.commit()?;
@@ -731,7 +733,7 @@ mod tests {
                 .finish_subagent(
                     bot,
                     Some(event),
-                    render("A new v1 release."),
+                    render("A new v1 release.").into(),
                     None,
                     Some(scope),
                     None,

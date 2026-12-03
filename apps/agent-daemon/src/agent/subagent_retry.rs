@@ -18,7 +18,7 @@ use super::scheduled_tasks::{FINDINGS_PROMPT, discard_report};
 use super::tool_progress::owning_bot;
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
 use crate::store::scheduled_tasks::{INVALID_FINDINGS, Published, Report as ScheduledReport};
-use crate::store::{SubagentFailure, SubagentInput, ToolProgress, ToolStatus};
+use crate::store::{Reply, SubagentFailure, SubagentInput, ToolProgress, ToolStatus};
 
 #[derive(Resource)]
 struct Writer(mpsc::UnboundedSender<ConversationCommand>);
@@ -303,7 +303,7 @@ fn on_spawn_settled(
         .finish(
             bot,
             Some(attempt.0.clone()),
-            text,
+            text.into(),
             Some(failure),
             scope.copied(),
             None,
@@ -352,7 +352,7 @@ fn on_report(
     let failure = work.failure(conversation).or_else(|| {
         (findings_retry
             && matches!(turn.end, Some(TurnEnd::Answered { .. }))
-            && ScheduledReport::findings(incoming.text()).is_none())
+            && ScheduledReport::parse_findings(incoming.text()).is_none())
         .then(|| work.failed(INVALID_FINDINGS.to_owned()))
     });
     if let Some(failure) = &failure {
@@ -381,7 +381,7 @@ fn on_report(
     match writer.finish(
         bot,
         attempt,
-        incoming.text().to_owned(),
+        incoming.text().to_owned().into(),
         failure,
         execution,
         source,
@@ -410,7 +410,7 @@ impl Writer {
         &self,
         bot: Uuid,
         attempt: Option<ToolProgress>,
-        text: String,
+        answer: Reply,
         failure: Option<SubagentFailure>,
         execution: Option<ExecutionScope>,
         source: Option<crate::store::work::Report>,
@@ -420,7 +420,7 @@ impl Writer {
             .send(ConversationCommand::FinishSubagent {
                 bot,
                 attempt,
-                text,
+                answer,
                 failure: failure.map(Box::new),
                 execution,
                 source,

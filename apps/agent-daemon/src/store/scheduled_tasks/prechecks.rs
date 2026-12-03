@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::{ActionRun, Change, Run, Stage, Task, changed, find, release_plan};
 use crate::precheck::{Definition, Observation};
 use crate::store::{
-    Database, History, ReplyOrigin, Store, ToolStatus, insert_reply, restore_conversation, tools,
+    Database, History, ReplyOrigin, Store, ToolStatus, restore_conversation, settle_reply, tools,
 };
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -43,7 +43,7 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
     )
 }
 
-pub(super) fn restart(db: &Connection) -> Result<()> {
+pub(super) fn restart(db: &rusqlite::Transaction<'_>) -> Result<()> {
     for row in db
         .prepare(
             "SELECT r.bot_id, r.input FROM scheduled_precheck_runs r
@@ -52,14 +52,16 @@ pub(super) fn restart(db: &Connection) -> Result<()> {
         .query_map([], read_input)?
     {
         let (bot, input) = row?;
-        insert_reply(
+        settle_reply(
             db,
             bot,
-            format!(
+            &format!(
                 "Scheduled task **{}** was interrupted when the Agent Daemon restarted.",
                 input.task.name
-            ),
+            )
+            .into(),
             ReplyOrigin::InterruptedScheduledTask,
+            None,
         )?;
     }
     db.execute("DELETE FROM scheduled_precheck_runs", [])?;
@@ -302,14 +304,15 @@ fn complete(
         .flatten();
     clear(&tx, run)?;
     let published = if let Err(reason) = observation {
-        insert_reply(
+        settle_reply(
             &tx,
             bot,
-            format!(
+            &format!(
                 "Scheduled task **{}**\n\nPrecheck failed: {reason} Use Retry in Conversation activity to run this check again.",
                 input.task.name,
-            ),
+            ).into(),
             ReplyOrigin::BackgroundFailure,
+            None,
         )?;
         tools::offer_precheck(&tx, bot, run, input, reason)?;
         true

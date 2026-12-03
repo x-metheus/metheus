@@ -695,7 +695,7 @@ fn on_report(
             None => ScheduledReport::InvalidFindings(*scope),
         })
     } else {
-        ScheduledReport::Completed(incoming.text().to_owned())
+        ScheduledReport::Completed(incoming.text().to_owned().into())
     };
     // Rig emits this Report after the Subagent is finished, including when it was waiting
     // for delegated work. Commit before Inbox delivery can wake or steer the parent.
