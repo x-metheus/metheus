@@ -6,7 +6,8 @@ mod transport;
 mod vault_http_policy;
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
@@ -22,6 +23,8 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::task::AbortHandle;
+use url::Position;
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use self::template::{Prepared, Template};
@@ -31,7 +34,9 @@ use super::execution_permissions::{ExecutionScopes, PermissionMode, READ_ONLY_RE
 use super::host_approval::RetryBot;
 use super::recovery::Journal;
 use super::tool_progress::owning_bot;
-use crate::store::vault::{ResolvedCredential, ResolvedField, VaultStore};
+use crate::approvals::{self, CredentialDetail};
+use crate::store::Store;
+use crate::store::vault::{ResolvedCredential, ResolvedField, SavedRevisions, VaultStore};
 
 pub(super) const LIST: &str = "vault_list";
 pub(super) const REQUEST: &str = "http_request";
@@ -167,12 +172,14 @@ fn request_called(
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
-    if owning_bot(called.agent, &agents).is_none() && retries.get(called.call).is_err() {
+    let Some(bot) = owning_bot(called.agent, &agents)
+        .or_else(|| retries.get(called.call).ok().map(|retry| retry.0))
+    else {
         commands.entity(called.call).insert(Outcome::refused(
             "Vault access requires a Bot Conversation.",
         ));
         return;
-    }
+    };
     let scope = scopes.for_call(called.call, called.agent);
     if scope.is_some_and(|scope| scope.mode == PermissionMode::ReadOnly)
         && !matches!(called.args.method, HttpMethod::Get | HttpMethod::Head)
@@ -182,15 +189,14 @@ fn request_called(
             .insert(Outcome::from(Failure::ReadOnly.result(true)));
         return;
     }
-    let vault = journal.store.vault();
+    let store = journal.store.clone();
     let args = called.args.clone();
     commands.entity(called.call).insert(answer(
         &runtime,
         &wake,
         async move {
-            tokio::time::timeout(CALL_TIMEOUT, execute(&vault, args))
+            execute(&store, bot, scope.is_some(), args)
                 .await
-                .map_err(|_| Failure::Transport)?
                 .map(|output| output.to_string())
         },
         scope.is_some(),
@@ -222,31 +228,121 @@ impl Drop for AbortOnDrop {
     }
 }
 
-async fn execute(vault: &VaultStore, args: RequestArgs) -> Result<Value, Failure> {
+async fn execute(
+    store: &Store,
+    bot: Uuid,
+    unattended: bool,
+    args: RequestArgs,
+) -> Result<Value, Failure> {
     let Template {
         destination,
         references,
     } = Template::parse(&args)?;
-    let resolved = vault
-        .resolve_saved(references)
+    let vault = store.vault();
+    let mut resolved = vault
+        .resolve_saved(references.clone())
         .await
         .map_err(|_| Failure::Vault)?
         .ok_or(Failure::Missing)?;
     check_bindings(&destination, &resolved)?;
+    let method = Method::from(args.method);
+    let revisions: Arc<SavedRevisions> = Arc::new(
+        resolved
+            .iter()
+            .map(|(handle, credential)| (handle.clone(), credential.revision))
+            .collect(),
+    );
     if resolved
         .values()
         .any(|credential| credential.require_approval_on_use)
     {
-        return Err(Failure::Approval);
+        if unattended {
+            return Err(Failure::Approval);
+        }
+        // Reject invalid substitutions before asking and discard the expanded request while waiting.
+        Prepared::new(Destination(destination.0.clone()), &args, &resolved)?;
+        let mut credential_labels: Vec<_> = resolved
+            .into_values()
+            .map(|credential| credential.name)
+            .collect();
+        credential_labels.sort_unstable();
+        let field_names = references
+            .values()
+            .flatten()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let (_, _, bot_name, _, _) = store
+            .approval_context(bot, None)
+            .await
+            .map_err(|_| Failure::Vault)?;
+        let event = approvals::Event {
+            id: Uuid::new_v4(),
+            bot,
+            bot_name,
+            target: destination.0.origin().ascii_serialization(),
+            tool: REQUEST.into(),
+            operation: method.to_string(),
+            status: approvals::Status::Pending,
+            reason: "A Vault Credential requires approval for this request.".into(),
+            credential_detail: Some(CredentialDetail {
+                credential_labels,
+                field_names,
+                method: Some(method.to_string()),
+                target_host: Some(
+                    destination.0[Position::BeforeHost..Position::AfterPort].to_owned(),
+                ),
+                plaintext_command_access: false,
+            }),
+        };
+        let expected = Arc::clone(&revisions);
+        if !approvals::ask(
+            store,
+            event,
+            None,
+            Arc::new(move |db| VaultStore::saved_revisions_current(db, &expected)),
+        )
+        .await
+        .map_err(|_| Failure::Vault)?
+        {
+            return Err(Failure::ApprovalDeniedOrStale);
+        }
+        resolved = vault
+            .resolve_saved(references)
+            .await
+            .map_err(|_| Failure::Vault)?
+            .ok_or(Failure::CredentialChanged)?;
+        if resolved
+            .iter()
+            .any(|(handle, credential)| revisions.get(handle) != Some(&credential.revision))
+        {
+            return Err(Failure::CredentialChanged);
+        }
     }
+    let prepared = Prepared::new(destination, &args, &resolved)?;
+    tokio::time::timeout(
+        CALL_TIMEOUT,
+        dispatch(&vault, method, prepared, &resolved, revisions),
+    )
+    .await
+    .map_err(|_| Failure::Transport)?
+}
+
+async fn dispatch(
+    vault: &VaultStore,
+    method: Method,
+    prepared: Prepared,
+    resolved: &BTreeMap<String, ResolvedCredential>,
+    revisions: Arc<SavedRevisions>,
+) -> Result<Value, Failure> {
     let Prepared {
         mut destination,
         headers,
         header_summary,
         body,
-    } = Prepared::new(destination, &args, &resolved)?;
-    let scrubber = Scrubber::new(&resolved);
-    let method = Method::from(args.method);
+    } = prepared;
+    let scrubber = Scrubber::new(resolved);
     let summary = json!({
         "method": method.as_str(), "origin": destination.origin(&scrubber),
         "header_names": header_summary.iter().map(|name| scrubber.redact(name)).collect::<Vec<_>>(),
@@ -258,22 +354,18 @@ async fn execute(vault: &VaultStore, args: RequestArgs) -> Result<Value, Failure
         .entry(ACCEPT_ENCODING)
         .or_insert(HeaderValue::from_static("identity"));
     *request.body_mut() = body.map(Into::into);
-    let mut first_dispatch = Some(args.credentials);
+    let mut first_dispatch = Some(revisions);
     for hop in 0..=MAX_REDIRECTS {
-        check_bindings(&destination, &resolved)?;
+        check_bindings(&destination, resolved)?;
         let client = destination.client().await?;
         let outbound = request.try_clone().ok_or(Failure::Transport)?;
-        if let Some(handles) = first_dispatch.take() {
-            vault.mark_used(handles).await.map_err(|error| {
-                if matches!(
-                    error.downcast_ref(),
-                    Some(crate::store::vault::WriteError::NotFound)
-                ) {
-                    Failure::Missing
-                } else {
-                    Failure::Vault
-                }
-            })?;
+        if let Some(revisions) = first_dispatch.take()
+            && !vault
+                .mark_used(revisions)
+                .await
+                .map_err(|_| Failure::Vault)?
+        {
+            return Err(Failure::CredentialChanged);
         }
         // Transport diagnostics may contain the final URL or an upstream echo.
         let response = client
@@ -294,7 +386,7 @@ async fn execute(vault: &VaultStore, args: RequestArgs) -> Result<Value, Failure
                 response,
                 summary,
                 &scrubber,
-                |name| sensitive_header(&resolved, name),
+                |name| sensitive_header(resolved, name),
             )
             .await;
         }
@@ -410,6 +502,8 @@ enum Failure {
     NetworkClass,
     Missing,
     Approval,
+    ApprovalDeniedOrStale,
+    CredentialChanged,
     ReadOnly,
     InvalidRedirect,
     Redirect(Value),
@@ -460,6 +554,14 @@ impl Failure {
             Self::Approval => (
                 "vault_approval_required",
                 "A Vault Credential requires per-use approval, which is unavailable for this call.",
+            ),
+            Self::ApprovalDeniedOrStale => (
+                "vault_approval_denied_or_stale",
+                "Credential use was denied or the approval expired.",
+            ),
+            Self::CredentialChanged => (
+                "vault_credential_changed",
+                "A Vault Credential changed before dispatch. Confirm Retry to use current settings.",
             ),
             Self::ReadOnly => ("READ_ONLY_REFUSAL", READ_ONLY_REFUSAL),
             Self::InvalidRedirect => (

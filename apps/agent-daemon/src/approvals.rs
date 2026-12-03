@@ -80,6 +80,21 @@ pub(crate) struct Event {
     pub(crate) operation: String,
     pub(crate) status: Status,
     pub(crate) reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) credential_detail: Option<CredentialDetail>,
+}
+
+/// Metadata shown before a tool can use a credential.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CredentialDetail {
+    pub(crate) credential_labels: Vec<String>,
+    pub(crate) field_names: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) method: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) target_host: Option<String>,
+    pub(crate) plaintext_command_access: bool,
 }
 
 pub(crate) const EVENT: &str = "approval";
@@ -252,6 +267,7 @@ pub(crate) async fn authorize(
             Status::Allowed
         },
         reason: reason.to_owned(),
+        credential_detail: None,
     };
     if manual {
         ask(store, event, Some(revision), check).await

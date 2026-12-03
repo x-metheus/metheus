@@ -220,6 +220,7 @@ impl Registry {
                     operation,
                     status: approvals::Status::Pending,
                     reason: "Connect Apps requires approval for this operation.".into(),
+                    credential_detail: None,
                 };
                 if !approvals::ask(self.store(), event, None, check.clone()).await? {
                     return Err(DENIED);

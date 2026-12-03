@@ -120,7 +120,7 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
                     <TraceTitle>{`${approvalLabel[approval.status]} · ${approval.tool}`}</TraceTitle>
                     <TraceDescription>{approval.target}</TraceDescription>
                   </TraceLine>
-                  <p className="wrap-break-word pl-6 text-sm whitespace-pre-wrap text-muted-foreground">{approval.operation}{"\n"}{approval.reason}</p>
+                  <p className="wrap-break-word pl-6 text-sm whitespace-pre-wrap text-muted-foreground"><ApprovalDetails approval={approval} /></p>
                 </div>)}
               </Trace>
             </MessageScrollerItem>}
@@ -213,7 +213,20 @@ function WorkNotice({ work, retry }: { work: AgentWork; retry: () => void }) {
   </Marker>;
 }
 
-function ApprovalPrompt({ approval, disabled, respond }: {
+function ApprovalDetails({ approval }: { approval: BotApproval }) {
+  const detail = approval.credentialDetail;
+  return <>
+    {detail?.method && detail.targetHost ? `${detail.method} ${detail.targetHost}` : approval.operation}
+    {detail && <>
+      {"\n"}Credentials: {detail.credentialLabels.join(", ")}
+      {"\n"}Fields: {detail.fieldNames.join(", ")}
+      {detail.plaintextCommandAccess && "\nThe command process will read plaintext credentials and may copy or return them to the Bot."}
+    </>}
+    {"\n"}{approval.reason}
+  </>;
+}
+
+export function ApprovalPrompt({ approval, disabled, respond }: {
   approval: BotApproval;
   disabled: boolean;
   respond: (id: string, decision: ApprovalDecision) => Promise<boolean>;
@@ -229,7 +242,7 @@ function ApprovalPrompt({ approval, disabled, respond }: {
     <ItemContent className="min-w-0 basis-52">
       <ItemTitle>{approval.botName} requests {approval.tool}</ItemTitle>
       <ItemDescription className="line-clamp-none wrap-break-word whitespace-pre-wrap">
-        {approval.target}{"\n"}{approval.operation}{"\n"}{approval.reason}
+        {approval.target}{"\n"}<ApprovalDetails approval={approval} />
       </ItemDescription>
     </ItemContent>
     <ItemActions>

@@ -87,6 +87,13 @@ export type McpAppUpdate = Pick<McpApp, "name" | "description" | "endpoint" | "a
   credential?: string;
 };
 export type ApprovalDecision = "approve" | "deny";
+export interface CredentialApprovalDetail {
+  credentialLabels: string[];
+  fieldNames: string[];
+  method?: string;
+  targetHost?: string;
+  plaintextCommandAccess: boolean;
+}
 export interface BotApproval {
   id: string;
   bot: string;
@@ -96,6 +103,7 @@ export interface BotApproval {
   operation: string;
   status: "pending" | "allowed" | "denied" | "stale";
   reason: string;
+  credentialDetail?: CredentialApprovalDetail;
 }
 export type Provider = "openai" | "anthropic";
 export interface AgentSettings {

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-use super::host_tools::{latest_result, next_tool_event, pair, tool};
+use super::host_tools::{approval, latest_result, next_tool_event, pair, set_permissions, tool};
 use super::scheduled_tasks::{chat_tool, tool_definition};
 use super::{
     BOOTSTRAP_KEY, DEADLINE, Daemon, ObserverReplies, Provider, ProviderCall, ReplyStream,
@@ -624,6 +624,274 @@ async fn refuses_ineligible_templates_atomically_and_bounds_metadata() {
         .unwrap();
     assert!(settings_json(current, StatusCode::OK).await["lastUsedAt"].is_null());
     chat_reply(call, &mut stream, "The ineligible requests were refused.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn interactive_http_requires_fresh_approval_for_the_entire_credential_set() {
+    let server = Server::start(0).await;
+    let other = Server::start(0).await;
+    let origin = server.url("");
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let mut command = settings_command(&db, &provider);
+    command
+        .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
+        .env("METHEUS_AGENT_MODEL", MODEL_ID);
+    let daemon = Daemon::launch(command).await;
+    let client = http_client();
+    set_permissions(&daemon, json!({"mode":"run_all", "alwaysAsk":[], "allowWithoutAsking":["Allow all HTTP requests."]})).await;
+    let mut gated = api_token("Demo token", &origin);
+    gated["requireApprovalOnUse"] = json!(true);
+    let gated = save(&client, &daemon, gated).await;
+    let gated = gated["handle"].as_str().unwrap();
+    let second = save(
+        &client,
+        &daemon,
+        json!({"kind":"custom", "name":"Demo payload", "allowedHosts":[origin],
+        "fields":[{"name":"payload", "value":LITERAL}]}),
+    )
+    .await;
+    let second = second["handle"].as_str().unwrap();
+    let wrong_host = save(
+        &client,
+        &daemon,
+        api_token("Other destination", &other.url("")),
+    )
+    .await;
+    let wrong_host = wrong_host["handle"].as_str().unwrap();
+    let bot = daemon.create(&client).await;
+    let bot = bot_id(&bot);
+    let mut events = daemon.events(&client, bot, 0).await;
+    let mut activity = daemon.events(&client, bot, 0).await;
+    let mut reply = ReplyStream::new(
+        daemon
+            .send(&client, bot, "Post to the bound demo endpoint.")
+            .await,
+    );
+    let mut request = auth(server.url("/destination"), "POST", gated);
+    request["credentials"] = json!([gated, second]);
+    request["body"] = json!(field(second, "payload"));
+    let respond = |event: &Value, decision: &str| {
+        client
+            .post(format!(
+                "{}/bots/{bot}/approvals/{}",
+                daemon.url,
+                event["id"].as_str().unwrap()
+            ))
+            .json(&json!({"decision": decision}))
+            .send()
+    };
+    let second_url = format!("{}/settings/credential-vault/{second}", daemon.url);
+
+    let mut call = provider.next().await;
+    for (index, (handle, code)) in [
+        ("vault:missing", "vault_credential_missing"),
+        (wrong_host, "credential_host_mismatch"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut invalid = request.clone();
+        invalid["credentials"] = json!([gated, handle]);
+        invalid["body"] = json!(field(handle, "token"));
+        let (next, result) = call_tool(&mut provider, call, index + 1, HTTP, invalid).await;
+        assert_eq!(result["code"], code);
+        assert!(server.take().is_empty() && other.take().is_empty());
+        call = next;
+    }
+    tool(call, 3, HTTP, request.clone()).await;
+    let denied = approval(&mut events).await;
+    assert_eq!(denied["status"], "pending");
+    assert_eq!(denied["tool"], HTTP);
+    assert_eq!(denied["target"], origin);
+    let detail = &denied["credentialDetail"];
+    assert_eq!(detail["method"], "POST");
+    assert_eq!(detail["targetHost"], format!("127.0.0.1:{}", server.port));
+    assert_eq!(
+        detail["credentialLabels"],
+        json!(["Demo payload", "Demo token"])
+    );
+    assert_eq!(detail["fieldNames"], json!(["payload", "token"]));
+    assert_eq!(detail["plaintextCommandAccess"], false);
+    assert_secret_free(denied.to_string().as_bytes());
+    assert!(server.take().is_empty());
+    assert_eq!(
+        respond(&denied, "deny").await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(approval(&mut events).await["status"], "denied");
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("vault_approval_denied_or_stale"));
+    assert!(server.take().is_empty());
+    chat_reply(call, &mut reply, "The request was denied.").await;
+    let attempt = loop {
+        let event = next_tool_event(&mut activity).await;
+        if event["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("vault_approval_denied_or_stale"))
+        {
+            assert_eq!(event["retry"]["outcomeUnknown"], false);
+            break event;
+        }
+    };
+    let attempt = attempt["id"].as_str().unwrap();
+    assert_eq!(
+        client
+            .post(format!("{}/bots/{bot}/tools/{attempt}/retry", daemon.url))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::ACCEPTED
+    );
+    let retried = approval(&mut events).await;
+    assert_eq!(retried["status"], "pending");
+    assert_ne!(retried["id"], denied["id"]);
+    assert_eq!(retried["credentialDetail"], *detail);
+    assert!(server.take().is_empty());
+    settings_json(
+        client
+            .patch(&second_url)
+            .json(&json!({"name":"Renamed payload"}))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    let stale = approval(&mut events).await;
+    assert_eq!(stale["id"], retried["id"]);
+    assert_eq!(stale["status"], "stale");
+    assert_eq!(
+        respond(&retried, "approve").await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    loop {
+        let event = next_tool_event(&mut activity).await;
+        if event["retryOf"] == attempt && event["status"] != "running" {
+            assert_eq!(event["status"], "failed");
+            assert_eq!(event["retry"]["outcomeUnknown"], false);
+            break;
+        }
+    }
+    assert!(server.take().is_empty());
+
+    let mut reply = ReplyStream::new(
+        daemon
+            .send(&client, bot, "Use the renamed demo credential.")
+            .await,
+    );
+    tool(provider.next().await, 4, HTTP, request.clone()).await;
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(
+        pending["credentialDetail"]["credentialLabels"],
+        json!(["Demo token", "Renamed payload"])
+    );
+    assert!(server.take().is_empty());
+    assert_eq!(
+        respond(&pending, "approve").await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+    let allowed = approval(&mut events).await;
+    assert_eq!(allowed["id"], pending["id"]);
+    assert_eq!(allowed["status"], "allowed");
+    assert_eq!(allowed["credentialDetail"], pending["credentialDetail"]);
+    assert_secret_free(allowed.to_string().as_bytes());
+    let call = provider.next().await;
+    assert_eq!(
+        serde_json::from_str::<Value>(latest_result(&call)).unwrap()["status"],
+        200
+    );
+    let hits = server.take();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].method, "POST");
+    assert!(hits[0].headers["x-private-token"] == TOKEN);
+    assert!(hits[0].body.as_ref() == LITERAL.as_bytes());
+
+    tool(call, 5, HTTP, request).await;
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(
+        client.delete(&second_url).send().await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    let stale = approval(&mut events).await;
+    assert_eq!(stale["id"], pending["id"]);
+    assert_eq!(stale["status"], "stale");
+    assert_eq!(
+        respond(&pending, "approve").await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("vault_approval_denied_or_stale"));
+    assert!(server.take().is_empty());
+    chat_reply(
+        call,
+        &mut reply,
+        "The deleted credential could not be used.",
+    )
+    .await;
+
+    let mut reply = ReplyStream::new(
+        daemon
+            .send(&client, bot, "Delegate the demo request.")
+            .await,
+    );
+    tool(
+        provider.next().await,
+        6,
+        "task",
+        json!({"description":"Post demo", "prompt":"Send one bound demo request."}),
+    )
+    .await;
+    let (one, two) = (provider.next().await, provider.next().await);
+    let (root, child) = if one.last_message()["role"] == "tool" {
+        (one, two)
+    } else {
+        (two, one)
+    };
+    let child_id = root.started_agent().to_owned();
+    tool(
+        child,
+        7,
+        HTTP,
+        auth(server.url("/destination"), "POST", gated),
+    )
+    .await;
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["status"], "pending");
+    chat_reply(
+        root,
+        &mut reply,
+        "The demo request is waiting for approval.",
+    )
+    .await;
+    let stop = "Stop the demo request.";
+    let mut reply = ReplyStream::new(daemon.send(&client, bot, stop).await);
+    tool(
+        provider.next().await,
+        8,
+        "stop_work",
+        json!({"agent":child_id, "evidence":stop}),
+    )
+    .await;
+    let stale = approval(&mut events).await;
+    assert_eq!(stale["id"], pending["id"]);
+    assert_eq!(stale["status"], "stale");
+    assert_eq!(
+        respond(&pending, "approve").await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    assert!(server.take().is_empty());
+    chat_reply(
+        provider.next().await,
+        &mut reply,
+        "The demo request was stopped.",
+    )
+    .await;
     daemon.stop().await;
 }
 

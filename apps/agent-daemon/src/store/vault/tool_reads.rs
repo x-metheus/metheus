@@ -5,10 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::Result;
 use chrono::Utc;
 use rig_core::wire::Secret;
+use rusqlite::Connection;
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
+use std::sync::Arc;
 
-use super::{CredentialKind, Metadata, VaultStore, WriteError, credential};
+use super::{CredentialKind, Metadata, VaultStore, credential};
 
 const ENTRY_LIMIT: usize = 50;
 const METADATA_LIMIT: usize = 24 * 1024;
@@ -16,6 +18,9 @@ const LIST_END: &str = "],\"truncated\":false}";
 const TRUNCATED_END: &str = "],\"truncated\":true}";
 
 pub(crate) type References = BTreeMap<String, BTreeSet<String>>;
+
+/// Saved credential handles and revisions captured for one tool call.
+pub(crate) type SavedRevisions = BTreeMap<String, i64>;
 
 #[derive(Debug)]
 pub(crate) enum ResolvedField {
@@ -33,6 +38,8 @@ impl ResolvedField {
 }
 
 pub(crate) struct ResolvedCredential {
+    pub(crate) name: String,
+    pub(crate) revision: i64,
     pub(crate) allowed_hosts: Vec<String>,
     pub(crate) allow_in_query: bool,
     pub(crate) require_approval_on_use: bool,
@@ -113,13 +120,15 @@ impl VaultStore {
             let db = db.connection.transaction()?;
             let mut resolved = BTreeMap::new();
             let mut metadata = db.prepare_cached(
-                "SELECT metadata FROM vault_credentials WHERE handle = ?1",
+                "SELECT revision, metadata FROM vault_credentials WHERE handle = ?1",
             )?;
             let mut field = db.prepare_cached(
                 "SELECT public_value, secret_value FROM vault_fields WHERE handle = ?1 AND name = ?2",
             )?;
             for (handle, names) in references {
-                let Some(json) = metadata.query_row([&handle], |row| row.get::<_, String>(0)).optional()? else {
+                let Some((revision, json)) = metadata.query_row([&handle], |row| {
+                    Ok((row.get(0)?, row.get::<_, String>(1)?))
+                }).optional()? else {
                     return Ok(None);
                 };
                 let metadata: Metadata = serde_json::from_str(&json)?;
@@ -144,6 +153,8 @@ impl VaultStore {
                     fields.insert(name, value);
                 }
                 resolved.insert(handle, ResolvedCredential {
+                    name: metadata.name,
+                    revision,
                     allowed_hosts: metadata.allowed_hosts,
                     allow_in_query: metadata.allow_in_query,
                     require_approval_on_use: metadata.require_approval_on_use,
@@ -155,24 +166,42 @@ impl VaultStore {
         }).await
     }
 
-    /// Records all referenced saved handles together immediately before dispatch.
-    pub(crate) async fn mark_used(&self, handles: Vec<String>) -> Result<()> {
+    /// Checks captured revisions against committed state, also usable inside an approval check.
+    pub(crate) fn saved_revisions_current(
+        db: &Connection,
+        revisions: &SavedRevisions,
+    ) -> Result<bool> {
+        let mut lookup =
+            db.prepare_cached("SELECT revision FROM vault_credentials WHERE handle = ?1")?;
+        for (handle, &revision) in revisions {
+            let current = lookup
+                .query_row([handle], |row| row.get::<_, i64>(0))
+                .optional()?;
+            if current != Some(revision) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Records use immediately before first dispatch if every saved revision still matches.
+    pub(crate) async fn mark_used(&self, revisions: Arc<SavedRevisions>) -> Result<bool> {
         self.0
             .run(move |db| {
                 let tx = db.connection.transaction()?;
                 let now = Utc::now().to_rfc3339();
                 {
                     let mut update = tx.prepare_cached(
-                        "UPDATE vault_credentials SET last_used_at = ?2 WHERE handle = ?1",
+                        "UPDATE vault_credentials SET last_used_at = ?2 WHERE handle = ?1 AND revision = ?3",
                     )?;
-                    for handle in handles {
-                        if update.execute(params![handle, now])? == 0 {
-                            return Err(WriteError::NotFound.into());
+                    for (handle, revision) in revisions.iter() {
+                        if update.execute(params![handle, now, revision])? == 0 {
+                            return Ok(false);
                         }
                     }
                 }
                 tx.commit()?;
-                Ok(())
+                Ok(true)
             })
             .await
     }

@@ -338,6 +338,7 @@ mod tests {
                         operation: "Change a file".into(),
                         status: Status::Pending,
                         reason: "Requires approval".into(),
+                        credential_detail: None,
                     },
                     None,
                     Arc::new(|_| Ok(true)),

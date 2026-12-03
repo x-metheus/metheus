@@ -16,8 +16,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 pub(crate) use self::hosts::{normalize_host_binding, plaintext_ip};
-pub(crate) use self::tool_reads::{References, ResolvedCredential, ResolvedField};
+pub(crate) use self::tool_reads::{References, ResolvedCredential, ResolvedField, SavedRevisions};
 use super::Store;
+use super::approvals;
 
 /// Template used by the daemon to classify credential fields.
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -326,7 +327,7 @@ impl VaultStore {
 
     /// Applies metadata changes and field mutations atomically.
     pub(crate) async fn update(&self, handle: String, mut input: Input) -> Result<Credential> {
-        self.0.run(move |db| {
+        let (saved, expired) = self.0.run(move |db| {
             let tx = db.connection.transaction()?;
             let (revision, json): (i64, String) = tx.query_row(
                 "SELECT revision, metadata FROM vault_credentials WHERE handle = ?1",
@@ -343,25 +344,42 @@ impl VaultStore {
             )?;
             write_fields(&tx, &handle, metadata.kind, input.fields)?;
             let saved = read(&tx, &handle)?;
+            let expired = approvals::expire_stale(&tx, &db.pending_approvals)?;
             tx.commit()?;
-            Ok(saved)
-        }).await
+            let changed = !expired.is_empty();
+            for id in expired {
+                db.pending_approvals.remove(&id);
+            }
+            Ok((saved, changed))
+        }).await?;
+        if expired {
+            self.0.events_changed();
+        }
+        Ok(saved)
     }
 
     /// Deletes the credential and its fields from the vault.
     pub(crate) async fn delete(&self, handle: String) -> Result<()> {
-        self.0
+        let expired = self
+            .0
             .run(move |db| {
-                if db
-                    .connection
-                    .execute("DELETE FROM vault_credentials WHERE handle = ?1", [&handle])?
-                    == 0
-                {
+                let tx = db.connection.transaction()?;
+                if tx.execute("DELETE FROM vault_credentials WHERE handle = ?1", [&handle])? == 0 {
                     return Err(WriteError::NotFound.into());
                 }
-                Ok(())
+                let expired = approvals::expire_stale(&tx, &db.pending_approvals)?;
+                tx.commit()?;
+                let changed = !expired.is_empty();
+                for id in expired {
+                    db.pending_approvals.remove(&id);
+                }
+                Ok(changed)
             })
-            .await
+            .await?;
+        if expired {
+            self.0.events_changed();
+        }
+        Ok(())
     }
 }
 
