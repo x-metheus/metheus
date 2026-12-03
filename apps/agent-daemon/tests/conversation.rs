@@ -22,6 +22,8 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_stream::wrappers::ReceiverStream;
 
+#[path = "conversation/bot_cards.rs"]
+mod bot_cards;
 #[path = "conversation/bot_questions.rs"]
 mod bot_questions;
 #[path = "conversation/deletion.rs"]
@@ -61,6 +63,7 @@ mod work_control;
 
 const DEADLINE: Duration = Duration::from_secs(15);
 const MODEL: &str = "scripted-model";
+const FULL_CONTEXT_MODEL: &str = "gpt-4.1-mini";
 
 struct ManagedChild(Child);
 
@@ -112,9 +115,13 @@ impl Daemon {
     }
 
     async fn start(db: &Path, provider: &Provider) -> Self {
+        Self::start_with_model(db, provider, MODEL).await
+    }
+
+    async fn start_with_model(db: &Path, provider: &Provider, model: &str) -> Self {
         let mut command = Self::command(db, provider);
         command
-            .env("METHEUS_AGENT_MODEL", MODEL)
+            .env("METHEUS_AGENT_MODEL", model)
             .env("OPENAI_API_KEY", BOOTSTRAP_KEY);
         Self::launch(command).await
     }

@@ -20,7 +20,7 @@ use crate::desktop_tools::DesktopSource;
 use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
 use crate::store::{
-    Admission, History, Reply, RestoredConversation, SubagentRetry, ToolRetry,
+    Admission, History, Reply, ReplyParts, RestoredConversation, SubagentRetry, ToolRetry,
     scheduled_tasks::{Plan, Run, Stage, events::Event as TriggerEvent},
     work::Settlement,
 };
@@ -524,7 +524,9 @@ impl Conversations {
             }
             return agent;
         }
-        let profile = history.expect("admission restores the profile for a new root").bot;
+        let profile = history
+            .expect("admission restores the profile for a new root")
+            .bot;
         let tools = world.resource::<ConversationTools>();
         let tools = ToolAccess::only(tools.shared.iter().chain(&tools.root_only).copied());
         let choice = ModelChoice(model.spec.reference());
@@ -894,17 +896,23 @@ fn finish_turns(world: &mut World) {
             };
 
             let mut settled = world.entity_mut(settled);
+            let mut parts = settled.take::<ReplyParts>().unwrap_or_default();
+            let question = settled.take::<QuestionTurn>().and_then(|stage| stage.0);
             let answer = match settled.get::<TurnOutcome>() {
                 Some(TurnOutcome::Answered(Message::Assistant(message))) => {
-                    let mut reply = Reply::from(message.text());
-                    if !message
+                    if message
                         .stop
                         .as_ref()
                         .is_some_and(rig_core::message::StopReason::is_failure)
-                        && let Some(card) = settled.take::<QuestionTurn>().and_then(|stage| stage.0)
                     {
-                        reply.parts.cards.push(card);
+                        parts = ReplyParts::default();
+                    } else {
+                        parts.cards.extend(question);
                     }
+                    let reply = Reply {
+                        text: message.text(),
+                        parts,
+                    };
                     (!reply.is_empty()).then_some(reply)
                 }
                 _ => None,

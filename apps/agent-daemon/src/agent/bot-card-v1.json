@@ -1,0 +1,95 @@
+{
+  "catalogId": "https://metheus.app/bot-card/v1",
+  "catalogVersion": 1,
+  "protocolVersion": "1.0",
+  "$defs": {
+    "ComponentId": { "type": "string", "minLength": 1 },
+    "Child": { "$ref": "#/$defs/ComponentId" },
+    "ChildList": { "type": "array", "items": { "$ref": "#/$defs/ComponentId" } },
+    "Weight": { "type": "number" },
+    "DataBinding": {
+      "type": "object", "required": ["@path"], "additionalProperties": false,
+      "properties": { "@path": { "type": "string", "description": "An absolute JSON Pointer into the initial data model" } }
+    },
+    "FunctionCall": {
+      "type": "object", "required": ["@call", "args"], "additionalProperties": false,
+      "properties": { "@call": { "type": "string" }, "args": { "type": "object" } }
+    },
+    "DynamicString": { "anyOf": [{ "type": "string" }, { "$ref": "#/$defs/DataBinding" }, { "$ref": "#/$defs/FunctionCall" }] },
+    "DynamicNumber": { "anyOf": [{ "type": "number" }, { "$ref": "#/$defs/DataBinding" }, { "$ref": "#/$defs/FunctionCall" }] },
+    "DynamicBoolean": { "anyOf": [{ "type": "boolean" }, { "$ref": "#/$defs/DataBinding" }, { "$ref": "#/$defs/FunctionCall" }] },
+    "DynamicValue": { "type": ["string", "number", "boolean", "array", "object"] },
+    "Justify": { "enum": ["start", "center", "end", "spaceBetween", "spaceAround", "spaceEvenly", "stretch"], "default": "start" },
+    "Align": { "enum": ["start", "center", "end", "stretch"], "default": "stretch" }
+  },
+  "components": {
+    "Text": {
+      "type": "object", "required": ["text"], "additionalProperties": false,
+      "properties": {
+        "text": { "$ref": "#/$defs/DynamicString", "description": "Assistant Markdown; images display their alt text" },
+        "variant": { "enum": ["caption", "body"], "default": "body" },
+        "weight": { "$ref": "#/$defs/Weight" }
+      },
+      "examples": [{ "text": "**Build results**" }]
+    },
+    "Row": {
+      "type": "object", "required": ["children"], "additionalProperties": false,
+      "properties": {
+        "children": { "$ref": "#/$defs/ChildList", "description": "Fixed list of IDs in horizontal order" },
+        "justify": { "$ref": "#/$defs/Justify" }, "align": { "$ref": "#/$defs/Align" }, "weight": { "$ref": "#/$defs/Weight" }
+      },
+      "examples": [{ "children": ["label", "status"], "align": "center" }]
+    },
+    "Column": {
+      "type": "object", "required": ["children"], "additionalProperties": false,
+      "properties": {
+        "children": { "$ref": "#/$defs/ChildList", "description": "Fixed list of IDs in vertical order" },
+        "justify": { "$ref": "#/$defs/Justify" }, "align": { "$ref": "#/$defs/Align" }, "weight": { "$ref": "#/$defs/Weight" }
+      },
+      "examples": [{ "children": ["heading", "detail"] }]
+    },
+    "Card": {
+      "type": "object", "required": ["child"], "additionalProperties": false,
+      "properties": { "child": { "$ref": "#/$defs/Child", "description": "ID of the single child; use Row or Column for multiple children" }, "weight": { "$ref": "#/$defs/Weight" } },
+      "examples": [{ "child": "body" }]
+    },
+    "Divider": {
+      "type": "object", "additionalProperties": false,
+      "properties": { "axis": { "enum": ["horizontal", "vertical"], "default": "horizontal" }, "weight": { "$ref": "#/$defs/Weight" } },
+      "examples": [{ "axis": "vertical" }]
+    },
+    "Badge": {
+      "type": "object", "required": ["label"], "additionalProperties": false,
+      "properties": {
+        "label": { "$ref": "#/$defs/DynamicString" },
+        "variant": { "enum": ["default", "secondary", "outline", "destructive"], "default": "default" },
+        "weight": { "$ref": "#/$defs/Weight" }
+      },
+      "examples": [{ "label": "Passing", "variant": "secondary" }]
+    },
+    "Metric": {
+      "type": "object", "required": ["label", "value"], "additionalProperties": false,
+      "properties": {
+        "label": { "$ref": "#/$defs/DynamicString" },
+        "value": { "anyOf": [{ "$ref": "#/$defs/DynamicString" }, { "type": "number" }] },
+        "weight": { "$ref": "#/$defs/Weight" }
+      },
+      "examples": [{ "label": "Checks", "value": 42 }]
+    }
+  },
+  "functions": {
+    "required": { "type": "object", "additionalProperties": false, "required": ["value"], "properties": { "value": {} } },
+    "regex": { "type": "object", "additionalProperties": false, "required": ["value", "pattern"], "properties": { "value": { "$ref": "#/$defs/DynamicString" }, "pattern": { "type": "string" } } },
+    "length": { "type": "object", "additionalProperties": false, "required": ["value"], "anyOf": [{ "required": ["min"] }, { "required": ["max"] }], "properties": { "value": { "$ref": "#/$defs/DynamicString" }, "min": { "type": "integer", "minimum": 0 }, "max": { "type": "integer", "minimum": 0 } } },
+    "numeric": { "type": "object", "additionalProperties": false, "required": ["value"], "anyOf": [{ "required": ["min"] }, { "required": ["max"] }], "properties": { "value": { "$ref": "#/$defs/DynamicNumber" }, "min": { "type": "number" }, "max": { "type": "number" } } },
+    "email": { "type": "object", "additionalProperties": false, "required": ["value"], "properties": { "value": { "$ref": "#/$defs/DynamicString" } } },
+    "formatString": { "type": "object", "description": "Interpolate data paths and supported functions in a literal template or a string from the initial data model. A formatString template cannot call formatString recursively.", "additionalProperties": false, "required": ["value"], "properties": { "value": { "anyOf": [{ "type": "string" }, { "$ref": "#/$defs/DataBinding" }] } } },
+    "formatNumber": { "type": "object", "additionalProperties": false, "required": ["value"], "properties": { "value": { "$ref": "#/$defs/DynamicNumber" }, "decimals": { "$ref": "#/$defs/DynamicNumber" }, "grouping": { "$ref": "#/$defs/DynamicBoolean" } } },
+    "formatCurrency": { "type": "object", "additionalProperties": false, "required": ["value", "currency"], "properties": { "value": { "$ref": "#/$defs/DynamicNumber" }, "currency": { "$ref": "#/$defs/DynamicString" }, "decimals": { "$ref": "#/$defs/DynamicNumber" }, "grouping": { "$ref": "#/$defs/DynamicBoolean" } } },
+    "formatDate": { "type": "object", "additionalProperties": false, "required": ["value", "format"], "properties": { "value": { "$ref": "#/$defs/DynamicValue" }, "format": { "$ref": "#/$defs/DynamicString" } } },
+    "pluralize": { "type": "object", "additionalProperties": false, "required": ["value", "other"], "properties": { "value": { "$ref": "#/$defs/DynamicNumber" }, "zero": { "$ref": "#/$defs/DynamicString" }, "one": { "$ref": "#/$defs/DynamicString" }, "two": { "$ref": "#/$defs/DynamicString" }, "few": { "$ref": "#/$defs/DynamicString" }, "many": { "$ref": "#/$defs/DynamicString" }, "other": { "$ref": "#/$defs/DynamicString" } } },
+    "and": { "type": "object", "additionalProperties": false, "required": ["values"], "properties": { "values": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/DynamicBoolean" } } } },
+    "or": { "type": "object", "additionalProperties": false, "required": ["values"], "properties": { "values": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/DynamicBoolean" } } } },
+    "not": { "type": "object", "additionalProperties": false, "required": ["value"], "properties": { "value": { "$ref": "#/$defs/DynamicBoolean" } } }
+  }
+}

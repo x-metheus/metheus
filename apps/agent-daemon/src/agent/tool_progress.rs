@@ -127,6 +127,14 @@ fn journal(
 ) {
     for (entity, effect, &ForAgent(agent), request, footprint, target, source, turn) in &calls {
         let name = request.call.function.name.as_str();
+        #[cfg(debug_assertions)]
+        if matches!(
+            name,
+            super::bot_cards::SHOW_CARD | super::bot_cards::CARD_COMPONENTS
+        ) {
+            // Turn-scoped card tools cannot be retried as standalone calls.
+            continue;
+        }
         // Delegation and turn-scoped controls keep their own lifecycle and authorization.
         if progress.active.contains_key(&effect.id())
             || matches!(

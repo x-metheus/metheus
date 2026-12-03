@@ -1,10 +1,13 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Children, createElement, isValidElement, type ReactNode } from "react";
+import { Window } from "happy-dom";
+import { act, Children, createElement, Fragment, isValidElement, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
+import botCardVectors from "../../agent-daemon/tests/fixtures/bot-cards.json";
+import { AgentConversationView, BotQuestionCard, ConversationMessage } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
-import { AgentConversationView, BotQuestionCard } from "../src/components/AgentConversation.tsx";
-import { agentDaemon, followMessageHistory, type AgentBot, type AgentMessage, type CardResponseRequest, type DeviceNotification, type ToolProgress } from "../src/lib/agentDaemon.ts";
+import { agentDaemon, followMessageHistory, type AgentBot, type AgentMessage, type CardResponseRequest, type DeviceNotification, type DisplayBotCard, type ToolProgress } from "../src/lib/agentDaemon.ts";
 import { syncConversations } from "../src/lib/conversationSync.ts";
 import {
   applyConversationFrame,
@@ -159,6 +162,75 @@ test("overlapping history and reply deliveries show each message once in commit 
   reconcileConversationSnapshot(feed, { bot, messages: [user] });
 
   expect(selectOrderedMessages(feed)).toEqual([user, reply]);
+});
+
+test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation", async vector => {
+  const browser = new Window();
+  const container = browser.document.createElement("div") as unknown as HTMLElement;
+  const environment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  const originalWindow = environment.window;
+  const originalAct = environment.IS_REACT_ACT_ENVIRONMENT;
+  environment.window = browser as unknown as typeof window;
+  environment.IS_REACT_ACT_ENVIRONMENT = true;
+  const root = createRoot(container);
+  try {
+    const { summary, components, data } = vector.card;
+    const surfaceId = `fixture-${vector.name.replaceAll(" ", "-")}`;
+    const dataModel = { ...data, largeNumber: 1e20, padding: "" };
+    const displayCard: DisplayBotCard = {
+      kind: "bot_card", id: surfaceId, summary, catalogVersion: 1,
+      messages: [
+        { version: "1.0", createSurface: { surfaceId, catalogId: "https://metheus.app/bot-card/v1" } },
+        { version: "1.0", updateComponents: { surfaceId, components: components.map(({ id, component, properties }) => ({ id, component, ...properties })) } },
+        { version: "1.0", updateDataModel: { surfaceId, path: "/", value: dataModel } },
+      ],
+    };
+    const message: AgentMessage = {
+      ...reply, text: "", cards: vector.name === "display summary" ? [displayCard, card] : [displayCard],
+    };
+    if (vector.name === "display summary") {
+      // The stored JSON uses scientific notation for this number. JS expands it after sync.
+      const stored = JSON.stringify(displayCard).replace("100000000000000000000", "1e+20");
+      dataModel.padding = "x".repeat(64 * 1024 - stored.length);
+    }
+    const feeds = new Map<string, ConversationFeed>();
+    receiveSharedMessage(feeds, { botId: bot.id, message });
+    const feed = conversationFeed(feeds, bot.id);
+    const render = async () => {
+      await act(async () => root.render(createElement(Fragment, null, selectOrderedMessages(feed).map(
+        entry => createElement(ConversationMessage, { key: entry.id, ...entry }),
+      ))));
+      return container.querySelector(`[aria-label="${summary}"]`);
+    };
+    const before = await render();
+    if (vector.error) {
+      expect(before).toBeNull();
+      return;
+    }
+    expect(before).not.toBeNull();
+    if (vector.name !== "display summary") return;
+    expect(before?.querySelector("strong")?.textContent).toBe("Build results");
+    expect(before?.textContent).toContain("Preview chart");
+    expect(before?.querySelector("img")).toBeNull();
+    expect(before?.textContent).toContain("Checks42Passing");
+    const display = before?.innerHTML;
+
+    applyConversationFrame(feed, { id: "21", event: "committed", data: message });
+    reconcileConversationSnapshot(feed, { bot, messages: [user, message, { ...user, id: 12, text: "Thanks." }] });
+    const after = await render();
+    expect(container.textContent).toContain("Thanks.");
+    expect(after).toBe(before);
+    expect(after?.innerHTML).toBe(display);
+    expect(selectConversationTimeline(feed)).toContainEqual({
+      kind: "message", message, questions: [{ card, messageId: message.id, outcome: "skipped" }],
+    });
+  } finally {
+    await act(async () => root.unmount());
+    environment.window = originalWindow;
+    if (originalAct === undefined) delete environment.IS_REACT_ACT_ENVIRONMENT;
+    else environment.IS_REACT_ACT_ENVIRONMENT = originalAct;
+    await browser.happyDOM.abort();
+  }
 });
 
 test("a failed tool stays before its original reply when later messages arrive", () => {

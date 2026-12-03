@@ -19,6 +19,14 @@ export interface BotQuestion {
     options: readonly { id: string; label: string }[];
   };
 }
+export interface DisplayBotCard {
+  kind: "bot_card";
+  id: string;
+  summary: string;
+  catalogVersion: number;
+  messages: unknown[];
+}
+export type ReplyCard = BotQuestion | DisplayBotCard;
 export interface CardSelection {
   card: { messageId: number; cardId: string };
   selection: { questionId: string; optionId: string };
@@ -34,7 +42,7 @@ export interface AgentMessage {
   text: string;
   attachments?: AgentAttachment[];
   background?: true;
-  cards?: BotQuestion[];
+  cards?: ReplyCard[];
   cardResponse?: CardResponse;
 }
 export interface AgentConversation { bot: AgentBot; messages: AgentMessage[] }

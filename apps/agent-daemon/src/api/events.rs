@@ -277,12 +277,18 @@ mod tests {
             .into_body()
             .into_data_stream();
         let attachment = Uuid::new_v4();
-        let card = json!({
+        let question = json!({
             "kind": "question", "id": Uuid::new_v4(), "question": {
                 "id": "draft", "prompt": "Which draft is ready?", "kind": "single", "required": true,
                 "options": [{"id": "first", "label": "First draft"}]
             }
         });
+        let display = Uuid::new_v4();
+        let messages = [
+            json!({"version": "1.0", "createSurface": {"surfaceId": display, "catalogId": "https://metheus.app/bot-card/v1"}}),
+            json!({"version": "1.0", "updateComponents": {"surfaceId": display, "components": [{"id": "root", "component": "Text", "text": "The draft is ready."}]}}),
+            json!({"version": "1.0", "updateDataModel": {"surfaceId": display, "path": "/", "value": {}}}),
+        ];
         let (_, live) = store
             .commit_reply(
                 second,
@@ -298,7 +304,15 @@ mod tests {
                             },
                             content: Some(b"A draft".to_vec()),
                         }],
-                        cards: vec![serde_json::from_value::<CardPart>(card.clone()).unwrap()],
+                        cards: vec![
+                            serde_json::from_value::<CardPart>(question.clone()).unwrap(),
+                            CardPart::BotCard {
+                                id: display,
+                                summary: "The draft is ready.".into(),
+                                catalog_version: 1,
+                                messages: messages.clone(),
+                            },
+                        ],
                     },
                 },
                 None,
@@ -313,7 +327,7 @@ mod tests {
             "attachments": [{
                 "id": attachment, "name": "draft.txt", "mediaType": "text/plain", "available": true,
             }],
-            "cards": [card],
+            "cards": [question, {"kind": "bot_card", "id": display, "summary": "The draft is ready.", "catalogVersion": 1, "messages": messages}],
         });
         let events = store.events_after(second, 0).await.unwrap();
         assert_eq!(events[0].name, "committed");
@@ -324,6 +338,15 @@ mod tests {
         let snapshot = store.conversation(second).await.unwrap().unwrap();
         let snapshot = serde_json::to_value(snapshot).unwrap();
         assert_eq!(snapshot["messages"], json!([expected]));
+
+        let memory = store
+            .memory_snapshot(second, &Default::default(), |_| None)
+            .unwrap();
+        let cards = memory.messages[0].text.strip_prefix("Reply cards: ").unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(cards).unwrap(),
+            json!([question])
+        );
 
         let mut frames = Vec::new();
         for index in 0..3 {

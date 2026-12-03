@@ -582,9 +582,10 @@ async fn scheduled_tasks_validate_zone_edit_and_cancel_in_chat_and_protocol() {
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
-    let daemon = Daemon::start(
+    let daemon = Daemon::start_with_model(
         &directory.path().join("plans/.metheus/metheus.sqlite3"),
         &provider,
+        super::FULL_CONTEXT_MODEL,
     )
     .await;
     let bot = daemon.create(&client).await;
@@ -778,7 +779,7 @@ async fn scheduled_subagent_retry_survives_one_time_plan_removal_and_daemon_rest
     let db = directory.path().join("retry/.metheus/metheus.sqlite3");
     let client = http_client();
     let mut provider = Provider::start().await;
-    let daemon = Daemon::start(&db, &provider).await;
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let request = "Schedule the parcel check in three seconds in Etc/UTC.";
@@ -811,7 +812,7 @@ async fn scheduled_subagent_retry_survives_one_time_plan_removal_and_daemon_rest
     chat_reply(call, &mut stream, "The new plan is saved.").await;
     daemon.stop().await;
 
-    let daemon = Daemon::start(&db, &provider).await;
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
     let mut events = daemon.events(&client, id, 0).await;
     let failed = offer(&mut events).await;
     assert_eq!(failed["name"], "Parcel check");

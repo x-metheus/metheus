@@ -1,4 +1,6 @@
 pub(crate) mod autonomous_tasks;
+#[cfg(debug_assertions)]
+mod bot_cards;
 mod bot_questions;
 pub(crate) mod conversation;
 pub(crate) mod execution_permissions;
@@ -72,5 +74,7 @@ pub(crate) fn headless_app(
     duties::register(&mut app);
     bot_questions::register(&mut app);
     web_fetch::register(&mut app);
+    #[cfg(debug_assertions)]
+    bot_cards::register(&mut app);
     app
 }

@@ -10,9 +10,22 @@ const MAX_LABEL: usize = 256;
 const MAX_OPTIONS: usize = 10;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub(crate) enum CardPart {
-    Question { id: Uuid, question: Question },
+    Question {
+        id: Uuid,
+        question: Question,
+    },
+    BotCard {
+        id: Uuid,
+        summary: String,
+        catalog_version: u32,
+        messages: [Value; 3],
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

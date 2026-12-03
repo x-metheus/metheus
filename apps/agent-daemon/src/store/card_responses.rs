@@ -98,7 +98,7 @@ pub(super) fn resolve(
     };
     let Some(question) = cards.into_iter().find_map(|card| match card {
         CardPart::Question { id, question } if id == submitted.card.card_id => Some(question),
-        _ => None,
+        CardPart::Question { .. } | CardPart::BotCard { .. } => None,
     }) else {
         return Ok(Err(Rejection::NotFound));
     };

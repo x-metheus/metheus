@@ -20,6 +20,7 @@ import type { AgentBot, AgentMessage, AgentWork, ApprovalDecision, BotApproval, 
 import { mapToolStatusToTrace, useConversationSession, type ConversationFeed, type ConversationQuestion } from "../lib/conversationSession.ts";
 import { AgentAttachmentPreview } from "./AgentAttachmentPreview.tsx";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
+import { BotCard } from "./BotCard.tsx";
 
 const workLabel = {
   queued: "Queued",
@@ -97,7 +98,7 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
               const { message } = part;
               const work = session.work.get(message.id);
               return <MessageScrollerItem key={message.id} messageId={String(message.id)}>
-                <ConversationMessage role={message.role} text={message.text}>
+                <ConversationMessage {...message}>
                   {Boolean(message.attachments?.length) && <AttachmentGroup className="max-w-full">
                     {message.attachments?.map((attachment, position) => <Attachment key={`${attachment.id}:${position}`} size="sm">
                       <AttachmentMedia variant="icon">{isAttachmentImage(attachment.mediaType) ? <ImageIcon /> : <FileTextIcon />}</AttachmentMedia>
@@ -194,15 +195,16 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
   </section>;
 }
 
-function ConversationMessage({ role, text, children }: Pick<AgentMessage, "role" | "text"> & { children?: ReactNode }) {
+export function ConversationMessage({ role, text, cards, children }: Pick<AgentMessage, "role" | "text" | "cards"> & { children?: ReactNode }) {
   const fromUser = role === "user";
   const align = fromUser ? "end" : "start";
 
   return <Message align={align} role="group" aria-label={fromUser ? "User message" : "Bot message"}>
     <MessageContent>
-      {(text || fromUser) && <Bubble align={align} variant={fromUser ? "secondary" : "outline"}>
+      {(fromUser || text.trim()) && <Bubble align={align} variant={fromUser ? "secondary" : "outline"}>
         <BubbleContent>{fromUser ? <p className="whitespace-pre-wrap">{text}</p> : <AssistantMarkdown text={text} />}</BubbleContent>
       </Bubble>}
+      {!fromUser && cards?.map(card => card.kind === "bot_card" && <BotCard key={card.id} card={card} />)}
       {children}
     </MessageContent>
   </Message>;

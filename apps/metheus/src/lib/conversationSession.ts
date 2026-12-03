@@ -234,8 +234,9 @@ export function selectConversationTimeline(feed: ConversationFeed): Conversation
         continue;
       }
     }
-    if (message.cards?.length) {
-      const questions = message.cards.map((card): ConversationQuestion => ({ card, messageId: message.id, outcome: "pending" }));
+    const questions = message.cards?.filter(card => card.kind === "question")
+      .map((card): ConversationQuestion => ({ card, messageId: message.id, outcome: "pending" }));
+    if (questions?.length) {
       pendingQuestions.push(...questions);
       timeline.push({ kind: "message", message, questions });
     } else {

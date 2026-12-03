@@ -157,7 +157,7 @@ impl From<&str> for Reply {
 }
 
 /// Reply attachments and card payloads staged together with the assistant text.
-#[derive(Default)]
+#[derive(bevy_ecs::component::Component, Default)]
 pub(crate) struct ReplyParts {
     pub(crate) attachments: Vec<Stored>,
     pub(crate) cards: Vec<CardPart>,

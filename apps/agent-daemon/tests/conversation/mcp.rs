@@ -154,7 +154,10 @@ async fn start(root: &Path, provider: &Provider, reviewed: &Mcp) -> (Daemon, Pat
         "listen_port = 0\n[[mcp_read_tools]]\nendpoint = {:?}\nname = {:?}\ninput_schema = '{SCHEMA}'\n",
         reviewed.endpoint, reviewed.state.name,
     )).unwrap();
-    (Daemon::start(&db, provider).await, db)
+    (
+        Daemon::start_with_model(&db, provider, super::FULL_CONTEXT_MODEL).await,
+        db,
+    )
 }
 
 async fn settings(

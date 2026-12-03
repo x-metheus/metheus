@@ -157,13 +157,18 @@ impl Store {
         let observations = observations(&tx, bot)?;
         let reflection = staged_reflection(&tx, bot, &observations)?;
         let messages = {
+            // The model needs the question's original options when a Card Response arrives.
             let mut query = tx.prepare_cached(
                 "SELECT m.id, m.role,
                     CASE WHEN r.message_id IS NOT NULL THEN 'Result superseded by the user''s correction.'
                          WHEN report.message_id IS NOT NULL THEN 'Subagent report from ' || report.sender || ': ' || m.text
-                         WHEN parts.cards IS NOT NULL THEN m.text ||
-                             CASE WHEN m.text = '' THEN '' ELSE char(10, 10) END ||
-                             'Reply cards: ' || parts.cards
+                         WHEN parts.cards IS NOT NULL THEN m.text || coalesce((
+                             SELECT CASE WHEN m.text = '' THEN '' ELSE char(10, 10) END ||
+                                 'Reply cards: ' || json_group_array(json(value))
+                             FROM json_each(parts.cards)
+                             WHERE json_extract(value, '$.kind') = 'question'
+                             HAVING count(*) > 0
+                         ), '')
                          ELSE coalesce(card.response, m.text) END,
                     w.status IS NULL OR w.status NOT IN ('queued', 'running', 'waiting', 'interrupted'),
                     w.status IS NULL OR w.status NOT IN ('queued', 'interrupted'),
