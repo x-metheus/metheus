@@ -186,10 +186,11 @@ impl Store {
             )),
             super::History::Live => None,
         };
-        let (text, desktop) = db.connection.query_row(
-            "SELECT m.text, d.message_id IS NOT NULL, d.sender
+        let (text, desktop, card_response) = db.connection.query_row(
+            "SELECT m.text, d.message_id IS NOT NULL, d.sender, r.response
              FROM messages m JOIN conversation_work w ON w.message_id = m.id
              LEFT JOIN desktop_work d ON d.message_id = m.id
+             LEFT JOIN card_responses r ON r.message_id = m.id
              WHERE m.bot_id = ?1 AND w.message_id = ?2 AND w.status = 'queued'",
             params![source.bot.as_bytes(), source.message_id],
             |row| {
@@ -197,13 +198,14 @@ impl Store {
                     .get::<_, bool>(1)?
                     .then(|| row.get(2).map(|id| DesktopSource(Uuid::from_bytes(id))))
                     .transpose()?;
-                Ok((row.get(0)?, desktop))
+                Ok((row.get(0)?, desktop, super::card_responses::read_json(row, 3)?))
             },
         )?;
         Ok(Some(Admission::Accepted {
             history,
             message_id: source.message_id,
             text,
+            card_response,
             attachments: attachments::for_message(&db.connection, source.message_id)?,
             desktop,
             model,

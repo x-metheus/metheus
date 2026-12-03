@@ -1,4 +1,5 @@
 pub(crate) mod autonomous_tasks;
+mod bot_questions;
 pub(crate) mod conversation;
 pub(crate) mod execution_permissions;
 pub(crate) mod host_approval;
@@ -69,6 +70,7 @@ pub(crate) fn headless_app(
     user_memory::install(&mut app, store);
     memory::install(&mut app, store);
     duties::register(&mut app);
+    bot_questions::register(&mut app);
     web_fetch::register(&mut app);
     app
 }

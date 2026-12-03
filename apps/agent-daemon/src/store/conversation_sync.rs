@@ -59,7 +59,7 @@ fn read_page(db: &Connection, after: i64, through: i64) -> rusqlite::Result<Vec<
     let mut entries = select
         .query_map(params![after, through], |row| {
             Ok(SharedMessage {
-                bot_id: Uuid::from_bytes(row.get(4)?),
+                bot_id: Uuid::from_bytes(row.get(5)?),
                 message: Message::read(row)?,
             })
         })?

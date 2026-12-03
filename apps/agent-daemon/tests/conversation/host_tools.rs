@@ -157,7 +157,7 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
     const REQUEST: &str = "Read shared.txt, then write the checked result.";
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let (daemon, work) = start_automatic(directory.path(), &provider, super::MODEL).await;
+    let (daemon, work) = start_automatic(directory.path(), &provider, "gpt-4.1-mini").await;
     fs::write(work.join("shared.txt"), "shared by both Bots").unwrap();
     let client = super::unauthenticated_client();
     let sender = pair(&daemon, &client, "Originating desktop").await;

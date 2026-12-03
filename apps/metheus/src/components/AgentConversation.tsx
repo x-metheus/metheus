@@ -3,8 +3,10 @@ import { ArrowUpIcon, BotIcon, CheckIcon, CircleAlertIcon, ClockIcon, FileIcon, 
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
+import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
@@ -14,8 +16,8 @@ import { MessageScroller, MessageScrollerButton, MessageScrollerContent, Message
 import { Spinner } from "@/components/ui/spinner";
 import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { attachmentAccept, isAttachmentImage, type AgentAttachment } from "../lib/agentAttachments.ts";
-import type { AgentBot, AgentMessage, AgentWork, ApprovalDecision, BotApproval, ToolProgress } from "../lib/agentDaemon.ts";
-import { mapToolStatusToTrace, useConversationSession, type ConversationFeed } from "../lib/conversationSession.ts";
+import type { AgentBot, AgentMessage, AgentWork, ApprovalDecision, BotApproval, BotQuestion, CardSelection, ToolProgress } from "../lib/agentDaemon.ts";
+import { mapToolStatusToTrace, useConversationSession, type ConversationFeed, type ConversationQuestion } from "../lib/conversationSession.ts";
 import { AgentAttachmentPreview } from "./AgentAttachmentPreview.tsx";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
 
@@ -86,6 +88,12 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
                   </Trace>
                 </MessageScrollerItem>;
               }
+              if (part.kind === "response-work") {
+                const { work } = part;
+                return <MessageScrollerItem key={work.messageId} messageId={String(work.messageId)}>
+                  <WorkNotice work={work} retry={() => void session.retry(work.messageId)} />
+                </MessageScrollerItem>;
+              }
               const { message } = part;
               const work = session.work.get(message.id);
               return <MessageScrollerItem key={message.id} messageId={String(message.id)}>
@@ -104,6 +112,9 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
                       </AttachmentActions>
                     </Attachment>)}
                   </AttachmentGroup>}
+                  {part.questions?.map(question => <BotQuestionCard key={question.card.id} question={question}
+                    disabled={composerDisabled || Boolean(session.cardSubmission?.submitting)}
+                    attempt={session.cardSubmission?.request} respond={session.respondToCard} />)}
                   {work && work.status !== "running" && work.status !== "completed" &&
                     <WorkNotice work={work} retry={() => void session.retry(message.id)} />}
                 </ConversationMessage>
@@ -189,12 +200,50 @@ function ConversationMessage({ role, text, children }: Pick<AgentMessage, "role"
 
   return <Message align={align} role="group" aria-label={fromUser ? "User message" : "Bot message"}>
     <MessageContent>
-      <Bubble align={align} variant={fromUser ? "secondary" : "outline"}>
+      {(text || fromUser) && <Bubble align={align} variant={fromUser ? "secondary" : "outline"}>
         <BubbleContent>{fromUser ? <p className="whitespace-pre-wrap">{text}</p> : <AssistantMarkdown text={text} />}</BubbleContent>
-      </Bubble>
+      </Bubble>}
       {children}
     </MessageContent>
   </Message>;
+}
+
+export function BotQuestionCard({ question: { card, messageId, outcome }, disabled, attempt, respond }: {
+  question: ConversationQuestion;
+  disabled: boolean;
+  attempt: CardSelection | undefined;
+  respond: (input: CardSelection) => Promise<void>;
+}) {
+  const { question } = card;
+  const promptId = `question-${card.id}`;
+  const noticeId = `${promptId}-notice`;
+  const skipped = outcome === "skipped";
+  const pending = outcome === "pending";
+  function renderOption(option: BotQuestion["question"]["options"][number]) {
+    const retry = attempt?.card.cardId === card.id && attempt.selection.optionId === option.id;
+    return <Button key={option.id} type="button" variant="outline" size="sm"
+      className="h-auto min-h-7 justify-start whitespace-normal wrap-anywhere text-left"
+      disabled={disabled || skipped || (Boolean(attempt) && !retry)}
+      onClick={() => respond({ card: { messageId, cardId: card.id }, selection: { questionId: question.id, optionId: option.id } })}>
+      {retry ? `Retry ${option.label}` : option.label}
+    </Button>;
+  }
+
+  return <Card size="sm" role="group" aria-labelledby={promptId} aria-describedby={pending ? noticeId : undefined}
+    data-skipped={skipped ? "" : undefined} className="w-fit max-w-full data-[skipped]:opacity-60">
+    <CardHeader>
+      <CardTitle id={promptId} className="wrap-anywhere">{question.prompt}</CardTitle>
+      {skipped && <Badge variant="secondary">Skipped</Badge>}
+    </CardHeader>
+    <CardContent className="flex min-w-0 flex-col gap-2">
+      {typeof outcome !== "string"
+        ? <Badge className="h-auto max-w-full whitespace-normal wrap-anywhere">{outcome.botAuthored.optionLabel}</Badge>
+        : <div className="flex flex-wrap gap-2">{question.options.map(renderOption)}</div>}
+    </CardContent>
+    {pending && <CardFooter>
+      <CardDescription id={noticeId}>Answers are sent to the Bot and kept in the Conversation. Do not share passwords or one-time codes.</CardDescription>
+    </CardFooter>}
+  </Card>;
 }
 
 function WorkNotice({ work, retry }: { work: AgentWork; retry: () => void }) {

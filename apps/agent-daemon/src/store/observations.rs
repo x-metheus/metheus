@@ -161,7 +161,7 @@ impl Store {
                 "SELECT m.id, m.role,
                     CASE WHEN r.message_id IS NOT NULL THEN 'Result superseded by the user''s correction.'
                          WHEN report.message_id IS NOT NULL THEN 'Subagent report from ' || report.sender || ': ' || m.text
-                         ELSE m.text END,
+                         ELSE coalesce(card.response, m.text) END,
                     w.status IS NULL OR w.status NOT IN ('queued', 'running', 'waiting', 'interrupted'),
                     w.status IS NULL OR w.status NOT IN ('queued', 'interrupted'),
                     coalesce((SELECT max(p.id) FROM messages p WHERE p.bot_id = m.bot_id AND p.id < m.id), 0)
@@ -169,6 +169,7 @@ impl Store {
                  LEFT JOIN conversation_work w ON w.message_id = m.id
                  LEFT JOIN memory_superseded_reports r ON r.message_id = m.id
                  LEFT JOIN memory_reports report ON report.message_id = m.id
+                 LEFT JOIN card_responses card ON card.message_id = m.id
                  WHERE m.bot_id = ?1 AND NOT EXISTS (
                      SELECT 1 FROM memory_observations o WHERE o.bot_id = m.bot_id
                        AND o.active = 1 AND m.id > o.after_id AND m.id <= o.through_id

@@ -1,5 +1,6 @@
 mod approvals;
 pub(crate) mod autonomous_tasks;
+mod card_responses;
 mod conversation_sync;
 mod deletion;
 mod devices;
@@ -13,6 +14,7 @@ mod tools;
 pub(crate) mod web_search;
 pub(crate) mod work;
 
+pub(crate) use card_responses::{Rejection as CardRejection, Submission as CardSubmission};
 pub(crate) use conversation_sync::SharedMessage;
 pub(crate) use devices::Device;
 pub(crate) use events::ConversationEvent;
@@ -33,12 +35,12 @@ use rig_ecs::model::Connection as RigConnection;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
-use serde_json::Value;
 use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::agent::conversation::UserMessageSource;
 use crate::attachments::{self, Metadata, Stored, Submission};
+use crate::cards::{CardPart, CardResponse};
 use crate::settings::providers::{
     self, DiscoveryInput, Error as ProviderError, Mutation, PreparedSave, SaveInput,
     Status as ProviderStatus,
@@ -73,27 +75,36 @@ pub(crate) struct Message {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     attachments: Vec<Metadata>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    cards: Vec<Value>,
+    cards: Vec<CardPart>,
+    #[serde(rename = "cardResponse", skip_serializing_if = "Option::is_none")]
+    card_response: Option<CardResponse>,
 }
 
 impl Message {
     const COLUMNS: &str = "m.id, m.role, m.text,
-        (SELECT cards FROM message_cards WHERE message_id = m.id)";
+        (SELECT cards FROM message_cards WHERE message_id = m.id),
+        (SELECT response FROM card_responses WHERE message_id = m.id)";
 
     fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
-        let cards = match row.get_ref(3)? {
-            ValueRef::Null => Vec::new(),
-            value => serde_json::from_str(value.as_str()?).map_err(|error| {
-                rusqlite::Error::FromSqlConversionFailure(3, value.data_type(), Box::new(error))
-            })?,
-        };
         Ok(Self {
             id: row.get(0)?,
             role: row.get(1)?,
             text: row.get(2)?,
             attachments: Vec::new(),
-            cards,
+            cards: card_responses::read_json(row, 3)?.unwrap_or_default(),
+            card_response: card_responses::read_json(row, 4)?,
         })
+    }
+
+    pub(crate) fn from_card_response(id: i64, response: CardResponse) -> Self {
+        Self {
+            id,
+            role: Role::User,
+            text: String::new(),
+            attachments: Vec::new(),
+            cards: Vec::new(),
+            card_response: Some(response),
+        }
     }
 
     // Both inputs are in message order. A hidden Subagent report may be absent from the projection.
@@ -149,7 +160,7 @@ impl From<&str> for Reply {
 #[derive(Default)]
 pub(crate) struct ReplyParts {
     pub(crate) attachments: Vec<Stored>,
-    pub(crate) cards: Vec<Value>,
+    pub(crate) cards: Vec<CardPart>,
 }
 
 impl ReplyParts {
@@ -184,14 +195,25 @@ pub(crate) struct RestoredConversation {
     pub(crate) bot: Bot,
 }
 
+pub(crate) enum MessageInput {
+    Text {
+        text: String,
+        submissions: Vec<Submission>,
+    },
+    Card(CardSubmission),
+}
+
 pub(crate) enum Admission {
     BotNotFound,
     AttachmentNotFound,
     Unconfigured,
+    CardRejected(CardRejection),
+    CardReplay(Message),
     Accepted {
         history: Option<Box<RestoredConversation>>,
         message_id: i64,
         text: String,
+        card_response: Option<CardResponse>,
         attachments: Vec<Stored>,
         desktop: Option<DesktopSource>,
         model: RigConnection,
@@ -276,6 +298,7 @@ impl Store {
         devices::initialize(connection).context("initialize device pairing storage")?;
         tools::initialize(connection).context("recover Conversation tool progress")?;
         work::initialize(connection).context("initialize Conversation work storage")?;
+        card_responses::initialize(connection).context("initialize Card Response storage")?;
         observations::initialize(connection).context("initialize Observational Memory")?;
         providers::initialize(connection).context("initialize provider configurations")?;
         web_search::initialize(connection).context("initialize Web Search settings")?;
@@ -452,14 +475,19 @@ impl Store {
     pub(crate) async fn accept_message(
         &self,
         bot: Uuid,
-        text: String,
-        submissions: Vec<Submission>,
+        input: MessageInput,
         desktop: Option<DesktopSource>,
         history: History,
     ) -> Result<Admission> {
         let admission = self
             .run(move |db| {
                 let transaction = db.connection.transaction()?;
+                if let MessageInput::Card(submitted) = &input
+                    && let Some(receipt) =
+                        card_responses::receipt(&transaction, bot, submitted.request_id)?
+                {
+                    return Ok(Admission::CardReplay(receipt));
+                }
                 let history = match history {
                     History::Restore => {
                         let Some(history) = restore_conversation(&transaction, bot)? else {
@@ -472,6 +500,18 @@ impl Store {
                 // Settings writes use this same lock and publish only after commit.
                 let Some(model) = db.settings.connection() else {
                     return Ok(Admission::Unconfigured);
+                };
+                let (text, submissions, card) = match input {
+                    MessageInput::Text { text, submissions } => (text, submissions, None),
+                    MessageInput::Card(submitted) => {
+                        let request_id = submitted.request_id;
+                        match card_responses::resolve(&transaction, bot, submitted)? {
+                            Ok(response) => {
+                                (String::new(), Vec::new(), Some((request_id, response)))
+                            }
+                            Err(reason) => return Ok(Admission::CardRejected(reason)),
+                        }
+                    }
                 };
                 // Resolve against committed history before inserting any associations for this message.
                 let mut attachments = Vec::with_capacity(submissions.len());
@@ -500,6 +540,28 @@ impl Store {
                         attachment.metadata.id,
                     )?;
                 }
+                let card_response = if let Some((request_id, response)) = card {
+                    transaction.execute(
+                        "INSERT INTO card_responses (message_id, bot_id, request_id, response)
+                         VALUES (?1, ?2, ?3, ?4)",
+                        params![
+                            message_id,
+                            bot.as_bytes(),
+                            request_id.as_bytes(),
+                            serde_json::to_string(&response)?
+                        ],
+                    )?;
+                    let message = Message::from_card_response(message_id, response);
+                    events::append(
+                        &transaction,
+                        bot,
+                        "message",
+                        serde_json::to_string(&message)?,
+                    )?;
+                    message.card_response
+                } else {
+                    None
+                };
                 work::admit(&transaction, UserMessageSource { bot, message_id })?;
                 if let Some(DesktopSource(sender)) = desktop {
                     transaction.execute(
@@ -512,6 +574,7 @@ impl Store {
                     history,
                     message_id,
                     text,
+                    card_response,
                     attachments,
                     desktop,
                     model,

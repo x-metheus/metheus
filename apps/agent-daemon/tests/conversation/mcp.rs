@@ -240,6 +240,12 @@ async fn scheduled_task_discovery_rejects_an_unlisted_mcp_resource() {
     let server = Mcp::start("find_item").await;
     let (daemon, _) = start(dir.path(), &provider, &server).await;
     let client = http_client();
+    put_settings(
+        &client,
+        &daemon,
+        json!({"provider":"openai", "model":"gpt-4.1-mini", "apiKey":BOOTSTRAP_KEY}),
+        StatusCode::OK,
+    ).await;
     let connection = app(&daemon, Method::POST, "", Some(server.draft())).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);

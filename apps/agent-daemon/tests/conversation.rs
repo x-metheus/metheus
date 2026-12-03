@@ -22,6 +22,8 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_stream::wrappers::ReceiverStream;
 
+#[path = "conversation/bot_questions.rs"]
+mod bot_questions;
 #[path = "conversation/deletion.rs"]
 mod deletion;
 #[path = "conversation/desktop_tools.rs"]

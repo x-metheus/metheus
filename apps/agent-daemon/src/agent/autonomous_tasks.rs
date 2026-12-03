@@ -110,8 +110,10 @@ mod tests {
         let crate::store::Admission::Accepted { model, .. } = store
             .accept_message(
                 bot,
-                "Unrelated conversation".into(),
-                vec![],
+                crate::store::MessageInput::Text {
+                    text: "Unrelated conversation".into(),
+                    submissions: vec![],
+                },
                 None,
                 crate::store::History::Live,
             )

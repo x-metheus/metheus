@@ -8,7 +8,35 @@ import { getShell } from "./shell.ts";
 
 export interface AgentBot { id: string; name: string; duties: string | null; allowAutonomousTaskCreation: boolean }
 export type BotUpdate = Partial<Pick<AgentBot, "name" | "allowAutonomousTaskCreation">>;
-export interface AgentMessage { id: number; role: "user" | "assistant"; text: string; attachments?: AgentAttachment[]; background?: true }
+export interface BotQuestion {
+  kind: "question";
+  id: string;
+  question: {
+    id: string;
+    prompt: string;
+    kind: "single";
+    required: boolean;
+    options: readonly { id: string; label: string }[];
+  };
+}
+export interface CardSelection {
+  card: { messageId: number; cardId: string };
+  selection: { questionId: string; optionId: string };
+}
+export interface CardResponseRequest extends CardSelection { requestId: string }
+export interface CardResponse extends CardSelection {
+  enteredValues: Record<string, never>;
+  botAuthored: { prompt: string; optionLabel: string };
+}
+export interface AgentMessage {
+  id: number;
+  role: "user" | "assistant";
+  text: string;
+  attachments?: AgentAttachment[];
+  background?: true;
+  cards?: BotQuestion[];
+  cardResponse?: CardResponse;
+}
 export interface AgentConversation { bot: AgentBot; messages: AgentMessage[] }
 export type ScheduleRecurrence =
   | { kind: "daily"; time: string }
@@ -201,6 +229,8 @@ export const agentDaemon = {
     // The per-Bot feed already carries these replies and stays open across submissions.
     void response.body?.cancel().catch(() => undefined);
   },
+  respondToCard: (id: string, response: CardResponseRequest) =>
+    json<AgentMessage>(`${botPath(id)}/card-responses`, { method: "POST", body: JSON.stringify(response) }),
   scheduledTasks: (id: string, signal: AbortSignal) =>
     json<ScheduledTask[]>(`${botPath(id)}/scheduled-tasks`, { signal }),
   webhookSetup: (baseUrl: string, botId: string, taskId: string) =>

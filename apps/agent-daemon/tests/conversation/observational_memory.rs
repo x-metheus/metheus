@@ -594,7 +594,7 @@ async fn smaller_model_reflects_a_fitting_prefix_with_its_own_output_budget() {
     let bot = bot_id(&created);
     let notes = ["ALPHA", "BETA", "GAMMA", "DELTA"].map(|label| {
         // Leave room for the built-in tool definitions after the prefix is condensed.
-        let repeats = if label == "DELTA" { 330 } else { 490 };
+        let repeats = if label == "DELTA" { 290 } else { 490 };
         format!("Observation {label}. {}", "detail ".repeat(repeats))
     });
     seed_history(

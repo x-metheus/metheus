@@ -8,8 +8,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use super::{Store, events, notifications};
-use crate::approvals::{Check, Decision, EVENT, Event, Settings, Status};
+use super::{Store, card_responses, events, notifications};
+use crate::approvals::{Check, Decision, EVENT, Event, ReviewRequest, Settings, Source, Status};
 
 const SETTINGS_CHANGED: &str = "Bot permissions changed. Request this operation again.";
 const SCOPE_CHANGED: &str = "The operation scope changed. Request this operation again.";
@@ -110,6 +110,23 @@ fn record(db: &Connection, event: &Event) -> Result<()> {
     Ok(())
 }
 
+fn review_request(db: &Connection, source: Source) -> Result<Option<ReviewRequest>> {
+    if let Source::User(message) = source
+        && let Some(response) = db
+            .prepare_cached(
+                "SELECT response FROM card_responses WHERE message_id = ?1 AND bot_id = ?2",
+            )?
+            .query_row(params![message.message_id, message.bot.as_bytes()], |row| {
+                card_responses::read_json(row, 0)
+            })
+            .optional()?
+            .flatten()
+    {
+        return Ok(Some(ReviewRequest::Card(response)));
+    }
+    Ok(super::autonomous_tasks::approval_text(db, source)?.map(ReviewRequest::Text))
+}
+
 pub(super) fn expire_stale(
     db: &Connection,
     requests: &HashMap<Uuid, Pending>,
@@ -162,7 +179,7 @@ impl Store {
         &self,
         bot: Uuid,
         source: Option<crate::approvals::Source>,
-    ) -> Result<(i64, Settings, String, Option<Model>, Option<String>)> {
+    ) -> Result<(i64, Settings, String, Option<Model>, Option<ReviewRequest>)> {
         self.run(move |db| {
             let (revision, settings) = settings(&db.connection)?;
             let bot_name = db
@@ -176,7 +193,7 @@ impl Store {
                 .context("Approval Conversation no longer exists")?;
             let request = source
                 .filter(|source| source.message().bot == bot)
-                .map(|source| super::autonomous_tasks::approval_text(&db.connection, source))
+                .map(|source| review_request(&db.connection, source))
                 .transpose()?
                 .flatten();
             Ok((

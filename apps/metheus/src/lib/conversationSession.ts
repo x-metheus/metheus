@@ -14,6 +14,10 @@ import {
   type AgentWork,
   type ApprovalDecision,
   type BotApproval,
+  type BotQuestion,
+  type CardResponse,
+  type CardResponseRequest,
+  type CardSelection,
   type ConversationFrame,
   type SharedMessage,
   type ToolProgress,
@@ -23,8 +27,17 @@ import { ProtocolMismatch } from "./daemonProtocol.ts";
 export type ConversationConnection = "connecting" | "connected" | "offline";
 export type TraceStatus = "running" | "error" | "pending" | undefined;
 
+export interface ConversationQuestion {
+  card: BotQuestion;
+  messageId: number;
+  outcome: "pending" | "skipped" | CardResponse;
+}
+
+const uncertainCardResponse = "Could not confirm the answer. Retry the same choice or check the Conversation.";
+
 type ConversationTimelinePart =
-  | { kind: "message"; message: AgentMessage }
+  | { kind: "message"; message: AgentMessage; questions?: ConversationQuestion[] }
+  | { kind: "response-work"; work: AgentWork }
   | { kind: "tools"; tools: ToolProgress[] };
 
 export interface ConversationFeed {
@@ -41,6 +54,7 @@ export interface ConversationFeed {
   attachments: DraftAttachment[];
   failure: string;
   submitting: boolean;
+  cardSubmission?: { request: CardResponseRequest; submitting: boolean };
   version: number;
   listeners: Set<() => void>;
 }
@@ -62,6 +76,7 @@ export interface ConversationTransport {
   retry: (botId: string, messageId: number) => Promise<void>;
   retryTool?: (botId: string, call: string) => Promise<void>;
   respondApproval?: (botId: string, approval: string, decision: ApprovalDecision) => Promise<void>;
+  respondToCard?: (botId: string, request: CardResponseRequest) => Promise<AgentMessage>;
 }
 
 export function createConversationFeed(): ConversationFeed {
@@ -97,10 +112,18 @@ function notifyConversationFeed(feed: ConversationFeed): void {
   for (const listener of feed.listeners) listener();
 }
 
+function reconcileCardSubmission(feed: ConversationFeed, message: AgentMessage): void {
+  if (feed.cardSubmission && message.role === "user" && message.id > feed.cardSubmission.request.card.messageId) {
+    delete feed.cardSubmission;
+    if (feed.failure === uncertainCardResponse) feed.failure = "";
+  }
+}
+
 export function receiveSharedMessage(feeds: Map<string, ConversationFeed>, { botId, message }: SharedMessage): void {
   const feed = conversationFeed(feeds, botId);
   if (feed.messages.has(message.id)) return;
   feed.messages.set(message.id, message);
+  reconcileCardSubmission(feed, message);
   notifyConversationFeed(feed);
 }
 
@@ -125,6 +148,13 @@ export function applyConversationFrame(feed: ConversationFeed, frame: Conversati
       if (typeof frame.data === "string") feed.delta += frame.data;
       feed.error = "";
       return { needsRefresh: false, changed: true };
+    case "message": {
+      const message = frame.data as AgentMessage;
+      if (!feed.messagePositions.has(message.id)) feed.messagePositions.set(message.id, BigInt(frame.id));
+      if (!feed.messages.has(message.id)) feed.messages.set(message.id, message);
+      reconcileCardSubmission(feed, message);
+      return { needsRefresh: false, changed: true };
+    }
     case "committed": {
       const reply = frame.data as AgentMessage;
       feed.messagePositions.set(reply.id, BigInt(frame.id));
@@ -163,7 +193,10 @@ export function applyConversationFrame(feed: ConversationFeed, frame: Conversati
 
 export function reconcileConversationSnapshot(feed: ConversationFeed, snapshot: AgentConversation): void {
   feed.bot = snapshot.bot;
-  for (const message of snapshot.messages) feed.messages.set(message.id, message);
+  for (const message of snapshot.messages) {
+    feed.messages.set(message.id, message);
+    reconcileCardSubmission(feed, message);
+  }
 }
 
 export function selectOrderedMessages(feed: ConversationFeed): AgentMessage[] {
@@ -174,6 +207,7 @@ export function selectConversationTimeline(feed: ConversationFeed): Conversation
   const records = [...feed.tools.values()];
   const tools = records.filter(({ tool }, index) => tool.retry || tool.status === "running" || index >= records.length - 5);
   const timeline: ConversationTimelinePart[] = [];
+  const pendingQuestions: ConversationQuestion[] = [];
   let toolIndex = 0;
 
   // Message IDs and Conversation event IDs are separate sequences. Snapshots can
@@ -187,12 +221,67 @@ export function selectConversationTimeline(feed: ConversationFeed): Conversation
       nextTool = tools[++toolIndex];
     }
     if (precedingTools.length) timeline.push({ kind: "tools", tools: precedingTools });
-    timeline.push({ kind: "message", message });
+    if (message.role === "user") {
+      const response = message.cardResponse;
+      for (const question of pendingQuestions) {
+        question.outcome = response?.card.messageId === question.messageId && response.card.cardId === question.card.id
+          ? response : "skipped";
+      }
+      pendingQuestions.length = 0;
+      if (response) {
+        const work = feed.work.get(message.id);
+        if (work && work.status !== "running" && work.status !== "completed") timeline.push({ kind: "response-work", work });
+        continue;
+      }
+    }
+    if (message.cards?.length) {
+      const questions = message.cards.map((card): ConversationQuestion => ({ card, messageId: message.id, outcome: "pending" }));
+      pendingQuestions.push(...questions);
+      timeline.push({ kind: "message", message, questions });
+    } else {
+      timeline.push({ kind: "message", message });
+    }
   }
   if (toolIndex < tools.length) {
     timeline.push({ kind: "tools", tools: tools.slice(toolIndex).map(({ tool }) => tool) });
   }
   return timeline;
+}
+
+export async function submitCardResponse(
+  feed: ConversationFeed,
+  input: CardSelection,
+  submit: (request: CardResponseRequest) => Promise<AgentMessage>,
+): Promise<void> {
+  const { card, selection } = input;
+  const previous = feed.cardSubmission;
+  if (previous && (previous.submitting || previous.request.card.cardId !== card.cardId ||
+    previous.request.card.messageId !== card.messageId || previous.request.selection.questionId !== selection.questionId ||
+    previous.request.selection.optionId !== selection.optionId)) return;
+  for (const message of feed.messages.values()) {
+    if (message.role === "user" && message.id > card.messageId) return;
+  }
+
+  const attempt = { request: previous?.request ?? { ...input, requestId: crypto.randomUUID() }, submitting: true };
+  feed.cardSubmission = attempt;
+  feed.failure = "";
+  notifyConversationFeed(feed);
+  try {
+    const message = await submit(attempt.request);
+    if (!feed.messages.has(message.id)) feed.messages.set(message.id, message);
+    reconcileCardSubmission(feed, message);
+  } catch (error) {
+    if (feed.cardSubmission !== attempt) return;
+    if (error instanceof DaemonError && error.status < 500 && error.status !== 408) {
+      delete feed.cardSubmission;
+      feed.failure = error.message;
+    } else {
+      attempt.submitting = false;
+      feed.failure = uncertainCardResponse;
+    }
+  } finally {
+    notifyConversationFeed(feed);
+  }
 }
 
 export function mapToolStatusToTrace(status: ToolProgress["status"]): TraceStatus {
@@ -230,6 +319,7 @@ function createDaemonConversationTransport(): ConversationTransport {
     retry: (botId, messageId) => agentDaemon.retry(botId, messageId),
     retryTool: (botId, call) => agentDaemon.retryTool(botId, call),
     respondApproval: agentDaemon.respondApproval,
+    respondToCard: agentDaemon.respondToCard,
   };
 }
 
@@ -256,7 +346,8 @@ export function useConversationSession(
     feed.listeners.add(listener);
     return () => { feed.listeners.delete(listener); };
   }, [feed]);
-  useSyncExternalStore(subscribe, () => feed.version);
+  const getVersion = useCallback(() => feed.version, [feed]);
+  useSyncExternalStore(subscribe, getVersion, getVersion);
 
   const notify = useCallback(() => notifyConversationFeed(feed), [feed]);
 
@@ -415,6 +506,12 @@ export function useConversationSession(
     }
   }, [activeTransport, botId, connection, feed, notify]);
 
+  const respondToCard = useCallback(async (input: CardSelection) => {
+    const submit = activeTransport.respondToCard;
+    if (connection !== "connected" || feed.submitting || !submit) return;
+    await submitCardResponse(feed, input, request => submit(botId, request));
+  }, [activeTransport, botId, connection, feed]);
+
   return {
     bot: feed.bot,
     timeline: selectConversationTimeline(feed),
@@ -423,6 +520,7 @@ export function useConversationSession(
     approvals: [...feed.approvals.values()],
     connection,
     submitting: feed.submitting,
+    cardSubmission: feed.cardSubmission,
     hasHistory: feed.bot !== undefined,
     composerDisabled,
     draft: feed.draft,
@@ -435,5 +533,6 @@ export function useConversationSession(
     retry,
     retryTool,
     respondApproval,
+    respondToCard,
   };
 }

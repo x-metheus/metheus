@@ -1,9 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createElement } from "react";
+import { Children, createElement, isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
-import { agentDaemon, followMessageHistory, type AgentBot, type AgentMessage, type DeviceNotification, type ToolProgress } from "../src/lib/agentDaemon.ts";
+import { AgentConversationView, BotQuestionCard } from "../src/components/AgentConversation.tsx";
+import { agentDaemon, followMessageHistory, type AgentBot, type AgentMessage, type CardResponseRequest, type DeviceNotification, type ToolProgress } from "../src/lib/agentDaemon.ts";
 import { syncConversations } from "../src/lib/conversationSync.ts";
 import {
   applyConversationFrame,
@@ -13,6 +14,7 @@ import {
   reconcileConversationSnapshot,
   selectConversationTimeline,
   selectOrderedMessages,
+  submitCardResponse,
   type ConversationFeed,
 } from "../src/lib/conversationSession.ts";
 import { clearProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
@@ -24,6 +26,131 @@ const service = "metheus-agent-daemon";
 const bot: AgentBot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
 const user: AgentMessage = { id: 5, role: "user", text: "Check the draft." };
 const reply: AgentMessage = { id: 9, role: "assistant", text: "The draft reads well." };
+
+const card = {
+  kind: "question",
+  id: "00000000-0000-4000-8000-000000000001",
+  question: {
+    id: "tone", prompt: "Which tone should I use?", kind: "single", required: true,
+    options: [{ id: "formal", label: "Formal" }, { id: "casual", label: "Casual" }],
+  },
+} as const;
+const question: AgentMessage = { id: 10, role: "assistant", text: "", cards: [card] };
+const selection = {
+  card: { messageId: question.id, cardId: card.id },
+  selection: { questionId: "tone", optionId: "formal" },
+};
+const answer: AgentMessage = {
+  id: 11, role: "user", text: "Internal Card Response representation",
+  cardResponse: { ...selection, enteredValues: {}, botAuthored: { prompt: card.question.prompt, optionLabel: "Formal" } },
+};
+const plain: AgentMessage = { id: 12, role: "user", text: "Actually, just check the spelling." };
+
+function conversationMarkup(feed: ConversationFeed) {
+  return renderToStaticMarkup(createElement(AgentConversationView, { bot, feed, onMissing: () => {}, onScheduledTasksChanged: () => {} }));
+}
+
+test("a committed Bot Question can be answered or skipped by the next user input", () => {
+  const feed = createConversationFeed();
+  applyConversationFrame(feed, { id: "21", event: "committed", data: question });
+  const pending = conversationMarkup(feed);
+  expect(pending).toContain(card.question.prompt);
+  expect(pending).toContain("Answers are sent to the Bot and kept in the Conversation.");
+  expect(pending).toContain(">Formal</button>");
+  expect(pending).toContain(">Casual</button>");
+
+  reconcileConversationSnapshot(feed, { bot, messages: [plain, question] });
+  const skipped = conversationMarkup(feed);
+  expect(skipped).toContain(">Skipped<");
+  expect(skipped).toMatch(/<button\b[^>]*\bdisabled=""[^>]*>Formal<\/button>/);
+
+  // The response committed before the plain message, even though it arrived later.
+  applyConversationFrame(feed, { id: "22", event: "message", data: answer });
+  applyConversationFrame(feed, { id: "23", event: "work", data: { messageId: answer.id, status: "interrupted" } });
+  const answered = conversationMarkup(feed);
+  expect(answered).toContain(">Formal<");
+  expect(answered).not.toContain("Casual");
+  expect(answered).not.toContain(answer.text);
+  expect(answered).toContain("Retry interrupted work");
+});
+
+test.each(["shared first", "per-Bot first"])("Card Response deliveries converge with %s", order => {
+  const feeds = new Map<string, ConversationFeed>();
+  const feed = conversationFeed(feeds, bot.id);
+  const shared = () => receiveSharedMessage(feeds, { botId: bot.id, message: answer });
+  const perBot = () => applyConversationFrame(feed, { id: "22", event: "message", data: answer });
+  const deliveries = order === "shared first" ? [shared, perBot] : [perBot, shared];
+
+  for (const deliver of deliveries) deliver();
+  reconcileConversationSnapshot(feed, { bot, messages: [question, plain] });
+
+  expect(selectOrderedMessages(feed)).toEqual([question, answer, plain]);
+  const rendered = conversationMarkup(feed);
+  expect(rendered).toContain(">Formal<");
+  expect(rendered).not.toContain("Skipped");
+  expect(rendered).not.toContain(answer.text);
+});
+
+type OptionButton = { children?: ReactNode; disabled?: boolean; onClick?: () => Promise<void> };
+
+function optionButton(node: ReactNode, label: string): OptionButton | undefined {
+  for (const child of Children.toArray(node)) {
+    if (!isValidElement<OptionButton>(child)) continue;
+    if (child.props.children === label && child.props.onClick) return child.props;
+    const option = optionButton(child.props.children, label);
+    if (option) return option;
+  }
+}
+
+test("tapping a Bot Question submits immediately and retrying a lost acknowledgment keeps the original choice", async () => {
+  const feed = createConversationFeed();
+  reconcileConversationSnapshot(feed, { bot, messages: [question] });
+  const originalShell = globalThis.__METHEUS_SHELL__;
+  globalThis.__METHEUS_SHELL__ = {
+    protocol, service: { baseUrl: () => "https://daemon.example", deviceToken: () => "fixture-pairing" },
+  } as Shell;
+  const lost = Promise.withResolvers<Response>();
+  const fetcher = spyOn(globalThis, "fetch");
+  fetcher.mockReturnValueOnce(lost.promise);
+  fetcher.mockResolvedValueOnce(Response.json(answer, { status: 202 }));
+
+  const renderQuestion = () => BotQuestionCard({
+    question: { card, messageId: question.id, outcome: "pending" },
+    disabled: Boolean(feed.cardSubmission?.submitting), attempt: feed.cardSubmission?.request,
+    respond: input => submitCardResponse(feed, input, request => agentDaemon.respondToCard(bot.id, request)),
+  });
+  try {
+    const first = optionButton(renderQuestion(), "Formal");
+    expect(first?.disabled).toBe(false);
+    const submitting = first?.onClick?.();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(optionButton(renderQuestion(), "Casual")?.disabled).toBe(true);
+    lost.reject(new TypeError("Connection lost"));
+    await submitting;
+    expect(conversationMarkup(feed)).toContain("Could not confirm the answer.");
+
+    const other = optionButton(renderQuestion(), "Casual");
+    expect(other?.disabled).toBe(true);
+    await other?.onClick?.();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await optionButton(renderQuestion(), "Retry Formal")?.onClick?.();
+
+    const requests = fetcher.mock.calls.map(([url, options]) => {
+      expect(url).toBe("https://daemon.example/bots/bot/card-responses");
+      expect(options?.method).toBe("POST");
+      return JSON.parse(String(options?.body)) as CardResponseRequest;
+    });
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toEqual({ ...selection, requestId: expect.stringMatching(/^[a-f\d-]{36}$/) });
+    expect(requests[1]).toEqual(requests[0]);
+    expect(conversationMarkup(feed)).toContain(">Formal<");
+    applyConversationFrame(feed, { id: "22", event: "message", data: answer });
+    expect(selectOrderedMessages(feed)).toEqual([question, answer]);
+  } finally {
+    fetcher.mockRestore();
+    globalThis.__METHEUS_SHELL__ = originalShell;
+  }
+});
 
 test("overlapping history and reply deliveries show each message once in commit order", () => {
   const feed = createConversationFeed();

@@ -1,0 +1,126 @@
+//! Admission and persistence for Card Responses.
+
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use uuid::Uuid;
+
+use super::{Message, Role};
+use crate::cards::{BotAuthored, CardLink, CardPart, CardResponse, Selection};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Submission {
+    pub(super) request_id: Uuid,
+    card: CardLink,
+    selection: Selection,
+}
+
+pub(crate) enum Rejection {
+    NotFound,
+    Closed,
+    InvalidSelection,
+}
+
+pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS card_responses (
+             message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+             bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+             request_id BLOB NOT NULL,
+             response TEXT NOT NULL,
+             UNIQUE (bot_id, request_id)
+         );",
+    )
+}
+
+pub(super) fn read_json<T: DeserializeOwned>(
+    row: &Row<'_>,
+    index: usize,
+) -> rusqlite::Result<Option<T>> {
+    let value = row.get_ref(index)?;
+    value
+        .as_str_or_null()?
+        .map(|json| {
+            serde_json::from_str(json).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(index, value.data_type(), Box::new(error))
+            })
+        })
+        .transpose()
+}
+
+pub(super) fn receipt(
+    db: &Connection,
+    bot: Uuid,
+    request_id: Uuid,
+) -> rusqlite::Result<Option<Message>> {
+    db.prepare_cached(&format!(
+        "SELECT {} FROM card_responses r JOIN messages m ON m.id = r.message_id
+         WHERE r.bot_id = ?1 AND r.request_id = ?2",
+        Message::COLUMNS,
+    ))?
+    .query_row(
+        params![bot.as_bytes(), request_id.as_bytes()],
+        Message::read,
+    )
+    .optional()
+}
+
+pub(super) fn resolve(
+    db: &Connection,
+    bot: Uuid,
+    submitted: Submission,
+) -> rusqlite::Result<Result<CardResponse, Rejection>> {
+    let card = db
+        .prepare_cached(
+            "SELECT c.cards, EXISTS(SELECT 1 FROM messages u
+             WHERE u.bot_id = m.bot_id AND u.id > m.id AND u.role = ?3)
+         FROM message_cards c JOIN messages m ON m.id = c.message_id
+         WHERE m.bot_id = ?1 AND m.id = ?2 AND m.role = ?4",
+        )?
+        .query_row(
+            params![
+                bot.as_bytes(),
+                submitted.card.message_id,
+                Role::User as i64,
+                Role::Assistant as i64
+            ],
+            |row| {
+                Ok((
+                    read_json::<Vec<CardPart>>(row, 0)?.unwrap_or_default(),
+                    row.get::<_, bool>(1)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((cards, closed)) = card else {
+        return Ok(Err(Rejection::NotFound));
+    };
+    let Some(question) = cards.into_iter().find_map(|card| match card {
+        CardPart::Question { id, question } if id == submitted.card.card_id => Some(question),
+        _ => None,
+    }) else {
+        return Ok(Err(Rejection::NotFound));
+    };
+    // State is derived from the first later user message. Admission serializes this
+    // check with inserting that message, whether it answers this card or skips it.
+    if closed {
+        return Ok(Err(Rejection::Closed));
+    }
+    let option = question
+        .options
+        .into_iter()
+        .find(|option| option.id == submitted.selection.option_id);
+    let Some(option) = option.filter(|_| question.id == submitted.selection.question_id) else {
+        return Ok(Err(Rejection::InvalidSelection));
+    };
+    Ok(Ok(CardResponse {
+        card: submitted.card,
+        selection: submitted.selection,
+        entered_values: Default::default(),
+        bot_authored: BotAuthored {
+            prompt: question.prompt,
+            option_label: option.label,
+        },
+    }))
+}

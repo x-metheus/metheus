@@ -242,6 +242,7 @@ mod tests {
     use super::*;
     use crate::approvals::{self, Status};
     use crate::attachments::{Metadata, Stored};
+    use crate::cards::CardPart;
     use crate::store::work::Settlement;
     use crate::store::{Reply, ReplyParts};
 
@@ -276,6 +277,12 @@ mod tests {
             .into_body()
             .into_data_stream();
         let attachment = Uuid::new_v4();
+        let card = json!({
+            "kind": "question", "id": Uuid::new_v4(), "question": {
+                "id": "draft", "prompt": "Which draft is ready?", "kind": "single", "required": true,
+                "options": [{"id": "first", "label": "First draft"}]
+            }
+        });
         let (_, live) = store
             .commit_reply(
                 second,
@@ -291,7 +298,7 @@ mod tests {
                             },
                             content: Some(b"A draft".to_vec()),
                         }],
-                        cards: vec![json!({"summary": "The draft is ready."})],
+                        cards: vec![serde_json::from_value::<CardPart>(card.clone()).unwrap()],
                     },
                 },
                 None,
@@ -306,7 +313,7 @@ mod tests {
             "attachments": [{
                 "id": attachment, "name": "draft.txt", "mediaType": "text/plain", "available": true,
             }],
-            "cards": [{"summary": "The draft is ready."}],
+            "cards": [card],
         });
         let events = store.events_after(second, 0).await.unwrap();
         assert_eq!(events[0].name, "committed");
