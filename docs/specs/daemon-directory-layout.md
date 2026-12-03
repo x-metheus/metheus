@@ -61,6 +61,7 @@ Because the kernel releases `File::try_lock()` automatically when a process exit
 - `GET /settings/web-search` returns effective provider status and `PUT /settings/web-search` saves the default and keys in SQLite. Tool calls use live settings. When there are no saved search keys, the daemon uses `BRAVE_API_KEY` and `TAVILY_API_KEY` from its environment. [Web Search Settings API](../../apps/agent-daemon/README.md#public-web-search)
 - **Vault Credentials** use dedicated tables in `metheus.sqlite3`. Paired clients manage them in **Settings → Credential Vault** through the write-only Settings API, which returns metadata, public field values, and secret presence indicators. [Credential Vault Settings API](../../apps/agent-daemon/README.md#credential-vault)
 - Pending **Credential Requests** persist form descriptors and proposed bindings in `metheus.sqlite3`. The daemon marks outstanding requests stale on startup. A saved capture writes the Vault Credential and its terminal Conversation event in one transaction. [Conversation Credential Requests](../../apps/agent-daemon/README.md#conversation-credential-requests)
+- `cache/secrets/` holds temporary files for approved daemon-host `shell` calls. The daemon prepares this directory when host tools are enabled and sweeps crash leftovers on startup even if host tools have since been disabled.
 
 ## Configuration and Workspace
 

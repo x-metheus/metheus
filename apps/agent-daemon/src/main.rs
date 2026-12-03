@@ -162,10 +162,15 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
     mcp::register(&mut app, mcp.clone());
     web_search::register(&mut app, &store)?;
     let desktops = desktop_tools::Desktops::new(store.clone());
-    match host_tools::CredentialFiles::prepare(&home, &instance.workspace) {
-        Ok(files) => {
+    match host_tools::CredentialFiles::prepare(
+        &home,
+        &instance.workspace,
+        instance.config.host_tools_enabled,
+    ) {
+        Ok(Some(files)) => {
             app.insert_resource(files);
         }
+        Ok(None) => {}
         Err(error) => tracing::warn!(%error, "Private shell credential files are unavailable"),
     }
     let workspace = instance

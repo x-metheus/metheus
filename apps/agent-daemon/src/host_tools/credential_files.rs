@@ -21,7 +21,11 @@ const MAX_SWEEP_BYTES: u64 = 2 * 1024 * 1024;
 pub(crate) struct CredentialFiles(PathBuf);
 
 impl CredentialFiles {
-    pub(crate) fn prepare(home: &LockedDaemonHome, workspace: &Path) -> io::Result<Self> {
+    pub(crate) fn prepare(
+        home: &LockedDaemonHome,
+        workspace: &Path,
+        host_tools_enabled: bool,
+    ) -> io::Result<Option<Self>> {
         let home_path = home.database();
         let home_path = home_path
             .parent()
@@ -31,10 +35,15 @@ impl CredentialFiles {
         // cache_dir sets permissions on existing directories, so reject aliases first.
         match open_workspace(&cache) {
             Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !host_tools_enabled => {
+                return Ok(None);
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        home.cache_dir()?;
+        if host_tools_enabled {
+            home.cache_dir()?;
+        }
         let cache = open_workspace(&cache)?;
         let path = home_path.join("cache/secrets");
         if path.starts_with(workspace) || workspace.starts_with(&path) {
@@ -54,20 +63,28 @@ impl CredentialFiles {
                 ));
             }
         }
-        let builder = cap_std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        let builder = {
-            use cap_std::fs::DirBuilderExt;
-            let mut builder = builder;
-            builder.mode(0o700);
-            builder
-        };
-        match cache.create_dir_with("secrets", &builder) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
+        if host_tools_enabled {
+            let builder = cap_std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            let builder = {
+                use cap_std::fs::DirBuilderExt;
+                let mut builder = builder;
+                builder.mode(0o700);
+                builder
+            };
+            match cache.create_dir_with("secrets", &builder) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
         }
-        let root = cache.open_dir_nofollow("secrets")?;
+        let root = match cache.open_dir_nofollow("secrets") {
+            Ok(root) => root,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !host_tools_enabled => {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
         #[cfg(unix)]
         {
             use cap_std::fs::PermissionsExt;
@@ -91,7 +108,7 @@ impl CredentialFiles {
                 root.remove_file(&name)?;
             }
         }
-        Ok(Self(path))
+        Ok(host_tools_enabled.then_some(Self(path)))
     }
 
     pub(super) fn lease(&self) -> io::Result<FileLease> {
