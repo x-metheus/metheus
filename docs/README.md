@@ -8,6 +8,8 @@ The [Provider Settings specification](specs/provider-settings.md) covers the des
 
 The [MCP support list](mcp-support.md) records available Connect Apps connections, their authorization and deployment requirements, and the official apps planned for phase one.
 
+The [Credential Vault specification](specs/credential-vault.md) covers daemon-owned **Vault Credentials**, memory-only **Ephemeral Secrets**, in-chat **Credential Requests**, controlled HTTP and temporary-file delivery, and write-only **Desktop Settings** management.
+
 ## Code map
 
 These paths are starting points. Follow imports, contracts, and tests when a change crosses packages.
