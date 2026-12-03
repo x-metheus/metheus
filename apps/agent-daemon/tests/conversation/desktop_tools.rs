@@ -1,3 +1,6 @@
+#[path = "desktop_tools/credentials.rs"]
+mod credentials;
+
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 

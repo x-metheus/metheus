@@ -168,6 +168,11 @@ async fn local_submissions_never_send_a_bearer_to_a_replacement_with_the_wrong_i
         let (peer, _events, _socket) =
             open_channel(&fixture, &listener, &client().unwrap(), &Arc::default()).await;
 
+        assert!(
+            peer.authorize_credentials(&fixture.local, Uuid::new_v4(), 1)
+                .await
+                .is_none()
+        );
         let id = Uuid::new_v4();
         let ((approved, submitted), ()) = tokio::join!(
             async {

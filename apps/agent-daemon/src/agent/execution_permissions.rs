@@ -241,10 +241,12 @@ fn guard(
         if decision.is_decided() || scope.mode == PermissionMode::Normal {
             continue;
         }
-        let name = tool.call.function.name.as_str();
-        // The shell adapter refuses attachments for any Run and supplies its own recovery guidance.
+        let function = &tool.call.function;
+        let name = function.name.as_str();
+        // Shell adapters refuse attachments for any Run and supply their own recovery guidance.
         if !scope.mode.allows_tool(name)
-            && !crate::host_tools::credential_attempt(name, &tool.call.function.arguments)
+            && !crate::host_tools::credential_attempt(name, &function.arguments)
+            && !crate::desktop_tools::credential_attempt(function)
         {
             decision.decide(
                 Decider::plugin("scheduled_tasks"),

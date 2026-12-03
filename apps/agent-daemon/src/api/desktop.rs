@@ -1,16 +1,16 @@
 //! Paired desktop transport. A connection ID is only valid for its own device.
 
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::StatusCode;
-use axum::response::IntoResponse;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::pairing::PairedDevice;
 use super::Daemon;
-use crate::desktop_tools::{Execution, Platform};
+use super::pairing::PairedDevice;
+use crate::desktop_tools::{AuthorizeError, Execution, Platform};
 
 pub(super) fn routes() -> Router<Daemon> {
     Router::new()
@@ -29,6 +29,8 @@ pub(super) fn routes() -> Router<Daemon> {
 #[derive(Deserialize)]
 struct Presence {
     platform: Option<Platform>,
+    #[serde(default)]
+    credentials: bool,
 }
 
 async fn connect(
@@ -36,7 +38,9 @@ async fn connect(
     Extension(PairedDevice(device)): Extension<PairedDevice>,
     Query(presence): Query<Presence>,
 ) -> impl IntoResponse {
-    daemon.desktops.connect(device, presence.platform)
+    daemon
+        .desktops
+        .connect(device, presence.platform, presence.credentials)
 }
 
 async fn disconnect(
@@ -51,8 +55,15 @@ async fn authorize(
     State(daemon): State<Daemon>,
     Extension(PairedDevice(device)): Extension<PairedDevice>,
     Path((session, call)): Path<(Uuid, Uuid)>,
-) -> StatusCode {
-    status(daemon.desktops.authorize(device, session, call))
+) -> Response {
+    match daemon.desktops.authorize(device, session, call).await {
+        Ok(None) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Some(payload)) => {
+            ([(header::CONTENT_TYPE, "application/json")], payload).into_response()
+        }
+        Err(AuthorizeError::Unavailable) => StatusCode::NOT_FOUND.into_response(),
+        Err(AuthorizeError::CredentialsChanged) => StatusCode::CONFLICT.into_response(),
+    }
 }
 
 async fn result(

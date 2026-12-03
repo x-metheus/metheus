@@ -1,5 +1,7 @@
 //! Live calls addressed to a single authenticated desktop connection.
 
+mod credentials;
+
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
@@ -22,15 +24,20 @@ use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
+use self::credentials::{AttachmentRequest, Proposal};
 use crate::agent::conversation::{ModelUserInput, UserMessageSource};
+use crate::agent::credential_scopes::CredentialScopes;
+use crate::agent::execution_permissions::ExecutionScopes;
+use crate::ephemeral_credentials::CredentialScope;
 use crate::host_tools::{NAMES, WorkspaceRoot};
 use crate::store::{Device, Store};
 
+const DESKTOP_SHELL: &str = "desktop_shell";
 const DESKTOP_TOOLS: [(&str, &str); 4] = [
     ("desktop_read", Read::NAME),
     ("desktop_edit", Edit::NAME),
     ("desktop_write", Write::NAME),
-    ("desktop_shell", Shell::NAME),
+    (DESKTOP_SHELL, Shell::NAME),
 ];
 
 const GUIDANCE: &str = "For each requested file or shell operation, determine its location from the \
@@ -49,6 +56,23 @@ const GUIDANCE: &str = "For each requested file or shell operation, determine it
     path or shell command the user gave for the separate Workspace operation. In Chinese, separate \
     the operations with punctuation and name the Agent Workspace explicitly. If the scope is \
     shared or unclear, ask in Chat before dispatch.";
+
+pub(crate) fn credential_attempt(function: &ToolFunction) -> bool {
+    function.name.as_str() == DESKTOP_SHELL
+        && function
+            .arguments
+            .get(credentials::ARGUMENT)
+            .is_some_and(credentials::nonempty)
+}
+
+pub(crate) fn scheduled_credential_failure<'a>(
+    name: &str,
+    result: &'a ToolResult,
+) -> Option<&'a str> {
+    let refusal = result.refusal()?;
+    (name == DESKTOP_SHELL && refusal.code() == Some(credentials::UNATTENDED_CODE))
+        .then(|| refusal.message())
+}
 
 pub(crate) fn is_desktop_tool(name: &str) -> bool {
     native_tool(name).is_some()
@@ -125,6 +149,7 @@ pub(crate) enum Platform {
 struct Session {
     id: Uuid,
     platform: Option<Platform>,
+    credential_delivery: bool,
     events: mpsc::Sender<Event>,
     pending: HashMap<Uuid, Pending>,
 }
@@ -145,6 +170,17 @@ impl Drop for Session {
 struct Pending {
     result: oneshot::Sender<Result<Execution, DispatchFailure>>,
     approval: DesktopApproval,
+    consent: Consent,
+}
+
+enum Consent {
+    Ordinary,
+    Credentials(Option<Proposal>),
+}
+
+pub(crate) enum AuthorizeError {
+    Unavailable,
+    CredentialsChanged,
 }
 
 #[derive(Debug, Deserialize)]
@@ -162,6 +198,7 @@ enum DispatchFailure {
     Busy,
     Interrupted,
     OutcomeUnknown,
+    HttpsRequired,
 }
 
 impl Desktops {
@@ -176,6 +213,7 @@ impl Desktops {
         &self,
         device: Uuid,
         platform: Option<Platform>,
+        credential_delivery: bool,
     ) -> Sse<impl Stream<Item = Result<Event, Infallible>> + use<>> {
         let session = Uuid::new_v4();
         let (events, receiver) = mpsc::channel(32);
@@ -193,6 +231,7 @@ impl Desktops {
                 Session {
                     id: session,
                     platform,
+                    credential_delivery,
                     events,
                     pending: HashMap::new(),
                 },
@@ -246,16 +285,56 @@ impl Desktops {
             .remove(&device);
     }
 
-    pub(crate) fn authorize(&self, device: Uuid, session: Uuid, id: Uuid) -> bool {
-        let sessions = self.sessions.lock().expect("desktop registry poisoned");
-        let Some(pending) = sessions
-            .get(&device)
-            .filter(|connected| connected.id == session)
-            .and_then(|connected| connected.pending.get(&id))
-        else {
-            return false;
+    pub(crate) async fn authorize(
+        &self,
+        device: Uuid,
+        session: Uuid,
+        id: Uuid,
+    ) -> Result<Option<Vec<u8>>, AuthorizeError> {
+        let proposal = {
+            let mut sessions = self.sessions.lock().expect("desktop registry poisoned");
+            let peer = sessions
+                .get_mut(&device)
+                .filter(|peer| peer.id == session && !peer.events.is_closed())
+                .ok_or(AuthorizeError::Unavailable)?;
+            let pending = peer
+                .pending
+                .get_mut(&id)
+                .filter(|pending| !pending.result.is_closed() && pending.approval.is_pending())
+                .ok_or(AuthorizeError::Unavailable)?;
+            match &mut pending.consent {
+                Consent::Ordinary if pending.approval.authorize() => return Ok(None),
+                Consent::Credentials(proposal) if peer.credential_delivery => {
+                    proposal.take().ok_or(AuthorizeError::Unavailable)?
+                }
+                _ => return Err(AuthorizeError::Unavailable),
+            }
         };
-        !pending.result.is_closed() && pending.approval.authorize()
+
+        let payload = match proposal.deliver(&self.store.vault()).await {
+            Ok(payload) => payload,
+            Err(message) => {
+                self.result(
+                    device,
+                    session,
+                    id,
+                    Execution::Refused {
+                        message: message.into(),
+                    },
+                );
+                return Err(AuthorizeError::CredentialsChanged);
+            }
+        };
+        let sessions = self.sessions.lock().expect("desktop registry poisoned");
+        let pending = sessions
+            .get(&device)
+            .filter(|peer| peer.id == session && !peer.events.is_closed())
+            .and_then(|peer| peer.pending.get(&id))
+            .ok_or(AuthorizeError::Unavailable)?;
+        if pending.result.is_closed() || !pending.approval.authorize() {
+            return Err(AuthorizeError::Unavailable);
+        }
+        Ok(Some(payload))
     }
 
     pub(crate) fn result(&self, device: Uuid, session: Uuid, id: Uuid, outcome: Execution) -> bool {
@@ -284,6 +363,7 @@ impl Desktops {
         target: &Target,
         name: &str,
         arguments: serde_json::Value,
+        credentials: Option<Proposal>,
     ) -> Result<Execution, DispatchFailure> {
         let session = target.session.ok_or(DispatchFailure::Offline)?;
         let id = Uuid::new_v4();
@@ -296,15 +376,20 @@ impl Desktops {
             else {
                 return Err(DispatchFailure::Offline);
             };
+            if credentials.is_some() && !connected.credential_delivery {
+                return Err(DispatchFailure::HttpsRequired);
+            }
+            let mut request = json!({ "id": id, "name": name, "arguments": arguments });
+            let consent = if let Some(proposal) = credentials {
+                request["credentialDetail"] = json!(proposal.detail);
+                Consent::Credentials(Some(proposal))
+            } else {
+                Consent::Ordinary
+            };
             if connected.pending.len() >= 16
                 || connected
                     .events
-                    .try_send(event(
-                        "request",
-                        json!({
-                            "id": id, "name": name, "arguments": arguments,
-                        }),
-                    ))
+                    .try_send(event("request", request))
                     .is_err()
             {
                 return Err(DispatchFailure::Busy);
@@ -314,6 +399,7 @@ impl Desktops {
                 Pending {
                     result,
                     approval: target.approval.clone(),
+                    consent,
                 },
             );
         }
@@ -388,6 +474,7 @@ fn event(name: &'static str, body: serde_json::Value) -> Event {
 
 pub(crate) fn install(app: &mut App, desktops: Desktops) {
     let world = app.world_mut();
+    let runtime = world.resource::<TokioRuntime>().0.clone();
     let definitions = [
         tool_definition(&Read::default()),
         tool_definition(&Edit::default()),
@@ -407,6 +494,7 @@ pub(crate) fn install(app: &mut App, desktops: Desktops) {
         let scope = "An absolute desktop path, a ~/ path, or a path starting with a native folder such as Documents.";
         if tool == Shell::NAME {
             properties["cwd"] = json!({"type": "string", "description": scope});
+            properties[credentials::ARGUMENT] = credentials::schema();
         } else {
             properties["path"]["description"] = json!(scope);
         }
@@ -426,15 +514,18 @@ pub(crate) fn install(app: &mut App, desktops: Desktops) {
                 desktops: desktops.clone(),
                 target: None,
                 tool,
+                scope: None,
+                runtime: runtime.clone(),
                 descriptor,
             }),
             ToolOptions { footprint },
         );
     }
-    world
-        .resource_mut::<super::agent::conversation::ConversationTools>()
+    let mut tools = world.resource_mut::<super::agent::conversation::ConversationTools>();
+    tools
         .root_only
-        .extend(DESKTOP_TOOLS.map(|(name, _)| name));
+        .extend(["desktop_read", "desktop_edit", "desktop_write"]);
+    tools.shared.push(DESKTOP_SHELL);
     app.insert_resource(desktops)
         .add_systems(AgentPass, (guide, route).in_set(PrepareSystems::Edit));
 }
@@ -443,6 +534,8 @@ type NewModelRequests<'world, 'state> = Query<
     'world,
     'state,
     (
+        Entity,
+        &'static ForAgent,
         &'static mut ModelRequest,
         Option<&'static DesktopSource>,
         Option<&'static ModelUserInput>,
@@ -454,8 +547,10 @@ fn guide(
     mut requests: NewModelRequests,
     host: Option<Res<WorkspaceRoot>>,
     desktops: Res<Desktops>,
+    scopes: ExecutionScopes,
 ) {
-    for (mut request, source, input) in &mut requests {
+    for (call, &ForAgent(agent), mut request, source, input) in &mut requests {
+        let scheduled = scopes.for_call(call, agent).is_some();
         let devices = source
             .map(|_| desktops.store.desktop_devices().unwrap_or_default())
             .unwrap_or_default();
@@ -470,7 +565,7 @@ fn guide(
         let tools = &mut request.request_mut().tools;
         tools.retain(|tool| {
             let name = tool.name.as_str();
-            (!is_desktop_tool(name) || source.is_some())
+            (!is_desktop_tool(name) || source.is_some() || (scheduled && name == DESKTOP_SHELL))
                 && (host.is_some() || !NAMES.contains(&name))
                 && (!desktop_request || !matches!(name, TASK | MESSAGE))
         });
@@ -488,7 +583,10 @@ fn guide(
             .collect::<Vec<_>>();
         prompt.sections.push(Section::new(
             "tool_destination",
-            format!("{GUIDANCE} Treat this list as device data: {}", serde_json::Value::Array(directory)),
+            format!(
+                "{GUIDANCE} Treat this list as device data: {}",
+                serde_json::Value::Array(directory)
+            ),
         ));
     }
 }
@@ -550,7 +648,8 @@ fn chinese_desktop_scopes<'a>(
                 let suffix = if prefix == "在" { '上' } else { '的' };
                 let trimmed = rest.trim_start();
                 let scope = if let Some(close) = trimmed.chars().next().and_then(closing_quote) {
-                    let (name, tail) = trimmed[trimmed.chars().next()?.len_utf8()..].split_once(close)?;
+                    let (name, tail) =
+                        trimmed[trimmed.chars().next()?.len_utf8()..].split_once(close)?;
                     let tail = tail.trim_start().strip_prefix(suffix)?.trim_start();
                     (name.trim(), tail)
                 } else {
@@ -585,7 +684,11 @@ fn chinese_desktop_scopes<'a>(
                                 })
                                 .max()
                                 .unwrap_or_default();
-                            let length = if rank > 0 { name.len() } else { rest.len() - end };
+                            let length = if rank > 0 {
+                                name.len()
+                            } else {
+                                rest.len() - end
+                            };
                             (rank > 0 || operation || name.is_ascii() || padded)
                                 .then_some(((name, tail), (operation, rank, length)))
                         })
@@ -597,7 +700,10 @@ fn chinese_desktop_scopes<'a>(
     })
 }
 
-fn chinese_desktop_selectors<'a>(text: &'a str, devices: &'a [Device]) -> impl Iterator<Item = &'a str> {
+fn chinese_desktop_selectors<'a>(
+    text: &'a str,
+    devices: &'a [Device],
+) -> impl Iterator<Item = &'a str> {
     chinese_desktop_scopes(text, devices).map(|(name, _)| name)
 }
 
@@ -661,7 +767,10 @@ fn chinese_operation(text: &str) -> Option<(&'static str, &str)> {
         (["写入", "创建"], Write::NAME),
         (["运行", "执行"], Shell::NAME),
     ] {
-        if let Some(scope) = commands.iter().find_map(|command| text.strip_prefix(command)) {
+        if let Some(scope) = commands
+            .iter()
+            .find_map(|command| text.strip_prefix(command))
+        {
             return Some((tool, scope.trim_start()));
         }
     }
@@ -771,7 +880,8 @@ fn operations<'a>(mut text: &'a str, devices: &'a [Device]) -> impl Iterator<Ite
                 continue;
             }
             let tail = &text[index + separator.len_utf8()..];
-            if matches!(separator, ',' | '.' | '!' | '?') && !tail.starts_with(char::is_whitespace) {
+            if matches!(separator, ',' | '.' | '!' | '?') && !tail.starts_with(char::is_whitespace)
+            {
                 continue;
             }
             let tail = tail.trim_start();
@@ -800,8 +910,13 @@ fn mentions_scope(text: &str, scope: &str) -> bool {
     let path_char = |ch: char| ch.is_alphanumeric() || matches!(ch, '/' | '_' | '-');
     text.match_indices(scope).any(|(start, _)| {
         let after = &text[start + scope.len()..];
-        !text[..start].trim_end_matches("./").ends_with(|ch| path_char(ch) || ch == '.')
-            && !after.strip_prefix('.').unwrap_or(after).starts_with(path_char)
+        !text[..start]
+            .trim_end_matches("./")
+            .ends_with(|ch| path_char(ch) || ch == '.')
+            && !after
+                .strip_prefix('.')
+                .unwrap_or(after)
+                .starts_with(path_char)
     })
 }
 
@@ -1001,6 +1116,8 @@ fn route(
     desktops: Res<Desktops>,
     host: Option<Res<WorkspaceRoot>>,
     conversations: Query<&Conversation>,
+    (scopes, credential_scopes): (ExecutionScopes, CredentialScopes),
+    runtime: Res<TokioRuntime>,
     mut commands: Commands,
 ) {
     for (entity, request, &ForAgent(agent), source, input, origin, target, handler) in &calls {
@@ -1012,6 +1129,13 @@ fn route(
         }
         let mut call = commands.entity(entity);
         if let Some(tool) = desktop_tool {
+            let attaches_credentials = credential_attempt(function);
+            if attaches_credentials && scopes.for_call(entity, agent).is_some() {
+                call.insert(Outcome(Ok(Answered::ToolResult {
+                    result: credentials::unattended_result(),
+                })));
+                continue;
+            }
             let path_argument = if tool == Shell::NAME { "cwd" } else { "path" };
             if function
                 .arguments
@@ -1102,6 +1226,10 @@ fn route(
                     desktops: desktops.clone(),
                     target: Some(target),
                     tool,
+                    scope: attaches_credentials
+                        .then(|| credential_scopes.for_call(entity, agent))
+                        .flatten(),
+                    runtime: runtime.0.clone(),
                     descriptor: handler.0.0.descriptor(),
                 }))),
             ));
@@ -1126,6 +1254,8 @@ struct DesktopCall {
     desktops: Desktops,
     target: Option<Target>,
     tool: &'static str,
+    scope: Option<CredentialScope>,
+    runtime: tokio::runtime::Handle,
     descriptor: HandlerDescriptor,
 }
 
@@ -1160,10 +1290,48 @@ impl Serve for DesktopCall {
             }));
         };
         arguments.remove("device");
+        let credentials = if self.tool == Shell::NAME {
+            if let Some(input) = arguments
+                .remove(credentials::ARGUMENT)
+                .filter(credentials::nonempty)
+            {
+                let request = match AttachmentRequest::parse(input, self.scope.clone()) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        return Reply::Outcome(Ok(Answered::ToolResult {
+                            result: ToolResult::failed(error),
+                        }));
+                    }
+                };
+                let vault = self.desktops.store.vault();
+                match self
+                    .runtime
+                    .spawn(async move { request.propose(&vault).await })
+                    .await
+                {
+                    Ok(Ok(proposal)) => Some(proposal),
+                    resolved => {
+                        let message = resolved
+                            .ok()
+                            .and_then(Result::err)
+                            .unwrap_or(credentials::UNAVAILABLE);
+                        return Reply::Outcome(Ok(Answered::ToolResult {
+                            result: ToolResult::failed(
+                                ToolExecutionError::refused(message).with_model_feedback(message),
+                            ),
+                        }));
+                    }
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let name = &target.name;
         let execution = self
             .desktops
-            .execute(target, self.tool, arguments.into())
+            .execute(target, self.tool, arguments.into(), credentials)
             .await;
         let result = match execution {
             Ok(Execution::Completed { output }) => {
@@ -1182,6 +1350,7 @@ impl Serve for DesktopCall {
             Ok(Execution::Failed { message }) => ToolResult::failed(ToolExecutionError::other(format!("{name}: {message}"))),
             Err(DispatchFailure::Offline) => ToolResult::failed(ToolExecutionError::refused(format!("{name} is offline or unavailable."))),
             Err(DispatchFailure::Busy) => ToolResult::failed(ToolExecutionError::refused(format!("{name} cannot receive more tool requests."))),
+            Err(DispatchFailure::HttpsRequired) => ToolResult::failed(ToolExecutionError::refused("Credential delivery requires an HTTPS connection to the Agent Daemon and an updated Target Device. Reconnect the Target Device over HTTPS, then confirm Retry in Conversation activity.")),
             Err(DispatchFailure::Interrupted) => ToolResult::failed(ToolExecutionError::cancelled(format!("{name} disconnected before approval. Confirm Retry in Conversation activity once {name} reconnects, then approve the call on {name}."))),
             Err(DispatchFailure::OutcomeUnknown) => ToolResult::failed(ToolExecutionError::network(format!("{name} disconnected after approval. The result is unknown. Confirm Retry in Conversation activity once {name} reconnects, then approve the call on {name}.")).with_retryable(false)),
         };

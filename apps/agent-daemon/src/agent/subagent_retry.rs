@@ -180,7 +180,7 @@ fn on_spawned(
             PromptSection::new(
                 PromptSection::ORDER_ROLE + 3,
                 "scheduled_credential_retry",
-                "The user confirmed Retry after a credential failure. Use vault_list to find the current saved credential for the original task before making a new HTTP request.",
+                "The user confirmed Retry after a credential failure. Use vault_list to find the current saved credential for the original task. Keep the original destination and Run permissions.",
             ),
             SectionOf(agent),
         ));
@@ -273,13 +273,16 @@ fn on_credential_failure(
     let Ok((&ForAgent(mut agent), request, outcome)) = calls.get(settled.entity) else {
         return;
     };
-    if request.call.function.name.as_str() != http_request::REQUEST {
-        return;
-    }
     let Ok(Answered::ToolResult { result }) = &outcome.0 else {
         return;
     };
-    let Some(reason) = scheduled_credential_failure(result) else {
+    let name = request.call.function.name.as_str();
+    let reason = if name == http_request::REQUEST {
+        scheduled_credential_failure(result)
+    } else {
+        crate::desktop_tools::scheduled_credential_failure(name, result)
+    };
+    let Some(reason) = reason else {
         return;
     };
     // A nested call belongs to the Action that inherited the Run, or its confirmed retry.

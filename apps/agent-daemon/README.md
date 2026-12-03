@@ -155,6 +155,8 @@ Choose **Start or check local daemon** to start the daemon when needed. Then cho
 
 To pair manually, enter the operator's pairing code and the local daemon's `http://127.0.0.1` or `http://localhost` address with the configured port. The desktop verifies the listener before submitting the code. For a remote daemon, enter its HTTPS address and pairing code.
 
+Credential attachments for `desktop_shell` require a paired Desktop App connected through HTTPS. The Desktop App validates HTTPS and its certificate before using the attachment protocol. The daemon binds local approval and one-shot delivery to the authenticated Target Device's live tool session. The loopback daemon cannot inspect the external transport when a reverse proxy terminates TLS. Configure the ingress to serve the daemon only over HTTPS and keep its loopback backend private. The verified loopback HTTP connection supports desktop tools without credential attachments.
+
 On the daemon host, set `base` to the loopback URL printed at startup. Mint a code using the operator token in the Daemon Home. The POSIX example uses `curl` and `jq`.
 
 ```sh

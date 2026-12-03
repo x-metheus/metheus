@@ -438,6 +438,9 @@ fn main() {
             notifications::show_device_notification,
         ])
         .setup(move |app| {
+            app.manage(desktop_tools::credentials::CredentialFiles::start(
+                app.path().app_local_data_dir()?.join("credential-executions"),
+            ));
             let daemon = LocalDaemon::new(
                 app.path().app_local_data_dir()?.join("agent-daemon"),
                 app.path().resource_dir().ok(),
