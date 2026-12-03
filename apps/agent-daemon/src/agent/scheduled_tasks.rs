@@ -22,7 +22,7 @@ use crate::host_tools::WorkspaceRoot;
 use crate::mcp::Registry;
 use crate::precheck::{Definition, Finding, Observation};
 use crate::store::{
-    History, SubagentFailure,
+    History, Reply, ReplyParts, SubagentFailure,
     scheduled_tasks::{
         Action, Arguments, INVALID_FINDINGS, Published, Report as ScheduledReport, ReportingMode,
         Run, Task,
@@ -682,20 +682,24 @@ fn on_report(
     };
     let execution = work.iter().find(|(agent, ..)| agent.0 == sender);
     let failure = execution.and_then(|(_, conversation, work, _, _)| work?.failure(conversation));
+    let parts = ReplyParts::default();
     let report = if let Some(failure) = failure {
         ScheduledReport::Failed(Box::new(failure))
     } else if let Some((_, _, work, run, scope)) = execution
         && run.reporting_mode == ReportingMode::NewFindings
         && !matches!(incoming.author.kind, AuthorKind::Plugin(_))
     {
-        ScheduledReport::findings(incoming.text()).unwrap_or_else(|| match work {
+        ScheduledReport::findings(incoming.text(), parts).unwrap_or_else(|| match work {
             Some(work) => {
                 ScheduledReport::Failed(Box::new(work.failed(INVALID_FINDINGS.to_owned())))
             }
             None => ScheduledReport::InvalidFindings(*scope),
         })
     } else {
-        ScheduledReport::Completed(incoming.text().to_owned().into())
+        ScheduledReport::Completed(Reply {
+            text: incoming.text().to_owned(),
+            parts,
+        })
     };
     // Rig emits this Report after the Subagent is finished, including when it was waiting
     // for delegated work. Commit before Inbox delivery can wake or steer the parent.

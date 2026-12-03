@@ -704,7 +704,8 @@ mod tests {
         store
             .finish_scheduled(
                 run.id,
-                ScheduledReport::findings(&render("Version 1 is out.")).unwrap(),
+                ScheduledReport::findings(&render("Version 1 is out."), Default::default())
+                    .unwrap(),
             )
             .await
             .unwrap()

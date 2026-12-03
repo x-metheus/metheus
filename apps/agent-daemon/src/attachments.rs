@@ -220,22 +220,26 @@ pub(crate) fn visit_metadata(
     through: i64,
     mut visit: impl FnMut(i64, Metadata),
 ) -> rusqlite::Result<()> {
-    let sql = if bot.is_some() {
-        "SELECT a.id, a.name, a.media_type, a.content IS NOT NULL, ma.message_id
-         FROM messages m JOIN message_attachments ma ON ma.message_id = m.id
-         JOIN attachments a ON a.id = ma.attachment_id
-         WHERE ma.message_id BETWEEN ?1 AND ?2 AND m.bot_id = ?3
-         ORDER BY ma.message_id, ma.position"
-    } else {
-        "SELECT a.id, a.name, a.media_type, a.content IS NOT NULL, ma.message_id
-         FROM message_attachments ma JOIN attachments a ON a.id = ma.attachment_id
-         WHERE ma.message_id BETWEEN ?1 AND ?2 ORDER BY ma.message_id, ma.position"
-    };
-    let mut statement = db.prepare_cached(sql)?;
-    let mut rows = if let Some(bot) = &bot {
-        statement.query(params![first, through, bot.as_bytes()])?
-    } else {
-        statement.query(params![first, through])?
+    let mut statement;
+    let mut rows = match bot.as_ref() {
+        Some(bot) => {
+            statement = db.prepare_cached(
+                "SELECT a.id, a.name, a.media_type, a.content IS NOT NULL, ma.message_id
+                 FROM messages m JOIN message_attachments ma ON ma.message_id = m.id
+                 JOIN attachments a ON a.id = ma.attachment_id
+                 WHERE ma.message_id BETWEEN ?1 AND ?2 AND m.bot_id = ?3
+                 ORDER BY ma.message_id, ma.position",
+            )?;
+            statement.query(params![first, through, bot.as_bytes()])?
+        }
+        None => {
+            statement = db.prepare_cached(
+                "SELECT a.id, a.name, a.media_type, a.content IS NOT NULL, ma.message_id
+                 FROM message_attachments ma JOIN attachments a ON a.id = ma.attachment_id
+                 WHERE ma.message_id BETWEEN ?1 AND ?2 ORDER BY ma.message_id, ma.position",
+            )?;
+            statement.query(params![first, through])?
+        }
     };
     while let Some(row) = rows.next()? {
         visit(row.get(4)?, metadata(row)?);

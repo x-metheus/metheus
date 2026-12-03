@@ -152,8 +152,11 @@ mod tests {
         assert!(start().await.unwrap().is_none());
 
         let findings = || {
-            Report::findings(r#"{"findings":[{"key":"release:v1","text":"Version 1 is out."}]}"#)
-                .unwrap()
+            Report::findings(
+                r#"{"findings":[{"key":"release:v1","text":"Version 1 is out."}]}"#,
+                Default::default(),
+            )
+            .unwrap()
         };
         assert!(
             store

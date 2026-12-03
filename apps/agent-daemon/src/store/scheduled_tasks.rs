@@ -977,10 +977,8 @@ fn publish(
     report: Report,
 ) -> Result<Option<Published>> {
     let report = match report {
-        Report::Completed(reply) if task.autonomous => match Report::parse_findings(&reply.text) {
-            Some(findings) => Report::Findings(findings, reply.parts),
-            None => Report::InvalidFindings(task.execution(run)),
-        },
+        Report::Completed(reply) if task.autonomous => Report::findings(&reply.text, reply.parts)
+            .unwrap_or_else(|| Report::InvalidFindings(task.execution(run))),
         report => report,
     };
     let (reply, failure) = match report {
@@ -1498,7 +1496,11 @@ mod tests {
             .iter()
             .map(|(key, text)| serde_json::json!({"key":key,"text":text}))
             .collect();
-        Report::findings(&serde_json::json!({"findings":entries}).to_string()).unwrap()
+        Report::findings(
+            &serde_json::json!({"findings":entries}).to_string(),
+            Default::default(),
+        )
+        .unwrap()
     }
 
     pub(super) async fn manage(

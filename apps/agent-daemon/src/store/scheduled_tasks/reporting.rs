@@ -33,9 +33,9 @@ pub(crate) struct Published {
 }
 
 impl Report {
-    /// Decode the structured final answer for a new-findings Action.
-    pub(crate) fn findings(answer: &str) -> Option<Self> {
-        Self::parse_findings(answer).map(|findings| Self::Findings(findings, ReplyParts::default()))
+    /// Decode a findings report and carry its staged parts to settlement.
+    pub(crate) fn findings(answer: &str, parts: ReplyParts) -> Option<Self> {
+        Self::parse_findings(answer).map(|findings| Self::Findings(findings, parts))
     }
 
     pub(crate) fn parse_findings(answer: &str) -> Option<Vec<Finding>> {
