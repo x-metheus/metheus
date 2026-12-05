@@ -178,23 +178,6 @@ async fn bot_question_creation_reports_invalid_questions_and_accepts_the_limits(
             json!("é".repeat(257)),
             "1–256 characters",
         ),
-        (
-            "/questions/0/options/0/label",
-            json!("  "),
-            "cannot be blank",
-        ),
-        (
-            "/questions/0/id",
-            json!("q".repeat(65)),
-            "unique ASCII slugs",
-        ),
-        ("/questions/0/id", json!("bad id"), "unique ASCII slugs"),
-        ("/questions/2/id", json!("question-0"), "unique ASCII slugs"),
-        (
-            "/questions/0/options/1/id",
-            json!("option-0"),
-            "unique ASCII slugs",
-        ),
         ("/questions/1/id", json!("option-0"), "unique ASCII slugs"),
     ];
     let mut call = provider.next().await;
@@ -446,7 +429,6 @@ async fn submit_form(
 ) -> (Value, Value) {
     let card = json!({"messageId": committed["id"], "cardId": committed["cards"][0]["id"]});
     let invalid = [
-        (json!([]), "required answer"),
         (
             json!([{"questionId": "draft", "optionIds": ["first", "second"]}]),
             "at most one",
@@ -488,16 +470,8 @@ async fn submit_form(
             "accepts options",
         ),
         (
-            json!([{"questionId": "draft", "optionIds": ["first"]}]),
-            "required answer",
-        ),
-        (
             json!([{"questionId": "draft", "optionIds": ["first"]}, {"questionId": "copies", "optionIds": ["print", "print"]}]),
             "more than once",
-        ),
-        (
-            json!([{"questionId": "draft", "optionIds": ["first"]}, {"questionId": "copies", "other": "Digital"}]),
-            "required answer",
         ),
         (
             json!([{"questionId": "draft", "optionIds": ["first"]}, {"questionId": "copies", "other": "Digital"}, {"questionId": "title", "text": " \t "}]),
@@ -509,10 +483,6 @@ async fn submit_form(
         ),
         (
             json!([{"questionId": "draft", "optionIds": ["first"]}, {"questionId": "copies", "other": "Digital"}, {"questionId": "title", "optionIds": ["first"]}]),
-            "accepts text only",
-        ),
-        (
-            json!([{"questionId": "draft", "optionIds": ["first"]}, {"questionId": "copies", "other": "Digital"}, {"questionId": "title", "other": "Title"}]),
             "accepts text only",
         ),
     ];

@@ -320,6 +320,18 @@ pub(crate) struct CardResponse {
     pub(crate) bot_authored: BotAuthored,
 }
 
+impl CardResponse {
+    pub(crate) fn is_text_only(&self) -> bool {
+        !self.entered_values.is_empty()
+            && match &self.selection {
+                Selection::Single(_) => false,
+                Selection::Form(answers) => {
+                    answers.iter().all(|answer| answer.option_ids.is_empty())
+                }
+            }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged, rename_all_fields = "camelCase")]
 pub(crate) enum BotAuthored {

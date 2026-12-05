@@ -413,6 +413,57 @@ async fn mcp_automatic_review_uses_the_scope_of_the_current_request() {
     assert_eq!(approval(&mut events).await["status"], "denied");
     chat_reply(provider.next().await, &mut reply, "Only bolts were updated.").await;
     assert_eq!(server.calls(), 1);
+
+    let mut reply = send_text(&daemon, id, SETTINGS_TOKEN, "Ask me about inventory.").await;
+    tool(
+        provider.next().await,
+        1,
+        "ask_question",
+        json!({"questions": [
+            {"id": "actions", "prompt": "Which actions?", "kind": "multiple", "options": [
+                {"id": "update-washers", "label": "Update washers"}
+            ]},
+            {"id": "notes", "prompt": "Any notes?", "kind": "text", "required": false}
+        ]}),
+    )
+    .await;
+    provider.next().await.finish().await;
+    let committed = reply.until("committed").await;
+    let response = client
+        .post(format!("{}/bots/{id}/card-responses", daemon.url))
+        .bearer_auth(SETTINGS_TOKEN)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+        .json(&json!({
+            "requestId": uuid::Uuid::new_v4(),
+            "card": {"messageId": committed["id"], "cardId": committed["cards"][0]["id"]},
+            "answers": [
+                {"questionId": "actions", "optionIds": ["update-washers"]},
+                {"questionId": "notes", "text": "ok"}
+            ]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    tool(
+        provider.next().await,
+        1,
+        "mcp_call",
+        args(&registered, "change_item", "washers"),
+    )
+    .await;
+    let reviewed = review(&mut provider, REQUEST_AUTHORIZED).await;
+    assert_eq!(
+        reviewed["request"]["enteredValues"],
+        json!({"notes": {"text": "ok"}})
+    );
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["status"], "pending", "{pending}");
+    assert_eq!(
+        pending["reason"],
+        "This operation goes beyond the current request."
+    );
+    assert_eq!(server.calls(), 1);
     daemon.stop().await;
 }
 

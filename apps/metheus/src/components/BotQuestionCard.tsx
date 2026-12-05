@@ -103,7 +103,7 @@ function QuestionForm({ questions, disabled, skipped, noticeId, retry, respond }
     const answer: QuestionAnswer | undefined = answered ? {
       questionId: question.id, ...(optionIds?.length && { optionIds }), ...(other && { other }), ...(text && { text }),
     } : undefined;
-    const valid = (!question.required || answered) && !isTooLong(value.other) && !isTooLong(value.text);
+    const valid = (!question.required || answered) && !isTooLong(other) && !isTooLong(text);
     return { question, value, answer, valid };
   });
   const canSubmit = !disabled && prompts.every(prompt => prompt.valid);
@@ -138,7 +138,7 @@ function QuestionField({ question, value, disabled, onChange }: {
 }) {
   const id = useId();
   const inputValue = question.kind === "text" ? value.text : value.other;
-  const tooLong = isTooLong(inputValue);
+  const tooLong = isTooLong(trimAnswer(inputValue));
   const textInput = <Field data-invalid={tooLong || undefined} data-disabled={disabled || undefined}>
     <FieldLabel htmlFor={`${id}-answer`} className={question.kind === "text" ? "sr-only" : undefined}>
       {question.kind === "text" ? question.prompt : "Other"}
@@ -146,6 +146,9 @@ function QuestionField({ question, value, disabled, onChange }: {
     <Input id={`${id}-answer`} value={inputValue ?? ""} disabled={disabled}
       autoComplete="off" aria-invalid={tooLong || undefined}
       aria-describedby={tooLong ? `${id}-limit` : undefined}
+      onKeyDown={event => {
+        if (event.key === "Enter" && !event.nativeEvent.isComposing) event.preventDefault();
+      }}
       onInput={event => {
         const entered = event.currentTarget.value;
         if (question.kind === "text") onChange({ text: entered });
