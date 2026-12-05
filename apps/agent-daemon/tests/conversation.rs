@@ -202,6 +202,18 @@ impl Daemon {
     }
 
     async fn read(&self, client: &Client, bot: &str) -> Value {
+        let snapshot = self.snapshot(client, bot).await;
+        let messages: Vec<_> = snapshot["items"]
+            .as_array()
+            .expect("Conversation Snapshot items")
+            .iter()
+            .filter(|item| item["kind"] == "message")
+            .map(|item| &item["message"])
+            .collect();
+        json!({"bot": snapshot["bot"], "messages": messages})
+    }
+
+    async fn snapshot(&self, client: &Client, bot: &str) -> Value {
         client
             .get(format!("{}/bots/{bot}", self.url))
             .bearer_auth(SETTINGS_TOKEN)
@@ -972,8 +984,8 @@ async fn a_bot_streams_replies_and_keeps_one_conversation_across_restart() {
     let id = bot_id(&bot);
     assert_eq!(bot["name"], "Lumen");
     assert_eq!(
-        daemon.read(&client, id).await,
-        json!({ "bot": bot, "messages": [] })
+        daemon.snapshot(&client, id).await,
+        json!({ "bot": bot, "items": [], "hasEarlier": false, "unsettled": [], "work": [], "cursor": "0" })
     );
 
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Remember amber.").await);
@@ -1424,6 +1436,14 @@ fn settings_command(db: &Path, provider: &Provider) -> Command {
     command
 }
 
+fn legacy_conversation_database(db: &Path) -> rusqlite::Connection {
+    let legacy = rusqlite::Connection::open(db).unwrap();
+    legacy
+        .execute_batch("DROP TABLE tool_retry_inputs; DROP TABLE conversation_timeline;")
+        .unwrap();
+    legacy
+}
+
 async fn settings_json(response: Response, status: StatusCode) -> Value {
     assert_eq!(response.status(), status);
     assert_eq!(response.headers()["cache-control"], "no-store");
@@ -1683,7 +1703,7 @@ async fn settings_preserve_existing_conversations_and_roll_back_storage_failure(
     let bot = uuid::Uuid::new_v4();
     let id = bot.to_string();
     {
-        let legacy = rusqlite::Connection::open(&db).unwrap();
+        let legacy = legacy_conversation_database(&db);
         legacy
             .execute(
                 "INSERT INTO bots (id, name) VALUES (?1, 'Legacy Bot')",

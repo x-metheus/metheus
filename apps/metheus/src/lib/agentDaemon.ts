@@ -46,7 +46,22 @@ export interface AgentMessage {
   cards?: ReplyCard[];
   cardResponse?: CardResponse;
 }
-export interface AgentConversation { bot: AgentBot; messages: AgentMessage[] }
+export type QuestionOutcome = "pending" | "skipped" | CardResponse;
+export interface BotQuestionState { cardId: string; outcome: QuestionOutcome }
+export type ConversationItem = { position: string; settled: boolean } & (
+  | { kind: "message"; message: AgentMessage; work?: AgentWork; questions?: BotQuestionState[] }
+  | { kind: "approval"; approval: BotApproval }
+  | { kind: "credential_request"; credentialRequest: CredentialRequest }
+  | { kind: "tool"; tool: ToolProgress }
+);
+export interface ConversationSnapshot {
+  bot: AgentBot;
+  items: ConversationItem[];
+  hasEarlier: boolean;
+  unsettled: ConversationItem[];
+  work: AgentWork[];
+  cursor: string;
+}
 export type ScheduleRecurrence =
   | { kind: "daily"; time: string }
   | { kind: "weekdays"; days: number[]; time: string }
@@ -251,7 +266,7 @@ const vaultCredentialPath = (handle: string) => `${vaultPath}/${encodeURICompone
 export const agentDaemon = {
   bots: (signal?: AbortSignal) => json<AgentBot[]>("/bots", signal ? { signal } : {}),
   create: (name: string) => json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name }) }),
-  conversation: (id: string, signal?: AbortSignal) => json<AgentConversation>(botPath(id), signal ? { signal } : {}),
+  conversation: (id: string, signal?: AbortSignal) => json<ConversationSnapshot>(botPath(id), signal ? { signal } : {}),
   updateBot: (id: string, update: BotUpdate) =>
     json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify(update) }),
   async remove(id: string) { await request(botPath(id), { method: "DELETE" }); },
@@ -411,7 +426,6 @@ export async function followConversation(
   received: (frame: ConversationFrame) => void,
 ): Promise<void> {
   const baseUrl = getShell().service.baseUrl();
-  await probeDaemonProtocol(baseUrl, { signal });
   const response = await request(`${botPath(botId)}/events`, {
     headers: { "Last-Event-ID": cursor }, signal,
   }, baseUrl);

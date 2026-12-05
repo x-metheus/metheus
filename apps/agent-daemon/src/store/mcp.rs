@@ -159,15 +159,15 @@ fn retry_required(
     excluding: Option<Uuid>,
 ) -> Result<bool> {
     let mut query = db.prepare_cached(
-        "SELECT input FROM tool_retry_inputs
+        "SELECT input FROM tool_retry_inputs JOIN conversation_timeline t USING (position)
          WHERE json_extract(input, '$.destination.Mcp.connection') = ?1
            AND json_extract(input, '$.destination.Mcp.connection_revision') BETWEEN ?4 AND ?2
-           AND (?3 IS NULL OR id != ?3)",
+           AND (?3 IS NULL OR t.item_id != ?3)",
     )?;
     let mut rows = query.query(params![
         binding.connection.to_string(),
         binding.connection_revision,
-        excluding.as_ref().map(Uuid::as_bytes),
+        excluding.map(|call| call.to_string()),
         retry_scope_start,
     ])?;
     while let Some(row) = rows.next()? {
@@ -227,7 +227,9 @@ impl Store {
                 subagent: false,
                 credential_recovery: false,
             };
-            super::events::append(&db.connection, bot, "tool", serde_json::to_string(&event)?)?;
+            let tx = db.connection.transaction()?;
+            tools::append_progress(&tx, bot, &event)?;
+            tx.commit()?;
             Ok(())
         })
         .await?;
@@ -671,11 +673,7 @@ impl Store {
                         .may_change_external_state
                         .then_some(tools::RetryInput::Tool(input));
                     tools::append_running(&tx, bot, &event, input.as_ref())?;
-                } else if !tx.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM running_tools WHERE id = ?1 AND bot_id = ?2)",
-                    params![event.id.as_bytes(), bot.as_bytes()],
-                    |row| row.get::<_, bool>(0),
-                )? {
+                } else if tools::running_attempt(&tx, bot, event.id)?.is_none() {
                     return Ok(Dispatch::Stale);
                 }
                 tx.commit()?;

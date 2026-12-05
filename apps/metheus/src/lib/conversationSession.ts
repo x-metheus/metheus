@@ -9,21 +9,23 @@ import {
   DaemonError,
   followConversation,
   type AgentBot,
-  type AgentConversation,
   type AgentMessage,
   type AgentWork,
   type ApprovalDecision,
   type BotApproval,
   type BotQuestion,
-  type CardResponse,
+  type BotQuestionState,
   type CardResponseRequest,
   type CardSelection,
   type ConversationFrame,
+  type ConversationSnapshot,
+  type QuestionOutcome,
   type SharedMessage,
   type ToolProgress,
 } from "./agentDaemon.ts";
 import { upsertCredentialRequest, type CredentialRequest } from "./credentialRequests.ts";
-import { ProtocolMismatch } from "./daemonProtocol.ts";
+import { probeDaemonProtocol, ProtocolMismatch } from "./daemonProtocol.ts";
+import { getShell } from "./shell.ts";
 
 export type ConversationConnection = "connecting" | "connected" | "offline";
 export type TraceStatus = "running" | "error" | "pending" | undefined;
@@ -31,7 +33,7 @@ export type TraceStatus = "running" | "error" | "pending" | undefined;
 export interface ConversationQuestion {
   card: BotQuestion;
   messageId: number;
-  outcome: "pending" | "skipped" | CardResponse;
+  outcome: QuestionOutcome;
 }
 
 const uncertainCardResponse = "Could not confirm the answer. Retry the same choice or check the Conversation.";
@@ -39,15 +41,20 @@ const uncertainCardResponse = "Could not confirm the answer. Retry the same choi
 type ConversationTimelinePart =
   | { kind: "message"; message: AgentMessage; questions?: ConversationQuestion[] }
   | { kind: "response-work"; work: AgentWork }
-  | { kind: "tools"; tools: ToolProgress[] };
+  | { kind: "tools"; tools: ToolProgress[] }
+  | { kind: "approval"; approval: BotApproval }
+  | { kind: "credential_request"; request: CredentialRequest };
+
+type ItemPlacement = { source: "snapshot" | "live"; position: bigint; outsidePage?: true };
 
 export interface ConversationFeed {
   cursor: string;
   bot?: AgentBot;
   messages: Map<number, AgentMessage>;
-  messagePositions: Map<number, bigint>;
+  placements: Map<number | string, ItemPlacement>;
+  questionOutcomes: Map<number, BotQuestionState[]>;
   work: Map<number, AgentWork>;
-  tools: Map<string, { position: bigint; tool: ToolProgress }>;
+  tools: Map<string, ToolProgress>;
   approvals: Map<string, BotApproval>;
   credentialRequests: Map<string, CredentialRequest>;
   delta: string;
@@ -62,7 +69,8 @@ export interface ConversationFeed {
 }
 
 export interface ConversationTransport {
-  conversation: (botId: string, signal?: AbortSignal) => Promise<AgentConversation>;
+  verifyConnection?: (signal: AbortSignal) => Promise<true>;
+  conversation: (botId: string, signal?: AbortSignal) => Promise<ConversationSnapshot>;
   follow: (
     botId: string,
     cursor: string,
@@ -85,7 +93,8 @@ export function createConversationFeed(): ConversationFeed {
   return {
     cursor: "0",
     messages: new Map(),
-    messagePositions: new Map(),
+    placements: new Map(),
+    questionOutcomes: new Map(),
     work: new Map(),
     tools: new Map(),
     approvals: new Map(),
@@ -125,7 +134,8 @@ function reconcileCardSubmission(feed: ConversationFeed, message: AgentMessage):
 export function receiveSharedMessage(feeds: Map<string, ConversationFeed>, { botId, message }: SharedMessage): void {
   const feed = conversationFeed(feeds, botId);
   if (feed.messages.has(message.id)) return;
-  feed.messages.set(message.id, message);
+  // An open Conversation gets its ordered items from its snapshot and Bot stream.
+  if (!feed.bot) feed.messages.set(message.id, message);
   reconcileCardSubmission(feed, message);
   notifyConversationFeed(feed);
 }
@@ -142,39 +152,25 @@ export interface FrameEffect {
   changed: boolean;
 }
 
-export function applyConversationFrame(feed: ConversationFeed, frame: ConversationFrame): FrameEffect {
-  feed.cursor = frame.id;
+function placeLiveItem(feed: ConversationFeed, key: string | number, eventId: string): void {
+  if (!feed.placements.has(key)) feed.placements.set(key, { source: "live", position: BigInt(eventId) });
+}
+
+function applyTransientFrame(feed: ConversationFeed, frame: ConversationFrame): boolean {
   switch (frame.event) {
-    case "work": {
-      const work = frame.data as AgentWork;
-      if (!feed.messagePositions.has(work.messageId)) {
-        feed.messagePositions.set(work.messageId, BigInt(frame.id));
-      }
-      feed.work.set(work.messageId, work);
-      if (work.status === "interrupted") feed.delta = "";
-      return { needsRefresh: work.status === "queued", changed: true };
-    }
     case "delta":
       if (typeof frame.data === "string") feed.delta += frame.data;
       feed.error = "";
-      return { needsRefresh: false, changed: true };
-    case "message": {
-      const message = frame.data as AgentMessage;
-      if (!feed.messagePositions.has(message.id)) feed.messagePositions.set(message.id, BigInt(frame.id));
-      if (!feed.messages.has(message.id)) feed.messages.set(message.id, message);
-      reconcileCardSubmission(feed, message);
-      return { needsRefresh: false, changed: true };
-    }
-    case "committed": {
-      const reply = frame.data as AgentMessage;
-      feed.messagePositions.set(reply.id, BigInt(frame.id));
-      if (!feed.messages.has(reply.id)) feed.messages.set(reply.id, reply);
-      if (!reply.background) {
-        feed.delta = "";
-        feed.error = "";
-      }
-      return { needsRefresh: true, changed: true };
-    }
+      return true;
+    case "committed":
+      if ((frame.data as AgentMessage).background) return false;
+      feed.delta = "";
+      feed.error = "";
+      return true;
+    case "work":
+      if ((frame.data as AgentWork).status !== "interrupted") return false;
+      feed.delta = "";
+      return true;
     case "error":
       feed.delta = "";
       feed.error =
@@ -184,81 +180,161 @@ export function applyConversationFrame(feed: ConversationFeed, frame: Conversati
         typeof frame.data.message === "string"
           ? frame.data.message
           : "The Agent could not complete the reply.";
-      return { needsRefresh: false, changed: true };
+      return true;
+    default:
+      return false;
+  }
+}
+
+function applyItemFrame(feed: ConversationFeed, frame: ConversationFrame): FrameEffect {
+  switch (frame.event) {
+    case "work": {
+      const work = frame.data as AgentWork;
+      placeLiveItem(feed, work.messageId, frame.id);
+      feed.work.set(work.messageId, work);
+      return { needsRefresh: work.status === "queued", changed: true };
+    }
+    case "message":
+    case "committed": {
+      const message = frame.data as AgentMessage;
+      placeLiveItem(feed, message.id, frame.id);
+      feed.messages.set(message.id, message);
+      reconcileCardSubmission(feed, message);
+      return { needsRefresh: frame.event === "committed", changed: true };
+    }
     case "tool": {
       const tool = frame.data as ToolProgress;
-      const position = feed.tools.get(tool.id)?.position ?? BigInt(frame.id);
-      feed.tools.set(tool.id, { position, tool });
+      placeLiveItem(feed, tool.id, frame.id);
+      feed.tools.set(tool.id, tool);
       return { needsRefresh: false, changed: true };
     }
     case "approval": {
       const approval = frame.data as BotApproval;
+      placeLiveItem(feed, approval.id, frame.id);
       feed.approvals.set(approval.id, approval);
       return { needsRefresh: false, changed: true };
     }
-    case "credential_request":
-      return { needsRefresh: false, changed: upsertCredentialRequest(feed.credentialRequests, frame.data as CredentialRequest) };
+    case "credential_request": {
+      const request = frame.data as CredentialRequest;
+      const placed = !feed.placements.has(request.id);
+      placeLiveItem(feed, request.id, frame.id);
+      const updated = upsertCredentialRequest(feed.credentialRequests, request);
+      return { needsRefresh: false, changed: placed || updated };
+    }
     default:
       return { needsRefresh: false, changed: false };
   }
 }
 
-export function reconcileConversationSnapshot(feed: ConversationFeed, snapshot: AgentConversation): void {
+export function applyConversationFrame(feed: ConversationFeed, frame: ConversationFrame): FrameEffect {
+  feed.cursor = frame.id;
+  const effect = applyItemFrame(feed, frame);
+  return { ...effect, changed: applyTransientFrame(feed, frame) || effect.changed };
+}
+
+export function reconcileConversationSnapshot(feed: ConversationFeed, snapshot: ConversationSnapshot): void {
   feed.bot = snapshot.bot;
-  for (const message of snapshot.messages) {
-    feed.messages.set(message.id, message);
-    reconcileCardSubmission(feed, message);
+  feed.cursor = snapshot.cursor;
+  feed.messages.clear();
+  feed.placements.clear();
+  feed.questionOutcomes.clear();
+  feed.work.clear();
+  feed.tools.clear();
+  feed.approvals.clear();
+  for (const work of snapshot.work) feed.work.set(work.messageId, work);
+  function place(item: ConversationSnapshot["items"][number], placement: ItemPlacement) {
+    switch (item.kind) {
+      case "message":
+        feed.placements.set(item.message.id, placement);
+        feed.messages.set(item.message.id, item.message);
+        if (item.work) feed.work.set(item.message.id, item.work);
+        if (item.questions) feed.questionOutcomes.set(item.message.id, item.questions);
+        reconcileCardSubmission(feed, item.message);
+        break;
+      case "tool":
+        feed.placements.set(item.tool.id, placement);
+        feed.tools.set(item.tool.id, item.tool);
+        break;
+      case "approval":
+        feed.placements.set(item.approval.id, placement);
+        feed.approvals.set(item.approval.id, item.approval);
+        break;
+      case "credential_request":
+        feed.placements.set(item.credentialRequest.id, placement);
+        upsertCredentialRequest(feed.credentialRequests, item.credentialRequest);
+        break;
+    }
   }
+  for (const item of snapshot.items) place(item, { source: "snapshot", position: BigInt(item.position) });
+  for (const item of snapshot.unsettled) place(item, { source: "snapshot", position: BigInt(item.position), outsidePage: true });
 }
 
 export function selectOrderedMessages(feed: ConversationFeed): AgentMessage[] {
   return [...feed.messages.values()].sort((a, b) => a.id - b.id);
 }
 
-export function selectConversationTimeline(feed: ConversationFeed): ConversationTimelinePart[] {
-  const records = [...feed.tools.values()];
-  const tools = records.filter(({ tool }, index) => tool.retry || tool.status === "running" || index >= records.length - 5);
-  const timeline: ConversationTimelinePart[] = [];
-  const pendingQuestions: ConversationQuestion[] = [];
-  let toolIndex = 0;
+export function selectConversationTimeline(feed: ConversationFeed, area: "page" | "pending" = "page"): ConversationTimelinePart[] {
+  if (!feed.placements.size) return [];
+  const entries: { placement: ItemPlacement; part: ConversationTimelinePart }[] = [];
+  function add(key: string | number, part: ConversationTimelinePart, pending: boolean) {
+    const placement = feed.placements.get(key);
+    if (!placement) return;
+    if (area === "page" ? !placement.outsidePage : placement.outsidePage && pending) {
+      entries.push({ placement, part });
+    }
+  }
 
-  // Message IDs and Conversation event IDs are separate sequences. Snapshots can
-  // supply messages before replay supplies their corresponding event positions.
-  for (const message of selectOrderedMessages(feed)) {
-    const position = feed.messagePositions.get(message.id);
-    const precedingTools: ToolProgress[] = [];
-    let nextTool = tools[toolIndex];
-    while (position !== undefined && nextTool && nextTool.position < position) {
-      precedingTools.push(nextTool.tool);
-      nextTool = tools[++toolIndex];
+  const messages = selectOrderedMessages(feed);
+  const nextUser = messages.filter(message => message.role === "user");
+  let userIndex = 0;
+  for (const message of messages) {
+    const work = feed.work.get(message.id);
+    const pendingWork = work !== undefined && work.status !== "completed" && work.status !== "failed";
+    if (message.cardResponse) {
+      if (work && work.status !== "running" && work.status !== "completed") add(message.id, { kind: "response-work", work }, pendingWork);
+      continue;
     }
-    if (precedingTools.length) timeline.push({ kind: "tools", tools: precedingTools });
-    if (message.role === "user") {
-      const response = message.cardResponse;
-      for (const question of pendingQuestions) {
-        question.outcome = response?.card.messageId === question.messageId && response.card.cardId === question.card.id
-          ? response : "skipped";
-      }
-      pendingQuestions.length = 0;
-      if (response) {
-        const work = feed.work.get(message.id);
-        if (work && work.status !== "running" && work.status !== "completed") timeline.push({ kind: "response-work", work });
-        continue;
-      }
-    }
+    while (nextUser[userIndex] && nextUser[userIndex]!.id <= message.id) userIndex++;
+    const following = nextUser[userIndex];
+    const saved = feed.questionOutcomes.get(message.id);
     const questions = message.cards?.filter(card => card.kind === "question")
-      .map((card): ConversationQuestion => ({ card, messageId: message.id, outcome: "pending" }));
-    if (questions?.length) {
-      pendingQuestions.push(...questions);
-      timeline.push({ kind: "message", message, questions });
-    } else {
-      timeline.push({ kind: "message", message });
-    }
+      .map((card): ConversationQuestion => {
+        let outcome = saved?.find(question => question.cardId === card.id)?.outcome ?? "pending";
+        if (outcome === "pending" && following) {
+          const response = following.cardResponse;
+          outcome = response?.card.messageId === message.id && response.card.cardId === card.id ? response : "skipped";
+        }
+        return { card, messageId: message.id, outcome };
+      });
+    add(message.id, questions?.length ? { kind: "message", message, questions } : { kind: "message", message },
+      pendingWork || Boolean(questions?.some(question => question.outcome === "pending")));
   }
-  if (toolIndex < tools.length) {
-    timeline.push({ kind: "tools", tools: tools.slice(toolIndex).map(({ tool }) => tool) });
+  for (const approval of feed.approvals.values()) {
+    add(approval.id, { kind: "approval", approval }, approval.status === "pending");
   }
-  return timeline;
+  for (const request of feed.credentialRequests.values()) {
+    add(request.id, { kind: "credential_request", request }, request.status === "pending");
+  }
+  const retried = new Set([...feed.tools.values()].map(tool => tool.retryOf));
+  for (const tool of feed.tools.values()) {
+    const visible = { ...tool };
+    if (retried.has(tool.id)) delete visible.retry;
+    add(tool.id, { kind: "tools", tools: [visible] }, tool.status === "running");
+  }
+
+  // Timeline positions and legacy event IDs belong to different sequences.
+  // Only the items created after the snapshot use event IDs for ordering.
+  entries.sort(({ placement: a }, { placement: b }) => {
+    if (a.source !== b.source) return a.source === "snapshot" ? -1 : 1;
+    return a.position < b.position ? -1 : a.position > b.position ? 1 : 0;
+  });
+  const parts: ConversationTimelinePart[] = [];
+  for (const { part } of entries) {
+    const previous = parts.at(-1);
+    if (part.kind === "tools" && previous?.kind === "tools") previous.tools.push(...part.tools);
+    else parts.push(part);
+  }
+  return parts;
 }
 
 export async function submitCardResponse(
@@ -326,6 +402,7 @@ export function appendDraftAttachments(
 
 function createDaemonConversationTransport(): ConversationTransport {
   return {
+    verifyConnection: signal => probeDaemonProtocol(getShell().service.baseUrl(), { signal }),
     conversation: (botId, signal) => agentDaemon.conversation(botId, signal),
     follow: followConversation,
     send: (botId, text, selected) => agentDaemon.send(botId, text, selected),
@@ -367,47 +444,67 @@ export function useConversationSession(
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    let refreshing = false;
-    let refreshAgain = false;
+    let snapshotCursor = 0n;
+    let refreshing: ConversationFrame[] | undefined;
+
+    function useSnapshot(result: ConversationSnapshot) {
+      reconcileConversationSnapshot(feed, result);
+      snapshotCursor = BigInt(result.cursor);
+    }
 
     async function refresh() {
-      refreshAgain = true;
       if (refreshing) return;
-      refreshing = true;
+      const frames: ConversationFrame[] = [];
+      refreshing = frames;
       try {
-        while (refreshAgain && !signal.aborted) {
-          refreshAgain = false;
-          const result = await activeTransport.conversation(botId, signal);
-          if (signal.aborted) break;
-          reconcileConversationSnapshot(feed, result);
-          notify();
+        const result = await activeTransport.conversation(botId, signal);
+        if (signal.aborted || refreshing !== frames) return;
+        useSnapshot(result);
+        let refreshAgain = false;
+        for (const frame of frames) {
+          if (BigInt(frame.id) <= snapshotCursor) continue;
+          feed.cursor = frame.id;
+          refreshAgain = applyItemFrame(feed, frame).needsRefresh || refreshAgain;
         }
+        notify();
+        refreshing = undefined;
+        if (refreshAgain) void refresh();
       } catch (error) {
-        if (!signal.aborted && error instanceof DaemonError && error.status === 404) {
-          onMissing(botId);
-        }
+        if (!signal.aborted && error instanceof DaemonError && error.status === 404) onMissing(botId);
       } finally {
-        refreshing = false;
+        if (refreshing === frames) refreshing = undefined;
       }
     }
 
     async function connect() {
       while (!signal.aborted) {
         try {
+          await activeTransport.verifyConnection?.(signal);
+          if (signal.aborted) return;
+          const result = await activeTransport.conversation(botId, signal);
+          if (signal.aborted) return;
+          useSnapshot(result);
+          feed.delta = "";
+          feed.error = "";
+          notify();
           await activeTransport.follow(
             botId,
-            feed.cursor,
+            result.cursor,
             signal,
             () => {
               if (signal.aborted) return;
               setConnection("connected");
               onScheduledTasksChanged?.(botId);
-              void refresh();
             },
             frame => {
               if (signal.aborted) return;
               if (frame.event === "scheduled_tasks") onScheduledTasksChanged?.(botId);
+              if (BigInt(frame.id) <= snapshotCursor) {
+                if (applyTransientFrame(feed, frame)) notify();
+                return;
+              }
               const effect = applyConversationFrame(feed, frame);
+              if (effect.changed && frame.event !== "delta" && frame.event !== "error") refreshing?.push(frame);
               if (effect.needsRefresh) void refresh();
               if (effect.changed) notify();
             },
@@ -421,6 +518,7 @@ export function useConversationSession(
           }
         }
         if (signal.aborted) return;
+        refreshing = undefined;
         setConnection("offline");
         const { promise, resolve } = Promise.withResolvers<void>();
         const timer = setTimeout(resolve, reconnectDelayMs);
@@ -431,7 +529,6 @@ export function useConversationSession(
       }
     }
 
-    void refresh();
     void connect();
     return () => controller.abort();
   }, [activeTransport, botId, feed, notify, onMissing, onScheduledTasksChanged, reconnectDelayMs]);
@@ -530,8 +627,9 @@ export function useConversationSession(
     timeline: selectConversationTimeline(feed),
     work: feed.work,
     delta: feed.delta,
-    approvals: [...feed.approvals.values()],
-    credentialRequests: [...feed.credentialRequests.values()],
+    pending: selectConversationTimeline(feed, "pending"),
+    waitingForUser: [...feed.approvals.values()].some(approval => approval.status === "pending") ||
+      [...feed.credentialRequests.values()].some(request => request.status === "pending" && feed.placements.has(request.id)),
     connection,
     submitting: feed.submitting,
     cardSubmission: feed.cardSubmission,

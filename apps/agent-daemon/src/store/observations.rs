@@ -367,6 +367,7 @@ mod tests {
         let original = "Obsolete report";
         let first = store
             .run(move |db| {
+                let tx = db.connection.transaction()?;
                 let mut after = 0;
                 let mut first = 0;
                 for (source, summary) in [
@@ -374,18 +375,25 @@ mod tests {
                     ("Another report", "Another observation"),
                     ("Latest report", "Latest observation"),
                 ] {
-                    let through =
-                        crate::store::insert_message(&db.connection, bot, Role::Assistant, source)?;
-                    db.connection.execute(
-                    "INSERT INTO memory_observations (bot_id, after_id, through_id, text, active)
-                     VALUES (?1, ?2, ?3, ?4, 1)",
-                    params![bot.as_bytes().as_slice(), after, through, summary],
-                )?;
+                    let (_, through) = super::super::settle_reply(
+                        &tx,
+                        bot,
+                        &source.into(),
+                        super::super::ReplyOrigin::Chat,
+                        None,
+                    )?
+                    .expect("fixture reply has text");
+                    tx.execute(
+                        "INSERT INTO memory_observations (bot_id, after_id, through_id, text, active)
+                         VALUES (?1, ?2, ?3, ?4, 1)",
+                        params![bot.as_bytes().as_slice(), after, through, summary],
+                    )?;
                     if after == 0 {
                         first = through;
                     }
                     after = through;
                 }
+                tx.commit()?;
                 Ok(first)
             })
             .await

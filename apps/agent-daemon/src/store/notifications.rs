@@ -126,21 +126,23 @@ impl Store {
     pub(crate) async fn pending_credential_recoveries(&self) -> Result<Vec<CredentialRecovery>> {
         self.run(|db| {
             let mut select = db.connection.prepare_cached(
-                "SELECT b.id, b.name, r.id FROM tool_retry_inputs r
-                 JOIN bots b ON b.id = r.bot_id
-                 JOIN conversation_events e ON e.id = r.offer_event_id
-                 WHERE json_extract(e.data, '$.credentialRecovery') = 1
-                 ORDER BY e.id DESC",
+                "SELECT b.id, b.name, t.item_id FROM tool_retry_inputs r
+                 JOIN conversation_timeline t USING (position)
+                 JOIN bots b ON b.id = t.bot_id
+                 WHERE t.settled = 1 AND json_type(t.data, '$.retry') = 'object'
+                   AND json_extract(t.data, '$.credentialRecovery') = 1
+                 ORDER BY t.position DESC",
             )?;
-            Ok(select
-                .query_map([], |row| {
-                    Ok(CredentialRecovery {
-                        bot: Uuid::from_bytes(row.get(0)?),
-                        bot_name: row.get(1)?,
-                        tool_id: Uuid::from_bytes(row.get(2)?),
-                    })
-                })?
-                .collect::<rusqlite::Result<_>>()?)
+            let mut rows = select.query([])?;
+            let mut recoveries = Vec::new();
+            while let Some(row) = rows.next()? {
+                recoveries.push(CredentialRecovery {
+                    bot: Uuid::from_bytes(row.get(0)?),
+                    bot_name: row.get(1)?,
+                    tool_id: Uuid::parse_str(row.get_ref(2)?.as_str()?)?,
+                });
+            }
+            Ok(recoveries)
         })
         .await
     }

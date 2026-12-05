@@ -199,7 +199,7 @@ pub(crate) enum Status {
 }
 
 /// An SSE and storage record containing request and fulfillment metadata.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct Event {
     pub(crate) id: Uuid,
     pub(crate) bot: Uuid,
@@ -210,7 +210,7 @@ pub(crate) struct Event {
     pub(crate) fulfillment: Option<FulfillmentMetadata>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "persistence", rename_all = "snake_case")]
 pub(crate) enum FulfillmentMetadata {
     Vault { name: String },

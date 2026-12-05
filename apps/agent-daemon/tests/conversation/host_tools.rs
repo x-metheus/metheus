@@ -685,9 +685,6 @@ async fn tool_retry_replays_only_the_confirmed_call_after_daemon_restart() {
     let mut statuses = [first.unwrap().status(), duplicate.unwrap().status()];
     statuses.sort();
     assert_eq!(statuses, [StatusCode::ACCEPTED, StatusCode::CONFLICT]);
-    let consumed = next_tool_event(&mut events).await;
-    assert_eq!(consumed["id"], call);
-    assert!(consumed.get("retry").is_none());
     let running = next_tool_event(&mut events).await;
     assert_eq!(running["retryOf"], call);
     assert_eq!(running["status"], "running");
@@ -790,7 +787,7 @@ async fn host_tools_require_bearer_on_all_conversation_routes() {
         .await
         .unwrap();
     assert_eq!(conversation["bot"]["name"], "Fixture");
-    assert_eq!(conversation["messages"], json!([]));
+    assert_eq!(conversation["items"], json!([]));
     assert!(provider.calls.try_recv().is_err());
     daemon.stop().await;
 }

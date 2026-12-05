@@ -58,6 +58,7 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
 }
 
 fn append(db: &Connection, event: &Event) -> Result<()> {
+    super::timeline::save_credential_request(db, event)?;
     events::append(db, event.bot, EVENT, serde_json::to_string(event)?)?;
     Ok(())
 }

@@ -398,7 +398,7 @@ async fn user_memory_source_order_survives_existing_history_and_deletion() {
         .await;
     let legacy_bot = uuid::Uuid::new_v4();
     {
-        let legacy = rusqlite::Connection::open(&db).unwrap();
+        let legacy = super::legacy_conversation_database(&db);
         legacy
             .execute(
                 "INSERT INTO bots (id, name) VALUES (?1, 'Legacy Bot')",

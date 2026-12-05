@@ -11,6 +11,7 @@ mod notifications;
 mod observations;
 mod recall_index;
 pub(crate) mod scheduled_tasks;
+mod timeline;
 mod tools;
 pub(crate) mod vault;
 pub(crate) mod web_search;
@@ -21,6 +22,7 @@ pub(crate) use conversation_sync::SharedMessage;
 pub(crate) use devices::Device;
 pub(crate) use events::ConversationEvent;
 pub(crate) use notifications::LiveEvent;
+pub(crate) use timeline::ConversationSnapshot;
 pub(crate) use tools::{
     SubagentFailure, SubagentInput, SubagentRetry, ToolConfirmation, ToolDestination, ToolInput,
     ToolOffer, ToolProgress, ToolRetry, ToolStatus,
@@ -54,7 +56,7 @@ pub(crate) use observations::{HistoricalMessage, MemoryActivation, MemorySnapsho
 
 use crate::desktop_tools::DesktopSource;
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub(crate) struct Bot {
     pub(crate) id: Uuid,
     pub(crate) name: String,
@@ -63,13 +65,14 @@ pub(crate) struct Bot {
     pub(crate) allow_autonomous_task_creation: bool,
 }
 
+#[cfg(test)]
 #[derive(Serialize)]
 pub(crate) struct Conversation {
     pub(crate) bot: Bot,
     pub(crate) messages: Vec<Message>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub(crate) struct Message {
     pub(crate) id: i64,
     pub(crate) role: Role,
@@ -301,13 +304,14 @@ impl Store {
         autonomous_tasks::initialize(connection).context("initialize autonomous task settings")?;
         deletion::initialize(connection).context("initialize Conversation deletion")?;
         events::initialize(connection).context("initialize Conversation event storage")?;
+        work::initialize(connection).context("initialize Conversation work storage")?;
+        card_responses::initialize(connection).context("initialize Card Response storage")?;
+        observations::initialize(connection).context("initialize Observational Memory")?;
+        timeline::initialize(connection).context("initialize Conversation Timeline")?;
         approvals::initialize(connection).context("recover Bot approval requests")?;
         credential_requests::initialize(connection).context("recover Credential Requests")?;
         devices::initialize(connection).context("initialize device pairing storage")?;
         tools::initialize(connection).context("recover Conversation tool progress")?;
-        work::initialize(connection).context("initialize Conversation work storage")?;
-        card_responses::initialize(connection).context("initialize Card Response storage")?;
-        observations::initialize(connection).context("initialize Observational Memory")?;
         providers::initialize(connection).context("initialize provider configurations")?;
         vault::initialize(connection).context("initialize Credential Vault")?;
         web_search::initialize(connection).context("initialize Web Search settings")?;
@@ -472,9 +476,12 @@ impl Store {
         .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn conversation(&self, bot: Uuid) -> Result<Option<Conversation>> {
-        self.run(move |db| Ok(load_conversation(&db.connection, bot)?))
-            .await
+        Ok(self
+            .conversation_snapshot(bot)
+            .await?
+            .map(ConversationSnapshot::into_conversation))
     }
 
     pub(crate) async fn attachment(&self, bot: Uuid, id: Uuid) -> Result<Option<Stored>> {
@@ -542,6 +549,8 @@ impl Store {
                     attachments.push(attachment);
                 }
                 let message_id = insert_message(&transaction, bot, Role::User, &text)?;
+                timeline::close_questions(&transaction, bot)?;
+                timeline::insert_message(&transaction, bot, message_id, false)?;
                 for (position, attachment) in attachments.iter().enumerate() {
                     attachments::associate(
                         &transaction,
@@ -721,31 +730,6 @@ fn read_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
     })
 }
 
-fn load_conversation(connection: &Connection, id: Uuid) -> rusqlite::Result<Option<Conversation>> {
-    let key = id.as_bytes().as_slice();
-    let Some(bot) = connection
-        .query_row(
-            &format!("SELECT {BOT_COLUMNS} FROM bots WHERE id = ?1"),
-            [key],
-            read_bot,
-        )
-        .optional()?
-    else {
-        return Ok(None);
-    };
-    let mut statement = connection.prepare_cached(&format!(
-        "SELECT {} FROM conversation_messages m WHERE m.bot_id = ?1 ORDER BY m.id",
-        Message::COLUMNS,
-    ))?;
-    let mut messages = statement
-        .query_map([key], Message::read)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if let Some(last) = messages.last() {
-        Message::load_attachments(connection, Some(id), last.id, messages.iter_mut())?;
-    }
-    Ok(Some(Conversation { bot, messages }))
-}
-
 enum ReplyOrigin {
     Chat,
     DelegatedReport,
@@ -774,6 +758,12 @@ fn settle_reply(
         return Ok(None);
     }
     let id = insert_message(tx, bot, Role::Assistant, text)?;
+    let has_question = reply
+        .parts
+        .cards
+        .iter()
+        .any(|card| matches!(card, CardPart::Question { .. }));
+    timeline::insert_message(tx, bot, id, !has_question)?;
     for (position, attachment) in reply.parts.attachments.iter().enumerate() {
         attachments::insert(tx, attachment)?;
         attachments::associate(tx, id, position, attachment.metadata.id)?;

@@ -73,6 +73,7 @@ fn status_event(
         status,
         reason: (status == "queued" && !configured).then_some("provider_unconfigured"),
     })?;
+    super::timeline::update_work(db, source.message_id, status)?;
     events::append(db, source.bot, "work", data)?;
     Ok(())
 }

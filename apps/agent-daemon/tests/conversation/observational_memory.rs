@@ -1065,6 +1065,12 @@ fn seed_history(db: &Path, bot: &str, entries: &[(&str, Option<&str>)]) {
                 |row| row.get::<_, i64>(0),
             )
             .unwrap();
+        tx.execute(
+            "INSERT INTO conversation_timeline (bot_id, kind, message_id, settled)
+             VALUES (?1, 'message', ?2, 1)",
+            params![key, through],
+        )
+        .unwrap();
         if let Some(text) = observation {
             tx.execute(
                 "INSERT INTO memory_observations (bot_id, after_id, through_id, text, active)

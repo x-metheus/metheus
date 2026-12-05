@@ -56,13 +56,69 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
   const working = [...session.work.values()].some(work => work.status === "running");
   const readyForMessage = !composerDisabled && session.draft.trim().length > 0;
   const duties = session.bot ? session.bot.duties : bot.duties;
-  const pendingApprovals = session.approvals.filter(approval => approval.status === "pending");
-  const pastApprovals = session.approvals.filter(approval => approval.status !== "pending");
-  const waitingForUser = pendingApprovals.length > 0 || session.credentialRequests.some(request => request.status === "pending");
+  const { pending, waitingForUser } = session;
   const toolTarget = target?.messageId.startsWith("tool-")
-    ? timeline.find(part => part.kind === "tools" && part.tools.some(tool => `tool-${tool.id}` === target.messageId))
+    ? [...timeline, ...pending].find(part => part.kind === "tools" && part.tools.some(tool => `tool-${tool.id}` === target.messageId))
     : undefined;
   const toolAnchor = toolTarget?.kind === "tools" ? `tools-${toolTarget.tools[0]?.id}` : undefined;
+
+  function renderPart(part: (typeof timeline)[number]) {
+    switch (part.kind) {
+      case "tools": {
+        const id = `tools-${part.tools[0]?.id}`;
+        return <MessageScrollerItem key={id} messageId={id}>
+          <Trace aria-label="Tool activity">
+            {part.tools.map(tool => <ToolActivity key={tool.id} tool={tool}
+              disabled={connection !== "connected"} retry={() => session.retryTool(tool)} />)}
+          </Trace>
+        </MessageScrollerItem>;
+      }
+      case "approval": {
+        const { approval } = part;
+        const id = `approval-${approval.id}`;
+        return <MessageScrollerItem key={id} messageId={id}>
+          {approval.status === "pending"
+            ? <ApprovalPrompt approval={approval} disabled={connection !== "connected"} respond={session.respondApproval} />
+            : <Trace aria-label="Approval decision">
+              <TraceLine>
+                <TraceIcon>{approval.status === "allowed" ? <CheckIcon /> : <CircleAlertIcon />}</TraceIcon>
+                <TraceTitle>{`${approvalLabel[approval.status]} · ${approval.tool}`}</TraceTitle>
+                <TraceDescription>{approval.target}</TraceDescription>
+              </TraceLine>
+              <p className="wrap-break-word pl-6 text-sm whitespace-pre-wrap text-muted-foreground"><ApprovalDetails approval={approval} /></p>
+            </Trace>}
+        </MessageScrollerItem>;
+      }
+      case "credential_request": {
+        const { request } = part;
+        const id = `credential-request-${request.id}`;
+        return <MessageScrollerItem key={id} messageId={id} id={id} tabIndex={-1}>
+          <CredentialRequestCard request={request} daemon={getShell().service.baseUrl()} disabled={connection !== "connected"} />
+        </MessageScrollerItem>;
+      }
+      case "response-work": {
+        const { work } = part;
+        return <MessageScrollerItem key={work.messageId} messageId={String(work.messageId)}>
+          <WorkNotice work={work} retry={() => void session.retry(work.messageId)} />
+        </MessageScrollerItem>;
+      }
+      case "message": {
+        const { message } = part;
+        const work = session.work.get(message.id);
+        return <MessageScrollerItem key={message.id} messageId={String(message.id)}>
+          <ConversationMessage message={message} attachmentContext={{
+            botId: bot.id, connected: connection === "connected", reuseDisabled: composerDisabled, onReuse: session.attach,
+          }}>
+            {part.questions?.map(question => <BotQuestionCard key={question.card.id} question={question}
+              disabled={composerDisabled || Boolean(session.cardSubmission?.submitting)}
+              attempt={session.cardSubmission?.request} respond={session.respondToCard} />)}
+            {work && work.status !== "running" && work.status !== "completed" &&
+              <WorkNotice work={work} retry={() => void session.retry(message.id)} />}
+          </ConversationMessage>
+        </MessageScrollerItem>;
+      }
+    }
+  }
 
   return <section aria-label={`Conversation with ${bot.name}`} className="flex h-full min-h-0 flex-col">
     {connection === "offline" && <div className="mx-auto w-full max-w-3xl px-4 pt-3 sm:px-8">
@@ -70,12 +126,12 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
     </div>}
     <MessageScrollerProvider autoScroll defaultScrollPosition="end">
       <MessageScroller className="flex-1">
-        <MessageScrollerViewport aria-label="Message History" role="region" tabIndex={0}>
+        <MessageScrollerViewport aria-label="Conversation Timeline" role="region" tabIndex={0}>
           <MessageScrollerContent role="log" aria-label="Messages" className="mx-auto max-w-3xl gap-6 px-4 py-6 sm:px-8">
             {duties && <MessageScrollerItem messageId="duties">
               <Marker><MarkerIcon><BotIcon /></MarkerIcon><MarkerContent className="wrap-break-word">{duties}</MarkerContent></Marker>
             </MessageScrollerItem>}
-            {timeline.length === 0 && !delta && <MessageScrollerItem messageId="empty" className="flex flex-1 items-center">
+            {timeline.length === 0 && pending.length === 0 && !delta && <MessageScrollerItem messageId="empty" className="flex flex-1 items-center">
               {session.hasHistory ? <Empty className="border-0">
                 <EmptyHeader>
                   <EmptyMedia variant="icon"><BotIcon /></EmptyMedia>
@@ -86,48 +142,7 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
                 {connection !== "offline" && <Spinner />} {connection === "offline" ? "Waiting for a connection…" : "Loading Conversation…"}
               </p>}
             </MessageScrollerItem>}
-            {timeline.map(part => {
-              if (part.kind === "tools") {
-                const id = `tools-${part.tools[0]?.id}`;
-                return <MessageScrollerItem key={id} messageId={id}>
-                  <Trace aria-label="Tool activity">
-                    {part.tools.map(tool => <ToolActivity key={tool.id} tool={tool}
-                      disabled={connection !== "connected"} retry={() => session.retryTool(tool)} />)}
-                  </Trace>
-                </MessageScrollerItem>;
-              }
-              if (part.kind === "response-work") {
-                const { work } = part;
-                return <MessageScrollerItem key={work.messageId} messageId={String(work.messageId)}>
-                  <WorkNotice work={work} retry={() => void session.retry(work.messageId)} />
-                </MessageScrollerItem>;
-              }
-              const { message } = part;
-              const work = session.work.get(message.id);
-              return <MessageScrollerItem key={message.id} messageId={String(message.id)}>
-                <ConversationMessage message={message} attachmentContext={{
-                  botId: bot.id, connected: connection === "connected", reuseDisabled: composerDisabled, onReuse: session.attach,
-                }}>
-                  {part.questions?.map(question => <BotQuestionCard key={question.card.id} question={question}
-                    disabled={composerDisabled || Boolean(session.cardSubmission?.submitting)}
-                    attempt={session.cardSubmission?.request} respond={session.respondToCard} />)}
-                  {work && work.status !== "running" && work.status !== "completed" &&
-                    <WorkNotice work={work} retry={() => void session.retry(message.id)} />}
-                </ConversationMessage>
-              </MessageScrollerItem>;
-            })}
-            {pastApprovals.length > 0 && <MessageScrollerItem messageId="approval-history">
-              <Trace aria-label="Approval history">
-                {pastApprovals.map(approval => <div key={approval.id} className="flex min-w-0 flex-col gap-1">
-                  <TraceLine>
-                    <TraceIcon>{approval.status === "allowed" ? <CheckIcon /> : <CircleAlertIcon />}</TraceIcon>
-                    <TraceTitle>{`${approvalLabel[approval.status]} · ${approval.tool}`}</TraceTitle>
-                    <TraceDescription>{approval.target}</TraceDescription>
-                  </TraceLine>
-                  <p className="wrap-break-word pl-6 text-sm whitespace-pre-wrap text-muted-foreground"><ApprovalDetails approval={approval} /></p>
-                </div>)}
-              </Trace>
-            </MessageScrollerItem>}
+            {timeline.map(renderPart)}
             {(delta || (working && !waitingForUser)) && <MessageScrollerItem messageId="streaming-reply" className="flex flex-col gap-2">
               {delta && <ConversationMessage message={{ role: "assistant", text: delta }} />}
               {working && !waitingForUser && <Marker role="status">
@@ -135,13 +150,7 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
                 <MarkerContent>{workLabel.running}</MarkerContent>
               </Marker>}
             </MessageScrollerItem>}
-            {pendingApprovals.map(approval => <MessageScrollerItem key={approval.id} messageId={`approval-${approval.id}`}>
-              <ApprovalPrompt approval={approval} disabled={connection !== "connected"} respond={session.respondApproval} />
-            </MessageScrollerItem>)}
-            {session.credentialRequests.map(request => <MessageScrollerItem key={request.id} messageId={`credential-request-${request.id}`}
-              id={`credential-request-${request.id}`} tabIndex={-1}>
-              <CredentialRequestCard request={request} daemon={getShell().service.baseUrl()} disabled={connection !== "connected"} />
-            </MessageScrollerItem>)}
+            {pending.map(renderPart)}
           </MessageScrollerContent>
           {target && (!target.messageId.startsWith("tool-") || toolAnchor) &&
             <ConversationTarget target={target} anchorId={toolAnchor} />}

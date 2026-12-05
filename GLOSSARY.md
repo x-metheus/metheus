@@ -57,6 +57,14 @@ The continuous exchange of messages between the user and one **Bot**.
 
 The ordered record of original messages in a **Conversation**, shared by the clients paired with its **Agent Daemon**.
 
+**Conversation Timeline**
+
+The durable, ordered record of messages, approvals, **Credential Requests**, and tool activity in a **Conversation**. Each item has a stable position assigned by the **Agent Daemon**.
+
+**Conversation Snapshot**
+
+The state returned when a client opens a **Conversation**. It contains the **Bot** profile, the newest page of timeline items, any older unsettled items, active work, and a cursor for following live events.
+
 **Conversation Sync**
 
 The process by which each paired client catches up with a **Conversation**'s shared **Message History**.

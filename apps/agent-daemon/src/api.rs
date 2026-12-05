@@ -52,8 +52,9 @@ use crate::store::scheduled_tasks::{
 };
 use crate::store::work::{Report, Retry, Settlement};
 use crate::store::{
-    Admission, Bot, BotUpdate, CardRejection, CardSubmission, Conversation, History, Message,
-    MessageInput, Reply, Store, SubagentFailure, ToolConfirmation, ToolInput, ToolProgress,
+    Admission, Bot, BotUpdate, CardRejection, CardSubmission, ConversationSnapshot, History,
+    Message, MessageInput, Reply, Store, SubagentFailure, ToolConfirmation, ToolInput,
+    ToolProgress,
 };
 
 use pairing::{Access, PairedDevice, Pairing};
@@ -259,10 +260,10 @@ async fn update_bot(
 async fn read_bot(
     State(daemon): State<Daemon>,
     Path(bot): Path<Uuid>,
-) -> Result<Json<Conversation>, ApiError> {
+) -> Result<Json<ConversationSnapshot>, ApiError> {
     daemon
         .store
-        .conversation(bot)
+        .conversation_snapshot(bot)
         .await
         .map_err(store_error)?
         .map(Json)
