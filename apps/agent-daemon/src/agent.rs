@@ -13,6 +13,7 @@ mod recovery;
 mod redirect;
 pub(crate) mod reply_images;
 mod scheduled_tasks;
+mod staged_reply;
 mod subagent_retry;
 pub(crate) mod tool_progress;
 mod web_fetch;

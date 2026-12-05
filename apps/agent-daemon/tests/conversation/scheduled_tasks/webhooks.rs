@@ -2,8 +2,8 @@ use reqwest::{Response, header};
 
 use super::*;
 
-struct Webhook {
-    task: String,
+pub(super) struct Webhook {
+    pub(super) task: String,
     path: String,
     token: String,
 }
@@ -22,7 +22,16 @@ impl Webhook {
         )
         .await;
         chat_reply(call, &mut stream, "The build webhook is ready.").await;
-        let task = saved["plan"]["id"].as_str().expect("webhook task ID");
+        Self::from_plan(daemon, client, bot, &saved["plan"]).await
+    }
+
+    pub(super) async fn from_plan(
+        daemon: &Daemon,
+        client: &Client,
+        bot: &str,
+        plan: &Value,
+    ) -> Self {
+        let task = plan["id"].as_str().expect("webhook task ID");
         let setup: Value = client
             .get(format!(
                 "{}/bots/{bot}/scheduled-tasks/{task}/webhook",
@@ -53,7 +62,7 @@ impl Webhook {
             .expect("deliver a webhook")
     }
 
-    async fn accept(&self, daemon: &Daemon, client: &Client, payload: &Value) {
+    pub(super) async fn accept(&self, daemon: &Daemon, client: &Client, payload: &Value) {
         let response = self.deliver(daemon, client, payload).await;
         assert_eq!(response.status(), StatusCode::ACCEPTED);
     }
