@@ -1,0 +1,63 @@
+import { expect, test } from "bun:test";
+import type { ConversationItem } from "../src/lib/agentDaemon.ts";
+import { TimelineCache } from "../src/lib/timelineCache.ts";
+import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
+
+const key = { daemon: "https://daemon.example", bot: "bot" };
+
+function message(position: number, settled = true): ConversationItem {
+  return { kind: "message", position: String(position), settled, message: { id: position, role: "user", text: String(position) } };
+}
+
+test("overlapping and touching Timeline pages merge when the gap is filled", async () => {
+  const cache = new TimelineCache(memoryTimelineCacheStore());
+  const timeline = cache.forBot(key);
+  const first = message(2);
+  const middle = message(8);
+  const latest = message(15);
+  await timeline.savePage("5", { items: [first], hasEarlier: false });
+  await timeline.saveSnapshot({ items: [latest], unsettled: [], hasEarlier: true });
+  expect(await timeline.readBefore("15", 30)).toBeUndefined();
+
+  await timeline.savePage("15", { items: [middle], hasEarlier: true });
+  await timeline.savePage("8", { items: [first], hasEarlier: false });
+  expect(await timeline.readBefore("16", 30)).toEqual({ items: [first, middle, latest], hasEarlier: false });
+});
+
+test("live items extend coverage through skipped positions and leave a hole for unsettled items", async () => {
+  const timeline = new TimelineCache(memoryTimelineCacheStore()).forBot(key);
+  const first = message(5);
+  const pending = message(9, false);
+  const final = message(15);
+  await timeline.saveSnapshot({ items: [first], unsettled: [], hasEarlier: false });
+  await timeline.saveLive("5", pending);
+  await timeline.saveLive("9", final);
+
+  expect(await timeline.readBefore("16", 30)).toEqual({ items: [final], hasEarlier: true });
+  expect(await timeline.readBefore("10", 30)).toBeUndefined();
+  expect(await timeline.readBefore("9", 30)).toEqual({ items: [first], hasEarlier: false });
+
+  const settled = message(9);
+  await timeline.saveLive("15", settled);
+  expect(await timeline.readBefore("16", 30)).toEqual({ items: [first, settled, final], hasEarlier: false });
+});
+
+test("cleanup removes the newest expired item and all earlier items from coverage", async () => {
+  const week = 7 * 24 * 60 * 60 * 1000;
+  let now = 0;
+  const cache = new TimelineCache(memoryTimelineCacheStore(), () => now);
+  const timeline = cache.forBot(key);
+  const expired = message(7);
+  await timeline.saveSnapshot({ items: [expired], unsettled: [], hasEarlier: true });
+  now = week;
+  const first = message(2);
+  const recent = message(9);
+  await timeline.saveSnapshot({ items: [first, expired, recent], unsettled: [], hasEarlier: false });
+  await cache.cleanup(key.daemon);
+  expect(await timeline.readBefore("10", 30)).toEqual({ items: [first, expired, recent], hasEarlier: false });
+
+  now += 1;
+  await cache.cleanup(key.daemon);
+  expect(await timeline.readBefore("10", 30)).toEqual({ items: [recent], hasEarlier: true });
+  expect(await timeline.readBefore("8", 30)).toBeUndefined();
+});

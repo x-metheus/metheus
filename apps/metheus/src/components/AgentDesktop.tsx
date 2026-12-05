@@ -19,7 +19,9 @@ import type { CredentialRequest } from "../lib/credentialRequests.ts";
 import {
   clearProtocolMismatch, probeDaemonProtocol, ProtocolMismatch, protocolMismatch, subscribeProtocolMismatch,
 } from "../lib/daemonProtocol.ts";
+import { desktopTimelineCache } from "../lib/indexedTimelineCache.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
+import { connectionState, disconnectService } from "../lib/pairing.ts";
 import { getShell, type LocalAgentDaemon } from "../lib/shell.ts";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
@@ -48,6 +50,14 @@ export function AgentDesktop({ daemon, paired, baseUrl, pairingError }: {
     retry: (attempt, error) => attempt === 0 && !(error instanceof ProtocolMismatch),
   });
   const workspaceAvailable = paired && !mismatch && (daemon.paired ? local.attached : compatibility.data === true);
+  useEffect(() => {
+    if (!paired) return;
+    const cleanup = () => { void desktopTimelineCache.cleanup(baseUrl); };
+    cleanup();
+    const timer = setInterval(cleanup, 60 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [baseUrl, paired]);
+
   useEffect(() => {
     void getShell().setDesktopToolsEnabled(workspaceAvailable).catch(() => {
       console.warn("Could not update desktop tool availability.");
@@ -114,7 +124,7 @@ function DisconnectService() {
   async function disconnect() {
     setBusy(true);
     setError("");
-    try { await getShell().service.clear(false); }
+    try { await disconnectService(); }
     catch (cause) {
       setError(typeof cause === "string" ? cause : "Could not disconnect from the Agent Daemon.");
       setBusy(false);
@@ -164,7 +174,20 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: stri
   const [credentialFailures, setCredentialFailures] = useState<CredentialRecovery[]>([]);
   const credentialFailure = credentialFailures[0];
   const bot = bots.data?.find(candidate => candidate.id === selected) ?? bots.data?.[0];
+  const botId = bot?.id;
   const feed = bot && conversationFeed(feeds, bot.id);
+  const cache = useMemo(() => {
+    if (!botId || !feed) return;
+    return desktopTimelineCache.forBot({ daemon: baseUrl, bot: botId }, () => {
+      const connection = connectionState();
+      return connection.paired && !connection.pending && connection.serviceUrl === baseUrl && feeds.get(botId) === feed;
+    });
+  }, [baseUrl, botId, feed, feeds]);
+
+  useEffect(() => {
+    if (!bots.data) return;
+    void desktopTimelineCache.removeMissingBots(baseUrl, new Set(bots.data.map(({ id }) => id)));
+  }, [baseUrl, bots.data]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -220,6 +243,7 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: stri
 
   const forget = useCallback((id: string) => {
     feeds.delete(id);
+    void desktopTimelineCache.remove(baseUrl, id);
     queryClient.setQueryData<AgentBot[]>(["agent-bots", baseUrl], current => current?.filter(bot => bot.id !== id));
     void queryClient.invalidateQueries({ queryKey: ["agent-bots", baseUrl] });
   }, [baseUrl, feeds, queryClient]);
@@ -267,7 +291,7 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: stri
       {pairingError && <Alert variant="destructive" role="alert"><AlertDescription>{pairingError}</AlertDescription></Alert>}
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1">
-        {bot && feed ? <AgentConversationView key={bot.id} bot={bot} feed={feed} onMissing={forget} onScheduledTasksChanged={refreshTasks}
+        {bot && feed ? <AgentConversationView key={bot.id} bot={bot} feed={feed} cache={cache} onMissing={forget} onScheduledTasksChanged={refreshTasks}
           target={target?.bot === bot.id ? target : undefined} /> :
           <div className="grid h-full place-items-center overflow-auto p-4">
             {bots.isPending ? <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> Loading Bots…</p> :

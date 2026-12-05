@@ -1,4 +1,5 @@
 import { clearProtocolMismatch, nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, ProtocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
+import { desktopTimelineCache } from "./indexedTimelineCache.ts";
 import { getShell, type PairingRequest } from "./shell.ts";
 import { serviceFetch } from "./serviceFetch.ts";
 
@@ -44,6 +45,7 @@ export async function pairService({ serviceUrl, code, localInstanceId }: Pairing
     if (!/^https?:$/.test(address.protocol) || address.username || address.password || address.pathname !== "/" || address.search || address.hash) {
       throw new Error("Enter an HTTP or HTTPS Service address without a path or credentials.");
     }
+    if (current.paired && current.serviceUrl !== address.origin) await desktopTimelineCache.remove(current.serviceUrl);
     if (address.protocol === "http:") {
       await getShell().agentDaemon.pair(address.origin, code.trim(), localInstanceId);
       publish({ ...current, pending: false });
@@ -89,11 +91,27 @@ export async function pairService({ serviceUrl, code, localInstanceId }: Pairing
   }
 }
 
+export async function disconnectService(): Promise<void> {
+  const current = connectionState();
+  const disconnecting = { ...current, pending: true };
+  publish(disconnecting);
+  try {
+    // The native clear command restarts the app. Finish the cache removal first.
+    await desktopTimelineCache.remove(current.serviceUrl);
+    if (connectionState() !== disconnecting) return;
+    await getShell().service.clear(false);
+    publish({ paired: false, pending: false, serviceUrl: current.serviceUrl });
+  } catch (error) {
+    if (connectionState() === disconnecting) publish(current);
+    throw error;
+  }
+}
+
 export function deviceRevoked(): void {
   if (!connectionState().paired) return;
   const serviceUrl = getShell().service.baseUrl();
   publish({ paired: false, pending: true, serviceUrl, message: "This app's pairing was revoked. Pair again with a new code from the Service Host." });
-  void getShell().service.clear().then(
+  void desktopTimelineCache.remove(serviceUrl).then(() => getShell().service.clear()).then(
     () => publish({ ...connectionState(), pending: false }),
     () => publish({ ...connectionState(), pending: false, message: "This app's pairing was revoked, but its stored token could not be cleared. Close the app and clear its connection before pairing again." }),
   );

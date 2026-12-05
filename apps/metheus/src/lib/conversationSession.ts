@@ -24,6 +24,7 @@ import {
 import { upsertCredentialRequest, type CredentialRequest } from "./credentialRequests.ts";
 import { probeDaemonProtocol, ProtocolMismatch } from "./daemonProtocol.ts";
 import { getShell } from "./shell.ts";
+import type { CachedConversationTimeline } from "./timelineCache.ts";
 
 export type ConversationConnection = "connecting" | "connected" | "offline";
 export type TraceStatus = "running" | "error" | "pending" | undefined;
@@ -151,7 +152,9 @@ function settleProvisionalReply(feed: ConversationFeed, data: unknown): boolean 
   return feed.provisional.delete(data.turnId);
 }
 
-export function applyConversationFrame(feed: ConversationFeed, frame: ConversationFrame): boolean {
+export function applyConversationFrame(
+  feed: ConversationFeed, frame: ConversationFrame, recordItem?: (item: ConversationItem) => void,
+): boolean {
   if (frame.id === undefined) {
     const { turnId, text } = frame.data;
     if (feed.settledTurns.has(turnId)) return false;
@@ -164,6 +167,7 @@ export function applyConversationFrame(feed: ConversationFeed, frame: Conversati
   switch (frame.event) {
     case "item": {
       const item = frame.data as ConversationItem;
+      recordItem?.(item);
       const outsidePage = feed.before !== undefined && BigInt(item.position) < BigInt(feed.before);
       if (outsidePage) feed.timelineRequest?.items.set(item.position, item);
       // Updates for an unsettled item outside the page keep it in the pending area.
@@ -237,8 +241,11 @@ function placeTimelineItem(
   });
 }
 
-export function reconcileConversationSnapshot(feed: ConversationFeed, snapshot: ConversationSnapshot): void {
+export function reconcileConversationSnapshot(
+  feed: ConversationFeed, snapshot: ConversationSnapshot, cache?: CachedConversationTimeline,
+): void {
   feed.timelineRequest?.controller.abort();
+  void cache?.saveSnapshot(snapshot);
   delete feed.timelineRequest;
   delete feed.timelineError;
   const oldest = snapshot.items[0]?.position;
@@ -261,7 +268,9 @@ export function reconcileConversationSnapshot(feed: ConversationFeed, snapshot: 
   for (const item of snapshot.unsettled) placeTimelineItem(feed, item, { outsidePage: true });
 }
 
-export async function loadEarlierTimelinePage(feed: ConversationFeed, fetchPage: FetchTimelinePage): Promise<void> {
+export async function loadEarlierTimelinePage(
+  feed: ConversationFeed, fetchPage: FetchTimelinePage, cache?: CachedConversationTimeline,
+): Promise<void> {
   const before = feed.before;
   if (before === undefined || feed.timelineRequest) return;
   const request: TimelineRequest = { controller: new AbortController(), items: new Map() };
@@ -269,13 +278,15 @@ export async function loadEarlierTimelinePage(feed: ConversationFeed, fetchPage:
   delete feed.timelineError;
   notifyConversationFeed(feed);
   try {
-    const page = await fetchPage(before, timelinePageSize, request.controller.signal);
+    const cached = cache ? await cache.readBefore(before, timelinePageSize) : undefined;
+    if (request.controller.signal.aborted) return;
+    const page = cached ?? await fetchPage(before, timelinePageSize, request.controller.signal);
     if (request.controller.signal.aborted) return;
     // Keep item updates delivered while the older page was in flight.
-    for (const item of page.items) {
-      placeTimelineItem(feed, request.items.get(item.position) ?? item, { pageBefore: before });
-    }
-    if (page.hasEarlier && page.items[0]) feed.before = page.items[0].position;
+    const items = page.items.map(item => request.items.get(item.position) ?? item);
+    if (!cached) void cache?.savePage(before, { ...page, items });
+    for (const item of items) placeTimelineItem(feed, item, { pageBefore: before });
+    if (page.hasEarlier && items[0]) feed.before = items[0].position;
     else delete feed.before;
   } catch {
     if (!request.controller.signal.aborted) feed.timelineError = "Could not load older Conversation items.";
@@ -440,11 +451,13 @@ export function useConversationSession(
     onMissing,
     onScheduledTasksChanged,
     transport,
+    cache,
     reconnectDelayMs = 1000,
   }: {
     onMissing: (botId: string) => void;
     onScheduledTasksChanged?: (botId: string) => void;
     transport?: ConversationTransport;
+    cache?: CachedConversationTimeline | undefined;
     reconnectDelayMs?: number;
   },
 ) {
@@ -472,8 +485,13 @@ export function useConversationSession(
           if (signal.aborted) return;
           const result = await activeTransport.conversation(botId, signal);
           if (signal.aborted) return;
-          reconcileConversationSnapshot(feed, result);
+          reconcileConversationSnapshot(feed, result, cache);
           notify();
+          let latest = result.items.at(-1)?.position ?? "0";
+          const recordItem = cache && ((item: ConversationItem) => {
+            void cache.saveLive(latest, item);
+            if (BigInt(item.position) > BigInt(latest)) latest = item.position;
+          });
           await activeTransport.follow(
             botId,
             result.cursor,
@@ -486,7 +504,7 @@ export function useConversationSession(
             frame => {
               if (signal.aborted) return;
               if (frame.event === "scheduled_tasks") onScheduledTasksChanged?.(botId);
-              if (applyConversationFrame(feed, frame)) notify();
+              if (applyConversationFrame(feed, frame, recordItem)) notify();
             },
           );
         } catch (error) {
@@ -513,12 +531,12 @@ export function useConversationSession(
       controller.abort();
       feed.timelineRequest?.controller.abort();
     };
-  }, [activeTransport, botId, feed, notify, onMissing, onScheduledTasksChanged, reconnectDelayMs]);
+  }, [activeTransport, botId, cache, feed, notify, onMissing, onScheduledTasksChanged, reconnectDelayMs]);
 
   const loadEarlier = useCallback(() => {
     if (connection !== "connected") return;
-    void loadEarlierTimelinePage(feed, (before, limit, signal) => activeTransport.timelinePage(botId, before, limit, signal));
-  }, [activeTransport, botId, connection, feed]);
+    void loadEarlierTimelinePage(feed, (before, limit, signal) => activeTransport.timelinePage(botId, before, limit, signal), cache);
+  }, [activeTransport, botId, cache, connection, feed]);
 
   const composerDisabled = connection !== "connected" || feed.submitting;
 
