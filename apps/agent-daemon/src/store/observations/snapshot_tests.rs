@@ -93,7 +93,7 @@ async fn another_bot_streams_while_a_memory_snapshot_is_held() {
                 commands,
                 Recall::start(&runtime, None, store.clone()),
                 Desktops::new(store),
-                None,
+                Default::default(),
             ));
             app.finish();
             app.cleanup();

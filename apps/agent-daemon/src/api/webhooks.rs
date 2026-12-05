@@ -364,7 +364,7 @@ mod tests {
                 writer_commands,
                 Recall::start(&tokio::runtime::Handle::current(), None, store.clone()),
                 Desktops::new(store.clone()),
-                None,
+                Default::default(),
             )
             .await;
         };

@@ -703,6 +703,13 @@ fn dispatch_release(
     Ok(())
 }
 
+/// Scheduled Work to dispatch and the workspace to watch as the writer starts.
+#[derive(Default)]
+pub(crate) struct ConversationStartup {
+    pub(crate) workspace: Option<PathBuf>,
+    pub(crate) runs: Vec<Run>,
+}
+
 pub(crate) async fn run_conversations(
     store: Store,
     turns: mpsc::UnboundedSender<AgentCommand>,
@@ -710,17 +717,10 @@ pub(crate) async fn run_conversations(
     mut commands: mpsc::UnboundedReceiver<ConversationCommand>,
     recall: Recall,
     desktops: Desktops,
-    workspace: Option<PathBuf>,
+    startup: ConversationStartup,
 ) {
-    let watches = Watches::new(workspace, turns.clone(), wake.clone());
+    let watches = Watches::new(startup.workspace, turns.clone(), wake.clone());
     let mut live = HashSet::new();
-    let runs = match store.recover_scheduled().await {
-        Ok(runs) => runs,
-        Err(error) => {
-            store_error(error);
-            return;
-        }
-    };
     recall.history_changed();
     let queued = match store.recovery_queue().await {
         Ok(queued) => queued,
@@ -749,7 +749,7 @@ pub(crate) async fn run_conversations(
             return;
         }
     }
-    for run in runs {
+    for run in startup.runs {
         if dispatch_scheduled(&turns, &wake, &mut live, run).is_err() {
             return;
         }

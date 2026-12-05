@@ -6,6 +6,7 @@ use tokio::runtime::Handle;
 use tokio::time::timeout;
 
 use super::*;
+use crate::api::ConversationStartup;
 use crate::desktop_tools::Desktops;
 use crate::file_changes::test_support::pause_validation;
 use crate::recall::Recall;
@@ -48,7 +49,10 @@ async fn another_bot_can_send_a_message_during_file_trigger_validation() {
         commands,
         Recall::start(&runtime, None, store.clone()),
         Desktops::new(store),
-        Some(workspace.clone()),
+        ConversationStartup {
+            workspace: Some(workspace.clone()),
+            ..Default::default()
+        },
     ));
     let send_message = |bot, text: &str| {
         let (accepted, admission) = oneshot::channel();
