@@ -201,6 +201,7 @@ test("messages from another device and duties update from the per-Bot snapshot c
 type SessionOptions = Partial<Pick<ConversationTransport, "timelinePage" | "send">> & {
   cache?: CachedConversationTimeline;
   target?: { messageId: string };
+  onBotChanged?: (bot: AgentBot) => void;
 };
 
 type Session = ReturnType<typeof useConversationSession>;
@@ -222,18 +223,19 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
   let current!: Session;
   const unexpected = () => { throw new Error("Unexpected Conversation request"); };
 
-  function Conversation({ feed, transport, cache, target }: {
+  function Conversation({ feed, transport, cache, target, onBotChanged }: {
     feed: ConversationFeed;
     transport: ConversationTransport;
     cache: CachedConversationTimeline | undefined;
     target: SessionOptions["target"];
+    onBotChanged: SessionOptions["onBotChanged"];
   }) {
-    current = useConversationSession(bot.id, feed, { transport, cache, onMissing: unexpected, target });
+    current = useConversationSession(bot.id, feed, { transport, cache, onMissing: unexpected, target, onBotChanged });
     return null;
   }
 
   try {
-    await run(async (snapshot, { cache, target, timelinePage = unexpected, send = unexpected } = {}) => {
+    await run(async (snapshot, { cache, target, onBotChanged, timelinePage = unexpected, send = unexpected } = {}) => {
       let deliver!: (frame: ConversationFrame) => void;
       const transport: ConversationTransport = {
         conversation: async () => snapshot,
@@ -247,7 +249,7 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
           await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
         },
       };
-      await act(async () => root.render(createElement(Conversation, { feed: createConversationFeed(), transport, cache, target })));
+      await act(async () => root.render(createElement(Conversation, { feed: createConversationFeed(), transport, cache, target, onBotChanged })));
       expect(current.connection).toBe("connected");
       return {
         session: () => current,
@@ -263,6 +265,17 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
     await browser.happyDOM.abort();
   }
 }
+
+test("the Conversation publishes a live Bot rename to the workspace", async () => {
+  const profiles: AgentBot[] = [];
+  await withConversationSession(async open => {
+    const { receive, session } = await open(messageSnapshot([]), { onBotChanged: profile => profiles.push(profile) });
+    const renamed = { ...bot, name: "Release editor" };
+    await receive({ id: "22", event: "bot", data: renamed });
+    expect(session().bot?.name).toBe(renamed.name);
+    expect(profiles.at(-1)).toEqual(renamed);
+  });
+});
 
 test.each(["committed", "error"])("%s clears only its Turn and drops late fragments", async event => {
   const turnId = "00000000-0000-4000-8000-000000000002";

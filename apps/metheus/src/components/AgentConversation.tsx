@@ -45,16 +45,17 @@ const toolLabel = {
 const approvalLabel = { pending: "Approval requested", allowed: "Allowed", denied: "Denied", stale: "Approval expired" };
 const earlierScrollThreshold = 96;
 
-export function AgentConversationView({ bot, feed, cache, onMissing, onScheduledTasksChanged, target, onTargetReached }: {
+export function AgentConversationView({ bot, feed, cache, onMissing, onScheduledTasksChanged, onBotChanged, target, onTargetReached }: {
   bot: AgentBot;
   feed: ConversationFeed;
   cache?: CachedConversationTimeline | undefined;
   onMissing: (botId: string) => void;
   onScheduledTasksChanged: (botId: string) => void;
+  onBotChanged?: (bot: AgentBot) => void;
   target: { messageId: string } | undefined;
   onTargetReached?: (target: { messageId: string }) => void;
 }) {
-  const session = useConversationSession(bot.id, feed, { cache, onMissing, onScheduledTasksChanged, target });
+  const session = useConversationSession(bot.id, feed, { cache, onMissing, onScheduledTasksChanged, onBotChanged, target });
   const picker = useRef<HTMLInputElement>(null);
   const lastScrollTop = useRef(0);
   const { timeline, provisional, connection, composerDisabled, attachments, loadingEarlier, loadEarlier } = session;

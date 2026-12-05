@@ -450,6 +450,7 @@ export function useConversationSession(
   {
     onMissing,
     onScheduledTasksChanged,
+    onBotChanged,
     transport,
     cache,
     target,
@@ -457,6 +458,7 @@ export function useConversationSession(
   }: {
     onMissing: (botId: string) => void;
     onScheduledTasksChanged?: (botId: string) => void;
+    onBotChanged?: ((bot: AgentBot) => void) | undefined;
     transport?: ConversationTransport;
     cache?: CachedConversationTimeline | undefined;
     target?: { messageId: string } | undefined;
@@ -488,6 +490,7 @@ export function useConversationSession(
           const result = await activeTransport.conversation(botId, signal);
           if (signal.aborted) return;
           reconcileConversationSnapshot(feed, result, cache);
+          onBotChanged?.(result.bot);
           notify();
           let latest = result.items.at(-1)?.position ?? "0";
           const recordItem = cache && ((item: ConversationItem) => {
@@ -506,7 +509,10 @@ export function useConversationSession(
             frame => {
               if (signal.aborted) return;
               if (frame.event === "scheduled_tasks") onScheduledTasksChanged?.(botId);
-              if (applyConversationFrame(feed, frame, recordItem)) notify();
+              if (applyConversationFrame(feed, frame, recordItem)) {
+                if (frame.event === "bot" && feed.bot) onBotChanged?.(feed.bot);
+                notify();
+              }
             },
           );
         } catch (error) {
@@ -533,7 +539,7 @@ export function useConversationSession(
       controller.abort();
       feed.timelineRequest?.controller.abort();
     };
-  }, [activeTransport, botId, cache, feed, notify, onMissing, onScheduledTasksChanged, reconnectDelayMs]);
+  }, [activeTransport, botId, cache, feed, notify, onBotChanged, onMissing, onScheduledTasksChanged, reconnectDelayMs]);
 
   const loadEarlier = useCallback(() => {
     if (connection !== "connected") return;

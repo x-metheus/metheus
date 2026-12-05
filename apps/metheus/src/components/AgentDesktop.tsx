@@ -155,7 +155,18 @@ type BotAction = { kind: "create" } | { kind: "edit" | "delete"; bot: AgentBot }
 
 function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: string; local: LocalDaemonController; feeds: Map<string, ConversationFeed>; pairingError?: string | undefined }) {
   const queryClient = useQueryClient();
-  const bots = useQuery({ queryKey: ["agent-bots", baseUrl], queryFn: ({ signal }) => agentDaemon.bots(signal) });
+  const bots = useQuery({
+    queryKey: ["agent-bots", baseUrl],
+    queryFn: async ({ signal }) => {
+      const current = await agentDaemon.bots(signal);
+      if (!signal.aborted) {
+        void desktopTimelineCache.removeMissingBots(baseUrl, new Set(current.map(({ id }) => id))).catch(error => {
+          console.warn("Could not remove cached Conversations for missing Bots.", error);
+        });
+      }
+      return current;
+    },
+  });
   const selectedKey = `metheus.agent-bot:${baseUrl}`;
   const [selected, setSelected] = useState(() => {
     try { return localStorage.getItem(selectedKey) ?? ""; } catch { return ""; }
@@ -184,12 +195,10 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: stri
     });
   }, [baseUrl, botId, feed, feeds]);
 
-  useEffect(() => {
-    if (!bots.data) return;
-    void desktopTimelineCache.removeMissingBots(baseUrl, new Set(bots.data.map(({ id }) => id))).catch(error => {
-      console.warn("Could not remove cached Conversations for missing Bots.", error);
-    });
-  }, [baseUrl, bots.data]);
+  const updateBotProfile = useCallback((profile: AgentBot) => {
+    queryClient.setQueryData<AgentBot[]>(["agent-bots", baseUrl], current =>
+      current?.map(bot => bot.id === profile.id ? profile : bot));
+  }, [baseUrl, queryClient]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -300,7 +309,7 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: stri
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1">
         {bot && feed ? <AgentConversationView key={bot.id} bot={bot} feed={feed} cache={cache} onMissing={forget} onScheduledTasksChanged={refreshTasks}
-          target={target?.bot === bot.id ? target : undefined} onTargetReached={targetReached} /> :
+          onBotChanged={updateBotProfile} target={target?.bot === bot.id ? target : undefined} onTargetReached={targetReached} /> :
           <div className="grid h-full place-items-center overflow-auto p-4">
             {bots.isPending ? <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> Loading Bots…</p> :
               <Empty>
