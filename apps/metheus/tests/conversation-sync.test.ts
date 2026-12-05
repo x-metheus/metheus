@@ -200,6 +200,7 @@ test("messages from another device and duties update from the per-Bot snapshot c
 
 type SessionOptions = Partial<Pick<ConversationTransport, "timelinePage" | "send">> & {
   cache?: CachedConversationTimeline;
+  target?: { messageId: string };
 };
 
 type Session = ReturnType<typeof useConversationSession>;
@@ -221,17 +222,18 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
   let current!: Session;
   const unexpected = () => { throw new Error("Unexpected Conversation request"); };
 
-  function Conversation({ feed, transport, cache }: {
+  function Conversation({ feed, transport, cache, target }: {
     feed: ConversationFeed;
     transport: ConversationTransport;
     cache: CachedConversationTimeline | undefined;
+    target: SessionOptions["target"];
   }) {
-    current = useConversationSession(bot.id, feed, { transport, cache, onMissing: unexpected });
+    current = useConversationSession(bot.id, feed, { transport, cache, onMissing: unexpected, target });
     return null;
   }
 
   try {
-    await run(async (snapshot, { cache, timelinePage = unexpected, send = unexpected } = {}) => {
+    await run(async (snapshot, { cache, target, timelinePage = unexpected, send = unexpected } = {}) => {
       let deliver!: (frame: ConversationFrame) => void;
       const transport: ConversationTransport = {
         conversation: async () => snapshot,
@@ -245,7 +247,7 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
           await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
         },
       };
-      await act(async () => root.render(createElement(Conversation, { feed: createConversationFeed(), transport, cache })));
+      await act(async () => root.render(createElement(Conversation, { feed: createConversationFeed(), transport, cache, target })));
       expect(current.connection).toBe("connected");
       return {
         session: () => current,
@@ -353,6 +355,26 @@ test("scrolling fills the first-to-fifth gap before showing cached history", asy
       expect(visibleMessages(reopened.session())).toEqual(expected(from));
     }
     expect(requested).toEqual(["91", "61"]);
+  });
+});
+
+test("a credential recovery target pages past the gap into cached history and stops at the tool", async () => {
+  const cache = new TimelineCache(memoryTimelineCacheStore()).forBot(cacheKey);
+  const tool = { id: "needs-credential", name: "http_request", status: "failed", credentialRecovery: true } as const;
+  const targetItem = { position: "30", kind: "tool", tool, settled: true } as const;
+  await cache.savePage("61", { items: [targetItem], hasEarlier: true });
+  const requested: string[] = [];
+  await withConversationSession(async open => {
+    const { session } = await open(timelineSnapshot([timelineMessage(91)], true), {
+      cache,
+      target: { messageId: `tool-${tool.id}` },
+      timelinePage: async (_botId, before) => {
+        requested.push(before);
+        return { items: [timelineMessage(61)], hasEarlier: true };
+      },
+    });
+    expect(requested).toEqual(["91"]);
+    expect(session().targetAnchor).toBe(`tools-${tool.id}`);
   });
 });
 

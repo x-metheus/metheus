@@ -45,26 +45,23 @@ const toolLabel = {
 const approvalLabel = { pending: "Approval requested", allowed: "Allowed", denied: "Denied", stale: "Approval expired" };
 const earlierScrollThreshold = 96;
 
-export function AgentConversationView({ bot, feed, cache, onMissing, onScheduledTasksChanged, target }: {
+export function AgentConversationView({ bot, feed, cache, onMissing, onScheduledTasksChanged, target, onTargetReached }: {
   bot: AgentBot;
   feed: ConversationFeed;
   cache?: CachedConversationTimeline | undefined;
   onMissing: (botId: string) => void;
   onScheduledTasksChanged: (botId: string) => void;
   target: { messageId: string } | undefined;
+  onTargetReached?: (target: { messageId: string }) => void;
 }) {
-  const session = useConversationSession(bot.id, feed, { cache, onMissing, onScheduledTasksChanged });
+  const session = useConversationSession(bot.id, feed, { cache, onMissing, onScheduledTasksChanged, target });
   const picker = useRef<HTMLInputElement>(null);
   const lastScrollTop = useRef(0);
   const { timeline, provisional, connection, composerDisabled, attachments, loadingEarlier, loadEarlier } = session;
   const working = [...session.work.values()].some(work => work.status === "running");
   const readyForMessage = !composerDisabled && session.draft.trim().length > 0;
   const { name, duties } = session.bot ?? bot;
-  const { pending, waitingForUser } = session;
-  const toolTarget = target?.messageId.startsWith("tool-")
-    ? [...timeline, ...pending].find(part => part.kind === "tools" && part.tools.some(tool => `tool-${tool.id}` === target.messageId))
-    : undefined;
-  const toolAnchor = toolTarget?.kind === "tools" ? `tools-${toolTarget.tools[0]?.id}` : undefined;
+  const { pending, waitingForUser, targetAnchor } = session;
 
   function renderPart(part: (typeof timeline)[number]) {
     switch (part.kind) {
@@ -171,8 +168,7 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
             </MessageScrollerItem>}
             {pending.map(renderPart)}
           </MessageScrollerContent>
-          {target && (!target.messageId.startsWith("tool-") || toolAnchor) &&
-            <ConversationTarget target={target} anchorId={toolAnchor} />}
+          {target && targetAnchor && <ConversationTarget target={target} anchorId={targetAnchor} onReached={onTargetReached} />}
         </MessageScrollerViewport>
         {loadingEarlier && <p role="status" className="pointer-events-none absolute inset-x-0 top-2 mx-auto flex w-fit items-center gap-2 rounded-full border bg-background px-3 py-1 text-sm text-muted-foreground">
           <Spinner /> Loading older Conversation items…
@@ -226,14 +222,18 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
   </section>;
 }
 
-function ConversationTarget({ target, anchorId }: { target: { messageId: string }; anchorId: string | undefined }) {
+function ConversationTarget({ target, anchorId, onReached }: {
+  target: { messageId: string };
+  anchorId: string;
+  onReached: ((target: { messageId: string }) => void) | undefined;
+}) {
   const { scrollToMessage } = useMessageScroller();
   useEffect(() => {
     const item = document.getElementById(target.messageId);
-    if (!item) return;
-    scrollToMessage(anchorId ?? target.messageId);
-    item.focus({ preventScroll: !anchorId });
-  }, [target, anchorId, scrollToMessage]);
+    if (!item || !scrollToMessage(anchorId)) return;
+    item.focus({ preventScroll: anchorId === target.messageId });
+    onReached?.(target);
+  }, [target, anchorId, onReached, scrollToMessage]);
   return null;
 }
 

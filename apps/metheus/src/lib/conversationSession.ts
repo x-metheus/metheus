@@ -452,12 +452,14 @@ export function useConversationSession(
     onScheduledTasksChanged,
     transport,
     cache,
+    target,
     reconnectDelayMs = 1000,
   }: {
     onMissing: (botId: string) => void;
     onScheduledTasksChanged?: (botId: string) => void;
     transport?: ConversationTransport;
     cache?: CachedConversationTimeline | undefined;
+    target?: { messageId: string } | undefined;
     reconnectDelayMs?: number;
   },
 ) {
@@ -537,6 +539,18 @@ export function useConversationSession(
     if (connection !== "connected") return;
     void loadEarlierTimelinePage(feed, (before, limit, signal) => activeTransport.timelinePage(botId, before, limit, signal), cache);
   }, [activeTransport, botId, cache, connection, feed]);
+
+  const timeline = selectConversationTimeline(feed);
+  const pending = selectConversationTimeline(feed, "pending");
+  const targetPart = target && [...timeline, ...pending].find(part => {
+    if (part.kind === "tools") return part.tools.some(tool => `tool-${tool.id}` === target.messageId);
+    return part.kind === "credential_request" && `credential-request-${part.request.id}` === target.messageId;
+  });
+  const targetAnchor = targetPart?.kind === "tools" ? `tools-${targetPart.tools[0]?.id}` : targetPart && target.messageId;
+  const { before, timelineError, timelineRequest } = feed;
+  useEffect(() => {
+    if (target && !targetAnchor && before !== undefined && !timelineRequest && !timelineError) loadEarlier();
+  }, [before, loadEarlier, target, targetAnchor, timelineError, timelineRequest]);
 
   const composerDisabled = connection !== "connected" || feed.submitting;
 
@@ -628,12 +642,13 @@ export function useConversationSession(
 
   return {
     bot: feed.bot,
-    timeline: selectConversationTimeline(feed),
-    loadingEarlier: Boolean(feed.timelineRequest),
+    timeline,
+    targetAnchor,
+    loadingEarlier: Boolean(timelineRequest),
     loadEarlier,
     work: feed.work,
     provisional: feed.provisional,
-    pending: selectConversationTimeline(feed, "pending"),
+    pending,
     waitingForUser: [...feed.approvals.values()].some(approval => approval.status === "pending") ||
       [...feed.credentialRequests.values()].some(request => request.status === "pending" && feed.placements.has(request.id)),
     connection,
