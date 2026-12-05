@@ -309,17 +309,15 @@ async fn a_change_enters_action_in_the_same_run_and_the_next_identical_read_is_q
             .is_none()
     );
     assert!(fixture.messages().await.is_empty());
-    assert!(
-        fixture
-            .store
-            .finish_scheduled(run.id, Report::Completed("A release is available.".into()))
-            .await
-            .unwrap()
-            .is_some()
-    );
-
-    let next = fixture.plans().await.pop().unwrap();
-    let second = fixture.start(&next).await;
+    let finished = fixture
+        .store
+        .finish_scheduled(run.id, Report::Completed("A release is available.".into()))
+        .await
+        .unwrap()
+        .unwrap();
+    let second = finished.release.run.unwrap();
+    assert_ne!(second.id, run.id);
+    assert!(matches!(second.stage, Stage::Precheck(_)));
     let unchanged = fixture
         .store
         .complete_precheck(second.id, Ok(CHANGED.to_owned()), History::Live)
@@ -327,6 +325,7 @@ async fn a_change_enters_action_in_the_same_run_and_the_next_identical_read_is_q
         .unwrap()
         .unwrap();
     assert!(unchanged.action.is_none());
+    assert!(unchanged.release.run.is_none());
     assert_eq!(
         fixture.messages().await,
         ["Scheduled task **Release check**\n\nA release is available."]

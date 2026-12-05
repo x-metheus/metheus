@@ -358,6 +358,12 @@ The Conversation stream also emits `work` events with `messageId` and `status`. 
 
 Previously running or delegated work becomes `interrupted`. Its original message and any committed replies are available in Message History. Choose **Retry interrupted work** in the desktop Conversation to reuse the original message and attachments with current Settings. Interrupted instructions stay out of restored model input until that retry. Interrupted Rig tool calls and Subagents are discarded on restart.
 
+### Pending Scheduled Task Triggers
+
+A Scheduled Task has one active Run at a time. When it ends, the daemon starts one following Run for its pending Triggers. A time, file, or MCP resource task keeps only the latest pending Trigger. A time occurrence already due when the Run ends also counts, even if the alarm has yet to fire. Pending Triggers survive restart. Occurrences and changes missed while the daemon is stopped are skipped.
+
+Stopping a Run preserves its pending Triggers. Disabling or deleting the task or changing its Trigger, including its time rule, clears them.
+
 ### Scheduled Task webhooks
 
 Ask the Bot in chat to create or edit a Scheduled Task with an incoming webhook Trigger. Open **Webhook setup** for the task in the Scheduled Tasks drawer to see its POST URL and bearer credential. The setup endpoint `GET /bots/{bot}/scheduled-tasks/{task}/webhook` returns `{path, token}` and requires the usual paired-device or operator authorization.
@@ -366,7 +372,7 @@ Send `POST /webhooks/{bot}/{task}` with `Authorization: Bearer <webhook-token>` 
 
 A delivery returns `202` when the daemon starts a Run or saves the payload as pending during an active Run. The next Run receives all pending payloads in arrival order and runs its Precheck once if configured. The task's current saved instructions, permissions, and reporting policy apply. The Action can use the JSON as evidence. Send only data the Bot needs for the task.
 
-Each task can hold up to 64 KiB of pending payloads, measured in stored JSON bytes. A delivery that would exceed the limit returns `429 webhook_pending_full` with a `Retry-After` header of 60 seconds. The rejected delivery is discarded. Pending payloads survive a restart, and an enabled task with no active Run starts a Run for them at startup. Stopping the active Run preserves its pending payloads. Disabling or deleting the task or changing its Trigger clears them.
+Each task can hold up to 64 KiB of pending payloads, measured in stored JSON bytes. A delivery that would exceed the limit returns `429 webhook_pending_full` with a `Retry-After` header of 60 seconds. The rejected delivery is discarded. At startup, an enabled task with pending payloads and no active Run starts one Run for those payloads.
 
 An authenticated delivery for a disabled task returns `204`. A delivery whose registration changes while the request is in flight can still receive `202` and be discarded. The webhook token stays valid across enablement changes and normal restarts. Deleting the Trigger invalidates its token, and rotating the operator token invalidates all webhook tokens.
 

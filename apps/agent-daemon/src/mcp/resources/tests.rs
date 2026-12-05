@@ -137,7 +137,7 @@ async fn routes_updates_only_to_the_subscribed_connection_scope_and_uri() {
 }
 
 #[tokio::test]
-async fn updates_enter_the_original_conversation_and_skip_overlapping_runs() {
+async fn overlapping_updates_start_one_follow_up_in_the_original_conversation() {
     let task = Task::new(Some(json!({"kind": "file_sha256", "path": "release.txt"}))).await;
     let occurrence = || task.event(&task.authorization, &task.registration);
     let (first, second) = tokio::join!(task.admit(occurrence()), task.admit(occurrence()));
@@ -160,15 +160,25 @@ async fn updates_enter_the_original_conversation_and_skip_overlapping_runs() {
         Default::default(),
     )
     .unwrap();
-    assert!(
-        task.store
-            .finish_scheduled(run.id, report)
-            .await
-            .unwrap()
-            .unwrap()
-            .published
-            .is_some()
-    );
+    let finished = task
+        .store
+        .finish_scheduled(run.id, report)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(finished.published.is_some());
+    let next = finished.release.run.unwrap();
+    assert_ne!(next.id, run.id);
+    assert_eq!(next.bot, task.registration.bot);
+    assert!(matches!(next.stage, Stage::Precheck(_)));
+    let unchanged = task
+        .store
+        .complete_precheck(next.id, Ok("a".repeat(64)), History::Live)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(unchanged.action.is_none());
+    assert!(unchanged.release.run.is_none());
     assert_eq!(
         task.store
             .conversation(task.registration.bot)

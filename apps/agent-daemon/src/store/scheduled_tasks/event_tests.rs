@@ -141,7 +141,55 @@ async fn file_events_match_the_saved_scope_and_reach_action_with_event_data() {
 }
 
 #[tokio::test]
-async fn overlap_is_skipped_during_both_stages_and_reports_use_the_plan_policy() {
+async fn the_latest_file_change_survives_restart_as_the_only_pending_trigger() {
+    let fixture = Fixture::new().await;
+    let registered = fixture.create("release.txt", None).await;
+    let run = fixture
+        .store
+        .start_scheduled_event(occurrence(&registered), History::Live)
+        .await
+        .unwrap()
+        .unwrap();
+    for change in [FileChange::Modified, FileChange::Removed] {
+        let event = Event {
+            registration: registered.clone(),
+            data: EventData::FileChange {
+                path: "release.txt".to_owned(),
+                change,
+            },
+        };
+        assert!(
+            fixture
+                .store
+                .start_scheduled_event(event, History::Live)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    let Fixture { file, store, .. } = fixture;
+    drop(store);
+
+    let store = Store::open(file.path()).unwrap();
+    let mut pending = store.start_pending_scheduled().await.unwrap();
+    assert_eq!(pending.len(), 1);
+    let next = pending.pop().unwrap();
+    assert_ne!(next.id, run.id);
+    assert!(
+        next.task
+            .instructions
+            .ends_with(r#"{"kind":"file_change","path":"release.txt","change":"removed"}"#)
+    );
+    let finished = store
+        .finish_scheduled(next.id, Report::Completed("Removed".into()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(finished.release.run.is_none());
+}
+
+#[tokio::test]
+async fn overlap_is_pending_during_both_stages_and_reports_use_the_plan_policy() {
     let fixture = Fixture::new().await;
     let store = &fixture.store;
     let registered = fixture.create("release.txt", Some("release.txt")).await;
@@ -168,23 +216,22 @@ async fn overlap_is_skipped_during_both_stages_and_reports_use_the_plan_policy()
         Default::default(),
     )
     .unwrap();
-    assert!(
-        store
-            .finish_scheduled(run.id, report)
-            .await
-            .unwrap()
-            .unwrap()
-            .published
-            .is_some()
-    );
-    let next = start().await.unwrap().unwrap();
+    let finished = store
+        .finish_scheduled(run.id, report)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(finished.published.is_some());
+    let next = finished.release.run.unwrap();
     assert_ne!(next.id, run.id);
+    assert!(matches!(next.stage, Stage::Precheck(_)));
     let unchanged = store
         .complete_precheck(next.id, Ok(version), History::Live)
         .await
         .unwrap()
         .unwrap();
     assert!(unchanged.action.is_none());
+    assert!(unchanged.release.run.is_none());
     assert!(!unchanged.published);
     assert_eq!(
         store

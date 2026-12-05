@@ -1486,10 +1486,12 @@ async fn scheduled_run_pair(
 }
 
 #[tokio::test]
-async fn recurring_scheduled_task_skips_overlap_and_downtime_then_runs_once_after_restart() {
+async fn recurring_scheduled_task_restores_pending_overlap_and_skips_downtime() {
     const STEP: i64 = 3000;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("recurring-restart/.metheus/metheus.sqlite3");
+    let db = directory
+        .path()
+        .join("recurring-restart/.metheus/metheus.sqlite3");
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;
@@ -1529,10 +1531,31 @@ async fn recurring_scheduled_task_skips_overlap_and_downtime_then_runs_once_afte
 
     wait_for_occurrence(first + 2 * STEP + 100).await;
     let daemon = Daemon::start(&db, &provider).await;
-    // Do not open the Conversation or send another message before the next Run.
+    // The accepted overlap runs at startup without opening the Conversation or sending a message.
+    let pending = provider.next().await;
+    let brief = pending.last_message()["content"].as_str().unwrap();
+    let (_, trigger) = brief.rsplit_once('\n').unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(trigger).unwrap(),
+        json!({"kind": "time", "occurrence": DateTime::from_timestamp_millis(first + STEP).unwrap()})
+    );
     let restored = &plans(&daemon, &client, id).await[0];
     assert_eq!(occurrence(restored), first + 3 * STEP);
-    assert_eq!(restored["running"], false);
+    assert_eq!(restored["running"], true);
+    let mut events = daemon.events(&client, id, 0).await;
+    assert!(
+        scheduled_result(&mut events).await["text"]
+            .as_str()
+            .unwrap()
+            .contains("interrupted")
+    );
+    reply(pending, "Handled the pending parcel check.").await;
+    assert!(
+        scheduled_result(&mut events).await["text"]
+            .as_str()
+            .unwrap()
+            .contains("Handled the pending parcel check.")
+    );
     assert!(
         timeout(Duration::from_millis(250), provider.calls.recv())
             .await
@@ -1541,17 +1564,10 @@ async fn recurring_scheduled_task_skips_overlap_and_downtime_then_runs_once_afte
     let scheduled = provider.next().await;
     assert!(Utc::now().timestamp_millis() >= first + 3 * STEP);
     assert!(
-        scheduled
-            .last_message()
-            .to_string()
-            .contains("Look up the parcel status.")
-    );
-    let mut events = daemon.events(&client, id, 0).await;
-    assert!(
-        scheduled_result(&mut events).await["text"]
+        scheduled.last_message()["content"]
             .as_str()
             .unwrap()
-            .contains("interrupted")
+            .ends_with("Look up the parcel status.")
     );
     reply(scheduled, "Parcel found after restart.").await;
     assert!(

@@ -3,8 +3,9 @@
 use std::fmt;
 
 use anyhow::Result;
+use chrono::{DateTime, Utc};
 use rusqlite::{Connection, Transaction, params};
-use serde_json::Value;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 /// Maximum total stored webhook JSON per task.
@@ -45,6 +46,30 @@ pub(super) fn append_webhook(tx: &Transaction<'_>, task: Uuid, payload: Value) -
     if stored_bytes + input.len() > WEBHOOK_LIMIT_BYTES {
         return Err(WebhookPendingFull.into());
     }
+    insert(tx, task, &input)?;
+    Ok(())
+}
+
+pub(super) fn replace_time(
+    tx: &Transaction<'_>,
+    task: Uuid,
+    deadline: DateTime<Utc>,
+) -> Result<()> {
+    replace(tx, task, &json!({"kind": "time", "occurrence": deadline}))
+}
+
+pub(super) fn replace(
+    tx: &Transaction<'_>,
+    task: Uuid,
+    input: &impl serde::Serialize,
+) -> Result<()> {
+    let input = serde_json::to_string(input)?;
+    clear(tx, task)?;
+    insert(tx, task, &input)?;
+    Ok(())
+}
+
+fn insert(tx: &Transaction<'_>, task: Uuid, input: &str) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO scheduled_pending_triggers (task_id, input) VALUES (?1, ?2)",
         params![task.as_bytes(), input],
