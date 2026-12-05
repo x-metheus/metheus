@@ -1,13 +1,10 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import {
-  AttachmentSelectionError,
-  maxAttachments,
-  type DraftAttachment,
-} from "./agentAttachments.ts";
+import { maxAttachments, type DraftAttachment } from "./agentAttachments.ts";
 import {
   agentDaemon,
   DaemonError,
   followConversation,
+  MessageSendUnconfirmed,
   type AgentBot,
   type AgentMessage,
   type AgentWork,
@@ -565,13 +562,12 @@ export function useConversationSession(
       await activeTransport.send(botId, text, selectedAttachments);
       feed.attachments = [];
     } catch (error) {
-      if (error instanceof DaemonError || error instanceof AttachmentSelectionError) {
-        if (!feed.draft) feed.draft = text;
-        feed.failure = error.message;
-      } else {
+      if (error instanceof MessageSendUnconfirmed) {
         feed.attachments = [];
-        feed.failure = "Could not confirm submission. Check the Conversation before sending it again.";
+      } else if (!feed.draft) {
+        feed.draft = text;
       }
+      feed.failure = error instanceof Error ? error.message : "Could not send the message.";
     } finally {
       feed.submitting = false;
       notify();

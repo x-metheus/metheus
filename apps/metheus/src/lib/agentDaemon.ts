@@ -221,6 +221,19 @@ export class DaemonError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
 }
 
+export class MessageSendUnconfirmed extends Error {
+  constructor(cause: unknown) {
+    super("Could not confirm submission. Check the Conversation before sending it again.", { cause });
+  }
+}
+
+export function isRetryableMessageSendError(error: unknown): boolean {
+  // Fetch rejects with a TypeError when it cannot obtain an HTTP response.
+  return error instanceof TypeError || (error instanceof DaemonError && [408, 502, 504].includes(error.status));
+}
+
+const messageSendRetryDelays = [250, 500];
+
 async function request(path: string, options: RequestInit = {}, daemon?: string): Promise<Response> {
   const { service, protocol } = getShell();
   const baseUrl = service.baseUrl();
@@ -271,25 +284,34 @@ export const agentDaemon = {
     json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify(update) }),
   async remove(id: string) { await request(botPath(id), { method: "DELETE" }); },
   async send(id: string, text: string, selected: readonly DraftAttachment[]) {
-    let body: string;
-    if (selected.length) {
-      const service = getShell().service;
-      const origin = service.baseUrl();
-      const token = service.deviceToken();
-      const attachments = await Promise.all(selected.map(prepareAttachment));
-      if (service.baseUrl() !== origin || service.deviceToken() !== token) {
-        throw new AttachmentSelectionError("The daemon connection changed. Reopen the Conversation before sending.");
-      }
-      body = JSON.stringify({ text, attachments });
-      if (new TextEncoder().encode(body).length > maxMessageBytes) {
-        throw new AttachmentSelectionError("The message and attachments exceed 2 MiB. Remove an attachment and try again.");
-      }
-    } else {
-      body = JSON.stringify({ text });
+    const service = getShell().service;
+    const origin = service.baseUrl();
+    const token = service.deviceToken();
+    const requestId = crypto.randomUUID();
+    const attachments = selected.length ? await Promise.all(selected.map(prepareAttachment)) : undefined;
+    const sameConnection = () => service.baseUrl() === origin && service.deviceToken() === token;
+    if (!sameConnection()) {
+      throw new AttachmentSelectionError("The daemon connection changed. Reopen the Conversation before sending.");
     }
-    const response = await request(`${botPath(id)}/messages`, { method: "POST", body });
-    // The per-Bot feed already carries these replies and stays open across submissions.
-    void response.body?.cancel().catch(() => undefined);
+    const body = JSON.stringify({ text, requestId, attachments });
+    if (attachments && new TextEncoder().encode(body).length > maxMessageBytes) {
+      throw new AttachmentSelectionError("The message and attachments exceed 2 MiB. Remove an attachment and try again.");
+    }
+    const path = `${botPath(id)}/messages`;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const response = await request(path, { method: "POST", body }, origin);
+        // The per-Bot feed already carries the replies across submissions.
+        void response.body?.cancel().catch(() => undefined);
+        return;
+      } catch (error) {
+        if (!isRetryableMessageSendError(error)) throw error;
+        const delay = messageSendRetryDelays[attempt];
+        if (delay === undefined) throw new MessageSendUnconfirmed(error);
+        await new Promise<void>(resolve => setTimeout(resolve, delay));
+        if (!sameConnection()) throw new MessageSendUnconfirmed(error);
+      }
+    }
   },
   respondToCard: (id: string, response: CardResponseRequest) =>
     json<AgentMessage>(`${botPath(id)}/card-responses`, { method: "POST", body: JSON.stringify(response) }),

@@ -319,10 +319,35 @@ async fn read_attachment(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SendMessage {
     text: String,
+    request_id: Option<Uuid>,
     #[serde(default)]
     attachments: Vec<AttachmentInput>,
+}
+
+impl SendMessage {
+    fn validate(&self) -> Result<(), ApiError> {
+        if self.text.trim().is_empty() {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                Problem::new("empty_message", "message text must be nonempty"),
+            ));
+        }
+        if self.attachments.len() > MAX_ATTACHMENTS
+            || !self.attachments.iter().all(AttachmentInput::valid_metadata)
+        {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                Problem::new(
+                    "invalid_attachments",
+                    "expected at most eight attachments with valid metadata",
+                ),
+            ));
+        }
+        Ok(())
+    }
 }
 
 async fn send_message(
@@ -330,37 +355,33 @@ async fn send_message(
     Path(bot): Path<Uuid>,
     device: Option<Extension<PairedDevice>>,
     input: Result<Json<SendMessage>, JsonRejection>,
-) -> Result<impl IntoResponse, ApiError> {
+) -> Result<Response, ApiError> {
     let Json(input) = input.map_err(|error| {
         ApiError(
             error.status(),
             Problem::new(
                 "invalid_message",
-                "expected message JSON with valid attachment entries",
+                "expected message JSON with valid attachment entries and an optional UUID requestId",
             ),
         )
     })?;
-    if input.text.trim().is_empty() {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            Problem::new("empty_message", "message text must be nonempty"),
-        ));
+    if let Err(rejection) = input.validate() {
+        if let Some(request_id) = input.request_id
+            && let Some(receipt) = daemon
+                .store
+                .message_receipt(bot, request_id)
+                .await
+                .map_err(store_error)?
+        {
+            return Ok(message_receipt_response(receipt));
+        }
+        return Err(rejection);
     }
-    if input.attachments.len() > MAX_ATTACHMENTS
-        || !input
-            .attachments
-            .iter()
-            .all(AttachmentInput::valid_metadata)
-    {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            Problem::new(
-                "invalid_attachments",
-                "expected at most eight attachments with valid metadata",
-            ),
-        ));
-    }
-    let SendMessage { text, attachments } = input;
+    let SendMessage {
+        text,
+        request_id,
+        attachments,
+    } = input;
     let submissions = if attachments.is_empty() {
         Vec::new()
     } else {
@@ -374,17 +395,29 @@ async fn send_message(
         .map_err(|_| UNAVAILABLE)?
     };
     let (events, stream) = mpsc::channel(64);
-    admit_message(
+    let receipt = admit_message(
         &daemon,
         bot,
         device,
-        MessageInput::Text { text, submissions },
+        MessageInput::Text {
+            request_id,
+            text,
+            submissions,
+        },
         Some(ReplySink::new(events)),
     )
     .await?;
-    Ok(Sse::new(
-        ReceiverStream::new(stream).map(Ok::<_, Infallible>),
-    ))
+    if let Some(receipt) = receipt {
+        return Ok(message_receipt_response(receipt));
+    }
+    Ok(Sse::new(ReceiverStream::new(stream).map(Ok::<_, Infallible>)).into_response())
+}
+
+fn message_receipt_response(receipt: Message) -> Response {
+    Sse::new(tokio_stream::once(Ok::<_, Infallible>(event(
+        "message", receipt,
+    ))))
+    .into_response()
 }
 
 async fn respond_to_card(
@@ -989,7 +1022,7 @@ pub(crate) async fn run_conversations(
                     Ok(Admission::BotNotFound) => Err(BOT_NOT_FOUND),
                     Ok(Admission::AttachmentNotFound) => Err(ATTACHMENT_NOT_FOUND),
                     Ok(Admission::Unconfigured) => Err(UNCONFIGURED),
-                    Ok(Admission::CardReplay(receipt)) => Ok(Some(receipt)),
+                    Ok(Admission::Replay(receipt)) => Ok(Some(receipt)),
                     Ok(Admission::CardRejected(reason)) => Err(match reason {
                         CardRejection::NotFound => ApiError(
                             StatusCode::NOT_FOUND,

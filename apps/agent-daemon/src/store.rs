@@ -206,6 +206,7 @@ pub(crate) struct RestoredConversation {
 
 pub(crate) enum MessageInput {
     Text {
+        request_id: Option<Uuid>,
         text: String,
         submissions: Vec<Submission>,
     },
@@ -217,7 +218,7 @@ pub(crate) enum Admission {
     AttachmentNotFound,
     Unconfigured,
     CardRejected(CardRejection),
-    CardReplay(Message),
+    Replay(Message),
     Accepted {
         history: Option<Box<RestoredConversation>>,
         message_id: i64,
@@ -258,6 +259,12 @@ impl Store {
                      text TEXT NOT NULL
                  );
                  CREATE INDEX IF NOT EXISTS messages_by_bot ON messages(bot_id, id);
+                 CREATE TABLE IF NOT EXISTS message_requests (
+                     message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+                     bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                     request_id BLOB NOT NULL,
+                     UNIQUE (bot_id, request_id)
+                 );
                  CREATE TABLE IF NOT EXISTS message_cards (
                      message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
                      cards TEXT NOT NULL
@@ -489,6 +496,16 @@ impl Store {
             .await
     }
 
+    /// Recover a receipt when a repeated request fails new-message validation.
+    pub(crate) async fn message_receipt(
+        &self,
+        bot: Uuid,
+        request_id: Uuid,
+    ) -> Result<Option<Message>> {
+        self.run(move |db| Ok(message_receipt(&db.connection, bot, request_id)?))
+            .await
+    }
+
     pub(crate) async fn accept_message(
         &self,
         bot: Uuid,
@@ -499,11 +516,17 @@ impl Store {
         let admission = self
             .run(move |db| {
                 let transaction = db.connection.transaction()?;
-                if let MessageInput::Card(submitted) = &input
-                    && let Some(receipt) =
+                let receipt = match &input {
+                    MessageInput::Text { request_id: Some(id), .. } => {
+                        message_receipt(&transaction, bot, *id)?
+                    }
+                    MessageInput::Text { request_id: None, .. } => None,
+                    MessageInput::Card(submitted) => {
                         card_responses::receipt(&transaction, bot, submitted.request_id)?
-                {
-                    return Ok(Admission::CardReplay(receipt));
+                    }
+                };
+                if let Some(receipt) = receipt {
+                    return Ok(Admission::Replay(receipt));
                 }
                 let history = match history {
                     History::Restore => {
@@ -518,14 +541,17 @@ impl Store {
                 let Some(model) = db.settings.connection() else {
                     return Ok(Admission::Unconfigured);
                 };
-                let (text, submissions, card) = match input {
-                    MessageInput::Text { text, submissions } => (text, submissions, None),
+                let (request_id, text, submissions, card) = match input {
+                    MessageInput::Text { request_id, text, submissions } => (request_id, text, submissions, None),
                     MessageInput::Card(submitted) => {
                         let request_id = submitted.request_id;
                         match card_responses::resolve(&transaction, bot, submitted)? {
-                            Ok(response) => {
-                                (String::new(), Vec::new(), Some((request_id, response)))
-                            }
+                            Ok(response) => (
+                                None,
+                                String::new(),
+                                Vec::new(),
+                                Some((request_id, response)),
+                            ),
                             Err(reason) => return Ok(Admission::CardRejected(reason)),
                         }
                     }
@@ -549,6 +575,12 @@ impl Store {
                     attachments.push(attachment);
                 }
                 let message_id = insert_message(&transaction, bot, Role::User, &text)?;
+                if let Some(request_id) = request_id {
+                    transaction.execute(
+                        "INSERT INTO message_requests (message_id, bot_id, request_id) VALUES (?1, ?2, ?3)",
+                        params![message_id, bot.as_bytes(), request_id.as_bytes()],
+                    )?;
+                }
                 timeline::close_questions(&transaction, bot)?;
                 timeline::insert_message(&transaction, bot, message_id, false)?;
                 for (position, attachment) in attachments.iter().enumerate() {
@@ -684,6 +716,28 @@ impl Store {
         })
         .await?
     }
+}
+
+fn message_receipt(
+    db: &Connection,
+    bot: Uuid,
+    request_id: Uuid,
+) -> rusqlite::Result<Option<Message>> {
+    let mut message = db
+        .prepare_cached(&format!(
+            "SELECT {} FROM message_requests r JOIN messages m ON m.id = r.message_id
+             WHERE r.bot_id = ?1 AND r.request_id = ?2",
+            Message::COLUMNS,
+        ))?
+        .query_row(
+            params![bot.as_bytes(), request_id.as_bytes()],
+            Message::read,
+        )
+        .optional()?;
+    if let Some(message) = &mut message {
+        Message::load_attachments(db, None, message.id, std::iter::once(message))?;
+    }
+    Ok(message)
 }
 
 fn user_message_text(

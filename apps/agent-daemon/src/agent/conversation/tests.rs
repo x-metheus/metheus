@@ -56,6 +56,7 @@ async fn another_bot_can_send_a_message_during_file_trigger_validation() {
             .send(ConversationCommand::Message {
                 bot,
                 input: MessageInput::Text {
+                    request_id: None,
                     text: text.into(),
                     submissions: Vec::new(),
                 },
