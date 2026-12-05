@@ -156,8 +156,7 @@ async fn overlapping_updates_start_one_follow_up_in_the_original_conversation() 
     assert_eq!(action.id, run.id);
     assert!(task.admit(occurrence()).await.is_none());
     let report = Report::findings(
-        r#"{"findings":[{"key":"release:v2","text":"Version 2 is out."}]}"#,
-        Default::default(),
+        r#"{"findings":[{"key":"release:v2","text":"Version 2 is out."}]}"#.into(),
     )
     .unwrap();
     let finished = task

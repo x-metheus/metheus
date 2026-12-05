@@ -64,8 +64,8 @@ function installNativeShell(initial) {
       cancel: id => invoke("cancel_mcp_oauth_callback", { id }),
     },
     notifications: {
-      show: ({ botName, kind, bot, requestId, toolId }) => invoke("show_device_notification", {
-        botName, kind, target: bot && (requestId || toolId)
+      show: ({ botName, kind, bot, requestId, toolId, summary }) => invoke("show_device_notification", {
+        botName, kind, ...(summary === undefined ? {} : { summary }), target: bot && (requestId || toolId)
           ? { bot, requestId: requestId ?? null, toolId: toolId ?? null } : null,
       }),
       onOpen(listener) {

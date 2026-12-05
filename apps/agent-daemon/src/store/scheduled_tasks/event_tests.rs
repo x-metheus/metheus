@@ -226,8 +226,7 @@ async fn overlap_is_pending_during_both_stages_and_reports_use_the_plan_policy()
     assert!(start().await.unwrap().is_none());
 
     let report = Report::findings(
-        r#"{"findings":[{"key":"release:v1","text":"Version 1 is out."}]}"#,
-        Default::default(),
+        r#"{"findings":[{"key":"release:v1","text":"Version 1 is out."}]}"#.into(),
     )
     .unwrap();
     let finished = store

@@ -42,7 +42,7 @@ use uuid::Uuid;
 
 use crate::agent::conversation::UserMessageSource;
 use crate::attachments::{self, Metadata, Stored, Submission};
-use crate::cards::{CardPart, CardResponse};
+use crate::cards::{CardPart, CardResponse, QuestionForm};
 use crate::settings::providers::{
     self, DiscoveryInput, Error as ProviderError, Mutation, PreparedSave, SaveInput,
     Status as ProviderStatus,
@@ -171,8 +171,28 @@ pub(crate) struct ReplyParts {
 }
 
 impl ReplyParts {
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.attachments.is_empty() && self.cards.is_empty()
+    }
+
+    fn has_question(&self) -> bool {
+        self.cards
+            .iter()
+            .any(|card| matches!(card, CardPart::Question { .. }))
+    }
+
+    fn question_prompt(&self) -> Option<&str> {
+        self.cards.iter().find_map(|card| match card {
+            CardPart::Question {
+                form: QuestionForm::Single { question },
+                ..
+            } => Some(question.prompt.as_str()),
+            CardPart::Question {
+                form: QuestionForm::Form { questions },
+                ..
+            } => questions.first().map(|question| question.prompt.as_str()),
+            CardPart::BotCard { .. } => None,
+        })
     }
 }
 
@@ -846,12 +866,7 @@ fn settle_reply(
         return Ok(None);
     }
     let id = insert_message(tx, bot, Role::Assistant, text)?;
-    let has_question = reply
-        .parts
-        .cards
-        .iter()
-        .any(|card| matches!(card, CardPart::Question { .. }));
-    let position = timeline::insert_message(tx, bot, id, !has_question)?;
+    let position = timeline::insert_message(tx, bot, id, !reply.parts.has_question())?;
     for (position, attachment) in reply.parts.attachments.iter().enumerate() {
         attachments::insert(tx, attachment)?;
         attachments::associate(tx, id, position, attachment.metadata.id)?;
@@ -891,19 +906,19 @@ fn settle_reply(
     })?;
     let event = events::append(tx, bot, "committed", data)?;
     timeline::publish_item(tx, bot, position, true)?;
-    let notification = match origin {
-        ReplyOrigin::Chat(_) | ReplyOrigin::InterruptedScheduledTask => None,
+    match origin {
+        ReplyOrigin::Chat(_) | ReplyOrigin::InterruptedScheduledTask => {}
         ReplyOrigin::ScheduledTask
         | ReplyOrigin::SubagentRetry
-        | ReplyOrigin::DelegatedReport(_) => Some(notifications::Kind::BackgroundResult),
-        ReplyOrigin::BackgroundFailure => Some(notifications::Kind::ActionableFailure),
+        | ReplyOrigin::DelegatedReport(_) => {
+            notifications::append_background_result(tx, bot, reply.parts.question_prompt())?;
+        }
+        ReplyOrigin::BackgroundFailure => {
+            notifications::append(tx, bot, notifications::Kind::ActionableFailure)?;
+        }
         ReplyOrigin::CredentialFailure(tool) => {
             notifications::append_credential_failure(tx, bot, tool)?;
-            None
         }
-    };
-    if let Some(kind) = notification {
-        notifications::append(tx, bot, kind)?;
     }
     Ok(Some((event, id)))
 }

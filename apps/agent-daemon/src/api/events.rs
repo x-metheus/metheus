@@ -176,6 +176,9 @@ impl LiveEvents {
                         if let Some(tool_id) = notification.tool_id {
                             data["toolId"] = serde_json::json!(tool_id);
                         }
+                        if let Some(summary) = notification.summary {
+                            data["summary"] = serde_json::json!(summary);
+                        }
                         Event::default()
                             .event("device_notification")
                             .data(data.to_string())

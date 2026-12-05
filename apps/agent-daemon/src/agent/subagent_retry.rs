@@ -13,12 +13,14 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::autonomous_tasks::BUDGET_EXHAUSTED;
+use super::bot_questions::ASK_QUESTION;
 use super::conversation::{BotAgent, ConversationTools};
 use super::execution_permissions::{ExecutionScope, ExecutionScopes, PermissionMode};
 use super::http_request::{self, scheduled_credential_failure};
 use super::memory::LiveSources;
-use super::reply_images::{self, StagedImages};
+use super::reply_images;
 use super::scheduled_tasks::{self, FINDINGS_PROMPT, ScheduledRun, discard_report};
+use super::staged_reply::{self, StagedReply};
 use super::tool_progress::owning_bot;
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
 use crate::desktop_tools::DESKTOP_SHELL;
@@ -69,6 +71,13 @@ pub(super) fn spawn(world: &mut World, root: Entity, input: SubagentInput, event
             (shared.contains(&name.as_str()) || input.execution.is_some() && name == DESKTOP_SHELL)
                 && access.is_some_and(|access| access.keeps(name))
         });
+        // Saved Scheduled Task failures can predate Bot Questions in Runs.
+        if input.execution.is_some()
+            && access.is_some_and(|access| access.keeps(ASK_QUESTION))
+            && !tools.iter().any(|name| name == ASK_QUESTION)
+        {
+            tools.push(ASK_QUESTION.to_owned());
+        }
     }
     if input
         .execution
@@ -109,7 +118,7 @@ impl Work {
                     _ => "Rig could not complete the Subagent's work.".to_owned(),
                 }),
             TurnEnd::Answered { answer }
-                if parts.attachments.is_empty()
+                if parts.is_empty()
                     && answer
                         .and_then(|id| conversation.index_of(id))
                         .and_then(|at| conversation.messages().get(at))
@@ -251,9 +260,11 @@ fn on_tool_started(
         return;
     };
     let name = request.call.function.name.as_str();
-    if matches!(name, TASK | MESSAGE | WAIT | reply_images::NAME)
-        || crate::host_tools::credential_attempt(name, &request.call.function.arguments)
-            && work.get(agent).is_ok_and(|work| work.execution.is_some())
+    if matches!(
+        name,
+        TASK | MESSAGE | WAIT | reply_images::NAME | ASK_QUESTION
+    ) || crate::host_tools::credential_attempt(name, &request.call.function.arguments)
+        && work.get(agent).is_ok_and(|work| work.execution.is_some())
         || !tools.shared.contains(&name)
         || footprint.is_some_and(|footprint| footprint.0.reads_only())
     {
@@ -440,7 +451,7 @@ fn on_report(
         &SpawnedBy,
         &Conversation,
         &mut Work,
-        Option<&mut StagedImages>,
+        Option<&mut StagedReply>,
     )>,
     owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     writer: Res<Writer>,
@@ -477,12 +488,11 @@ fn on_report(
     let execution = work.execution;
     let findings_retry =
         work.attempt.is_some() && execution.is_some_and(ExecutionScope::reports_new_findings);
-    let reply = reply_images::report(conversation, staged, &incoming);
+    let reply = staged_reply::report(conversation, staged, &incoming);
     let failure = work.failure(conversation, &reply.parts).or_else(|| {
         (findings_retry
             && matches!(turn.end, Some(TurnEnd::Answered { .. }))
-            && !reply.is_image_only()
-            && ScheduledReport::parse_findings(&reply.text).is_none())
+            && ScheduledReport::parse_findings(&reply).is_none())
         .then(|| work.failed(INVALID_FINDINGS.to_owned()))
     });
     let reply = if let Some(failure) = &failure {

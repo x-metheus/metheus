@@ -447,7 +447,8 @@ export interface CredentialRecovery { bot: string; botName: string; toolId: stri
 export type DeviceNotification = { sequence: string; botName: string } & (
   | { kind: "credential_request_required"; bot: string; requestId: string }
   | { kind: "actionable_failure"; bot: string; toolId: string }
-  | { kind: "background_result" | "actionable_failure" | "approval_required" | "desktop_approval_required"; bot?: string; toolId?: never }
+  | { kind: "background_result"; bot?: string; toolId?: never; summary?: string }
+  | { kind: "actionable_failure" | "approval_required" | "desktop_approval_required"; bot?: string; toolId?: never }
 );
 export type ConversationSyncFrame =
   | { event: "device_notification"; data: DeviceNotification }

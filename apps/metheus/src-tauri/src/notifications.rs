@@ -49,9 +49,12 @@ pub(super) fn show_device_notification(
     bot_name: String,
     kind: Kind,
     target: Option<Target>,
+    summary: Option<String>,
 ) -> Result<(), String> {
     let body = match kind {
-        Kind::BackgroundResult => "A background result is ready in Chat.",
+        Kind::BackgroundResult => summary
+            .as_deref()
+            .unwrap_or("A background result is ready in Chat."),
         Kind::ActionableFailure => "An operation failed. Open Chat for details.",
         Kind::ApprovalRequired => "An operation is waiting for approval in Chat.",
         Kind::DesktopApprovalRequired => {

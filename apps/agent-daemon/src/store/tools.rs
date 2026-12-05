@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::scheduled_tasks::{
-    FindingScope, Published, Report as ScheduledReport, Run, new_finding_text,
+    FindingScope, Published, Report as ScheduledReport, Run, findings_reply,
     prechecks::{self, PrecheckInput},
 };
 use super::{
@@ -483,10 +483,10 @@ impl Store {
                     let answer = if let Some(scope) = execution.filter(|scope| scope.reports_new_findings())
                         && matches!(origin, ReplyOrigin::SubagentRetry)
                     {
-                        if matches!(event.status, ToolStatus::Cancelled) || answer.is_image_only() {
+                        if matches!(event.status, ToolStatus::Cancelled) {
                             None
                         } else {
-                            let Some(findings) = ScheduledReport::parse_findings(&answer.text) else {
+                            let Some(findings) = ScheduledReport::parse_findings(&answer) else {
                                 anyhow::bail!("Scheduled Task retry did not provide a findings report");
                             };
                             let finding_scope = if scope.autonomous {
@@ -499,8 +499,7 @@ impl Store {
                                 )?;
                                 FindingScope::Plan(plan_exists.then_some(scope.task))
                             };
-                            new_finding_text(&tx, finding_scope, findings)?
-                                .map(|text| Reply { text, parts: answer.parts })
+                            findings_reply(&tx, finding_scope, findings, answer)?
                         }
                     } else {
                         Some(answer)
@@ -755,8 +754,7 @@ mod tests {
         store
             .finish_scheduled(
                 run.id,
-                ScheduledReport::findings(&render("Version 1 is out."), Default::default())
-                    .unwrap(),
+                ScheduledReport::findings(render("Version 1 is out.").into()).unwrap(),
             )
             .await
             .unwrap()

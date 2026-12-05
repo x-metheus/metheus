@@ -16,7 +16,7 @@ use super::conversation::{BotAgent, ConversationTools, ModelUserInput, UserMessa
 use super::credential_scopes::CredentialScopeOwner;
 use super::execution_permissions::ExecutionScope;
 use super::recovery::Journal;
-use super::reply_images::{self, StagedImages};
+use super::staged_reply::{self, StagedReply};
 use super::subagent_retry::{CommittedReport, Work};
 use super::work_control::authored_evidence;
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
@@ -44,7 +44,8 @@ Give each finding a stable key based on its source, such as a repository and rel
 Reuse that key every time you observe the same finding, even when its description changes.
 Include the observed version when each version is a distinct finding. Follow any identity rules in the task instructions.
 Keep wording and check timestamps out of the key. The Daemon filters previously reported keys before publishing.
-Images staged with attach_images are published only if the reply contains a new finding."#;
+Use ask_question if you need user input. A reply with a Bot Question is published even when there are no new findings. You may leave its text empty or return the JSON findings alongside it.
+Images staged with attach_images are published with new findings or a Bot Question."#;
 
 #[derive(Resource)]
 pub(super) struct Writer(mpsc::UnboundedSender<ConversationCommand>);
@@ -709,7 +710,7 @@ type ScheduledReports<'w, 's> = Query<
         &'static ScheduledRun,
         &'static ExecutionScope,
         &'static CredentialScopeOwner,
-        Option<&'static mut StagedImages>,
+        Option<&'static mut StagedReply>,
     ),
 >;
 
@@ -735,19 +736,19 @@ fn on_report(
         || incoming.text().to_owned().into(),
         |(_, conversation, _, _, _, owner, staged)| {
             owner.close();
-            reply_images::report(conversation, staged.take(), &incoming)
+            staged_reply::report(conversation, staged.take(), &incoming)
         },
     );
-    let failure = execution.as_ref().and_then(|(_, conversation, work, ..)| {
-        work.as_ref()?.failure(conversation, &reply.parts)
-    });
+    let failure = execution
+        .as_ref()
+        .and_then(|(_, conversation, work, ..)| work.as_ref()?.failure(conversation, &reply.parts));
     let report = if let Some(failure) = failure {
         ScheduledReport::Failed(Box::new(failure))
     } else if let Some((_, _, work, run, scope, ..)) = execution
         && run.reporting_mode == ReportingMode::NewFindings
         && !matches!(incoming.author.kind, AuthorKind::Plugin(_))
     {
-        ScheduledReport::findings(&reply.text, reply.parts).unwrap_or_else(|| match work {
+        ScheduledReport::findings(reply).unwrap_or_else(|| match work {
             Some(work) => {
                 ScheduledReport::Failed(Box::new(work.failed(INVALID_FINDINGS.to_owned())))
             }

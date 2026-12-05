@@ -808,9 +808,10 @@ test("startup and reconnect request a live stream without a cursor", async () =>
   const baseUrl = "https://daemon.example";
   const otherUrl = "https://other-daemon.example";
   const marker = "event: caught_up\ndata: null\n\n";
-  const alert = (sequence: string, kind: DeviceNotification["kind"]) =>
-    `event: device_notification\ndata: ${JSON.stringify({ sequence, botName: "Another Bot", kind })}\n\n`;
+  const alert = (sequence: string, kind: DeviceNotification["kind"], summary?: string) =>
+    `event: device_notification\ndata: ${JSON.stringify({ sequence, botName: "Another Bot", kind, summary })}\n\n`;
   const liveAlert = alert("120", "approval_required");
+  const summary = "Which build should I check?";
   const sse = (body: string) => new Response(body, { headers: { "content-type": "text/event-stream" } });
   const originalShell = globalThis.__METHEUS_SHELL__;
   globalThis.__METHEUS_SHELL__ = {
@@ -825,7 +826,7 @@ test("startup and reconnect request a live stream without a cursor", async () =>
     : String(url).endsWith("/health") ? Response.json({ service, protocolVersion: protocol.version })
     : sse(++streams === 1
       ? alert("100", "background_result") + marker + liveAlert
-      : alert("121", "actionable_failure") + marker + alert("122", "background_result"))) as typeof fetch);
+      : alert("121", "actionable_failure") + marker + alert("122", "background_result", summary))) as typeof fetch);
   const notifications: DeviceNotification[] = [];
 
   try {
@@ -874,7 +875,7 @@ test("startup and reconnect request a live stream without a cursor", async () =>
     ]);
     expect(notifications).toEqual([
       { sequence: "120", botName: "Another Bot", kind: "approval_required" },
-      { sequence: "122", botName: "Another Bot", kind: "background_result" },
+      { sequence: "122", botName: "Another Bot", kind: "background_result", summary },
     ]);
   } finally {
     fetcher.mockRestore();
