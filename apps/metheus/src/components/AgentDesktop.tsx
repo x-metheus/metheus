@@ -186,7 +186,9 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: stri
 
   useEffect(() => {
     if (!bots.data) return;
-    void desktopTimelineCache.removeMissingBots(baseUrl, new Set(bots.data.map(({ id }) => id)));
+    void desktopTimelineCache.removeMissingBots(baseUrl, new Set(bots.data.map(({ id }) => id))).catch(error => {
+      console.warn("Could not remove cached Conversations for missing Bots.", error);
+    });
   }, [baseUrl, bots.data]);
 
   useEffect(() => {
@@ -243,7 +245,9 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: stri
 
   const forget = useCallback((id: string) => {
     feeds.delete(id);
-    void desktopTimelineCache.remove(baseUrl, id);
+    void desktopTimelineCache.remove(baseUrl, id).catch(error => {
+      console.warn("Could not remove the Bot's cached Conversation.", error);
+    });
     queryClient.setQueryData<AgentBot[]>(["agent-bots", baseUrl], current => current?.filter(bot => bot.id !== id));
     void queryClient.invalidateQueries({ queryKey: ["agent-bots", baseUrl] });
   }, [baseUrl, feeds, queryClient]);

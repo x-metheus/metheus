@@ -15,6 +15,7 @@ export interface TimelineCacheTransaction {
 
 export interface TimelineCacheStore {
   withBot<T>(key: TimelineCacheKey, mode: "readonly" | "readwrite", run: (tx: TimelineCacheTransaction) => Promise<T>): Promise<T>;
+  daemons(): Promise<string[]>;
   bots(daemon: string): Promise<string[]>;
   remove(daemon: string, bot?: string): Promise<void>;
 }
@@ -111,19 +112,30 @@ export class TimelineCache {
     });
   }
 
-  async removeMissingBots(daemon: string, current: ReadonlySet<string>): Promise<void> {
-    await this.use(async () => {
-      for (const bot of await this.store.bots(daemon)) {
-        if (!current.has(bot)) await this.store.remove(daemon, bot);
-      }
+  async removeUnpairedDaemons(paired: string | undefined): Promise<void> {
+    await this.purge(async () => {
+      const daemons = await this.store.daemons();
+      await Promise.all(daemons.filter(daemon => daemon !== paired).map(daemon => this.store.remove(daemon)));
     });
   }
 
-  async remove(daemon: string, bot?: string): Promise<void> {
+  async removeMissingBots(daemon: string, current: ReadonlySet<string>): Promise<void> {
+    await this.purge(async () => {
+      const bots = await this.store.bots(daemon);
+      await Promise.all(bots.filter(bot => !current.has(bot)).map(bot => this.store.remove(daemon, bot)));
+    });
+  }
+
+  remove(daemon: string, bot?: string): Promise<void> {
+    return this.purge(() => this.store.remove(daemon, bot));
+  }
+
+  private async purge(run: () => Promise<void>): Promise<void> {
     try {
-      await this.store.remove(daemon, bot);
-    } catch {
+      await run();
+    } catch (error) {
       this.failed = true;
+      throw error;
     }
   }
 

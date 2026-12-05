@@ -42,6 +42,29 @@ test("live items extend coverage through skipped positions and leave a hole for 
   expect(await timeline.readBefore("16", 30)).toEqual({ items: [first, settled, final], hasEarlier: false });
 });
 
+test("startup and Bot list cleanup remove history for missing pairings and Bots", async () => {
+  const store = memoryTimelineCacheStore();
+  const cache = new TimelineCache(store);
+  const current = cache.forBot(key);
+  const deleted = cache.forBot({ ...key, bot: "deleted" });
+  const disconnected = cache.forBot({ ...key, daemon: "https://old.example" });
+  const page = { items: [message(7)], unsettled: [], hasEarlier: false };
+  await Promise.all([current.saveSnapshot(page), deleted.saveSnapshot(page), disconnected.saveSnapshot(page)]);
+
+  const failing = new TimelineCache({ ...store, remove: async () => { throw new Error("storage unavailable"); } });
+  await expect(failing.remove("https://old.example")).rejects.toThrow("storage unavailable");
+
+  const reopened = new TimelineCache(store);
+  await reopened.removeUnpairedDaemons(key.daemon);
+  await reopened.removeMissingBots(key.daemon, new Set([key.bot]));
+  expect(await disconnected.readBefore("8", 30)).toBeUndefined();
+  expect(await deleted.readBefore("8", 30)).toBeUndefined();
+  expect(await current.readBefore("8", 30)).toEqual({ items: page.items, hasEarlier: false });
+
+  await reopened.removeUnpairedDaemons(undefined);
+  expect(await current.readBefore("8", 30)).toBeUndefined();
+});
+
 test("cleanup removes the newest expired item and all earlier items from coverage", async () => {
   const week = 7 * 24 * 60 * 60 * 1000;
   let now = 0;

@@ -48,6 +48,7 @@ export function memoryTimelineCacheStore(): TimelineCacheStore {
       }
       return result;
     }),
+    daemons: () => transaction(() => [...daemons.keys()]),
     bots: daemon => transaction(() => [...(daemons.get(daemon)?.keys() ?? [])]),
     remove: (daemon, bot) => transaction(() => {
       if (bot === undefined) daemons.delete(daemon);

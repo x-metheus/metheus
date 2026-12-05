@@ -118,6 +118,10 @@ function indexedTimelineCacheStore(): TimelineCacheStore {
         },
       });
     }),
+    daemons: () => transaction("readonly", async tx => {
+      const keys = await requestResult(tx.objectStore(rangesStore).getAllKeys()) as [string, string][];
+      return [...new Set(keys.map(([daemon]) => daemon))];
+    }),
     bots: daemon => transaction("readonly", async tx => {
       const keys = await requestResult(tx.objectStore(rangesStore).getAllKeys(prefix([daemon]))) as [string, string][];
       return keys.map(([, bot]) => bot);
