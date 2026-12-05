@@ -47,8 +47,8 @@ use crate::recall::{Availability, Recall};
 use crate::settings::providers::{Error as ProviderError, Mutation, Status as ProviderStatus};
 use crate::settings::{SettingsStatus, SettingsUpdate, SwitchConfirmation, Update};
 use crate::store::scheduled_tasks::{
-    Action, Arguments, Change, Published, Report as ScheduledReport, Run, Stage,
-    events::{Event as TriggerEvent, EventTrigger},
+    Arguments, Change, Published, Report as ScheduledReport, Run, Stage,
+    events::Event as TriggerEvent,
 };
 use crate::store::work::{Report, Retry, Settlement};
 use crate::store::{
@@ -468,6 +468,7 @@ pub(crate) enum ConversationCommand {
         bot: Uuid,
         args: Arguments,
         source: Option<UserMessageSource>,
+        initial: Option<InitialSnapshot>,
         reply: oneshot::Sender<Result<serde_json::Value, ApiError>>,
     },
     DeleteScheduled {
@@ -676,21 +677,9 @@ pub(crate) async fn run_conversations(
                 bot,
                 args,
                 source,
+                initial,
                 reply,
             } => {
-                let initial = if matches!(args.action, Action::Create | Action::Edit)
-                    && let Some(path) = args.trigger.as_ref().and_then(EventTrigger::workspace_file)
-                {
-                    match watches.validate(path).await {
-                        Ok(initial) => Some(initial),
-                        Err(reason) => {
-                            let _ = reply.send(Ok(serde_json::json!({"error": reason})));
-                            continue;
-                        }
-                    }
-                } else {
-                    None
-                };
                 let result = store
                     .manage_scheduled(bot, args, source)
                     .await

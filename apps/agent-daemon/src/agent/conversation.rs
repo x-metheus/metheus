@@ -27,6 +27,9 @@ use crate::store::{
     work::Settlement,
 };
 
+#[cfg(test)]
+mod tests;
+
 const TASK_DESCRIPTION: &str = "Delegate substantial, separable work or work the user asks to \
     delegate. The Subagent has a separate Conversation. Give it a self-contained brief and avoid \
     overlapping edits. Returns an agent ID immediately. Use message for follow-ups and wait only \
