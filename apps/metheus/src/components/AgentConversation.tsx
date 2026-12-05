@@ -42,6 +42,7 @@ const toolLabel = {
 };
 
 const approvalLabel = { pending: "Approval requested", allowed: "Allowed", denied: "Denied", stale: "Approval expired" };
+const earlierScrollThreshold = 96;
 
 export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksChanged, target }: {
   bot: AgentBot;
@@ -52,7 +53,8 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
 }) {
   const session = useConversationSession(bot.id, feed, { onMissing, onScheduledTasksChanged });
   const picker = useRef<HTMLInputElement>(null);
-  const { timeline, delta, connection, composerDisabled, attachments } = session;
+  const lastScrollTop = useRef(0);
+  const { timeline, delta, connection, composerDisabled, attachments, loadingEarlier, loadEarlier } = session;
   const working = [...session.work.values()].some(work => work.status === "running");
   const readyForMessage = !composerDisabled && session.draft.trim().length > 0;
   const duties = session.bot ? session.bot.duties : bot.duties;
@@ -126,11 +128,25 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
     </div>}
     <MessageScrollerProvider autoScroll defaultScrollPosition="end">
       <MessageScroller className="flex-1">
-        <MessageScrollerViewport aria-label="Conversation Timeline" role="region" tabIndex={0}>
-          <MessageScrollerContent role="log" aria-label="Messages" className="mx-auto max-w-3xl gap-6 px-4 py-6 sm:px-8">
-            {duties && <MessageScrollerItem messageId="duties">
-              <Marker><MarkerIcon><BotIcon /></MarkerIcon><MarkerContent className="wrap-break-word">{duties}</MarkerContent></Marker>
-            </MessageScrollerItem>}
+        <MessageScrollerViewport aria-label="Conversation Timeline" role="region" tabIndex={0} preserveScrollOnPrepend
+          className="flex flex-col"
+          onScroll={event => {
+            const top = event.currentTarget.scrollTop;
+            if (top < lastScrollTop.current && top <= earlierScrollThreshold) loadEarlier();
+            lastScrollTop.current = top;
+          }}
+          onWheel={event => {
+            if (event.deltaY < 0 && event.currentTarget.scrollTop <= 0) loadEarlier();
+          }}
+          onKeyDown={event => {
+            if (event.target === event.currentTarget && event.currentTarget.scrollTop <= 0 &&
+              (event.key === "ArrowUp" || event.key === "PageUp" || event.key === "Home")) loadEarlier();
+          }}>
+          {/* Keep the duties header outside the rows so the scroller can detect prepends. */}
+          {duties && <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-6 sm:px-8">
+            <Marker><MarkerIcon><BotIcon /></MarkerIcon><MarkerContent className="wrap-break-word">{duties}</MarkerContent></Marker>
+          </div>}
+          <MessageScrollerContent role="log" aria-label="Messages" className="mx-auto w-full max-w-3xl min-h-0 flex-[1_0_auto] gap-6 px-4 py-6 sm:px-8">
             {timeline.length === 0 && pending.length === 0 && !delta && <MessageScrollerItem messageId="empty" className="flex flex-1 items-center">
               {session.hasHistory ? <Empty className="border-0">
                 <EmptyHeader>
@@ -155,6 +171,9 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
           {target && (!target.messageId.startsWith("tool-") || toolAnchor) &&
             <ConversationTarget target={target} anchorId={toolAnchor} />}
         </MessageScrollerViewport>
+        {loadingEarlier && <p role="status" className="pointer-events-none absolute inset-x-0 top-2 mx-auto flex w-fit items-center gap-2 rounded-full border bg-background px-3 py-1 text-sm text-muted-foreground">
+          <Spinner /> Loading older Conversation items…
+        </p>}
         <MessageScrollerButton />
       </MessageScroller>
     </MessageScrollerProvider>

@@ -14,6 +14,7 @@ import {
   applyConversationFrame,
   createConversationFeed,
   conversationFeed,
+  loadEarlierTimelinePage,
   receiveSharedMessage,
   receiveCredentialRequest,
   reconcileConversationSnapshot,
@@ -177,6 +178,41 @@ test("a snapshot replaces overlapping live items with their durable positions", 
   applyConversationFrame(feed, { id: "22", event: "message", data: plain });
   expect(selectConversationTimeline(feed)).toEqual([
     { kind: "message", message: user }, { kind: "message", message: reply }, { kind: "message", message: plain },
+  ]);
+});
+
+test("an older Timeline page uses the oldest loaded position and promotes pending items once", async () => {
+  const feed = createConversationFeed();
+  const snapshot = messageSnapshot([reply]);
+  const recentTool = { id: "recent-tool", name: "read", status: "completed" } as const;
+  snapshot.items[0]!.position = "9007199254740994";
+  snapshot.items.unshift({ kind: "tool", position: "9007199254740993", settled: true, tool: recentTool });
+  snapshot.hasEarlier = true;
+  const tool = { id: "older-tool", name: "read", status: "running" } as const;
+  snapshot.unsettled = [{ kind: "tool", position: "2", settled: false, tool }];
+  reconcileConversationSnapshot(feed, snapshot);
+
+  const page = Promise.withResolvers<Pick<ConversationSnapshot, "items" | "hasEarlier">>();
+  let requests = 0;
+  const fetchPage = (before: string, limit: number) => {
+    expect(before).toBe("9007199254740993");
+    expect(limit).toBe(30);
+    requests++;
+    return page.promise;
+  };
+  const loading = loadEarlierTimelinePage(feed, fetchPage);
+  await loadEarlierTimelinePage(feed, fetchPage);
+  const completed = { ...tool, status: "completed" } as const;
+  applyConversationFrame(feed, { id: "22", event: "tool", data: completed });
+  page.resolve({ items: [snapshot.unsettled[0]!], hasEarlier: false });
+  await loading;
+  reconcileConversationSnapshot(feed, { ...snapshot, cursor: "22", unsettled: [] }, "refresh");
+  await loadEarlierTimelinePage(feed, fetchPage);
+
+  expect(requests).toBe(1);
+  expect(selectConversationTimeline(feed, "pending")).toEqual([]);
+  expect(selectConversationTimeline(feed)).toEqual([
+    { kind: "tools", tools: [completed] }, { kind: "tools", tools: [recentTool] }, { kind: "message", message: reply },
   ]);
 });
 

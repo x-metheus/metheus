@@ -319,6 +319,7 @@ The stream should wait for new events. Send another follow-up to check the resto
 | `GET /bots` | `200` with the daemon's Bot profiles in stable name order |
 | `POST /bots` with `{"name":"Lumen"}` | `201` with the new Bot profile and `duties: null` |
 | `GET /bots/{id}` | `200` with a Conversation Snapshot |
+| `GET /bots/{id}/timeline?before=<position>&limit=<n>` | `200` with older Conversation Timeline items and `hasEarlier`, `404 bot_not_found` for an unknown Bot |
 | `PATCH /bots/{id}` with `{"name":"Prism"}` | `200` with the renamed Bot profile |
 | `DELETE /bots/{id}` | `204` after deletion, `404 bot_not_found` for an unknown Bot |
 | `POST /bots/{id}/messages` with `{"text":"Hello"}` | `200` with a `text/event-stream` reply |
@@ -342,6 +343,8 @@ Include an optional UUID `requestId` in `POST /bots/{id}/messages` to retry a su
 A Bot accepts new messages while a Turn is running. Rig delivers them through the Inbox at the next model call. A POST stream starts receiving deltas when its input is delivered and closes after that Turn's `committed` or `error` event. When Rig delivers multiple inputs to the same Turn, their POST streams receive the same committed reply ID. A disconnect leaves the Turn running.
 
 Open a Conversation with `GET /bots/{id}`. It returns `bot`, the newest 30 `items` in ascending position order, `hasEarlier`, `unsettled` items outside the page, non-terminal `work`, and an SSE `cursor`. Each item has a decimal-string `position`, a `settled` flag, and one of four `kind` values. A `message` item includes the message, its work state when applicable, and any Bot Question outcomes. The other kinds are `approval`, `credential_request`, and `tool`. The timeline retains approval decisions, Credential Request outcomes, and finished tool activity across a restart. Credential Request items contain metadata and outcome only.
+
+To load older history, pass the oldest loaded item's `position` as `before` to `GET /bots/{id}/timeline`. The response contains `items` in the same shape as the snapshot, in ascending position order and strictly before that position. Send a positive integer `limit`. The daemon caps each response at 30 items. Keep using the oldest returned position until `hasEarlier` is false.
 
 Follow `/bots/{id}/events` with the snapshot's `cursor` as `Last-Event-ID`. That stream delivers later events for the Bot, including detached replies after the POST streams close. Reply events share IDs across the POST and Bot streams. The desktop reloads the snapshot on reconnect and when it receives a queued work status or committed reply. Older unsettled items appear in its pending area.
 

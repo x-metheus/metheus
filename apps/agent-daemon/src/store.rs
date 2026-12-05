@@ -22,7 +22,7 @@ pub(crate) use conversation_sync::SharedMessage;
 pub(crate) use devices::Device;
 pub(crate) use events::ConversationEvent;
 pub(crate) use notifications::LiveEvent;
-pub(crate) use timeline::ConversationSnapshot;
+pub(crate) use timeline::{ConversationSnapshot, ConversationTimelinePage};
 pub(crate) use tools::{
     SubagentFailure, SubagentInput, SubagentRetry, ToolConfirmation, ToolDestination, ToolInput,
     ToolOffer, ToolProgress, ToolRetry, ToolStatus,

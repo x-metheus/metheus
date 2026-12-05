@@ -54,10 +54,12 @@ export type ConversationItem = { position: string; settled: boolean } & (
   | { kind: "credential_request"; credentialRequest: CredentialRequest }
   | { kind: "tool"; tool: ToolProgress }
 );
-export interface ConversationSnapshot {
-  bot: AgentBot;
+export interface ConversationTimelinePage {
   items: ConversationItem[];
   hasEarlier: boolean;
+}
+export interface ConversationSnapshot extends ConversationTimelinePage {
+  bot: AgentBot;
   unsettled: ConversationItem[];
   work: AgentWork[];
   cursor: string;
@@ -280,6 +282,8 @@ export const agentDaemon = {
   bots: (signal?: AbortSignal) => json<AgentBot[]>("/bots", signal ? { signal } : {}),
   create: (name: string) => json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name }) }),
   conversation: (id: string, signal?: AbortSignal) => json<ConversationSnapshot>(botPath(id), signal ? { signal } : {}),
+  timelinePage: (id: string, before: string, limit: number, signal: AbortSignal) =>
+    json<ConversationTimelinePage>(`${botPath(id)}/timeline?${new URLSearchParams({ before, limit: String(limit) })}`, { signal }),
   updateBot: (id: string, update: BotUpdate) =>
     json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify(update) }),
   async remove(id: string) { await request(botPath(id), { method: "DELETE" }); },

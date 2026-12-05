@@ -15,7 +15,9 @@ import {
   type CardResponseRequest,
   type CardSelection,
   type ConversationFrame,
+  type ConversationItem,
   type ConversationSnapshot,
+  type ConversationTimelinePage,
   type QuestionOutcome,
   type SharedMessage,
   type ToolProgress,
@@ -34,6 +36,7 @@ export interface ConversationQuestion {
 }
 
 const uncertainCardResponse = "Could not confirm the answer. Retry the same choice or check the Conversation.";
+const timelinePageSize = 30;
 
 type ConversationTimelinePart =
   | { kind: "message"; message: AgentMessage; questions?: ConversationQuestion[] }
@@ -42,13 +45,18 @@ type ConversationTimelinePart =
   | { kind: "approval"; approval: BotApproval }
   | { kind: "credential_request"; request: CredentialRequest };
 
-type ItemPlacement = { source: "snapshot" | "live"; position: bigint; outsidePage?: true };
+type ItemPlacement = { source: "snapshot" | "live"; position: bigint; outsidePage?: true; pageBefore?: string };
+type FetchTimelinePage = (before: string, limit: number, signal: AbortSignal) => Promise<ConversationTimelinePage>;
+type TimelineRequest = { controller: AbortController; frames: ConversationFrame[] };
 
 export interface ConversationFeed {
   cursor: string;
   bot?: AgentBot;
   messages: Map<number, AgentMessage>;
   placements: Map<number | string, ItemPlacement>;
+  before?: string;
+  timelineRequest?: TimelineRequest;
+  timelineError?: string;
   questionOutcomes: Map<number, BotQuestionState[]>;
   work: Map<number, AgentWork>;
   tools: Map<string, ToolProgress>;
@@ -68,6 +76,7 @@ export interface ConversationFeed {
 export interface ConversationTransport {
   verifyConnection?: (signal: AbortSignal) => Promise<true>;
   conversation: (botId: string, signal?: AbortSignal) => Promise<ConversationSnapshot>;
+  timelinePage: (botId: string, before: string, limit: number, signal: AbortSignal) => Promise<ConversationTimelinePage>;
   follow: (
     botId: string,
     cursor: string,
@@ -226,44 +235,120 @@ function applyItemFrame(feed: ConversationFeed, frame: ConversationFrame): Frame
 export function applyConversationFrame(feed: ConversationFeed, frame: ConversationFrame): FrameEffect {
   feed.cursor = frame.id;
   const effect = applyItemFrame(feed, frame);
+  if (effect.changed) feed.timelineRequest?.frames.push(frame);
   return { ...effect, changed: applyTransientFrame(feed, frame) || effect.changed };
 }
 
-export function reconcileConversationSnapshot(feed: ConversationFeed, snapshot: ConversationSnapshot): void {
+function placeTimelineItem(
+  feed: ConversationFeed,
+  item: ConversationItem,
+  { outsidePage, pageBefore }: Pick<ItemPlacement, "outsidePage" | "pageBefore"> = {},
+): number | string {
+  let id: number | string;
+  switch (item.kind) {
+    case "message":
+      id = item.message.id;
+      feed.messages.set(id, item.message);
+      if (item.work) feed.work.set(id, item.work);
+      if (item.questions) feed.questionOutcomes.set(id, item.questions);
+      reconcileCardSubmission(feed, item.message);
+      break;
+    case "tool":
+      id = item.tool.id;
+      feed.tools.set(id, item.tool);
+      break;
+    case "approval":
+      id = item.approval.id;
+      feed.approvals.set(id, item.approval);
+      break;
+    case "credential_request":
+      id = item.credentialRequest.id;
+      upsertCredentialRequest(feed.credentialRequests, item.credentialRequest);
+      break;
+  }
+  const page = pageBefore ?? feed.placements.get(id)?.pageBefore;
+  feed.placements.set(id, {
+    source: "snapshot", position: BigInt(item.position),
+    ...(outsidePage && { outsidePage }), ...(page !== undefined && { pageBefore: page }),
+  });
+  return id;
+}
+
+export function reconcileConversationSnapshot(
+  feed: ConversationFeed,
+  snapshot: ConversationSnapshot,
+  mode: "open" | "refresh" = "open",
+): void {
+  const oldest = snapshot.items[0]?.position;
+  const boundary = oldest === undefined ? undefined : BigInt(oldest);
+  // A refresh can keep the history the reader already loaded if the ranges overlap.
+  const overlaps = mode === "refresh" && [...feed.placements.values()].some(
+    placement => placement.source === "snapshot" && !placement.outsidePage && placement.position === boundary,
+  );
+  if (overlaps && boundary !== undefined) {
+    for (const [id, placement] of feed.placements) {
+      if (placement.source === "snapshot" && !placement.outsidePage && placement.position < boundary) continue;
+      feed.placements.delete(id);
+      if (typeof id === "number") {
+        feed.messages.delete(id);
+        feed.work.delete(id);
+        feed.questionOutcomes.delete(id);
+      } else {
+        feed.tools.delete(id);
+        feed.approvals.delete(id);
+      }
+    }
+  } else {
+    feed.timelineRequest?.controller.abort();
+    delete feed.timelineRequest;
+    delete feed.timelineError;
+    if (snapshot.hasEarlier && oldest !== undefined) feed.before = oldest;
+    else delete feed.before;
+    feed.messages.clear();
+    feed.placements.clear();
+    feed.questionOutcomes.clear();
+    feed.work.clear();
+    feed.tools.clear();
+    feed.approvals.clear();
+  }
+
   feed.bot = snapshot.bot;
   feed.cursor = snapshot.cursor;
-  feed.messages.clear();
-  feed.placements.clear();
-  feed.questionOutcomes.clear();
-  feed.work.clear();
-  feed.tools.clear();
-  feed.approvals.clear();
   for (const work of snapshot.work) feed.work.set(work.messageId, work);
-  function place(item: ConversationSnapshot["items"][number], placement: ItemPlacement) {
-    switch (item.kind) {
-      case "message":
-        feed.placements.set(item.message.id, placement);
-        feed.messages.set(item.message.id, item.message);
-        if (item.work) feed.work.set(item.message.id, item.work);
-        if (item.questions) feed.questionOutcomes.set(item.message.id, item.questions);
-        reconcileCardSubmission(feed, item.message);
-        break;
-      case "tool":
-        feed.placements.set(item.tool.id, placement);
-        feed.tools.set(item.tool.id, item.tool);
-        break;
-      case "approval":
-        feed.placements.set(item.approval.id, placement);
-        feed.approvals.set(item.approval.id, item.approval);
-        break;
-      case "credential_request":
-        feed.placements.set(item.credentialRequest.id, placement);
-        upsertCredentialRequest(feed.credentialRequests, item.credentialRequest);
-        break;
+  for (const item of snapshot.items) placeTimelineItem(feed, item);
+  for (const item of snapshot.unsettled) {
+    // A snapshot's pending item can already be in the contiguous history on screen.
+    const outsidePage = !overlaps || (feed.before !== undefined && BigInt(item.position) < BigInt(feed.before));
+    placeTimelineItem(feed, item, outsidePage ? { outsidePage: true } : {});
+  }
+}
+
+export async function loadEarlierTimelinePage(feed: ConversationFeed, fetchPage: FetchTimelinePage): Promise<void> {
+  const before = feed.before;
+  if (before === undefined || feed.timelineRequest) return;
+  const request: TimelineRequest = { controller: new AbortController(), frames: [] };
+  feed.timelineRequest = request;
+  delete feed.timelineError;
+  notifyConversationFeed(feed);
+  try {
+    const page = await fetchPage(before, timelinePageSize, request.controller.signal);
+    if (request.controller.signal.aborted) return;
+    const ids = new Set(page.items.map(item => placeTimelineItem(feed, item, { pageBefore: before })));
+    // Item events delivered during the fetch can be newer than the page's data.
+    for (const frame of request.frames) {
+      const data = frame.data as { id: string | number; messageId: number };
+      if (ids.has(frame.event === "work" ? data.messageId : data.id)) applyItemFrame(feed, frame);
+    }
+    if (page.hasEarlier && page.items[0]) feed.before = page.items[0].position;
+    else delete feed.before;
+  } catch {
+    if (!request.controller.signal.aborted) feed.timelineError = "Could not load older Conversation items.";
+  } finally {
+    if (feed.timelineRequest === request) {
+      delete feed.timelineRequest;
+      notifyConversationFeed(feed);
     }
   }
-  for (const item of snapshot.items) place(item, { source: "snapshot", position: BigInt(item.position) });
-  for (const item of snapshot.unsettled) place(item, { source: "snapshot", position: BigInt(item.position), outsidePage: true });
 }
 
 export function selectOrderedMessages(feed: ConversationFeed): AgentMessage[] {
@@ -326,10 +411,14 @@ export function selectConversationTimeline(feed: ConversationFeed, area: "page" 
     return a.position < b.position ? -1 : a.position > b.position ? 1 : 0;
   });
   const parts: ConversationTimelinePart[] = [];
-  for (const { part } of entries) {
+  let previousPage: string | undefined;
+  for (const { placement, part } of entries) {
     const previous = parts.at(-1);
-    if (part.kind === "tools" && previous?.kind === "tools") previous.tools.push(...part.tools);
-    else parts.push(part);
+    // Keep the first tool group on the current page mounted when older rows are prepended.
+    if (part.kind === "tools" && previous?.kind === "tools" && placement.pageBefore === previousPage) {
+      previous.tools.push(...part.tools);
+    } else parts.push(part);
+    previousPage = placement.pageBefore;
   }
   return parts;
 }
@@ -401,6 +490,7 @@ function createDaemonConversationTransport(): ConversationTransport {
   return {
     verifyConnection: signal => probeDaemonProtocol(getShell().service.baseUrl(), { signal }),
     conversation: (botId, signal) => agentDaemon.conversation(botId, signal),
+    timelinePage: agentDaemon.timelinePage,
     follow: followConversation,
     send: (botId, text, selected) => agentDaemon.send(botId, text, selected),
     retry: (botId, messageId) => agentDaemon.retry(botId, messageId),
@@ -444,11 +534,6 @@ export function useConversationSession(
     let snapshotCursor = 0n;
     let refreshing: ConversationFrame[] | undefined;
 
-    function useSnapshot(result: ConversationSnapshot) {
-      reconcileConversationSnapshot(feed, result);
-      snapshotCursor = BigInt(result.cursor);
-    }
-
     async function refresh() {
       if (refreshing) return;
       const frames: ConversationFrame[] = [];
@@ -456,7 +541,8 @@ export function useConversationSession(
       try {
         const result = await activeTransport.conversation(botId, signal);
         if (signal.aborted || refreshing !== frames) return;
-        useSnapshot(result);
+        reconcileConversationSnapshot(feed, result, "refresh");
+        snapshotCursor = BigInt(result.cursor);
         let refreshAgain = false;
         for (const frame of frames) {
           if (BigInt(frame.id) <= snapshotCursor) continue;
@@ -480,7 +566,8 @@ export function useConversationSession(
           if (signal.aborted) return;
           const result = await activeTransport.conversation(botId, signal);
           if (signal.aborted) return;
-          useSnapshot(result);
+          reconcileConversationSnapshot(feed, result);
+          snapshotCursor = BigInt(result.cursor);
           feed.delta = "";
           feed.error = "";
           notify();
@@ -527,8 +614,16 @@ export function useConversationSession(
     }
 
     void connect();
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      feed.timelineRequest?.controller.abort();
+    };
   }, [activeTransport, botId, feed, notify, onMissing, onScheduledTasksChanged, reconnectDelayMs]);
+
+  const loadEarlier = useCallback(() => {
+    if (connection !== "connected") return;
+    void loadEarlierTimelinePage(feed, (before, limit, signal) => activeTransport.timelinePage(botId, before, limit, signal));
+  }, [activeTransport, botId, connection, feed]);
 
   const composerDisabled = connection !== "connected" || feed.submitting;
 
@@ -621,6 +716,8 @@ export function useConversationSession(
   return {
     bot: feed.bot,
     timeline: selectConversationTimeline(feed),
+    loadingEarlier: Boolean(feed.timelineRequest),
+    loadEarlier,
     work: feed.work,
     delta: feed.delta,
     pending: selectConversationTimeline(feed, "pending"),
@@ -633,7 +730,7 @@ export function useConversationSession(
     composerDisabled,
     draft: feed.draft,
     attachments: feed.attachments,
-    error: feed.failure || feed.error,
+    error: feed.failure || feed.error || feed.timelineError,
     setDraft,
     attach,
     removeAttachment,

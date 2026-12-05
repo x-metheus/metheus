@@ -1,21 +1,31 @@
 //! Durable Conversation activity ordered by daemon-wide position.
 
+use std::num::NonZeroUsize;
+
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use uuid::Uuid;
 
 use super::{Bot, Message, Store, restore_conversation};
 use crate::cards::{CardPart, CardResponse};
 
+// The initial snapshot size is also the maximum number of items per page.
 const PAGE_SIZE: usize = 30;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConversationTimelinePage {
+    items: Vec<Item>,
+    has_earlier: bool,
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ConversationSnapshot {
     bot: Bot,
-    items: Vec<Item>,
-    has_earlier: bool,
+    #[serde(flatten)]
+    page: ConversationTimelinePage,
     unsettled: Vec<Item>,
     work: Vec<Work>,
     cursor: String,
@@ -27,6 +37,7 @@ impl ConversationSnapshot {
         super::Conversation {
             bot: self.bot,
             messages: self
+                .page
                 .items
                 .into_iter()
                 .filter_map(|item| match item.content {
@@ -40,10 +51,15 @@ impl ConversationSnapshot {
 
 #[derive(Debug, Serialize)]
 struct Item {
-    position: String,
+    #[serde(serialize_with = "serialize_position")]
+    position: i64,
     settled: bool,
     #[serde(flatten)]
     content: Content,
+}
+
+fn serialize_position<S: Serializer>(position: &i64, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(position)
 }
 
 #[derive(Debug, Serialize)]
@@ -321,34 +337,75 @@ impl Store {
         self.run(move |db| load(&db.connection, bot, db.settings.connection().is_some()))
             .await
     }
+
+    /// Read a bounded page strictly before a Conversation Timeline position.
+    pub(crate) async fn conversation_timeline_page(
+        &self,
+        bot: Uuid,
+        before: i64,
+        limit: NonZeroUsize,
+    ) -> Result<Option<ConversationTimelinePage>> {
+        self.run(move |db| {
+            if restore_conversation(&db.connection, bot)?.is_none() {
+                return Ok(None);
+            }
+            let configured = db.settings.connection().is_some();
+            let limit = limit.get().min(PAGE_SIZE);
+            let page = read_page(
+                &db.connection,
+                bot,
+                before.saturating_sub(1),
+                limit,
+                configured,
+            )?;
+            Ok(Some(page))
+        })
+        .await
+    }
+}
+
+fn read_page(
+    db: &Connection,
+    bot: Uuid,
+    through: i64,
+    limit: usize,
+    configured: bool,
+) -> Result<ConversationTimelinePage> {
+    let mut select = db.prepare_cached(
+        "SELECT position FROM conversation_timeline WHERE bot_id = ?1 AND position <= ?2
+         ORDER BY position DESC LIMIT ?3",
+    )?;
+    let mut positions = select
+        .query_map(params![bot.as_bytes(), through, limit + 1], |row| {
+            row.get(0)
+        })?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    let has_earlier = positions.len() > limit;
+    positions.truncate(limit);
+    let items = positions
+        .into_iter()
+        .rev()
+        .map(|position| read_item(db, position, configured))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(ConversationTimelinePage { items, has_earlier })
 }
 
 fn load(db: &Connection, id: Uuid, configured: bool) -> Result<Option<ConversationSnapshot>> {
     let Some(restored) = restore_conversation(db, id)? else {
         return Ok(None);
     };
-    let mut positions = db.prepare_cached(
-        "SELECT position FROM conversation_timeline WHERE bot_id = ?1 ORDER BY position DESC LIMIT ?2",
-    )?.query_map(params![id.as_bytes(), PAGE_SIZE + 1], |row| row.get(0))?
-        .collect::<rusqlite::Result<Vec<i64>>>()?;
-    let has_earlier = positions.len() > PAGE_SIZE;
-    positions.truncate(PAGE_SIZE);
-    let unsettled = if let Some(&oldest) = positions.last().filter(|_| has_earlier) {
+    let page = read_page(db, id, i64::MAX, PAGE_SIZE, configured)?;
+    let unsettled = if let Some(item) = page.items.first().filter(|_| page.has_earlier) {
         db.prepare_cached(
             "SELECT position FROM conversation_timeline WHERE bot_id = ?1 AND settled = 0 AND position < ?2 ORDER BY position",
-        )?.query_map(params![id.as_bytes(), oldest], |row| row.get(0))?
+        )?.query_map(params![id.as_bytes(), item.position], |row| row.get(0))?
             .map(|position| read_item(db, position?, configured)).collect::<Result<Vec<_>>>()?
     } else {
         Vec::new()
     };
-    let items = positions
-        .into_iter()
-        .rev()
-        .map(|position| read_item(db, position, configured))
-        .collect::<Result<Vec<_>>>()?;
     let work = unsettled
         .iter()
-        .chain(&items)
+        .chain(&page.items)
         .filter_map(|item| match &item.content {
             Content::Message {
                 work: Some(work), ..
@@ -361,8 +418,7 @@ fn load(db: &Connection, id: Uuid, configured: bool) -> Result<Option<Conversati
         .query_row([id.as_bytes()], |row| row.get(0))?;
     Ok(Some(ConversationSnapshot {
         bot: restored.bot,
-        items,
-        has_earlier,
+        page,
         unsettled,
         work,
         cursor: cursor.to_string(),
@@ -391,7 +447,7 @@ fn read_item(db: &Connection, position: i64, configured: bool) -> Result<Item> {
         _ => anyhow::bail!("invalid Conversation Timeline item at position {position}"),
     };
     Ok(Item {
-        position: position.to_string(),
+        position,
         settled,
         content,
     })
@@ -453,6 +509,7 @@ mod tests {
     use crate::desktop_tools::Desktops;
     use rusqlite::{Connection, params};
     use serde_json::json;
+    use std::num::NonZeroUsize;
     use uuid::Uuid;
 
     #[tokio::test]
@@ -618,6 +675,30 @@ mod tests {
         assert_eq!(
             unsettled[2]["questions"],
             json!([{"cardId": card, "outcome": "pending"}])
+        );
+
+        let before = snapshot["items"][0]["position"].as_str().unwrap().parse()?;
+        let limit = NonZeroUsize::new(2).unwrap();
+        let page = store.conversation_timeline_page(bot, before, limit).await?;
+        let page = serde_json::to_value(page)?;
+        assert_eq!(
+            page,
+            json!({"items": [unsettled[1], unsettled[2]], "hasEarlier": true})
+        );
+
+        let before = page["items"][0]["position"].as_str().unwrap().parse()?;
+        let page = store.conversation_timeline_page(bot, before, limit).await?;
+        assert_eq!(
+            serde_json::to_value(page)?,
+            json!({"items": [unsettled[0]], "hasEarlier": false})
+        );
+
+        let capped = store
+            .conversation_timeline_page(bot, i64::MAX, NonZeroUsize::MAX)
+            .await?;
+        assert_eq!(
+            serde_json::to_value(capped)?,
+            json!({"items": snapshot["items"], "hasEarlier": true})
         );
 
         store

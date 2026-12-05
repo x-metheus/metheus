@@ -14,6 +14,7 @@ mod webhooks;
 
 use std::collections::HashSet;
 use std::convert::Infallible;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use axum::extract::rejection::JsonRejection;
@@ -52,9 +53,9 @@ use crate::store::scheduled_tasks::{
 };
 use crate::store::work::{Report, Retry, Settlement};
 use crate::store::{
-    Admission, Bot, BotUpdate, CardRejection, CardSubmission, ConversationSnapshot, History,
-    Message, MessageInput, Reply, Store, SubagentFailure, ToolConfirmation, ToolInput,
-    ToolProgress,
+    Admission, Bot, BotUpdate, CardRejection, CardSubmission, ConversationSnapshot,
+    ConversationTimelinePage, History, Message, MessageInput, Reply, Store, SubagentFailure,
+    ToolConfirmation, ToolInput, ToolProgress,
 };
 
 use pairing::{Access, PairedDevice, Pairing};
@@ -84,6 +85,7 @@ pub(crate) fn router(
             "/bots/{bot}",
             get(read_bot).patch(update_bot).delete(delete_bot),
         )
+        .route("/bots/{bot}/timeline", get(read_timeline))
         .route("/bots/{bot}/messages", post(send_message))
         .route("/bots/{bot}/card-responses", post(respond_to_card))
         .route("/bots/{bot}/work/{message}/retry", post(retry_work))
@@ -264,6 +266,26 @@ async fn read_bot(
     daemon
         .store
         .conversation_snapshot(bot)
+        .await
+        .map_err(store_error)?
+        .map(Json)
+        .ok_or(BOT_NOT_FOUND)
+}
+
+#[derive(Deserialize)]
+struct TimelineQuery {
+    before: i64,
+    limit: NonZeroUsize,
+}
+
+async fn read_timeline(
+    State(daemon): State<Daemon>,
+    Path(bot): Path<Uuid>,
+    Query(TimelineQuery { before, limit }): Query<TimelineQuery>,
+) -> Result<Json<ConversationTimelinePage>, ApiError> {
+    daemon
+        .store
+        .conversation_timeline_page(bot, before, limit)
         .await
         .map_err(store_error)?
         .map(Json)
