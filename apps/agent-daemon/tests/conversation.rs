@@ -202,6 +202,18 @@ impl Daemon {
     }
 
     async fn read(&self, client: &Client, bot: &str) -> Value {
+        let snapshot = self.snapshot(client, bot).await;
+        let messages: Vec<_> = snapshot["items"]
+            .as_array()
+            .expect("Conversation Snapshot items")
+            .iter()
+            .filter(|item| item["kind"] == "message")
+            .map(|item| &item["message"])
+            .collect();
+        json!({"bot": snapshot["bot"], "messages": messages})
+    }
+
+    async fn snapshot(&self, client: &Client, bot: &str) -> Value {
         client
             .get(format!("{}/bots/{bot}", self.url))
             .bearer_auth(SETTINGS_TOKEN)
@@ -557,10 +569,12 @@ impl ReplyStream {
                     .lines()
                     .find_map(|line| line.strip_prefix("data: "))
                     .unwrap();
-                return Some((
-                    event.to_owned(),
-                    serde_json::from_str(data).expect("SSE data is JSON"),
-                ));
+                let data = serde_json::from_str(data).expect("SSE data is JSON");
+                if matches!(event, "fragment" | "fragment_snapshot") {
+                    assert_eq!(self.cursor, None, "live fragments do not have an SSE ID");
+                    turn_id(&data);
+                }
+                return Some((event.to_owned(), data));
             }
             let Some(chunk) = self.response.chunk().await.expect("read daemon SSE body") else {
                 assert!(self.buffer.is_empty(), "incomplete SSE frame");
@@ -635,6 +649,29 @@ fn http_client_builder() -> reqwest::ClientBuilder {
 
 fn bot_id(bot: &Value) -> &str {
     bot["id"].as_str().expect("Bot has a stable ID")
+}
+
+fn turn_id(frame: &Value) -> uuid::Uuid {
+    serde_json::from_value(frame["turnId"].clone()).expect("reply frame has a Turn UUID")
+}
+
+fn committed_message(frame: &Value) -> Value {
+    turn_id(frame);
+    let mut message = frame.clone();
+    message.as_object_mut().unwrap().remove("turnId");
+    message
+}
+
+fn timeline_items(page: &Value) -> &[Value] {
+    page["items"].as_array().expect("Timeline page items")
+}
+
+fn timeline_position(item: &Value) -> i64 {
+    item["position"]
+        .as_str()
+        .expect("Timeline position is a string")
+        .parse()
+        .expect("Timeline position is numeric")
 }
 
 fn transcript(conversation: &Value) -> Vec<(&str, &str)> {
@@ -972,8 +1009,8 @@ async fn a_bot_streams_replies_and_keeps_one_conversation_across_restart() {
     let id = bot_id(&bot);
     assert_eq!(bot["name"], "Lumen");
     assert_eq!(
-        daemon.read(&client, id).await,
-        json!({ "bot": bot, "messages": [] })
+        daemon.snapshot(&client, id).await,
+        json!({ "bot": bot, "items": [], "hasEarlier": false, "unsettled": [], "work": [], "provisional": [], "cursor": "0" })
     );
 
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Remember amber.").await);
@@ -981,11 +1018,15 @@ async fn a_bot_streams_replies_and_keeps_one_conversation_across_restart() {
     call.assert_request(CHAT_PATH, MODEL, BOOTSTRAP_KEY);
     call.assert_messages(&[("user", "Remember amber.")]);
     call.text("Got ").await;
-    assert_eq!(stream.expect("delta").await, "Got ");
+    let first = stream.expect("fragment").await;
+    assert_eq!(first["text"], "Got ");
     call.text("it: amber.").await;
-    assert_eq!(stream.expect("delta").await, "it: amber.");
+    let second = stream.expect("fragment").await;
+    assert_eq!(second["text"], "it: amber.");
+    assert_eq!(turn_id(&second), turn_id(&first));
     call.finish().await;
     let committed = stream.expect("committed").await;
+    assert_eq!(turn_id(&committed), turn_id(&first));
     assert_eq!(committed["text"], "Got it: amber.");
     assert!(stream.next().await.is_none());
     let history = daemon.read(&client, id).await;
@@ -993,7 +1034,7 @@ async fn a_bot_streams_replies_and_keeps_one_conversation_across_restart() {
         transcript(&history),
         [("user", "Remember amber."), ("assistant", "Got it: amber.")]
     );
-    assert_eq!(history["messages"][1], committed);
+    assert_eq!(history["messages"][1], committed_message(&committed));
 
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Which color?").await);
     let call = provider.next().await;
@@ -1004,7 +1045,7 @@ async fn a_bot_streams_replies_and_keeps_one_conversation_across_restart() {
     ]);
     call.text("Amber.").await;
     call.finish().await;
-    assert_eq!(stream.expect("delta").await, "Amber.");
+    assert_eq!(stream.expect("fragment").await["text"], "Amber.");
     assert_eq!(stream.expect("committed").await["text"], "Amber.");
     let history = daemon.read(&client, id).await;
     assert_eq!(
@@ -1031,7 +1072,10 @@ async fn a_bot_streams_replies_and_keeps_one_conversation_across_restart() {
     ]);
     call.text("The lamp glowed amber.").await;
     call.finish().await;
-    assert_eq!(stream.expect("delta").await, "The lamp glowed amber.");
+    assert_eq!(
+        stream.expect("fragment").await["text"],
+        "The lamp glowed amber."
+    );
     assert_eq!(
         stream.expect("committed").await["text"],
         "The lamp glowed amber."
@@ -1055,8 +1099,8 @@ async fn a_disconnected_stream_keeps_its_turn_and_accepts_an_overlap() {
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Keep working.").await);
     let call = provider.next().await;
     call.text("Still ").await;
-    assert_eq!(stream.expect("delta").await, "Still ");
-    let before = stream.cursor.unwrap_or(0);
+    let first = stream.expect("fragment").await;
+    assert_eq!(first["text"], "Still ");
     drop(stream);
 
     let mut later = ReplyStream::new(daemon.send(&client, id, "One more thought.").await);
@@ -1065,19 +1109,23 @@ async fn a_disconnected_stream_keeps_its_turn_and_accepts_an_overlap() {
         [("user", "Keep working."), ("user", "One more thought.")]
     );
 
-    call.text("here.").await;
-    call.finish().await;
+    let snapshot = daemon.snapshot(&client, id).await;
+    let before = snapshot["cursor"].as_str().unwrap().parse().unwrap();
     let mut resumed = daemon.events(&client, id, before).await;
-    assert!(before > 0, "the POST stream supplies a reconnect cursor");
-    assert_eq!(resumed.expect_reply("delta").await, "here.");
-    assert!(resumed.cursor.unwrap() > before);
+    assert_eq!(resumed.expect("fragment_snapshot").await, first);
+    call.text("here.").await;
+    let resumed_fragment = resumed.expect_reply("fragment").await;
+    assert_eq!(resumed_fragment["text"], "here.");
+    assert_eq!(turn_id(&resumed_fragment), turn_id(&first));
+    call.finish().await;
     let call = provider.next().await;
     assert_eq!(call.last_message()["content"], "One more thought.");
     call.text("I read your messages.").await;
+    let fragment = later.expect("fragment").await;
+    assert_eq!(fragment["text"], "I read your messages.");
+    assert_eq!(resumed.expect_reply("fragment").await, fragment);
     call.finish().await;
-    assert_eq!(later.expect("delta").await, "I read your messages.");
     let committed = later.expect("committed").await;
-    assert_eq!(resumed.expect_reply("delta").await, "I read your messages.");
     assert_eq!(resumed.expect_reply("committed").await, committed);
     assert_eq!(resumed.cursor, later.cursor);
     assert!(later.next().await.is_none());
@@ -1090,7 +1138,7 @@ async fn a_disconnected_stream_keeps_its_turn_and_accepts_an_overlap() {
             ("assistant", "I read your messages.")
         ]
     );
-    assert_eq!(history["messages"][2], committed);
+    assert_eq!(history["messages"][2], committed_message(&committed));
     daemon.stop().await;
 }
 
@@ -1279,53 +1327,177 @@ async fn committed_replies_match_all_history_views_and_empty_replies_are_dropped
     let call = provider.next().await;
     call.text(" ").await;
     call.finish().await;
-    assert_eq!(empty.expect("delta").await, " ");
-    assert_eq!(empty.expect("error").await["code"], "turn_failed");
+    let fragment = empty.expect("fragment").await;
+    assert_eq!(fragment["text"], " ");
+    let error = empty.expect("error").await;
+    assert_eq!(error["code"], "turn_failed");
+    assert_eq!(turn_id(&error), turn_id(&fragment));
     assert!(empty.next().await.is_none());
 
+    let mut live = daemon.events(&client, id, 0).await;
     let mut reply = ReplyStream::new(daemon.send(&client, id, "Say hello.").await);
     let call = provider.next().await;
-    call.text("Hello.").await;
+    call.text("Hel").await;
+    let fragment = live.until("fragment").await;
+    assert_eq!(fragment["text"], "Hel");
+    assert_eq!(live.cursor, None);
+    assert_eq!(reply.expect("fragment").await, fragment);
+    let mid_reply = daemon.snapshot(&client, id).await;
+    assert_eq!(mid_reply["provisional"], json!([fragment]));
+    assert!(
+        !timeline_items(&mid_reply)
+            .iter()
+            .any(|item| item["message"]["role"] == "assistant")
+    );
+
+    call.text("lo").await;
+    assert_eq!(live.until("fragment").await["text"], "lo");
+    assert_eq!(reply.expect("fragment").await["text"], "lo");
+    let mut joined = daemon
+        .events(
+            &client,
+            id,
+            mid_reply["cursor"].as_str().unwrap().parse().unwrap(),
+        )
+        .await;
+    assert_eq!(
+        joined.expect("fragment_snapshot").await,
+        json!({"turnId": turn_id(&fragment), "text": "Hello"})
+    );
+    assert_eq!(joined.cursor, None);
+
+    call.text(".").await;
+    assert_eq!(joined.until("fragment").await["text"], ".");
+    assert_eq!(reply.expect("fragment").await["text"], ".");
     call.finish().await;
-    assert_eq!(reply.expect("delta").await, "Hello.");
     let committed = reply.expect("committed").await;
     assert_eq!(committed["text"], "Hello.");
 
-    let snapshot = daemon.read(&client, id).await;
-    assert_eq!(
-        transcript(&snapshot),
-        [
-            ("user", "Say nothing."),
-            ("user", "Say hello."),
-            ("assistant", "Hello."),
-        ]
-    );
-    assert_eq!(snapshot["messages"][2], committed);
+    let snapshot = daemon.snapshot(&client, id).await;
+    assert_eq!(snapshot["provisional"], json!([]));
+    let items = timeline_items(&snapshot);
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["message"]["text"], "Say nothing.");
+    assert_eq!(items[1]["message"]["text"], "Say hello.");
+    assert_eq!(items[2]["message"], committed_message(&committed));
 
     let mut bot_events = daemon.events(&client, id, 0).await;
-    while let Some((name, message)) = bot_events.next().await {
+    let cursor = snapshot["cursor"].as_str().unwrap().parse().unwrap();
+    let replay = replay_without_fragments(&mut bot_events, cursor).await;
+    assert_eq!(replay, [committed]);
+    daemon.stop().await;
+}
+
+async fn replay_without_fragments(stream: &mut ReplyStream, through: i64) -> Vec<Value> {
+    let mut replies = Vec::new();
+    loop {
+        let (name, data) = stream.next().await.expect("expected a replayed event");
+        assert!(
+            !matches!(name.as_str(), "fragment" | "delta"),
+            "replayed {name}: {data}"
+        );
         if name == "committed" {
-            assert_eq!(message, committed);
-            break;
+            replies.push(data);
+        }
+        if stream.cursor == Some(through) {
+            return replies;
         }
     }
-    assert!(reply.cursor.is_some());
-    assert_eq!(bot_events.cursor, reply.cursor);
+}
 
-    let mut shared_history = ReplyStream::new(
-        client
-            .get(format!("{}/conversations/events", daemon.url))
-            .send()
-            .await
-            .unwrap(),
-    );
-    for message in snapshot["messages"].as_array().unwrap() {
-        assert_eq!(
-            shared_history.expect("message").await,
-            json!({"botId": id, "message": message})
-        );
+#[tokio::test]
+async fn startup_removes_legacy_deltas_from_conversation_replay() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("legacy/.metheus/metheus.sqlite3");
+    let client = http_client();
+    let daemon = Daemon::start(&db, &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    daemon.stop().await;
+
+    // Recreate the pre-fragment-migration event log while the daemon is stopped.
+    {
+        let legacy = rusqlite::Connection::open(&db).unwrap();
+        legacy.pragma_update(None, "user_version", 0).unwrap();
+        let bot = uuid::Uuid::parse_str(id).unwrap();
+        legacy
+            .execute(
+                "INSERT INTO conversation_events (bot_id, name, data) VALUES (?1, 'delta', ?2)",
+                rusqlite::params![
+                    bot.as_bytes().as_slice(),
+                    json!({"text": "Legacy fragment"}).to_string()
+                ],
+            )
+            .unwrap();
     }
-    shared_history.expect("caught_up").await;
+
+    let daemon = Daemon::start(&db, &provider).await;
+    assert_eq!(daemon.snapshot(&client, id).await["cursor"], "0");
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "Say hello.").await);
+    chat_reply(provider.next().await, &mut reply, "Hello.").await;
+    let snapshot = daemon.snapshot(&client, id).await;
+    let cursor = snapshot["cursor"].as_str().unwrap().parse().unwrap();
+    let mut replay = daemon.events(&client, id, 0).await;
+    let replies = replay_without_fragments(&mut replay, cursor).await;
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["text"], "Hello.");
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn repeating_a_message_request_id_admits_one_message_and_one_work_record() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let client = http_client();
+    let daemon = Daemon::start(&db, &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let text = "Record today's sample.";
+    let body = json!({"text": text, "requestId": uuid::Uuid::new_v4()});
+    let send = || {
+        client
+            .post(format!("{}/bots/{id}/messages", daemon.url))
+            .json(&body)
+            .send()
+    };
+    let first = send().await.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    let call = provider.next().await;
+    call.assert_messages(&[("user", text)]);
+    drop(first);
+
+    let mut repeat = ReplyStream::new(send().await.unwrap());
+    let receipt = repeat.expect("message").await;
+    assert!(
+        repeat.next().await.is_none(),
+        "repeat returns only the original receipt"
+    );
+    let in_progress = daemon.snapshot(&client, id).await;
+    let [item] = timeline_items(&in_progress) else {
+        panic!("expected one Timeline item: {in_progress}")
+    };
+    assert_eq!(item["message"], receipt);
+    assert_eq!(receipt["text"], text);
+    assert_eq!(receipt["role"], "user");
+    assert_eq!(in_progress["work"], json!([item["work"]]));
+    assert_eq!(item["work"]["messageId"], receipt["id"]);
+    assert_eq!(item["work"]["status"], "running");
+
+    let cursor = in_progress["cursor"].as_str().unwrap().parse().unwrap();
+    let mut events = daemon.events(&client, id, cursor).await;
+    call.text("Recorded.").await;
+    call.finish().await;
+    assert_eq!(events.until("committed").await["text"], "Recorded.");
+    let completed = daemon.snapshot(&client, id).await;
+    assert_eq!(completed["work"], json!([]));
+    assert_eq!(timeline_items(&completed).len(), 2);
+    assert_eq!(completed["items"][0]["message"], receipt);
+    assert_eq!(completed["items"][0]["work"]["status"], "completed");
+    daemon.stop().await;
 }
 
 #[tokio::test]
@@ -1345,7 +1517,7 @@ async fn an_incomplete_provider_reply_never_commits() {
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Say hello.").await);
     let call = provider.next().await;
     call.text("Unfinished").await;
-    assert_eq!(stream.expect("delta").await, "Unfinished");
+    assert_eq!(stream.expect("fragment").await["text"], "Unfinished");
     drop(call);
 
     assert_eq!(stream.expect("error").await["code"], "turn_failed");
@@ -1359,7 +1531,7 @@ async fn an_incomplete_provider_reply_never_commits() {
     let call = provider.next().await;
     call.text("Goodbye.").await;
     call.finish().await;
-    assert_eq!(stream.expect("delta").await, "Goodbye.");
+    assert_eq!(stream.expect("fragment").await["text"], "Goodbye.");
     assert_eq!(stream.expect("committed").await["text"], "Goodbye.");
 }
 
@@ -1424,6 +1596,14 @@ fn settings_command(db: &Path, provider: &Provider) -> Command {
     command
 }
 
+fn legacy_conversation_database(db: &Path) -> rusqlite::Connection {
+    let legacy = rusqlite::Connection::open(db).unwrap();
+    legacy
+        .execute_batch("DROP TABLE tool_retry_inputs; DROP TABLE conversation_timeline;")
+        .unwrap();
+    legacy
+}
+
 async fn settings_json(response: Response, status: StatusCode) -> Value {
     assert_eq!(response.status(), status);
     assert_eq!(response.headers()["cache-control"], "no-store");
@@ -1456,7 +1636,7 @@ async fn put_settings(client: &Client, daemon: &Daemon, input: Value, status: St
 async fn chat_reply(call: ProviderCall, stream: &mut ReplyStream, reply: &str) {
     call.text(reply).await;
     call.finish().await;
-    assert_eq!(stream.expect("delta").await, reply);
+    assert_eq!(stream.expect("fragment").await["text"], reply);
     assert_eq!(stream.expect("committed").await["text"], reply);
     assert!(stream.next().await.is_none());
 }
@@ -1600,7 +1780,7 @@ async fn settings_select_rotate_switch_and_restore_provider_credentials() {
         ])
     );
     call.messages_reply("Amber.").await;
-    assert_eq!(messages.expect("delta").await, "Amber.");
+    assert_eq!(messages.expect("fragment").await["text"], "Amber.");
     assert_eq!(messages.expect("committed").await["text"], "Amber.");
     let history = daemon.read(&client, id).await;
     daemon.stop().await;
@@ -1624,7 +1804,7 @@ async fn settings_select_rotate_switch_and_restore_provider_credentials() {
     let call = provider.next().await;
     call.assert_request(MESSAGES_PATH, MESSAGES_MODEL, ANTHROPIC_KEY);
     call.messages_reply("Amber again.").await;
-    assert_eq!(resumed.expect("delta").await, "Amber again.");
+    assert_eq!(resumed.expect("fragment").await["text"], "Amber again.");
     assert_eq!(resumed.expect("committed").await["text"], "Amber again.");
 
     let restored = put_settings(
@@ -1683,7 +1863,7 @@ async fn settings_preserve_existing_conversations_and_roll_back_storage_failure(
     let bot = uuid::Uuid::new_v4();
     let id = bot.to_string();
     {
-        let legacy = rusqlite::Connection::open(&db).unwrap();
+        let legacy = legacy_conversation_database(&db);
         legacy
             .execute(
                 "INSERT INTO bots (id, name) VALUES (?1, 'Legacy Bot')",

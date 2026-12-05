@@ -283,7 +283,7 @@ async fn committed(stream: &mut ReplyStream) {
             .as_str()
         {
             "committed" => return,
-            "delta" => (),
+            "fragment" => (),
             event => panic!("unexpected live Turn event {event}"),
         }
     }

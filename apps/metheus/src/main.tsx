@@ -1,4 +1,5 @@
 import { startApp } from "./app.tsx";
+import { desktopTimelineCache } from "./lib/indexedTimelineCache.ts";
 import { getShell } from "./lib/shell.ts";
 
 try {
@@ -15,8 +16,11 @@ try {
       throw new Error("The native shell is broken.");
     }
   }
-  shell.service.baseUrl();
-  shell.service.deviceToken();
+  const serviceUrl = shell.service.baseUrl();
+  const paired = shell.service.deviceToken() && !shell.service.status().revoked;
+  void desktopTimelineCache.removeUnpairedDaemons(paired ? serviceUrl : undefined).catch(error => {
+    console.warn("Could not remove cached Conversations for unpaired daemons.", error);
+  });
   startApp();
 } catch {
   const message = document.createElement("p");

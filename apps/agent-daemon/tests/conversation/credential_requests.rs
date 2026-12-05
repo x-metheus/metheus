@@ -10,7 +10,8 @@ use super::host_tools::{next_tool_event, pair};
 use super::scheduled_tasks::{chat_tool, tool_definition};
 use super::{
     BOOTSTRAP_KEY, DEADLINE, Daemon, Provider, ReplyStream, SETTINGS_TOKEN, assert_secret_free,
-    bot_id, chat_reply, settings_command, settings_json, unauthenticated_client,
+    bot_id, chat_reply, http_client, settings_command, settings_json, timeline_items,
+    unauthenticated_client,
 };
 
 pub(super) const SECRETS: &[&str] = &[
@@ -62,7 +63,8 @@ impl Chat<'_> {
                 .await
                 .unwrap(),
         );
-        while stream.next().await.unwrap().0 != "caught_up" {}
+        assert_eq!(stream.expect("caught_up").await, Value::Null);
+        assert_eq!(stream.cursor, None);
         stream
     }
 
@@ -180,6 +182,8 @@ async fn credential_requests_sync_across_paired_clients() {
         bot: bot_id(&other),
         ..owning_chat
     };
+    let mut history = other_chat.send("Say hello.").await;
+    chat_reply(provider.next().await, &mut history, "Hello.").await;
     let mut first_sync = other_chat.sync().await;
     let mut second_sync = owning_chat.sync().await;
     let _other_conversation = other_chat.events(0).await;
@@ -194,7 +198,8 @@ async fn credential_requests_sync_across_paired_clients() {
     let id = &pending["id"];
 
     for sync in [&mut first_sync, &mut second_sync] {
-        assert_eq!(request(sync, "pending").await, pending);
+        // The first frame after caught_up is live, even with committed history.
+        assert_eq!(sync.expect(EVENT).await, pending);
         let notice = sync.expect("device_notification").await;
         assert_eq!(notice["kind"], "credential_request_required");
         assert_eq!(notice["bot"], owning_chat.bot);
@@ -233,9 +238,12 @@ async fn credential_requests_sync_across_paired_clients() {
     );
     let fulfilled = request(&mut owner_events, "fulfilled").await;
     assert_eq!(fulfilled["id"], *id);
-    for events in [&mut first_owner_events, &mut first_sync, &mut second_sync] {
-        assert_eq!(request(events, "fulfilled").await, fulfilled);
-    }
+    assert_eq!(
+        request(&mut first_owner_events, "fulfilled").await,
+        fulfilled
+    );
+    assert_eq!(first_sync.expect(EVENT).await, fulfilled);
+    assert_eq!(second_sync.expect(EVENT).await, fulfilled);
     assert_eq!(first_owner_chat.pending().await, json!([]));
     let entries = owning_chat.vault().await;
     assert_eq!(entries.as_array().unwrap().len(), 1);
@@ -311,7 +319,7 @@ async fn credential_requests_save_once_and_reuse_only_the_reviewed_entry() {
     }
     .events(0)
     .await;
-    let _reply = chat.send("Set up a credential for reports.").await;
+    let mut reply = chat.send("Set up a credential for reports.").await;
     let mut proposed = login();
     proposed["persistence"] = json!("ephemeral");
     provider
@@ -485,15 +493,30 @@ async fn credential_requests_save_once_and_reuse_only_the_reviewed_entry() {
             .status(),
         StatusCode::ACCEPTED
     );
-    let followup = provider.next().await;
-    followup
-        .text("Credential selected. Additional capture declined.")
-        .await;
-    followup.finish().await;
+    chat_reply(
+        provider.next().await,
+        &mut reply,
+        "Credential selected. Additional capture declined.",
+    )
+    .await;
     assert_eq!(chat.vault().await, entries);
+    let operator = http_client();
+    let before_restart = daemon.snapshot(&operator, chat.bot).await;
+    let fulfilled_item = timeline_items(&before_restart)
+        .iter()
+        .find(|item| item["kind"] == "credential_request" && item["credentialRequest"]["id"] == *id)
+        .expect("the fulfilled Credential Request is in the Timeline");
+    assert_eq!(fulfilled_item["credentialRequest"], terminal);
+    assert_eq!(fulfilled_item["settled"], true);
+    assert_secret_free(fulfilled_item.to_string().as_bytes());
     daemon.stop().await;
 
     let daemon = start(&db, &provider).await;
+    let restored = daemon.snapshot(&operator, bot_id(&bot)).await;
+    assert!(
+        timeline_items(&restored).contains(fulfilled_item),
+        "the same Credential Request and position survive a restart"
+    );
     assert_eq!(
         Chat {
             daemon: &daemon,
@@ -882,17 +905,21 @@ async fn credential_requests_refuse_unattended_read_only_runs_and_notify_the_pai
     assert!(tool_definition(&call, TOOL).is_some());
     call.tools(&[("unattended", TOOL, login())]).await;
     let failed = loop {
-        let (name, data) = events.next().await.unwrap();
+        let (name, mut item) = events.next().await.unwrap();
         assert_ne!(name, EVENT, "unattended Runs never open a request");
-        if name == "tool" && data["credentialRecovery"] == true && data["status"] == "failed" {
-            assert!(data["retry"].is_object());
+        if name == "item"
+            && let Some(tool) = item.get_mut("tool")
+            && tool["credentialRecovery"] == true
+            && tool["status"] == "failed"
+        {
+            assert!(tool["retry"].is_object());
             assert!(
-                data["reason"]
+                tool["reason"]
                     .as_str()
                     .unwrap()
                     .contains("Desktop Settings")
             );
-            break data;
+            break tool.take();
         }
     };
     let notification = alerts.until("device_notification").await;

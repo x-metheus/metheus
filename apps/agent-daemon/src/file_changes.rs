@@ -36,7 +36,6 @@ pub(crate) struct InitialSnapshot {
 }
 
 pub(crate) struct Watches {
-    workspace: Option<Arc<Path>>,
     registrations: watch::Sender<Registrations>,
 }
 
@@ -46,38 +45,11 @@ impl Watches {
         turns: mpsc::UnboundedSender<AgentCommand>,
         wake: Wake,
     ) -> Self {
-        let workspace = workspace.map(Arc::from);
         let (registrations, updates) = watch::channel(HashMap::new());
-        if let Some(workspace) = &workspace {
-            tokio::spawn(watch_files(Arc::clone(workspace), updates, turns, wake));
+        if let Some(workspace) = workspace {
+            tokio::spawn(watch_files(Arc::from(workspace), updates, turns, wake));
         }
-        Self {
-            workspace,
-            registrations,
-        }
-    }
-
-    pub(crate) async fn validate(&self, path: &str) -> Result<InitialSnapshot, &'static str> {
-        workspace_path::validate(path)?;
-        let workspace = self
-            .workspace
-            .clone()
-            .ok_or("Enable Daemon-host file tools to configure an Agent Workspace file Trigger.")?;
-        let path = path.to_owned();
-        let permit = VALIDATIONS
-            .try_acquire()
-            .map_err(|_| "The Agent Workspace could not be checked. Try again.")?;
-        let probe = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let directory = workspace_path::open_workspace(&workspace)
-                .map_err(|_| "The configured Agent Workspace is unavailable or has moved.")?;
-            let snapshot = snapshot(directory, &path).map_err(|_| UNSAFE_PATH)?;
-            Ok(InitialSnapshot { path, snapshot })
-        });
-        tokio::time::timeout(VALIDATION_TIMEOUT, probe)
-            .await
-            .map_err(|_| "The Agent Workspace path check timed out.")?
-            .map_err(|_| "The Agent Workspace could not be checked. Try again.")?
+        Self { registrations }
     }
 
     pub(crate) fn set(
@@ -117,6 +89,35 @@ impl Watches {
             before != registrations.len()
         });
     }
+}
+
+/// Check a file Trigger and capture the baseline for its first watcher sample.
+///
+/// # Errors
+/// Returns the tool's rejection reason if the path is unsafe or the workspace probe fails.
+pub(crate) async fn validate(
+    workspace: Option<PathBuf>,
+    path: String,
+) -> Result<InitialSnapshot, &'static str> {
+    workspace_path::validate(&path)?;
+    let workspace = workspace
+        .ok_or("Enable Daemon-host file tools to configure an Agent Workspace file Trigger.")?;
+    #[cfg(test)]
+    test_support::wait_at_validation_barrier(&workspace).await;
+    let permit = VALIDATIONS
+        .try_acquire()
+        .map_err(|_| "The Agent Workspace could not be checked. Try again.")?;
+    let probe = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let directory = workspace_path::open_workspace(&workspace)
+            .map_err(|_| "The configured Agent Workspace is unavailable or has moved.")?;
+        let snapshot = snapshot(directory, &path).map_err(|_| UNSAFE_PATH)?;
+        Ok(InitialSnapshot { path, snapshot })
+    });
+    tokio::time::timeout(VALIDATION_TIMEOUT, probe)
+        .await
+        .map_err(|_| "The Agent Workspace path check timed out.")?
+        .map_err(|_| "The Agent Workspace could not be checked. Try again.")?
 }
 
 async fn watch_files(
@@ -290,6 +291,55 @@ fn snapshot(directory: Dir, path: &str) -> io::Result<Snapshot> {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    struct ValidationBarrier {
+        workspace: PathBuf,
+        entered: oneshot::Sender<()>,
+        release: oneshot::Receiver<()>,
+    }
+
+    // A stalled test must release the barrier well before the validation timeout.
+    const BARRIER_TIMEOUT: Duration = Duration::from_millis(1500);
+    static BARRIER: Mutex<Option<ValidationBarrier>> = Mutex::new(None);
+
+    /// Pause the next validation for the test's workspace before it acquires the permit.
+    pub(crate) fn pause_validation(
+        workspace: PathBuf,
+    ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered, reached) = oneshot::channel();
+        let (resume, release) = oneshot::channel();
+        *BARRIER.lock().expect("validation barrier lock poisoned") = Some(ValidationBarrier {
+            workspace,
+            entered,
+            release,
+        });
+        (reached, resume)
+    }
+
+    pub(super) async fn wait_at_validation_barrier(workspace: &Path) {
+        let barrier = {
+            let mut active = BARRIER.lock().expect("validation barrier lock poisoned");
+            if active
+                .as_ref()
+                .is_some_and(|barrier| barrier.workspace == workspace)
+            {
+                active.take()
+            } else {
+                None
+            }
+        };
+        if let Some(barrier) = barrier {
+            let _ = barrier.entered.send(());
+            let _ = tokio::time::timeout(BARRIER_TIMEOUT, barrier.release).await;
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::fs;
 
@@ -374,7 +424,9 @@ mod tests {
         let watches = Watches::new(Some(workspace.clone()), turns, Wake::default());
         let path = "created.txt";
         let registration = registration(path);
-        let initial = watches.validate(path).await.unwrap();
+        let initial = validate(Some(workspace.clone()), path.to_owned())
+            .await
+            .unwrap();
         fs::write(workspace.join(path), b"new").unwrap();
         watches.set(registration.task, Some(registration.clone()), Some(initial));
         let command = tokio::time::timeout(Duration::from_secs(5), pending.recv())

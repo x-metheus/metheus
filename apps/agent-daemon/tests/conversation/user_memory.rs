@@ -398,7 +398,7 @@ async fn user_memory_source_order_survives_existing_history_and_deletion() {
         .await;
     let legacy_bot = uuid::Uuid::new_v4();
     {
-        let legacy = rusqlite::Connection::open(&db).unwrap();
+        let legacy = super::legacy_conversation_database(&db);
         legacy
             .execute(
                 "INSERT INTO bots (id, name) VALUES (?1, 'Legacy Bot')",
@@ -497,7 +497,7 @@ async fn a_shared_turn_verifies_memory_against_the_input_delivered_to_its_model_
     let mut first = ReplyStream::new(daemon.send(&client, id, earlier).await);
     let call = provider.next().await;
     call.text("Let me check.").await;
-    assert_eq!(first.expect("delta").await, "Let me check.");
+    assert_eq!(first.expect("fragment").await["text"], "Let me check.");
     let mut second = ReplyStream::new(daemon.send(&client, id, later).await);
     call.finish().await;
 
@@ -516,7 +516,7 @@ async fn a_shared_turn_verifies_memory_against_the_input_delivered_to_its_model_
     assert_tool_result(&call, "Saved UserMemory.");
     assert!(system_prompt(&call).contains("Indigo"));
     chat_reply(call, &mut second, "Saved Indigo.").await;
-    assert_eq!(first.expect("delta").await, "Saved Indigo.");
+    assert_eq!(first.expect("fragment").await["text"], "Saved Indigo.");
     assert_eq!(first.expect("committed").await["text"], "Saved Indigo.");
 }
 

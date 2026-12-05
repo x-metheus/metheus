@@ -106,8 +106,9 @@ fn mark_stale(event: &mut Event, reason: &str) {
 }
 
 fn record(db: &Connection, event: &Event) -> Result<()> {
+    let position = super::timeline::save_approval(db, event)?;
     events::append(db, event.bot, EVENT, serde_json::to_string(event)?)?;
-    Ok(())
+    super::timeline::publish_item(db, event.bot, position, true)
 }
 
 fn review_request(db: &Connection, source: Source) -> Result<Option<ReviewRequest>> {
@@ -224,11 +225,13 @@ impl Store {
     ) -> Result<bool> {
         let allowed = self
             .run(move |db| {
-                let stale = stale_reason(&db.connection, Some(reviewed_revision), &check)?;
+                let tx = db.connection.transaction()?;
+                let stale = stale_reason(&tx, Some(reviewed_revision), &check)?;
                 if let Some(reason) = stale {
                     mark_stale(&mut event, reason);
                 }
-                record(&db.connection, &event)?;
+                record(&tx, &event)?;
+                tx.commit()?;
                 Ok(stale.is_none())
             })
             .await?;

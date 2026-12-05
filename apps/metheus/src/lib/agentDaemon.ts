@@ -46,7 +46,26 @@ export interface AgentMessage {
   cards?: ReplyCard[];
   cardResponse?: CardResponse;
 }
-export interface AgentConversation { bot: AgentBot; messages: AgentMessage[] }
+export type QuestionOutcome = "pending" | "skipped" | CardResponse;
+export interface BotQuestionState { cardId: string; outcome: QuestionOutcome }
+export type ConversationItem = { position: string; settled: boolean } & (
+  | { kind: "message"; message: AgentMessage; work?: AgentWork; questions?: BotQuestionState[] }
+  | { kind: "approval"; approval: BotApproval }
+  | { kind: "credential_request"; credentialRequest: CredentialRequest }
+  | { kind: "tool"; tool: ToolProgress }
+);
+export interface ConversationTimelinePage {
+  items: ConversationItem[];
+  hasEarlier: boolean;
+}
+export interface ReplyFragment { turnId: string; text: string }
+export interface ConversationSnapshot extends ConversationTimelinePage {
+  bot: AgentBot;
+  unsettled: ConversationItem[];
+  work: AgentWork[];
+  provisional: ReplyFragment[];
+  cursor: string;
+}
 export type ScheduleRecurrence =
   | { kind: "daily"; time: string }
   | { kind: "weekdays"; days: number[]; time: string }
@@ -206,6 +225,19 @@ export class DaemonError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
 }
 
+export class MessageSendUnconfirmed extends Error {
+  constructor(cause: unknown) {
+    super("Could not confirm submission. Check the Conversation before sending it again.", { cause });
+  }
+}
+
+export function isRetryableMessageSendError(error: unknown): boolean {
+  // Fetch rejects with a TypeError when it cannot obtain an HTTP response.
+  return error instanceof TypeError || (error instanceof DaemonError && [408, 502, 504].includes(error.status));
+}
+
+const messageSendRetryDelays = [250, 500];
+
 async function request(path: string, options: RequestInit = {}, daemon?: string): Promise<Response> {
   const { service, protocol } = getShell();
   const baseUrl = service.baseUrl();
@@ -251,30 +283,41 @@ const vaultCredentialPath = (handle: string) => `${vaultPath}/${encodeURICompone
 export const agentDaemon = {
   bots: (signal?: AbortSignal) => json<AgentBot[]>("/bots", signal ? { signal } : {}),
   create: (name: string) => json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name }) }),
-  conversation: (id: string, signal?: AbortSignal) => json<AgentConversation>(botPath(id), signal ? { signal } : {}),
+  conversation: (id: string, signal?: AbortSignal) => json<ConversationSnapshot>(botPath(id), signal ? { signal } : {}),
+  timelinePage: (id: string, before: string, limit: number, signal: AbortSignal) =>
+    json<ConversationTimelinePage>(`${botPath(id)}/timeline?${new URLSearchParams({ before, limit: String(limit) })}`, { signal }),
   updateBot: (id: string, update: BotUpdate) =>
     json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify(update) }),
   async remove(id: string) { await request(botPath(id), { method: "DELETE" }); },
   async send(id: string, text: string, selected: readonly DraftAttachment[]) {
-    let body: string;
-    if (selected.length) {
-      const service = getShell().service;
-      const origin = service.baseUrl();
-      const token = service.deviceToken();
-      const attachments = await Promise.all(selected.map(prepareAttachment));
-      if (service.baseUrl() !== origin || service.deviceToken() !== token) {
-        throw new AttachmentSelectionError("The daemon connection changed. Reopen the Conversation before sending.");
-      }
-      body = JSON.stringify({ text, attachments });
-      if (new TextEncoder().encode(body).length > maxMessageBytes) {
-        throw new AttachmentSelectionError("The message and attachments exceed 2 MiB. Remove an attachment and try again.");
-      }
-    } else {
-      body = JSON.stringify({ text });
+    const service = getShell().service;
+    const origin = service.baseUrl();
+    const token = service.deviceToken();
+    const requestId = crypto.randomUUID();
+    const attachments = selected.length ? await Promise.all(selected.map(prepareAttachment)) : undefined;
+    const sameConnection = () => service.baseUrl() === origin && service.deviceToken() === token;
+    if (!sameConnection()) {
+      throw new AttachmentSelectionError("The daemon connection changed. Reopen the Conversation before sending.");
     }
-    const response = await request(`${botPath(id)}/messages`, { method: "POST", body });
-    // The per-Bot feed already carries these replies and stays open across submissions.
-    void response.body?.cancel().catch(() => undefined);
+    const body = JSON.stringify({ text, requestId, attachments });
+    if (attachments && new TextEncoder().encode(body).length > maxMessageBytes) {
+      throw new AttachmentSelectionError("The message and attachments exceed 2 MiB. Remove an attachment and try again.");
+    }
+    const path = `${botPath(id)}/messages`;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const response = await request(path, { method: "POST", body }, origin);
+        // The per-Bot feed already carries the replies across submissions.
+        void response.body?.cancel().catch(() => undefined);
+        return;
+      } catch (error) {
+        if (!isRetryableMessageSendError(error)) throw error;
+        const delay = messageSendRetryDelays[attempt];
+        if (delay === undefined) throw new MessageSendUnconfirmed(error);
+        await new Promise<void>(resolve => setTimeout(resolve, delay));
+        if (!sameConnection()) throw new MessageSendUnconfirmed(error);
+      }
+    }
   },
   respondToCard: (id: string, response: CardResponseRequest) =>
     json<AgentMessage>(`${botPath(id)}/card-responses`, { method: "POST", body: JSON.stringify(response) }),
@@ -389,16 +432,16 @@ export const agentDaemon = {
     json<ProviderConfigurations>(switchPath(`${providerPath(id)}/activate`, confirmed), { method: "POST" }),
 };
 
-export interface ConversationFrame { id: string; event: string; data: unknown }
-export interface SharedMessage { botId: string; message: AgentMessage }
+type DurableConversationFrame = { id: string; event: string; data: unknown };
+type ReplyFragmentFrame = { id?: never; event: "fragment" | "fragment_snapshot"; data: ReplyFragment };
+export type ConversationFrame = DurableConversationFrame | ReplyFragmentFrame;
 export interface CredentialRecovery { bot: string; botName: string; toolId: string }
 export type DeviceNotification = { sequence: string; botName: string } & (
   | { kind: "credential_request_required"; bot: string; requestId: string }
   | { kind: "actionable_failure"; bot: string; toolId: string }
   | { kind: "background_result" | "actionable_failure" | "approval_required" | "desktop_approval_required"; bot?: string; toolId?: never }
 );
-export type MessageHistoryFrame =
-  | { event: "message"; id: string; data: SharedMessage }
+export type ConversationSyncFrame =
   | { event: "device_notification"; data: DeviceNotification }
   | { event: "credential_request"; data: CredentialRequest }
   | { event: "caught_up" };
@@ -411,26 +454,24 @@ export async function followConversation(
   received: (frame: ConversationFrame) => void,
 ): Promise<void> {
   const baseUrl = getShell().service.baseUrl();
-  await probeDaemonProtocol(baseUrl, { signal });
   const response = await request(`${botPath(botId)}/events`, {
     headers: { "Last-Event-ID": cursor }, signal,
   }, baseUrl);
-  await readConversationEvents(response, cursor, received, { connected });
+  await readConversationEvents(response, {
+    durable: { cursor, receive: received },
+    connected,
+    fragment: received,
+  });
 }
 
-export async function followMessageHistory(
+export async function followConversationSync(
   baseUrl: string,
-  cursor: string,
   signal: AbortSignal,
-  received: (frame: MessageHistoryFrame) => void,
+  received: (frame: ConversationSyncFrame) => void,
 ): Promise<void> {
   await probeDaemonProtocol(baseUrl, { signal });
-  const response = await request("/conversations/events", {
-    headers: { "Last-Event-ID": cursor }, signal,
-  }, baseUrl);
-  await readConversationEvents(response, cursor, ({ id, event, data }) => {
-    if (event === "message") received({ event, id, data: data as SharedMessage });
-  }, {
+  const response = await request("/conversations/events", { signal }, baseUrl);
+  await readConversationEvents(response, {
     caughtUp: () => received({ event: "caught_up" }),
     credentialRequest: data => received({ event: "credential_request", data }),
     notification: data => received({ event: "device_notification", data }),
@@ -439,10 +480,10 @@ export async function followMessageHistory(
 
 async function readConversationEvents(
   response: Response,
-  cursor: string,
-  received: (frame: ConversationFrame) => void,
-  { connected, caughtUp, notification, credentialRequest }: {
+  { durable, connected, fragment, caughtUp, notification, credentialRequest }: {
+    durable?: { cursor: string; receive: (frame: DurableConversationFrame) => void };
     connected?: () => void;
+    fragment?: (frame: ReplyFragmentFrame) => void;
     caughtUp?: () => void;
     notification?: (data: DeviceNotification) => void;
     credentialRequest?: (data: CredentialRequest) => void;
@@ -454,6 +495,7 @@ async function readConversationEvents(
   connected?.();
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
+  let cursor = durable?.cursor ?? "0";
   let pending = "";
   try {
     while (true) {
@@ -481,8 +523,12 @@ async function readConversationEvents(
           credentialRequest?.(JSON.parse(data));
           continue;
         }
-        if (!id || !event || !/^\d+$/.test(id) || BigInt(id) <= BigInt(cursor)) continue;
-        received({ id, event, data: JSON.parse(data) });
+        if ((event === "fragment" || event === "fragment_snapshot") && !id) {
+          fragment?.({ event, data: JSON.parse(data) });
+          continue;
+        }
+        if (!durable || !id || !event || !/^\d+$/.test(id) || BigInt(id) <= BigInt(cursor)) continue;
+        durable.receive({ id, event, data: JSON.parse(data) });
         cursor = id;
       }
     }

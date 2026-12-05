@@ -12,6 +12,7 @@ use uuid::Uuid;
 use super::conversation::{BotAgent, UserMessageSource};
 use super::redirect::REDIRECT_WORK;
 use crate::api::ConversationCommand;
+use crate::logging::agent_wait;
 use crate::store::{Store, work::Report};
 
 #[derive(Resource)]
@@ -57,7 +58,7 @@ impl Journal {
         self.outgoing
             .send(ConversationCommand::Started { sources, committed })
             .is_ok()
-            && result.recv().unwrap_or(false)
+            && agent_wait("start_turn", || result.recv()).unwrap_or(false)
     }
 
     fn delegate(&self, source: UserMessageSource, request: String, agent: String) -> bool {
@@ -69,7 +70,7 @@ impl Journal {
                 committed,
             })
             .is_ok()
-            && result.recv().unwrap_or(false)
+            && agent_wait("commit_delegation", || result.recv()).unwrap_or(false)
     }
 
     pub(super) fn prepare_delegation(
@@ -86,7 +87,7 @@ impl Journal {
         }
         let source = source.or_else(|| {
             let report = reports?.0.last()?;
-            match self.store.report_source(bot, report) {
+            match agent_wait("report_source", || self.store.report_source(bot, report)) {
                 Ok(source) => source,
                 Err(_) => {
                     tracing::error!(

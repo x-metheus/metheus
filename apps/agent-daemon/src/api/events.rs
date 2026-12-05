@@ -1,4 +1,4 @@
-//! Conversation SSE replay. SQLite remains the source of truth when subscribers fall behind.
+//! Conversation SSE replay and live reply fragments.
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -9,14 +9,14 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive};
 use axum::response::{IntoResponse, Sse};
-use futures::stream;
-use tokio::sync::watch;
+use futures::{StreamExt, stream};
+use tokio::sync::{broadcast, watch};
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
 use super::pairing::PairedDevice;
 use super::{ApiError, BOT_NOT_FOUND, Daemon, Problem, store_error};
-use crate::store::{ConversationEvent, LiveEvent, SharedMessage, Store};
+use crate::store::{ConversationEvent, LiveEvent, ReplyFragment, Store};
 
 // WebKitGTK can hold the tail of an SSE burst until the next network read.
 // Send a comment in a separate write after the burst, then resume the idle heartbeat.
@@ -33,13 +33,11 @@ pub(super) async fn read(
     let changes = store.watch_events();
     // The watch value advances on deletion. Ordinary event commits only wake the stream.
     let deletions = *changes.borrow();
-    if !store.bot_exists(bot).await.map_err(store_error)? {
-        return Err(BOT_NOT_FOUND);
-    }
+    let subscription = store.subscribe_fragments(bot).ok_or(BOT_NOT_FOUND)?;
     let page = Vec::<ConversationEvent>::new().into_iter();
-    let events = stream::unfold(
-        (store, changes, deletions, after, page, None),
-        move |(store, mut changes, mut deletions, mut after, mut page, mut flush_at)| async move {
+    let durable = stream::unfold(
+        (store, changes, deletions, after, page),
+        move |(store, mut changes, mut deletions, mut after, mut page)| async move {
             loop {
                 let current_deletions = *changes.borrow();
                 if current_deletions != deletions {
@@ -50,20 +48,11 @@ pub(super) async fn read(
                 }
                 if let Some(event) = page.next() {
                     after = event.id;
-                    flush_at = Some(Instant::now() + BURST_FLUSH_DELAY);
-                    return Some((
-                        Ok::<_, Infallible>(event.sse()),
-                        (store, changes, deletions, after, page, flush_at),
-                    ));
+                    return Some((event.sse(), (store, changes, deletions, after, page)));
                 }
                 match store.events_after(bot, after).await {
                     Ok(events) if events.is_empty() => {
-                        if let WakeUp::Flush = wait_for_events(&mut changes, flush_at).await? {
-                            return Some((
-                                Ok(Event::DEFAULT_KEEP_ALIVE),
-                                (store, changes, deletions, after, page, None),
-                            ));
-                        }
+                        changes.changed().await.ok()?;
                     }
                     Ok(events) => page = events.into_iter(),
                     Err(error) => {
@@ -74,84 +63,105 @@ pub(super) async fn read(
             }
         },
     );
+    let events = stream::unfold(
+        (
+            Box::pin(durable),
+            subscription.provisional.into_iter(),
+            subscription.fragments,
+            None,
+        ),
+        |(mut durable, mut provisional, mut fragments, flush_at)| async move {
+            let next = async {
+                if let Some(fragment) = provisional.next() {
+                    return Some(
+                        Event::default()
+                            .event("fragment_snapshot")
+                            .json_data(fragment)
+                            .expect("serialize provisional reply"),
+                    );
+                }
+                // Poll live fragments independently of the durable stream's SQLite read.
+                tokio::select! {
+                    event = durable.next() => event,
+                    fragment = fragments.recv() => match fragment {
+                        Ok(fragment) => Some(fragment.sse()),
+                        // A gap in the fragments requires a fresh snapshot on reconnect.
+                        Err(broadcast::error::RecvError::Lagged(_) | broadcast::error::RecvError::Closed) => None,
+                    },
+                }
+            };
+            let next = match flush_at {
+                Some(deadline) => timeout_at(deadline, next).await,
+                None => Ok(next.await),
+            };
+            let (event, flush_at) = match next {
+                Ok(event) => (event?, Some(Instant::now() + BURST_FLUSH_DELAY)),
+                Err(_) => (Event::DEFAULT_KEEP_ALIVE, None),
+            };
+            Some((
+                Ok::<_, Infallible>(event),
+                (durable, provisional, fragments, flush_at),
+            ))
+        },
+    );
     Ok(Sse::new(events).keep_alive(KeepAlive::default()))
 }
 
-/// Send Message History, followed by live messages and paired-client events.
+/// Send an empty catch-up marker, then live events for paired clients.
 pub(super) async fn sync(
     State(daemon): State<Daemon>,
     device: Option<Extension<PairedDevice>>,
-    headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
-    message_history(daemon.store, event_cursor(&headers)?, device.is_some())
+    conversation_sync(daemon.store, device.is_some())
         .await
         .map_err(store_error)
 }
 
-async fn message_history(
-    store: Store,
-    after: i64,
-    paired: bool,
-) -> anyhow::Result<impl IntoResponse> {
+async fn conversation_sync(store: Store, paired: bool) -> anyhow::Result<impl IntoResponse> {
     let changes = store.watch_events();
     let deletions = *changes.borrow();
-    // The watch is active before the replay boundary is captured. Commits after it
-    // stay available in SQLite and are delivered after the catch-up marker.
-    let (replay_through, live_boundary) = store.conversation_sync_boundary().await?;
-    let history = MessageHistory {
+    // Subscribe before capturing the boundary so commits after it wake the stream.
+    let after = if paired {
+        Some(store.live_event_boundary().await?)
+    } else {
+        None
+    };
+    let live = LiveEvents {
         store,
         changes,
         deletions,
         after,
-        replay_through: Some(replay_through),
         page: IntoIter::default(),
-        live_after: paired.then_some(live_boundary),
-        live: IntoIter::default(),
-        flush_at: None,
+        flush_at: Some(Instant::now() + BURST_FLUSH_DELAY),
     };
-    let events = stream::unfold(history, |mut history| async move {
-        let event = history.next().await?;
-        Some((Ok::<_, Infallible>(event), history))
+    let marker = stream::once(async { Ok(Event::default().event("caught_up").data("null")) });
+    let events = stream::unfold(live, |mut live| async move {
+        let event = live.next().await?;
+        Some((Ok::<_, Infallible>(event), live))
     });
-    Ok(Sse::new(events).keep_alive(KeepAlive::default()))
+    Ok(Sse::new(marker.chain(events)).keep_alive(KeepAlive::default()))
 }
 
-struct MessageHistory {
+struct LiveEvents {
     store: Store,
     changes: watch::Receiver<u64>,
     deletions: u64,
-    after: i64,
-    replay_through: Option<i64>,
-    page: IntoIter<SharedMessage>,
-    live_after: Option<i64>,
-    live: IntoIter<LiveEvent>,
+    after: Option<i64>,
+    page: IntoIter<LiveEvent>,
     flush_at: Option<Instant>,
 }
 
-impl MessageHistory {
+impl LiveEvents {
     async fn next(&mut self) -> Option<Event> {
         loop {
             let deletions = *self.changes.borrow();
             if deletions != self.deletions {
                 self.deletions = deletions;
                 self.page = IntoIter::default();
-                self.live = IntoIter::default();
             }
             if let Some(entry) = self.page.next() {
-                self.after = entry.message.id;
+                self.after = Some(entry.sequence());
                 self.flush_at = Some(Instant::now() + BURST_FLUSH_DELAY);
-                return Some(
-                    Event::default()
-                        .id(self.after.to_string())
-                        .event("message")
-                        .json_data(entry)
-                        .expect("serialize shared Message History entry"),
-                );
-            }
-            if let Some(entry) = self.live.next() {
-                self.live_after = Some(entry.sequence());
-                self.flush_at = Some(Instant::now() + BURST_FLUSH_DELAY);
-                // Keep Last-Event-ID reserved for committed messages.
                 return Some(match entry {
                     LiveEvent::Notification(notification) => {
                         let mut data = serde_json::json!({
@@ -175,19 +185,19 @@ impl MessageHistory {
                     }
                 });
             }
-            let (messages, live) = self
-                .store
-                .conversation_sync_page(self.after, self.replay_through, self.live_after)
-                .await
-                .map_err(store_error)
-                .ok()?;
-            if !messages.is_empty() || !live.is_empty() {
-                self.page = messages.into_iter();
-                self.live = live.into_iter();
-            } else if self.replay_through.take().is_some() {
-                self.flush_at = Some(Instant::now() + BURST_FLUSH_DELAY);
-                return Some(Event::default().event("caught_up").data("null"));
-            } else if let WakeUp::Flush = wait_for_events(&mut self.changes, self.flush_at).await? {
+            if let Some(after) = self.after {
+                let page = self
+                    .store
+                    .live_events_after(after)
+                    .await
+                    .map_err(store_error)
+                    .ok()?;
+                if !page.is_empty() {
+                    self.page = page.into_iter();
+                    continue;
+                }
+            }
+            if let WakeUp::Flush = wait_for_events(&mut self.changes, self.flush_at).await? {
                 self.flush_at = None;
                 return Some(Event::DEFAULT_KEEP_ALIVE);
             }
@@ -232,6 +242,15 @@ async fn wait_for_events(
     Some(WakeUp::Change)
 }
 
+impl ReplyFragment {
+    pub(crate) fn sse(&self) -> Event {
+        Event::default()
+            .event("fragment")
+            .json_data(self)
+            .expect("serialize reply fragment")
+    }
+}
+
 impl ConversationEvent {
     pub(super) fn sse(self) -> Event {
         Event::default()
@@ -268,26 +287,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_commit_during_catch_up_is_delivered_after_the_marker() {
+    async fn committed_reply_keeps_attachments_and_cards_in_the_conversation() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let store = Store::open(file.path()).unwrap();
-        let first = store.create_bot("First".into()).await.unwrap().id;
-        let second = store.create_bot("Second".into()).await.unwrap().id;
-        let (_, replayed) = store
-            .commit_reply(
-                first,
-                "Already committed".into(),
-                None,
-                Settlement::default(),
-            )
-            .await
-            .unwrap();
-        let mut response = message_history(store.clone(), 0, true)
-            .await
-            .unwrap()
-            .into_response()
-            .into_body()
-            .into_data_stream();
+        let bot = store.create_bot("Reviewer".into()).await.unwrap().id;
         let attachment = Uuid::new_v4();
         let question = json!({
             "kind": "question", "id": Uuid::new_v4(), "question": {
@@ -301,9 +304,11 @@ mod tests {
             json!({"version": "1.0", "updateComponents": {"surfaceId": display, "components": [{"id": "root", "component": "Text", "text": "The draft is ready."}]}}),
             json!({"version": "1.0", "updateDataModel": {"surfaceId": display, "path": "/", "value": {}}}),
         ];
-        let (_, live) = store
+        let turn_id = Uuid::new_v4();
+        let (_, message_id) = store
             .commit_reply(
-                second,
+                bot,
+                turn_id,
                 Reply {
                     text: String::new(),
                     parts: ReplyParts {
@@ -333,7 +338,7 @@ mod tests {
             .await
             .unwrap();
         let expected = json!({
-            "id": live,
+            "id": message_id,
             "role": "assistant",
             "text": "",
             "attachments": [{
@@ -341,60 +346,50 @@ mod tests {
             }],
             "cards": [question, {"kind": "bot_card", "id": display, "summary": "The draft is ready.", "catalogVersion": 1, "messages": messages}],
         });
-        let events = store.events_after(second, 0).await.unwrap();
+        let events = store.events_after(bot, 0).await.unwrap();
         assert_eq!(events[0].name, "committed");
+        let mut committed = serde_json::from_str::<Value>(&events[0].data).unwrap();
         assert_eq!(
-            serde_json::from_str::<Value>(&events[0].data).unwrap(),
-            expected,
+            committed.as_object_mut().unwrap().remove("turnId"),
+            Some(json!(turn_id))
         );
-        let snapshot = store.conversation(second).await.unwrap().unwrap();
+        assert_eq!(committed, expected);
+        let snapshot = store.conversation(bot).await.unwrap().unwrap();
         let snapshot = serde_json::to_value(snapshot).unwrap();
         assert_eq!(snapshot["messages"], json!([expected]));
 
         let memory = store
-            .memory_snapshot(second, &Default::default(), |_| None)
+            .memory_snapshot(bot, &Default::default(), |_| None)
             .unwrap();
-        let cards = memory.messages[0].text.strip_prefix("Reply cards: ").unwrap();
+        let cards = memory.messages[0]
+            .text
+            .strip_prefix("Reply cards: ")
+            .unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(cards).unwrap(),
             json!([question])
         );
-
-        let mut frames = Vec::new();
-        for index in 0..3 {
-            let frame = next_frame(&mut response).await;
-            let (headers, data) = frame.split_once("\ndata: ").unwrap();
-            frames.push(headers.to_owned());
-            if index == 2 {
-                assert_eq!(
-                    serde_json::from_str::<Value>(data).unwrap(),
-                    json!({"botId": second, "message": expected}),
-                );
-            }
-        }
-        assert_eq!(
-            frames,
-            [
-                format!("id: {replayed}\nevent: message"),
-                "event: caught_up".to_owned(),
-                format!("id: {live}\nevent: message"),
-            ]
-        );
     }
 
     #[tokio::test]
-    async fn pending_approval_during_replay_reaches_each_online_paired_stream_once() {
+    async fn pending_approval_reaches_each_online_paired_stream_once() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let store = Store::open(file.path()).unwrap();
         let bot = store.create_bot("Reviewer".into()).await.unwrap().id;
-        let (_, replayed) = store
-            .commit_reply(bot, "History".into(), None, Settlement::default())
+        store
+            .commit_reply(
+                bot,
+                Uuid::new_v4(),
+                "History".into(),
+                None,
+                Settlement::default(),
+            )
             .await
             .unwrap();
         let stream = |paired| {
             let store = store.clone();
             async move {
-                message_history(store, 0, paired)
+                conversation_sync(store, paired)
                     .await
                     .unwrap()
                     .into_response()
@@ -429,15 +424,9 @@ mod tests {
         let mut returning = stream(true).await;
 
         for connection in [&mut first, &mut second, &mut operator, &mut returning] {
-            assert!(
-                next_frame(connection)
-                    .await
-                    .starts_with(&format!("id: {replayed}\nevent: message\n"))
-            );
-            assert!(
-                next_frame(connection)
-                    .await
-                    .starts_with("event: caught_up\n")
+            assert_eq!(
+                next_frame(connection).await,
+                "event: caught_up\ndata: null\n\n"
             );
         }
         let expected = next_frame(&mut first).await;

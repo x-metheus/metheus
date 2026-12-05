@@ -3,11 +3,13 @@ mod autonomous_tests;
 #[cfg(test)]
 mod event_tests;
 pub(crate) mod events;
+mod pending;
 #[cfg(test)]
 mod precheck_tests;
 pub(crate) mod prechecks;
 mod recurrence;
 mod reporting;
+mod run_inputs;
 pub(crate) mod webhooks;
 
 use anyhow::{Context, Result};
@@ -17,11 +19,13 @@ use events::{Event, EventData, EventTrigger, Registration};
 use recurrence::Recurrence;
 use rig_basics::subagents::SpawnSubagent;
 use rig_ecs::model::Connection as RigConnection;
+use run_inputs::{Attempt, TriggerInput};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub(crate) use pending::WebhookPendingFull;
 pub(super) use reporting::{FindingScope, new_finding_text};
 pub(crate) use reporting::{INVALID_FINDINGS, Published, Report};
 
@@ -144,9 +148,21 @@ pub(crate) struct Trigger {
     pub(crate) run: Option<Run>,
 }
 
+pub(crate) enum EventAdmission {
+    Rejected,
+    Pending,
+    Started(Run),
+}
+
+#[derive(Default)]
+pub(crate) struct Release {
+    pub(crate) change: Option<Change>,
+    pub(crate) run: Option<Run>,
+}
+
 pub(crate) struct Finished {
     pub(crate) published: Option<Published>,
-    pub(crate) change: Option<Change>,
+    pub(crate) release: Release,
 }
 
 pub(crate) struct Run {
@@ -218,6 +234,7 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
              anchor INTEGER,
              enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
              active_run BLOB,
+             active_run_input TEXT,
              read_only INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
              request_message_id INTEGER,
              event_trigger TEXT,
@@ -244,6 +261,8 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
              PRIMARY KEY (bot_id, task_id, finding_key)
          );",
     )?;
+    pending::initialize(db)?;
+    run_inputs::initialize(db)?;
     webhooks::initialize(db)?;
     prechecks::initialize(db)
 }
@@ -379,6 +398,14 @@ impl Plan {
             .context("calculate the next recurring occurrence")
     }
 
+    fn trigger_changed(&self, previous: &Self) -> bool {
+        self.event.as_ref().map(|event| event.revision)
+            != previous.event.as_ref().map(|event| event.revision)
+            || self.recurrence != previous.recurrence
+            || self.time_zone != previous.time_zone
+            || (!self.is_ongoing() && self.next_occurrence != previous.next_occurrence)
+    }
+
     fn disarm(&self) -> Change {
         Change::Disarm {
             task: self.id,
@@ -404,36 +431,42 @@ fn changed(db: &Connection, bot: Uuid) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn restart(db: &mut Connection, now: DateTime<Utc>) -> Result<()> {
-    let tx = db.transaction()?;
-    prechecks::restart(&tx)?;
-    for plan in list(&tx, None)? {
-        if plan.running {
-            settle_reply(
-                &tx,
-                plan.bot,
-                &format!(
-                    "Scheduled task **{}** was interrupted when the Agent Daemon restarted.",
-                    plan.name
-                )
-                .into(),
-                ReplyOrigin::InterruptedScheduledTask,
-                None,
-            )?;
-        }
-        if !plan.running && plan.next_occurrence.is_none_or(|next| next > now) {
+fn restart(
+    tx: &Transaction<'_>,
+    now: DateTime<Utc>,
+    model: Option<RigConnection>,
+) -> Result<Vec<Run>> {
+    prechecks::interrupt_detached(tx)?;
+    let mut reruns = Vec::new();
+    for plan in list(tx, None)? {
+        let due = plan.next_occurrence.is_some_and(|next| next <= now);
+        if !plan.running && !due {
             continue;
         }
-        if plan.is_ongoing() {
-            let next = plan
-                .recurrence
-                .as_ref()
-                .map(|_| plan.next_after(now))
-                .transpose()?;
+        if due && plan.recurrence.is_some() {
             tx.execute(
-                "UPDATE scheduled_tasks SET deadline = COALESCE(?2, deadline), running = 0,
-                 active_run = NULL WHERE id = ?1",
-                params![plan.id.as_bytes(), next.map(|next| next.timestamp_millis())],
+                "UPDATE scheduled_tasks SET deadline = ?2 WHERE id = ?1",
+                params![plan.id.as_bytes(), plan.next_after(now)?.timestamp_millis()],
+            )?;
+        }
+        if let Some(id) = plan.active_run.map(Uuid::from_bytes) {
+            if plan.enabled
+                && let Some(run) = rerun(tx, &plan, id, model.clone())?
+            {
+                reruns.push(run);
+                changed(tx, plan.bot)?;
+                continue;
+            }
+            prechecks::clear(tx, id)?;
+        }
+        if plan.running {
+            interruption_notice(tx, plan.bot, &plan.name)?;
+        }
+        if plan.is_ongoing() {
+            tx.execute(
+                "UPDATE scheduled_tasks SET running = 0, active_run = NULL, active_run_input = NULL
+                 WHERE id = ?1",
+                [plan.id.as_bytes()],
             )?;
         } else {
             tx.execute(
@@ -441,15 +474,53 @@ pub(super) fn restart(db: &mut Connection, now: DateTime<Utc>) -> Result<()> {
                 [plan.id.as_bytes()],
             )?;
         }
-        changed(&tx, plan.bot)?;
+        changed(tx, plan.bot)?;
     }
-    tx.commit()?;
+    Ok(reruns)
+}
+
+fn interruption_notice(tx: &Transaction<'_>, bot: Uuid, name: &str) -> Result<()> {
+    settle_reply(
+        tx,
+        bot,
+        &format!("Scheduled task **{name}** was interrupted when the Agent Daemon restarted.")
+            .into(),
+        ReplyOrigin::InterruptedScheduledTask,
+        None,
+    )?;
     Ok(())
 }
 
 impl Store {
     pub(crate) async fn scheduled_plans(&self, bot: Option<Uuid>) -> Result<Vec<Plan>> {
         self.run(move |db| list(&db.connection, bot)).await
+    }
+
+    /// At startup, admit interrupted Runs first, then Triggers for idle tasks.
+    pub(crate) async fn recover_scheduled(&self) -> Result<Vec<Run>> {
+        let runs = self
+            .run(|db| {
+                let tx = db.connection.transaction()?;
+                let mut runs = restart(&tx, Utc::now(), db.settings.connection())?;
+                let plans = tx
+                    .prepare(&format!(
+                        "SELECT {COLUMNS} FROM scheduled_tasks WHERE enabled = 1 AND running = 0
+                         AND EXISTS (SELECT 1 FROM scheduled_pending_triggers WHERE task_id = scheduled_tasks.id)"
+                    ))?
+                    .query_map([], read)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                for plan in plans {
+                    if let Some(run) = admit_pending(&tx, &plan, db.settings.connection())? {
+                        changed(&tx, plan.bot)?;
+                        runs.push(run);
+                    }
+                }
+                tx.commit()?;
+                Ok(runs)
+            })
+            .await?;
+        self.events_changed();
+        Ok(runs)
     }
 
     pub(crate) async fn delete_scheduled(&self, bot: Uuid, id: Uuid) -> Result<Option<Change>> {
@@ -504,6 +575,9 @@ impl Store {
                 if let Some(run) = plan.active_run {
                     prechecks::cancel(&tx, bot, Uuid::from_bytes(run))?;
                 }
+                if !enabled {
+                    pending::clear(&tx, id)?;
+                }
                 plan.enabled = enabled;
                 plan.next_occurrence = (enabled && plan.recurrence.is_some())
                     .then(|| plan.next_after(Utc::now()))
@@ -515,7 +589,8 @@ impl Store {
                 plan.active_run = None;
                 tx.execute(
                     "UPDATE scheduled_tasks SET enabled = ?2, deadline = COALESCE(?3, deadline),
-                     running = 0, active_run = NULL, event_revision = ?4 WHERE id = ?1",
+                     running = 0, active_run = NULL, active_run_input = NULL, event_revision = ?4
+                     WHERE id = ?1",
                     params![
                         id.as_bytes(),
                         enabled,
@@ -703,8 +778,11 @@ impl Store {
                 name, instructions, precheck, time_zone, next_occurrence,
                 recurrence, enabled, anchor, reporting_mode, permission_mode, request, event, autonomous,
                 running: previous.as_ref().is_some_and(|plan| plan.running),
-                active_run: previous.and_then(|plan| plan.active_run),
+                active_run: previous.as_ref().and_then(|plan| plan.active_run),
             };
+            if previous.as_ref().is_some_and(|previous| plan.trigger_changed(previous)) {
+                pending::clear(&tx, plan.id)?;
+            }
             let rule = plan.recurrence.as_ref().map(serde_json::to_string).transpose()?;
             let event_trigger = plan.event.as_ref().map(|event| serde_json::to_string(&event.trigger)).transpose()?;
             tx.execute(
@@ -781,7 +859,13 @@ impl Store {
                         params![id.as_bytes(), next.timestamp_millis()],
                     )?;
                 }
-                let run = admit_run(&tx, plan, history, db.settings.connection(), None)?;
+                let run = admit_run(
+                    &tx,
+                    &plan,
+                    history,
+                    db.settings.connection(),
+                    RunInput::Time(deadline),
+                )?;
                 if next.is_some() || run.is_some() {
                     changed(&tx, bot)?;
                 }
@@ -800,7 +884,18 @@ impl Store {
         event: Event,
         history: History,
     ) -> Result<Option<Run>> {
-        let run = self
+        match self.admit_scheduled_event(event, history).await? {
+            EventAdmission::Started(run) => Ok(Some(run)),
+            EventAdmission::Pending | EventAdmission::Rejected => Ok(None),
+        }
+    }
+
+    pub(crate) async fn admit_scheduled_event(
+        &self,
+        event: Event,
+        history: History,
+    ) -> Result<EventAdmission> {
+        let admission = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
                 let Registration { bot, task, .. } = event.registration;
@@ -808,7 +903,7 @@ impl Store {
                     plan.registration()
                         .is_some_and(|current| event.matches(&current))
                 }) else {
-                    return Ok(None);
+                    return Ok(EventAdmission::Rejected);
                 };
                 if let EventData::McpResource {
                     authorization,
@@ -818,20 +913,26 @@ impl Store {
                     && (live.strong_count() == 0
                         || !super::mcp::resource_authorized(&tx, authorization)?)
                 {
-                    return Ok(None);
+                    return Ok(EventAdmission::Rejected);
                 }
-                let run = admit_run(&tx, plan, history, db.settings.connection(), Some(event))?;
+                let run = admit_run(
+                    &tx,
+                    &plan,
+                    history,
+                    db.settings.connection(),
+                    RunInput::Event(event),
+                )?;
                 if run.is_some() {
                     changed(&tx, bot)?;
                 }
                 tx.commit()?;
-                Ok(run)
+                Ok(run.map_or(EventAdmission::Pending, EventAdmission::Started))
             })
             .await?;
-        if run.is_some() {
+        if matches!(admission, EventAdmission::Started(_)) {
             self.events_changed();
         }
-        Ok(run)
+        Ok(admission)
     }
 
     pub(crate) fn scheduled_action_is_active(&self, run: Uuid) -> Result<bool> {
@@ -843,20 +944,25 @@ impl Store {
         )?)
     }
 
-    pub(crate) async fn stop_scheduled_run(&self, bot: Uuid, run: Uuid) -> Result<bool> {
+    pub(crate) async fn stop_scheduled_run(&self, bot: Uuid, run: Uuid) -> Result<Option<Release>> {
         let stopped = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
-                // Clearing this exact Run makes a later Report ineligible for publication.
-                let updated = tx.execute(
-                    "UPDATE scheduled_tasks SET running = 0, active_run = NULL
-                     WHERE bot_id = ?1 AND active_run = ?2 AND enabled = 1
-                     AND (recurrence IS NOT NULL OR event_trigger IS NOT NULL)",
-                    params![bot.as_bytes(), run.as_bytes()],
-                )?;
-                if updated == 0 && !prechecks::is_detached(&tx, bot, run)? {
+                // Release this exact Run so a later Report cannot settle its successor.
+                let plan = tx
+                    .query_row(
+                        &format!(
+                            "SELECT {COLUMNS} FROM scheduled_tasks
+                             WHERE bot_id = ?1 AND active_run = ?2 AND enabled = 1
+                             AND (recurrence IS NOT NULL OR event_trigger IS NOT NULL)"
+                        ),
+                        params![bot.as_bytes(), run.as_bytes()],
+                        read,
+                    )
+                    .optional()?;
+                if plan.is_none() && !prechecks::is_detached(&tx, bot, run)? {
                     if !prechecks::is_checking(&tx, run, Some(bot))? {
-                        return Ok(false);
+                        return Ok(None);
                     }
                     // Stopping a one-time Precheck consumes its sole occurrence.
                     let removed = tx.execute(
@@ -865,16 +971,20 @@ impl Store {
                         params![bot.as_bytes(), run.as_bytes()],
                     )?;
                     if removed == 0 {
-                        return Ok(false);
+                        return Ok(None);
                     }
                 }
                 prechecks::cancel(&tx, bot, run)?;
+                let release = plan
+                    .map(|plan| release_plan(&tx, plan, db.settings.connection()))
+                    .transpose()?
+                    .unwrap_or_default();
                 changed(&tx, bot)?;
                 tx.commit()?;
-                Ok(true)
+                Ok(Some(release))
             })
             .await?;
-        if stopped {
+        if stopped.is_some() {
             self.events_changed();
         }
         Ok(stopped)
@@ -908,14 +1018,14 @@ impl Store {
                 };
                 let task_id = plan.as_ref().map(|plan| plan.id);
                 let published = publish(&tx, bot, &task, task_id, run, report)?;
-                let change = plan
-                    .map(|plan| release_plan(&tx, plan))
-                    .transpose()?
-                    .flatten();
                 prechecks::clear(&tx, run)?;
+                let release = plan
+                    .map(|plan| release_plan(&tx, plan, db.settings.connection()))
+                    .transpose()?
+                    .unwrap_or_default();
                 changed(&tx, bot)?;
                 tx.commit()?;
-                Ok(Some(Finished { published, change }))
+                Ok(Some(Finished { published, release }))
             })
             .await?;
         if committed.is_some() {
@@ -925,40 +1035,144 @@ impl Store {
     }
 }
 
+enum RunInput {
+    Time(DateTime<Utc>),
+    Event(Event),
+    Pending(Vec<String>),
+}
+
+fn admit_pending(
+    tx: &Transaction<'_>,
+    plan: &Plan,
+    model: Option<RigConnection>,
+) -> Result<Option<Run>> {
+    if !plan.enabled || plan.running {
+        return Ok(None);
+    }
+    let inputs = pending::take(tx, plan.id)?;
+    if inputs.is_empty() {
+        return Ok(None);
+    }
+    admit_run(tx, plan, History::Restore, model, RunInput::Pending(inputs))
+}
+
 fn admit_run(
     tx: &Transaction<'_>,
-    plan: Plan,
+    plan: &Plan,
     history: History,
     model: Option<RigConnection>,
-    event: Option<Event>,
+    input: RunInput,
 ) -> Result<Option<Run>> {
     if plan.running {
+        match input {
+            RunInput::Event(Event {
+                data: EventData::Webhook { payload },
+                ..
+            }) => pending::append_webhook(tx, plan.id, payload)?,
+            RunInput::Event(event) => pending::replace(tx, plan.id, &event.data)?,
+            RunInput::Time(deadline) if plan.recurrence.is_some() => {
+                pending::replace_time(tx, plan.id, deadline)?;
+            }
+            RunInput::Time(_) | RunInput::Pending(_) => {}
+        }
         return Ok(None);
     }
     let id = Uuid::new_v4();
     let bot = plan.bot;
-    tx.execute(
-        "UPDATE scheduled_tasks SET running = 1, active_run = ?2 WHERE id = ?1",
-        params![plan.id.as_bytes(), id.as_bytes()],
-    )?;
+    let trigger = match input {
+        RunInput::Time(deadline) => TriggerInput::Time(deadline),
+        RunInput::Event(event) => {
+            let data = serde_json::to_string(&event.data)?;
+            if matches!(event.data, EventData::Webhook { .. }) {
+                TriggerInput::Webhook(data)
+            } else {
+                TriggerInput::Event(data)
+            }
+        }
+        RunInput::Pending(inputs)
+            if plan
+                .event
+                .as_ref()
+                .is_some_and(|event| matches!(event.trigger, EventTrigger::Webhook {})) =>
+        {
+            TriggerInput::WebhookBatch(inputs)
+        }
+        RunInput::Pending(mut inputs) => {
+            TriggerInput::Event(inputs.pop().context("missing pending Trigger input")?)
+        }
+    };
+    let attempt = Attempt {
+        trigger: Some(trigger),
+        rerun: false,
+    };
     let mut task = plan.task();
-    if let Some(event) = event
-        && (plan.precheck.is_none() || matches!(event.data, EventData::Webhook { .. }))
-    {
-        task.instructions = event.brief(task.instructions);
-    }
-    let stage = if let Some(definition) = plan.precheck {
+    task.instructions = attempt.brief(task.instructions, plan.precheck.is_some());
+    activate_run(tx, plan.id, id, &attempt)?;
+    let stage = if let Some(definition) = plan.precheck.clone() {
         prechecks::admit(tx, id, bot, &task, definition)?
     } else {
-        let history = match history {
-            History::Restore => restore_conversation(tx, bot)?,
-            History::Live => None,
-        };
-        Stage::Action(Box::new(ActionRun {
-            history,
-            model,
-            finding: None,
-        }))
+        action_stage(tx, bot, history, model, None)?
+    };
+    Ok(Some(Run {
+        id,
+        bot,
+        task,
+        stage,
+    }))
+}
+
+fn activate_run(db: &Connection, task: Uuid, id: Uuid, attempt: &Attempt) -> Result<()> {
+    let input = serde_json::to_string(attempt)?;
+    db.execute(
+        "UPDATE scheduled_tasks SET running = 1, active_run = ?2, active_run_input = ?3
+         WHERE id = ?1",
+        params![task.as_bytes(), id.as_bytes(), input],
+    )?;
+    Ok(())
+}
+
+fn action_stage(
+    db: &Connection,
+    bot: Uuid,
+    history: History,
+    model: Option<RigConnection>,
+    finding: Option<Finding>,
+) -> Result<Stage> {
+    let history = match history {
+        History::Restore => restore_conversation(db, bot)?,
+        History::Live => None,
+    };
+    Ok(Stage::Action(Box::new(ActionRun {
+        history,
+        model,
+        finding,
+    })))
+}
+
+fn rerun(
+    tx: &Transaction<'_>,
+    plan: &Plan,
+    interrupted: Uuid,
+    model: Option<RigConnection>,
+) -> Result<Option<Run>> {
+    // Runs admitted by older versions lack a durable Trigger snapshot.
+    let Some(mut attempt) = run_inputs::load(tx, interrupted)?.filter(|attempt| !attempt.rerun)
+    else {
+        return Ok(None);
+    };
+    attempt.rerun = true;
+    let precheck = prechecks::interrupted(tx, interrupted)?;
+    let mut task = plan.task();
+    task.instructions = attempt.brief(task.instructions, precheck.is_some());
+    let id = Uuid::new_v4();
+    let bot = plan.bot;
+    prechecks::clear(tx, interrupted)?;
+    activate_run(tx, task.id, id, &attempt)?;
+    let stage = if let Some(input) = precheck {
+        tools::rerun_precheck_attempt(tx, bot, interrupted, id, &task.name)?;
+        prechecks::resume(tx, id, bot, input, &task, model)?
+    } else {
+        action_stage(tx, bot, History::Restore, model, None)?
     };
     Ok(Some(Run {
         id,
@@ -1033,32 +1247,39 @@ fn publish(
     }))
 }
 
-fn release_plan(db: &Connection, mut plan: Plan) -> Result<Option<Change>> {
+fn release_plan(
+    tx: &Transaction<'_>,
+    mut plan: Plan,
+    model: Option<RigConnection>,
+) -> Result<Release> {
     if !plan.is_ongoing() {
-        db.execute(
+        tx.execute(
             "DELETE FROM scheduled_tasks WHERE id = ?1",
             [plan.id.as_bytes()],
         )?;
-        return Ok(None);
+        return Ok(Release::default());
     }
     // After a wake, work can settle before Rig processes an already-due alarm.
     let now = Utc::now();
-    let next = plan
-        .next_occurrence
-        .filter(|&next| next <= now)
-        .map(|_| plan.next_after(now))
-        .transpose()?;
-    db.execute(
-        "UPDATE scheduled_tasks SET running = 0, active_run = NULL,
+    let next = if let Some(deadline) = plan.next_occurrence.filter(|&next| next <= now) {
+        pending::replace_time(tx, plan.id, deadline)?;
+        Some(plan.next_after(now)?)
+    } else {
+        None
+    };
+    tx.execute(
+        "UPDATE scheduled_tasks SET running = 0, active_run = NULL, active_run_input = NULL,
          deadline = COALESCE(?2, deadline) WHERE id = ?1",
         params![plan.id.as_bytes(), next.map(|date| date.timestamp_millis())],
     )?;
-    Ok(next.map(|next| {
+    plan.running = false;
+    plan.active_run = None;
+    let run = admit_pending(tx, &plan, model)?;
+    let change = next.map(|next| {
         plan.next_occurrence = Some(next);
-        plan.running = false;
-        plan.active_run = None;
         Change::Arm(Box::new(plan))
-    }))
+    });
+    Ok(Release { change, run })
 }
 
 #[derive(Default)]
@@ -1135,8 +1356,8 @@ impl Timing {
             let next = if previous.is_some_and(|plan| !plan.enabled) {
                 None
             } else if let Some(plan) = previous
-                && args.recurrence.is_none()
-                && args.time_zone.is_none()
+                && plan.recurrence.as_ref() == Some(rule)
+                && plan.time_zone.as_deref() == Some(zone.name())
             {
                 plan.next_occurrence
             } else {
@@ -1189,9 +1410,113 @@ mod tests {
         History, PermissionMode, Report, ReportingMode, SpawnSubagent, Store, SubagentFailure,
         deadline,
     };
+    use chrono::{TimeDelta, Utc};
     use chrono_tz::America::New_York;
-    use rusqlite::Connection;
+    use rusqlite::{Connection, params};
+    use serde_json::{Value, json};
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn a_time_occurrence_due_at_release_runs_once() {
+        for stop in [false, true] {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            let store = Store::open(file.path()).unwrap();
+            let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
+            let task = create_task(&store, bot).await;
+            let run = start_run(&store, bot, task).await;
+            // Make an alarm due without dispatching it or waiting for the wall clock.
+            let due = Utc::now() - TimeDelta::seconds(10);
+            let due = chrono::DateTime::from_timestamp_millis(due.timestamp_millis()).unwrap();
+            Connection::open(file.path())
+                .unwrap()
+                .execute(
+                    "UPDATE scheduled_tasks SET deadline = ?2 WHERE id = ?1",
+                    params![task.as_bytes(), due.timestamp_millis()],
+                )
+                .unwrap();
+
+            let release = if stop {
+                store.stop_scheduled_run(bot, run).await.unwrap().unwrap()
+            } else {
+                store
+                    .finish_scheduled(run, findings(&[]))
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .release
+            };
+            let follow_up = release
+                .run
+                .expect("a due occurrence starts a follow-up Run");
+            assert_ne!(follow_up.id, run);
+            let Some(super::Change::Arm(plan)) = release.change else {
+                panic!("release arms the next future alarm");
+            };
+            assert!(plan.next_occurrence > Some(Utc::now()));
+            let stale = store
+                .start_scheduled(bot, task, due, History::Live)
+                .await
+                .unwrap();
+            assert!(stale.next.is_none() && stale.run.is_none());
+            let finished = store
+                .finish_scheduled(follow_up.id, findings(&[]))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(finished.release.run.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_time_keeps_the_latest_occurrence_and_clears_on_rule_change() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(file.path()).unwrap();
+        let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
+        let task = create_task(&store, bot).await;
+        let run = start_run(&store, bot, task).await;
+        let overlap = |deadline| store.start_scheduled(bot, task, deadline, History::Live);
+        let first = store.scheduled_plans(Some(bot)).await.unwrap()[0]
+            .next_occurrence
+            .unwrap();
+        let recorded = overlap(first).await.unwrap();
+        assert!(recorded.run.is_none());
+        let latest = recorded.next.unwrap();
+        let recorded = overlap(latest).await.unwrap();
+        assert!(recorded.run.is_none());
+        manage(
+            &store,
+            bot,
+            json!({"action":"edit", "id":task, "recurrence":{"kind":"interval", "seconds":3600}}),
+        )
+        .await;
+        assert_eq!(
+            store.scheduled_plans(Some(bot)).await.unwrap()[0].next_occurrence,
+            recorded.next
+        );
+        let finished = store
+            .finish_scheduled(run, findings(&[]))
+            .await
+            .unwrap()
+            .unwrap();
+        let follow_up = finished.release.run.unwrap();
+        let (_, input) = follow_up.task.instructions.rsplit_once('\n').unwrap();
+        let input: Value = serde_json::from_str(input).unwrap();
+        assert_eq!(input, json!({"kind": "time", "occurrence": latest}));
+
+        assert!(overlap(recorded.next.unwrap()).await.unwrap().run.is_none());
+        manage(
+            &store,
+            bot,
+            json!({"action":"edit", "id":task, "recurrence":{"kind":"interval", "seconds":7200}}),
+        )
+        .await;
+        let finished = store
+            .finish_scheduled(follow_up.id, findings(&[]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(finished.release.run.is_none());
+    }
 
     #[tokio::test]
     async fn task_reporting_defaults_and_can_be_edited() {
@@ -1431,11 +1756,12 @@ mod tests {
             .published
             .unwrap();
         assert_eq!(outcome.text, "Failed: The model request timed out.");
-        let events = store.events_after(bot, 0).await.unwrap();
-        let retry_event = events.iter().find(|event| event.name == "tool").unwrap();
-        let data: serde_json::Value = serde_json::from_str(&retry_event.data).unwrap();
-        assert_eq!(data["status"], "failed");
-        assert_eq!(data["retry"]["outcomeUnknown"], false);
+        let snapshot = store.conversation_snapshot(bot).await.unwrap().unwrap();
+        let tool = snapshot.tools().next().expect("failed Action activity");
+        assert!(matches!(tool.status, crate::store::ToolStatus::Failed));
+        let retry = tool.retry.as_ref().expect("Action retry offer");
+        assert!(!retry.outcome_unknown);
+        let offer = tool.id;
         assert!(store.delete_scheduled(bot, task).await.unwrap().is_some());
         drop(store);
 
@@ -1451,7 +1777,6 @@ mod tests {
                 .unwrap(),
             crate::settings::Update::Saved(_)
         ));
-        let offer = data["id"].as_str().unwrap().parse().unwrap();
         let retry = store
             .confirm_tool_retry(
                 bot,

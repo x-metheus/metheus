@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 
 use super::{
     Daemon, Provider, ProviderCall, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply, daemon_home,
-    http_client, provision_settings, put_settings, settings_command, unauthenticated_client,
+    http_client, provision_settings, put_settings, settings_command, timeline_items,
+    timeline_position, unauthenticated_client,
 };
 
 const TOOLS: [&str; 4] = ["read", "edit", "write", "shell"];
@@ -437,6 +438,18 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
         assert!(latest_result(&next).contains("denied or its approval expired"));
     }
     chat_reply(next, &mut reply, "The verification write completed.").await;
+    let before_restart = daemon.snapshot(&client, id).await;
+    let decision = timeline_items(&before_restart)
+        .iter()
+        .find(|item| {
+            item["kind"] == "approval"
+                && item["approval"]["status"] == "denied"
+                && item["approval"]["reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("Denied in Chat"))
+        })
+        .expect("the approval decided in Chat is in the Timeline");
+    assert_eq!(decision["settled"], true);
     daemon.stop().await;
 
     let daemon = Daemon::launch(settings_command(
@@ -460,6 +473,11 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
     assert_eq!(saved["mode"], "run_all");
     assert_eq!(saved["alwaysAsk"], rules["alwaysAsk"]);
     assert_eq!(saved["allowWithoutAsking"], rules["allowWithoutAsking"]);
+    let restored = daemon.snapshot(&client, id).await;
+    assert!(
+        timeline_items(&restored).contains(decision),
+        "the same decided approval and position survive a restart"
+    );
     daemon.stop().await;
 }
 
@@ -567,12 +585,97 @@ async fn pending_approval_expires_after_restart() {
     daemon.stop().await;
 }
 
+#[tokio::test]
+async fn timeline_pages_without_gaps_and_surfaces_an_older_pending_approval() {
+    const PAGE_SIZE: usize = 30;
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, _) = start_automatic(directory.path(), &provider, super::MODEL).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut events = daemon.events(&client, id, 0).await;
+    let _reply = daemon.send(&client, id, "Write the sample note.").await;
+    tool(
+        provider.next().await,
+        1,
+        "write",
+        json!({"path": "note.txt", "content": "sample"}),
+    )
+    .await;
+    review(&mut provider, NO_MATCH).await;
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["status"], "pending");
+    let initial = daemon.snapshot(&client, id).await;
+    let older = timeline_items(&initial);
+    let approval_item = older
+        .iter()
+        .find(|item| item["kind"] == "approval")
+        .expect("approval is initially in the newest page");
+    assert_eq!(approval_item["approval"], pending);
+    assert_eq!(approval_item["settled"], false);
+
+    // Keep the approval pending while new user messages are admitted behind it.
+    let messages: Vec<_> = (1..=PAGE_SIZE + 2)
+        .map(|n| format!("Sample note {n}."))
+        .collect();
+    for text in &messages {
+        assert_eq!(
+            daemon.send(&client, id, text).await.status(),
+            StatusCode::OK
+        );
+    }
+    let snapshot = daemon.snapshot(&client, id).await;
+    let newest = timeline_items(&snapshot);
+    assert_eq!(newest.len(), PAGE_SIZE);
+    assert_eq!(snapshot["hasEarlier"], true);
+    assert!(
+        snapshot["unsettled"]
+            .as_array()
+            .unwrap()
+            .contains(approval_item)
+    );
+    let before = newest[0]["position"].as_str().unwrap();
+    let page: Value = client
+        .get(format!(
+            "{}/bots/{id}/timeline?before={before}&limit={PAGE_SIZE}",
+            daemon.url
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(page["hasEarlier"], false);
+    let earlier = timeline_items(&page);
+    assert_eq!(&earlier[..older.len()], older);
+    let ordered: Vec<_> = earlier
+        .iter()
+        .chain(newest)
+        .map(timeline_position)
+        .collect();
+    assert!(
+        ordered.windows(2).all(|pair| pair[0] < pair[1]),
+        "positions are strictly increasing across both pages: {ordered:?}"
+    );
+    let history: Vec<_> = earlier[older.len()..]
+        .iter()
+        .chain(newest)
+        .map(|item| item["message"]["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(history, messages);
+    daemon.stop().await;
+}
+
 pub(super) async fn next_tool_event(events: &mut ReplyStream) -> Value {
     tokio::time::timeout(super::DEADLINE, async {
         loop {
-            let (name, value) = events.next().await.expect("Conversation stream stays open");
-            if name == "tool" {
-                return value;
+            let (name, mut item) = events.next().await.expect("Conversation stream stays open");
+            if name == "item" && item["kind"] == "tool" {
+                return item["tool"].take();
             }
         }
     })
@@ -625,6 +728,7 @@ async fn tool_retry_replays_only_the_confirmed_call_after_daemon_restart() {
         fs::read_to_string(work.join("sibling.txt")).unwrap(),
         "original write"
     );
+    let before_restart = daemon.snapshot(&client, id).await;
     daemon.stop().await;
 
     for name in ["selected.txt", "other.txt"] {
@@ -674,6 +778,21 @@ async fn tool_retry_replays_only_the_confirmed_call_after_daemon_restart() {
         StatusCode::CONFLICT
     );
     let completed = successful.unwrap();
+    let completed_item = timeline_items(&before_restart)
+        .iter()
+        .find(|item| item["kind"] == "tool" && item["tool"] == completed)
+        .expect("the original completed tool is in the Timeline");
+    assert_eq!(completed_item["settled"], true);
+    let restored = daemon.snapshot(&client, id).await;
+    assert!(
+        timeline_items(&restored).contains(completed_item),
+        "the completed tool retains its position after restart"
+    );
+    let original_failure = timeline_items(&restored)
+        .iter()
+        .find(|item| item["kind"] == "tool" && item["tool"]["id"] == call)
+        .expect("the failed tool has a Timeline position");
+    assert_eq!(original_failure["tool"]["status"], "failed");
     assert_eq!(
         confirm(id, completed["id"].as_str().unwrap())
             .await
@@ -685,15 +804,31 @@ async fn tool_retry_replays_only_the_confirmed_call_after_daemon_restart() {
     let mut statuses = [first.unwrap().status(), duplicate.unwrap().status()];
     statuses.sort();
     assert_eq!(statuses, [StatusCode::ACCEPTED, StatusCode::CONFLICT]);
-    let consumed = next_tool_event(&mut events).await;
-    assert_eq!(consumed["id"], call);
-    assert!(consumed.get("retry").is_none());
     let running = next_tool_event(&mut events).await;
     assert_eq!(running["retryOf"], call);
     assert_eq!(running["status"], "running");
     let completed = next_tool_event(&mut events).await;
     assert_eq!(completed["id"], running["id"]);
     assert_eq!(completed["status"], "completed", "{completed}");
+    assert_ne!(completed["id"], call);
+    let retried = daemon.snapshot(&client, id).await;
+    let items = timeline_items(&retried);
+    let retry_item = items
+        .iter()
+        .find(|item| item["kind"] == "tool" && item["tool"] == completed)
+        .expect("the retry creates its own completed Timeline item");
+    assert_eq!(retry_item["tool"]["retryOf"], call);
+    assert_eq!(retry_item["settled"], true);
+    assert!(timeline_position(retry_item) > timeline_position(original_failure));
+    assert!(
+        items.contains(original_failure),
+        "the failed attempt remains at its original position"
+    );
+    assert_eq!(
+        confirm(id, call).await.unwrap().status(),
+        StatusCode::CONFLICT,
+        "the original offer is stale after the retry"
+    );
     assert_eq!(
         fs::read_to_string(work.join("selected.txt")).unwrap(),
         "new"
@@ -790,7 +925,7 @@ async fn host_tools_require_bearer_on_all_conversation_routes() {
         .await
         .unwrap();
     assert_eq!(conversation["bot"]["name"], "Fixture");
-    assert_eq!(conversation["messages"], json!([]));
+    assert_eq!(conversation["items"], json!([]));
     assert!(provider.calls.try_recv().is_err());
     daemon.stop().await;
 }
@@ -1064,7 +1199,7 @@ async fn host_tools_read_forwards_the_image_as_a_multimodal_result() {
         "type": "image", "source": {"type": "base64", "media_type": "image/png", "data": PNG}
     })));
     continued.messages_reply("Red.").await;
-    assert_eq!(reply.expect("delta").await, "Red.");
+    assert_eq!(reply.expect("fragment").await["text"], "Red.");
     assert_eq!(reply.expect("committed").await["text"], "Red.");
     daemon.stop().await;
 }
@@ -1121,20 +1256,12 @@ async fn attach_images_commits_image_only_replies_and_replays_attachment_metadat
     let before_commit = reply.cursor.unwrap() - 1;
     let mut replay = daemon.events(&client, id, before_commit).await;
     assert_eq!(replay.expect("committed").await, committed);
-    assert_eq!(daemon.read(&client, id).await["messages"][1], committed);
+    let message = super::committed_message(&committed);
+    let item = replay.expect("item").await;
+    assert_eq!(item["kind"], "message");
+    assert_eq!(item["message"], message);
+    assert_eq!(daemon.read(&client, id).await["messages"][1], message);
 
-    let mut history = ReplyStream::new(
-        client
-            .get(format!("{}/conversations/events", daemon.url))
-            .send()
-            .await
-            .unwrap(),
-    );
-    history.expect("message").await;
-    assert_eq!(
-        history.expect("message").await,
-        json!({"botId": id, "message": committed})
-    );
     let attachment = images[0]["id"].as_str().unwrap();
     let response = client
         .get(format!("{}/bots/{id}/attachments/{attachment}", daemon.url))
@@ -1230,7 +1357,7 @@ async fn attach_images_rejects_unsafe_and_invalid_batches_and_enforces_the_reply
     let markdown = "![Remote chart](https://images.example/chart.png)";
     call.text(markdown).await;
     call.finish().await;
-    assert_eq!(stream.expect("delta").await, markdown);
+    assert_eq!(stream.expect("fragment").await["text"], markdown);
     let committed = stream.expect("committed").await;
     assert_eq!(committed["text"], markdown);
     let attachments = committed["attachments"].as_array().unwrap();

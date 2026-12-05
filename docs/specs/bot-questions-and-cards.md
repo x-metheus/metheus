@@ -51,7 +51,7 @@ Images in Bot replies and user messages appear in an image strip below the messa
 23. As a user with several paired devices, I want a card answered on one device to show as answered on all of them, and a second answer to be refused, so that the Bot receives one answer.
 24. As a user who answers while the Bot is working, I want my answer handled like any message I send during work, so that the behavior is predictable.
 25. As a Bot user, I want a Scheduled Task Run to be able to leave a card for me, with a Device Notification describing it, so that background work can ask for my input without waiting on me.
-26. As a Bot user, I want cards and their answers to survive a Daemon restart and appear after Conversation Sync, so that nothing is lost when I reconnect.
+26. As a Bot user, I want cards and their answers to survive a Daemon restart and appear when I reopen the Conversation, so that I can find them after reconnecting.
 27. As a Bot user, I want approval prompts and Credential Requests to keep their dedicated, fixed position and behavior, so that a Bot-composed card can never resolve an approval or a Credential Request.
 28. As a Bot user, I want every card form to remind me that my answers are sent to the Bot, so that I do not enter a password or one-time code there.
 29. As a Bot user, I want a Bot's wording on a card never to count as my authorization, so that a misleading summary cannot widen what I approved by clicking.
@@ -104,7 +104,7 @@ Deliver this work as a prefactor followed by four phases:
 - Values that the **Bot** prefilled count as Bot-authored unless the user changed them. The **Agent Daemon** compares each submitted value with the card's stored initial data model. Only values that differ, or that the user explicitly set in a field without a default, count as entered values. For a multi-value field, such as a ChoicePicker, provenance is tracked per option: options the user added or removed count as entered values, and options left as prefilled stay Bot-authored.
 - The approval reviewer treats only the selection and the entered values as the user's request. Bot-authored text and unchanged defaults are presented to it as quoted, untrusted content. A summary such as "archive all" cannot authorize more than the row the user clicked.
 - When an operation's exact target or scope comes only from Bot-authored content, such as a "Confirm all" click over items the **Bot** preselected, the card response does not authorize it. The operation goes through the normal approval flow.
-- One durable representation of the **Card Response**, including its card link and all three parts, flows through live delivery, work recovery and retry, **Conversation Sync** snapshots, and both the per-Bot and the shared **Message History** event streams.
+- One durable representation of the **Card Response**, including its card link and all three parts, flows through live delivery, work recovery and retry, **Conversation Snapshots**, and per-Bot item events.
 
 ### Card lifecycle (shared by Bot Questions and Bot Cards)
 
@@ -130,7 +130,7 @@ Deliver this work as a prefactor followed by four phases:
 - The card and image tools are available in read-only **Scheduled Task** **Runs** and other background work. They produce no external side effects.
 - A **Run** that emits an interactive card always publishes its reply, even when its result would otherwise be withheld because there are no new findings.
 - Staged cards and images are carried through **Run** settlement. In a **Run** that reports only new findings, a reply with empty text and at least one card, interactive or display-only, is a successful result, and its cards are published as the finding. Non-empty text that fails findings parsing still fails the **Run**. The same settlement rule applies when an Action is retried.
-- The `background_result` **Device Notification** gains a bounded summary: the **Bot Card**'s summary or the first **Bot Question** prompt. Notifications stay live-only. A device that was offline sees the card through **Conversation Sync**.
+- The `background_result` **Device Notification** gains a bounded summary: the **Bot Card**'s summary or the first **Bot Question** prompt. Notifications stay live-only. A device that was offline sees the card when it opens the **Conversation** and loads its **Conversation Timeline**.
 
 ### Bot Questions
 
@@ -247,7 +247,7 @@ Deliver this work as a prefactor followed by four phases:
 
 - Test external behavior at the highest seams: the **Agent Daemon**'s HTTP and SSE protocol with a scripted model, and the desktop conversation session and its rendered output. Do not test A2UI library internals or component markup details.
 - **Agent Daemon** Conversation scenarios, following the existing protocol tests and Conversation scenario tests:
-  - Storage: A valid **Bot Question** and a valid **Bot Card** are stored with the committed reply, streamed, and returned by **Conversation Sync**. A reply with a card and empty text commits. A cancelled reply discards its staged card and images.
+  - A valid **Bot Question** and a valid **Bot Card** are stored with the committed reply and returned through the **Conversation Timeline** and per-Bot item events. A reply with a card and empty text commits. A cancelled reply discards its staged card and images.
   - Creation rejections: Each of these is rejected with a model-readable error, and nothing is stored:
     - a limit violation, at the exact limit and one over;
     - an unknown component;
@@ -270,7 +270,7 @@ Deliver this work as a prefactor followed by four phases:
   - Delivery: A response sent during work follows the existing message-during-work behavior.
   - Background work: A read-only **Run** with no new findings that emits a card still publishes it, and the `background_result` notification carries the summary. A findings-only **Run** whose reply is a card (interactive or display-only) with empty text succeeds, including on Action retry, separately from a cancelled **Run** and from malformed findings text.
   - Version negotiation: A gated request with a missing or mismatched protocol version is rejected with the dedicated error. Operator-token requests, health checks, pairing bootstrap, webhook ingress, and MCP authorization callbacks work without the header. The health response reports the version, and a version-0 health response is readable by a new client.
-  - Catalog upgrade: After an incompatible catalog upgrade, an older card that was `pending` is `skipped` at startup, and older cards replay through **Conversation Sync** with their stored responses intact.
+  - After an incompatible catalog upgrade, an older card that was `pending` becomes `skipped` at startup. Older cards load from the **Conversation Timeline** with their stored responses intact.
 - Shared catalog test vectors: a set of valid and invalid **Bot Card** payloads that the **Agent Daemon** validator and the desktop catalog must classify the same way. The set includes missing roots, cycles, and a templated list whose item action is submitted.
 - Desktop Bun tests, following the existing conversation sync and approval tests:
   - Cards:

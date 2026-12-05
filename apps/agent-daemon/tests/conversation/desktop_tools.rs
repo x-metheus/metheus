@@ -444,9 +444,6 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     );
     std::fs::write(mac_files.join("sample.txt"), "must stay on desktop").unwrap();
     assert_eq!(complete().await.unwrap().status(), StatusCode::NO_CONTENT);
-    let consumed = next_tool_event(&mut events).await;
-    assert_eq!(consumed["id"], disconnect);
-    assert!(consumed.get("retry").is_none());
     let retried = next_tool_event(&mut events).await;
     assert_eq!(retried["retryOf"], disconnect);
     assert_eq!(retried["status"], "running");

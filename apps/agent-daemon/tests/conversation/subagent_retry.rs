@@ -187,9 +187,6 @@ async fn ordinary_subagent_retry_uses_delivered_corrections_and_selects_one_fail
     assert!(super::host_tools::latest_result(&attempted).contains("require Daemon-host reads"));
     answer(attempted, RESULT).await;
 
-    let consumed = next_tool_event(&mut events).await;
-    assert_eq!(consumed["id"], receipt["id"]);
-    assert!(consumed.get("retry").is_none());
     let running = next_tool_event(&mut events).await;
     assert_eq!(running["retryOf"], receipt["id"]);
     let completed = loop {

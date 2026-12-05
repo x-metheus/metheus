@@ -12,14 +12,16 @@ import { Input } from "@/components/ui/input";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { agentDaemon, followMessageHistory, type AgentBot, type BotUpdate, type CredentialRecovery } from "../lib/agentDaemon.ts";
-import { conversationFeed, receiveCredentialRequest, receiveSharedMessage, type ConversationFeed } from "../lib/conversationSession.ts";
+import { agentDaemon, followConversationSync, type AgentBot, type BotUpdate, type CredentialRecovery } from "../lib/agentDaemon.ts";
+import { conversationFeed, receiveCredentialRequest, type ConversationFeed } from "../lib/conversationSession.ts";
 import { syncConversations } from "../lib/conversationSync.ts";
 import type { CredentialRequest } from "../lib/credentialRequests.ts";
 import {
   clearProtocolMismatch, probeDaemonProtocol, ProtocolMismatch, protocolMismatch, subscribeProtocolMismatch,
 } from "../lib/daemonProtocol.ts";
+import { desktopTimelineCache } from "../lib/indexedTimelineCache.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
+import { connectionState, disconnectService } from "../lib/pairing.ts";
 import { getShell, type LocalAgentDaemon } from "../lib/shell.ts";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
@@ -48,6 +50,14 @@ export function AgentDesktop({ daemon, paired, baseUrl, pairingError }: {
     retry: (attempt, error) => attempt === 0 && !(error instanceof ProtocolMismatch),
   });
   const workspaceAvailable = paired && !mismatch && (daemon.paired ? local.attached : compatibility.data === true);
+  useEffect(() => {
+    if (!paired) return;
+    const cleanup = () => { void desktopTimelineCache.cleanup(baseUrl); };
+    cleanup();
+    const timer = setInterval(cleanup, 60 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [baseUrl, paired]);
+
   useEffect(() => {
     void getShell().setDesktopToolsEnabled(workspaceAvailable).catch(() => {
       console.warn("Could not update desktop tool availability.");
@@ -114,7 +124,7 @@ function DisconnectService() {
   async function disconnect() {
     setBusy(true);
     setError("");
-    try { await getShell().service.clear(false); }
+    try { await disconnectService(); }
     catch (cause) {
       setError(typeof cause === "string" ? cause : "Could not disconnect from the Agent Daemon.");
       setBusy(false);
@@ -145,7 +155,18 @@ type BotAction = { kind: "create" } | { kind: "edit" | "delete"; bot: AgentBot }
 
 function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: string; local: LocalDaemonController; feeds: Map<string, ConversationFeed>; pairingError?: string | undefined }) {
   const queryClient = useQueryClient();
-  const bots = useQuery({ queryKey: ["agent-bots", baseUrl], queryFn: ({ signal }) => agentDaemon.bots(signal) });
+  const bots = useQuery({
+    queryKey: ["agent-bots", baseUrl],
+    queryFn: async ({ signal }) => {
+      const current = await agentDaemon.bots(signal);
+      if (!signal.aborted) {
+        void desktopTimelineCache.removeMissingBots(baseUrl, new Set(current.map(({ id }) => id))).catch(error => {
+          console.warn("Could not remove cached Conversations for missing Bots.", error);
+        });
+      }
+      return current;
+    },
+  });
   const selectedKey = `metheus.agent-bot:${baseUrl}`;
   const [selected, setSelected] = useState(() => {
     try { return localStorage.getItem(selectedKey) ?? ""; } catch { return ""; }
@@ -164,15 +185,27 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: stri
   const [credentialFailures, setCredentialFailures] = useState<CredentialRecovery[]>([]);
   const credentialFailure = credentialFailures[0];
   const bot = bots.data?.find(candidate => candidate.id === selected) ?? bots.data?.[0];
+  const botId = bot?.id;
   const feed = bot && conversationFeed(feeds, bot.id);
+  const cache = useMemo(() => {
+    if (!botId || !feed) return;
+    return desktopTimelineCache.forBot({ daemon: baseUrl, bot: botId }, () => {
+      const connection = connectionState();
+      return connection.paired && !connection.pending && connection.serviceUrl === baseUrl && feeds.get(botId) === feed;
+    });
+  }, [baseUrl, botId, feed, feeds]);
+
+  const updateBotProfile = useCallback((profile: AgentBot) => {
+    queryClient.setQueryData<AgentBot[]>(["agent-bots", baseUrl], current =>
+      current?.map(bot => bot.id === profile.id ? profile : bot));
+  }, [baseUrl, queryClient]);
 
   useEffect(() => {
     const controller = new AbortController();
     void syncConversations(
-      (cursor, signal, receive) => followMessageHistory(baseUrl, cursor, signal, receive),
+      (signal, receive) => followConversationSync(baseUrl, signal, receive),
       controller.signal,
       {
-        receive: ({ data }) => receiveSharedMessage(feeds, data),
         notify: notification => {
           void getShell().notifications.show(notification).catch(() => {
             console.warn("Could not show a Device Notification.");
@@ -212,6 +245,11 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: stri
     try { localStorage.setItem(selectedKey, id); } catch { /* Selection is still available this session. */ }
   }, [selectedKey]);
 
+  const targetReached = useCallback((reached: { messageId: string }) => {
+    setTarget(current => current === reached ? undefined : current);
+    setCredentialFailures(current => current.filter(entry => `tool-${entry.toolId}` !== reached.messageId));
+  }, []);
+
   useEffect(() => getShell().notifications.onOpen(({ bot, requestId, toolId }) => {
     if (requestId || toolId) {
       select(bot, requestId ? `credential-request-${requestId}` : `tool-${toolId}`);
@@ -221,6 +259,9 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: stri
 
   const forget = useCallback((id: string) => {
     feeds.delete(id);
+    void desktopTimelineCache.remove(baseUrl, id).catch(error => {
+      console.warn("Could not remove the Bot's cached Conversation.", error);
+    });
     queryClient.setQueryData<AgentBot[]>(["agent-bots", baseUrl], current => current?.filter(bot => bot.id !== id));
     void queryClient.invalidateQueries({ queryKey: ["agent-bots", baseUrl] });
   }, [baseUrl, feeds, queryClient]);
@@ -261,15 +302,14 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: stri
         <AlertDescription>
           <Button type="button" variant="outline" size="sm" onClick={() => {
             select(credentialFailure.bot, `tool-${credentialFailure.toolId}`);
-            setCredentialFailures(current => current.filter(entry => entry.toolId !== credentialFailure.toolId));
           }}>View Conversation activity</Button>
         </AlertDescription>
       </Alert>}
       {pairingError && <Alert variant="destructive" role="alert"><AlertDescription>{pairingError}</AlertDescription></Alert>}
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1">
-        {bot && feed ? <AgentConversationView key={bot.id} bot={bot} feed={feed} onMissing={forget} onScheduledTasksChanged={refreshTasks}
-          target={target?.bot === bot.id ? target : undefined} /> :
+        {bot && feed ? <AgentConversationView key={bot.id} bot={bot} feed={feed} cache={cache} onMissing={forget} onScheduledTasksChanged={refreshTasks}
+          onBotChanged={updateBotProfile} target={target?.bot === bot.id ? target : undefined} onTargetReached={targetReached} /> :
           <div className="grid h-full place-items-center overflow-auto p-4">
             {bots.isPending ? <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> Loading Bots…</p> :
               <Empty>

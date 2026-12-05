@@ -79,7 +79,7 @@ pub(super) fn append_credential_failure(db: &Connection, bot: Uuid, tool_id: Uui
     Ok(())
 }
 
-pub(super) fn read_page(db: &Connection, after: i64) -> Result<Vec<LiveEvent>> {
+fn read_page(db: &Connection, after: i64) -> Result<Vec<LiveEvent>> {
     let mut select = db.prepare_cached(
         "SELECT e.id, b.id, e.name, e.data, b.name FROM conversation_events e
          JOIN bots b ON b.id = e.bot_id
@@ -123,24 +123,41 @@ pub(super) fn read_page(db: &Connection, after: i64) -> Result<Vec<LiveEvent>> {
 }
 
 impl Store {
+    pub(crate) async fn live_event_boundary(&self) -> Result<i64> {
+        self.run(|db| {
+            Ok(db.connection.query_row(
+                "SELECT coalesce(max(id), 0) FROM conversation_events",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+    }
+
+    pub(crate) async fn live_events_after(&self, after: i64) -> Result<Vec<LiveEvent>> {
+        self.run(move |db| read_page(&db.connection, after)).await
+    }
+
     pub(crate) async fn pending_credential_recoveries(&self) -> Result<Vec<CredentialRecovery>> {
         self.run(|db| {
             let mut select = db.connection.prepare_cached(
-                "SELECT b.id, b.name, r.id FROM tool_retry_inputs r
-                 JOIN bots b ON b.id = r.bot_id
-                 JOIN conversation_events e ON e.id = r.offer_event_id
-                 WHERE json_extract(e.data, '$.credentialRecovery') = 1
-                 ORDER BY e.id DESC",
+                "SELECT b.id, b.name, t.item_id FROM tool_retry_inputs r
+                 JOIN conversation_timeline t USING (position)
+                 JOIN bots b ON b.id = t.bot_id
+                 WHERE t.settled = 1 AND json_type(t.data, '$.retry') = 'object'
+                   AND json_extract(t.data, '$.credentialRecovery') = 1
+                 ORDER BY t.position DESC",
             )?;
-            Ok(select
-                .query_map([], |row| {
-                    Ok(CredentialRecovery {
-                        bot: Uuid::from_bytes(row.get(0)?),
-                        bot_name: row.get(1)?,
-                        tool_id: Uuid::from_bytes(row.get(2)?),
-                    })
-                })?
-                .collect::<rusqlite::Result<_>>()?)
+            let mut rows = select.query([])?;
+            let mut recoveries = Vec::new();
+            while let Some(row) = rows.next()? {
+                recoveries.push(CredentialRecovery {
+                    bot: Uuid::from_bytes(row.get(0)?),
+                    bot_name: row.get(1)?,
+                    tool_id: Uuid::parse_str(row.get_ref(2)?.as_str()?)?,
+                });
+            }
+            Ok(recoveries)
         })
         .await
     }
@@ -180,6 +197,7 @@ mod tests {
         let (foreground, _) = store
             .commit_reply(
                 bot,
+                Uuid::new_v4(),
                 "Chat reply".into(),
                 None,
                 Settlement {
@@ -193,6 +211,7 @@ mod tests {
         let (detached, _) = store
             .commit_reply(
                 bot,
+                Uuid::new_v4(),
                 "Background reply".into(),
                 None,
                 Settlement {
@@ -210,10 +229,7 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&detached.data).unwrap()["background"],
             true
         );
-        let (_, notifications) = store
-            .conversation_sync_page(0, None, Some(0))
-            .await
-            .unwrap();
+        let notifications = store.live_events_after(0).await.unwrap();
         assert_eq!(
             notifications
                 .iter()
@@ -234,7 +250,13 @@ mod tests {
         store
             .run(move |db| {
                 let tx = db.connection.transaction()?;
-                settle_reply(&tx, bot, &"Chat reply".into(), ReplyOrigin::Chat, None)?;
+                settle_reply(
+                    &tx,
+                    bot,
+                    &"Chat reply".into(),
+                    ReplyOrigin::Chat(Uuid::new_v4()),
+                    None,
+                )?;
                 settle_reply(
                     &tx,
                     bot,
@@ -265,10 +287,7 @@ mod tests {
             .await
             .unwrap();
 
-        let (_, entries) = store
-            .conversation_sync_page(0, None, Some(0))
-            .await
-            .unwrap();
+        let entries = store.live_events_after(0).await.unwrap();
         assert_eq!(
             entries
                 .iter()
@@ -281,10 +300,9 @@ mod tests {
         );
         assert!(
             store
-                .conversation_sync_page(0, None, Some(entries[1].sequence()))
+                .live_events_after(entries[1].sequence())
                 .await
                 .unwrap()
-                .1
                 .is_empty()
         );
     }

@@ -129,14 +129,16 @@ pub(super) fn insert_report(
 }
 
 impl Store {
-    // Request preparation runs on the dedicated Agent thread. The same lock
-    // protects the observation generation and the history it represents.
+    // The blocking worker holds one lock over observation activation and the
+    // history it represents.
     pub(crate) fn memory_snapshot(
         &self,
         bot: Uuid,
         superseded: &HashSet<i64>,
         mut activation: impl FnMut(&MemorySnapshot) -> Option<MemoryActivation>,
     ) -> Result<MemorySnapshot> {
+        #[cfg(test)]
+        snapshot_tests::wait_at_snapshot_barrier(bot);
         let mut db = self.0.lock().expect("SQLite connection lock poisoned");
         let tx = db.connection.transaction()?;
         let key = bot.as_bytes().as_slice();
@@ -356,6 +358,9 @@ fn discard_reflection(tx: &Transaction<'_>, bot: Uuid) -> Result<()> {
 }
 
 #[cfg(test)]
+mod snapshot_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -367,6 +372,7 @@ mod tests {
         let original = "Obsolete report";
         let first = store
             .run(move |db| {
+                let tx = db.connection.transaction()?;
                 let mut after = 0;
                 let mut first = 0;
                 for (source, summary) in [
@@ -374,18 +380,25 @@ mod tests {
                     ("Another report", "Another observation"),
                     ("Latest report", "Latest observation"),
                 ] {
-                    let through =
-                        crate::store::insert_message(&db.connection, bot, Role::Assistant, source)?;
-                    db.connection.execute(
-                    "INSERT INTO memory_observations (bot_id, after_id, through_id, text, active)
-                     VALUES (?1, ?2, ?3, ?4, 1)",
-                    params![bot.as_bytes().as_slice(), after, through, summary],
-                )?;
+                    let (_, through) = super::super::settle_reply(
+                        &tx,
+                        bot,
+                        &source.into(),
+                        super::super::ReplyOrigin::Chat(Uuid::new_v4()),
+                        None,
+                    )?
+                    .expect("fixture reply has text");
+                    tx.execute(
+                        "INSERT INTO memory_observations (bot_id, after_id, through_id, text, active)
+                         VALUES (?1, ?2, ?3, ?4, 1)",
+                        params![bot.as_bytes().as_slice(), after, through, summary],
+                    )?;
                     if after == 0 {
                         first = through;
                     }
                     after = through;
                 }
+                tx.commit()?;
                 Ok(first)
             })
             .await

@@ -60,21 +60,8 @@ fn status_event(
     status: &str,
     configured: bool,
 ) -> Result<()> {
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct WorkStatus<'a> {
-        message_id: i64,
-        status: &'a str,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        reason: Option<&'static str>,
-    }
-    let data = serde_json::to_string(&WorkStatus {
-        message_id: source.message_id,
-        status,
-        reason: (status == "queued" && !configured).then_some("provider_unconfigured"),
-    })?;
-    events::append(db, source.bot, "work", data)?;
-    Ok(())
+    let position = super::timeline::update_work(db, source.message_id, status)?;
+    super::timeline::publish_item(db, source.bot, position, configured)
 }
 
 pub(super) fn admit(db: &Connection, source: UserMessageSource) -> Result<()> {
@@ -292,13 +279,17 @@ impl Store {
     pub(crate) async fn fail_work(
         &self,
         bot: Uuid,
+        turn_id: Uuid,
         work: Settlement,
         problem: impl Serialize,
         retryable: bool,
     ) -> Result<ConversationEvent> {
-        let problem = serde_json::to_string(&problem)?;
+        let problem = serde_json::to_string(&super::TurnEvent {
+            turn_id,
+            data: problem,
+        })?;
         let event = self
-            .run(move |db| {
+            .run_turn_settlement(bot, turn_id, move |db| {
                 let tx = db.connection.transaction()?;
                 let event = events::append(&tx, bot, "error", problem)?;
                 let status = if retryable { "interrupted" } else { "failed" };

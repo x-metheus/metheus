@@ -11,7 +11,7 @@ impl ReplyStream {
     pub(super) async fn expect_reply(&mut self, name: &str) -> Value {
         loop {
             let (event, data) = self.next().await.expect("expected a reply event");
-            if !matches!(event.as_str(), "work" | "tool") {
+            if event != "item" {
                 assert_eq!(event, name);
                 return data;
             }
@@ -19,17 +19,14 @@ impl ReplyStream {
     }
 
     async fn expect_work(&mut self, message: i64, status: &str) -> Value {
-        let work = loop {
-            let (event, body) = self.next().await.expect("work status event");
-            if event == "tool" {
-                continue;
+        loop {
+            let mut item = self.expect("item").await;
+            if let Some(work) = item.get_mut("work") {
+                assert_eq!(work["messageId"], message, "{work}");
+                assert_eq!(work["status"], status, "{work}");
+                return work.take();
             }
-            assert_eq!(event, "work");
-            break body;
-        };
-        assert_eq!(work["messageId"], message, "{work}");
-        assert_eq!(work["status"], status, "{work}");
-        work
+        }
     }
 }
 
@@ -102,18 +99,20 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
     events.expect_work(active_id, "running").await;
     let mut wait_id = None;
     loop {
-        let (event, body) = events.next().await.expect("queued work after tool start");
-        if event == "tool" && body["name"] == "wait" {
-            assert_eq!(body["status"], "running");
+        let item = events.expect("item").await;
+        let tool = &item["tool"];
+        if tool["name"] == "wait" {
+            assert_eq!(tool["status"], "running");
             assert_eq!(
-                body.as_object().unwrap().len(),
+                tool.as_object().unwrap().len(),
                 3,
                 "only sanitized tool metadata"
             );
-            wait_id = Some(body["id"].clone());
+            wait_id = Some(tool["id"].clone());
         }
-        if event == "work" && body["messageId"] == queued_id {
-            assert_eq!(body["status"], "queued");
+        let work = &item["work"];
+        if work["messageId"] == queued_id {
+            assert_eq!(work["status"], "queued");
             break;
         }
     }
@@ -125,14 +124,11 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
     let daemon = Daemon::launch(settings_command(&db, &provider)).await;
     let mut events = daemon.events(&client, id, before_restart).await;
     loop {
-        let (event, body) = events
-            .next()
-            .await
-            .expect("interrupted tool event after restart");
-        assert_eq!(event, "tool");
-        if body["id"] == wait_id {
+        let item = events.expect("item").await;
+        let tool = &item["tool"];
+        if tool["id"] == wait_id {
             assert_eq!(
-                body,
+                *tool,
                 json!({"id": wait_id, "name": "wait", "status": "interrupted"})
             );
             break;
@@ -163,8 +159,11 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
     );
     events.expect_work(queued_id, "running").await;
     call.text("Second swatch is violet.").await;
+    assert_eq!(
+        events.expect("fragment").await["text"],
+        "Second swatch is violet."
+    );
     call.finish().await;
-    assert_eq!(events.expect("delta").await, "Second swatch is violet.");
     events.expect("committed").await;
     events.expect_work(queued_id, "completed").await;
     assert!(
@@ -190,8 +189,11 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
     events.expect_work(active_id, "queued").await;
     events.expect_work(active_id, "running").await;
     call.text("First swatch is amber.").await;
+    assert_eq!(
+        events.expect("fragment").await["text"],
+        "First swatch is amber."
+    );
     call.finish().await;
-    assert_eq!(events.expect("delta").await, "First swatch is amber.");
     events.expect("committed").await;
     events.expect_work(active_id, "completed").await;
     assert_eq!(
@@ -237,9 +239,12 @@ async fn restart_preserves_detached_replies_and_interrupts_unfinished_delegation
             .contains("Sample A returned blue.")
     );
     report.text("The first sample is blue.").await;
+    assert_eq!(
+        events.expect("fragment").await["text"],
+        "The first sample is blue."
+    );
     report.finish().await;
-    assert_eq!(events.expect("delta").await, "The first sample is blue.");
-    let detached = events.expect("committed").await;
+    let detached = events.expect_reply("committed").await;
     let detached_cursor = events.cursor;
     events.expect_work(first_id, "completed").await;
 
@@ -256,17 +261,15 @@ async fn restart_preserves_detached_replies_and_interrupts_unfinished_delegation
     assert_eq!(daemon.read(&client, id).await, history);
     let mut replay = daemon.events(&client, id, before_report).await;
     replay.expect_work(first_id, "waiting").await;
-    assert_eq!(replay.expect("delta").await, "The first sample is blue.");
-    assert_eq!(replay.expect("committed").await, detached);
+    assert_eq!(replay.expect_reply("committed").await, detached);
     assert_eq!(replay.cursor, detached_cursor);
     replay.expect_work(first_id, "completed").await;
     replay.expect_work(second_id, "queued").await;
     replay.expect_work(second_id, "running").await;
     assert_eq!(
-        replay.expect_reply("delta").await,
+        replay.expect_reply("committed").await["text"],
         "The second check is underway."
     );
-    replay.expect("committed").await;
     replay.expect_work(second_id, "waiting").await;
     replay.expect_work(second_id, "interrupted").await;
     assert!(
@@ -283,12 +286,12 @@ async fn restart_preserves_detached_replies_and_interrupts_unfinished_delegation
     let call = provider.next().await;
     assert_eq!(call.last_message()["content"], "Read the yellow sample.");
     call.text("The second sample is yellow.").await;
-    call.finish().await;
     assert_eq!(
-        replay.expect_reply("delta").await,
+        replay.expect_reply("fragment").await["text"],
         "The second sample is yellow."
     );
-    replay.expect("committed").await;
+    call.finish().await;
+    replay.expect_reply("committed").await;
     assert_eq!(
         transcript(&daemon.read(&client, id).await),
         [

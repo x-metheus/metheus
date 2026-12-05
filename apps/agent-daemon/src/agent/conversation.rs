@@ -21,11 +21,16 @@ use crate::cards::CardResponse;
 use crate::desktop_tools::{DESKTOP_SHELL, DesktopSource};
 use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
+use crate::logging::agent_wait;
 use crate::store::{
-    Admission, History, Reply, ReplyParts, RestoredConversation, SubagentRetry, ToolRetry,
+    Admission, History, Reply, ReplyFragment, ReplyParts, RestoredConversation, SubagentRetry,
+    ToolRetry,
     scheduled_tasks::{Plan, Run, Stage, events::Event as TriggerEvent},
     work::Settlement,
 };
+
+#[cfg(test)]
+mod tests;
 
 const TASK_DESCRIPTION: &str = "Delegate substantial, separable work or work the user asks to \
     delegate. The Subagent has a separate Conversation. Give it a self-contained brief and avoid \
@@ -55,7 +60,7 @@ pub(crate) enum AgentCommand {
     },
     RetryTool(Box<ToolRetry>),
     RetrySubagent(Box<SubagentRetry>),
-    RetryPrecheck(Box<Run>),
+    RunScheduled(Box<Run>),
     ReplyCommitted {
         bot: Uuid,
         entry: Option<MessageId>,
@@ -85,7 +90,7 @@ impl AgentCommand {
             }
             Self::RetryTool(retry) => retry.bot,
             Self::RetrySubagent(retry) => retry.bot,
-            Self::RetryPrecheck(run) => run.bot,
+            Self::RunScheduled(run) => run.bot,
         }
     }
 }
@@ -194,6 +199,12 @@ impl TurnDelivery {
     }
 }
 
+#[derive(Component, Clone, Copy)]
+struct ReplyTurn {
+    id: Uuid,
+    streamed: bool,
+}
+
 #[derive(Component)]
 struct ModelDelivery {
     subscribers: usize,
@@ -243,6 +254,7 @@ pub(super) fn add(
     })
     .add_observer(limit_subagent_tools)
     .add_observer(on_delivery)
+    .add_observer(on_turn)
     .add_observer(on_model_request)
     .add_observer(on_tool_request)
     .add_observer(on_settled)
@@ -264,7 +276,7 @@ fn delete_bot(
         .outgoing
         .send(ConversationCommand::DeleteBotData { bot, committed })
         .map_err(|_| UNAVAILABLE)?;
-    if !result.recv().map_err(|_| UNAVAILABLE)?? {
+    if !agent_wait("delete_bot", || result.recv()).map_err(|_| UNAVAILABLE)?? {
         return Ok(false);
     }
     if let Some(root) = conversations.roots.remove(&bot) {
@@ -354,11 +366,13 @@ fn deliver(world: &mut World) {
                     } else {
                         History::Restore
                     };
-                    match world
-                        .resource::<Journal>()
-                        .store
-                        .load_queued(source, history)
-                    {
+                    let queued = agent_wait("load_queued", || {
+                        world
+                            .resource::<Journal>()
+                            .store
+                            .load_queued(source, history)
+                    });
+                    match queued {
                         Ok(Some(Admission::Accepted {
                             history,
                             message_id,
@@ -417,7 +431,20 @@ fn deliver(world: &mut World) {
                     super::tool_progress::dispatch(world, *retry, root);
                     continue;
                 }
-                AgentCommand::RetryPrecheck(run) => {
+                AgentCommand::RunScheduled(run) => {
+                    if matches!(run.stage, Stage::Precheck(_)) {
+                        let active = agent_wait("precheck_is_active", || {
+                            world.resource::<Journal>().store.precheck_is_active(run.id)
+                        });
+                        match active {
+                            Ok(true) => {}
+                            Ok(false) => continue,
+                            Err(_) => {
+                                world.write_message(rig_harness::AppExit::error());
+                                return;
+                            }
+                        }
+                    }
                     conversations.start_scheduled(world, *run, &mut first);
                     continue;
                 }
@@ -733,6 +760,22 @@ fn on_delivery(
     });
 }
 
+fn on_turn(
+    added: On<Add<TurnOf>>,
+    turns: Query<&TurnOf>,
+    roots: Query<(), With<BotAgent>>,
+    mut commands: Commands,
+) {
+    if let Ok(&TurnOf(agent)) = turns.get(added.entity)
+        && roots.contains(agent)
+    {
+        commands.entity(added.entity).insert(ReplyTurn {
+            id: Uuid::new_v4(),
+            streamed: false,
+        });
+    }
+}
+
 fn on_model_request(
     built: On<Add<ModelRequest>>,
     calls: Query<(&CallOf, &Effect, &ModelRequest), With<TurnCall>>,
@@ -873,8 +916,8 @@ fn stream_deltas(
     mut deltas: MessageReader<StreamDelta>,
     calls: Query<(&CallOf, &ForAgent, Option<&ModelDelivery>), With<TurnCall>>,
     roots: Query<&BotAgent>,
-    turns: Query<&TurnDelivery>,
-    conversations: Res<Conversations>,
+    mut turns: Query<(&mut ReplyTurn, Option<&TurnDelivery>)>,
+    journal: Res<Journal>,
 ) {
     for delta in deltas.read() {
         let (StreamEvent::Text { text, .. }, Ok((&CallOf(turn), &ForAgent(agent), delivery))) =
@@ -882,23 +925,27 @@ fn stream_deltas(
         else {
             continue;
         };
-        let Ok(&BotAgent(bot)) = roots.get(agent) else {
+        let (Ok(&BotAgent(bot)), Ok((mut turn, turn_delivery))) =
+            (roots.get(agent), turns.get_mut(turn))
+        else {
             continue;
         };
-        let streams = delivery
-            .and_then(|delivery| {
-                turns
-                    .get(turn)
-                    .ok()
-                    .map(|turn| turn.streams[..delivery.subscribers].to_vec())
-            })
-            .unwrap_or_default();
-        let _ = conversations.outgoing.send(ConversationCommand::Event {
-            bot,
-            name: "delta",
-            data: serde_json::Value::String(text.clone()),
-            streams,
-        });
+        turn.streamed = true;
+        let fragment = ReplyFragment {
+            turn_id: turn.id,
+            text: text.clone(),
+        };
+        let streams = match (delivery, turn_delivery) {
+            (Some(delivery), Some(turn)) => &turn.streams[..delivery.subscribers],
+            _ => &[],
+        };
+        let frame = (!streams.is_empty()).then(|| fragment.sse());
+        journal.store.publish_fragment(bot, fragment);
+        if let Some(frame) = frame {
+            for stream in streams {
+                stream.send(frame.clone());
+            }
+        }
     }
 }
 
@@ -965,6 +1012,7 @@ fn finish_turns(world: &mut World) {
             };
             let incomplete_context = settled.get::<IncompleteContext>().copied();
             let duties = settled.take::<DutyTurn>().and_then(|turn| turn.replacement);
+            let turn = settled.take::<ReplyTurn>();
             let mut streams = settled
                 .take::<TurnDelivery>()
                 .map_or_else(Vec::new, |delivery| delivery.streams);
@@ -982,6 +1030,7 @@ fn finish_turns(world: &mut World) {
             {
                 let _ = conversations.outgoing.send(ConversationCommand::Settled {
                     bot,
+                    turn_id: turn.map_or_else(Uuid::new_v4, |turn| turn.id),
                     answer,
                     incomplete_context,
                     reply,
@@ -993,6 +1042,13 @@ fn finish_turns(world: &mut World) {
                     },
                     streams,
                 });
+            } else if let Some(turn) = turn.filter(|turn| turn.streamed) {
+                let _ = conversations
+                    .outgoing
+                    .send(ConversationCommand::SettleProvisional {
+                        bot,
+                        turn_id: turn.id,
+                    });
             }
         }
     });

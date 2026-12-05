@@ -136,6 +136,9 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
         .context("http_bind_failed")?;
     let address = listener.local_addr().context("http_address_failed")?;
     let store = Store::open(&home.database()).context("database_open_failed")?;
+    let runs = runtime
+        .block_on(store.recover_scheduled())
+        .context("scheduled_recovery_failed")?;
     let mcp = mcp::Registry::new(
         store.clone(),
         instance.config.mcp_read_tools,
@@ -208,7 +211,10 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
         commands,
         recall,
         desktops,
-        watched_workspace,
+        api::ConversationStartup {
+            workspace: watched_workspace,
+            runs,
+        },
     ));
     tracing::info!(port = address.port(), "Agent Daemon ready");
     let http = runtime.spawn(async move {

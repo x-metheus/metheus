@@ -1,6 +1,7 @@
 //! Agent Daemon log destination selection.
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 pub(super) fn init(directory: Option<std::io::Result<PathBuf>>) {
     metheus_logging::install_panic_hook();
@@ -23,6 +24,23 @@ pub(super) fn init(directory: Option<std::io::Result<PathBuf>>) {
             "runtime log file unavailable"
         );
     }
+}
+
+/// Time an ordering barrier or direct store call on the Agent schedule.
+pub(crate) fn agent_wait<T>(operation: &'static str, wait: impl FnOnce() -> T) -> T {
+    const SLOW_WAIT: Duration = Duration::from_millis(100);
+    let start = Instant::now();
+    let result = wait();
+    let elapsed = start.elapsed();
+    if elapsed > SLOW_WAIT {
+        tracing::warn!(
+            code = "agent_slow_wait",
+            operation,
+            elapsed_ms = elapsed.as_millis() as u64,
+            "Synchronous wait on the Agent schedule exceeded 100 ms"
+        );
+    }
+    result
 }
 
 pub(crate) fn failure(error_code: &str, message: &str, error: &anyhow::Error) {

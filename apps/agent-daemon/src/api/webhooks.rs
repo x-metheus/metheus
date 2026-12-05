@@ -19,8 +19,11 @@ use crate::store::scheduled_tasks::events::{Event, EventData};
 
 const MAX_PAYLOAD_BYTES: usize = 16 * 1024;
 const BODY_TIMEOUT: Duration = Duration::from_secs(5);
-// Bound buffered requests and events until the existing event dispatcher observes them.
+// Bound buffered requests until the writer decides admission.
 static IN_FLIGHT: Semaphore = Semaphore::const_new(16);
+
+/// Seconds a sender is asked to wait after hitting the persistent pending limit.
+const PENDING_RETRY_AFTER: &str = "60";
 
 const WEBHOOK_NOT_FOUND: ApiError = ApiError(
     StatusCode::NOT_FOUND,
@@ -150,7 +153,7 @@ async fn receive(
                     Problem::new("invalid_webhook_body", "send a JSON body of up to 16 KiB"),
                 )
             })?;
-    let (observed, done) = oneshot::channel();
+    let (reply, admission) = oneshot::channel();
     daemon
         .conversations
         .send(ConversationCommand::ReceiveWebhook {
@@ -158,18 +161,29 @@ async fn receive(
                 registration,
                 data: EventData::Webhook { payload },
             },
-            observed,
+            reply,
         })
         .map_err(|_| UNAVAILABLE)?;
     // A disconnected sender must not release the slot while its event is still in flight.
-    tokio::spawn(async move {
+    let status = tokio::spawn(async move {
         let _permit = permit;
-        done.await
+        admission.await
     })
     .await
     .map_err(|_| UNAVAILABLE)?
-    .map_err(|_| UNAVAILABLE)?;
-    Ok(StatusCode::ACCEPTED.into_response())
+    .map_err(|_| UNAVAILABLE)??;
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        return Ok((
+            status,
+            [(header::RETRY_AFTER, PENDING_RETRY_AFTER)],
+            Json(Problem::new(
+                "webhook_pending_full",
+                "this Scheduled Task has reached its pending webhook payload limit",
+            )),
+        )
+            .into_response());
+    }
+    Ok(status.into_response())
 }
 
 #[cfg(test)]
@@ -295,8 +309,7 @@ mod tests {
             evidence.to_string(),
         );
         let verify = async {
-            let Some(ConversationCommand::ReceiveWebhook { event, observed }) =
-                commands.recv().await
+            let Some(ConversationCommand::ReceiveWebhook { event, reply }) = commands.recv().await
             else {
                 panic!("expected a webhook dispatch");
             };
@@ -306,13 +319,61 @@ mod tests {
                 panic!("expected webhook evidence");
             };
             assert_eq!(payload, evidence);
-            observed.send(()).unwrap();
+            assert!(reply.send(Ok(StatusCode::ACCEPTED)).is_ok());
         };
         let (result, ()) =
             tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(send, verify) })
                 .await
                 .unwrap();
         assert_eq!(result.status(), StatusCode::ACCEPTED);
+
+        let send = request(&mut app, Method::POST, path, Some(token), "{}");
+        let reject = async {
+            let Some(ConversationCommand::ReceiveWebhook { reply, .. }) = commands.recv().await
+            else {
+                panic!("expected a webhook dispatch");
+            };
+            assert!(reply.send(Ok(StatusCode::TOO_MANY_REQUESTS)).is_ok());
+        };
+        let (result, ()) =
+            tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(send, reject) })
+                .await
+                .unwrap();
+        assert_eq!(result.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(result.headers()[header::RETRY_AFTER], "60");
+        let problem: Value =
+            serde_json::from_slice(&to_bytes(result.into_body(), 1024).await.unwrap()).unwrap();
+        assert_eq!(problem["code"], "webhook_pending_full");
+
+        let send = request(&mut app, Method::POST, path, Some(token), "{}");
+        let replace_registration = async {
+            let queued = commands
+                .recv()
+                .await
+                .expect("a webhook queued for admission");
+            store.toggle_scheduled(bot, task, false).await.unwrap();
+            store.toggle_scheduled(bot, task, true).await.unwrap();
+            let (replay, writer_commands) = mpsc::unbounded_channel();
+            assert!(replay.send(queued).is_ok());
+            drop(replay);
+            let (turns, _agent) = mpsc::unbounded_channel();
+            super::super::run_conversations(
+                store.clone(),
+                turns,
+                rig_harness::prelude::Wake::default(),
+                writer_commands,
+                Recall::start(&tokio::runtime::Handle::current(), None, store.clone()),
+                Desktops::new(store.clone()),
+                Default::default(),
+            )
+            .await;
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(send, replace_registration)
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.status(), StatusCode::NO_CONTENT);
 
         store.toggle_scheduled(bot, task, false).await.unwrap();
         let result = request(&mut app, Method::POST, path, Some(token), "{}").await;

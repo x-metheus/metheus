@@ -119,7 +119,7 @@ The operator token consists of 32 random bytes encoded as 43 unpadded base64url 
 
 For a cutover, keep the source stopped from snapshot through activation. If you resumed it after the snapshot, account for later writes and stop it and disable its launchers again before activating the restore. Keep automatic startup disabled on any host retaining a copy of the old deployment. Moving a retired source Daemon Home to a protected sibling path keeps a later manual start from using that copy.
 
-On the destination, run `metheus-agent-daemon` directly as the destination account. Startup recreates the lock file. Confirm `GET /health` reports the recorded `instanceId`. Open the known Conversation and check its Message History. Check `GET /settings` using `settings-token` from the destination Daemon Home after startup. Send a new Conversation message to verify that the saved Provider Configuration works.
+On the destination, run `metheus-agent-daemon` directly as the destination account. Startup recreates the lock file. Confirm `GET /health` reports the recorded `instanceId`. Open the known Conversation and check its Conversation Snapshot. Check `GET /settings` using `settings-token` from the destination Daemon Home after startup. Send a new Conversation message to verify that the saved Provider Configuration works.
 
 If startup generated a new operator token or you rotated it before startup, update operator clients and replace affected Scheduled Task webhook credentials. Paired devices use their own credentials.
 
@@ -299,10 +299,18 @@ operator_header | curl -fsSN "$base/bots/$bot/messages" -H @- -H 'Content-Type: 
 select_provider anthropic claude-haiku-4-5 replace
 operator_header | curl -fsSN "$base/bots/$bot/messages" -H @- -H 'Content-Type: application/json' \
   -d '{"text":"What word did I ask you to remember? Reply with just that word."}'
-operator_header | curl -fsS "$base/bots/$bot" -H @- | jq .
+snapshot=$(operator_header | curl -fsS "$base/bots/$bot" -H @-)
+printf '%s\n' "$snapshot" | jq '{bot, items, hasEarlier, unsettled, work, provisional, cursor}'
+cursor=$(printf '%s\n' "$snapshot" | jq -er .cursor)
 ```
 
-Expect ordered `delta` events followed by `committed` for both replies. The follow-up should answer `amber`. Restart the daemon with the same Daemon Home and use the same Bot ID to read its Conversation. Send another follow-up to exercise the restored Anthropic selection. Run `select_provider openai gpt-4.1-mini` to switch back using the stored OpenAI key, or add `replace` to rotate it before the next Turn.
+Expect `fragment` events with `{turnId, text}` and no SSE `id`, followed by `committed` with the same `turnId` for each reply. The follow-up should answer `amber`. The Conversation Snapshot should show both exchanges in position order and an empty `provisional` array. Restart the daemon with the same Daemon Home, repeat the snapshot request, and check that the items retain their positions. Use the new snapshot's cursor to open the Bot stream in a separate terminal.
+
+```sh
+operator_header | curl -fsSN "$base/bots/$bot/events" -H @- -H "Last-Event-ID: $cursor"
+```
+
+The stream should wait for new events. Send a follow-up that asks for a longer reply. Watch for `item` frames for the user message and its work transitions, and for unnumbered `fragment` frames as the reply streams. Fetch another snapshot while the reply is streaming. Its `provisional` array should contain the partial reply and the same `turnId`. After `committed`, the snapshot should contain the complete reply and an empty `provisional` array. A message keeps the same `position` as its work changes. Stop the stream with Ctrl+C and reconnect using the cursor from before the follow-up. The durable frames replay without fragments. Change the Bot's name and check for a `bot` frame with the updated profile. Run `select_provider openai gpt-4.1-mini` to switch back using the stored OpenAI key, or add `replace` to rotate it before the next Turn.
 
 ## HTTP behavior
 
@@ -310,35 +318,55 @@ Expect ordered `delta` events followed by `committed` for both replies. The foll
 | --- | --- |
 | `GET /bots` | `200` with the daemon's Bot profiles in stable name order |
 | `POST /bots` with `{"name":"Lumen"}` | `201` with the new Bot profile and `duties: null` |
-| `GET /bots/{id}` | `200` with `bot` and `messages`, oldest first |
+| `GET /bots/{id}` | `200` with a Conversation Snapshot |
+| `GET /bots/{id}/timeline?before=<position>&limit=<n>` | `200` with older Conversation Timeline items and `hasEarlier`, `404 bot_not_found` for an unknown Bot |
 | `PATCH /bots/{id}` with `{"name":"Prism"}` | `200` with the renamed Bot profile |
 | `DELETE /bots/{id}` | `204` after deletion, `404 bot_not_found` for an unknown Bot |
 | `POST /bots/{id}/messages` with `{"text":"Hello"}` | `200` with a `text/event-stream` reply |
-| `GET /bots/{id}/events` | `200` with ordered replay followed by live Conversation events |
-| `GET /conversations/events` | `200` with committed Message History replay and live messages for all Bots |
+| `GET /bots/{id}/events` | `200` with ordered durable Conversation events and live reply fragments |
+| `GET /conversations/events` | `200` with `caught_up`, followed by live Device Notifications and Credential Request status for paired clients |
 | `POST /bots/{id}/work/{messageId}/retry` | `202` queues the original interrupted input, `409` for other work states |
+| `POST /bots/{id}/tools/{call}/retry` | `202` starts a linked attempt, `409` if the offer is stale or current requirements are unmet |
 | `GET /bots/{id}/attachments/{attachmentId}` | `200` with the stored bytes and media type |
 | `GET /recall/status` | `200` with independent Recall model availability |
 
-A Bot profile has `id`, `name`, and `duties`. Creating a Bot requires a nonempty name. Rename updates the name on the existing profile. The same ID opens the original Conversation before and after a restart.
+A Bot profile has `id`, `name`, `duties`, and `allowAutonomousTaskCreation`. Creating a Bot requires a nonempty name. Rename updates the name on the existing profile. The same ID opens the original Conversation before and after a restart. Paired clients send `X-Metheus-Protocol-Version: 3` and require the same version from the daemon.
 
-Deleting a Bot stops its Rig work and closes its Conversation and reply streams. The daemon removes its Message History, events, work records, Observational Memory, Recall entries, and attachments with no remaining Conversation references. Shared UserMemory values and forgetting state survive. UserMemory inspection returns `source: null` if the original message was deleted.
+Deleting a Bot stops its Rig work and closes its Conversation and reply streams. The daemon removes its Conversation Timeline, Message History, events, work records, Observational Memory, Recall entries, and attachments with no remaining Conversation references. Shared UserMemory values and forgetting state survive. UserMemory inspection returns `source: null` if the original message was deleted.
 
 Set duties by sending an explicit standing instruction such as “Your ongoing job is to classify new color samples by their shade.” Send a later message to revise those duties. Use a model that supports tool calls. The Agent uses the latest user-authored message text as evidence. The daemon saves the proposed duties and the completed reply in the same transaction, then supplies the saved duties to the model on later Turns.
 
-A successful message POST commits the user message before starting the model call. Each `delta` contains a JSON string. The terminal `committed` event contains the same `{id, role, text}` message returned by `GET` and is sent after the SQLite commit. A failed Turn ends with an `error` event containing `code` and `message`. Any deltas from that Turn are provisional. The committed user message remains in the Conversation.
+A successful message POST commits the user message before starting the model call. Each live `fragment` event carries `{turnId, text}` without an SSE `id`. The `turnId` is a UUID shared by all fragments of that Turn. The terminal `committed` event carries the reply message and `turnId` after the SQLite commit. A failed Turn ends with an `error` event containing `turnId`, `code`, and `message`. On `/bots/{id}/events`, a Turn that streamed text and ended quietly sends a `settled` event with `turnId`. Each terminal event clears that Turn's provisional text. The committed user message remains in the Conversation.
 
-A Bot accepts new messages while a Turn is running. Rig delivers them through the Inbox at the next model call. A POST stream starts receiving deltas when its input is delivered and closes after that Turn's `committed` or `error` event. When Rig delivers multiple inputs to the same Turn, their POST streams receive the same committed reply ID. A disconnect leaves the Turn running.
+Include an optional UUID `requestId` in `POST /bots/{id}/messages` to retry a submission safely. The daemon saves the ID with the user message and its work record in one transaction and enforces uniqueness per Bot. Repeating the ID for that Bot returns `200` with one `message` SSE frame containing the original committed user message, then closes the stream. The retry creates no additional message or work.
 
-Read `/bots/{id}/events` to subscribe to the entire Conversation, including detached replies after the POST streams close. Save the last processed SSE `id` and pass it as `Last-Event-ID` on reconnect. IDs are increasing and remain stable across restart. The daemon replays later events for that Bot and then follows live updates on the same connection. Reply events use the same IDs on the POST and Conversation streams. Use `GET /bots/{id}` to load the complete committed Message History.
+A Bot accepts new messages while a Turn is running. Rig delivers them through the Inbox at the next model call. A POST stream starts receiving fragments when its input is delivered and closes after that Turn's `committed` or `error` event. When Rig delivers multiple inputs to the same Turn, their POST streams receive the same committed reply ID. A disconnect leaves the Turn running.
 
-A paired desktop starts Conversation Sync with `GET /conversations/events` as soon as it connects. Each `message` frame carries `{botId, message}` for a committed user or assistant message, including attachment metadata when present. The SSE ID equals the committed message ID. On reconnect, pass the last processed ID from this stream as `Last-Event-ID`. The daemon replays existing messages in commit order, sends an unnumbered `caught_up` frame, and then delivers live messages on the same stream.
+Open a Conversation with `GET /bots/{id}`. It returns `bot`, the newest 30 `items` in ascending position order, `hasEarlier`, `unsettled` items outside the page, non-terminal `work`, a `provisional` array of `{turnId, text}` for replies in progress, and an SSE `cursor`. Each item has a decimal-string `position`, a `settled` flag, and one of four `kind` values. A `message` item includes the message, its work state when applicable, and any Bot Question outcomes. The other kinds are `approval`, `credential_request`, and `tool`. The timeline retains approval decisions, Credential Request outcomes, and finished tool activity across a restart. Credential Request items contain metadata and outcome only.
+
+To load older history, pass the oldest loaded item's `position` as `before` to `GET /bots/{id}/timeline`. The response contains `items` in the same shape as the snapshot, in ascending position order and strictly before that position. Send a positive integer `limit`. The daemon caps each response at 30 items. Keep using the oldest returned position until `hasEarlier` is false.
+
+Follow `/bots/{id}/events` with the snapshot's `cursor` as `Last-Event-ID`. The stream begins with one `fragment_snapshot` frame per running Turn with provisional text. Each frame has `{turnId, text}` and no SSE `id`. Replace that Turn's provisional text with the frame's full text, then append later `fragment` frames. If the stream falls behind and loses fragments, the daemon closes it. Fetch a fresh Conversation Snapshot and reconnect with its cursor.
+
+Each `item` frame carries the full Timeline item in the same shape as the snapshot and older pages. All user messages, including Card Responses and messages sent by another device, arrive on this stream. A work transition, Bot Question outcome, approval decision, Credential Request resolution, or tool status change updates the item at its original `position`. Use the SSE ID as the stream cursor and `position` to order the Timeline.
+
+A `bot` frame carries the full profile when it is edited or the Bot saves new duties. The desktop applies item and profile updates as they arrive. On reconnect it loads a fresh snapshot and follows from its cursor. Older unsettled items appear in the pending area. The stream also carries detached replies after the POST streams close. `committed` reply events share IDs across the POST and Bot streams. The daemon holds provisional text in memory and delivers fragments only to live subscribers. Fragments between a snapshot read and stream subscription can be missed. The committed reply supplies the complete text. The desktop drops any fragments that arrive after their Turn has settled. On startup the daemon removes legacy `delta` rows in a one-time migration.
+
+A paired desktop starts Conversation Sync with `GET /conversations/events` on launch and reconnect. The stream starts with an unnumbered `caught_up` frame whose data is `null`. Subsequent frames carry live Device Notifications and Credential Request status. Device Notifications generated while a client was offline stay silent on reconnect. The desktop uses `caught_up` to fetch pending Credential Requests and recoveries. Bot content loads from the Conversation Snapshot when its Conversation opens, then updates through the Bot stream.
 
 The Conversation stream also emits `work` events with `messageId` and `status`. A request can be `queued`, `running`, `waiting` for a delegated report, `completed`, `failed`, or `interrupted`. On restart, the daemon resumes queued inputs with the current model and credential. If configuration is missing, queued work reports `reason: "provider_unconfigured"` and resumes when Settings are saved.
 
-`tool` events contain a stable `id`, the tool `name`, and a sanitized `status`. Each `running` event is followed by `completed`, `failed`, `cancelled`, or, after restart, `interrupted`. Tool arguments and results stay out of the feed.
+`tool` events contain a stable `id`, the tool `name`, and a sanitized `status`. Each running call settles as `completed`, `failed`, `cancelled`, or `interrupted`. Tool arguments and results stay out of the feed. A confirmed Retry creates a new tool item with `retryOf` pointing to the failed attempt. The daemon validates the offer when the user retries.
 
-Previously running or delegated work becomes `interrupted`. Its original message and any committed replies are available in Message History. Choose **Retry interrupted work** in the desktop Conversation to reuse the original message and attachments with current Settings. Interrupted instructions stay out of restored model input until that retry. Interrupted Rig tool calls and Subagents are discarded on restart.
+Previously running or delegated Conversation work becomes `interrupted`. Its original message and any committed replies are available in Message History. Choose **Retry interrupted work** in the desktop Conversation to reuse the original message and attachments with current Settings. Interrupted instructions stay out of restored model input until that retry. Interrupted Rig tool calls and Subagents are discarded on restart.
+
+### Pending Scheduled Task Triggers
+
+A Scheduled Task has one active Run at a time. When it ends, the daemon starts one following Run for its pending Triggers. A time, file, or MCP resource task keeps only the latest pending Trigger. A time occurrence already due when the Run ends also counts, even if the alarm has yet to fire. Pending Triggers survive restart. Occurrences and changes missed while the daemon is stopped are skipped.
+
+Stopping a Run preserves its pending Triggers. Disabling or deleting the task or changing its Trigger, including its time rule, clears them.
+
+On restart, the daemon reruns an interrupted Scheduled Task Run once with its original Trigger input and the task's current instructions and permissions. If Precheck already found a change, the Action uses that finding. The brief tells the Bot to check whether the earlier attempt partly completed any external actions. A one-time task stays until its rerun ends. If the rerun is interrupted, the Conversation receives an interruption notice without a Retry offer.
 
 ### Scheduled Task webhooks
 
@@ -346,9 +374,11 @@ Ask the Bot in chat to create or edit a Scheduled Task with an incoming webhook 
 
 Send `POST /webhooks/{bot}/{task}` with `Authorization: Bearer <webhook-token>` and `Content-Type: application/json`. The body can contain up to 16 KiB of JSON. The credential grants access to that Trigger. Use the Daemon's loopback address for a local sender or an HTTPS proxy reachable by a remote sender. Configure the proxy to preserve the authorization header and keep it out of logs.
 
-A successful `202` means the daemon processed the event. It skips overlap and discards events whose registration changed before admission. An authenticated delivery for a disabled task returns `204`. The webhook token stays valid across enablement changes and normal restarts. Deleting the Trigger invalidates its token, and rotating the operator token invalidates all webhook tokens.
+A delivery returns `202` when the daemon starts a Run or saves the payload as pending during an active Run. The next Run receives all pending payloads in arrival order and runs its Precheck once if configured. The task's current saved instructions, permissions, and reporting policy apply. The Action can use the JSON as evidence. Send only data the Bot needs for the task.
 
-The task's existing permissions and reporting policy apply. A webhook starts the saved Precheck or Action, and the Action can use the JSON as evidence. Send only data the Bot needs for the task.
+Each task can hold up to 64 KiB of pending payloads, measured in stored JSON bytes. A delivery that would exceed the limit returns `429 webhook_pending_full` with a `Retry-After` header of 60 seconds. The rejected delivery is discarded. At startup, an interrupted Run reruns with its original payloads before the task handles pending payloads. An enabled task with pending payloads and no rerun starts one Run for those payloads.
+
+An authenticated delivery returns `204` if the task is disabled or its Trigger registration changes before admission. The daemon records no delivery in either case. The webhook token stays valid across enablement changes and normal restarts. Deleting the Trigger invalidates its token, and rotating the operator token invalidates all webhook tokens.
 
 ### Rig lifecycle
 
@@ -377,7 +407,7 @@ The fixture prints the lookup and report route, the short Rig Agent IDs, and the
 
 ## Observational Memory
 
-The Agent Daemon builds each Bot's historical context from the same SQLite view of its active observations and remaining eligible Message History. A historical source is represented once by raw text or by an observation that covers it. Rig supplies the active Turn, including current attachments and paired tool calls and results. Published reports hand off by their committed message ID. `GET /bots/{id}` and Recall retain access to the original messages.
+The Agent Daemon builds each Bot's historical context from the same SQLite view of its active observations and remaining eligible Message History. A historical source is represented once by raw text or by an observation that covers it. Rig supplies the active Turn, including current attachments and paired tool calls and results. Published reports hand off by their committed message ID. Conversation Timeline message items and Recall use the original messages.
 
 The Observer uses the selected chat connection to prepare observations for settled committed text. System instructions, live tool payloads, retry records, and attachment bytes stay outside the Observer transcript. Tool outcomes in committed replies and reports can be observed. Successful Subagent reports to the Bot are saved as attributed history for Memory while Rig retains their live delivery identity. Superseded report text is masked in model history. Queued, running, waiting, and interrupted work remain outside observation coverage. Later settled ranges can be observed while a gap remains. An explicitly retried source returns through its live delivery and becomes observable when it settles. An upgrade imports the existing rolling summary as the first active observation with its saved coverage. Recall still has the original historical evidence.
 
@@ -518,7 +548,7 @@ When Rig builds a request, the daemon binds it to the most recent authored input
 
 `user_memory_forgotten` stores the last committed user message order for each forgotten key. A forget transaction removes the value and records its order, even if no value has been saved yet. A newer verified statement replaces the tombstone with a current value. Across both tables, the latest applicable user message wins. An equal order is a repeat and cannot change the state. The daemon holds the snapshot write lock across the commit and publication so model preparation sees the complete change.
 
-Inspection returns current values only. Available sources include the originating Bot ID and name, committed message ID, and verbatim evidence. The source is `null` when its original message is unavailable. A Bot's normal Conversation reads continue to return the original text.
+Inspection returns current values only. Available sources include the originating Bot ID and name, committed message ID, and verbatim evidence. The source is `null` when its original message is unavailable. Conversation Snapshot message items carry the original text.
 
 Model requests treat UserMemory as authoritative for standing preferences. When applicable, a forgotten key is accompanied by its committed order instead of its old value. Historical Recall results should carry their original committed message IDs. Observational Memory summaries should retain the committed order they cover. Earlier statements, summaries, Recall results, and prior tool receipts are historical context. Only a new, explicit authored user statement can restore a forgotten key.
 
@@ -540,9 +570,9 @@ Include an optional `attachments` array in a message POST. The daemon associates
 
 Send extracted plain UTF-8 text in `content` for `text/plain`, up to 64 KiB. For `image/png`, `image/jpeg`, `image/gif`, and `image/webp`, send standard padded base64 of a static image up to 1 MiB decoded and 2,048 pixels on either axis. The daemon verifies the format and decodes the image before storing its original bytes. The JSON request limit is 2 MiB with up to eight attachment entries. Use a file name as the label. Extract document text on the client before sending it. Both text and image content are shared with the configured model provider when used in a Turn.
 
-`GET /bots/{id}` returns an `attachments` array on each message with attachment records. Each record has `id`, `name`, `mediaType`, and `available`. Download available content from the attachment GET route. Both download and reference reuse require an existing association in the target Bot's Conversation on the connected daemon. Unknown IDs and IDs from another Bot return `404 attachment_not_found`. A malformed POST reference returns `422 invalid_message`. A rejected reference leaves the submission uncommitted.
+The Conversation Snapshot includes an `attachments` array on each message with attachment records. Each record has `id`, `name`, `mediaType`, and `available`. Download available content from the attachment GET route. Both download and reference reuse require an existing association in the target Bot's Conversation on the connected daemon. Unknown IDs and IDs from another Bot return `404 attachment_not_found`. A malformed POST reference returns `422 invalid_message`. A rejected reference leaves the submission uncommitted.
 
-An admitted message with an unusable attachment emits an `attachment_warning` SSE event with `attachmentId`, `code`, and `message` before reply deltas. Missing, invalid, or over-limit content gives `attachment_unavailable`. An unsupported MIME type gives `attachment_format_unsupported`. These records are visible in the Conversation with `available: false`, and their content GET returns `410 attachment_unavailable`. A valid image for a text-only selected model gives `attachment_model_unsupported` and remains downloadable. The Agent can still use the message text and any usable attachments.
+An admitted message with an unusable attachment emits an `attachment_warning` SSE event with `attachmentId`, `code`, and `message` before reply fragments. Missing, invalid, or over-limit content gives `attachment_unavailable`. An unsupported MIME type gives `attachment_format_unsupported`. These records are visible in the Conversation with `available: false`, and their content GET returns `410 attachment_unavailable`. A valid image for a text-only selected model gives `attachment_model_unsupported` and remains downloadable. The Agent can still use the message text and any usable attachments.
 
 OpenAI Chat Completions and Anthropic Messages accept text attachments as text parts. For image support, the daemon uses the pinned Rig catalog for known models, including `openai/gpt-4.1-mini` and `anthropic/claude-haiku-4-5`. For unlisted gateway aliases it uses Rig's provider wire capability rule. Select an alias the gateway documents as vision-capable. Provider failures appear as `turn_failed` and the committed message stays in the Conversation. [Rig model catalog](https://docs.rs/rig-core/0.47.1/rig_core/catalog/) · [OpenAI vision guide](https://developers.openai.com/api/docs/guides/images-vision/) · [Anthropic vision guide](https://platform.claude.com/docs/en/build-with-claude/vision)
 
@@ -572,7 +602,7 @@ Expect a committed reply identifying cobalt and red and a Conversation with both
 
 ## Recall
 
-An Agent using a tool-capable chat model can call `recall` with a query. Recall searches committed user and assistant text from the calling Bot before the first user message delivered to its current Turn. A report-only Turn searches the committed history at lookup. Recall returns up to five historical matches with `bot_id`, `message_id`, `role`, verbatim `text`, and the half-open UTF-8 range `[start_byte, end_byte)` in the original message. `message_id` is the global committed order and resolves against `GET /bots/{id}`. Each tool result labels its messages as `historical`. Recall evidence has no authority to update UserMemory or establish a current preference.
+An Agent using a tool-capable chat model can call `recall` with a query. Recall searches committed user and assistant text from the calling Bot before the first user message delivered to its current Turn. A report-only Turn searches the committed history at lookup. Recall returns up to five historical matches with `bot_id`, `message_id`, `role`, verbatim `text`, and the half-open UTF-8 range `[start_byte, end_byte)` in the original message. `message_id` is the global committed message order and matches the ID on the original message. Each tool result labels its messages as `historical`. Recall evidence has no authority to update UserMemory or establish a current preference.
 
 When the user asks which other Bot discussed a specific earlier topic, the Agent can opt in with `recall` and `scope: "source_bot"`. This searches the owner's other Bots on the same daemon for messages committed before the current Turn. It returns up to three matching passages with the source Bot's current name and stable ID. Reference-code queries require an exact identifier match, and topic queries use a minimum semantic similarity. The Agent receives the passages in the same Turn and replies in the current Conversation.
 

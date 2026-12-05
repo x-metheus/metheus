@@ -111,6 +111,7 @@ mod tests {
             .accept_message(
                 bot,
                 crate::store::MessageInput::Text {
+                    request_id: None,
                     text: "Unrelated conversation".into(),
                     submissions: vec![],
                 },

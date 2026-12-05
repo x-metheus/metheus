@@ -42,8 +42,17 @@ async fn deleting_an_active_bot_closes_its_streams_and_stops_its_subagent() {
     let history = daemon.read(&client, bot).await;
     let queued_id = history["messages"][1]["id"].as_i64().unwrap();
     root.text("The check is underway.").await;
-    assert_eq!(active.expect("delta").await, "The check is underway.");
-    let mut events = daemon.events(&client, bot, active.cursor.unwrap()).await;
+    assert_eq!(
+        active.expect("fragment").await["text"],
+        "The check is underway."
+    );
+    let snapshot = daemon.snapshot(&client, bot).await;
+    let cursor = snapshot["cursor"].as_str().unwrap().parse().unwrap();
+    let mut events = daemon.events(&client, bot, cursor).await;
+    assert_eq!(
+        events.expect("fragment_snapshot").await,
+        snapshot["provisional"][0]
+    );
 
     let mut other = ReplyStream::new(daemon.send(&client, survivor, "Record violet.").await);
     let other_call = provider.next().await;

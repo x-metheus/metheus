@@ -14,6 +14,7 @@ mod webhooks;
 
 use std::collections::HashSet;
 use std::convert::Infallible;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use axum::extract::rejection::JsonRejection;
@@ -47,13 +48,14 @@ use crate::recall::{Availability, Recall};
 use crate::settings::providers::{Error as ProviderError, Mutation, Status as ProviderStatus};
 use crate::settings::{SettingsStatus, SettingsUpdate, SwitchConfirmation, Update};
 use crate::store::scheduled_tasks::{
-    Action, Arguments, Change, Published, Report as ScheduledReport, Run, Stage,
-    events::{Event as TriggerEvent, EventTrigger},
+    Arguments, Change, EventAdmission, Published, Release, Report as ScheduledReport, Run, Stage,
+    WebhookPendingFull, events::Event as TriggerEvent,
 };
 use crate::store::work::{Report, Retry, Settlement};
 use crate::store::{
-    Admission, Bot, BotUpdate, CardRejection, CardSubmission, Conversation, History, Message,
-    MessageInput, Reply, Store, SubagentFailure, ToolConfirmation, ToolInput, ToolProgress,
+    Admission, Bot, BotUpdate, CardRejection, CardSubmission, ConversationSnapshot,
+    ConversationTimelinePage, History, Message, MessageInput, Reply, Store, SubagentFailure,
+    ToolConfirmation, ToolInput, ToolProgress, TurnEvent,
 };
 
 use pairing::{Access, PairedDevice, Pairing};
@@ -83,6 +85,7 @@ pub(crate) fn router(
             "/bots/{bot}",
             get(read_bot).patch(update_bot).delete(delete_bot),
         )
+        .route("/bots/{bot}/timeline", get(read_timeline))
         .route("/bots/{bot}/messages", post(send_message))
         .route("/bots/{bot}/card-responses", post(respond_to_card))
         .route("/bots/{bot}/work/{message}/retry", post(retry_work))
@@ -259,10 +262,30 @@ async fn update_bot(
 async fn read_bot(
     State(daemon): State<Daemon>,
     Path(bot): Path<Uuid>,
-) -> Result<Json<Conversation>, ApiError> {
+) -> Result<Json<ConversationSnapshot>, ApiError> {
     daemon
         .store
-        .conversation(bot)
+        .conversation_snapshot(bot)
+        .await
+        .map_err(store_error)?
+        .map(Json)
+        .ok_or(BOT_NOT_FOUND)
+}
+
+#[derive(Deserialize)]
+struct TimelineQuery {
+    before: i64,
+    limit: NonZeroUsize,
+}
+
+async fn read_timeline(
+    State(daemon): State<Daemon>,
+    Path(bot): Path<Uuid>,
+    Query(TimelineQuery { before, limit }): Query<TimelineQuery>,
+) -> Result<Json<ConversationTimelinePage>, ApiError> {
+    daemon
+        .store
+        .conversation_timeline_page(bot, before, limit)
         .await
         .map_err(store_error)?
         .map(Json)
@@ -318,10 +341,35 @@ async fn read_attachment(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SendMessage {
     text: String,
+    request_id: Option<Uuid>,
     #[serde(default)]
     attachments: Vec<AttachmentInput>,
+}
+
+impl SendMessage {
+    fn validate(&self) -> Result<(), ApiError> {
+        if self.text.trim().is_empty() {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                Problem::new("empty_message", "message text must be nonempty"),
+            ));
+        }
+        if self.attachments.len() > MAX_ATTACHMENTS
+            || !self.attachments.iter().all(AttachmentInput::valid_metadata)
+        {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                Problem::new(
+                    "invalid_attachments",
+                    "expected at most eight attachments with valid metadata",
+                ),
+            ));
+        }
+        Ok(())
+    }
 }
 
 async fn send_message(
@@ -329,37 +377,33 @@ async fn send_message(
     Path(bot): Path<Uuid>,
     device: Option<Extension<PairedDevice>>,
     input: Result<Json<SendMessage>, JsonRejection>,
-) -> Result<impl IntoResponse, ApiError> {
+) -> Result<Response, ApiError> {
     let Json(input) = input.map_err(|error| {
         ApiError(
             error.status(),
             Problem::new(
                 "invalid_message",
-                "expected message JSON with valid attachment entries",
+                "expected message JSON with valid attachment entries and an optional UUID requestId",
             ),
         )
     })?;
-    if input.text.trim().is_empty() {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            Problem::new("empty_message", "message text must be nonempty"),
-        ));
+    if let Err(rejection) = input.validate() {
+        if let Some(request_id) = input.request_id
+            && let Some(receipt) = daemon
+                .store
+                .message_receipt(bot, request_id)
+                .await
+                .map_err(store_error)?
+        {
+            return Ok(message_receipt_response(receipt));
+        }
+        return Err(rejection);
     }
-    if input.attachments.len() > MAX_ATTACHMENTS
-        || !input
-            .attachments
-            .iter()
-            .all(AttachmentInput::valid_metadata)
-    {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            Problem::new(
-                "invalid_attachments",
-                "expected at most eight attachments with valid metadata",
-            ),
-        ));
-    }
-    let SendMessage { text, attachments } = input;
+    let SendMessage {
+        text,
+        request_id,
+        attachments,
+    } = input;
     let submissions = if attachments.is_empty() {
         Vec::new()
     } else {
@@ -373,17 +417,29 @@ async fn send_message(
         .map_err(|_| UNAVAILABLE)?
     };
     let (events, stream) = mpsc::channel(64);
-    admit_message(
+    let receipt = admit_message(
         &daemon,
         bot,
         device,
-        MessageInput::Text { text, submissions },
+        MessageInput::Text {
+            request_id,
+            text,
+            submissions,
+        },
         Some(ReplySink::new(events)),
     )
     .await?;
-    Ok(Sse::new(
-        ReceiverStream::new(stream).map(Ok::<_, Infallible>),
-    ))
+    if let Some(receipt) = receipt {
+        return Ok(message_receipt_response(receipt));
+    }
+    Ok(Sse::new(ReceiverStream::new(stream).map(Ok::<_, Infallible>)).into_response())
+}
+
+fn message_receipt_response(receipt: Message) -> Response {
+    Sse::new(tokio_stream::once(Ok::<_, Infallible>(event(
+        "message", receipt,
+    ))))
+    .into_response()
 }
 
 async fn respond_to_card(
@@ -468,6 +524,7 @@ pub(crate) enum ConversationCommand {
         bot: Uuid,
         args: Arguments,
         source: Option<UserMessageSource>,
+        initial: Option<InitialSnapshot>,
         reply: oneshot::Sender<Result<serde_json::Value, ApiError>>,
     },
     DeleteScheduled {
@@ -495,7 +552,7 @@ pub(crate) enum ConversationCommand {
     },
     ReceiveWebhook {
         event: TriggerEvent,
-        observed: oneshot::Sender<()>,
+        reply: oneshot::Sender<Result<StatusCode, ApiError>>,
     },
     CompletePrecheck {
         id: Uuid,
@@ -582,8 +639,13 @@ pub(crate) enum ConversationCommand {
         data: serde_json::Value,
         streams: Vec<ReplySink>,
     },
+    SettleProvisional {
+        bot: Uuid,
+        turn_id: Uuid,
+    },
     Settled {
         bot: Uuid,
+        turn_id: Uuid,
         answer: Option<Reply>,
         incomplete_context: Option<crate::agent::memory::IncompleteContext>,
         reply: Option<MessageId>,
@@ -615,6 +677,43 @@ fn send_schedule_change(
     Ok(())
 }
 
+fn dispatch_scheduled(
+    turns: &mpsc::UnboundedSender<AgentCommand>,
+    wake: &Wake,
+    live: &mut HashSet<Uuid>,
+    run: Run,
+) -> Result<(), ApiError> {
+    track_scheduled_root(live, Some(&run));
+    turns
+        .send(AgentCommand::RunScheduled(Box::new(run)))
+        .map_err(|_| UNAVAILABLE)?;
+    wake.wake();
+    Ok(())
+}
+
+fn dispatch_release(
+    turns: &mpsc::UnboundedSender<AgentCommand>,
+    wake: &Wake,
+    watches: &Watches,
+    live: &mut HashSet<Uuid>,
+    release: Release,
+) -> Result<(), ApiError> {
+    if let Some(change) = release.change {
+        send_schedule_change(turns, wake, watches, change, None)?;
+    }
+    if let Some(run) = release.run {
+        dispatch_scheduled(turns, wake, live, run)?;
+    }
+    Ok(())
+}
+
+/// Scheduled Work to dispatch and the workspace to watch as the writer starts.
+#[derive(Default)]
+pub(crate) struct ConversationStartup {
+    pub(crate) workspace: Option<PathBuf>,
+    pub(crate) runs: Vec<Run>,
+}
+
 pub(crate) async fn run_conversations(
     store: Store,
     turns: mpsc::UnboundedSender<AgentCommand>,
@@ -622,10 +721,11 @@ pub(crate) async fn run_conversations(
     mut commands: mpsc::UnboundedReceiver<ConversationCommand>,
     recall: Recall,
     desktops: Desktops,
-    workspace: Option<PathBuf>,
+    startup: ConversationStartup,
 ) {
-    let watches = Watches::new(workspace, turns.clone(), wake.clone());
+    let watches = Watches::new(startup.workspace, turns.clone(), wake.clone());
     let mut live = HashSet::new();
+    recall.history_changed();
     let queued = match store.recovery_queue().await {
         Ok(queued) => queued,
         Err(error) => {
@@ -653,6 +753,11 @@ pub(crate) async fn run_conversations(
             return;
         }
     }
+    for run in startup.runs {
+        if dispatch_scheduled(&turns, &wake, &mut live, run).is_err() {
+            return;
+        }
+    }
     wake.wake();
     let mut proposals = JoinSet::<Option<(Uuid, i64, Arguments)>>::new();
     // Keep SQLite admission and reply commits in order with their runtime handoff.
@@ -676,21 +781,9 @@ pub(crate) async fn run_conversations(
                 bot,
                 args,
                 source,
+                initial,
                 reply,
             } => {
-                let initial = if matches!(args.action, Action::Create | Action::Edit)
-                    && let Some(path) = args.trigger.as_ref().and_then(EventTrigger::workspace_file)
-                {
-                    match watches.validate(path).await {
-                        Ok(initial) => Some(initial),
-                        Err(reason) => {
-                            let _ = reply.send(Ok(serde_json::json!({"error": reason})));
-                            continue;
-                        }
-                    }
-                } else {
-                    None
-                };
                 let result = store
                     .manage_scheduled(bot, args, source)
                     .await
@@ -764,7 +857,7 @@ pub(crate) async fn run_conversations(
                         }
                         Ok(trigger.run)
                     });
-                track_scheduled_root(&mut live, &run);
+                track_scheduled_root(&mut live, run.as_ref().ok().and_then(Option::as_ref));
                 let _ = reply.send(run);
             }
             ConversationCommand::StartScheduledEvent {
@@ -776,19 +869,28 @@ pub(crate) async fn run_conversations(
                     .start_scheduled_event(event, history)
                     .await
                     .map_err(store_error);
-                track_scheduled_root(&mut live, &run);
+                track_scheduled_root(&mut live, run.as_ref().ok().and_then(Option::as_ref));
                 let _ = reply.send(run);
             }
-            ConversationCommand::ReceiveWebhook { event, observed } => {
-                if turns
-                    .send(AgentCommand::ScheduledEvents {
-                        events: vec![event],
-                        observed,
-                    })
-                    .is_ok()
-                {
-                    wake.wake();
-                }
+            ConversationCommand::ReceiveWebhook { event, reply } => {
+                let history = if live.contains(&event.registration.bot) {
+                    History::Live
+                } else {
+                    History::Restore
+                };
+                let result = match store.admit_scheduled_event(event, history).await {
+                    Ok(EventAdmission::Started(run)) => {
+                        dispatch_scheduled(&turns, &wake, &mut live, run)
+                            .map(|()| StatusCode::ACCEPTED)
+                    }
+                    Ok(EventAdmission::Pending) => Ok(StatusCode::ACCEPTED),
+                    Ok(EventAdmission::Rejected) => Ok(StatusCode::NO_CONTENT),
+                    Err(error) if error.is::<WebhookPendingFull>() => {
+                        Ok(StatusCode::TOO_MANY_REQUESTS)
+                    }
+                    Err(error) => Err(store_error(error)),
+                };
+                let _ = reply.send(result);
             }
             ConversationCommand::CompletePrecheck {
                 id,
@@ -807,19 +909,24 @@ pub(crate) async fn run_conversations(
                         if completed.published {
                             recall.history_changed();
                         }
-                        if let Some(change) = completed.change {
-                            send_schedule_change(&turns, &wake, &watches, change, None)?;
-                        }
+                        dispatch_release(&turns, &wake, &watches, &mut live, completed.release)?;
                         Ok(completed.action)
                     });
-                track_scheduled_root(&mut live, &run);
+                track_scheduled_root(&mut live, run.as_ref().ok().and_then(Option::as_ref));
                 let _ = reply.send(run);
             }
             ConversationCommand::StopScheduledRun { bot, run, reply } => {
                 let result = store
                     .stop_scheduled_run(bot, run)
                     .await
-                    .map_err(store_error);
+                    .map_err(store_error)
+                    .and_then(|stopped| {
+                        let Some(release) = stopped else {
+                            return Ok(false);
+                        };
+                        dispatch_release(&turns, &wake, &watches, &mut live, release)?;
+                        Ok(true)
+                    });
                 let _ = reply.send(result);
             }
             ConversationCommand::FinishScheduled { id, report, reply } => {
@@ -834,9 +941,7 @@ pub(crate) async fn run_conversations(
                         if finished.published.is_some() {
                             recall.history_changed();
                         }
-                        if let Some(change) = finished.change {
-                            send_schedule_change(&turns, &wake, &watches, change, None)?;
-                        }
+                        dispatch_release(&turns, &wake, &watches, &mut live, finished.release)?;
                         Ok(finished.published)
                     });
                 let _ = reply.send(message);
@@ -999,7 +1104,7 @@ pub(crate) async fn run_conversations(
                     Ok(Admission::BotNotFound) => Err(BOT_NOT_FOUND),
                     Ok(Admission::AttachmentNotFound) => Err(ATTACHMENT_NOT_FOUND),
                     Ok(Admission::Unconfigured) => Err(UNCONFIGURED),
-                    Ok(Admission::CardReplay(receipt)) => Ok(Some(receipt)),
+                    Ok(Admission::Replay(receipt)) => Ok(Some(receipt)),
                     Ok(Admission::CardRejected(reason)) => Err(match reason {
                         CardRejection::NotFound => ApiError(
                             StatusCode::NOT_FOUND,
@@ -1071,13 +1176,10 @@ pub(crate) async fn run_conversations(
                             wake.wake();
                             StatusCode::ACCEPTED
                         }),
-                    Ok(ToolConfirmation::Precheck(run)) => turns
-                        .send(AgentCommand::RetryPrecheck(Box::new(run)))
-                        .map_err(|_| UNAVAILABLE)
-                        .map(|()| {
-                            wake.wake();
-                            StatusCode::ACCEPTED
-                        }),
+                    Ok(ToolConfirmation::Precheck(run)) => {
+                        dispatch_scheduled(&turns, &wake, &mut live, run)
+                            .map(|()| StatusCode::ACCEPTED)
+                    }
                     Ok(ToolConfirmation::Unconfigured) => Err(UNCONFIGURED),
                     Ok(ToolConfirmation::DesktopRequired) => Err(ApiError(
                         StatusCode::CONFLICT,
@@ -1103,16 +1205,27 @@ pub(crate) async fn run_conversations(
                 data,
                 streams,
             } => {
-                let event = match store.record_event(bot, name, data).await {
-                    Ok(record) => record.sse(),
-                    Err(error) => event("error", store_error(error).1),
+                let record = match store.record_event(bot, name, data).await {
+                    Ok(record) => record,
+                    Err(error) => {
+                        store_error(error);
+                        continue;
+                    }
                 };
+                let event = record.sse();
                 for stream in streams {
                     stream.send(event.clone());
                 }
             }
+            ConversationCommand::SettleProvisional { bot, turn_id } => {
+                let _ = store
+                    .settle_provisional(bot, turn_id)
+                    .await
+                    .map_err(store_error);
+            }
             ConversationCommand::Settled {
                 bot,
+                turn_id,
                 answer,
                 incomplete_context,
                 reply,
@@ -1126,7 +1239,7 @@ pub(crate) async fn run_conversations(
                             .as_ref()
                             .map(|update| duties::system_prompt(Some(&update.duties)));
                         let authored_turn = !work.started.is_empty();
-                        match store.commit_reply(bot, answer, duties, work).await {
+                        match store.commit_reply(bot, turn_id, answer, duties, work).await {
                             Ok((record, message_id)) => {
                                 let _ = turns.send(AgentCommand::ReplyCommitted {
                                     bot,
@@ -1158,7 +1271,13 @@ pub(crate) async fn run_conversations(
                                 }
                                 record.sse()
                             }
-                            Err(error) => event("error", store_error(error).1),
+                            Err(error) => event(
+                                "error",
+                                TurnEvent {
+                                    turn_id,
+                                    data: store_error(error).1,
+                                },
+                            ),
                         }
                     }
                     None => {
@@ -1177,9 +1296,18 @@ pub(crate) async fn run_conversations(
                         };
                         tracing::warn!(code = problem.code, "Agent Turn did not complete a reply");
                         let retryable = incomplete_context.is_some_and(|failure| failure.retryable);
-                        match store.fail_work(bot, work, problem, retryable).await {
+                        match store
+                            .fail_work(bot, turn_id, work, problem, retryable)
+                            .await
+                        {
                             Ok(record) => record.sse(),
-                            Err(error) => event("error", store_error(error).1),
+                            Err(error) => event(
+                                "error",
+                                TurnEvent {
+                                    turn_id,
+                                    data: store_error(error).1,
+                                },
+                            ),
                         }
                     }
                 };
@@ -1192,12 +1320,12 @@ pub(crate) async fn run_conversations(
     }
 }
 
-fn track_scheduled_root(live: &mut HashSet<Uuid>, run: &Result<Option<Run>, ApiError>) {
-    if let Ok(Some(Run {
+fn track_scheduled_root(live: &mut HashSet<Uuid>, run: Option<&Run>) {
+    if let Some(Run {
         bot,
         stage: Stage::Action(action),
         ..
-    })) = run
+    }) = run
         && action.model.is_some()
     {
         live.insert(*bot);

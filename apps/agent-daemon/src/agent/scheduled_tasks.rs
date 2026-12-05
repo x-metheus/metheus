@@ -20,7 +20,9 @@ use super::reply_images::{self, StagedImages};
 use super::subagent_retry::{CommittedReport, Work};
 use super::work_control::authored_evidence;
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
+use crate::file_changes::{self, InitialSnapshot};
 use crate::host_tools::WorkspaceRoot;
+use crate::logging::agent_wait;
 use crate::mcp::Registry;
 use crate::precheck::{Definition, Finding, Observation};
 use crate::store::{
@@ -198,8 +200,12 @@ fn manage(
     bots: Query<(&BotAgent, &Conversation)>,
     inputs: Query<(&ModelUserInput, &UserMessageSource)>,
     mut decisions: Query<&mut Decision>,
-    (writer, registry, runtime): (Res<Writer>, Option<Res<Registry>>, Res<TokioRuntime>),
-    wake: Res<Wake>,
+    (writer, registry, workspace): (
+        Res<Writer>,
+        Option<Res<Registry>>,
+        Option<Res<WorkspaceRoot>>,
+    ),
+    (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
     let (Ok((bot, history)), Ok(mut decision)) =
@@ -227,10 +233,14 @@ fn manage(
         );
         return;
     }
+    let trigger = if matches!(called.args.action, Action::Create | Action::Edit) {
+        called.args.trigger.as_ref()
+    } else {
+        None
+    };
     let needs_mcp = matches!(called.args.action, Action::ListMcpResources)
-        || (matches!(called.args.action, Action::Create | Action::Edit)
-            && matches!(called.args.trigger, Some(EventTrigger::McpResource { .. })));
-    if needs_mcp {
+        || matches!(trigger, Some(EventTrigger::McpResource { .. }));
+    let preparation = if needs_mcp {
         let Some(registry) = registry else {
             decision.decide(
                 Decider::plugin(TOOL),
@@ -238,25 +248,40 @@ fn manage(
             );
             return;
         };
-        let (registry, writer, bot, args) = (
-            registry.clone(),
-            writer.0.clone(),
-            bot.0,
-            called.args.clone(),
-        );
-        let job = runtime.0.spawn(prepare_resource(registry, args));
+        Some(
+            runtime
+                .0
+                .spawn(prepare_resource(registry.clone(), called.args.clone())),
+        )
+    } else if let Some(path) = trigger.and_then(EventTrigger::workspace_file) {
+        let workspace = workspace.map(|root| root.0.clone());
+        let path = path.to_owned();
+        let args = Box::new(called.args.clone());
+        Some(runtime.0.spawn(async move {
+            match file_changes::validate(workspace, path).await {
+                Ok(initial) => Preparation::Save(args, Some(initial)),
+                Err(reason) => Preparation::Respond(serde_json::json!({"error": reason})),
+            }
+        }))
+    } else {
+        None
+    };
+    if let Some(job) = preparation {
+        let writer = writer.0.clone();
+        let bot = bot.0;
         commands.entity(called.call).insert(Running::answering(
             AsyncComputeTaskPool::get(),
             &wake,
             async move {
                 match job.await {
-                    Ok(ResourcePreparation::Save(args)) => {
+                    Ok(Preparation::Save(args, initial)) => {
                         let (reply, result) = oneshot::channel();
                         if writer
                             .send(ConversationCommand::ManageScheduled {
                                 bot,
                                 args: *args,
                                 source,
+                                initial,
                                 reply,
                             })
                             .is_err()
@@ -265,9 +290,7 @@ fn manage(
                         }
                         manage_result(result.await)
                     }
-                    Ok(ResourcePreparation::Respond(value)) => {
-                        ToolResult::success(ToolOutput::json(value))
-                    }
+                    Ok(Preparation::Respond(value)) => ToolResult::success(ToolOutput::json(value)),
                     Err(_) => manage_failure(),
                 }
             },
@@ -281,6 +304,7 @@ fn manage(
             bot: bot.0,
             args: called.args.clone(),
             source,
+            initial: None,
             reply,
         })
         .is_err()
@@ -311,12 +335,12 @@ fn manage_failure() -> ToolResult {
     ))
 }
 
-enum ResourcePreparation {
-    Save(Box<Arguments>),
+enum Preparation {
+    Save(Box<Arguments>, Option<InitialSnapshot>),
     Respond(serde_json::Value),
 }
 
-async fn prepare_resource(registry: Registry, mut args: Arguments) -> ResourcePreparation {
+async fn prepare_resource(registry: Registry, mut args: Arguments) -> Preparation {
     use serde_json::json;
 
     if matches!(args.action, Action::ListMcpResources) {
@@ -324,7 +348,7 @@ async fn prepare_resource(registry: Registry, mut args: Arguments) -> ResourcePr
             .list_task_resources(args.connection)
             .await
             .unwrap_or_else(|error| json!({"error": error}));
-        return ResourcePreparation::Respond(value);
+        return Preparation::Respond(value);
     }
     if let Some(EventTrigger::McpResource {
         connection,
@@ -337,10 +361,10 @@ async fn prepare_resource(registry: Registry, mut args: Arguments) -> ResourcePr
                 *scope_revision = Some(authorization.scope_revision());
                 args.resource_authorization = Some(authorization);
             }
-            Err(error) => return ResourcePreparation::Respond(json!({"error": error})),
+            Err(error) => return Preparation::Respond(json!({"error": error})),
         }
     }
-    ResourcePreparation::Save(Box::new(args))
+    Preparation::Save(Box::new(args), None)
 }
 
 pub(super) fn arm(world: &mut World, id: Uuid, bot: Uuid, deadline: Option<DateTime<Utc>>) {
@@ -419,7 +443,7 @@ pub(super) fn admit(
             reply,
         })
         .map_err(|_| UNAVAILABLE)?;
-    result.recv().map_err(|_| UNAVAILABLE)?
+    agent_wait("start_scheduled", || result.recv()).map_err(|_| UNAVAILABLE)?
 }
 
 pub(super) fn admit_event(
@@ -435,7 +459,7 @@ pub(super) fn admit_event(
             reply,
         })
         .map_err(|_| UNAVAILABLE)?;
-    result.recv().map_err(|_| UNAVAILABLE)?
+    agent_wait("start_scheduled_event", || result.recv()).map_err(|_| UNAVAILABLE)?
 }
 
 pub(super) fn check(world: &mut World, id: Uuid, bot: Uuid, task: Task, definition: Definition) {
@@ -500,7 +524,7 @@ pub(super) fn complete(
             reply,
         })
         .map_err(|_| UNAVAILABLE)?;
-    result.recv().map_err(|_| UNAVAILABLE)?
+    agent_wait("complete_precheck", || result.recv()).map_err(|_| UNAVAILABLE)?
 }
 
 fn brief(instructions: String, finding: Option<Finding>) -> String {
@@ -543,11 +567,13 @@ fn gate_action(
             continue;
         }
         let run = request.0.id;
-        let active = if prechecked {
-            journal.store.precheck_action_is_active(run)
-        } else {
-            journal.store.scheduled_action_is_active(run)
-        };
+        let active = agent_wait("scheduled_action_is_active", || {
+            if prechecked {
+                journal.store.precheck_action_is_active(run)
+            } else {
+                journal.store.scheduled_action_is_active(run)
+            }
+        });
         match active {
             Ok(true) => {}
             Ok(false) => {
@@ -627,7 +653,7 @@ impl Writer {
         self.0
             .send(ConversationCommand::StopScheduledRun { bot, run, reply })
             .map_err(|_| UNAVAILABLE)?;
-        result.recv().map_err(|_| UNAVAILABLE)?
+        agent_wait("stop_scheduled_run", || result.recv()).map_err(|_| UNAVAILABLE)?
     }
 
     pub(super) fn finish(
@@ -639,7 +665,7 @@ impl Writer {
         self.0
             .send(ConversationCommand::FinishScheduled { id, report, reply })
             .map_err(|_| UNAVAILABLE)?;
-        result.recv().map_err(|_| UNAVAILABLE)?
+        agent_wait("finish_scheduled", || result.recv()).map_err(|_| UNAVAILABLE)?
     }
 }
 

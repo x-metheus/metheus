@@ -58,8 +58,9 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
 }
 
 fn append(db: &Connection, event: &Event) -> Result<()> {
+    let position = super::timeline::save_credential_request(db, event)?;
     events::append(db, event.bot, EVENT, serde_json::to_string(event)?)?;
-    Ok(())
+    super::timeline::publish_item(db, event.bot, position, true)
 }
 
 fn expire(db: &Connection, id: Uuid) -> Result<bool> {

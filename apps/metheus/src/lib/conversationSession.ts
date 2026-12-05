@@ -1,29 +1,30 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import {
-  AttachmentSelectionError,
-  maxAttachments,
-  type DraftAttachment,
-} from "./agentAttachments.ts";
+import { maxAttachments, type DraftAttachment } from "./agentAttachments.ts";
 import {
   agentDaemon,
   DaemonError,
   followConversation,
+  MessageSendUnconfirmed,
   type AgentBot,
-  type AgentConversation,
   type AgentMessage,
   type AgentWork,
   type ApprovalDecision,
   type BotApproval,
   type BotQuestion,
-  type CardResponse,
+  type BotQuestionState,
   type CardResponseRequest,
   type CardSelection,
   type ConversationFrame,
-  type SharedMessage,
+  type ConversationItem,
+  type ConversationSnapshot,
+  type ConversationTimelinePage,
+  type QuestionOutcome,
   type ToolProgress,
 } from "./agentDaemon.ts";
 import { upsertCredentialRequest, type CredentialRequest } from "./credentialRequests.ts";
-import { ProtocolMismatch } from "./daemonProtocol.ts";
+import { probeDaemonProtocol, ProtocolMismatch } from "./daemonProtocol.ts";
+import { getShell } from "./shell.ts";
+import type { CachedConversationTimeline } from "./timelineCache.ts";
 
 export type ConversationConnection = "connecting" | "connected" | "offline";
 export type TraceStatus = "running" | "error" | "pending" | undefined;
@@ -31,26 +32,38 @@ export type TraceStatus = "running" | "error" | "pending" | undefined;
 export interface ConversationQuestion {
   card: BotQuestion;
   messageId: number;
-  outcome: "pending" | "skipped" | CardResponse;
+  outcome: QuestionOutcome;
 }
 
 const uncertainCardResponse = "Could not confirm the answer. Retry the same choice or check the Conversation.";
+const timelinePageSize = 30;
 
 type ConversationTimelinePart =
   | { kind: "message"; message: AgentMessage; questions?: ConversationQuestion[] }
   | { kind: "response-work"; work: AgentWork }
-  | { kind: "tools"; tools: ToolProgress[] };
+  | { kind: "tools"; tools: ToolProgress[] }
+  | { kind: "approval"; approval: BotApproval }
+  | { kind: "credential_request"; request: CredentialRequest };
+
+type ItemPlacement = { position: bigint; outsidePage?: true; pageBefore?: string };
+type FetchTimelinePage = (before: string, limit: number, signal: AbortSignal) => Promise<ConversationTimelinePage>;
+type TimelineRequest = { controller: AbortController; items: Map<string, ConversationItem> };
 
 export interface ConversationFeed {
   cursor: string;
   bot?: AgentBot;
   messages: Map<number, AgentMessage>;
-  messagePositions: Map<number, bigint>;
+  placements: Map<number | string, ItemPlacement>;
+  before?: string;
+  timelineRequest?: TimelineRequest;
+  timelineError?: string;
+  questionOutcomes: Map<number, BotQuestionState[]>;
   work: Map<number, AgentWork>;
-  tools: Map<string, { position: bigint; tool: ToolProgress }>;
+  tools: Map<string, ToolProgress>;
   approvals: Map<string, BotApproval>;
   credentialRequests: Map<string, CredentialRequest>;
-  delta: string;
+  provisional: Map<string, string>;
+  settledTurns: Set<string>;
   error: string;
   draft: string;
   attachments: DraftAttachment[];
@@ -62,7 +75,9 @@ export interface ConversationFeed {
 }
 
 export interface ConversationTransport {
-  conversation: (botId: string, signal?: AbortSignal) => Promise<AgentConversation>;
+  verifyConnection?: (signal: AbortSignal) => Promise<true>;
+  conversation: (botId: string, signal?: AbortSignal) => Promise<ConversationSnapshot>;
+  timelinePage: (botId: string, before: string, limit: number, signal: AbortSignal) => Promise<ConversationTimelinePage>;
   follow: (
     botId: string,
     cursor: string,
@@ -85,12 +100,14 @@ export function createConversationFeed(): ConversationFeed {
   return {
     cursor: "0",
     messages: new Map(),
-    messagePositions: new Map(),
+    placements: new Map(),
+    questionOutcomes: new Map(),
     work: new Map(),
     tools: new Map(),
     approvals: new Map(),
     credentialRequests: new Map(),
-    delta: "",
+    provisional: new Map(),
+    settledTurns: new Set(),
     error: "",
     draft: "",
     attachments: [],
@@ -122,14 +139,6 @@ function reconcileCardSubmission(feed: ConversationFeed, message: AgentMessage):
   }
 }
 
-export function receiveSharedMessage(feeds: Map<string, ConversationFeed>, { botId, message }: SharedMessage): void {
-  const feed = conversationFeed(feeds, botId);
-  if (feed.messages.has(message.id)) return;
-  feed.messages.set(message.id, message);
-  reconcileCardSubmission(feed, message);
-  notifyConversationFeed(feed);
-}
-
 /** Merge a paired-client update and report whether the request is still pending. */
 export function receiveCredentialRequest(feeds: Map<string, ConversationFeed>, request: CredentialRequest): boolean {
   const feed = conversationFeed(feeds, request.bot);
@@ -137,46 +146,50 @@ export function receiveCredentialRequest(feeds: Map<string, ConversationFeed>, r
   return feed.credentialRequests.get(request.id)?.status === "pending";
 }
 
-export interface FrameEffect {
-  needsRefresh: boolean;
-  changed: boolean;
+function settleProvisionalReply(feed: ConversationFeed, data: unknown): boolean {
+  if (!data || typeof data !== "object" || !("turnId" in data) || typeof data.turnId !== "string") return false;
+  feed.settledTurns.add(data.turnId);
+  return feed.provisional.delete(data.turnId);
 }
 
-export function applyConversationFrame(feed: ConversationFeed, frame: ConversationFrame): FrameEffect {
+export function applyConversationFrame(
+  feed: ConversationFeed, frame: ConversationFrame, recordItem?: (item: ConversationItem) => void,
+): boolean {
+  if (frame.id === undefined) {
+    const { turnId, text } = frame.data;
+    if (feed.settledTurns.has(turnId)) return false;
+    const previous = frame.event === "fragment" ? feed.provisional.get(turnId) ?? "" : "";
+    feed.provisional.set(turnId, previous + text);
+    feed.error = "";
+    return true;
+  }
+  if (BigInt(frame.id) <= BigInt(feed.cursor)) return false;
   feed.cursor = frame.id;
   switch (frame.event) {
-    case "work": {
-      const work = frame.data as AgentWork;
-      if (!feed.messagePositions.has(work.messageId)) {
-        feed.messagePositions.set(work.messageId, BigInt(frame.id));
-      }
-      feed.work.set(work.messageId, work);
-      if (work.status === "interrupted") feed.delta = "";
-      return { needsRefresh: work.status === "queued", changed: true };
+    case "item": {
+      const item = frame.data as ConversationItem;
+      recordItem?.(item);
+      const outsidePage = feed.before !== undefined && BigInt(item.position) < BigInt(feed.before);
+      if (outsidePage) feed.timelineRequest?.items.set(item.position, item);
+      // Updates for an unsettled item outside the page keep it in the pending area.
+      // A settled item outside the page will be shown in its place when paged in.
+      if (outsidePage && item.settled && !feed.placements.has(timelineItemId(item))) return false;
+      placeTimelineItem(feed, item, outsidePage ? { outsidePage: true } : {});
+      return true;
     }
-    case "delta":
-      if (typeof frame.data === "string") feed.delta += frame.data;
-      feed.error = "";
-      return { needsRefresh: false, changed: true };
-    case "message": {
-      const message = frame.data as AgentMessage;
-      if (!feed.messagePositions.has(message.id)) feed.messagePositions.set(message.id, BigInt(frame.id));
-      if (!feed.messages.has(message.id)) feed.messages.set(message.id, message);
-      reconcileCardSubmission(feed, message);
-      return { needsRefresh: false, changed: true };
-    }
+    case "bot":
+      feed.bot = frame.data as AgentBot;
+      return true;
     case "committed": {
-      const reply = frame.data as AgentMessage;
-      feed.messagePositions.set(reply.id, BigInt(frame.id));
-      if (!feed.messages.has(reply.id)) feed.messages.set(reply.id, reply);
-      if (!reply.background) {
-        feed.delta = "";
-        feed.error = "";
-      }
-      return { needsRefresh: true, changed: true };
+      const cleared = settleProvisionalReply(feed, frame.data);
+      if ((frame.data as AgentMessage).background) return cleared;
+      feed.error = "";
+      return true;
     }
+    case "settled":
+      return settleProvisionalReply(feed, frame.data);
     case "error":
-      feed.delta = "";
+      settleProvisionalReply(feed, frame.data);
       feed.error =
         frame.data &&
         typeof frame.data === "object" &&
@@ -184,30 +197,107 @@ export function applyConversationFrame(feed: ConversationFeed, frame: Conversati
         typeof frame.data.message === "string"
           ? frame.data.message
           : "The Agent could not complete the reply.";
-      return { needsRefresh: false, changed: true };
-    case "tool": {
-      const tool = frame.data as ToolProgress;
-      const position = feed.tools.get(tool.id)?.position ?? BigInt(frame.id);
-      feed.tools.set(tool.id, { position, tool });
-      return { needsRefresh: false, changed: true };
-    }
-    case "approval": {
-      const approval = frame.data as BotApproval;
-      feed.approvals.set(approval.id, approval);
-      return { needsRefresh: false, changed: true };
-    }
-    case "credential_request":
-      return { needsRefresh: false, changed: upsertCredentialRequest(feed.credentialRequests, frame.data as CredentialRequest) };
+      return true;
     default:
-      return { needsRefresh: false, changed: false };
+      return false;
   }
 }
 
-export function reconcileConversationSnapshot(feed: ConversationFeed, snapshot: AgentConversation): void {
+function timelineItemId(item: ConversationItem): number | string {
+  switch (item.kind) {
+    case "message": return item.message.id;
+    case "tool": return item.tool.id;
+    case "approval": return item.approval.id;
+    case "credential_request": return item.credentialRequest.id;
+  }
+}
+
+function placeTimelineItem(
+  feed: ConversationFeed,
+  item: ConversationItem,
+  { outsidePage, pageBefore }: Pick<ItemPlacement, "outsidePage" | "pageBefore"> = {},
+): void {
+  switch (item.kind) {
+    case "message": {
+      const id = item.message.id;
+      feed.messages.set(id, item.message);
+      if (item.work) feed.work.set(id, item.work);
+      if (item.questions) feed.questionOutcomes.set(id, item.questions);
+      reconcileCardSubmission(feed, item.message);
+      break;
+    }
+    case "tool":
+      feed.tools.set(item.tool.id, item.tool);
+      break;
+    case "approval":
+      feed.approvals.set(item.approval.id, item.approval);
+      break;
+    case "credential_request":
+      upsertCredentialRequest(feed.credentialRequests, item.credentialRequest);
+      break;
+  }
+  const id = timelineItemId(item);
+  const page = pageBefore ?? feed.placements.get(id)?.pageBefore;
+  feed.placements.set(id, {
+    position: BigInt(item.position),
+    ...(outsidePage && { outsidePage }), ...(page !== undefined && { pageBefore: page }),
+  });
+}
+
+export function reconcileConversationSnapshot(
+  feed: ConversationFeed, snapshot: ConversationSnapshot, cache?: CachedConversationTimeline,
+): void {
+  feed.timelineRequest?.controller.abort();
+  void cache?.saveSnapshot(snapshot);
+  delete feed.timelineRequest;
+  delete feed.timelineError;
+  const oldest = snapshot.items[0]?.position;
+  if (snapshot.hasEarlier && oldest !== undefined) feed.before = oldest;
+  else delete feed.before;
+  feed.messages.clear();
+  feed.placements.clear();
+  feed.questionOutcomes.clear();
+  feed.work.clear();
+  feed.tools.clear();
+  feed.approvals.clear();
+  feed.provisional = new Map(snapshot.provisional.map(({ turnId, text }) => [turnId, text]));
+  feed.settledTurns.clear();
+  feed.error = "";
+
   feed.bot = snapshot.bot;
-  for (const message of snapshot.messages) {
-    feed.messages.set(message.id, message);
-    reconcileCardSubmission(feed, message);
+  feed.cursor = snapshot.cursor;
+  for (const work of snapshot.work) feed.work.set(work.messageId, work);
+  for (const item of snapshot.items) placeTimelineItem(feed, item);
+  for (const item of snapshot.unsettled) placeTimelineItem(feed, item, { outsidePage: true });
+}
+
+export async function loadEarlierTimelinePage(
+  feed: ConversationFeed, fetchPage: FetchTimelinePage, cache?: CachedConversationTimeline,
+): Promise<void> {
+  const before = feed.before;
+  if (before === undefined || feed.timelineRequest) return;
+  const request: TimelineRequest = { controller: new AbortController(), items: new Map() };
+  feed.timelineRequest = request;
+  delete feed.timelineError;
+  notifyConversationFeed(feed);
+  try {
+    const cached = cache ? await cache.readBefore(before, timelinePageSize) : undefined;
+    if (request.controller.signal.aborted) return;
+    const page = cached ?? await fetchPage(before, timelinePageSize, request.controller.signal);
+    if (request.controller.signal.aborted) return;
+    // Keep item updates delivered while the older page was in flight.
+    const items = page.items.map(item => request.items.get(item.position) ?? item);
+    if (!cached) void cache?.savePage(before, { ...page, items });
+    for (const item of items) placeTimelineItem(feed, item, { pageBefore: before });
+    if (page.hasEarlier && items[0]) feed.before = items[0].position;
+    else delete feed.before;
+  } catch {
+    if (!request.controller.signal.aborted) feed.timelineError = "Could not load older Conversation items.";
+  } finally {
+    if (feed.timelineRequest === request) {
+      delete feed.timelineRequest;
+      notifyConversationFeed(feed);
+    }
   }
 }
 
@@ -215,50 +305,69 @@ export function selectOrderedMessages(feed: ConversationFeed): AgentMessage[] {
   return [...feed.messages.values()].sort((a, b) => a.id - b.id);
 }
 
-export function selectConversationTimeline(feed: ConversationFeed): ConversationTimelinePart[] {
-  const records = [...feed.tools.values()];
-  const tools = records.filter(({ tool }, index) => tool.retry || tool.status === "running" || index >= records.length - 5);
-  const timeline: ConversationTimelinePart[] = [];
-  const pendingQuestions: ConversationQuestion[] = [];
-  let toolIndex = 0;
+export function selectConversationTimeline(feed: ConversationFeed, area: "page" | "pending" = "page"): ConversationTimelinePart[] {
+  if (!feed.placements.size) return [];
+  const entries: { placement: ItemPlacement; part: ConversationTimelinePart }[] = [];
+  function add(key: string | number, part: ConversationTimelinePart, pending: boolean) {
+    const placement = feed.placements.get(key);
+    if (!placement) return;
+    if (area === "page" ? !placement.outsidePage : placement.outsidePage && pending) {
+      entries.push({ placement, part });
+    }
+  }
 
-  // Message IDs and Conversation event IDs are separate sequences. Snapshots can
-  // supply messages before replay supplies their corresponding event positions.
-  for (const message of selectOrderedMessages(feed)) {
-    const position = feed.messagePositions.get(message.id);
-    const precedingTools: ToolProgress[] = [];
-    let nextTool = tools[toolIndex];
-    while (position !== undefined && nextTool && nextTool.position < position) {
-      precedingTools.push(nextTool.tool);
-      nextTool = tools[++toolIndex];
+  const messages = selectOrderedMessages(feed);
+  const nextUser = messages.filter(message => message.role === "user");
+  let userIndex = 0;
+  for (const message of messages) {
+    const work = feed.work.get(message.id);
+    const pendingWork = work !== undefined && work.status !== "completed" && work.status !== "failed";
+    if (message.cardResponse) {
+      if (work && work.status !== "running" && work.status !== "completed") add(message.id, { kind: "response-work", work }, pendingWork);
+      continue;
     }
-    if (precedingTools.length) timeline.push({ kind: "tools", tools: precedingTools });
-    if (message.role === "user") {
-      const response = message.cardResponse;
-      for (const question of pendingQuestions) {
-        question.outcome = response?.card.messageId === question.messageId && response.card.cardId === question.card.id
-          ? response : "skipped";
-      }
-      pendingQuestions.length = 0;
-      if (response) {
-        const work = feed.work.get(message.id);
-        if (work && work.status !== "running" && work.status !== "completed") timeline.push({ kind: "response-work", work });
-        continue;
-      }
-    }
+    while (nextUser[userIndex] && nextUser[userIndex]!.id <= message.id) userIndex++;
+    const following = nextUser[userIndex];
+    const saved = feed.questionOutcomes.get(message.id);
     const questions = message.cards?.filter(card => card.kind === "question")
-      .map((card): ConversationQuestion => ({ card, messageId: message.id, outcome: "pending" }));
-    if (questions?.length) {
-      pendingQuestions.push(...questions);
-      timeline.push({ kind: "message", message, questions });
-    } else {
-      timeline.push({ kind: "message", message });
-    }
+      .map((card): ConversationQuestion => {
+        let outcome = saved?.find(question => question.cardId === card.id)?.outcome ?? "pending";
+        if (outcome === "pending" && following) {
+          const response = following.cardResponse;
+          outcome = response?.card.messageId === message.id && response.card.cardId === card.id ? response : "skipped";
+        }
+        return { card, messageId: message.id, outcome };
+      });
+    add(message.id, questions?.length ? { kind: "message", message, questions } : { kind: "message", message },
+      pendingWork || Boolean(questions?.some(question => question.outcome === "pending")));
   }
-  if (toolIndex < tools.length) {
-    timeline.push({ kind: "tools", tools: tools.slice(toolIndex).map(({ tool }) => tool) });
+  for (const approval of feed.approvals.values()) {
+    add(approval.id, { kind: "approval", approval }, approval.status === "pending");
   }
-  return timeline;
+  for (const request of feed.credentialRequests.values()) {
+    add(request.id, { kind: "credential_request", request }, request.status === "pending");
+  }
+  const retried = new Set([...feed.tools.values()].map(tool => tool.retryOf));
+  for (const tool of feed.tools.values()) {
+    const visible = { ...tool };
+    if (retried.has(tool.id)) delete visible.retry;
+    add(tool.id, { kind: "tools", tools: [visible] }, tool.status === "running");
+  }
+
+  entries.sort(({ placement: a }, { placement: b }) =>
+    a.position < b.position ? -1 : a.position > b.position ? 1 : 0,
+  );
+  const parts: ConversationTimelinePart[] = [];
+  let previousPage: string | undefined;
+  for (const { placement, part } of entries) {
+    const previous = parts.at(-1);
+    // Keep the first tool group on the current page mounted when older rows are prepended.
+    if (part.kind === "tools" && previous?.kind === "tools" && placement.pageBefore === previousPage) {
+      previous.tools.push(...part.tools);
+    } else parts.push(part);
+    previousPage = placement.pageBefore;
+  }
+  return parts;
 }
 
 export async function submitCardResponse(
@@ -326,7 +435,9 @@ export function appendDraftAttachments(
 
 function createDaemonConversationTransport(): ConversationTransport {
   return {
+    verifyConnection: signal => probeDaemonProtocol(getShell().service.baseUrl(), { signal }),
     conversation: (botId, signal) => agentDaemon.conversation(botId, signal),
+    timelinePage: agentDaemon.timelinePage,
     follow: followConversation,
     send: (botId, text, selected) => agentDaemon.send(botId, text, selected),
     retry: (botId, messageId) => agentDaemon.retry(botId, messageId),
@@ -342,12 +453,18 @@ export function useConversationSession(
   {
     onMissing,
     onScheduledTasksChanged,
+    onBotChanged,
     transport,
+    cache,
+    target,
     reconnectDelayMs = 1000,
   }: {
     onMissing: (botId: string) => void;
     onScheduledTasksChanged?: (botId: string) => void;
+    onBotChanged?: ((bot: AgentBot) => void) | undefined;
     transport?: ConversationTransport;
+    cache?: CachedConversationTimeline | undefined;
+    target?: { messageId: string } | undefined;
     reconnectDelayMs?: number;
   },
 ) {
@@ -367,49 +484,38 @@ export function useConversationSession(
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    let refreshing = false;
-    let refreshAgain = false;
-
-    async function refresh() {
-      refreshAgain = true;
-      if (refreshing) return;
-      refreshing = true;
-      try {
-        while (refreshAgain && !signal.aborted) {
-          refreshAgain = false;
-          const result = await activeTransport.conversation(botId, signal);
-          if (signal.aborted) break;
-          reconcileConversationSnapshot(feed, result);
-          notify();
-        }
-      } catch (error) {
-        if (!signal.aborted && error instanceof DaemonError && error.status === 404) {
-          onMissing(botId);
-        }
-      } finally {
-        refreshing = false;
-      }
-    }
 
     async function connect() {
       while (!signal.aborted) {
         try {
+          await activeTransport.verifyConnection?.(signal);
+          if (signal.aborted) return;
+          const result = await activeTransport.conversation(botId, signal);
+          if (signal.aborted) return;
+          reconcileConversationSnapshot(feed, result, cache);
+          onBotChanged?.(result.bot);
+          notify();
+          let latest = result.items.at(-1)?.position ?? "0";
+          const recordItem = cache && ((item: ConversationItem) => {
+            void cache.saveLive(latest, item);
+            if (BigInt(item.position) > BigInt(latest)) latest = item.position;
+          });
           await activeTransport.follow(
             botId,
-            feed.cursor,
+            result.cursor,
             signal,
             () => {
               if (signal.aborted) return;
               setConnection("connected");
               onScheduledTasksChanged?.(botId);
-              void refresh();
             },
             frame => {
               if (signal.aborted) return;
               if (frame.event === "scheduled_tasks") onScheduledTasksChanged?.(botId);
-              const effect = applyConversationFrame(feed, frame);
-              if (effect.needsRefresh) void refresh();
-              if (effect.changed) notify();
+              if (applyConversationFrame(feed, frame, recordItem)) {
+                if (frame.event === "bot" && feed.bot) onBotChanged?.(feed.bot);
+                notify();
+              }
             },
           );
         } catch (error) {
@@ -431,10 +537,29 @@ export function useConversationSession(
       }
     }
 
-    void refresh();
     void connect();
-    return () => controller.abort();
-  }, [activeTransport, botId, feed, notify, onMissing, onScheduledTasksChanged, reconnectDelayMs]);
+    return () => {
+      controller.abort();
+      feed.timelineRequest?.controller.abort();
+    };
+  }, [activeTransport, botId, cache, feed, notify, onBotChanged, onMissing, onScheduledTasksChanged, reconnectDelayMs]);
+
+  const loadEarlier = useCallback(() => {
+    if (connection !== "connected") return;
+    void loadEarlierTimelinePage(feed, (before, limit, signal) => activeTransport.timelinePage(botId, before, limit, signal), cache);
+  }, [activeTransport, botId, cache, connection, feed]);
+
+  const timeline = selectConversationTimeline(feed);
+  const pending = selectConversationTimeline(feed, "pending");
+  const targetPart = target && [...timeline, ...pending].find(part => {
+    if (part.kind === "tools") return part.tools.some(tool => `tool-${tool.id}` === target.messageId);
+    return part.kind === "credential_request" && `credential-request-${part.request.id}` === target.messageId;
+  });
+  const targetAnchor = targetPart?.kind === "tools" ? `tools-${targetPart.tools[0]?.id}` : targetPart && target.messageId;
+  const { before, timelineError, timelineRequest } = feed;
+  useEffect(() => {
+    if (target && !targetAnchor && before !== undefined && !timelineRequest && !timelineError) loadEarlier();
+  }, [before, loadEarlier, target, targetAnchor, timelineError, timelineRequest]);
 
   const composerDisabled = connection !== "connected" || feed.submitting;
 
@@ -468,13 +593,12 @@ export function useConversationSession(
       await activeTransport.send(botId, text, selectedAttachments);
       feed.attachments = [];
     } catch (error) {
-      if (error instanceof DaemonError || error instanceof AttachmentSelectionError) {
-        if (!feed.draft) feed.draft = text;
-        feed.failure = error.message;
-      } else {
+      if (error instanceof MessageSendUnconfirmed) {
         feed.attachments = [];
-        feed.failure = "Could not confirm submission. Check the Conversation before sending it again.";
+      } else if (!feed.draft) {
+        feed.draft = text;
       }
+      feed.failure = error instanceof Error ? error.message : "Could not send the message.";
     } finally {
       feed.submitting = false;
       notify();
@@ -527,11 +651,15 @@ export function useConversationSession(
 
   return {
     bot: feed.bot,
-    timeline: selectConversationTimeline(feed),
+    timeline,
+    targetAnchor,
+    loadingEarlier: Boolean(timelineRequest),
+    loadEarlier,
     work: feed.work,
-    delta: feed.delta,
-    approvals: [...feed.approvals.values()],
-    credentialRequests: [...feed.credentialRequests.values()],
+    provisional: feed.provisional,
+    pending,
+    waitingForUser: [...feed.approvals.values()].some(approval => approval.status === "pending") ||
+      [...feed.credentialRequests.values()].some(request => request.status === "pending" && feed.placements.has(request.id)),
     connection,
     submitting: feed.submitting,
     cardSubmission: feed.cardSubmission,
@@ -539,7 +667,7 @@ export function useConversationSession(
     composerDisabled,
     draft: feed.draft,
     attachments: feed.attachments,
-    error: feed.failure || feed.error,
+    error: feed.failure || feed.error || feed.timelineError,
     setDraft,
     attach,
     removeAttachment,

@@ -13,8 +13,8 @@ use super::scheduled_tasks::{
     prechecks::{self, PrecheckInput},
 };
 use super::{
-    History, Reply, ReplyOrigin, RestoredConversation, Store, events, notifications,
-    restore_conversation, settle_reply,
+    History, Reply, ReplyOrigin, RestoredConversation, Store, notifications, restore_conversation,
+    settle_reply, timeline,
 };
 use crate::agent::conversation::UserMessageSource;
 use crate::agent::execution_permissions::{ExecutionScope, PermissionMode};
@@ -164,25 +164,39 @@ pub(crate) enum ToolConfirmation {
 }
 
 pub(super) fn initialize(db: &Connection) -> Result<()> {
+    if timeline::table_exists(db, "running_tools")? {
+        db.execute_batch("ALTER TABLE tool_retry_inputs RENAME TO legacy_tool_retry_inputs")?;
+    }
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS running_tools (
-            id BLOB PRIMARY KEY NOT NULL,
-            bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-            event_id INTEGER NOT NULL REFERENCES conversation_events(id) ON DELETE CASCADE
-         );
-         CREATE TABLE IF NOT EXISTS tool_retry_inputs (
-            id BLOB PRIMARY KEY NOT NULL,
-            bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-            input TEXT NOT NULL,
-            offer_event_id INTEGER REFERENCES conversation_events(id) ON DELETE CASCADE
+        "CREATE TABLE IF NOT EXISTS tool_retry_inputs (
+             position INTEGER PRIMARY KEY REFERENCES conversation_timeline(position) ON DELETE CASCADE,
+             input TEXT NOT NULL
          );",
     )?;
+    if timeline::table_exists(db, "legacy_tool_retry_inputs")? {
+        let mut select = db.prepare("SELECT id, bot_id, input FROM legacy_tool_retry_inputs")?;
+        let mut rows = select.query([])?;
+        while let Some(row) = rows.next()? {
+            let id = Uuid::from_bytes(row.get(0)?).to_string();
+            let bot: [u8; 16] = row.get(1)?;
+            let input: String = row.get(2)?;
+            db.execute(
+                "INSERT INTO tool_retry_inputs (position, input)
+                 SELECT position, ?3 FROM conversation_timeline
+                 WHERE bot_id = ?1 AND kind = 'tool' AND item_id = ?2
+                   AND (settled = 0 OR json_type(data, '$.retry') = 'object')",
+                params![bot, id, input],
+            )?;
+        }
+        drop(rows);
+        drop(select);
+        db.execute_batch("DROP TABLE legacy_tool_retry_inputs; DROP TABLE running_tools;")?;
+    }
     let interrupted = db
         .prepare(
-            "SELECT r.bot_id, e.data, retry.input
-             FROM running_tools AS r JOIN conversation_events AS e ON r.event_id = e.id
-             LEFT JOIN tool_retry_inputs AS retry ON retry.id = r.id
-             ORDER BY r.event_id",
+            "SELECT t.bot_id, t.data, retry.input
+             FROM conversation_timeline t LEFT JOIN tool_retry_inputs retry USING (position)
+             WHERE t.kind = 'tool' AND t.settled = 0 ORDER BY t.position",
         )?
         .query_map([], |row| {
             Ok((
@@ -224,7 +238,6 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
         }
         append_outcome(db, bot, &event)?;
     }
-    db.execute("DELETE FROM running_tools", [])?;
     Ok(())
 }
 
@@ -234,35 +247,34 @@ pub(super) fn append_running(
     event: &ToolProgress,
     input: Option<&RetryInput>,
 ) -> Result<()> {
-    let saved = events::append(tx, bot, "tool", serde_json::to_string(event)?)?;
-    tx.execute(
-        "INSERT INTO running_tools (id, bot_id, event_id) VALUES (?1, ?2, ?3)",
-        params![event.id.as_bytes(), bot.as_bytes(), saved.id],
-    )?;
+    let position = append_progress(tx, bot, event)?;
     if let Some(input) = input {
-        tx.execute(
-            "INSERT INTO tool_retry_inputs (id, bot_id, input) VALUES (?1, ?2, ?3)",
-            params![
-                event.id.as_bytes(),
-                bot.as_bytes(),
-                serde_json::to_string(input)?
-            ],
-        )?;
+        save_input(tx, position, input)?;
     }
     Ok(())
 }
 
+pub(super) fn append_progress(db: &Connection, bot: Uuid, event: &ToolProgress) -> Result<i64> {
+    let position = timeline::save_tool(db, bot, event)?;
+    timeline::publish_item(db, bot, position, true)?;
+    Ok(position)
+}
+
+fn save_input(db: &Connection, position: i64, input: &RetryInput) -> Result<()> {
+    db.execute(
+        "INSERT INTO tool_retry_inputs (position, input) VALUES (?1, ?2)
+         ON CONFLICT(position) DO UPDATE SET input = excluded.input",
+        params![position, serde_json::to_string(input)?],
+    )?;
+    Ok(())
+}
+
 fn append_outcome(db: &Connection, bot: Uuid, event: &ToolProgress) -> Result<()> {
-    let saved = events::append(db, bot, "tool", serde_json::to_string(event)?)?;
-    if event.retry.is_some() {
+    let position = append_progress(db, bot, event)?;
+    if event.retry.is_none() {
         db.execute(
-            "UPDATE tool_retry_inputs SET offer_event_id = ?2 WHERE id = ?1",
-            params![event.id.as_bytes(), saved.id],
-        )?;
-    } else {
-        db.execute(
-            "DELETE FROM tool_retry_inputs WHERE id = ?1",
-            [event.id.as_bytes()],
+            "DELETE FROM tool_retry_inputs WHERE position = ?1",
+            [position],
         )?;
     }
     Ok(())
@@ -286,16 +298,8 @@ pub(super) fn offer_subagent(
         credential_recovery: false,
     };
     failure.apply(&mut event);
-    let saved = events::append(tx, bot, "tool", serde_json::to_string(&event)?)?;
-    tx.execute(
-        "INSERT INTO tool_retry_inputs (id, bot_id, input, offer_event_id) VALUES (?1, ?2, ?3, ?4)",
-        params![
-            event.id.as_bytes(),
-            bot.as_bytes(),
-            serde_json::to_string(&RetryInput::Subagent(failure.input))?,
-            saved.id
-        ],
-    )?;
+    let position = append_progress(tx, bot, &event)?;
+    save_input(tx, position, &RetryInput::Subagent(failure.input))?;
     Ok(event.id)
 }
 
@@ -306,34 +310,58 @@ pub(super) fn offer_precheck(
     input: PrecheckInput,
     reason: &str,
 ) -> Result<()> {
-    let mut event = take_precheck_attempt(tx, bot, run)?.unwrap_or_else(|| ToolProgress {
-        id: run,
-        name: format!("Precheck for {}", input.task.name),
-        status: ToolStatus::Failed,
-        device: None,
-        reason: None,
-        retry: None,
-        retry_of: None,
-        subagent: false,
-        credential_recovery: false,
-    });
+    let mut event = running_attempt(tx, bot, run)?
+        .map(|(_, event)| event)
+        .unwrap_or_else(|| ToolProgress {
+            id: run,
+            name: format!("Precheck for {}", input.task.name),
+            status: ToolStatus::Failed,
+            device: None,
+            reason: None,
+            retry: None,
+            retry_of: None,
+            subagent: false,
+            credential_recovery: false,
+        });
     event.status = ToolStatus::Failed;
     event.reason = Some(reason.to_owned());
     event.retry = Some(ToolOffer {
         desktop: false,
         outcome_unknown: false,
     });
-    let saved = events::append(tx, bot, "tool", serde_json::to_string(&event)?)?;
-    tx.execute(
-        "INSERT INTO tool_retry_inputs (id, bot_id, input, offer_event_id) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(id) DO UPDATE SET offer_event_id = excluded.offer_event_id",
-        params![
-            run.as_bytes(),
-            bot.as_bytes(),
-            serde_json::to_string(&RetryInput::Precheck(input))?,
-            saved.id
-        ],
+    let position = append_progress(tx, bot, &event)?;
+    save_input(tx, position, &RetryInput::Precheck(input))
+}
+
+pub(super) fn rerun_precheck_attempt(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    interrupted: Uuid,
+    run: Uuid,
+    task_name: &str,
+) -> Result<()> {
+    let consumed = tx.execute(
+        "DELETE FROM tool_retry_inputs WHERE position = (
+             SELECT position FROM conversation_timeline
+             WHERE bot_id = ?1 AND kind = 'tool' AND item_id = ?2 AND settled = 1
+         )",
+        params![bot.as_bytes(), interrupted.to_string()],
     )?;
+    if consumed != 0 {
+        let event = ToolProgress {
+            id: run,
+            name: format!("Precheck for {task_name}"),
+            status: ToolStatus::Running,
+            device: None,
+            reason: None,
+            retry: None,
+            retry_of: Some(interrupted),
+            subagent: false,
+            credential_recovery: false,
+        };
+        // A second restart stops the automatic rerun without restoring a Retry offer.
+        append_running(tx, bot, &event, None)?;
+    }
     Ok(())
 }
 
@@ -343,25 +371,29 @@ pub(super) fn finish_precheck_attempt(
     run: Uuid,
     status: ToolStatus,
 ) -> Result<()> {
-    if let Some(mut event) = take_precheck_attempt(db, bot, run)? {
+    if let Some((_, mut event)) = running_attempt(db, bot, run)? {
         event.status = status;
         append_outcome(db, bot, &event)?;
     }
     Ok(())
 }
 
-fn take_precheck_attempt(db: &Connection, bot: Uuid, run: Uuid) -> Result<Option<ToolProgress>> {
-    let data: Option<String> = db
-        .query_row(
-            "SELECT e.data FROM running_tools r JOIN conversation_events e ON r.event_id = e.id
-         WHERE r.id = ?1 AND r.bot_id = ?2",
-            params![run.as_bytes(), bot.as_bytes()],
-            |row| row.get(0),
-        )
+pub(super) fn running_attempt(
+    db: &Connection,
+    bot: Uuid,
+    call: Uuid,
+) -> Result<Option<(i64, ToolProgress)>> {
+    let row: Option<(i64, String)> = db
+        .prepare_cached(
+            "SELECT position, data FROM conversation_timeline
+         WHERE bot_id = ?1 AND kind = 'tool' AND item_id = ?2 AND settled = 0",
+        )?
+        .query_row(params![bot.as_bytes(), call.to_string()], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
         .optional()?;
-    let Some(data) = data else { return Ok(None) };
-    db.execute("DELETE FROM running_tools WHERE id = ?1", [run.as_bytes()])?;
-    Ok(Some(serde_json::from_str(&data)?))
+    row.map(|(position, data)| Ok((position, serde_json::from_str(&data)?)))
+        .transpose()
 }
 
 pub(super) fn has_interrupted_desktop_tool(
@@ -371,8 +403,8 @@ pub(super) fn has_interrupted_desktop_tool(
 ) -> Result<bool> {
     let mut query = db.prepare_cached(
         "SELECT retry.input FROM tool_retry_inputs AS retry
-         JOIN conversation_events AS e ON e.id = retry.offer_event_id
-         WHERE retry.bot_id = ?1 AND json_extract(e.data, '$.status') = 'interrupted'
+         JOIN conversation_timeline t USING (position)
+         WHERE t.bot_id = ?1 AND json_extract(t.data, '$.status') = 'interrupted'
            AND json_type(retry.input, '$.destination.Desktop') IS NOT NULL",
     )?;
     let mut rows = query.query([bot.as_bytes()])?;
@@ -396,20 +428,22 @@ impl Store {
         device: Uuid,
         function: &ToolFunction,
     ) -> Result<bool> {
-        let db = self.0.lock().expect("SQLite connection lock poisoned");
-        has_interrupted_desktop_tool(&db.connection, source.bot, |input, original| {
-            device == original
-                && (input.source == Some(source.message_id)
-                    || (input.function.name == function.name
-                        && input
-                            .function
-                            .arguments
-                            .iter()
-                            .filter(|(key, _)| key.as_str() != "device")
-                            .eq(function
+        crate::logging::agent_wait("desktop_retry_required", || {
+            let db = self.0.lock().expect("SQLite connection lock poisoned");
+            has_interrupted_desktop_tool(&db.connection, source.bot, |input, original| {
+                device == original
+                    && (input.source == Some(source.message_id)
+                        || (input.function.name == function.name
+                            && input
+                                .function
                                 .arguments
                                 .iter()
-                                .filter(|(key, _)| key.as_str() != "device"))))
+                                .filter(|(key, _)| key.as_str() != "device")
+                                .eq(function
+                                    .arguments
+                                    .iter()
+                                    .filter(|(key, _)| key.as_str() != "device"))))
+            })
         })
     }
 
@@ -426,13 +460,9 @@ impl Store {
             .run(move |db| {
                 let tx = db.connection.transaction()?;
                 let message = if let Some(mut event) = attempt {
-                    let removed = tx.execute(
-                        "DELETE FROM running_tools WHERE id = ?1 AND bot_id = ?2",
-                        params![event.id.as_bytes(), bot.as_bytes()],
-                    )?;
-                    if removed == 0 {
+                    let Some((position, _)) = running_attempt(&tx, bot, event.id)? else {
                         return Ok(None);
-                    }
+                    };
                     let origin = match &failure {
                         Some(failure) if failure.credential_recovery => {
                             ReplyOrigin::CredentialFailure(event.id)
@@ -442,13 +472,7 @@ impl Store {
                     };
                     if let Some(failure) = failure {
                         failure.apply(&mut event);
-                        tx.execute(
-                            "UPDATE tool_retry_inputs SET input = ?2 WHERE id = ?1",
-                            params![
-                                event.id.as_bytes(),
-                                serde_json::to_string(&RetryInput::Subagent(failure.input))?
-                            ],
-                        )?;
+                        save_input(&tx, position, &RetryInput::Subagent(failure.input))?;
                     } else if matches!(event.status, ToolStatus::Running) {
                         event.status = ToolStatus::Completed;
                     }
@@ -532,11 +556,7 @@ impl Store {
                     }
                     append_running(&tx, bot, &event, input.map(RetryInput::Tool).as_ref())?;
                 } else {
-                    let removed = tx.execute(
-                        "DELETE FROM running_tools WHERE id = ?1 AND bot_id = ?2",
-                        params![event.id.as_bytes(), bot.as_bytes()],
-                    )?;
-                    if removed == 0 {
+                    if running_attempt(&tx, bot, event.id)?.is_none() {
                         return Ok(false);
                     }
                     append_outcome(&tx, bot, &event)?;
@@ -576,13 +596,14 @@ impl Store {
                 {
                     return Ok(ToolConfirmation::Unavailable);
                 }
-                let Some((input, offer)) = tx
+                let Some((position, input, offer)) = tx
                     .query_row(
-                        "SELECT retry.input, e.data FROM tool_retry_inputs AS retry
-                 JOIN conversation_events AS e ON e.id = retry.offer_event_id
-                 WHERE retry.id = ?1 AND retry.bot_id = ?2",
-                        params![call.as_bytes(), bot.as_bytes()],
-                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                        "SELECT position, retry.input, t.data FROM tool_retry_inputs retry
+                         JOIN conversation_timeline t USING (position)
+                         WHERE t.bot_id = ?1 AND t.item_id = ?2 AND t.settled = 1
+                             AND json_type(t.data, '$.retry') = 'object'",
+                        params![bot.as_bytes(), call.to_string()],
+                        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
                     )
                     .optional()?
                 else {
@@ -617,7 +638,7 @@ impl Store {
                 } else {
                     None
                 };
-                let mut offer: ToolProgress = serde_json::from_str(&offer)?;
+                let offer: ToolProgress = serde_json::from_str(&offer)?;
                 let event = ToolProgress {
                     id: Uuid::new_v4(),
                     name: offer.name.clone(),
@@ -629,8 +650,7 @@ impl Store {
                     subagent: offer.subagent,
                     credential_recovery: offer.credential_recovery,
                 };
-                offer.retry = None;
-                append_outcome(&tx, bot, &offer)?;
+                tx.execute("DELETE FROM tool_retry_inputs WHERE position = ?1", [position])?;
                 // The confirmation and new attempt commit together. An exit before dispatch
                 // reports interruption on startup without replaying the attempt.
                 append_running(&tx, bot, &event, Some(&input))?;

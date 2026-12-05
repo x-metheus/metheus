@@ -1,0 +1,204 @@
+use std::time::Duration;
+
+use rig_core::message::{CallId, ToolCall, ToolFunction, ToolName};
+use serde_json::json;
+use tokio::runtime::Handle;
+use tokio::time::timeout;
+
+use super::*;
+use crate::api::ConversationStartup;
+use crate::desktop_tools::Desktops;
+use crate::file_changes::test_support::pause_validation;
+use crate::recall::Recall;
+use crate::store::{MessageInput, Store, scheduled_tasks::Arguments};
+
+#[tokio::test]
+async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
+    let database = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(database.path()).unwrap();
+    let bot = store.create_bot("Silent Bot".into()).await.unwrap().id;
+    let (turns, pending) = mpsc::unbounded_channel();
+    let (writer, commands) = mpsc::unbounded_channel();
+    let mut app = App::new();
+    add(&mut app, pending, writer);
+
+    let world = app.world_mut();
+    let root = world
+        .spawn((
+            BotAgent(bot),
+            Conversation::default(),
+            LiveSources::default(),
+        ))
+        .id();
+    let mut turn = world.spawn(TurnOf(root));
+    let mut reply = turn.get_mut::<ReplyTurn>().unwrap();
+    let turn_id = reply.id;
+    reply.streamed = true;
+    store.publish_fragment(
+        bot,
+        ReplyFragment {
+            turn_id,
+            text: "Partial reply".into(),
+        },
+    );
+    turn.insert(Settled);
+    finish_turns(world);
+    drop(app);
+
+    let runtime = Handle::current();
+    timeout(
+        Duration::from_secs(5),
+        crate::api::run_conversations(
+            store.clone(),
+            turns,
+            Wake::default(),
+            commands,
+            Recall::start(&runtime, None, store.clone()),
+            Desktops::new(store.clone()),
+            ConversationStartup::default(),
+        ),
+    )
+    .await
+    .unwrap();
+
+    let events = store.events_after(bot, 0).await.unwrap();
+    assert!(store.live_events_after(0).await.unwrap().is_empty());
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].name, "settled");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&events[0].data).unwrap(),
+        json!({"turnId": turn_id})
+    );
+    let snapshot = store.conversation_snapshot(bot).await.unwrap().unwrap();
+    assert_eq!(
+        serde_json::to_value(snapshot).unwrap()["provisional"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn another_bot_can_send_a_message_during_file_trigger_validation() {
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = directory.path().canonicalize().unwrap();
+    let database = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(database.path()).unwrap();
+    let first = store.create_bot("File watcher".into()).await.unwrap().id;
+    let second = store.create_bot("Other Bot".into()).await.unwrap().id;
+    let settings = serde_json::from_value(json!({
+        "provider": "openai", "model": "gpt-4o", "apiKey": "test-provider-key"
+    }))
+    .unwrap();
+    assert!(matches!(
+        store
+            .update_settings(settings, Default::default())
+            .await
+            .unwrap(),
+        crate::settings::Update::Saved(_)
+    ));
+    let (turns, mut dispatched) = mpsc::unbounded_channel();
+    let (writer, commands) = mpsc::unbounded_channel();
+    let runtime = Handle::current();
+    let mut app = crate::agent::headless_app(
+        mpsc::unbounded_channel().1,
+        writer.clone(),
+        runtime.clone(),
+        &workspace,
+        &store,
+    );
+    app.insert_resource(WorkspaceRoot(workspace.clone()));
+    let writer_task = tokio::spawn(crate::api::run_conversations(
+        store.clone(),
+        turns,
+        app.world().resource::<Wake>().clone(),
+        commands,
+        Recall::start(&runtime, None, store.clone()),
+        Desktops::new(store),
+        ConversationStartup {
+            workspace: Some(workspace.clone()),
+            ..Default::default()
+        },
+    ));
+    let send_message = |bot, text: &str| {
+        let (accepted, admission) = oneshot::channel();
+        writer
+            .send(ConversationCommand::Message {
+                bot,
+                input: MessageInput::Text {
+                    request_id: None,
+                    text: text.into(),
+                    submissions: Vec::new(),
+                },
+                desktop: None,
+                stream: None,
+                accepted,
+            })
+            .unwrap();
+        admission
+    };
+    let request = "Watch release.txt and report changes.";
+    let deadline = Duration::from_secs(5);
+    assert!(matches!(
+        timeout(deadline, send_message(first, request)).await,
+        Ok(Ok(Ok(_)))
+    ));
+    let Ok(Some(AgentCommand::Message(message))) = timeout(deadline, dispatched.recv()).await
+    else {
+        panic!("the first Bot should receive its message");
+    };
+
+    let (entered, resume) = pause_validation(workspace);
+    let world = app.world_mut();
+    let tool = world
+        .query::<(Entity, &ToolDef)>()
+        .iter(world)
+        .find(|(_, def)| def.0.name.as_str() == "scheduled_tasks")
+        .unwrap()
+        .0;
+    let mut history = Conversation::default();
+    let entry = history.push(Message::user(request));
+    let agent = world.spawn((BotAgent(first), history)).id();
+    let call = world
+        .spawn((
+            Decision::default(),
+            ModelUserInput {
+                entry,
+                authored: true,
+            },
+            UserMessageSource {
+                bot: first,
+                message_id: message.message_id,
+            },
+        ))
+        .id();
+    let arguments = json!({
+        "action": "create", "name": "Release file", "instructions": "Report changes.",
+        "trigger": { "kind": "file_change", "path": "release.txt" }, "evidence": request
+    });
+    world.trigger(ToolCalled {
+        entity: tool,
+        call,
+        agent,
+        agent_id: AgentId(first.to_string()),
+        effect: EffectId::from_raw(1),
+        parent: None,
+        args: serde_json::from_value::<Arguments>(arguments.clone()).unwrap(),
+        tool_call: ToolCall::new(
+            CallId::from_wire("create-file-trigger"),
+            ToolFunction::new(ToolName::new("scheduled_tasks").unwrap(), arguments),
+        ),
+    });
+    timeout(deadline, entered).await.unwrap().unwrap();
+    let admission = timeout(Duration::from_secs(1), send_message(second, "Hello")).await;
+    resume.send(()).unwrap();
+    assert!(
+        matches!(admission, Ok(Ok(Ok(_)))),
+        "the other Bot's message should be admitted while validation is paused"
+    );
+    assert!(
+        matches!(dispatched.try_recv(), Ok(AgentCommand::Message(message)) if message.bot == second)
+    );
+    assert!(
+        matches!(timeout(deadline, dispatched.recv()).await, Ok(Some(AgentCommand::ArmScheduled { bot, .. })) if bot == first)
+    );
+    writer_task.abort();
+}

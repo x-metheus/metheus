@@ -164,7 +164,7 @@ impl Fixture {
             self.commands.take().unwrap(),
             self.recall.clone(),
             self.desktops.clone(),
-            None,
+            ConversationStartup::default(),
         ))
     }
 }
@@ -337,9 +337,10 @@ async fn cancelling_a_desktop_write_after_approval_keeps_the_unknown_outcome_off
         );
         let request = drive(&mut app, desktop.next("request")).await;
         let running = loop {
-            let event = activity.next("tool").await;
-            if event["retryOf"] == call.to_string() && event["status"] == "running" {
-                break event;
+            let mut item = activity.next("item").await;
+            let tool = &mut item["tool"];
+            if tool["retryOf"] == call.to_string() && tool["status"] == "running" {
+                break tool.take();
             }
         };
         let request_id = request["id"].as_str().unwrap();
@@ -364,7 +365,8 @@ async fn cancelling_a_desktop_write_after_approval_keeps_the_unknown_outcome_off
             .single(world)
             .unwrap();
         world.despawn(effect);
-        let outcome = drive(&mut app, activity.next("tool")).await;
+        let item = drive(&mut app, activity.next("item")).await;
+        let outcome = &item["tool"];
         assert_eq!(outcome["id"], running["id"]);
         assert_eq!(outcome["device"], "Mac mini");
         if approved {

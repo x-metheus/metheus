@@ -22,6 +22,7 @@ use super::scheduled_tasks::{self, FINDINGS_PROMPT, ScheduledRun, discard_report
 use super::tool_progress::owning_bot;
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
 use crate::desktop_tools::DESKTOP_SHELL;
+use crate::logging::agent_wait;
 use crate::store::scheduled_tasks::{INVALID_FINDINGS, Published, Report as ScheduledReport};
 use crate::store::{Reply, ReplyParts, SubagentFailure, SubagentInput, ToolProgress, ToolStatus};
 
@@ -559,7 +560,7 @@ impl Writer {
                 reply,
             })
             .map_err(|_| UNAVAILABLE)?;
-        result.recv().map_err(|_| UNAVAILABLE)?
+        agent_wait("finish_subagent", || result.recv()).map_err(|_| UNAVAILABLE)?
     }
 }
 

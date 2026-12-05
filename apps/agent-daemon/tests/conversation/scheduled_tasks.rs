@@ -1,6 +1,8 @@
 #[cfg(unix)]
 #[path = "backup_restore.rs"]
 mod backup_restore;
+#[path = "scheduled_tasks/webhooks.rs"]
+mod webhooks;
 
 use chrono::{DateTime, Datelike, Duration as Span, Utc};
 use reqwest::{Client, StatusCode};
@@ -92,6 +94,32 @@ fn occurrence(plan: &Value) -> i64 {
 async fn wait_for_occurrence(deadline: i64) {
     let wait = DateTime::from_timestamp_millis(deadline).unwrap() - Utc::now();
     sleep(wait.to_std().unwrap_or_default()).await;
+}
+
+fn run_brief(call: &ProviderCall) -> &str {
+    call.last_message()["content"]
+        .as_str()
+        .expect("the provider receives a text brief")
+}
+
+fn brief_data(call: &ProviderCall) -> Value {
+    let brief = run_brief(call);
+    let (_, data) = brief
+        .rsplit_once('\n')
+        .expect("the brief ends with JSON data");
+    serde_json::from_str(data).unwrap_or_else(|error| panic!("invalid brief data: {error}"))
+}
+
+fn assert_rerun_brief(call: &ProviderCall) {
+    let brief = run_brief(call);
+    assert!(
+        brief.contains("rerun after an Agent Daemon restart"),
+        "{brief}"
+    );
+    assert!(
+        brief.contains("partly completed external actions"),
+        "{brief}"
+    );
 }
 
 async fn scheduled_result(stream: &mut ReplyStream) -> Value {
@@ -256,7 +284,10 @@ async fn scheduled_task_discovery_offers_the_native_tool_in_anthropic_messages()
     continued
         .messages_reply("Scheduled Tasks are available.")
         .await;
-    assert_eq!(stream.expect("delta").await, "Scheduled Tasks are available.");
+    assert_eq!(
+        stream.expect("fragment").await["text"],
+        "Scheduled Tasks are available."
+    );
     assert_eq!(
         stream.expect("committed").await["text"],
         "Scheduled Tasks are available."
@@ -265,12 +296,16 @@ async fn scheduled_task_discovery_offers_the_native_tool_in_anthropic_messages()
 }
 
 #[tokio::test]
-async fn scheduled_task_discovery_can_configure_an_event_trigger_and_precheck() {
+async fn an_interrupted_precheck_action_reruns_with_the_original_finding() {
     let directory = tempfile::tempdir().unwrap();
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
     let client = http_client();
     let mut provider = Provider::start().await;
-    let (daemon, workspace) = super::host_tools::start_for_model(directory.path(), &provider, "gpt-4.1-mini").await;
-    std::fs::write(workspace.join("release.json"), r#"{"version":"2.0"}"#).unwrap();
+    let (daemon, workspace) = super::host_tools::start(directory.path(), &provider).await;
+    let release = workspace.join("release.json");
+    std::fs::write(&release, r#"{"version":"2.0"}"#).unwrap();
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let request =
@@ -299,9 +334,11 @@ async fn scheduled_task_discovery_can_configure_an_event_trigger_and_precheck() 
     chat_reply(call, &mut stream, "The release webhook is ready.").await;
 
     let task = plan["id"].as_str().unwrap();
-    let origin = &daemon.url;
     let setup: Value = client
-        .get(format!("{origin}/bots/{id}/scheduled-tasks/{task}/webhook"))
+        .get(format!(
+            "{}/bots/{id}/scheduled-tasks/{task}/webhook",
+            daemon.url
+        ))
         .bearer_auth(SETTINGS_TOKEN)
         .send()
         .await
@@ -311,21 +348,20 @@ async fn scheduled_task_discovery_can_configure_an_event_trigger_and_precheck() 
         .json()
         .await
         .unwrap();
-    let mut events = daemon.events(&client, id, 0).await;
     let path = setup["path"].as_str().unwrap();
-    let webhook = || {
+    let webhook = |daemon: &Daemon| {
         client
-            .post(format!("{origin}{path}"))
+            .post(format!("{}{path}", daemon.url))
             .bearer_auth(setup["token"].as_str().unwrap())
             .json(&json!({"release":"2.0"}))
             .send()
     };
-    let response = webhook().await.unwrap();
+    let response = webhook(&daemon).await.unwrap();
     assert_eq!(response.status(), StatusCode::ACCEPTED);
     let run = provider.next().await;
-    let brief = run.last_message()["content"].as_str().unwrap();
-    assert!(brief.contains(r#""current":"2.0""#));
-    assert!(brief.contains(r#""previous":"1.0""#));
+    let finding =
+        json!({"kind":"script", "paths":["release.json"], "previous":"1.0", "current":"2.0"});
+    assert_eq!(brief_data(&run), finding);
     assert!(tool_definition(&run, DISCOVER_TOOL).is_none());
     assert!(tool_definition(&run, TOOL).is_none());
     assert!(tool_definition(&run, "read").is_some());
@@ -339,8 +375,18 @@ async fn scheduled_task_discovery_can_configure_an_event_trigger_and_precheck() 
     let run = provider.next().await;
     assert!(super::host_tools::latest_result(&run).contains("Scheduled Task is read-only"));
     assert!(!workspace.join("forbidden.txt").exists());
+    daemon.stop().await;
+    drop(run);
+
+    // A new Precheck would see 3.0 or compare against the already recorded 2.0.
+    std::fs::write(&release, r#"{"version":"3.0"}"#).unwrap();
+    let daemon = Daemon::start(&db, &provider).await;
+    let rerun = provider.next().await;
+    assert_rerun_brief(&rerun);
+    assert_eq!(brief_data(&rerun), finding);
+    let mut events = daemon.events(&client, id, 0).await;
     reply(
-        run,
+        rerun,
         r#"{"findings":[{"key":"release:2.0","text":"Version 2.0 is out."}]}"#,
     )
     .await;
@@ -349,9 +395,16 @@ async fn scheduled_task_discovery_can_configure_an_event_trigger_and_precheck() 
         "Scheduled task **Releases**\n\nVersion 2.0 is out."
     );
 
-    assert_eq!(webhook().await.unwrap().status(), StatusCode::ACCEPTED);
+    std::fs::write(&release, r#"{"version":"2.0"}"#).unwrap();
+    assert_eq!(
+        webhook(&daemon).await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
     timeout(DEADLINE, async {
-        while plans(&daemon, &client, id).await[0]["running"].as_bool().unwrap() {
+        while plans(&daemon, &client, id).await[0]["running"]
+            .as_bool()
+            .unwrap()
+        {
             sleep(Duration::from_millis(10)).await;
         }
     })
@@ -471,7 +524,7 @@ async fn scheduled_task_restores_at_deadline_and_publishes_one_final_report_duri
     switch_model_while_busy(&daemon, &client, NEW_MODEL).await;
 
     let mut detached = daemon.events(&client, id, 0).await;
-    detached.expect("work").await;
+    assert_eq!(detached.expect("item").await["work"]["status"], "queued");
     let checkpoint = detached.cursor.unwrap();
     drop(detached);
 
@@ -485,7 +538,7 @@ async fn scheduled_task_restores_at_deadline_and_publishes_one_final_report_duri
         + task["parameters"].to_string().chars().count();
     assert!(characters <= 2_000, "task uses {characters} characters");
     root.text("A short joke").await;
-    assert_eq!(unrelated.expect("delta").await, "A short joke");
+    assert_eq!(unrelated.expect("fragment").await["text"], "A short joke");
     reply(lookup, "Manifest lists the arrival.").await;
     let continuation = provider.next().await;
     assert_eq!(continuation.body["model"], MODEL);
@@ -863,7 +916,7 @@ async fn scheduled_subagent_retry_survives_one_time_plan_removal_and_daemon_rest
 }
 
 #[tokio::test]
-async fn scheduled_tasks_expire_offline_and_running_work_is_interrupted_on_restart() {
+async fn an_interrupted_one_time_task_reruns_and_is_removed_after_completion() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("restart/.metheus/metheus.sqlite3");
     let client = http_client();
@@ -883,13 +936,11 @@ async fn scheduled_tasks_expire_offline_and_running_work_is_interrupted_on_resta
     .await;
     chat_reply(call, &mut stream, "Scheduled.").await;
     daemon.stop().await;
-    let deadline = output["plan"]["nextOccurrence"].as_i64().unwrap();
-    let wait = chrono::DateTime::from_timestamp_secs(deadline).unwrap() - Utc::now();
-    sleep(wait.to_std().unwrap_or_default() + Duration::from_millis(30)).await;
+    wait_for_occurrence(occurrence(&output["plan"]) + 100).await;
     let daemon = Daemon::start(&db, &provider).await;
     assert!(plans(&daemon, &client, id).await.is_empty());
     let request = "Schedule another parcel check in three seconds in Etc/UTC.";
-    let (mut stream, call, _) = chat_tool(
+    let (mut stream, call, output) = chat_tool(
         &daemon,
         &client,
         id,
@@ -909,19 +960,26 @@ async fn scheduled_tasks_expire_offline_and_running_work_is_interrupted_on_resta
     drop(call);
 
     let daemon = Daemon::start(&db, &provider).await;
-    assert!(plans(&daemon, &client, id).await.is_empty());
+    let rerun = provider.next().await;
+    assert_rerun_brief(&rerun);
+    assert!(run_brief(&rerun).contains("Look up the parcel status."));
+    assert_eq!(
+        brief_data(&rerun),
+        time_trigger(occurrence(&output["plan"]))
+    );
+    let running = plans(&daemon, &client, id).await;
+    assert_eq!(running.len(), 1);
+    assert_eq!(running[0]["id"], output["plan"]["id"]);
+    assert_eq!(running[0]["running"], true);
+
     let mut events = daemon.events(&client, id, 0).await;
-    assert!(
-        scheduled_result(&mut events).await["text"]
-            .as_str()
-            .unwrap()
-            .contains("interrupted")
+    reply(rerun, "The parcel arrived after restart.").await;
+    assert_eq!(
+        scheduled_result(&mut events).await["text"],
+        "Scheduled task **Parcel check**\n\nThe parcel arrived after restart."
     );
-    assert!(
-        timeout(Duration::from_millis(250), provider.calls.recv())
-            .await
-            .is_err()
-    );
+    assert!(plans(&daemon, &client, id).await.is_empty());
+    assert!(provider.calls.try_recv().is_err());
     daemon.stop().await;
 }
 
@@ -1482,11 +1540,33 @@ async fn scheduled_run_pair(
     (primary_call, independent_call)
 }
 
+fn time_trigger(deadline: i64) -> Value {
+    json!({"kind": "time", "occurrence": DateTime::from_timestamp_millis(deadline).unwrap()})
+}
+
+async fn wait_for_held_time_trigger(daemon: &Daemon, client: &Client, bot: &str, next: i64) {
+    timeout(DEADLINE, async {
+        loop {
+            let plan = &plans(daemon, client, bot).await[0];
+            assert_eq!(plan["running"], true);
+            if occurrence(plan) >= next {
+                assert_eq!(occurrence(plan), next, "only one occurrence elapsed");
+                break;
+            }
+            sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("the overlapping occurrence advances the schedule");
+}
+
 #[tokio::test]
-async fn recurring_scheduled_task_skips_overlap_and_downtime_then_runs_once_after_restart() {
+async fn recurring_scheduled_task_restores_pending_overlap_and_skips_downtime() {
     const STEP: i64 = 3000;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("recurring-restart/.metheus/metheus.sqlite3");
+    let db = directory
+        .path()
+        .join("recurring-restart/.metheus/metheus.sqlite3");
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;
@@ -1505,18 +1585,7 @@ async fn recurring_scheduled_task_skips_overlap_and_downtime_then_runs_once_afte
     let first = occurrence(&created["plan"]);
     chat_reply(call, &mut stream, "Scheduled every three seconds.").await;
     let active = provider.next().await;
-    timeout(DEADLINE, async {
-        loop {
-            let plan = &plans(&daemon, &client, id).await[0];
-            assert_eq!(plan["running"], true);
-            if occurrence(plan) == first + 2 * STEP {
-                break;
-            }
-            sleep(Duration::from_millis(30)).await;
-        }
-    })
-    .await
-    .expect("the overlapping occurrence advances the schedule");
+    wait_for_held_time_trigger(&daemon, &client, id, first + 2 * STEP).await;
     assert!(
         provider.calls.try_recv().is_err(),
         "overlapping Run started"
@@ -1526,10 +1595,34 @@ async fn recurring_scheduled_task_skips_overlap_and_downtime_then_runs_once_afte
 
     wait_for_occurrence(first + 2 * STEP + 100).await;
     let daemon = Daemon::start(&db, &provider).await;
-    // Do not open the Conversation or send another message before the next Run.
+    // The interrupted occurrence reruns before the accepted overlap.
+    let rerun = provider.next().await;
+    assert_rerun_brief(&rerun);
+    assert_eq!(brief_data(&rerun), time_trigger(first));
+    assert!(
+        provider.calls.try_recv().is_err(),
+        "pending Run overlapped the rerun"
+    );
+    let mut events = daemon.events(&client, id, 0).await;
+    reply(rerun, "Finished the interrupted parcel check.").await;
+    assert!(
+        scheduled_result(&mut events).await["text"]
+            .as_str()
+            .unwrap()
+            .contains("Finished the interrupted parcel check.")
+    );
+    let pending = provider.next().await;
+    assert_eq!(brief_data(&pending), time_trigger(first + STEP));
     let restored = &plans(&daemon, &client, id).await[0];
     assert_eq!(occurrence(restored), first + 3 * STEP);
-    assert_eq!(restored["running"], false);
+    assert_eq!(restored["running"], true);
+    reply(pending, "Handled the pending parcel check.").await;
+    assert!(
+        scheduled_result(&mut events).await["text"]
+            .as_str()
+            .unwrap()
+            .contains("Handled the pending parcel check.")
+    );
     assert!(
         timeout(Duration::from_millis(250), provider.calls.recv())
             .await
@@ -1538,27 +1631,31 @@ async fn recurring_scheduled_task_skips_overlap_and_downtime_then_runs_once_afte
     let scheduled = provider.next().await;
     assert!(Utc::now().timestamp_millis() >= first + 3 * STEP);
     assert!(
-        scheduled
-            .last_message()
-            .to_string()
-            .contains("Look up the parcel status.")
-    );
-    let mut events = daemon.events(&client, id, 0).await;
-    assert!(
-        scheduled_result(&mut events).await["text"]
+        scheduled.last_message()["content"]
             .as_str()
             .unwrap()
-            .contains("interrupted")
+            .ends_with("Look up the parcel status.")
+    );
+    // Hold the first future occurrence until another one is recorded, then finish it live.
+    wait_for_held_time_trigger(&daemon, &client, id, first + 5 * STEP).await;
+    assert!(
+        provider.calls.try_recv().is_err(),
+        "overlapping Run started"
     );
     reply(scheduled, "Parcel found after restart.").await;
-    assert!(
-        scheduled_result(&mut events).await["text"]
-            .as_str()
-            .unwrap()
-            .contains("Parcel found after restart.")
+    assert_eq!(
+        scheduled_result(&mut events).await["text"],
+        "Scheduled task **Parcel check**\n\nParcel found after restart."
+    );
+    let pending = provider.next().await;
+    assert_eq!(brief_data(&pending), time_trigger(first + 4 * STEP));
+    reply(pending, "Handled the live overlap.").await;
+    assert_eq!(
+        scheduled_result(&mut events).await["text"],
+        "Scheduled task **Parcel check**\n\nHandled the live overlap."
     );
     let plan = &plans(&daemon, &client, id).await[0];
-    assert_eq!(occurrence(plan), first + 4 * STEP);
+    assert_eq!(occurrence(plan), first + 5 * STEP);
     assert_eq!(plan["running"], false);
     assert!(provider.calls.try_recv().is_err());
     daemon.stop().await;

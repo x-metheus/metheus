@@ -445,10 +445,14 @@ async fn host_tools_credentials_refuse_unattended_runs_and_offer_confirmed_retry
     assert_eq!(triggered.status(), StatusCode::ACCEPTED);
     tool(provider.next().await, 1, "shell", call).await;
     let failed = loop {
-        let (kind, event) = events.next().await.unwrap();
-        assert_ne!(kind, "approval");
-        if kind == "tool" && event["credentialRecovery"] == true && event["status"] == "failed" {
-            break event;
+        let (name, mut item) = events.next().await.unwrap();
+        assert_ne!(name, "approval");
+        if name == "item"
+            && let Some(tool) = item.get_mut("tool")
+            && tool["credentialRecovery"] == true
+            && tool["status"] == "failed"
+        {
+            break tool.take();
         }
     };
     assert_eq!(failed["retry"]["outcomeUnknown"], false);

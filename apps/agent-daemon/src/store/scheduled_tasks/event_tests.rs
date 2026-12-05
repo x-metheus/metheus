@@ -126,7 +126,13 @@ async fn file_events_match_the_saved_scope_and_reach_action_with_event_data() {
             .contains(r#"{"kind":"file_change","path":"data/release.txt","change":"modified"}"#)
     );
     assert!(store.scheduled_action_is_active(run.id).unwrap());
-    assert!(store.stop_scheduled_run(fixture.bot, run.id).await.unwrap());
+    assert!(
+        store
+            .stop_scheduled_run(fixture.bot, run.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
     assert!(!store.scheduled_action_is_active(run.id).unwrap());
     assert_eq!(
         registration(store, fixture.bot, registered.task).await,
@@ -135,7 +141,69 @@ async fn file_events_match_the_saved_scope_and_reach_action_with_event_data() {
 }
 
 #[tokio::test]
-async fn overlap_is_skipped_during_both_stages_and_reports_use_the_plan_policy() {
+async fn the_latest_file_change_survives_restart_as_the_only_pending_trigger() {
+    let fixture = Fixture::new().await;
+    let registered = fixture.create("release.txt", None).await;
+    let run = fixture
+        .store
+        .start_scheduled_event(occurrence(&registered), History::Live)
+        .await
+        .unwrap()
+        .unwrap();
+    for change in [FileChange::Modified, FileChange::Removed] {
+        let event = Event {
+            registration: registered.clone(),
+            data: EventData::FileChange {
+                path: "release.txt".to_owned(),
+                change,
+            },
+        };
+        assert!(
+            fixture
+                .store
+                .start_scheduled_event(event, History::Live)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    let Fixture { file, store, .. } = fixture;
+    drop(store);
+
+    let store = Store::open(file.path()).unwrap();
+    let mut reruns = store.recover_scheduled().await.unwrap();
+    assert_eq!(reruns.len(), 1);
+    let rerun = reruns.pop().unwrap();
+    assert!(
+        rerun
+            .task
+            .instructions
+            .ends_with(r#"{"kind":"file_change","path":"release.txt","change":"modified"}"#)
+    );
+    let next = store
+        .finish_scheduled(rerun.id, Report::Completed("Modified".into()))
+        .await
+        .unwrap()
+        .unwrap()
+        .release
+        .run
+        .unwrap();
+    assert_ne!(next.id, run.id);
+    assert!(
+        next.task
+            .instructions
+            .ends_with(r#"{"kind":"file_change","path":"release.txt","change":"removed"}"#)
+    );
+    let finished = store
+        .finish_scheduled(next.id, Report::Completed("Removed".into()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(finished.release.run.is_none());
+}
+
+#[tokio::test]
+async fn overlap_is_pending_during_both_stages_and_reports_use_the_plan_policy() {
     let fixture = Fixture::new().await;
     let store = &fixture.store;
     let registered = fixture.create("release.txt", Some("release.txt")).await;
@@ -162,23 +230,22 @@ async fn overlap_is_skipped_during_both_stages_and_reports_use_the_plan_policy()
         Default::default(),
     )
     .unwrap();
-    assert!(
-        store
-            .finish_scheduled(run.id, report)
-            .await
-            .unwrap()
-            .unwrap()
-            .published
-            .is_some()
-    );
-    let next = start().await.unwrap().unwrap();
+    let finished = store
+        .finish_scheduled(run.id, report)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(finished.published.is_some());
+    let next = finished.release.run.unwrap();
     assert_ne!(next.id, run.id);
+    assert!(matches!(next.stage, Stage::Precheck(_)));
     let unchanged = store
         .complete_precheck(next.id, Ok(version), History::Live)
         .await
         .unwrap()
         .unwrap();
     assert!(unchanged.action.is_none());
+    assert!(unchanged.release.run.is_none());
     assert!(!unchanged.published);
     assert_eq!(
         store
@@ -288,7 +355,7 @@ async fn usual_controls_update_the_registration_and_stop_the_active_run() {
 }
 
 #[tokio::test]
-async fn restart_preserves_file_registrations_without_resuming_runs() {
+async fn restart_preserves_file_registrations_and_reruns_an_interrupted_precheck() {
     let fixture = Fixture::new().await;
     let active = fixture.create("active.txt", Some("active.txt")).await;
     let disabled = fixture.create("disabled.txt", None).await;
@@ -303,15 +370,29 @@ async fn restart_preserves_file_registrations_without_resuming_runs() {
         .await
         .unwrap()
         .unwrap();
+    manage(
+        &fixture.store,
+        fixture.bot,
+        json!({"action":"edit", "id":active.task, "instructions":"Summarize changes.", "permissionMode":"read_only"}),
+    )
+    .await;
     let Fixture { file, store, bot } = fixture;
     drop(store);
 
     let store = Store::open(file.path()).unwrap();
+    let mut reruns = store.recover_scheduled().await.unwrap();
+    assert_eq!(reruns.len(), 1);
+    let rerun = reruns.pop().unwrap();
+    assert_ne!(rerun.id, run.id);
+    assert!(matches!(rerun.stage, Stage::Precheck(_)));
+    assert!(rerun.task.instructions.starts_with("Summarize changes."));
+    assert_eq!(rerun.task.permission_mode, super::PermissionMode::ReadOnly);
     let plans = store.scheduled_plans(Some(bot)).await.unwrap();
+    assert!(plans.iter().all(|plan| plan.next_occurrence.is_none()));
     assert!(
         plans
             .iter()
-            .all(|plan| !plan.running && plan.next_occurrence.is_none())
+            .all(|plan| plan.running == (plan.id == active.task))
     );
     assert_eq!(
         plans
@@ -322,9 +403,13 @@ async fn restart_preserves_file_registrations_without_resuming_runs() {
         std::slice::from_ref(&active)
     );
     assert!(
-        store.conversation(bot).await.unwrap().unwrap().messages[0]
-            .text
-            .contains("interrupted")
+        store
+            .conversation(bot)
+            .await
+            .unwrap()
+            .unwrap()
+            .messages
+            .is_empty()
     );
     assert!(
         store
@@ -333,12 +418,18 @@ async fn restart_preserves_file_registrations_without_resuming_runs() {
             .unwrap()
             .is_none()
     );
+    let action = store
+        .complete_precheck(rerun.id, Ok("a".repeat(64)), History::Live)
+        .await
+        .unwrap()
+        .unwrap()
+        .action
+        .unwrap();
     assert!(
-        store
-            .start_scheduled_event(occurrence(&active), History::Live)
-            .await
-            .unwrap()
-            .is_some()
+        action
+            .task
+            .instructions
+            .contains("rerun after an Agent Daemon restart")
     );
 }
 

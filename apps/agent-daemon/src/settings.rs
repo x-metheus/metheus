@@ -105,7 +105,7 @@ impl SwitchConfirmation {
                             WHERE status IN ('running', 'waiting') OR (?1 AND status = 'queued'))
                     OR EXISTS (SELECT 1 FROM scheduled_tasks WHERE running = 1)
                     OR EXISTS (SELECT 1 FROM scheduled_precheck_runs)
-                    OR EXISTS (SELECT 1 FROM running_tools)",
+                    OR EXISTS (SELECT 1 FROM conversation_timeline WHERE settled = 0 AND kind = 'tool')",
             [configured],
             |row| row.get(0),
         )

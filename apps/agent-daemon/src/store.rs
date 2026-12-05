@@ -1,7 +1,6 @@
 mod approvals;
 pub(crate) mod autonomous_tasks;
 mod card_responses;
-mod conversation_sync;
 mod credential_requests;
 mod deletion;
 mod devices;
@@ -11,16 +10,17 @@ mod notifications;
 mod observations;
 mod recall_index;
 pub(crate) mod scheduled_tasks;
+mod timeline;
 mod tools;
 pub(crate) mod vault;
 pub(crate) mod web_search;
 pub(crate) mod work;
 
 pub(crate) use card_responses::{Rejection as CardRejection, Submission as CardSubmission};
-pub(crate) use conversation_sync::SharedMessage;
 pub(crate) use devices::Device;
-pub(crate) use events::ConversationEvent;
+pub(crate) use events::{ConversationEvent, ReplyFragment, TurnEvent};
 pub(crate) use notifications::LiveEvent;
+pub(crate) use timeline::{ConversationSnapshot, ConversationTimelinePage};
 pub(crate) use tools::{
     SubagentFailure, SubagentInput, SubagentRetry, ToolConfirmation, ToolDestination, ToolInput,
     ToolOffer, ToolProgress, ToolRetry, ToolStatus,
@@ -54,7 +54,7 @@ pub(crate) use observations::{HistoricalMessage, MemoryActivation, MemorySnapsho
 
 use crate::desktop_tools::DesktopSource;
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub(crate) struct Bot {
     pub(crate) id: Uuid,
     pub(crate) name: String,
@@ -63,13 +63,14 @@ pub(crate) struct Bot {
     pub(crate) allow_autonomous_task_creation: bool,
 }
 
+#[cfg(test)]
 #[derive(Serialize)]
 pub(crate) struct Conversation {
     pub(crate) bot: Bot,
     pub(crate) messages: Vec<Message>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub(crate) struct Message {
     pub(crate) id: i64,
     pub(crate) role: Role,
@@ -203,6 +204,7 @@ pub(crate) struct RestoredConversation {
 
 pub(crate) enum MessageInput {
     Text {
+        request_id: Option<Uuid>,
         text: String,
         submissions: Vec<Submission>,
     },
@@ -214,7 +216,7 @@ pub(crate) enum Admission {
     AttachmentNotFound,
     Unconfigured,
     CardRejected(CardRejection),
-    CardReplay(Message),
+    Replay(Message),
     Accepted {
         history: Option<Box<RestoredConversation>>,
         message_id: i64,
@@ -234,7 +236,12 @@ struct Database {
 }
 
 #[derive(Clone)]
-pub(crate) struct Store(Arc<Mutex<Database>>, CurrentMemory, watch::Sender<u64>);
+pub(crate) struct Store(
+    Arc<Mutex<Database>>,
+    CurrentMemory,
+    watch::Sender<u64>,
+    Arc<events::LiveReplies>,
+);
 
 impl Store {
     pub(crate) fn initialize(connection: &Connection) -> Result<()> {
@@ -255,6 +262,12 @@ impl Store {
                      text TEXT NOT NULL
                  );
                  CREATE INDEX IF NOT EXISTS messages_by_bot ON messages(bot_id, id);
+                 CREATE TABLE IF NOT EXISTS message_requests (
+                     message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+                     bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                     request_id BLOB NOT NULL,
+                     UNIQUE (bot_id, request_id)
+                 );
                  CREATE TABLE IF NOT EXISTS message_cards (
                      message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
                      cards TEXT NOT NULL
@@ -301,13 +314,15 @@ impl Store {
         autonomous_tasks::initialize(connection).context("initialize autonomous task settings")?;
         deletion::initialize(connection).context("initialize Conversation deletion")?;
         events::initialize(connection).context("initialize Conversation event storage")?;
+        events::remove_legacy_deltas(connection).context("remove legacy Conversation deltas")?;
+        work::initialize(connection).context("initialize Conversation work storage")?;
+        card_responses::initialize(connection).context("initialize Card Response storage")?;
+        observations::initialize(connection).context("initialize Observational Memory")?;
+        timeline::initialize(connection).context("initialize Conversation Timeline")?;
         approvals::initialize(connection).context("recover Bot approval requests")?;
         credential_requests::initialize(connection).context("recover Credential Requests")?;
         devices::initialize(connection).context("initialize device pairing storage")?;
         tools::initialize(connection).context("recover Conversation tool progress")?;
-        work::initialize(connection).context("initialize Conversation work storage")?;
-        card_responses::initialize(connection).context("initialize Card Response storage")?;
-        observations::initialize(connection).context("initialize Observational Memory")?;
         providers::initialize(connection).context("initialize provider configurations")?;
         vault::initialize(connection).context("initialize Credential Vault")?;
         web_search::initialize(connection).context("initialize Web Search settings")?;
@@ -326,9 +341,8 @@ impl Store {
         let settings = Settings::load(&connection)?;
         work::restart(&mut connection, settings.connection().is_some())
             .context("recover Conversation work")?;
-        scheduled_tasks::restart(&mut connection, chrono::Utc::now())
-            .context("recover Scheduled Tasks")?;
         let user_memory = CurrentMemory::load(&connection)?;
+        let live = events::LiveReplies::load(&connection).context("load Bots for live replies")?;
         Ok(Self(
             Arc::new(Mutex::new(Database {
                 connection,
@@ -338,6 +352,7 @@ impl Store {
             })),
             user_memory,
             watch::Sender::new(0),
+            Arc::new(live),
         ))
     }
 
@@ -403,12 +418,14 @@ impl Store {
     }
 
     pub(crate) async fn create_bot(&self, name: String) -> Result<Bot> {
+        let live = self.3.clone();
         self.run(move |db| {
             let id = Uuid::new_v4();
             db.connection.execute(
                 "INSERT INTO bots (id, name) VALUES (?1, ?2)",
                 params![id.as_bytes().as_slice(), name],
             )?;
+            live.register_bot(id);
             Ok(Bot {
                 id,
                 name,
@@ -432,6 +449,7 @@ impl Store {
     }
 
     pub(crate) async fn update_bot(&self, id: Uuid, update: BotUpdate) -> Result<Option<Bot>> {
+        let store = self.clone();
         self.run(move |db| {
             let tx = db.connection.transaction()?;
             let key = id.as_bytes().as_slice();
@@ -466,19 +484,34 @@ impl Store {
                 }
                 bot.allow_autonomous_task_creation = allowed;
             }
+            events::append(&tx, id, "bot", serde_json::to_string(&bot)?)?;
             tx.commit()?;
+            store.events_changed();
             Ok(Some(bot))
         })
         .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn conversation(&self, bot: Uuid) -> Result<Option<Conversation>> {
-        self.run(move |db| Ok(load_conversation(&db.connection, bot)?))
-            .await
+        Ok(self
+            .conversation_snapshot(bot)
+            .await?
+            .map(ConversationSnapshot::into_conversation))
     }
 
     pub(crate) async fn attachment(&self, bot: Uuid, id: Uuid) -> Result<Option<Stored>> {
         self.run(move |db| Ok(attachments::for_bot(&db.connection, bot, id)?))
+            .await
+    }
+
+    /// Recover a receipt when a repeated request fails new-message validation.
+    pub(crate) async fn message_receipt(
+        &self,
+        bot: Uuid,
+        request_id: Uuid,
+    ) -> Result<Option<Message>> {
+        self.run(move |db| Ok(message_receipt(&db.connection, bot, request_id)?))
             .await
     }
 
@@ -492,11 +525,17 @@ impl Store {
         let admission = self
             .run(move |db| {
                 let transaction = db.connection.transaction()?;
-                if let MessageInput::Card(submitted) = &input
-                    && let Some(receipt) =
+                let receipt = match &input {
+                    MessageInput::Text { request_id: Some(id), .. } => {
+                        message_receipt(&transaction, bot, *id)?
+                    }
+                    MessageInput::Text { request_id: None, .. } => None,
+                    MessageInput::Card(submitted) => {
                         card_responses::receipt(&transaction, bot, submitted.request_id)?
-                {
-                    return Ok(Admission::CardReplay(receipt));
+                    }
+                };
+                if let Some(receipt) = receipt {
+                    return Ok(Admission::Replay(receipt));
                 }
                 let history = match history {
                     History::Restore => {
@@ -511,14 +550,17 @@ impl Store {
                 let Some(model) = db.settings.connection() else {
                     return Ok(Admission::Unconfigured);
                 };
-                let (text, submissions, card) = match input {
-                    MessageInput::Text { text, submissions } => (text, submissions, None),
+                let (request_id, text, submissions, card) = match input {
+                    MessageInput::Text { request_id, text, submissions } => (request_id, text, submissions, None),
                     MessageInput::Card(submitted) => {
                         let request_id = submitted.request_id;
                         match card_responses::resolve(&transaction, bot, submitted)? {
-                            Ok(response) => {
-                                (String::new(), Vec::new(), Some((request_id, response)))
-                            }
+                            Ok(response) => (
+                                None,
+                                String::new(),
+                                Vec::new(),
+                                Some((request_id, response)),
+                            ),
                             Err(reason) => return Ok(Admission::CardRejected(reason)),
                         }
                     }
@@ -542,6 +584,13 @@ impl Store {
                     attachments.push(attachment);
                 }
                 let message_id = insert_message(&transaction, bot, Role::User, &text)?;
+                if let Some(request_id) = request_id {
+                    transaction.execute(
+                        "INSERT INTO message_requests (message_id, bot_id, request_id) VALUES (?1, ?2, ?3)",
+                        params![message_id, bot.as_bytes(), request_id.as_bytes()],
+                    )?;
+                }
+                timeline::insert_message(&transaction, bot, message_id, false)?;
                 for (position, attachment) in attachments.iter().enumerate() {
                     attachments::associate(
                         &transaction,
@@ -572,6 +621,7 @@ impl Store {
                 } else {
                     None
                 };
+                timeline::close_questions(&transaction, bot)?;
                 work::admit(&transaction, UserMessageSource { bot, message_id })?;
                 if let Some(DesktopSource(sender)) = desktop {
                     transaction.execute(
@@ -600,22 +650,31 @@ impl Store {
     pub(crate) async fn commit_reply(
         &self,
         bot: Uuid,
+        turn_id: Uuid,
         reply: Reply,
         duties: Option<crate::duties::Update>,
         work: work::Settlement,
     ) -> Result<(ConversationEvent, i64)> {
         let committed = self
-            .run(move |db| {
+            .run_turn_settlement(bot, turn_id, move |db| {
                 let transaction = db.connection.transaction()?;
                 let origin = if work.started.is_empty() && !work.reports.is_empty() {
-                    ReplyOrigin::DelegatedReport
+                    ReplyOrigin::DelegatedReport(turn_id)
                 } else {
-                    ReplyOrigin::Chat
+                    ReplyOrigin::Chat(turn_id)
                 };
                 let (event, id) = settle_reply(&transaction, bot, &reply, origin, None)?
                     .context("chat reply has no text or staged parts")?;
                 if let Some(duties) = duties {
                     autonomous_tasks::save_duties(&transaction, bot, duties)?;
+                    let profile = restore_conversation(&transaction, bot)?
+                        .context("load Bot after saving duties")?;
+                    events::append(
+                        &transaction,
+                        bot,
+                        "bot",
+                        serde_json::to_string(&profile.bot)?,
+                    )?;
                 }
                 work::settle(&transaction, bot, work, "completed")?;
                 transaction.commit()?;
@@ -665,6 +724,22 @@ impl Store {
         self.run(move |db| operation(&mut db.connection)).await
     }
 
+    async fn run_turn_settlement<T: Send + 'static>(
+        &self,
+        bot: Uuid,
+        turn_id: Uuid,
+        operation: impl FnOnce(&mut Database) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let live = self.3.clone();
+        self.run(move |db| {
+            let result = operation(db);
+            // Snapshot reads use the same database-first lock order.
+            live.settle(bot, turn_id, &result);
+            result
+        })
+        .await
+    }
+
     async fn run<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&mut Database) -> Result<T> + Send + 'static,
@@ -675,6 +750,28 @@ impl Store {
         })
         .await?
     }
+}
+
+fn message_receipt(
+    db: &Connection,
+    bot: Uuid,
+    request_id: Uuid,
+) -> rusqlite::Result<Option<Message>> {
+    let mut message = db
+        .prepare_cached(&format!(
+            "SELECT {} FROM message_requests r JOIN messages m ON m.id = r.message_id
+             WHERE r.bot_id = ?1 AND r.request_id = ?2",
+            Message::COLUMNS,
+        ))?
+        .query_row(
+            params![bot.as_bytes(), request_id.as_bytes()],
+            Message::read,
+        )
+        .optional()?;
+    if let Some(message) = &mut message {
+        Message::load_attachments(db, None, message.id, std::iter::once(message))?;
+    }
+    Ok(message)
 }
 
 fn user_message_text(
@@ -721,34 +818,9 @@ fn read_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
     })
 }
 
-fn load_conversation(connection: &Connection, id: Uuid) -> rusqlite::Result<Option<Conversation>> {
-    let key = id.as_bytes().as_slice();
-    let Some(bot) = connection
-        .query_row(
-            &format!("SELECT {BOT_COLUMNS} FROM bots WHERE id = ?1"),
-            [key],
-            read_bot,
-        )
-        .optional()?
-    else {
-        return Ok(None);
-    };
-    let mut statement = connection.prepare_cached(&format!(
-        "SELECT {} FROM conversation_messages m WHERE m.bot_id = ?1 ORDER BY m.id",
-        Message::COLUMNS,
-    ))?;
-    let mut messages = statement
-        .query_map([key], Message::read)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if let Some(last) = messages.last() {
-        Message::load_attachments(connection, Some(id), last.id, messages.iter_mut())?;
-    }
-    Ok(Some(Conversation { bot, messages }))
-}
-
 enum ReplyOrigin {
-    Chat,
-    DelegatedReport,
+    Chat(Uuid),
+    DelegatedReport(Uuid),
     ScheduledTask,
     SubagentRetry,
     BackgroundFailure,
@@ -774,6 +846,12 @@ fn settle_reply(
         return Ok(None);
     }
     let id = insert_message(tx, bot, Role::Assistant, text)?;
+    let has_question = reply
+        .parts
+        .cards
+        .iter()
+        .any(|card| matches!(card, CardPart::Question { .. }));
+    let position = timeline::insert_message(tx, bot, id, !has_question)?;
     for (position, attachment) in reply.parts.attachments.iter().enumerate() {
         attachments::insert(tx, attachment)?;
         attachments::associate(tx, id, position, attachment.metadata.id)?;
@@ -794,25 +872,30 @@ fn settle_reply(
         Message::load_attachments(tx, None, id, std::iter::once(&mut message))?;
     }
     #[derive(Serialize)]
-    struct BackgroundReply<'a> {
+    struct PublishedReply<'a> {
         #[serde(flatten)]
         message: &'a Message,
-        background: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        background: Option<bool>,
     }
-    let data = if matches!(origin, ReplyOrigin::Chat) {
-        serde_json::to_string(&message)?
-    } else {
-        serde_json::to_string(&BackgroundReply {
-            message: &message,
-            background: true,
-        })?
+    let turn_id = match origin {
+        ReplyOrigin::Chat(id) | ReplyOrigin::DelegatedReport(id) => id,
+        _ => Uuid::new_v4(),
     };
+    let data = serde_json::to_string(&TurnEvent {
+        turn_id,
+        data: PublishedReply {
+            message: &message,
+            background: (!matches!(origin, ReplyOrigin::Chat(_))).then_some(true),
+        },
+    })?;
     let event = events::append(tx, bot, "committed", data)?;
+    timeline::publish_item(tx, bot, position, true)?;
     let notification = match origin {
-        ReplyOrigin::Chat | ReplyOrigin::InterruptedScheduledTask => None,
-        ReplyOrigin::ScheduledTask | ReplyOrigin::SubagentRetry | ReplyOrigin::DelegatedReport => {
-            Some(notifications::Kind::BackgroundResult)
-        }
+        ReplyOrigin::Chat(_) | ReplyOrigin::InterruptedScheduledTask => None,
+        ReplyOrigin::ScheduledTask
+        | ReplyOrigin::SubagentRetry
+        | ReplyOrigin::DelegatedReport(_) => Some(notifications::Kind::BackgroundResult),
         ReplyOrigin::BackgroundFailure => Some(notifications::Kind::ActionableFailure),
         ReplyOrigin::CredentialFailure(tool) => {
             notifications::append_credential_failure(tx, bot, tool)?;

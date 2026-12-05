@@ -151,6 +151,7 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
         .accept_message(
             bot,
             MessageInput::Text {
+                request_id: None,
                 text: "Find solar eclipse maps with Tavily.".into(),
                 submissions: vec![],
             },

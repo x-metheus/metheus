@@ -120,7 +120,10 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
     let mut later = ReplyStream::new(daemon.send(&client, id, "Thanks.").await);
     super::chat_reply(provider.next().await, &mut later, "You're welcome.").await;
     let snapshot = daemon.read(&client, id).await;
-    assert_eq!(snapshot["messages"][1], committed);
+    assert_eq!(
+        snapshot["messages"][1],
+        super::committed_message(&committed)
+    );
     let mut bot_events = daemon.events(&client, id, 0).await;
     while let Some((event, body)) = bot_events.next().await {
         if event == "committed" {
@@ -128,20 +131,6 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
             break;
         }
     }
-    let mut history = ReplyStream::new(
-        client
-            .get(format!("{}/conversations/events", daemon.url))
-            .send()
-            .await
-            .unwrap(),
-    );
-    for message in snapshot["messages"].as_array().unwrap() {
-        assert_eq!(
-            history.expect("message").await,
-            json!({"botId": id, "message": message})
-        );
-    }
-    history.expect("caught_up").await;
     daemon.stop().await;
 }
 
@@ -292,7 +281,7 @@ async fn bot_cards_from_a_failed_or_interrupted_reply_do_not_commit() {
     let call = provider.next().await;
     expect_tool_result(&call, "stage", "staged");
     call.text("Unfinished").await;
-    assert_eq!(stream.expect("delta").await, "Unfinished");
+    assert_eq!(stream.expect("fragment").await["text"], "Unfinished");
     drop(call);
     assert_eq!(stream.expect("error").await["code"], "turn_failed");
     assert!(stream.next().await.is_none());

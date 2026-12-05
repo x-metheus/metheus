@@ -190,8 +190,9 @@ async fn a_correction_updates_one_lookup_when_the_obsolete_result_returns_late()
     let mut events = daemon.events(&client, id, correction.cursor.unwrap()).await;
     let mut states = Vec::new();
     while let Some((name, event)) = events.next().await {
-        if name == "work" && event["messageId"] == correction_id {
-            let state = event["status"].as_str().expect("work status");
+        let work = &event["work"];
+        if name == "item" && work["messageId"] == correction_id {
+            let state = work["status"].as_str().expect("work status");
             states.push(state.to_owned());
             if state == "completed" {
                 break;
