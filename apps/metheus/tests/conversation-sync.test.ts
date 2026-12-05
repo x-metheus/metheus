@@ -640,8 +640,7 @@ test("startup and reconnect request a live stream without a cursor", async () =>
     : String(url).endsWith("/health") ? Response.json({ service, protocolVersion: protocol.version })
     : sse(++streams === 1
       ? alert("100", "background_result") + marker + liveAlert
-      : alert("121", "actionable_failure") + marker + liveAlert
-        + alert("121", "actionable_failure") + alert("122", "background_result"))) as typeof fetch);
+      : alert("121", "actionable_failure") + marker + alert("122", "background_result"))) as typeof fetch);
   const notifications: DeviceNotification[] = [];
 
   try {
@@ -785,9 +784,13 @@ test("paired desktop catches up on other Bots and keeps terminal requests closed
     if (url === `${baseUrl}/conversations/events`) {
       connections += 1;
       const body = new ReadableStream<Uint8Array>({ start(stream) {
-        stream.enqueue(encoder.encode(marker + encode("device_notification", address).repeat(2)));
-        if (connections === 1) stream.close();
-        else live = stream;
+        stream.enqueue(encoder.encode(marker));
+        if (connections === 1) {
+          stream.enqueue(encoder.encode(encode("device_notification", address).repeat(2)));
+          stream.close();
+        } else {
+          live = stream;
+        }
       } });
       return new Response(body, { headers: { "content-type": "text/event-stream" } });
     }
@@ -845,6 +848,30 @@ test("paired desktop catches up on other Bots and keeps terminal requests closed
     fetcher.mockRestore();
     globalThis.__METHEUS_SHELL__ = originalShell;
   }
+});
+
+test("Device Notifications deduplicate within each stream after an offline restore", async () => {
+  const controller = new AbortController();
+  const seen: string[] = [];
+  let stream = 0;
+  await syncConversations(async (_signal, receive) => {
+    const send = (sequence: string) => receive({
+      event: "device_notification", data: { sequence, kind: "background_result", botName: bot.name },
+    });
+    send("119");
+    receive({ event: "caught_up" });
+    if (++stream === 1) {
+      send("120");
+      send("120");
+    } else {
+      send("3");
+      send("3");
+      send("2");
+      send("4");
+      controller.abort();
+    }
+  }, controller.signal, { notify: notification => seen.push(notification.sequence), reconnectDelayMs: 0 });
+  expect(seen).toEqual(["120", "3", "4"]);
 });
 
 test("reconnect restores unresolved credential recovery without replaying native notifications", async () => {

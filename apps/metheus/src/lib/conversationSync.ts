@@ -39,6 +39,7 @@ export async function syncConversations(
         if (signal.aborted) return;
         if (frame.event === "caught_up") {
           caughtUp = true;
+          lastNotification = 0n;
           if (credentials) void credentials.loadPending(catchUpSignal).then(snapshot => {
             if (catchUpSignal.aborted) return;
             // Live events can arrive after the snapshot was read and before it was delivered.
@@ -57,10 +58,10 @@ export async function syncConversations(
             recoveries.attention([...recoveryItems.values()]);
           }, () => { /* Retry catch-up on the next connection. */ });
         } else if (frame.event === "device_notification") {
+          if (!caughtUp) return;
           const { sequence } = frame.data;
           if (!/^\d+$/.test(sequence) || BigInt(sequence) <= lastNotification) return;
           lastNotification = BigInt(sequence);
-          if (!caughtUp) return;
           const item = frame.data;
           if (recoveries && item.kind === "actionable_failure" && item.toolId) {
             liveRecoveries.set(item.toolId, item);
