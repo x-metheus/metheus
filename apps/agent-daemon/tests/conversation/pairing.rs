@@ -192,10 +192,13 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
             .unwrap(),
     );
     let call = provider.next().await;
+    while conversation.until("item").await["work"]["status"] != "running" {}
     call.text("The reference").await;
-    assert_eq!(reply.expect("delta").await, "The reference");
-    assert_eq!(conversation.expect_reply("delta").await, "The reference");
-    let cursor = conversation.cursor.unwrap();
+    let fragment = reply.expect("fragment").await;
+    assert_eq!(fragment["text"], "The reference");
+    assert_eq!(conversation.expect_reply("fragment").await, fragment);
+    let snapshot = daemon.snapshot(&client, bot).await;
+    let cursor = snapshot["cursor"].as_str().unwrap();
 
     let revoke = format!("{}/api/devices/paired/{id}/revoke", daemon.url);
     assert_eq!(
@@ -233,8 +236,11 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
             .unwrap(),
     );
     call.text(" is amber.").await;
+    assert_eq!(
+        operator.expect_reply("fragment").await["text"],
+        " is amber."
+    );
     call.finish().await;
-    assert_eq!(operator.expect_reply("delta").await, " is amber.");
     assert_eq!(
         operator.expect_reply("committed").await["text"],
         "The reference is amber."

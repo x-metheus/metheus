@@ -60,7 +60,13 @@ async fn another_bot_streams_while_a_memory_snapshot_is_held() {
     let held = store.create_bot("Held Bot".into()).await.unwrap().id;
     let independent = store.create_bot("Independent Bot".into()).await.unwrap().id;
     store
-        .commit_reply(held, HISTORY.into(), None, Default::default())
+        .commit_reply(
+            held,
+            Uuid::new_v4(),
+            HISTORY.into(),
+            None,
+            Default::default(),
+        )
         .await
         .unwrap();
     let (calls, mut requests) = mpsc::unbounded_channel();
@@ -111,11 +117,13 @@ async fn another_bot_streams_while_a_memory_snapshot_is_held() {
         while let Some(frame) = sse.next().await {
             let frame = frame.unwrap();
             frames.push_str(std::str::from_utf8(&frame).unwrap());
-            if frames.contains("event: delta\ndata: \"Streamed reply\"") {
+            if frames.contains("event: fragment\ndata: {")
+                && frames.contains("\"text\":\"Streamed reply\"")
+            {
                 return;
             }
         }
-        panic!("the independent Bot's reply must include a streamed delta: {frames:?}");
+        panic!("the independent Bot's reply must include a fragment: {frames:?}");
     })
     .await;
     assert!(

@@ -20,7 +20,7 @@ pub(crate) mod work;
 pub(crate) use card_responses::{Rejection as CardRejection, Submission as CardSubmission};
 pub(crate) use conversation_sync::SharedMessage;
 pub(crate) use devices::Device;
-pub(crate) use events::ConversationEvent;
+pub(crate) use events::{ConversationEvent, ReplyFragment, TurnEvent};
 pub(crate) use notifications::LiveEvent;
 pub(crate) use timeline::{ConversationSnapshot, ConversationTimelinePage};
 pub(crate) use tools::{
@@ -238,7 +238,12 @@ struct Database {
 }
 
 #[derive(Clone)]
-pub(crate) struct Store(Arc<Mutex<Database>>, CurrentMemory, watch::Sender<u64>);
+pub(crate) struct Store(
+    Arc<Mutex<Database>>,
+    CurrentMemory,
+    watch::Sender<u64>,
+    Arc<events::LiveReplies>,
+);
 
 impl Store {
     pub(crate) fn initialize(connection: &Connection) -> Result<()> {
@@ -311,6 +316,7 @@ impl Store {
         autonomous_tasks::initialize(connection).context("initialize autonomous task settings")?;
         deletion::initialize(connection).context("initialize Conversation deletion")?;
         events::initialize(connection).context("initialize Conversation event storage")?;
+        events::remove_legacy_deltas(connection).context("remove legacy Conversation deltas")?;
         work::initialize(connection).context("initialize Conversation work storage")?;
         card_responses::initialize(connection).context("initialize Card Response storage")?;
         observations::initialize(connection).context("initialize Observational Memory")?;
@@ -349,6 +355,7 @@ impl Store {
             })),
             user_memory,
             watch::Sender::new(0),
+            Arc::default(),
         ))
     }
 
@@ -644,17 +651,18 @@ impl Store {
     pub(crate) async fn commit_reply(
         &self,
         bot: Uuid,
+        turn_id: Uuid,
         reply: Reply,
         duties: Option<crate::duties::Update>,
         work: work::Settlement,
     ) -> Result<(ConversationEvent, i64)> {
         let committed = self
-            .run(move |db| {
+            .run_turn_settlement(bot, turn_id, move |db| {
                 let transaction = db.connection.transaction()?;
                 let origin = if work.started.is_empty() && !work.reports.is_empty() {
-                    ReplyOrigin::DelegatedReport
+                    ReplyOrigin::DelegatedReport(turn_id)
                 } else {
-                    ReplyOrigin::Chat
+                    ReplyOrigin::Chat(turn_id)
                 };
                 let (event, id) = settle_reply(&transaction, bot, &reply, origin, None)?
                     .context("chat reply has no text or staged parts")?;
@@ -715,6 +723,22 @@ impl Store {
         operation: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         self.run(move |db| operation(&mut db.connection)).await
+    }
+
+    async fn run_turn_settlement<T: Send + 'static>(
+        &self,
+        bot: Uuid,
+        turn_id: Uuid,
+        operation: impl FnOnce(&mut Database) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let live = self.3.clone();
+        self.run(move |db| {
+            let result = operation(db);
+            // Snapshot reads use the same database-first lock order.
+            live.settle(bot, turn_id, &result);
+            result
+        })
+        .await
     }
 
     async fn run<T: Send + 'static>(
@@ -796,8 +820,8 @@ fn read_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
 }
 
 enum ReplyOrigin {
-    Chat,
-    DelegatedReport,
+    Chat(Uuid),
+    DelegatedReport(Uuid),
     ScheduledTask,
     SubagentRetry,
     BackgroundFailure,
@@ -849,26 +873,30 @@ fn settle_reply(
         Message::load_attachments(tx, None, id, std::iter::once(&mut message))?;
     }
     #[derive(Serialize)]
-    struct BackgroundReply<'a> {
+    struct PublishedReply<'a> {
         #[serde(flatten)]
         message: &'a Message,
-        background: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        background: Option<bool>,
     }
-    let data = if matches!(origin, ReplyOrigin::Chat) {
-        serde_json::to_string(&message)?
-    } else {
-        serde_json::to_string(&BackgroundReply {
-            message: &message,
-            background: true,
-        })?
+    let turn_id = match origin {
+        ReplyOrigin::Chat(id) | ReplyOrigin::DelegatedReport(id) => id,
+        _ => Uuid::new_v4(),
     };
+    let data = serde_json::to_string(&TurnEvent {
+        turn_id,
+        data: PublishedReply {
+            message: &message,
+            background: (!matches!(origin, ReplyOrigin::Chat(_))).then_some(true),
+        },
+    })?;
     let event = events::append(tx, bot, "committed", data)?;
     timeline::publish_item(tx, bot, position, true)?;
     let notification = match origin {
-        ReplyOrigin::Chat | ReplyOrigin::InterruptedScheduledTask => None,
-        ReplyOrigin::ScheduledTask | ReplyOrigin::SubagentRetry | ReplyOrigin::DelegatedReport => {
-            Some(notifications::Kind::BackgroundResult)
-        }
+        ReplyOrigin::Chat(_) | ReplyOrigin::InterruptedScheduledTask => None,
+        ReplyOrigin::ScheduledTask
+        | ReplyOrigin::SubagentRetry
+        | ReplyOrigin::DelegatedReport(_) => Some(notifications::Kind::BackgroundResult),
         ReplyOrigin::BackgroundFailure => Some(notifications::Kind::ActionableFailure),
         ReplyOrigin::CredentialFailure(tool) => {
             notifications::append_credential_failure(tx, bot, tool)?;

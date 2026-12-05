@@ -182,6 +182,7 @@ mod tests {
         let (foreground, _) = store
             .commit_reply(
                 bot,
+                Uuid::new_v4(),
                 "Chat reply".into(),
                 None,
                 Settlement {
@@ -195,6 +196,7 @@ mod tests {
         let (detached, _) = store
             .commit_reply(
                 bot,
+                Uuid::new_v4(),
                 "Background reply".into(),
                 None,
                 Settlement {
@@ -236,7 +238,13 @@ mod tests {
         store
             .run(move |db| {
                 let tx = db.connection.transaction()?;
-                settle_reply(&tx, bot, &"Chat reply".into(), ReplyOrigin::Chat, None)?;
+                settle_reply(
+                    &tx,
+                    bot,
+                    &"Chat reply".into(),
+                    ReplyOrigin::Chat(Uuid::new_v4()),
+                    None,
+                )?;
                 settle_reply(
                     &tx,
                     bot,

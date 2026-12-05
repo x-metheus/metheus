@@ -169,7 +169,7 @@ async fn responses_reply(call: ProviderCall, stream: &mut ReplyStream, text: &st
         call.frame(frame.to_string()).await;
     }
     drop(call);
-    assert_eq!(stream.expect("delta").await, text);
+    assert_eq!(stream.expect("fragment").await["text"], text);
     assert_eq!(stream.expect("committed").await["text"], text);
     assert!(stream.next().await.is_none());
 }

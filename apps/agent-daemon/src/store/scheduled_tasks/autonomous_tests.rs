@@ -36,6 +36,7 @@ async fn save_duties(store: &Store, bot: Uuid, text: &str, evidence: &str) -> Re
     store
         .commit_reply(
             bot,
+            Uuid::new_v4(),
             "Saved.".into(),
             Some(duties::Update {
                 source: UserMessageSource { bot, message_id },

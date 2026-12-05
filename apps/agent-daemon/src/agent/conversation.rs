@@ -23,7 +23,8 @@ use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
 use crate::logging::agent_wait;
 use crate::store::{
-    Admission, History, Reply, ReplyParts, RestoredConversation, SubagentRetry, ToolRetry,
+    Admission, History, Reply, ReplyFragment, ReplyParts, RestoredConversation, SubagentRetry,
+    ToolRetry,
     scheduled_tasks::{Plan, Run, Stage, events::Event as TriggerEvent},
     work::Settlement,
 };
@@ -198,6 +199,12 @@ impl TurnDelivery {
     }
 }
 
+#[derive(Component, Clone, Copy)]
+struct ReplyTurn {
+    id: Uuid,
+    streamed: bool,
+}
+
 #[derive(Component)]
 struct ModelDelivery {
     subscribers: usize,
@@ -247,6 +254,7 @@ pub(super) fn add(
     })
     .add_observer(limit_subagent_tools)
     .add_observer(on_delivery)
+    .add_observer(on_turn)
     .add_observer(on_model_request)
     .add_observer(on_tool_request)
     .add_observer(on_settled)
@@ -752,6 +760,22 @@ fn on_delivery(
     });
 }
 
+fn on_turn(
+    added: On<Add<TurnOf>>,
+    turns: Query<&TurnOf>,
+    roots: Query<(), With<BotAgent>>,
+    mut commands: Commands,
+) {
+    if let Ok(&TurnOf(agent)) = turns.get(added.entity)
+        && roots.contains(agent)
+    {
+        commands.entity(added.entity).insert(ReplyTurn {
+            id: Uuid::new_v4(),
+            streamed: false,
+        });
+    }
+}
+
 fn on_model_request(
     built: On<Add<ModelRequest>>,
     calls: Query<(&CallOf, &Effect, &ModelRequest), With<TurnCall>>,
@@ -892,8 +916,8 @@ fn stream_deltas(
     mut deltas: MessageReader<StreamDelta>,
     calls: Query<(&CallOf, &ForAgent, Option<&ModelDelivery>), With<TurnCall>>,
     roots: Query<&BotAgent>,
-    turns: Query<&TurnDelivery>,
-    conversations: Res<Conversations>,
+    mut turns: Query<(&mut ReplyTurn, Option<&TurnDelivery>)>,
+    journal: Res<Journal>,
 ) {
     for delta in deltas.read() {
         let (StreamEvent::Text { text, .. }, Ok((&CallOf(turn), &ForAgent(agent), delivery))) =
@@ -901,23 +925,27 @@ fn stream_deltas(
         else {
             continue;
         };
-        let Ok(&BotAgent(bot)) = roots.get(agent) else {
+        let (Ok(&BotAgent(bot)), Ok((mut turn, turn_delivery))) =
+            (roots.get(agent), turns.get_mut(turn))
+        else {
             continue;
         };
-        let streams = delivery
-            .and_then(|delivery| {
-                turns
-                    .get(turn)
-                    .ok()
-                    .map(|turn| turn.streams[..delivery.subscribers].to_vec())
-            })
-            .unwrap_or_default();
-        let _ = conversations.outgoing.send(ConversationCommand::Event {
-            bot,
-            name: "delta",
-            data: serde_json::Value::String(text.clone()),
-            streams,
-        });
+        turn.streamed = true;
+        let fragment = ReplyFragment {
+            turn_id: turn.id,
+            text: text.clone(),
+        };
+        let streams = match (delivery, turn_delivery) {
+            (Some(delivery), Some(turn)) => &turn.streams[..delivery.subscribers],
+            _ => &[],
+        };
+        let frame = (!streams.is_empty()).then(|| fragment.sse());
+        journal.store.publish_fragment(bot, fragment);
+        if let Some(frame) = frame {
+            for stream in streams {
+                stream.send(frame.clone());
+            }
+        }
     }
 }
 
@@ -984,6 +1012,7 @@ fn finish_turns(world: &mut World) {
             };
             let incomplete_context = settled.get::<IncompleteContext>().copied();
             let duties = settled.take::<DutyTurn>().and_then(|turn| turn.replacement);
+            let turn = settled.take::<ReplyTurn>();
             let mut streams = settled
                 .take::<TurnDelivery>()
                 .map_or_else(Vec::new, |delivery| delivery.streams);
@@ -993,7 +1022,8 @@ fn finish_turns(world: &mut World) {
             let reports = settled
                 .take::<DeliveredReports>()
                 .map_or_else(Vec::new, |reports| reports.0);
-            if answer.is_some()
+            if turn.is_some_and(|turn| turn.streamed)
+                || answer.is_some()
                 || !streams.is_empty()
                 || !started.is_empty()
                 || undelivered.is_some()
@@ -1001,6 +1031,7 @@ fn finish_turns(world: &mut World) {
             {
                 let _ = conversations.outgoing.send(ConversationCommand::Settled {
                     bot,
+                    turn_id: turn.map_or_else(Uuid::new_v4, |turn| turn.id),
                     answer,
                     incomplete_context,
                     reply,

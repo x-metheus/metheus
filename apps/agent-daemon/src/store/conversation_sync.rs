@@ -137,7 +137,7 @@ mod tests {
             &tx,
             first,
             &"The draft reads well.".into(),
-            ReplyOrigin::Chat,
+            ReplyOrigin::Chat(Uuid::new_v4()),
             None,
         )
         .unwrap()

@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, Serializer};
 use uuid::Uuid;
 
-use super::{Bot, Message, Store, restore_conversation};
+use super::{Bot, Message, ReplyFragment, Store, events::LiveReplies, restore_conversation};
 use crate::cards::{CardPart, CardResponse};
 
 // The initial snapshot size is also the maximum number of items per page.
@@ -28,6 +28,7 @@ pub(crate) struct ConversationSnapshot {
     page: ConversationTimelinePage,
     unsettled: Vec<Item>,
     work: Vec<Work>,
+    provisional: Vec<ReplyFragment>,
     cursor: String,
 }
 
@@ -353,8 +354,16 @@ impl Store {
         &self,
         bot: Uuid,
     ) -> Result<Option<ConversationSnapshot>> {
-        self.run(move |db| load(&db.connection, bot, db.settings.connection().is_some()))
-            .await
+        let live = self.3.clone();
+        self.run(move |db| {
+            load(
+                &db.connection,
+                bot,
+                db.settings.connection().is_some(),
+                &live,
+            )
+        })
+        .await
     }
 
     /// Read a bounded page strictly before a Conversation Timeline position.
@@ -409,7 +418,12 @@ fn read_page(
     Ok(ConversationTimelinePage { items, has_earlier })
 }
 
-fn load(db: &Connection, id: Uuid, configured: bool) -> Result<Option<ConversationSnapshot>> {
+fn load(
+    db: &Connection,
+    id: Uuid,
+    configured: bool,
+    live: &LiveReplies,
+) -> Result<Option<ConversationSnapshot>> {
     let Some(restored) = restore_conversation(db, id)? else {
         return Ok(None);
     };
@@ -440,6 +454,7 @@ fn load(db: &Connection, id: Uuid, configured: bool) -> Result<Option<Conversati
         page,
         unsettled,
         work,
+        provisional: live.provisional(id),
         cursor: cursor.to_string(),
     }))
 }
@@ -658,7 +673,7 @@ mod tests {
                         ..ReplyParts::default()
                     },
                 };
-                settle_reply(&tx, bot, &question, ReplyOrigin::Chat, None)?;
+                settle_reply(&tx, bot, &question, ReplyOrigin::Chat(Uuid::new_v4()), None)?;
                 for _ in 0..super::PAGE_SIZE {
                     settle_reply(
                         &tx,
@@ -676,6 +691,7 @@ mod tests {
         store
             .fail_work(
                 bot,
+                Uuid::new_v4(),
                 super::super::work::Settlement {
                     started: vec![source.message_id],
                     ..Default::default()

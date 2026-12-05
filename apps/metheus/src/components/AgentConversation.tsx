@@ -54,7 +54,7 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
   const session = useConversationSession(bot.id, feed, { onMissing, onScheduledTasksChanged });
   const picker = useRef<HTMLInputElement>(null);
   const lastScrollTop = useRef(0);
-  const { timeline, delta, connection, composerDisabled, attachments, loadingEarlier, loadEarlier } = session;
+  const { timeline, provisional, connection, composerDisabled, attachments, loadingEarlier, loadEarlier } = session;
   const working = [...session.work.values()].some(work => work.status === "running");
   const readyForMessage = !composerDisabled && session.draft.trim().length > 0;
   const { name, duties } = session.bot ?? bot;
@@ -147,7 +147,7 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
             <Marker><MarkerIcon><BotIcon /></MarkerIcon><MarkerContent className="wrap-break-word">{duties}</MarkerContent></Marker>
           </div>}
           <MessageScrollerContent role="log" aria-label="Messages" className="mx-auto w-full max-w-3xl min-h-0 flex-[1_0_auto] gap-6 px-4 py-6 sm:px-8">
-            {timeline.length === 0 && pending.length === 0 && !delta && <MessageScrollerItem messageId="empty" className="flex flex-1 items-center">
+            {timeline.length === 0 && pending.length === 0 && provisional.size === 0 && <MessageScrollerItem messageId="empty" className="flex flex-1 items-center">
               {session.hasHistory ? <Empty className="border-0">
                 <EmptyHeader>
                   <EmptyMedia variant="icon"><BotIcon /></EmptyMedia>
@@ -159,8 +159,9 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
               </p>}
             </MessageScrollerItem>}
             {timeline.map(renderPart)}
-            {(delta || (working && !waitingForUser)) && <MessageScrollerItem messageId="streaming-reply" className="flex flex-col gap-2">
-              {delta && <ConversationMessage message={{ role: "assistant", text: delta }} />}
+            {(provisional.size > 0 || (working && !waitingForUser)) && <MessageScrollerItem messageId="streaming-reply" className="flex flex-col gap-2">
+              {[...provisional].map(([turnId, text]) => text &&
+                <ConversationMessage key={turnId} message={{ role: "assistant", text }} />)}
               {working && !waitingForUser && <Marker role="status">
                 <MarkerIcon><Spinner /></MarkerIcon>
                 <MarkerContent>{workLabel.running}</MarkerContent>

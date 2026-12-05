@@ -256,7 +256,10 @@ async fn scheduled_task_discovery_offers_the_native_tool_in_anthropic_messages()
     continued
         .messages_reply("Scheduled Tasks are available.")
         .await;
-    assert_eq!(stream.expect("delta").await, "Scheduled Tasks are available.");
+    assert_eq!(
+        stream.expect("fragment").await["text"],
+        "Scheduled Tasks are available."
+    );
     assert_eq!(
         stream.expect("committed").await["text"],
         "Scheduled Tasks are available."
@@ -485,7 +488,7 @@ async fn scheduled_task_restores_at_deadline_and_publishes_one_final_report_duri
         + task["parameters"].to_string().chars().count();
     assert!(characters <= 2_000, "task uses {characters} characters");
     root.text("A short joke").await;
-    assert_eq!(unrelated.expect("delta").await, "A short joke");
+    assert_eq!(unrelated.expect("fragment").await["text"], "A short joke");
     reply(lookup, "Manifest lists the arrival.").await;
     let continuation = provider.next().await;
     assert_eq!(continuation.body["model"], MODEL);

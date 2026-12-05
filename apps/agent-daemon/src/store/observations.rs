@@ -384,7 +384,7 @@ mod tests {
                         &tx,
                         bot,
                         &source.into(),
-                        super::super::ReplyOrigin::Chat,
+                        super::super::ReplyOrigin::Chat(Uuid::new_v4()),
                         None,
                     )?
                     .expect("fixture reply has text");

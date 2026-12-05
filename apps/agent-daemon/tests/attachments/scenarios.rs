@@ -384,7 +384,7 @@ async fn forwards_text_and_image_through_an_unlisted_messages_alias() {
         ]})
     );
     call.messages_reply("Cobalt and red").await;
-    assert_eq!(stream.expect("delta").await, "Cobalt and red");
+    assert_eq!(stream.expect("fragment").await["text"], "Cobalt and red");
     assert_eq!(stream.expect("committed").await["text"], "Cobalt and red");
     assert!(stream.next().await.is_none());
     daemon.stop().await;

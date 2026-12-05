@@ -55,7 +55,7 @@ const plain: AgentMessage = { id: 12, role: "user", text: "Actually, just check 
 
 function messageSnapshot(messages: AgentMessage[], cursor = "21"): ConversationSnapshot {
   return {
-    bot, cursor, hasEarlier: false, unsettled: [], work: [],
+    bot, cursor, hasEarlier: false, unsettled: [], work: [], provisional: [],
     items: messages.map((message, index) => ({ kind: "message", message, position: String(index + 1), settled: true })),
   };
 }
@@ -195,6 +195,30 @@ test("live messages and duties update from the snapshot cursor", () => {
   ]);
   expect(conversationMarkup(feed)).toContain("Proofread release notes.");
   expect(feed.cursor).toBe("23");
+});
+
+test.each(["committed", "error"])("%s clears only its Turn and drops late fragments", event => {
+  const feed = createConversationFeed();
+  const turnId = "00000000-0000-4000-8000-000000000002";
+  const otherId = "00000000-0000-4000-8000-000000000003";
+  reconcileConversationSnapshot(feed, {
+    ...messageSnapshot([user]),
+    provisional: [{ turnId, text: "First partial reply" }],
+  });
+  expect(conversationMarkup(feed)).toContain("First partial reply");
+
+  applyConversationFrame(feed, { event: "fragment", data: { turnId, text: " continues" } });
+  applyConversationFrame(feed, { event: "fragment", data: { turnId: otherId, text: "Second partial reply" } });
+  expect(conversationMarkup(feed)).toContain("First partial reply continues");
+  expect(feed.cursor).toBe("21");
+
+  const data = event === "committed" ? { ...reply, turnId } : { turnId, message: "Reply failed" };
+  applyConversationFrame(feed, { id: "22", event, data });
+  expect(applyConversationFrame(feed, { event: "fragment", data: { turnId, text: "Late text" } })).toBe(false);
+  const rendered = conversationMarkup(feed);
+  expect(rendered).not.toContain("First partial reply");
+  expect(rendered).not.toContain("Late text");
+  expect(rendered).toContain("Second partial reply");
 });
 
 test("an older Timeline page uses the oldest loaded position and promotes pending items once", async () => {

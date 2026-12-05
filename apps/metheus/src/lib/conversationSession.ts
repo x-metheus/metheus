@@ -62,7 +62,8 @@ export interface ConversationFeed {
   tools: Map<string, ToolProgress>;
   approvals: Map<string, BotApproval>;
   credentialRequests: Map<string, CredentialRequest>;
-  delta: string;
+  provisional: Map<string, string>;
+  settledTurns: Set<string>;
   error: string;
   draft: string;
   attachments: DraftAttachment[];
@@ -105,7 +106,8 @@ export function createConversationFeed(): ConversationFeed {
     tools: new Map(),
     approvals: new Map(),
     credentialRequests: new Map(),
-    delta: "",
+    provisional: new Map(),
+    settledTurns: new Set(),
     error: "",
     draft: "",
     attachments: [],
@@ -153,37 +155,20 @@ export function receiveCredentialRequest(feeds: Map<string, ConversationFeed>, r
   return feed.credentialRequests.get(request.id)?.status === "pending";
 }
 
-function applyTransientFrame(feed: ConversationFeed, frame: ConversationFrame): boolean {
-  switch (frame.event) {
-    case "delta":
-      if (typeof frame.data === "string") feed.delta += frame.data;
-      feed.error = "";
-      return true;
-    case "committed":
-      if ((frame.data as AgentMessage).background) return false;
-      feed.delta = "";
-      feed.error = "";
-      return true;
-    case "work":
-      if ((frame.data as AgentWork).status !== "interrupted") return false;
-      feed.delta = "";
-      return true;
-    case "error":
-      feed.delta = "";
-      feed.error =
-        frame.data &&
-        typeof frame.data === "object" &&
-        "message" in frame.data &&
-        typeof frame.data.message === "string"
-          ? frame.data.message
-          : "The Agent could not complete the reply.";
-      return true;
-    default:
-      return false;
-  }
+function settleProvisionalReply(feed: ConversationFeed, data: unknown): boolean {
+  if (!data || typeof data !== "object" || !("turnId" in data) || typeof data.turnId !== "string") return false;
+  feed.settledTurns.add(data.turnId);
+  return feed.provisional.delete(data.turnId);
 }
 
 export function applyConversationFrame(feed: ConversationFeed, frame: ConversationFrame): boolean {
+  if (frame.id === undefined) {
+    const { turnId, text } = frame.data;
+    if (feed.settledTurns.has(turnId)) return false;
+    feed.provisional.set(turnId, (feed.provisional.get(turnId) ?? "") + text);
+    feed.error = "";
+    return true;
+  }
   if (BigInt(frame.id) <= BigInt(feed.cursor)) return false;
   feed.cursor = frame.id;
   switch (frame.event) {
@@ -200,8 +185,24 @@ export function applyConversationFrame(feed: ConversationFeed, frame: Conversati
     case "bot":
       feed.bot = frame.data as AgentBot;
       return true;
+    case "committed": {
+      const cleared = settleProvisionalReply(feed, frame.data);
+      if ((frame.data as AgentMessage).background) return cleared;
+      feed.error = "";
+      return true;
+    }
+    case "error":
+      settleProvisionalReply(feed, frame.data);
+      feed.error =
+        frame.data &&
+        typeof frame.data === "object" &&
+        "message" in frame.data &&
+        typeof frame.data.message === "string"
+          ? frame.data.message
+          : "The Agent could not complete the reply.";
+      return true;
     default:
-      return applyTransientFrame(feed, frame);
+      return false;
   }
 }
 
@@ -259,7 +260,8 @@ export function reconcileConversationSnapshot(feed: ConversationFeed, snapshot: 
   feed.work.clear();
   feed.tools.clear();
   feed.approvals.clear();
-  feed.delta = "";
+  feed.provisional = new Map(snapshot.provisional.map(({ turnId, text }) => [turnId, text]));
+  feed.settledTurns.clear();
   feed.error = "";
 
   feed.bot = snapshot.bot;
@@ -622,7 +624,7 @@ export function useConversationSession(
     loadingEarlier: Boolean(feed.timelineRequest),
     loadEarlier,
     work: feed.work,
-    delta: feed.delta,
+    provisional: feed.provisional,
     pending: selectConversationTimeline(feed, "pending"),
     waitingForUser: [...feed.approvals.values()].some(approval => approval.status === "pending") ||
       [...feed.credentialRequests.values()].some(request => request.status === "pending" && feed.placements.has(request.id)),

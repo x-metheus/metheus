@@ -1,4 +1,4 @@
-//! Conversation SSE replay. SQLite remains the source of truth when subscribers fall behind.
+//! Conversation SSE replay and live reply fragments.
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -9,14 +9,14 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive};
 use axum::response::{IntoResponse, Sse};
-use futures::stream;
-use tokio::sync::watch;
+use futures::{StreamExt, stream};
+use tokio::sync::{broadcast, watch};
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
 use super::pairing::PairedDevice;
 use super::{ApiError, BOT_NOT_FOUND, Daemon, Problem, store_error};
-use crate::store::{ConversationEvent, LiveEvent, SharedMessage, Store};
+use crate::store::{ConversationEvent, LiveEvent, ReplyFragment, SharedMessage, Store};
 
 // WebKitGTK can hold the tail of an SSE burst until the next network read.
 // Send a comment in a separate write after the burst, then resume the idle heartbeat.
@@ -33,13 +33,15 @@ pub(super) async fn read(
     let changes = store.watch_events();
     // The watch value advances on deletion. Ordinary event commits only wake the stream.
     let deletions = *changes.borrow();
-    if !store.bot_exists(bot).await.map_err(store_error)? {
-        return Err(BOT_NOT_FOUND);
-    }
+    let fragments = store
+        .subscribe_fragments(bot)
+        .await
+        .map_err(store_error)?
+        .ok_or(BOT_NOT_FOUND)?;
     let page = Vec::<ConversationEvent>::new().into_iter();
-    let events = stream::unfold(
-        (store, changes, deletions, after, page, None),
-        move |(store, mut changes, mut deletions, mut after, mut page, mut flush_at)| async move {
+    let durable = stream::unfold(
+        (store, changes, deletions, after, page),
+        move |(store, mut changes, mut deletions, mut after, mut page)| async move {
             loop {
                 let current_deletions = *changes.borrow();
                 if current_deletions != deletions {
@@ -50,20 +52,11 @@ pub(super) async fn read(
                 }
                 if let Some(event) = page.next() {
                     after = event.id;
-                    flush_at = Some(Instant::now() + BURST_FLUSH_DELAY);
-                    return Some((
-                        Ok::<_, Infallible>(event.sse()),
-                        (store, changes, deletions, after, page, flush_at),
-                    ));
+                    return Some((event.sse(), (store, changes, deletions, after, page)));
                 }
                 match store.events_after(bot, after).await {
                     Ok(events) if events.is_empty() => {
-                        if let WakeUp::Flush = wait_for_events(&mut changes, flush_at).await? {
-                            return Some((
-                                Ok(Event::DEFAULT_KEEP_ALIVE),
-                                (store, changes, deletions, after, page, None),
-                            ));
-                        }
+                        changes.changed().await.ok()?;
                     }
                     Ok(events) => page = events.into_iter(),
                     Err(error) => {
@@ -72,6 +65,33 @@ pub(super) async fn read(
                     }
                 }
             }
+        },
+    );
+    let events = stream::unfold(
+        (Box::pin(durable), fragments, None),
+        |(mut durable, mut fragments, flush_at)| async move {
+            let next = async {
+                loop {
+                    // Poll live fragments independently of the durable stream's SQLite read.
+                    tokio::select! {
+                        event = durable.next() => return event,
+                        fragment = fragments.recv() => match fragment {
+                            Ok(fragment) => return Some(fragment.sse()),
+                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(broadcast::error::RecvError::Closed) => return None,
+                        },
+                    }
+                }
+            };
+            let next = match flush_at {
+                Some(deadline) => timeout_at(deadline, next).await,
+                None => Ok(next.await),
+            };
+            let (event, flush_at) = match next {
+                Ok(event) => (event?, Some(Instant::now() + BURST_FLUSH_DELAY)),
+                Err(_) => (Event::DEFAULT_KEEP_ALIVE, None),
+            };
+            Some((Ok::<_, Infallible>(event), (durable, fragments, flush_at)))
         },
     );
     Ok(Sse::new(events).keep_alive(KeepAlive::default()))
@@ -232,6 +252,15 @@ async fn wait_for_events(
     Some(WakeUp::Change)
 }
 
+impl ReplyFragment {
+    pub(crate) fn sse(&self) -> Event {
+        Event::default()
+            .event("fragment")
+            .json_data(self)
+            .expect("serialize reply fragment")
+    }
+}
+
 impl ConversationEvent {
     pub(super) fn sse(self) -> Event {
         Event::default()
@@ -276,6 +305,7 @@ mod tests {
         let (_, replayed) = store
             .commit_reply(
                 first,
+                Uuid::new_v4(),
                 "Already committed".into(),
                 None,
                 Settlement::default(),
@@ -301,9 +331,11 @@ mod tests {
             json!({"version": "1.0", "updateComponents": {"surfaceId": display, "components": [{"id": "root", "component": "Text", "text": "The draft is ready."}]}}),
             json!({"version": "1.0", "updateDataModel": {"surfaceId": display, "path": "/", "value": {}}}),
         ];
+        let turn_id = Uuid::new_v4();
         let (_, live) = store
             .commit_reply(
                 second,
+                turn_id,
                 Reply {
                     text: String::new(),
                     parts: ReplyParts {
@@ -343,10 +375,12 @@ mod tests {
         });
         let events = store.events_after(second, 0).await.unwrap();
         assert_eq!(events[0].name, "committed");
+        let mut committed = serde_json::from_str::<Value>(&events[0].data).unwrap();
         assert_eq!(
-            serde_json::from_str::<Value>(&events[0].data).unwrap(),
-            expected,
+            committed.as_object_mut().unwrap().remove("turnId"),
+            Some(json!(turn_id))
         );
+        assert_eq!(committed, expected);
         let snapshot = store.conversation(second).await.unwrap().unwrap();
         let snapshot = serde_json::to_value(snapshot).unwrap();
         assert_eq!(snapshot["messages"], json!([expected]));
@@ -388,7 +422,13 @@ mod tests {
         let store = Store::open(file.path()).unwrap();
         let bot = store.create_bot("Reviewer".into()).await.unwrap().id;
         let (_, replayed) = store
-            .commit_reply(bot, "History".into(), None, Settlement::default())
+            .commit_reply(
+                bot,
+                Uuid::new_v4(),
+                "History".into(),
+                None,
+                Settlement::default(),
+            )
             .await
             .unwrap();
         let stream = |paired| {

@@ -55,7 +55,7 @@ use crate::store::work::{Report, Retry, Settlement};
 use crate::store::{
     Admission, Bot, BotUpdate, CardRejection, CardSubmission, ConversationSnapshot,
     ConversationTimelinePage, History, Message, MessageInput, Reply, Store, SubagentFailure,
-    ToolConfirmation, ToolInput, ToolProgress,
+    ToolConfirmation, ToolInput, ToolProgress, TurnEvent,
 };
 
 use pairing::{Access, PairedDevice, Pairing};
@@ -641,6 +641,7 @@ pub(crate) enum ConversationCommand {
     },
     Settled {
         bot: Uuid,
+        turn_id: Uuid,
         answer: Option<Reply>,
         incomplete_context: Option<crate::agent::memory::IncompleteContext>,
         reply: Option<MessageId>,
@@ -1197,16 +1198,21 @@ pub(crate) async fn run_conversations(
                 data,
                 streams,
             } => {
-                let event = match store.record_event(bot, name, data).await {
-                    Ok(record) => record.sse(),
-                    Err(error) => event("error", store_error(error).1),
+                let record = match store.record_event(bot, name, data).await {
+                    Ok(record) => record,
+                    Err(error) => {
+                        store_error(error);
+                        continue;
+                    }
                 };
+                let event = record.sse();
                 for stream in streams {
                     stream.send(event.clone());
                 }
             }
             ConversationCommand::Settled {
                 bot,
+                turn_id,
                 answer,
                 incomplete_context,
                 reply,
@@ -1220,7 +1226,7 @@ pub(crate) async fn run_conversations(
                             .as_ref()
                             .map(|update| duties::system_prompt(Some(&update.duties)));
                         let authored_turn = !work.started.is_empty();
-                        match store.commit_reply(bot, answer, duties, work).await {
+                        match store.commit_reply(bot, turn_id, answer, duties, work).await {
                             Ok((record, message_id)) => {
                                 let _ = turns.send(AgentCommand::ReplyCommitted {
                                     bot,
@@ -1252,7 +1258,13 @@ pub(crate) async fn run_conversations(
                                 }
                                 record.sse()
                             }
-                            Err(error) => event("error", store_error(error).1),
+                            Err(error) => event(
+                                "error",
+                                TurnEvent {
+                                    turn_id,
+                                    data: store_error(error).1,
+                                },
+                            ),
                         }
                     }
                     None => {
@@ -1271,9 +1283,18 @@ pub(crate) async fn run_conversations(
                         };
                         tracing::warn!(code = problem.code, "Agent Turn did not complete a reply");
                         let retryable = incomplete_context.is_some_and(|failure| failure.retryable);
-                        match store.fail_work(bot, work, problem, retryable).await {
+                        match store
+                            .fail_work(bot, turn_id, work, problem, retryable)
+                            .await
+                        {
                             Ok(record) => record.sse(),
-                            Err(error) => event("error", store_error(error).1),
+                            Err(error) => event(
+                                "error",
+                                TurnEvent {
+                                    turn_id,
+                                    data: store_error(error).1,
+                                },
+                            ),
                         }
                     }
                 };

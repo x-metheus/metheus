@@ -58,10 +58,12 @@ export interface ConversationTimelinePage {
   items: ConversationItem[];
   hasEarlier: boolean;
 }
+export interface ReplyFragment { turnId: string; text: string }
 export interface ConversationSnapshot extends ConversationTimelinePage {
   bot: AgentBot;
   unsettled: ConversationItem[];
   work: AgentWork[];
+  provisional: ReplyFragment[];
   cursor: string;
 }
 export type ScheduleRecurrence =
@@ -430,7 +432,8 @@ export const agentDaemon = {
     json<ProviderConfigurations>(switchPath(`${providerPath(id)}/activate`, confirmed), { method: "POST" }),
 };
 
-export interface ConversationFrame { id: string; event: string; data: unknown }
+type DurableConversationFrame = { id: string; event: string; data: unknown };
+export type ConversationFrame = DurableConversationFrame | { id?: never; event: "fragment"; data: ReplyFragment };
 export interface SharedMessage { botId: string; message: AgentMessage }
 export interface CredentialRecovery { bot: string; botName: string; toolId: string }
 export type DeviceNotification = { sequence: string; botName: string } & (
@@ -455,7 +458,10 @@ export async function followConversation(
   const response = await request(`${botPath(botId)}/events`, {
     headers: { "Last-Event-ID": cursor }, signal,
   }, baseUrl);
-  await readConversationEvents(response, cursor, received, { connected });
+  await readConversationEvents(response, cursor, received, {
+    connected,
+    fragment: data => received({ event: "fragment", data }),
+  });
 }
 
 export async function followMessageHistory(
@@ -480,9 +486,10 @@ export async function followMessageHistory(
 async function readConversationEvents(
   response: Response,
   cursor: string,
-  received: (frame: ConversationFrame) => void,
-  { connected, caughtUp, notification, credentialRequest }: {
+  received: (frame: DurableConversationFrame) => void,
+  { connected, fragment, caughtUp, notification, credentialRequest }: {
     connected?: () => void;
+    fragment?: (data: ReplyFragment) => void;
     caughtUp?: () => void;
     notification?: (data: DeviceNotification) => void;
     credentialRequest?: (data: CredentialRequest) => void;
@@ -519,6 +526,10 @@ async function readConversationEvents(
         }
         if (event === "credential_request" && !id) {
           credentialRequest?.(JSON.parse(data));
+          continue;
+        }
+        if (event === "fragment" && !id) {
+          fragment?.(JSON.parse(data));
           continue;
         }
         if (!id || !event || !/^\d+$/.test(id) || BigInt(id) <= BigInt(cursor)) continue;

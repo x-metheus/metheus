@@ -177,7 +177,10 @@ async fn a_bot_question_commits_once_and_answers_follow_admission_order() {
                 );
             }
         }
-        assert_eq!(daemon.read(&client, id).await["messages"][1], committed);
+        assert_eq!(
+            daemon.read(&client, id).await["messages"][1],
+            super::committed_message(&committed)
+        );
 
         let mut invalid = response.clone();
         invalid["selection"]["optionId"] = json!("unoffered");

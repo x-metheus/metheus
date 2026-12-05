@@ -1061,7 +1061,7 @@ async fn host_tools_read_forwards_the_image_as_a_multimodal_result() {
         "type": "image", "source": {"type": "base64", "media_type": "image/png", "data": PNG}
     })));
     continued.messages_reply("Red.").await;
-    assert_eq!(reply.expect("delta").await, "Red.");
+    assert_eq!(reply.expect("fragment").await["text"], "Red.");
     assert_eq!(reply.expect("committed").await["text"], "Red.");
     daemon.stop().await;
 }
@@ -1118,7 +1118,8 @@ async fn attach_images_commits_image_only_replies_and_replays_attachment_metadat
     let before_commit = reply.cursor.unwrap() - 1;
     let mut replay = daemon.events(&client, id, before_commit).await;
     assert_eq!(replay.expect("committed").await, committed);
-    assert_eq!(daemon.read(&client, id).await["messages"][1], committed);
+    let message = super::committed_message(&committed);
+    assert_eq!(daemon.read(&client, id).await["messages"][1], message);
 
     let mut history = ReplyStream::new(
         client
@@ -1130,7 +1131,7 @@ async fn attach_images_commits_image_only_replies_and_replays_attachment_metadat
     history.expect("message").await;
     assert_eq!(
         history.expect("message").await,
-        json!({"botId": id, "message": committed})
+        json!({"botId": id, "message": message})
     );
     let attachment = images[0]["id"].as_str().unwrap();
     let response = client
@@ -1227,7 +1228,7 @@ async fn attach_images_rejects_unsafe_and_invalid_batches_and_enforces_the_reply
     let markdown = "![Remote chart](https://images.example/chart.png)";
     call.text(markdown).await;
     call.finish().await;
-    assert_eq!(stream.expect("delta").await, markdown);
+    assert_eq!(stream.expect("fragment").await["text"], markdown);
     let committed = stream.expect("committed").await;
     assert_eq!(committed["text"], markdown);
     let attachments = committed["attachments"].as_array().unwrap();

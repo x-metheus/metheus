@@ -276,6 +276,7 @@ mod tests {
     use std::time::Duration;
 
     use tokio::{sync::oneshot, time::timeout};
+    use uuid::Uuid;
 
     use super::{DIMENSIONS, LookupScope, RecallScope, Store, VECTOR_BYTES};
 
@@ -291,6 +292,7 @@ mod tests {
         let (_, through) = store
             .commit_reply(
                 bot_id,
+                Uuid::new_v4(),
                 "The order is ready.".into(),
                 None,
                 Default::default(),
@@ -328,7 +330,13 @@ mod tests {
             .expect("ranking reached the barrier");
         let committed = timeout(
             deadline,
-            store.commit_reply(bot_id, "Another message.".into(), None, Default::default()),
+            store.commit_reply(
+                bot_id,
+                Uuid::new_v4(),
+                "Another message.".into(),
+                None,
+                Default::default(),
+            ),
         )
         .await;
         resume.send(()).expect("release the ranking barrier");

@@ -293,13 +293,17 @@ impl Store {
     pub(crate) async fn fail_work(
         &self,
         bot: Uuid,
+        turn_id: Uuid,
         work: Settlement,
         problem: impl Serialize,
         retryable: bool,
     ) -> Result<ConversationEvent> {
-        let problem = serde_json::to_string(&problem)?;
+        let problem = serde_json::to_string(&super::TurnEvent {
+            turn_id,
+            data: problem,
+        })?;
         let event = self
-            .run(move |db| {
+            .run_turn_settlement(bot, turn_id, move |db| {
                 let tx = db.connection.transaction()?;
                 let event = events::append(&tx, bot, "error", problem)?;
                 let status = if retryable { "interrupted" } else { "failed" };

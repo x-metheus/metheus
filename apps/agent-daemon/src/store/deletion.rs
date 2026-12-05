@@ -21,6 +21,7 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
 
 impl Store {
     pub(crate) async fn delete_bot(&self, bot: Uuid) -> Result<bool> {
+        let live = self.3.clone();
         let deleted = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
@@ -29,6 +30,7 @@ impl Store {
                 tx.execute("DELETE FROM messages WHERE bot_id = ?1", [key])?;
                 let deleted = tx.execute("DELETE FROM bots WHERE id = ?1", [key])? != 0;
                 tx.commit()?;
+                live.discard_bot(bot);
                 Ok(deleted)
             })
             .await?;
