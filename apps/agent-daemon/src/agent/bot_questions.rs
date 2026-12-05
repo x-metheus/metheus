@@ -8,7 +8,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::conversation::{BotAgent, ConversationTools};
-use crate::cards::{CardPart, Question};
+use crate::cards::{CardPart, Question, QuestionForm};
 
 pub(super) const ASK_QUESTION: &str = "ask_question";
 
@@ -19,7 +19,7 @@ pub(super) fn register(app: &mut App) {
         .push(ASK_QUESTION);
     app.add_open_tool(
         ASK_QUESTION,
-        r#"Ask a Bot Question with a few single-choice options. Use {"questions":[{"id":"q","prompt":"Which?","kind":"single","options":[{"id":"a","label":"A"}]}]}."#,
+        "Ask a Bot Question. Keep questions and options few. Each question has id, prompt, kind (single, multiple, text), and optional required (default true). For choices, provide options [{id, label}] and optionally other: true. IDs are unique across the card.",
         ToolOptions::default(),
         stage_question,
     )
@@ -31,8 +31,8 @@ pub(super) fn register(app: &mut App) {
 #[serde(deny_unknown_fields)]
 struct QuestionArgs {
     // Every root model call carries this schema. Decode and validate the full question in Rust.
-    #[schemars(with = "[serde_json::Value; 1]")]
-    questions: [Question; 1],
+    #[schemars(with = "Vec<serde_json::Value>")]
+    questions: Vec<Question>,
 }
 
 #[derive(Component, Default)]
@@ -65,7 +65,6 @@ fn stage_question(
     if decision.is_decided() {
         return;
     }
-    let [question] = &called.args.questions;
     let turn = calls
         .get(called.call)
         .ok()
@@ -73,19 +72,16 @@ fn stage_question(
     let staged = match turn {
         Some((&TurnOf(agent), mut stage)) if agent == called.agent => {
             if stage.0.is_some() {
-                Err("Only one interactive card can be added to a reply.")
+                Err("Only one interactive card can be added to a reply.".into())
             } else {
-                question.validate().map(|()| {
+                QuestionForm::build(&called.args.questions).map(|form| {
                     let id = Uuid::new_v4();
-                    stage.0 = Some(CardPart::Question {
-                        id,
-                        question: question.clone(),
-                    });
+                    stage.0 = Some(CardPart::Question { id, form });
                     id
                 })
             }
         }
-        _ => Err("A question must belong to the Bot's current conversation turn."),
+        _ => Err("A question must belong to the Bot's current conversation turn.".into()),
     };
     let result = match staged {
         Ok(id) => ToolResult::success(json!({ "cardId": id }).into()),

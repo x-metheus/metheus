@@ -1,13 +1,15 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 const MAX_ID: usize = 64;
 const MAX_PROMPT: usize = 1024;
 const MAX_LABEL: usize = 256;
 const MAX_OPTIONS: usize = 10;
+const MAX_QUESTIONS: usize = 10;
+const MAX_ANSWER: usize = 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -18,7 +20,8 @@ const MAX_OPTIONS: usize = 10;
 pub(crate) enum CardPart {
     Question {
         id: Uuid,
-        question: Question,
+        #[serde(flatten)]
+        form: QuestionForm,
     },
     BotCard {
         id: Uuid,
@@ -29,6 +32,14 @@ pub(crate) enum CardPart {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum QuestionForm {
+    // Keep the singular shape readable in stored replies and on the single-click path.
+    Single { question: Question },
+    Form { questions: Vec<Question> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Question {
     pub(crate) id: String,
@@ -36,7 +47,10 @@ pub(crate) struct Question {
     pub(crate) kind: QuestionKind,
     #[serde(default = "required_by_default")]
     pub(crate) required: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) options: Vec<QuestionOption>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) other: bool,
 }
 
 fn required_by_default() -> bool {
@@ -47,6 +61,8 @@ fn required_by_default() -> bool {
 #[serde(rename_all = "lowercase")]
 pub(crate) enum QuestionKind {
     Single,
+    Multiple,
+    Text,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,22 +72,134 @@ pub(crate) struct QuestionOption {
     pub(crate) label: String,
 }
 
+impl QuestionForm {
+    pub(crate) fn build(questions: &[Question]) -> Result<Self, String> {
+        if !(1..=MAX_QUESTIONS).contains(&questions.len()) {
+            return Err("A Bot Question requires 1–10 questions.".into());
+        }
+        let mut ids = HashSet::new();
+        for (index, question) in questions.iter().enumerate() {
+            question
+                .validate(&mut ids)
+                .map_err(|reason| format!("Question {}: {reason}", index + 1))?;
+        }
+        Ok(match questions {
+            [question] if question.kind == QuestionKind::Single && !question.other => {
+                Self::Single {
+                    question: question.clone(),
+                }
+            }
+            _ => Self::Form {
+                questions: questions.to_vec(),
+            },
+        })
+    }
+
+    pub(crate) fn respond_to_single(
+        self,
+        card: CardLink,
+        selection: SingleSelection,
+    ) -> Result<CardResponse, &'static str> {
+        let Self::Single { question } = self else {
+            return Err("Submit answers for the Bot Question form.");
+        };
+        if question.id != selection.question_id {
+            return Err("The response contains an unknown question ID.");
+        }
+        let option = question
+            .options
+            .into_iter()
+            .find(|option| option.id == selection.option_id)
+            .ok_or("Select an offered option for this question.")?;
+        Ok(CardResponse {
+            card,
+            selection: Selection::Single(selection),
+            entered_values: BTreeMap::new(),
+            bot_authored: BotAuthored::Single {
+                prompt: question.prompt,
+                option_label: option.label,
+            },
+        })
+    }
+
+    pub(crate) fn respond(
+        self,
+        card: CardLink,
+        answers: Vec<QuestionAnswer>,
+    ) -> Result<CardResponse, &'static str> {
+        let questions = match self {
+            Self::Single { question } => vec![question],
+            Self::Form { questions } => questions,
+        };
+        let mut by_question = HashMap::new();
+        for answer in answers {
+            if !questions
+                .iter()
+                .any(|question| question.id == answer.question_id)
+            {
+                return Err("The response contains an unknown question ID.");
+            }
+            if by_question
+                .insert(answer.question_id.clone(), answer)
+                .is_some()
+            {
+                return Err("A question ID cannot be submitted more than once.");
+            }
+        }
+
+        let mut selection = Vec::new();
+        let mut entered_values = BTreeMap::new();
+        let mut bot_authored = Vec::new();
+        for question in questions {
+            let answer = by_question.remove(&question.id).unwrap_or_default();
+            let (option_labels, entered) = question.resolve_answer(&answer)?;
+            if !answer.option_ids.is_empty() || entered.is_some() {
+                selection.push(QuestionSelection {
+                    question_id: question.id.clone(),
+                    option_ids: answer.option_ids,
+                });
+            }
+            if let Some(entered) = entered {
+                entered_values.insert(question.id.clone(), entered);
+            }
+            bot_authored.push(QuestionContext {
+                question_id: question.id,
+                prompt: question.prompt,
+                option_labels,
+            });
+        }
+        Ok(CardResponse {
+            card,
+            selection: Selection::Form(selection),
+            entered_values,
+            bot_authored: BotAuthored::Form(bot_authored),
+        })
+    }
+}
+
 impl Question {
-    pub(crate) fn validate(&self) -> Result<(), &'static str> {
+    fn validate<'a>(&'a self, ids: &mut HashSet<&'a str>) -> Result<(), &'static str> {
         if self.prompt.trim().is_empty() || self.prompt.chars().count() > MAX_PROMPT {
             return Err("The question prompt must contain 1–1024 characters and cannot be blank.");
         }
-        if !(1..=MAX_OPTIONS).contains(&self.options.len()) {
-            return Err("A single-choice question requires 1–10 options.");
+        match self.kind {
+            QuestionKind::Text if !self.options.is_empty() || self.other => {
+                return Err("Text questions cannot offer options or Other.");
+            }
+            QuestionKind::Single | QuestionKind::Multiple
+                if !(1..=MAX_OPTIONS).contains(&self.options.len()) =>
+            {
+                return Err("Choice questions require 1–10 options.");
+            }
+            _ => {}
         }
-        let ids = std::iter::once(&self.id).chain(self.options.iter().map(|option| &option.id));
-        for (index, id) in ids.clone().enumerate() {
+        for id in std::iter::once(&self.id).chain(self.options.iter().map(|option| &option.id)) {
             if id.is_empty()
                 || id.len() > MAX_ID
                 || !id
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-                || ids.clone().take(index).any(|previous| previous == id)
+                || !ids.insert(id)
             {
                 return Err(
                     "Question and option IDs must be unique ASCII slugs of 1–64 characters.",
@@ -85,6 +213,64 @@ impl Question {
         }
         Ok(())
     }
+
+    fn resolve_answer(
+        &self,
+        answer: &QuestionAnswer,
+    ) -> Result<(Vec<String>, Option<Value>), &'static str> {
+        let entered = match self.kind {
+            QuestionKind::Text => {
+                if !answer.option_ids.is_empty() || answer.other.is_some() {
+                    return Err("A text question accepts text only.");
+                }
+                trimmed_answer(answer.text.as_deref())?.map(|text| json!({ "text": text }))
+            }
+            QuestionKind::Single | QuestionKind::Multiple => {
+                if answer.text.is_some() {
+                    return Err("A choice question accepts options or an offered Other value.");
+                }
+                if answer.other.is_some() && !self.other {
+                    return Err("This question does not offer Other.");
+                }
+                let other = trimmed_answer(answer.other.as_deref())?;
+                if answer.other.is_some() && other.is_none() {
+                    return Err("An Other value cannot be blank.");
+                }
+                if self.kind == QuestionKind::Single
+                    && answer.option_ids.len() + usize::from(other.is_some()) > 1
+                {
+                    return Err("A single-choice question accepts at most one answer.");
+                }
+                other.map(|other| json!({ "other": other }))
+            }
+        };
+        if self.required && answer.option_ids.is_empty() && entered.is_none() {
+            return Err("The response is missing a required answer.");
+        }
+        let mut seen = HashSet::new();
+        let labels = answer
+            .option_ids
+            .iter()
+            .map(|id| {
+                if !seen.insert(id) {
+                    return Err("An option ID cannot be selected more than once.");
+                }
+                self.options
+                    .iter()
+                    .find(|option| option.id == *id)
+                    .map(|option| option.label.clone())
+                    .ok_or("Select an offered option for this question.")
+            })
+            .collect::<Result<_, _>>()?;
+        Ok((labels, entered))
+    }
+}
+
+fn trimmed_answer(value: Option<&str>) -> Result<Option<&str>, &'static str> {
+    if value.is_some_and(|value| value.chars().count() > MAX_ANSWER) {
+        return Err("Text and Other answers can contain at most 1024 characters.");
+    }
+    Ok(value.map(str::trim).filter(|value| !value.is_empty()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,9 +282,33 @@ pub(crate) struct CardLink {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Selection {
-    pub(crate) question_id: String,
-    pub(crate) option_id: String,
+pub(crate) struct SingleSelection {
+    question_id: String,
+    option_id: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct QuestionAnswer {
+    question_id: String,
+    #[serde(default)]
+    option_ids: Vec<String>,
+    text: Option<String>,
+    other: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Selection {
+    Single(SingleSelection),
+    Form(Vec<QuestionSelection>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QuestionSelection {
+    question_id: String,
+    option_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,9 +320,32 @@ pub(crate) struct CardResponse {
     pub(crate) bot_authored: BotAuthored,
 }
 
+impl CardResponse {
+    pub(crate) fn is_text_only(&self) -> bool {
+        !self.entered_values.is_empty()
+            && match &self.selection {
+                Selection::Single(_) => false,
+                Selection::Form(answers) => {
+                    answers.iter().all(|answer| answer.option_ids.is_empty())
+                }
+            }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub(crate) enum BotAuthored {
+    Single {
+        prompt: String,
+        option_label: String,
+    },
+    Form(Vec<QuestionContext>),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct BotAuthored {
-    pub(crate) prompt: String,
-    pub(crate) option_label: String,
+pub(crate) struct QuestionContext {
+    question_id: String,
+    prompt: String,
+    option_labels: Vec<String>,
 }

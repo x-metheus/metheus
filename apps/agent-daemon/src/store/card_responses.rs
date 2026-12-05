@@ -6,20 +6,21 @@ use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use super::{Message, Role, Store};
-use crate::cards::{BotAuthored, CardLink, CardPart, CardResponse, Selection};
+use crate::cards::{CardLink, CardPart, CardResponse, QuestionAnswer, SingleSelection};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Submission {
     pub(super) request_id: Uuid,
     card: CardLink,
-    selection: Selection,
+    selection: Option<SingleSelection>,
+    answers: Option<Vec<QuestionAnswer>>,
 }
 
 pub(crate) enum Rejection {
     NotFound,
     Closed,
-    InvalidSelection,
+    InvalidSelection(&'static str),
 }
 
 pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
@@ -118,8 +119,8 @@ pub(super) fn resolve(
     let Some((cards, closed)) = card else {
         return Ok(Err(Rejection::NotFound));
     };
-    let Some(question) = cards.into_iter().find_map(|card| match card {
-        CardPart::Question { id, question } if id == submitted.card.card_id => Some(question),
+    let Some(form) = cards.into_iter().find_map(|card| match card {
+        CardPart::Question { id, form } if id == submitted.card.card_id => Some(form),
         CardPart::Question { .. } | CardPart::BotCard { .. } => None,
     }) else {
         return Ok(Err(Rejection::NotFound));
@@ -129,20 +130,10 @@ pub(super) fn resolve(
     if closed {
         return Ok(Err(Rejection::Closed));
     }
-    let option = question
-        .options
-        .into_iter()
-        .find(|option| option.id == submitted.selection.option_id);
-    let Some(option) = option.filter(|_| question.id == submitted.selection.question_id) else {
-        return Ok(Err(Rejection::InvalidSelection));
+    let response = match (submitted.selection, submitted.answers) {
+        (Some(selection), None) => form.respond_to_single(submitted.card, selection),
+        (None, Some(answers)) => form.respond(submitted.card, answers),
+        _ => Err("Provide either a single selection or a list of answers."),
     };
-    Ok(Ok(CardResponse {
-        card: submitted.card,
-        selection: submitted.selection,
-        entered_values: Default::default(),
-        bot_authored: BotAuthored {
-            prompt: question.prompt,
-            option_label: option.label,
-        },
-    }))
+    Ok(response.map_err(Rejection::InvalidSelection))
 }
