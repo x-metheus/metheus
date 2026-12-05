@@ -99,11 +99,35 @@ async fn a_named_bot_can_establish_duties_in_its_first_message() {
         json!({"bot": bot, "messages": []})
     );
 
-    establish_duties(&daemon, &client, &mut provider, id).await;
-    let conversation = daemon.read(&client, id).await;
-    assert_eq!(conversation["bot"]["duties"], DUTIES);
-    assert_eq!(conversation["messages"][0]["text"], FIRST_REQUEST);
-    assert_eq!(conversation["messages"].as_array().map(Vec::len), Some(2));
+    let snapshot = daemon.snapshot(&client, id).await;
+    let cursor = snapshot["cursor"].as_str().unwrap().parse().unwrap();
+    let mut events = daemon.events(&client, id, cursor).await;
+    let mut reply = ReplyStream::new(daemon.send(&client, id, FIRST_REQUEST).await);
+    let submitted = events.until("item").await;
+    assert!(events.cursor.is_some_and(|id| id > cursor));
+    assert_eq!(submitted["kind"], "message");
+    assert_eq!(submitted["message"]["role"], "user");
+    assert_eq!(submitted["message"]["text"], FIRST_REQUEST);
+    assert_eq!(submitted["work"]["status"], "queued");
+    propose_duties(provider.next().await, DUTIES, FIRST_REQUEST).await;
+    chat_reply(
+        provider.next().await,
+        &mut reply,
+        "I will classify the samples.",
+    )
+    .await;
+    decline_autonomous_plan(&mut provider, FIRST_REQUEST).await;
+    let update = events.until("bot").await;
+    assert_eq!(update["id"], id);
+    assert_eq!(update["duties"], DUTIES);
+
+    let conversation = daemon.snapshot(&client, id).await;
+    assert_eq!(conversation["bot"], update);
+    let submitted_item = super::timeline_items(&conversation)
+        .iter()
+        .find(|item| item["kind"] == "message" && item["message"] == submitted["message"])
+        .expect("the Timeline includes the live user message");
+    assert_eq!(submitted_item["position"], submitted["position"]);
 
     let mut reply = ReplyStream::new(daemon.send(&client, id, "Here is a sample: teal.").await);
     let call = provider.next().await;

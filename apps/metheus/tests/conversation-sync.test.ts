@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import botCardVectors from "../../agent-daemon/tests/fixtures/bot-cards.json";
 import { AgentConversationView, BotQuestionCard, ConversationMessage } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
-import { agentDaemon, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type DeviceNotification, type DisplayBotCard, type ToolProgress } from "../src/lib/agentDaemon.ts";
+import { agentDaemon, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type DisplayBotCard, type ToolProgress } from "../src/lib/agentDaemon.ts";
 import { AgentMessageAttachments } from "../src/components/AgentMessageAttachments.tsx";
 import { syncConversations } from "../src/lib/conversationSync.ts";
 import {
@@ -20,12 +20,16 @@ import {
   selectConversationTimeline,
   selectOrderedMessages,
   submitCardResponse,
+  useConversationSession,
   type ConversationFeed,
+  type ConversationTransport,
 } from "../src/lib/conversationSession.ts";
 import type { CredentialRequest } from "../src/lib/credentialRequests.ts";
 import { clearProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
 import { connectionState, pairService } from "../src/lib/pairing.ts";
 import type { Shell } from "../src/lib/shell.ts";
+import { TimelineCache, type CachedConversationTimeline } from "../src/lib/timelineCache.ts";
+import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
 
 const protocol = { version: 3, header: "x-metheus-protocol-version" };
 const service = "metheus-agent-daemon";
@@ -194,28 +198,245 @@ test("messages from another device and duties update from the per-Bot snapshot c
   expect(feed.cursor).toBe("23");
 });
 
-test.each(["committed", "error"])("%s clears only its Turn and drops late fragments", event => {
-  const feed = createConversationFeed();
+type SessionOptions = Partial<Pick<ConversationTransport, "timelinePage" | "send">> & {
+  cache?: CachedConversationTimeline;
+};
+
+type Session = ReturnType<typeof useConversationSession>;
+type OpenConversation = (snapshot: ConversationSnapshot, options?: SessionOptions) => Promise<{
+  session: () => Session;
+  receive: (frame: ConversationFrame) => Promise<void>;
+  scrollEarlier: () => Promise<void>;
+}>;
+
+async function withConversationSession(run: (open: OpenConversation) => Promise<void>) {
+  const browser = new Window();
+  const container = browser.document.createElement("div") as unknown as HTMLElement;
+  const environment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  const originalWindow = environment.window;
+  const originalAct = environment.IS_REACT_ACT_ENVIRONMENT;
+  environment.window = browser as unknown as typeof window;
+  environment.IS_REACT_ACT_ENVIRONMENT = true;
+  const root = createRoot(container);
+  let current!: Session;
+  const unexpected = () => { throw new Error("Unexpected Conversation request"); };
+
+  function Conversation({ feed, transport, cache }: {
+    feed: ConversationFeed;
+    transport: ConversationTransport;
+    cache: CachedConversationTimeline | undefined;
+  }) {
+    current = useConversationSession(bot.id, feed, { transport, cache, onMissing: unexpected });
+    return null;
+  }
+
+  try {
+    await run(async (snapshot, { cache, timelinePage = unexpected, send = unexpected } = {}) => {
+      let deliver!: (frame: ConversationFrame) => void;
+      const transport: ConversationTransport = {
+        conversation: async () => snapshot,
+        timelinePage,
+        send,
+        retry: unexpected,
+        follow: async (_botId, cursor, signal, connected, received) => {
+          expect(cursor).toBe(snapshot.cursor);
+          deliver = received;
+          connected();
+          await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+        },
+      };
+      await act(async () => root.render(createElement(Conversation, { feed: createConversationFeed(), transport, cache })));
+      expect(current.connection).toBe("connected");
+      return {
+        session: () => current,
+        receive: frame => act(async () => { deliver(frame); }),
+        scrollEarlier: () => act(async () => { current.loadEarlier(); }),
+      };
+    });
+  } finally {
+    await act(async () => root.unmount());
+    environment.window = originalWindow;
+    if (originalAct === undefined) delete environment.IS_REACT_ACT_ENVIRONMENT;
+    else environment.IS_REACT_ACT_ENVIRONMENT = originalAct;
+    await browser.happyDOM.abort();
+  }
+}
+
+test.each(["committed", "error"])("%s clears only its Turn and drops late fragments", async event => {
   const turnId = "00000000-0000-4000-8000-000000000002";
   const otherId = "00000000-0000-4000-8000-000000000003";
-  reconcileConversationSnapshot(feed, {
-    ...messageSnapshot([user]),
-    provisional: [{ turnId, text: "First partial reply" }],
+  await withConversationSession(async open => {
+    const { session, receive } = await open({
+      ...messageSnapshot([user]),
+      provisional: [{ turnId, text: "First partial reply" }],
+    });
+    expect([...session().provisional.values()]).toEqual(["First partial reply"]);
+
+    await receive({ event: "fragment", data: { turnId, text: " continues" } });
+    await receive({ event: "fragment", data: { turnId: otherId, text: "Second partial reply" } });
+    expect([...session().provisional.values()]).toEqual(["First partial reply continues", "Second partial reply"]);
+
+    if (event === "committed") {
+      await receive({ id: "22", event, data: { ...reply, turnId } });
+      expect([...session().provisional.values()]).toEqual(["Second partial reply"]);
+      await receive(messageFrame("23", "2", reply));
+      expect(session().timeline).toContainEqual({ kind: "message", message: reply });
+    } else {
+      await receive({ id: "22", event, data: { turnId, message: "Reply failed" } });
+      expect([...session().provisional.values()]).toEqual(["Second partial reply"]);
+      expect(session().error).toBe("Reply failed");
+    }
+    await receive({ event: "fragment", data: { turnId, text: "Late text" } });
+    expect([...session().provisional.values()]).toEqual(["Second partial reply"]);
   });
-  expect(conversationMarkup(feed)).toContain("First partial reply");
+});
 
-  applyConversationFrame(feed, { event: "fragment", data: { turnId, text: " continues" } });
-  applyConversationFrame(feed, { event: "fragment", data: { turnId: otherId, text: "Second partial reply" } });
-  expect(conversationMarkup(feed)).toContain("First partial reply continues");
-  expect(feed.cursor).toBe("21");
+const day = 24 * 60 * 60 * 1000;
+const cacheKey = { daemon: "https://daemon.example", bot: bot.id };
 
-  const data = event === "committed" ? { ...reply, turnId } : { turnId, message: "Reply failed" };
-  applyConversationFrame(feed, { id: "22", event, data });
-  expect(applyConversationFrame(feed, { event: "fragment", data: { turnId, text: "Late text" } })).toBe(false);
-  const rendered = conversationMarkup(feed);
-  expect(rendered).not.toContain("First partial reply");
-  expect(rendered).not.toContain("Late text");
-  expect(rendered).toContain("Second partial reply");
+function timelineMessage(id: number): Extract<ConversationItem, { kind: "message" }> {
+  return { position: String(id), kind: "message", settled: true, message: { id, role: "user", text: `Sample ${id}` } };
+}
+
+function timelineSnapshot(items: ConversationItem[], hasEarlier: boolean): ConversationSnapshot {
+  return { ...messageSnapshot([]), items, hasEarlier };
+}
+
+function visibleMessages(session: Session): AgentMessage[] {
+  return session.timeline.flatMap(part => part.kind === "message" ? [part.message] : []);
+}
+
+test("scrolling fills the first-to-fifth gap before showing cached history", async () => {
+  let now = day;
+  const cache = new TimelineCache(memoryTimelineCacheStore(), () => now).forBot(cacheKey);
+  const history = Array.from({ length: 120 }, (_, index) => timelineMessage(index + 1));
+  const oldest = history.slice(0, 30);
+  const newest = history.slice(90);
+  const requested: string[] = [];
+  const firstPage = Promise.withResolvers<ConversationTimelinePage>();
+  const timelinePage: ConversationTransport["timelinePage"] = async (botId, before, limit) => {
+    expect(botId).toBe(bot.id);
+    expect(limit).toBe(30);
+    requested.push(before);
+    if (before === "91") return firstPage.promise;
+    if (before === "61") return { items: history.slice(30, 60), hasEarlier: true };
+    throw new Error(`Unexpected page before ${before}`);
+  };
+  const expected = (from: number) => history.slice(from - 1).map(item => item.message);
+
+  await withConversationSession(async open => {
+    await open(timelineSnapshot(oldest, false), { cache });
+    now = 5 * day;
+    const snapshot = timelineSnapshot(newest, true);
+    const { session, scrollEarlier } = await open(snapshot, { cache, timelinePage });
+    expect(visibleMessages(session())).toEqual(expected(91));
+    expect(requested).toEqual([]);
+
+    await scrollEarlier();
+    expect(requested).toEqual(["91"]);
+    expect(session().loadingEarlier).toBe(true);
+    expect(visibleMessages(session())).toEqual(expected(91));
+    await act(async () => { firstPage.resolve({ items: history.slice(60, 90), hasEarlier: true }); });
+    expect(session().loadingEarlier).toBe(false);
+    expect(visibleMessages(session())).toEqual(expected(61));
+    await scrollEarlier();
+    expect(requested).toEqual(["91", "61"]);
+    expect(visibleMessages(session())).toEqual(expected(31));
+    await scrollEarlier();
+    expect(visibleMessages(session())).toEqual(expected(1));
+    expect(requested).toEqual(["91", "61"]);
+
+    const reopened = await open(snapshot, { cache, timelinePage });
+    expect(visibleMessages(reopened.session())).toEqual(expected(91));
+    for (const from of [61, 31, 1]) {
+      await reopened.scrollEarlier();
+      expect(visibleMessages(reopened.session())).toEqual(expected(from));
+    }
+    expect(requested).toEqual(["91", "61"]);
+  });
+});
+
+test("live Timeline items extend cache coverage, expired items refetch, and a lower position discards history", async () => {
+  let now = day;
+  const cacheStore = new TimelineCache(memoryTimelineCacheStore(), () => now);
+  const cache = cacheStore.forBot(cacheKey);
+  const [first, oldestCached, recent, live, latest] = [
+    timelineMessage(2), timelineMessage(7), timelineMessage(9), timelineMessage(12), timelineMessage(13),
+  ] as const;
+  const requested: string[] = [];
+
+  await withConversationSession(async open => {
+    await open(timelineSnapshot([oldestCached], true), { cache });
+    now += 7 * day;
+    const active = await open(timelineSnapshot([first, oldestCached, recent], false), { cache });
+    await active.receive(itemFrame("22", live));
+    await cacheStore.cleanup(cacheKey.daemon);
+    expect(await cache.readBefore("13", 30)).toEqual({ items: [first, oldestCached, recent, live], hasEarlier: false });
+
+    now++;
+    await cacheStore.cleanup(cacheKey.daemon);
+    const current = await open(timelineSnapshot([latest], true), {
+      cache,
+      timelinePage: async (_botId, before) => {
+        requested.push(before);
+        return { items: [first, oldestCached], hasEarlier: false };
+      },
+    });
+    await current.scrollEarlier();
+    expect(visibleMessages(current.session()).map(({ id }) => id)).toEqual([9, 12, 13]);
+    expect(requested).toEqual([]);
+    await current.scrollEarlier();
+    expect(visibleMessages(current.session()).map(({ id }) => id)).toEqual([2, 7, 9, 12, 13]);
+    expect(requested).toEqual(["9"]);
+
+    const restoredLatest = { ...recent, message: { ...recent.message, text: "Restored sample" } };
+    const restoredFirst = { ...first, message: { ...first.message, text: "Restored first sample" } };
+    const restored = await open(timelineSnapshot([restoredLatest], true), {
+      cache,
+      timelinePage: async (_botId, before) => {
+        requested.push(before);
+        return { items: [restoredFirst], hasEarlier: false };
+      },
+    });
+    await restored.scrollEarlier();
+    expect(visibleMessages(restored.session())).toEqual([restoredFirst.message, restoredLatest.message]);
+    expect(requested).toEqual(["9", "9"]);
+    expect(await cache.readBefore("14", 30)).toBeUndefined();
+    expect(await cache.readBefore("10", 30)).toEqual({ items: [restoredFirst, restoredLatest], hasEarlier: false });
+  });
+});
+
+test("a message send retries the same requestId and restores the draft after rejection", async () => {
+  const originalShell = globalThis.__METHEUS_SHELL__;
+  globalThis.__METHEUS_SHELL__ = {
+    protocol, service: { baseUrl: () => cacheKey.daemon, deviceToken: () => "fixture-pairing" },
+  } as Shell;
+  const fetcher = spyOn(globalThis, "fetch")
+    .mockRejectedValue(new Error("Unexpected additional message send"))
+    .mockRejectedValueOnce(new TypeError("Connection lost"))
+    .mockResolvedValueOnce(Response.json({ message: "The message was rejected." }, { status: 422 }));
+  try {
+    await withConversationSession(async open => {
+      const { session } = await open(messageSnapshot([]), { send: agentDaemon.send });
+      const draft = "Check the draft before publishing.";
+      await act(async () => { session().setDraft(draft); });
+      await act(async () => session().send());
+      expect(session().draft).toBe(draft);
+      expect(session().error).toBe("The message was rejected.");
+      expect(session().composerDisabled).toBe(false);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      const bodies = fetcher.mock.calls.map(([url, options]) => {
+        expect(url).toBe(`${cacheKey.daemon}/bots/${bot.id}/messages`);
+        expect(options?.method).toBe("POST");
+        return String(options?.body);
+      });
+      expect(JSON.parse(bodies[0]!)).toEqual({ text: draft, requestId: expect.stringMatching(/^[a-f\d-]{36}$/) });
+      expect(bodies[1]).toBe(bodies[0]);
+    });
+  } finally {
+    fetcher.mockRestore();
+    globalThis.__METHEUS_SHELL__ = originalShell;
+  }
 });
 
 test("an older Timeline page uses the oldest loaded position and promotes pending items once", async () => {
