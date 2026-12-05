@@ -19,7 +19,7 @@ pub(super) fn register(app: &mut App) {
         .push(ASK_QUESTION);
     app.add_open_tool(
         ASK_QUESTION,
-        r#"Ask one single-choice question. {"questions":[{"id":"q","prompt":"Which?","kind":"single","options":[{"id":"a","label":"A"}]}]}"#,
+        r#"Ask a Bot Question with a few single-choice options. Use {"questions":[{"id":"q","prompt":"Which?","kind":"single","options":[{"id":"a","label":"A"}]}]}."#,
         ToolOptions::default(),
         stage_question,
     )

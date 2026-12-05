@@ -352,6 +352,12 @@ async fn forwards_text_and_image_through_an_unlisted_messages_alias() {
     let client = http_client();
     let mut provider = Provider::start().await;
     super::provision_settings(&db);
+    // Keep the unrelated HTTP tool schema out of the attachment request budget.
+    std::fs::write(
+        super::daemon_home(&db).join("config.toml"),
+        "listen_port = 0\nhttp_request_enabled = false\n",
+    )
+    .unwrap();
     let daemon = Daemon::launch(super::settings_command(&db, &provider)).await;
     super::put_settings(
         &client,

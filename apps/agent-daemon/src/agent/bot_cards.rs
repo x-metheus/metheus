@@ -57,14 +57,14 @@ struct Catalog {
 struct ShowCard {
     components: Vec<ComponentInput>,
     data: Map<String, Value>,
-    /// One sentence.
+    /// One sentence describing what the card shows.
     summary: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ComponentInput {
-    /// Unique ID. Root is 'root'.
+    /// Unique component ID. Use `root` for the card's entry point.
     id: String,
     #[schemars(schema_with = "component_names")]
     component: String,
@@ -80,6 +80,7 @@ fn component_names(_: &mut schemars::SchemaGenerator) -> Schema {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ComponentReference {
+    /// Component names to look up.
     components: Vec<String>,
 }
 
@@ -90,19 +91,15 @@ pub(super) fn register(app: &mut App) {
         .extend([SHOW_CARD, CARD_COMPONENTS]);
     app.add_open_tool(
         SHOW_CARD,
-        "Reply with a display-only Bot Card. See card_components.",
+        "Stage a display-only Bot Card for this reply. Use card_components for property schemas and examples. Every component has id, component, and properties. The root id is 'root'. A card can be the entire reply.",
         // Card staging is serialized on the Turn and needs no host write lock.
-        ToolOptions {
-            footprint: Some(Touches::Independent),
-        },
+        ToolOptions { footprint: Some(Touches::Independent) },
         show_card,
     );
     app.add_open_tool(
         CARD_COMPONENTS,
-        "Get Bot Card schemas, examples, and functions.",
-        ToolOptions {
-            footprint: Some(Touches::Reads(Scope::Anything)),
-        },
+        "Look up Bot Card property schemas, examples, and display functions before calling show_card.",
+        ToolOptions { footprint: Some(Touches::Reads(Scope::Anything)) },
         card_components,
     );
     app.add_systems(AgentPass, accept_empty_card_reply.in_set(Stage::Review));
