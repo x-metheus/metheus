@@ -234,6 +234,7 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
              anchor INTEGER,
              enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
              active_run BLOB,
+             active_run_input TEXT,
              read_only INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
              request_message_id INTEGER,
              event_trigger TEXT,
@@ -456,14 +457,15 @@ fn restart(
                 changed(tx, plan.bot)?;
                 continue;
             }
-            clear_run(tx, id)?;
+            prechecks::clear(tx, id)?;
         }
         if plan.running {
             interruption_notice(tx, plan.bot, &plan.name)?;
         }
         if plan.is_ongoing() {
             tx.execute(
-                "UPDATE scheduled_tasks SET running = 0, active_run = NULL WHERE id = ?1",
+                "UPDATE scheduled_tasks SET running = 0, active_run = NULL, active_run_input = NULL
+                 WHERE id = ?1",
                 [plan.id.as_bytes()],
             )?;
         } else {
@@ -587,7 +589,8 @@ impl Store {
                 plan.active_run = None;
                 tx.execute(
                     "UPDATE scheduled_tasks SET enabled = ?2, deadline = COALESCE(?3, deadline),
-                     running = 0, active_run = NULL, event_revision = ?4 WHERE id = ?1",
+                     running = 0, active_run = NULL, active_run_input = NULL, event_revision = ?4
+                     WHERE id = ?1",
                     params![
                         id.as_bytes(),
                         enabled,
@@ -1015,7 +1018,7 @@ impl Store {
                 };
                 let task_id = plan.as_ref().map(|plan| plan.id);
                 let published = publish(&tx, bot, &task, task_id, run, report)?;
-                clear_run(&tx, run)?;
+                prechecks::clear(&tx, run)?;
                 let release = plan
                     .map(|plan| release_plan(&tx, plan, db.settings.connection()))
                     .transpose()?
@@ -1119,16 +1122,13 @@ fn admit_run(
 }
 
 fn activate_run(db: &Connection, task: Uuid, id: Uuid, attempt: &Attempt) -> Result<()> {
+    let input = serde_json::to_string(attempt)?;
     db.execute(
-        "UPDATE scheduled_tasks SET running = 1, active_run = ?2 WHERE id = ?1",
-        params![task.as_bytes(), id.as_bytes()],
+        "UPDATE scheduled_tasks SET running = 1, active_run = ?2, active_run_input = ?3
+         WHERE id = ?1",
+        params![task.as_bytes(), id.as_bytes(), input],
     )?;
-    run_inputs::save(db, task, id, attempt)
-}
-
-fn clear_run(db: &Connection, id: Uuid) -> rusqlite::Result<()> {
-    run_inputs::clear(db, id)?;
-    prechecks::clear(db, id)
+    Ok(())
 }
 
 fn action_stage(
@@ -1166,7 +1166,7 @@ fn rerun(
     task.instructions = attempt.brief(task.instructions, precheck.is_some());
     let id = Uuid::new_v4();
     let bot = plan.bot;
-    clear_run(tx, interrupted)?;
+    prechecks::clear(tx, interrupted)?;
     activate_run(tx, task.id, id, &attempt)?;
     let stage = if let Some(input) = precheck {
         tools::rerun_precheck_attempt(tx, bot, interrupted, id, &task.name)?;
@@ -1268,7 +1268,7 @@ fn release_plan(
         None
     };
     tx.execute(
-        "UPDATE scheduled_tasks SET running = 0, active_run = NULL,
+        "UPDATE scheduled_tasks SET running = 0, active_run = NULL, active_run_input = NULL,
          deadline = COALESCE(?2, deadline) WHERE id = ?1",
         params![plan.id.as_bytes(), next.map(|date| date.timestamp_millis())],
     )?;

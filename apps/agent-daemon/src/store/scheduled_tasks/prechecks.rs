@@ -8,8 +8,8 @@ use uuid::Uuid;
 
 use super::run_inputs::{self, Attempt, TriggerInput};
 use super::{
-    Release, Run, Stage, Task, action_stage, activate_run, changed, clear_run, find,
-    interruption_notice, release_plan,
+    Release, Run, Stage, Task, action_stage, activate_run, changed, find, interruption_notice,
+    release_plan,
 };
 use crate::precheck::{Definition, Observation};
 use crate::store::{Database, History, ReplyOrigin, Store, ToolStatus, settle_reply, tools};
@@ -213,7 +213,7 @@ pub(super) fn clear(db: &Connection, run: Uuid) -> rusqlite::Result<()> {
 }
 
 pub(super) fn cancel(db: &Connection, bot: Uuid, run: Uuid) -> Result<()> {
-    clear_run(db, run)?;
+    clear(db, run)?;
     tools::finish_precheck_attempt(db, bot, run, ToolStatus::Cancelled)?;
     Ok(())
 }
@@ -356,7 +356,7 @@ fn complete(
         tools::finish_precheck_attempt(&tx, bot, run, ToolStatus::Completed)?;
         false
     };
-    clear_run(&tx, run)?;
+    clear(&tx, run)?;
     let release = plan
         .map(|plan| release_plan(&tx, plan, db.settings.connection()))
         .transpose()?

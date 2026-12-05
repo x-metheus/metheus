@@ -2,11 +2,12 @@
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{events, prechecks};
+use crate::store::timeline::table_exists;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) enum TriggerInput {
@@ -16,6 +17,7 @@ pub(super) enum TriggerInput {
     WebhookBatch(Vec<String>),
 }
 
+#[derive(Debug, Deserialize, Serialize)]
 pub(super) struct Attempt {
     pub(super) trigger: Option<TriggerInput>,
     pub(super) rerun: bool,
@@ -50,48 +52,72 @@ impl Attempt {
 }
 
 pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS scheduled_run_inputs (
-             run_id BLOB PRIMARY KEY NOT NULL,
-             task_id BLOB NOT NULL UNIQUE REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
-             trigger TEXT NOT NULL,
-             rerun INTEGER NOT NULL CHECK (rerun IN (0, 1))
-         );",
-    )
+    let has_column = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('scheduled_tasks')
+         WHERE name = 'active_run_input')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !has_column {
+        db.execute_batch("ALTER TABLE scheduled_tasks ADD COLUMN active_run_input TEXT;")?;
+    }
+    // Preserve admitted Runs from builds that stored input separately.
+    if table_exists(db, "scheduled_run_inputs")? {
+        db.execute_batch(
+            "UPDATE scheduled_tasks AS task SET active_run_input = json_object(
+                 'trigger', json(input.trigger),
+                 'rerun', json(CASE WHEN input.rerun THEN 'true' ELSE 'false' END)
+             ) FROM scheduled_run_inputs AS input
+             WHERE input.task_id = task.id AND input.run_id = task.active_run;
+             DROP TABLE scheduled_run_inputs;",
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn load(db: &Connection, run: Uuid) -> Result<Option<Attempt>> {
     Ok(db
         .query_row(
-            "SELECT trigger, rerun FROM scheduled_run_inputs WHERE run_id = ?1",
+            "SELECT active_run_input FROM scheduled_tasks
+             WHERE active_run = ?1 AND active_run_input IS NOT NULL",
             [run.as_bytes()],
-            |row| {
-                Ok(Attempt {
-                    trigger: prechecks::from_column(row, 0)?,
-                    rerun: row.get(1)?,
-                })
-            },
+            |row| prechecks::from_column(row, 0),
         )
         .optional()?)
 }
 
-pub(super) fn save(db: &Connection, task: Uuid, run: Uuid, attempt: &Attempt) -> Result<()> {
-    db.execute(
-        "INSERT INTO scheduled_run_inputs (run_id, task_id, trigger, rerun) VALUES (?1, ?2, ?3, ?4)",
-        params![
-            run.as_bytes(),
-            task.as_bytes(),
-            serde_json::to_string(&attempt.trigger)?,
-            attempt.rerun,
-        ],
-    )?;
-    Ok(())
-}
+#[cfg(test)]
+mod tests {
+    use rusqlite::params;
 
-pub(super) fn clear(db: &Connection, run: Uuid) -> rusqlite::Result<()> {
-    db.execute(
-        "DELETE FROM scheduled_run_inputs WHERE run_id = ?1",
-        [run.as_bytes()],
-    )?;
-    Ok(())
+    use super::*;
+
+    #[test]
+    fn upgrades_a_plan_with_saved_run_input() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE scheduled_tasks (id BLOB PRIMARY KEY, active_run BLOB);
+             CREATE TABLE scheduled_run_inputs (run_id BLOB PRIMARY KEY, task_id BLOB UNIQUE,
+                 trigger TEXT NOT NULL, rerun INTEGER NOT NULL);",
+        )?;
+        let task = Uuid::new_v4();
+        let run = Uuid::new_v4();
+        db.execute(
+            "INSERT INTO scheduled_tasks VALUES (?1, ?2)",
+            params![task.as_bytes(), run.as_bytes()],
+        )?;
+        db.execute(
+            "INSERT INTO scheduled_run_inputs VALUES (?1, ?2, ?3, 1)",
+            params![run.as_bytes(), task.as_bytes(), r#"{"Webhook":"null"}"#],
+        )?;
+
+        initialize(&db)?;
+        let attempt = load(&db, run)?.expect("existing Run input remains available");
+        assert!(attempt.rerun);
+        assert!(
+            matches!(attempt.trigger, Some(TriggerInput::Webhook(payload)) if payload == "null")
+        );
+        assert!(!table_exists(&db, "scheduled_run_inputs")?);
+        Ok(())
+    }
 }
