@@ -12,6 +12,7 @@ use super::conversation::{BotAgent, UserMessageSource};
 use super::recovery::Journal;
 use super::tool_progress::owning_bot;
 use crate::approvals::Source;
+use crate::logging::agent_wait;
 use crate::store::scheduled_tasks::ReportingMode;
 
 /// Model feedback for operations forbidden by the Run’s read-only mode.
@@ -191,7 +192,11 @@ fn reserve_model(
                 .min(ACTION_OUTPUT_TOKENS),
         );
         if owning_bot(agent, &agents).is_some_and(|bot| {
-            autonomous_tasks::reserve(&journal.store, bot, &adapted.sent(&model)).is_ok()
+            let request = adapted.sent(&model);
+            agent_wait("reserve_autonomous_tokens", || {
+                autonomous_tasks::reserve(&journal.store, bot, &request)
+            })
+            .is_ok()
         }) {
             commands.entity(call).insert(ReservedModelBudget);
         } else {

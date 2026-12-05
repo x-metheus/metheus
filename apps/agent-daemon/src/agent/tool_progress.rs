@@ -18,6 +18,7 @@ use super::execution_permissions::ExecutionScopes;
 use crate::api::ConversationCommand;
 use crate::desktop_tools::{DesktopApproval, Target, is_desktop_tool};
 use crate::host_tools::WorkspaceRoot;
+use crate::logging::agent_wait;
 use crate::store::{ToolDestination, ToolInput, ToolOffer, ToolProgress, ToolRetry, ToolStatus};
 
 struct Attempt {
@@ -217,7 +218,7 @@ fn journal(
                 committed: Some(committed),
             })
             .is_err()
-            || !result.recv().unwrap_or(false)
+            || !agent_wait("start_tool", || result.recv()).unwrap_or(false)
         {
             commands
                 .entity(entity)

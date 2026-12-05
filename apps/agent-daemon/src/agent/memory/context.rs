@@ -9,10 +9,10 @@ use uuid::Uuid;
 
 use crate::store::{HistoricalMessage, MemoryActivation, MemorySnapshot, Observation, Role, Store};
 
-use super::LiveSources;
 use super::budget::text_tokens;
 use super::job::{JobRequest, JobState, Urgency};
 use super::observer::{self, Work};
+use super::{JobStates, LiveSources};
 
 const DEFAULT_MESSAGE_TOKENS: u64 = 16_000;
 const DEFAULT_REFLECTION_TOKENS: u64 = 12_000;
@@ -20,7 +20,7 @@ const LARGE_INPUT_LIMIT: u64 = 150_000;
 const LARGE_MESSAGE_TOKENS: u64 = 60_000;
 const LARGE_BATCH_TOKENS: u64 = 16_000;
 
-#[derive(Resource)]
+#[derive(Clone, Resource)]
 pub(super) struct Memory {
     store: Store,
     message_tokens: Option<u64>,
@@ -75,27 +75,37 @@ impl WorkWait {
         self.observation |= other.observation;
         self.reflection = self.reflection.max(other.reflection);
     }
+
+    pub(super) fn changed(self, jobs: JobStates) -> bool {
+        (self.observation && jobs.observing != JobState::Running)
+            || (self.reflection.is_some() && jobs.reflecting != JobState::Running)
+    }
 }
 
-pub(super) struct RequestHistory<'a> {
-    pub(super) reserved: &'a HashSet<i64>,
-    pub(super) superseded: &'a HashSet<i64>,
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct ReportSets {
+    pub(super) reserved: HashSet<i64>,
+    pub(super) superseded: HashSet<i64>,
+}
+
+pub(super) struct RequestHistory {
+    pub(super) reports: ReportSets,
     pub(super) budget: u64,
     pub(super) input_limit: u64,
-    pub(super) fixed_fits: bool,
     pub(super) deadline: Instant,
     pub(super) waited_for: WorkWait,
 }
 
-impl RequestHistory<'_> {
+impl RequestHistory {
     fn covers_live(&self, item: &Observation) -> bool {
-        self.reserved
+        self.reports
+            .reserved
             .iter()
             .any(|id| *id > item.after && *id <= item.through)
     }
 
     fn includes(&self, item: &HistoricalMessage) -> bool {
-        item.eligible && !self.reserved.contains(&item.id)
+        item.eligible && !self.reports.reserved.contains(&item.id)
     }
 
     fn usage(&self, snapshot: &MemorySnapshot) -> Option<HistoryUsage> {
@@ -176,7 +186,7 @@ impl Policy {
 
     fn activation(
         &self,
-        history: &RequestHistory<'_>,
+        history: &RequestHistory,
         snapshot: &MemorySnapshot,
     ) -> Option<MemoryActivation> {
         let usage = history.usage(snapshot)?;
@@ -230,30 +240,36 @@ impl Policy {
 }
 
 impl Memory {
-    pub(super) fn for_request(
+    pub(super) fn snapshot(
         &self,
         bot: Uuid,
-        projection: &RequestHistory<'_>,
+        projection: &RequestHistory,
+    ) -> anyhow::Result<MemorySnapshot> {
+        let policy = self.policy(projection.input_limit);
+        self.store
+            .memory_snapshot(bot, &projection.reports.superseded, |snapshot| {
+                policy.activation(projection, snapshot)
+            })
+    }
+
+    pub(super) fn for_request(
+        &self,
+        (bot, turn): (Uuid, u64),
+        projection: &RequestHistory,
+        (
+            snapshot,
+            JobStates {
+                observing,
+                reflecting,
+            },
+        ): (MemorySnapshot, JobStates),
         sources: &mut LiveSources,
-        turn: u64,
         model: &Connection,
         worker: (&TokioRuntime, &Wake),
-    ) -> anyhow::Result<Preparation> {
-        if !projection.fixed_fits {
-            return Ok(Preparation::Incomplete);
-        }
+    ) -> Preparation {
         let policy = self.policy(projection.input_limit);
-        // A running worker may finish immediately after this read. Its wake
-        // will recompute the projection against a fresh SQLite snapshot.
-        let observing = sources.observation.state();
-        let reflecting = sources.reflection.state();
-        let snapshot = self
-            .store
-            .memory_snapshot(bot, projection.superseded, |snapshot| {
-                policy.activation(projection, snapshot)
-            })?;
         let Some(usage) = projection.usage(&snapshot) else {
-            return Ok(Preparation::Incomplete);
+            return Preparation::Incomplete;
         };
         let hard_pressure = usage.exceeds(projection.budget);
         let log_fits = usage.log <= projection.budget;
@@ -336,7 +352,7 @@ impl Memory {
                 reflection: (reflect_now && reflection_active).then_some(reflection_urgency),
             };
             if waiting.any() {
-                return Ok(Preparation::Waiting(waiting));
+                return Preparation::Waiting(waiting);
             }
         }
         let history = projection.compile(snapshot, usage);
@@ -344,7 +360,7 @@ impl Memory {
             reflection_tokens = policy.reflection, history_budget = projection.budget,
             waited = projection.waited_for.any(), complete = history.is_some(),
             batch_tokens = policy.cadence, retain_tokens = policy.retain, "memory_request");
-        Ok(history.map_or(Preparation::Incomplete, Preparation::Ready))
+        history.map_or(Preparation::Incomplete, Preparation::Ready)
     }
 
     fn policy(&self, input_limit: u64) -> Policy {
@@ -454,7 +470,7 @@ fn choose_reflection(
 
 fn choose_observation(
     snapshot: &MemorySnapshot,
-    projection: &RequestHistory<'_>,
+    projection: &RequestHistory,
     threshold: u64,
     model: &Connection,
     under_pressure: bool,

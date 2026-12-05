@@ -7,20 +7,23 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bevy_ecs::query::QueryFilter;
+use bevy_ecs::{query::QueryFilter, system::SystemParam};
+use bevy_tasks::{IoTaskPool, TaskPool};
 use rig_core::completion::Message;
 use rig_harness::prelude::*;
 use rig_harness::rig_memory::request_tokens;
 use tokio::task::JoinHandle;
+use uuid::Uuid;
 
-use crate::store::Store;
+use crate::store::{MemorySnapshot, Store};
 
 use super::conversation::BotAgent;
+use super::host_approval::AbortOnDrop;
 use super::redirect::SupersededEntries;
 use super::subagent_retry::CommittedReport;
 use budget::{input_limit, message_tokens, output_reserve};
-use context::{Memory, Preparation, RequestHistory, WorkWait, observation_section};
-use job::Job;
+use context::{Memory, Preparation, ReportSets, RequestHistory, WorkWait, observation_section};
+use job::{Job, JobState};
 
 pub(crate) const INCOMPLETE_CONTEXT: &str = "The Conversation and current Turn do not fit the model context. Choose a model with a larger context window, shorten the input, or retry after observation finishes.";
 
@@ -45,10 +48,24 @@ impl LiveSources {
     pub(super) fn retire(&mut self, entries: impl IntoIterator<Item = MessageId>) {
         self.retired.extend(entries);
     }
+
+    fn job_states(&mut self) -> JobStates {
+        JobStates {
+            observing: self.observation.state(),
+            reflecting: self.reflection.state(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct JobStates {
+    observing: JobState,
+    reflecting: JobState,
 }
 
 pub(super) fn install(app: &mut App, store: &Store) {
     app.insert_resource(Memory::new(store.clone()))
+        .add_observer(snapshot_done)
         .add_systems(
             AgentPass,
             prepare::<Added<Admitted>>.in_set(PrepareSystems::Fit),
@@ -75,6 +92,7 @@ struct ContextWait {
     deadline_wake: JoinHandle<()>,
     past: usize,
     waited_for: WorkWait,
+    awaiting: WorkWait,
 }
 
 impl Drop for ContextWait {
@@ -89,40 +107,110 @@ type RootCalls = (
     Without<Started>,
     Without<SupersededBy>,
 );
-type MemoryRequest<'a> = (
-    Entity,
-    &'a ForAgent,
-    &'a CallOf,
-    &'a Adapted,
-    &'a mut ModelRequest,
-    Option<&'a SupersededEntries>,
-    Option<&'a mut ContextWait>,
+type MemoryRequest = (
+    &'static ForAgent,
+    &'static CallOf,
+    &'static Adapted,
+    &'static mut ModelRequest,
+    Option<&'static SupersededEntries>,
+    Option<&'static mut ContextWait>,
+    Option<&'static Requests>,
 );
 
+#[derive(Component)]
+struct ReadingSnapshot;
+
+struct SnapshotRead {
+    past: usize,
+    deadline: Instant,
+    reports: ReportSets,
+    jobs: JobStates,
+    snapshot: anyhow::Result<MemorySnapshot>,
+}
+
+#[derive(SystemParam)]
+struct PrepareMemory<'w, 's> {
+    calls: Query<'w, 's, MemoryRequest, RootCalls>,
+    turns: Query<'w, 's, &'static Turn>,
+    bots: Query<'w, 's, (&'static BotAgent, &'static mut LiveSources)>,
+    pending_reports:
+        Query<'w, 's, (&'static ForAgent, &'static CommittedReport), Without<DeliveredAs>>,
+    reads: Query<'w, 's, (), With<ReadingSnapshot>>,
+    memory: Res<'w, Memory>,
+    runtime: Res<'w, TokioRuntime>,
+    wake: Res<'w, Wake>,
+    commands: Commands<'w, 's>,
+}
+
 fn prepare<F: QueryFilter + 'static>(
-    mut calls: Query<MemoryRequest, (RootCalls, F)>,
-    turns: Query<&Turn>,
-    mut bots: Query<(&BotAgent, &mut LiveSources)>,
-    pending_reports: Query<(&ForAgent, &CommittedReport), Without<DeliveredAs>>,
-    memory: Res<Memory>,
-    (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
-    mut commands: Commands,
+    calls: Query<Entity, (RootCalls, F)>,
+    mut memory: PrepareMemory,
 ) {
-    for (
-        entity,
-        &ForAgent(agent),
-        &CallOf(turn_entity),
-        Adapted(model),
-        mut call,
-        masked,
-        mut waiting,
-    ) in &mut calls
+    for call in &calls {
+        memory.prepare(call, None);
+    }
+}
+
+fn snapshot_done(
+    done: On<Insert<Done<Option<SnapshotRead>>>>,
+    mut reads: Query<(&RequestOf, &mut Done<Option<SnapshotRead>>)>,
+    mut memory: PrepareMemory,
+) {
+    if let Ok((&RequestOf(call), mut result)) = reads.get_mut(done.entity)
+        && let Some(read) = result.0.take()
     {
+        memory.prepare(call, Some(read));
+        memory.commands.entity(done.entity).try_despawn();
+    }
+}
+
+impl PrepareMemory<'_, '_> {
+    fn prepare(&mut self, entity: Entity, read: Option<SnapshotRead>) {
+        let Self {
+            calls,
+            turns,
+            bots,
+            pending_reports,
+            reads,
+            memory,
+            runtime,
+            wake,
+            commands,
+        } = self;
+        let Ok((
+            &ForAgent(agent),
+            &CallOf(turn_entity),
+            Adapted(model),
+            mut call,
+            masked,
+            mut waiting,
+            requests,
+        )) = calls.get_mut(entity)
+        else {
+            return;
+        };
         let (Ok(turn), Ok((&BotAgent(bot), mut sources))) =
             (turns.get(turn_entity), bots.get_mut(agent))
         else {
-            continue;
+            return;
         };
+        if read.is_none()
+            && requests.is_some_and(|requests| requests.iter().any(|id| reads.contains(id)))
+        {
+            return;
+        }
+        // A job that finishes during the read can wake this call for a fresh
+        // snapshot if preparation still awaits it.
+        let jobs = read
+            .as_ref()
+            .map_or_else(|| sources.job_states(), |read| read.jobs);
+        if read.is_none()
+            && waiting
+                .as_deref()
+                .is_some_and(|wait| Instant::now() < wait.deadline && !wait.awaiting.changed(jobs))
+        {
+            return;
+        }
         let ModelRequest {
             request,
             prompt: Some(prompt),
@@ -130,11 +218,13 @@ fn prepare<F: QueryFilter + 'static>(
             ..
         } = &mut *call
         else {
-            continue;
+            return;
         };
-        let mut past = waiting
-            .as_deref()
-            .map_or_else(|| history.start_of(turn.start), |waiting| waiting.past);
+        let mut past = read
+            .as_ref()
+            .map(|read| read.past)
+            .or_else(|| waiting.as_deref().map(|wait| wait.past))
+            .unwrap_or_else(|| history.start_of(turn.start));
         let mut live = HashSet::new();
         let obsolete: Vec<_> = history
             .entries()
@@ -203,47 +293,68 @@ fn prepare<F: QueryFilter + 'static>(
                 .iter()
                 .map(|entry| message_tokens(&entry.message))
                 .sum::<u64>();
-        let deadline = waiting
-            .as_deref()
-            .map_or_else(|| Instant::now() + CATCH_UP, |pending| pending.deadline);
+        let deadline = read
+            .as_ref()
+            .map(|read| read.deadline)
+            .or_else(|| waiting.as_deref().map(|wait| wait.deadline))
+            .unwrap_or_else(|| Instant::now() + CATCH_UP);
         let projection = RequestHistory {
-            reserved: &reserved,
-            superseded: &superseded,
+            reports: ReportSets {
+                reserved,
+                superseded,
+            },
             budget: input.saturating_sub(fixed),
             input_limit: input,
-            fixed_fits: fixed <= input,
             deadline,
             waited_for: waiting
                 .as_deref()
                 .map_or_else(WorkWait::default, |pending| pending.waited_for),
         };
 
-        let context = match memory.for_request(
-            bot,
-            &projection,
-            &mut sources,
-            turn.index,
-            model,
-            (&runtime, &wake),
-        ) {
-            Ok(context) => context,
-            Err(error) => {
-                release_context_wait(&mut commands, entity, waiting.as_deref());
-                crate::logging::failure(
-                    "memory_snapshot_failed",
-                    "Could not load the Conversation memory snapshot",
-                    &error,
-                );
-                commands
-                    .entity(entity)
-                    .try_insert_if_new(Outcome::refused("Conversation memory could not be loaded"));
-                continue;
+        let context = if fixed > input {
+            Preparation::Incomplete
+        } else if let Some(read) = read.filter(|read| read.reports == projection.reports) {
+            match read.snapshot {
+                Ok(snapshot) => memory.for_request(
+                    (bot, turn.index),
+                    &projection,
+                    (snapshot, jobs),
+                    &mut sources,
+                    model,
+                    (runtime, wake),
+                ),
+                Err(error) => {
+                    release_context_wait(commands, entity, waiting.as_deref());
+                    crate::logging::failure(
+                        "memory_snapshot_failed",
+                        "Could not load the Conversation memory snapshot",
+                        &error,
+                    );
+                    commands.entity(entity).try_insert_if_new(Outcome::refused(
+                        "Conversation memory could not be loaded",
+                    ));
+                    return;
+                }
             }
+        } else {
+            // A report can be committed while SQLite is being read. Keep the
+            // call held and re-read with the current report sets before using it.
+            let running = read_snapshot(
+                memory,
+                (runtime, wake),
+                bot,
+                projection,
+                past,
+                sources.job_states(),
+            );
+            commands.spawn((RequestOf(entity), HoldOf(entity), ReadingSnapshot, running));
+            return;
         };
         if let Preparation::Waiting(work) = context {
             if let Some(waiting) = &mut waiting {
                 waiting.past = past;
                 waiting.waited_for.include(work);
+                waiting.awaiting = work;
             } else {
                 let hold = commands.spawn(HoldOf(entity)).id();
                 let wake = wake.clone();
@@ -257,11 +368,12 @@ fn prepare<F: QueryFilter + 'static>(
                     deadline_wake,
                     past,
                     waited_for: work,
+                    awaiting: work,
                 });
             }
-            continue;
+            return;
         }
-        release_context_wait(&mut commands, entity, waiting.as_deref());
+        release_context_wait(commands, entity, waiting.as_deref());
         if let Preparation::Ready(context) = context {
             for observation in context.observations {
                 prompt.sections.push(observation_section(&observation));
@@ -326,6 +438,37 @@ fn prepare<F: QueryFilter + 'static>(
                 .try_insert_if_new(Outcome::refused(INCOMPLETE_CONTEXT));
         }
     }
+}
+
+fn read_snapshot(
+    memory: &Memory,
+    (runtime, wake): (&TokioRuntime, &Wake),
+    bot: Uuid,
+    projection: RequestHistory,
+    past: usize,
+    jobs: JobStates,
+) -> Running {
+    let memory = memory.clone();
+    let deadline = projection.deadline;
+    let reports = projection.reports.clone();
+    let runtime = runtime.0.clone();
+    let pool = IoTaskPool::get_or_init(TaskPool::default);
+    Running::spawn(pool, wake, async move {
+        let job = runtime.spawn_blocking(move || memory.snapshot(bot, &projection));
+        // Tokio can abort a queued blocking job. An active transaction finishes atomically.
+        let _abort = AbortOnDrop(job.abort_handle());
+        let snapshot = match job.await {
+            Ok(snapshot) => snapshot,
+            Err(error) => Err(error.into()),
+        };
+        Some(SnapshotRead {
+            past,
+            deadline,
+            reports,
+            jobs,
+            snapshot,
+        })
+    })
 }
 
 type FinishedWait = Or<(With<Outcome>, With<SupersededBy>)>;

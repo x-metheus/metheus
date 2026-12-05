@@ -22,6 +22,7 @@ use super::work_control::authored_evidence;
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
 use crate::file_changes::{self, InitialSnapshot};
 use crate::host_tools::WorkspaceRoot;
+use crate::logging::agent_wait;
 use crate::mcp::Registry;
 use crate::precheck::{Definition, Finding, Observation};
 use crate::store::{
@@ -442,7 +443,7 @@ pub(super) fn admit(
             reply,
         })
         .map_err(|_| UNAVAILABLE)?;
-    result.recv().map_err(|_| UNAVAILABLE)?
+    agent_wait("start_scheduled", || result.recv()).map_err(|_| UNAVAILABLE)?
 }
 
 pub(super) fn admit_event(
@@ -458,7 +459,7 @@ pub(super) fn admit_event(
             reply,
         })
         .map_err(|_| UNAVAILABLE)?;
-    result.recv().map_err(|_| UNAVAILABLE)?
+    agent_wait("start_scheduled_event", || result.recv()).map_err(|_| UNAVAILABLE)?
 }
 
 pub(super) fn check(world: &mut World, id: Uuid, bot: Uuid, task: Task, definition: Definition) {
@@ -523,7 +524,7 @@ pub(super) fn complete(
             reply,
         })
         .map_err(|_| UNAVAILABLE)?;
-    result.recv().map_err(|_| UNAVAILABLE)?
+    agent_wait("complete_precheck", || result.recv()).map_err(|_| UNAVAILABLE)?
 }
 
 fn brief(instructions: String, finding: Option<Finding>) -> String {
@@ -566,11 +567,13 @@ fn gate_action(
             continue;
         }
         let run = request.0.id;
-        let active = if prechecked {
-            journal.store.precheck_action_is_active(run)
-        } else {
-            journal.store.scheduled_action_is_active(run)
-        };
+        let active = agent_wait("scheduled_action_is_active", || {
+            if prechecked {
+                journal.store.precheck_action_is_active(run)
+            } else {
+                journal.store.scheduled_action_is_active(run)
+            }
+        });
         match active {
             Ok(true) => {}
             Ok(false) => {
@@ -650,7 +653,7 @@ impl Writer {
         self.0
             .send(ConversationCommand::StopScheduledRun { bot, run, reply })
             .map_err(|_| UNAVAILABLE)?;
-        result.recv().map_err(|_| UNAVAILABLE)?
+        agent_wait("stop_scheduled_run", || result.recv()).map_err(|_| UNAVAILABLE)?
     }
 
     pub(super) fn finish(
@@ -662,7 +665,7 @@ impl Writer {
         self.0
             .send(ConversationCommand::FinishScheduled { id, report, reply })
             .map_err(|_| UNAVAILABLE)?;
-        result.recv().map_err(|_| UNAVAILABLE)?
+        agent_wait("finish_scheduled", || result.recv()).map_err(|_| UNAVAILABLE)?
     }
 }
 

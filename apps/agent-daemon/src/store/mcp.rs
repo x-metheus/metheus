@@ -238,14 +238,16 @@ impl Store {
     }
 
     pub(crate) fn has_mcp_connections(&self) -> Result<bool> {
-        let db = self.0.lock().expect("SQLite connection lock poisoned");
-        Ok(db.connection.query_row(
-            "SELECT EXISTS (SELECT 1 FROM mcp_connections
-             WHERE json_extract(configuration, '$.authentication') NOT IN ('oauth', 'o_auth')
-                OR json_type(configuration, '$.officialApp') = 'text')",
-            [],
-            |row| row.get(0),
-        )?)
+        crate::logging::agent_wait("has_mcp_connections", || {
+            let db = self.0.lock().expect("SQLite connection lock poisoned");
+            Ok(db.connection.query_row(
+                "SELECT EXISTS (SELECT 1 FROM mcp_connections
+                 WHERE json_extract(configuration, '$.authentication') NOT IN ('oauth', 'o_auth')
+                    OR json_type(configuration, '$.officialApp') = 'text')",
+                [],
+                |row| row.get(0),
+            )?)
+        })
     }
 
     pub(crate) async fn list_mcp(&self) -> Result<Vec<Entry>> {

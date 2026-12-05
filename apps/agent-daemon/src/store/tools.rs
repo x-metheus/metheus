@@ -396,20 +396,22 @@ impl Store {
         device: Uuid,
         function: &ToolFunction,
     ) -> Result<bool> {
-        let db = self.0.lock().expect("SQLite connection lock poisoned");
-        has_interrupted_desktop_tool(&db.connection, source.bot, |input, original| {
-            device == original
-                && (input.source == Some(source.message_id)
-                    || (input.function.name == function.name
-                        && input
-                            .function
-                            .arguments
-                            .iter()
-                            .filter(|(key, _)| key.as_str() != "device")
-                            .eq(function
+        crate::logging::agent_wait("desktop_retry_required", || {
+            let db = self.0.lock().expect("SQLite connection lock poisoned");
+            has_interrupted_desktop_tool(&db.connection, source.bot, |input, original| {
+                device == original
+                    && (input.source == Some(source.message_id)
+                        || (input.function.name == function.name
+                            && input
+                                .function
                                 .arguments
                                 .iter()
-                                .filter(|(key, _)| key.as_str() != "device"))))
+                                .filter(|(key, _)| key.as_str() != "device")
+                                .eq(function
+                                    .arguments
+                                    .iter()
+                                    .filter(|(key, _)| key.as_str() != "device"))))
+            })
         })
     }
 

@@ -21,6 +21,7 @@ use crate::cards::CardResponse;
 use crate::desktop_tools::{DESKTOP_SHELL, DesktopSource};
 use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
+use crate::logging::agent_wait;
 use crate::store::{
     Admission, History, Reply, ReplyParts, RestoredConversation, SubagentRetry, ToolRetry,
     scheduled_tasks::{Plan, Run, Stage, events::Event as TriggerEvent},
@@ -267,7 +268,7 @@ fn delete_bot(
         .outgoing
         .send(ConversationCommand::DeleteBotData { bot, committed })
         .map_err(|_| UNAVAILABLE)?;
-    if !result.recv().map_err(|_| UNAVAILABLE)?? {
+    if !agent_wait("delete_bot", || result.recv()).map_err(|_| UNAVAILABLE)?? {
         return Ok(false);
     }
     if let Some(root) = conversations.roots.remove(&bot) {
@@ -357,11 +358,13 @@ fn deliver(world: &mut World) {
                     } else {
                         History::Restore
                     };
-                    match world
-                        .resource::<Journal>()
-                        .store
-                        .load_queued(source, history)
-                    {
+                    let queued = agent_wait("load_queued", || {
+                        world
+                            .resource::<Journal>()
+                            .store
+                            .load_queued(source, history)
+                    });
+                    match queued {
                         Ok(Some(Admission::Accepted {
                             history,
                             message_id,
@@ -422,7 +425,10 @@ fn deliver(world: &mut World) {
                 }
                 AgentCommand::RunScheduled(run) => {
                     if matches!(run.stage, Stage::Precheck(_)) {
-                        match world.resource::<Journal>().store.precheck_is_active(run.id) {
+                        let active = agent_wait("precheck_is_active", || {
+                            world.resource::<Journal>().store.precheck_is_active(run.id)
+                        });
+                        match active {
                             Ok(true) => {}
                             Ok(false) => continue,
                             Err(_) => {

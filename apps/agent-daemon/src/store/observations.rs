@@ -129,14 +129,16 @@ pub(super) fn insert_report(
 }
 
 impl Store {
-    // Request preparation runs on the dedicated Agent thread. The same lock
-    // protects the observation generation and the history it represents.
+    // The blocking worker holds one lock over observation activation and the
+    // history it represents.
     pub(crate) fn memory_snapshot(
         &self,
         bot: Uuid,
         superseded: &HashSet<i64>,
         mut activation: impl FnMut(&MemorySnapshot) -> Option<MemoryActivation>,
     ) -> Result<MemorySnapshot> {
+        #[cfg(test)]
+        snapshot_tests::wait_at_snapshot_barrier(bot);
         let mut db = self.0.lock().expect("SQLite connection lock poisoned");
         let tx = db.connection.transaction()?;
         let key = bot.as_bytes().as_slice();
@@ -354,6 +356,9 @@ fn discard_reflection(tx: &Transaction<'_>, bot: Uuid) -> Result<()> {
     )?;
     Ok(())
 }
+
+#[cfg(test)]
+mod snapshot_tests;
 
 #[cfg(test)]
 mod tests {
