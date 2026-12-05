@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import botCardVectors from "../../agent-daemon/tests/fixtures/bot-cards.json";
 import { AgentConversationView, BotQuestionCard, ConversationMessage } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
-import { agentDaemon, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type DisplayBotCard, type ToolProgress } from "../src/lib/agentDaemon.ts";
+import { agentDaemon, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type DisplayBotCard, type ToolProgress } from "../src/lib/agentDaemon.ts";
 import { AgentMessageAttachments } from "../src/components/AgentMessageAttachments.tsx";
 import { syncConversations } from "../src/lib/conversationSync.ts";
 import {
@@ -275,6 +275,31 @@ test("the Conversation publishes a live Bot rename to the workspace", async () =
     expect(session().bot?.name).toBe(renamed.name);
     expect(profiles.at(-1)).toEqual(renamed);
   });
+});
+
+test("a fragment snapshot replaces stale provisional text before live fragments append", async () => {
+  const turnId = "00000000-0000-4000-8000-000000000002";
+  const feed = createConversationFeed();
+  reconcileConversationSnapshot(feed, {
+    ...messageSnapshot([user]),
+    provisional: [{ turnId, text: "The quick" }],
+  });
+  const originalShell = globalThis.__METHEUS_SHELL__;
+  globalThis.__METHEUS_SHELL__ = {
+    protocol, service: { baseUrl: () => "https://daemon.example", deviceToken: () => "fixture-pairing" },
+  } as Shell;
+  const sse = (event: string, text: string) => `event: ${event}\ndata: ${JSON.stringify({ turnId, text })}\n\n`;
+  const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(
+    sse("fragment_snapshot", "The quick fox") + sse("fragment", " jumps"),
+    { headers: { "content-type": "text/event-stream" } },
+  ));
+  try {
+    await followConversation(bot.id, feed.cursor, AbortSignal.timeout(1000), () => {}, frame => applyConversationFrame(feed, frame));
+    expect(feed.provisional.get(turnId)).toBe("The quick fox jumps");
+  } finally {
+    fetcher.mockRestore();
+    globalThis.__METHEUS_SHELL__ = originalShell;
+  }
 });
 
 test.each(["committed", "error"])("%s clears only its Turn and drops late fragments", async event => {

@@ -33,7 +33,7 @@ pub(super) async fn read(
     let changes = store.watch_events();
     // The watch value advances on deletion. Ordinary event commits only wake the stream.
     let deletions = *changes.borrow();
-    let fragments = store
+    let subscription = store
         .subscribe_fragments(bot)
         .await
         .map_err(store_error)?
@@ -68,19 +68,30 @@ pub(super) async fn read(
         },
     );
     let events = stream::unfold(
-        (Box::pin(durable), fragments, None),
-        |(mut durable, mut fragments, flush_at)| async move {
+        (
+            Box::pin(durable),
+            subscription.provisional.into_iter(),
+            subscription.fragments,
+            None,
+        ),
+        |(mut durable, mut provisional, mut fragments, flush_at)| async move {
             let next = async {
-                loop {
-                    // Poll live fragments independently of the durable stream's SQLite read.
-                    tokio::select! {
-                        event = durable.next() => return event,
-                        fragment = fragments.recv() => match fragment {
-                            Ok(fragment) => return Some(fragment.sse()),
-                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                            Err(broadcast::error::RecvError::Closed) => return None,
-                        },
-                    }
+                if let Some(fragment) = provisional.next() {
+                    return Some(
+                        Event::default()
+                            .event("fragment_snapshot")
+                            .json_data(fragment)
+                            .expect("serialize provisional reply"),
+                    );
+                }
+                // Poll live fragments independently of the durable stream's SQLite read.
+                tokio::select! {
+                    event = durable.next() => event,
+                    fragment = fragments.recv() => match fragment {
+                        Ok(fragment) => Some(fragment.sse()),
+                        // A gap in the fragments requires a fresh snapshot on reconnect.
+                        Err(broadcast::error::RecvError::Lagged(_) | broadcast::error::RecvError::Closed) => None,
+                    },
                 }
             };
             let next = match flush_at {
@@ -91,7 +102,10 @@ pub(super) async fn read(
                 Ok(event) => (event?, Some(Instant::now() + BURST_FLUSH_DELAY)),
                 Err(_) => (Event::DEFAULT_KEEP_ALIVE, None),
             };
-            Some((Ok::<_, Infallible>(event), (durable, fragments, flush_at)))
+            Some((
+                Ok::<_, Infallible>(event),
+                (durable, provisional, fragments, flush_at),
+            ))
         },
     );
     Ok(Sse::new(events).keep_alive(KeepAlive::default()))

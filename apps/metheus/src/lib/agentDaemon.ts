@@ -433,7 +433,8 @@ export const agentDaemon = {
 };
 
 type DurableConversationFrame = { id: string; event: string; data: unknown };
-export type ConversationFrame = DurableConversationFrame | { id?: never; event: "fragment"; data: ReplyFragment };
+type ReplyFragmentFrame = { id?: never; event: "fragment" | "fragment_snapshot"; data: ReplyFragment };
+export type ConversationFrame = DurableConversationFrame | ReplyFragmentFrame;
 export interface CredentialRecovery { bot: string; botName: string; toolId: string }
 export type DeviceNotification = { sequence: string; botName: string } & (
   | { kind: "credential_request_required"; bot: string; requestId: string }
@@ -459,7 +460,7 @@ export async function followConversation(
   await readConversationEvents(response, {
     durable: { cursor, receive: received },
     connected,
-    fragment: data => received({ event: "fragment", data }),
+    fragment: received,
   });
 }
 
@@ -482,7 +483,7 @@ async function readConversationEvents(
   { durable, connected, fragment, caughtUp, notification, credentialRequest }: {
     durable?: { cursor: string; receive: (frame: DurableConversationFrame) => void };
     connected?: () => void;
-    fragment?: (data: ReplyFragment) => void;
+    fragment?: (frame: ReplyFragmentFrame) => void;
     caughtUp?: () => void;
     notification?: (data: DeviceNotification) => void;
     credentialRequest?: (data: CredentialRequest) => void;
@@ -522,8 +523,8 @@ async function readConversationEvents(
           credentialRequest?.(JSON.parse(data));
           continue;
         }
-        if (event === "fragment" && !id) {
-          fragment?.(JSON.parse(data));
+        if ((event === "fragment" || event === "fragment_snapshot") && !id) {
+          fragment?.({ event, data: JSON.parse(data) });
           continue;
         }
         if (!durable || !id || !event || !/^\d+$/.test(id) || BigInt(id) <= BigInt(cursor)) continue;

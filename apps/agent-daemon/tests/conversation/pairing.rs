@@ -235,6 +235,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
             .await
             .unwrap(),
     );
+    assert_eq!(operator.expect("fragment_snapshot").await, fragment);
     call.text(" is amber.").await;
     assert_eq!(
         operator.expect_reply("fragment").await["text"],

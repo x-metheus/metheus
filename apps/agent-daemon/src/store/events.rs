@@ -24,6 +24,13 @@ pub(crate) struct ReplyFragment {
     pub(crate) text: String,
 }
 
+/// The running replies at subscription time and the fragments published after that point.
+#[derive(Debug)]
+pub(crate) struct FragmentSubscription {
+    pub(crate) provisional: Vec<ReplyFragment>,
+    pub(crate) fragments: broadcast::Receiver<ReplyFragment>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TurnEvent<T> {
@@ -143,22 +150,24 @@ impl Store {
             .await
     }
 
+    /// Capture provisional text and subscribe to later fragments under the same lock.
     pub(crate) async fn subscribe_fragments(
         &self,
         bot: Uuid,
-    ) -> Result<Option<broadcast::Receiver<ReplyFragment>>> {
+    ) -> Result<Option<FragmentSubscription>> {
         let live = self.3.clone();
         self.run(move |db| {
             // Subscribe under the database lock so deletion cannot leave an orphaned sender.
             Ok(bot_exists(&db.connection, bot)?.then(|| {
-                live.bots
-                    .lock()
-                    .expect("live replies lock poisoned")
-                    .entry(bot)
-                    .or_default()
-                    .fragments
-                    .get_or_insert_with(|| broadcast::Sender::new(FRAGMENT_BUFFER))
-                    .subscribe()
+                let mut bots = live.bots.lock().expect("live replies lock poisoned");
+                let replies = bots.entry(bot).or_default();
+                FragmentSubscription {
+                    provisional: replies.provisional.clone(),
+                    fragments: replies
+                        .fragments
+                        .get_or_insert_with(|| broadcast::Sender::new(FRAGMENT_BUFFER))
+                        .subscribe(),
+                }
             }))
         })
         .await

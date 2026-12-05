@@ -570,7 +570,7 @@ impl ReplyStream {
                     .find_map(|line| line.strip_prefix("data: "))
                     .unwrap();
                 let data = serde_json::from_str(data).expect("SSE data is JSON");
-                if event == "fragment" {
+                if matches!(event, "fragment" | "fragment_snapshot") {
                     assert_eq!(self.cursor, None, "live fragments do not have an SSE ID");
                     turn_id(&data);
                 }
@@ -1112,6 +1112,7 @@ async fn a_disconnected_stream_keeps_its_turn_and_accepts_an_overlap() {
     let snapshot = daemon.snapshot(&client, id).await;
     let before = snapshot["cursor"].as_str().unwrap().parse().unwrap();
     let mut resumed = daemon.events(&client, id, before).await;
+    assert_eq!(resumed.expect("fragment_snapshot").await, first);
     call.text("here.").await;
     let resumed_fragment = resumed.expect_reply("fragment").await;
     assert_eq!(resumed_fragment["text"], "here.");
@@ -1349,8 +1350,25 @@ async fn committed_replies_match_all_history_views_and_empty_replies_are_dropped
             .any(|item| item["message"]["role"] == "assistant")
     );
 
-    call.text("lo.").await;
-    assert_eq!(reply.expect("fragment").await["text"], "lo.");
+    call.text("lo").await;
+    assert_eq!(live.until("fragment").await["text"], "lo");
+    assert_eq!(reply.expect("fragment").await["text"], "lo");
+    let mut joined = daemon
+        .events(
+            &client,
+            id,
+            mid_reply["cursor"].as_str().unwrap().parse().unwrap(),
+        )
+        .await;
+    assert_eq!(
+        joined.expect("fragment_snapshot").await,
+        json!({"turnId": turn_id(&fragment), "text": "Hello"})
+    );
+    assert_eq!(joined.cursor, None);
+
+    call.text(".").await;
+    assert_eq!(joined.until("fragment").await["text"], ".");
+    assert_eq!(reply.expect("fragment").await["text"], ".");
     call.finish().await;
     let committed = reply.expect("committed").await;
     assert_eq!(committed["text"], "Hello.");

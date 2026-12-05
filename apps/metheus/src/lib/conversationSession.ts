@@ -158,7 +158,8 @@ export function applyConversationFrame(
   if (frame.id === undefined) {
     const { turnId, text } = frame.data;
     if (feed.settledTurns.has(turnId)) return false;
-    feed.provisional.set(turnId, (feed.provisional.get(turnId) ?? "") + text);
+    const previous = frame.event === "fragment" ? feed.provisional.get(turnId) ?? "" : "";
+    feed.provisional.set(turnId, previous + text);
     feed.error = "";
     return true;
   }
