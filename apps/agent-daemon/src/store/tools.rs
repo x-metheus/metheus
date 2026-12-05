@@ -334,6 +334,38 @@ pub(super) fn offer_precheck(
     save_input(tx, position, &RetryInput::Precheck(input))
 }
 
+pub(super) fn rerun_precheck_attempt(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    interrupted: Uuid,
+    run: Uuid,
+    task_name: &str,
+) -> Result<()> {
+    let consumed = tx.execute(
+        "DELETE FROM tool_retry_inputs WHERE position = (
+             SELECT position FROM conversation_timeline
+             WHERE bot_id = ?1 AND kind = 'tool' AND item_id = ?2 AND settled = 1
+         )",
+        params![bot.as_bytes(), interrupted.to_string()],
+    )?;
+    if consumed != 0 {
+        let event = ToolProgress {
+            id: run,
+            name: format!("Precheck for {task_name}"),
+            status: ToolStatus::Running,
+            device: None,
+            reason: None,
+            retry: None,
+            retry_of: Some(interrupted),
+            subagent: false,
+            credential_recovery: false,
+        };
+        // A second restart stops the automatic rerun without restoring a Retry offer.
+        append_running(tx, bot, &event, None)?;
+    }
+    Ok(())
+}
+
 pub(super) fn finish_precheck_attempt(
     db: &Connection,
     bot: Uuid,

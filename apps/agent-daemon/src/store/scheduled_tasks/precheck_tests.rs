@@ -78,6 +78,19 @@ impl Fixture {
             .expect("the time Trigger should admit a Run")
     }
 
+    async fn start_precheck_retry(&self, plan: &Plan) -> Run {
+        let failed = self.start(plan).await;
+        self.store
+            .complete_precheck(failed.id, Err("The check failed."), History::Live)
+            .await
+            .unwrap()
+            .unwrap();
+        let ToolConfirmation::Precheck(retry) = self.confirm(failed.id).await else {
+            panic!("expected confirmed Precheck retry");
+        };
+        retry
+    }
+
     async fn messages(&self) -> Vec<String> {
         self.store
             .conversation(self.bot)
@@ -522,6 +535,66 @@ async fn cancellation_revokes_action_eligibility_before_rig_dispatch() {
 #[tokio::test]
 async fn confirmed_retry_runs_the_original_precheck_after_one_time_removal_and_restart() {
     assert_finding(retry_removed_task(file_check(), &[("version.txt", "B")]).await);
+}
+
+#[tokio::test]
+async fn a_rerun_consumes_the_interrupted_precheck_retry_offer() {
+    let mut fixture = Fixture::new().await;
+    let plan = fixture.plan(recurring(), file_check()).await;
+    let retry = fixture.start_precheck_retry(&plan).await;
+
+    fixture.restart();
+    let [rerun]: [Run; 1] = fixture
+        .store
+        .recover_scheduled()
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap_or_else(|_| panic!("expected one automatic rerun"));
+    assert_ne!(rerun.id, retry.id);
+    fixture
+        .store
+        .complete_precheck(rerun.id, Ok(INITIAL.to_owned()), History::Live)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        fixture.confirm(retry.id).await,
+        ToolConfirmation::Unavailable
+    ));
+    let snapshot = fixture.store.conversation_snapshot(fixture.bot).await.unwrap();
+    let snapshot = serde_json::to_value(snapshot).unwrap();
+    assert!(snapshot["items"].as_array().unwrap().iter().any(|item| {
+        item["tool"]["id"] == rerun.id.to_string()
+            && item["tool"]["retryOf"] == retry.id.to_string()
+            && item["tool"]["status"] == "completed"
+    }));
+}
+
+#[tokio::test]
+async fn an_interrupted_precheck_rerun_offers_no_retry() {
+    let mut fixture = Fixture::new().await;
+    let plan = fixture.plan(recurring(), file_check()).await;
+    fixture.start_precheck_retry(&plan).await;
+
+    fixture.restart();
+    let rerun = fixture
+        .store
+        .recover_scheduled()
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    fixture.restart();
+    assert!(fixture.store.recover_scheduled().await.unwrap().is_empty());
+    assert!(matches!(
+        fixture.confirm(rerun.id).await,
+        ToolConfirmation::Unavailable
+    ));
+    assert_eq!(
+        fixture.messages().await.last().unwrap(),
+        "Scheduled task **Release check** was interrupted when the Agent Daemon restarted."
+    );
 }
 
 #[tokio::test]

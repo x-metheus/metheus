@@ -1152,6 +1152,7 @@ fn rerun(
     clear_run(tx, interrupted)?;
     activate_run(tx, task.id, id, &attempt)?;
     let stage = if let Some(input) = precheck {
+        tools::rerun_precheck_attempt(tx, bot, interrupted, id, &task.name)?;
         prechecks::resume(tx, id, bot, input, &task, model)?
     } else {
         action_stage(tx, bot, History::Restore, model, None)?
