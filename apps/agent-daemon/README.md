@@ -376,7 +376,7 @@ A delivery returns `202` when the daemon starts a Run or saves the payload as pe
 
 Each task can hold up to 64 KiB of pending payloads, measured in stored JSON bytes. A delivery that would exceed the limit returns `429 webhook_pending_full` with a `Retry-After` header of 60 seconds. The rejected delivery is discarded. At startup, an interrupted Run reruns with its original payloads before the task handles pending payloads. An enabled task with pending payloads and no rerun starts one Run for those payloads.
 
-An authenticated delivery for a disabled task returns `204`. A delivery whose registration changes while the request is in flight can still receive `202` and be discarded. The webhook token stays valid across enablement changes and normal restarts. Deleting the Trigger invalidates its token, and rotating the operator token invalidates all webhook tokens.
+An authenticated delivery returns `204` if the task is disabled or its Trigger registration changes before admission. The daemon records no delivery in either case. The webhook token stays valid across enablement changes and normal restarts. Deleting the Trigger invalidates its token, and rotating the operator token invalidates all webhook tokens.
 
 ### Rig lifecycle
 

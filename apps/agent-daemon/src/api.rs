@@ -48,7 +48,7 @@ use crate::recall::{Availability, Recall};
 use crate::settings::providers::{Error as ProviderError, Mutation, Status as ProviderStatus};
 use crate::settings::{SettingsStatus, SettingsUpdate, SwitchConfirmation, Update};
 use crate::store::scheduled_tasks::{
-    Arguments, Change, Published, Release, Report as ScheduledReport, Run, Stage,
+    Arguments, Change, EventAdmission, Published, Release, Report as ScheduledReport, Run, Stage,
     WebhookPendingFull, events::Event as TriggerEvent,
 };
 use crate::store::work::{Report, Retry, Settlement};
@@ -874,10 +874,13 @@ pub(crate) async fn run_conversations(
                 } else {
                     History::Restore
                 };
-                let result = match store.start_scheduled_event(event, history).await {
-                    Ok(Some(run)) => dispatch_scheduled(&turns, &wake, &mut live, run)
-                        .map(|()| StatusCode::ACCEPTED),
-                    Ok(None) => Ok(StatusCode::ACCEPTED),
+                let result = match store.admit_scheduled_event(event, history).await {
+                    Ok(EventAdmission::Started(run)) => {
+                        dispatch_scheduled(&turns, &wake, &mut live, run)
+                            .map(|()| StatusCode::ACCEPTED)
+                    }
+                    Ok(EventAdmission::Pending) => Ok(StatusCode::ACCEPTED),
+                    Ok(EventAdmission::Rejected) => Ok(StatusCode::NO_CONTENT),
                     Err(error) if error.is::<WebhookPendingFull>() => {
                         Ok(StatusCode::TOO_MANY_REQUESTS)
                     }

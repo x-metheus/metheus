@@ -148,6 +148,12 @@ pub(crate) struct Trigger {
     pub(crate) run: Option<Run>,
 }
 
+pub(crate) enum EventAdmission {
+    Rejected,
+    Pending,
+    Started(Run),
+}
+
 #[derive(Default)]
 pub(crate) struct Release {
     pub(crate) change: Option<Change>,
@@ -875,7 +881,18 @@ impl Store {
         event: Event,
         history: History,
     ) -> Result<Option<Run>> {
-        let run = self
+        match self.admit_scheduled_event(event, history).await? {
+            EventAdmission::Started(run) => Ok(Some(run)),
+            EventAdmission::Pending | EventAdmission::Rejected => Ok(None),
+        }
+    }
+
+    pub(crate) async fn admit_scheduled_event(
+        &self,
+        event: Event,
+        history: History,
+    ) -> Result<EventAdmission> {
+        let admission = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
                 let Registration { bot, task, .. } = event.registration;
@@ -883,7 +900,7 @@ impl Store {
                     plan.registration()
                         .is_some_and(|current| event.matches(&current))
                 }) else {
-                    return Ok(None);
+                    return Ok(EventAdmission::Rejected);
                 };
                 if let EventData::McpResource {
                     authorization,
@@ -893,7 +910,7 @@ impl Store {
                     && (live.strong_count() == 0
                         || !super::mcp::resource_authorized(&tx, authorization)?)
                 {
-                    return Ok(None);
+                    return Ok(EventAdmission::Rejected);
                 }
                 let run = admit_run(
                     &tx,
@@ -906,13 +923,13 @@ impl Store {
                     changed(&tx, bot)?;
                 }
                 tx.commit()?;
-                Ok(run)
+                Ok(run.map_or(EventAdmission::Pending, EventAdmission::Started))
             })
             .await?;
-        if run.is_some() {
+        if matches!(admission, EventAdmission::Started(_)) {
             self.events_changed();
         }
-        Ok(run)
+        Ok(admission)
     }
 
     pub(crate) fn scheduled_action_is_active(&self, run: Uuid) -> Result<bool> {

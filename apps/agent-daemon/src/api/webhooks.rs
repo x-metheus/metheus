@@ -345,6 +345,33 @@ mod tests {
             serde_json::from_slice(&to_bytes(result.into_body(), 1024).await.unwrap()).unwrap();
         assert_eq!(problem["code"], "webhook_pending_full");
 
+        let send = request(&mut app, Method::POST, path, Some(token), "{}");
+        let replace_registration = async {
+            let queued = commands.recv().await.expect("a webhook queued for admission");
+            store.toggle_scheduled(bot, task, false).await.unwrap();
+            store.toggle_scheduled(bot, task, true).await.unwrap();
+            let (replay, writer_commands) = mpsc::unbounded_channel();
+            assert!(replay.send(queued).is_ok());
+            drop(replay);
+            let (turns, _agent) = mpsc::unbounded_channel();
+            super::super::run_conversations(
+                store.clone(),
+                turns,
+                rig_harness::prelude::Wake::default(),
+                writer_commands,
+                Recall::start(&tokio::runtime::Handle::current(), None, store.clone()),
+                Desktops::new(store.clone()),
+                None,
+            )
+            .await;
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(send, replace_registration)
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.status(), StatusCode::NO_CONTENT);
+
         store.toggle_scheduled(bot, task, false).await.unwrap();
         let result = request(&mut app, Method::POST, path, Some(token), "{}").await;
         assert_eq!(result.status(), StatusCode::NO_CONTENT);
