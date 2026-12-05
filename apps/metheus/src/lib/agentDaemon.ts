@@ -9,17 +9,14 @@ import { getShell } from "./shell.ts";
 
 export interface AgentBot { id: string; name: string; duties: string | null; allowAutonomousTaskCreation: boolean }
 export type BotUpdate = Partial<Pick<AgentBot, "name" | "allowAutonomousTaskCreation">>;
-export interface BotQuestion {
-  kind: "question";
-  id: string;
-  question: {
-    id: string;
-    prompt: string;
-    kind: "single";
-    required: boolean;
-    options: readonly { id: string; label: string }[];
-  };
-}
+type QuestionOption = { id: string; label: string };
+type QuestionPrompt = { id: string; prompt: string; required: boolean };
+type ChoiceQuestion = QuestionPrompt & { options: readonly QuestionOption[]; other?: boolean };
+export type BotQuestionPrompt = (ChoiceQuestion & { kind: "single" | "multiple" }) | (QuestionPrompt & { kind: "text" });
+export type BotQuestion = { kind: "question"; id: string } & (
+  | { question: ChoiceQuestion & { kind: "single" } }
+  | { questions: readonly BotQuestionPrompt[] }
+);
 export interface DisplayBotCard {
   kind: "bot_card";
   id: string;
@@ -28,15 +25,26 @@ export interface DisplayBotCard {
   messages: unknown[];
 }
 export type ReplyCard = BotQuestion | DisplayBotCard;
-export interface CardSelection {
-  card: { messageId: number; cardId: string };
-  selection: { questionId: string; optionId: string };
-}
-export interface CardResponseRequest extends CardSelection { requestId: string }
-export interface CardResponse extends CardSelection {
-  enteredValues: Record<string, never>;
-  botAuthored: { prompt: string; optionLabel: string };
-}
+type CardLink = { messageId: number; cardId: string };
+type SingleSelection = { questionId: string; optionId: string };
+export type QuestionAnswer = { questionId: string; optionIds?: string[]; other?: string; text?: string };
+export type CardResponseInput = { card: CardLink } & (
+  | { selection: SingleSelection; answers?: never }
+  | { answers: QuestionAnswer[]; selection?: never }
+);
+export type CardResponseRequest = CardResponseInput & { requestId: string };
+export type CardResponse = { card: CardLink } & (
+  | {
+    selection: SingleSelection;
+    enteredValues: Record<string, never>;
+    botAuthored: { prompt: string; optionLabel: string };
+  }
+  | {
+    selection: { questionId: string; optionIds: string[] }[];
+    enteredValues: Record<string, { other: string } | { text: string }>;
+    botAuthored: { questionId: string; prompt: string; optionLabels: string[] }[];
+  }
+);
 export interface AgentMessage {
   id: number;
   role: "user" | "assistant";

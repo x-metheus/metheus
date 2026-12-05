@@ -12,8 +12,8 @@ import {
   type BotApproval,
   type BotQuestion,
   type BotQuestionState,
+  type CardResponseInput,
   type CardResponseRequest,
-  type CardSelection,
   type ConversationFrame,
   type ConversationItem,
   type ConversationSnapshot,
@@ -35,7 +35,7 @@ export interface ConversationQuestion {
   outcome: QuestionOutcome;
 }
 
-const uncertainCardResponse = "Could not confirm the answer. Retry the same choice or check the Conversation.";
+const uncertainCardResponse = "Could not confirm the answer. Retry the same answer or check the Conversation.";
 const timelinePageSize = 30;
 
 type ConversationTimelinePart =
@@ -372,14 +372,14 @@ export function selectConversationTimeline(feed: ConversationFeed, area: "page" 
 
 export async function submitCardResponse(
   feed: ConversationFeed,
-  input: CardSelection,
+  input: CardResponseInput,
   submit: (request: CardResponseRequest) => Promise<AgentMessage>,
 ): Promise<void> {
-  const { card, selection } = input;
+  const { card } = input;
   const previous = feed.cardSubmission;
   if (previous && (previous.submitting || previous.request.card.cardId !== card.cardId ||
-    previous.request.card.messageId !== card.messageId || previous.request.selection.questionId !== selection.questionId ||
-    previous.request.selection.optionId !== selection.optionId)) return;
+    previous.request.card.messageId !== card.messageId ||
+    JSON.stringify(previous.request.answers ?? previous.request.selection) !== JSON.stringify(input.answers ?? input.selection))) return;
   for (const message of feed.messages.values()) {
     if (message.role === "user" && message.id > card.messageId) return;
   }
@@ -643,7 +643,7 @@ export function useConversationSession(
     }
   }, [activeTransport, botId, connection, feed, notify]);
 
-  const respondToCard = useCallback(async (input: CardSelection) => {
+  const respondToCard = useCallback(async (input: CardResponseInput) => {
     const submit = activeTransport.respondToCard;
     if (connection !== "connected" || feed.submitting || !submit) return;
     await submitCardResponse(feed, input, request => submit(botId, request));

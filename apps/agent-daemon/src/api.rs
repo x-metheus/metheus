@@ -453,7 +453,7 @@ async fn respond_to_card(
             error.status(),
             Problem::new(
                 "invalid_card_response",
-                "expected a request ID, card link, and selection",
+                "expected a request ID, card link, and answers or a single selection",
             ),
         )
     })?;
@@ -1114,12 +1114,9 @@ pub(crate) async fn run_conversations(
                             StatusCode::CONFLICT,
                             Problem::new("card_closed", "This Bot Question is already closed."),
                         ),
-                        CardRejection::InvalidSelection => ApiError(
+                        CardRejection::InvalidSelection(reason) => ApiError(
                             StatusCode::BAD_REQUEST,
-                            Problem::new(
-                                "invalid_card_selection",
-                                "Select an option from this Bot Question.",
-                            ),
+                            Problem::new("invalid_card_selection", reason),
                         ),
                     }),
                     Err(error) => Err(store_error(error)),

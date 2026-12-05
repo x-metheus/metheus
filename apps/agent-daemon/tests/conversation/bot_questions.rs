@@ -110,6 +110,129 @@ fn card_response(body: &Value) -> Value {
 }
 
 #[tokio::test]
+async fn bot_question_creation_reports_invalid_questions_and_accepts_the_limits() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "Ask several questions.").await);
+
+    let max_options: Vec<_> = (0..10)
+        .map(|index| json!({"id": format!("option-{index}"), "label": "é".repeat(256)}))
+        .collect();
+    let mut max_questions = vec![json!({
+        "id": "q".repeat(64), "prompt": "é".repeat(1024), "kind": "multiple",
+        "options": max_options, "other": true
+    })];
+    max_questions.extend((0..9).map(|index| {
+        json!({
+            "id": format!("question-{index}"), "prompt": "What else?", "kind": "text"
+        })
+    }));
+    let valid = json!({"questions": max_questions});
+    let mut too_many_questions = valid.clone();
+    too_many_questions["questions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "extra", "prompt": "One more?", "kind": "text"
+        }));
+    let mut too_many_options = valid.clone();
+    too_many_options["questions"][0]["options"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "extra", "label": "One more"
+        }));
+    let invalid = [
+        (json!({"questions": []}), "1–10 questions"),
+        (too_many_questions, "1–10 questions"),
+        (too_many_options, "1–10 options"),
+        (
+            json!({"questions": [{"id":"empty","prompt":"Which?","kind":"single"}]}),
+            "1–10 options",
+        ),
+        (
+            json!({"questions": [{"id":"wrong","prompt":"Which?","kind":"text","other":true}]}),
+            "Text questions",
+        ),
+        (
+            json!({"questions": [{"id":"wrong","prompt":"Which?","kind":"text","options":[{"id":"a","label":"A"}]}]}),
+            "Text questions",
+        ),
+    ];
+    let changed = [
+        (
+            "/questions/0/prompt",
+            json!("é".repeat(1025)),
+            "1–1024 characters",
+        ),
+        ("/questions/0/prompt", json!("  "), "cannot be blank"),
+        (
+            "/questions/0/options/0/label",
+            json!("é".repeat(257)),
+            "1–256 characters",
+        ),
+        (
+            "/questions/0/options/0/label",
+            json!("  "),
+            "cannot be blank",
+        ),
+        (
+            "/questions/0/id",
+            json!("q".repeat(65)),
+            "unique ASCII slugs",
+        ),
+        ("/questions/0/id", json!("bad id"), "unique ASCII slugs"),
+        ("/questions/2/id", json!("question-0"), "unique ASCII slugs"),
+        (
+            "/questions/0/options/1/id",
+            json!("option-0"),
+            "unique ASCII slugs",
+        ),
+        ("/questions/1/id", json!("option-0"), "unique ASCII slugs"),
+    ];
+    let mut call = provider.next().await;
+    for (index, (args, reason)) in invalid
+        .into_iter()
+        .chain(changed.into_iter().map(|(path, value, reason)| {
+            let mut args = valid.clone();
+            *args.pointer_mut(path).unwrap() = value;
+            (args, reason)
+        }))
+        .enumerate()
+    {
+        let call_id = format!("invalid-{index}");
+        call.tools(&[(&call_id, "ask_question", args)]).await;
+        call = provider.next().await;
+        let result = call.last_message().to_string();
+        assert!(result.contains(reason), "expected {reason:?} in {result}");
+    }
+    call.tools(&[("valid", "ask_question", valid)]).await;
+    let staged = provider.next().await;
+    assert!(staged.last_message().to_string().contains("cardId"));
+    staged.finish().await;
+    let committed = event(&mut reply, "committed").await;
+    let cards = committed["cards"].as_array().unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["questions"].as_array().unwrap().len(), 10);
+    assert_eq!(
+        cards[0]["questions"][0]["options"]
+            .as_array()
+            .unwrap()
+            .len(),
+        10
+    );
+    assert_eq!(cards[0]["questions"][9]["required"], true);
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn a_bot_question_commits_once_and_answers_follow_admission_order() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
@@ -296,6 +419,154 @@ async fn a_bot_question_commits_once_and_answers_follow_admission_order() {
     daemon.stop().await;
 }
 
+fn form() -> Value {
+    let mut primary = question()["questions"][0].clone();
+    primary["other"] = json!(true);
+    json!({"questions": [
+        primary,
+        {"id": "copies", "prompt": "Which copies?", "kind": "multiple", "other": true, "options": [
+            {"id": "digital", "label": "Digital"}, {"id": "print", "label": LABEL}
+        ]},
+        {"id": "title", "prompt": "What title?", "kind": "text"},
+        {"id": "notes", "prompt": "Any notes?", "kind": "text", "required": false},
+        {"id": "size", "prompt": "Which size?", "kind": "single", "required": false, "options": [
+            {"id": "small", "label": "Small"}
+        ]},
+        {"id": "formats", "prompt": "Which formats?", "kind": "multiple", "required": false, "options": [
+            {"id": "pdf", "label": "PDF"}
+        ]}
+    ]})
+}
+
+async fn submit_form(
+    daemon: &Daemon,
+    client: &Client,
+    bot: &str,
+    committed: &Value,
+) -> (Value, Value) {
+    let card = json!({"messageId": committed["id"], "cardId": committed["cards"][0]["id"]});
+    let invalid = [
+        (json!([]), "required answer"),
+        (
+            json!([{"questionId": "draft", "optionIds": ["first", "second"]}]),
+            "at most one",
+        ),
+        (
+            json!([{"questionId": "draft", "optionIds": ["first"], "other": "Another"}]),
+            "at most one",
+        ),
+        (
+            json!([{"questionId": "draft", "other": " \t "}]),
+            "cannot be blank",
+        ),
+        (
+            json!([{"questionId": "draft", "other": "é".repeat(1025)}]),
+            "1024 characters",
+        ),
+        (
+            json!([{"questionId": "draft", "optionIds": ["unoffered"]}]),
+            "offered option",
+        ),
+        (
+            json!([{"questionId": "draft", "optionIds": ["digital"]}]),
+            "offered option",
+        ),
+        (
+            json!([{"questionId": "absent", "text": "Answer"}]),
+            "unknown question",
+        ),
+        (
+            json!([{"questionId": "draft", "optionIds": ["first"]}, {"questionId": "draft", "other": "Another"}]),
+            "more than once",
+        ),
+        (
+            json!([{"questionId": "draft", "optionIds": ["first"]}, {"questionId": "copies", "other": "Digital"}, {"questionId": "title", "text": "Title"}, {"questionId": "formats", "other": "Other format"}]),
+            "does not offer Other",
+        ),
+        (
+            json!([{"questionId": "draft", "text": "A title"}]),
+            "accepts options",
+        ),
+        (
+            json!([{"questionId": "draft", "optionIds": ["first"]}]),
+            "required answer",
+        ),
+        (
+            json!([{"questionId": "draft", "optionIds": ["first"]}, {"questionId": "copies", "optionIds": ["print", "print"]}]),
+            "more than once",
+        ),
+        (
+            json!([{"questionId": "draft", "optionIds": ["first"]}, {"questionId": "copies", "other": "Digital"}]),
+            "required answer",
+        ),
+        (
+            json!([{"questionId": "draft", "optionIds": ["first"]}, {"questionId": "copies", "other": "Digital"}, {"questionId": "title", "text": " \t "}]),
+            "required answer",
+        ),
+        (
+            json!([{"questionId": "draft", "optionIds": ["first"]}, {"questionId": "copies", "other": "Digital"}, {"questionId": "title", "text": "é".repeat(1025)}]),
+            "1024 characters",
+        ),
+        (
+            json!([{"questionId": "draft", "optionIds": ["first"]}, {"questionId": "copies", "other": "Digital"}, {"questionId": "title", "optionIds": ["first"]}]),
+            "accepts text only",
+        ),
+        (
+            json!([{"questionId": "draft", "optionIds": ["first"]}, {"questionId": "copies", "other": "Digital"}, {"questionId": "title", "other": "Title"}]),
+            "accepts text only",
+        ),
+    ];
+    for (answers, reason) in invalid {
+        let request = json!({"requestId": Uuid::new_v4(), "card": card, "answers": answers});
+        let response = answer(client, daemon, bot, SETTINGS_TOKEN, &request)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{request}");
+        let problem: Value = response.json().await.unwrap();
+        assert!(
+            problem["message"].as_str().unwrap().contains(reason),
+            "expected {reason:?} for {request}: {problem}"
+        );
+    }
+    let long_answer = "é".repeat(1024);
+    let request = json!({
+        "requestId": Uuid::new_v4(), "card": card, "answers": [
+            {"questionId": "copies", "optionIds": ["digital", "print"], "other": long_answer},
+            {"questionId": "draft", "other": "  My own draft  "},
+            {"questionId": "title", "text": long_answer},
+        ]
+    });
+    let original = accepted(
+        answer(client, daemon, bot, SETTINGS_TOKEN, &request)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        original["cardResponse"],
+        json!({
+            "card": card,
+            "selection": [
+                {"questionId": "draft", "optionIds": []},
+                {"questionId": "copies", "optionIds": ["digital", "print"]},
+                {"questionId": "title", "optionIds": []}
+            ],
+            "enteredValues": {"draft": {"other": "My own draft"}, "copies": {"other": long_answer}, "title": {"text": long_answer}},
+            "botAuthored": [
+                {"questionId": "draft", "prompt": PROMPT, "optionLabels": []},
+                {"questionId": "copies", "prompt": "Which copies?", "optionLabels": ["Digital", LABEL]},
+                {"questionId": "title", "prompt": "What title?", "optionLabels": []},
+                {"questionId": "notes", "prompt": "Any notes?", "optionLabels": []},
+                {"questionId": "size", "prompt": "Which size?", "optionLabels": []},
+                {"questionId": "formats", "prompt": "Which formats?", "optionLabels": []}
+            ]
+        })
+    );
+    (request, original)
+}
+
 #[tokio::test]
 async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance() {
     let mut provider = Provider::start().await;
@@ -318,8 +589,10 @@ async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance(
             .await,
     );
     let first = provider.next().await;
-    ask(&mut provider, first)
-        .await
+    first.tools(&[("question", "ask_question", form())]).await;
+    let staged = provider.next().await;
+    assert!(staged.last_message().to_string().contains("cardId"));
+    staged
         .tools(&[(
             "task",
             "task",
@@ -352,17 +625,10 @@ async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance(
         .find(|item| item["kind"] == "message" && item["message"]["id"] == committed["id"])
         .expect("the Bot Question is in the Timeline");
     assert_eq!(unanswered["questions"][0]["outcome"], "pending");
-    let response = submission(&committed["id"], &committed["cards"][0]["id"]);
-    let original = accepted(
-        answer(&client, &daemon, id, SETTINGS_TOKEN, &response)
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await;
+    assert_eq!(unanswered["message"]["cards"], committed["cards"]);
+    let (response, original) = submit_form(&daemon, &client, id, &committed).await;
     // The item is queued while the provider still holds the active turn.
     assert_eq!(queued_message_item(&mut bot_events).await, original);
-    assert_eq!(original["cardResponse"], card_response(&response));
     let before_restart = daemon.snapshot(&client, id).await;
     let answered = timeline_items(&before_restart)
         .iter()
@@ -430,7 +696,10 @@ async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance(
     .await;
     assert_eq!(
         reviewed["request"],
-        json!({"selection":response["selection"], "enteredValues":{}})
+        json!({
+            "selection": original["cardResponse"]["selection"],
+            "enteredValues": original["cardResponse"]["enteredValues"]
+        })
     );
     assert_eq!(
         reviewed["quoted_untrusted_bot_text"],
