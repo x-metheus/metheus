@@ -34,6 +34,17 @@ pub(crate) struct ConversationSnapshot {
 
 #[cfg(test)]
 impl ConversationSnapshot {
+    pub(super) fn tools(&self) -> impl Iterator<Item = &super::ToolProgress> {
+        self.page
+            .items
+            .iter()
+            .chain(&self.unsettled)
+            .filter_map(|item| match &item.content {
+                Content::Tool { tool } => Some(tool),
+                _ => None,
+            })
+    }
+
     pub(super) fn into_conversation(self) -> super::Conversation {
         super::Conversation {
             bot: self.bot,

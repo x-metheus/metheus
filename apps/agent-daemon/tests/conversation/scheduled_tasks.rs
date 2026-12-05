@@ -524,7 +524,7 @@ async fn scheduled_task_restores_at_deadline_and_publishes_one_final_report_duri
     switch_model_while_busy(&daemon, &client, NEW_MODEL).await;
 
     let mut detached = daemon.events(&client, id, 0).await;
-    detached.expect("work").await;
+    assert_eq!(detached.expect("item").await["work"]["status"], "queued");
     let checkpoint = detached.cursor.unwrap();
     drop(detached);
 

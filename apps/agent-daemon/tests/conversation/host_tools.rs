@@ -673,9 +673,9 @@ async fn timeline_pages_without_gaps_and_surfaces_an_older_pending_approval() {
 pub(super) async fn next_tool_event(events: &mut ReplyStream) -> Value {
     tokio::time::timeout(super::DEADLINE, async {
         loop {
-            let (name, value) = events.next().await.expect("Conversation stream stays open");
-            if name == "tool" {
-                return value;
+            let (name, mut item) = events.next().await.expect("Conversation stream stays open");
+            if name == "item" && item["kind"] == "tool" {
+                return item["tool"].take();
             }
         }
     })

@@ -171,10 +171,11 @@ async fn a_bot_question_commits_once_and_answers_follow_admission_order() {
                 assert_eq!(data, committed);
                 break;
             }
-            if name == "tool" && data["name"] == "ask_question" {
+            let tool = &data["tool"];
+            if name == "item" && tool["name"] == "ask_question" {
                 assert!(
-                    data.get("retry").is_none(),
-                    "turn-scoped tool offers a retry: {data}"
+                    tool.get("retry").is_none(),
+                    "turn-scoped tool offers a retry: {tool}"
                 );
             }
         }

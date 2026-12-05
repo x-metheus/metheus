@@ -491,11 +491,13 @@ async fn stopping_disabling_or_deleting_precheck_discards_late_observations() {
     assert!(
         !fixture
             .store
-            .events_after(fixture.bot, 0)
+            .conversation_snapshot(fixture.bot)
             .await
             .unwrap()
-            .iter()
-            .any(|event| event.name == "tool")
+            .unwrap()
+            .tools()
+            .next()
+            .is_some()
     );
 }
 
@@ -562,12 +564,16 @@ async fn a_rerun_consumes_the_interrupted_precheck_retry_offer() {
         fixture.confirm(retry.id).await,
         ToolConfirmation::Unavailable
     ));
-    let snapshot = fixture.store.conversation_snapshot(fixture.bot).await.unwrap();
-    let snapshot = serde_json::to_value(snapshot).unwrap();
-    assert!(snapshot["items"].as_array().unwrap().iter().any(|item| {
-        item["tool"]["id"] == rerun.id.to_string()
-            && item["tool"]["retryOf"] == retry.id.to_string()
-            && item["tool"]["status"] == "completed"
+    let snapshot = fixture
+        .store
+        .conversation_snapshot(fixture.bot)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(snapshot.tools().any(|tool| {
+        tool.id == rerun.id
+            && tool.retry_of == Some(retry.id)
+            && matches!(tool.status, crate::store::ToolStatus::Completed)
     }));
 }
 
@@ -672,11 +678,16 @@ async fn retry_removed_task(definition: Value, inputs: &[(&str, &str)]) -> Stage
     assert!(completed.published);
     assert!(fixture.plans().await.is_empty());
     assert!(fixture.messages().await[0].contains(&format!("Precheck failed: {reason}")));
-    let events = fixture.store.events_after(fixture.bot, 0).await.unwrap();
-    let offer: Value =
-        serde_json::from_str(&events.iter().find(|e| e.name == "tool").unwrap().data).unwrap();
-    assert_eq!(offer["retry"]["outcomeUnknown"], false);
-    let offer = offer["id"].as_str().unwrap().parse().unwrap();
+    let snapshot = fixture
+        .store
+        .conversation_snapshot(fixture.bot)
+        .await
+        .unwrap()
+        .unwrap();
+    let tool = snapshot.tools().next().expect("failed Precheck activity");
+    let retry = tool.retry.as_ref().expect("Precheck retry offer");
+    assert!(!retry.outcome_unknown);
+    let offer = tool.id;
 
     fixture.restart();
     let ToolConfirmation::Precheck(retry) = fixture.confirm(offer).await else {

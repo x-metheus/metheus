@@ -60,21 +60,7 @@ fn status_event(
     status: &str,
     configured: bool,
 ) -> Result<()> {
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct WorkStatus<'a> {
-        message_id: i64,
-        status: &'a str,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        reason: Option<&'static str>,
-    }
-    let data = serde_json::to_string(&WorkStatus {
-        message_id: source.message_id,
-        status,
-        reason: (status == "queued" && !configured).then_some("provider_unconfigured"),
-    })?;
     let position = super::timeline::update_work(db, source.message_id, status)?;
-    events::append(db, source.bot, "work", data)?;
     super::timeline::publish_item(db, source.bot, position, configured)
 }
 

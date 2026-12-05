@@ -315,10 +315,8 @@ async fn editing_disabling_and_retrying_preserve_permissions_and_findings() {
         .unwrap();
     assert!(report.published.unwrap().text.starts_with("Failed:"));
     assert!(store.delete_scheduled(bot, task).await.unwrap().is_some());
-    let events = store.events_after(bot, 0).await.unwrap();
-    let retry = events.iter().find(|event| event.name == "tool").unwrap();
-    let data: serde_json::Value = serde_json::from_str(&retry.data).unwrap();
-    let offer = data["id"].as_str().unwrap().parse().unwrap();
+    let snapshot = store.conversation_snapshot(bot).await.unwrap().unwrap();
+    let offer = snapshot.tools().next().expect("failed Action activity").id;
     let ToolConfirmation::Subagent(retry) = store
         .confirm_tool_retry(
             bot,

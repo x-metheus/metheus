@@ -11,7 +11,7 @@ impl ReplyStream {
     pub(super) async fn expect_reply(&mut self, name: &str) -> Value {
         loop {
             let (event, data) = self.next().await.expect("expected a reply event");
-            if !matches!(event.as_str(), "work" | "tool" | "item") {
+            if event != "item" {
                 assert_eq!(event, name);
                 return data;
             }
@@ -19,20 +19,14 @@ impl ReplyStream {
     }
 
     async fn expect_work(&mut self, message: i64, status: &str) -> Value {
-        let work = loop {
-            let (event, body) = self.next().await.expect("work status event");
-            if matches!(event.as_str(), "tool" | "item") {
-                continue;
+        loop {
+            let mut item = self.expect("item").await;
+            if let Some(work) = item.get_mut("work") {
+                assert_eq!(work["messageId"], message, "{work}");
+                assert_eq!(work["status"], status, "{work}");
+                return work.take();
             }
-            assert_eq!(event, "work");
-            break body;
-        };
-        assert_eq!(work["messageId"], message, "{work}");
-        assert_eq!(work["status"], status, "{work}");
-        let item = self.expect("item").await;
-        assert_eq!(item["kind"], "message");
-        assert_eq!(item["work"], work);
-        work
+        }
     }
 }
 
@@ -105,18 +99,20 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
     events.expect_work(active_id, "running").await;
     let mut wait_id = None;
     loop {
-        let (event, body) = events.next().await.expect("queued work after tool start");
-        if event == "tool" && body["name"] == "wait" {
-            assert_eq!(body["status"], "running");
+        let item = events.expect("item").await;
+        let tool = &item["tool"];
+        if tool["name"] == "wait" {
+            assert_eq!(tool["status"], "running");
             assert_eq!(
-                body.as_object().unwrap().len(),
+                tool.as_object().unwrap().len(),
                 3,
                 "only sanitized tool metadata"
             );
-            wait_id = Some(body["id"].clone());
+            wait_id = Some(tool["id"].clone());
         }
-        if event == "work" && body["messageId"] == queued_id {
-            assert_eq!(body["status"], "queued");
+        let work = &item["work"];
+        if work["messageId"] == queued_id {
+            assert_eq!(work["status"], "queued");
             break;
         }
     }
@@ -128,17 +124,11 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
     let daemon = Daemon::launch(settings_command(&db, &provider)).await;
     let mut events = daemon.events(&client, id, before_restart).await;
     loop {
-        let (event, body) = events
-            .next()
-            .await
-            .expect("interrupted tool event after restart");
-        if event == "item" {
-            continue;
-        }
-        assert_eq!(event, "tool");
-        if body["id"] == wait_id {
+        let item = events.expect("item").await;
+        let tool = &item["tool"];
+        if tool["id"] == wait_id {
             assert_eq!(
-                body,
+                *tool,
                 json!({"id": wait_id, "name": "wait", "status": "interrupted"})
             );
             break;

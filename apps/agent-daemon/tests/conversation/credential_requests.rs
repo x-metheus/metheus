@@ -905,17 +905,21 @@ async fn credential_requests_refuse_unattended_read_only_runs_and_notify_the_pai
     assert!(tool_definition(&call, TOOL).is_some());
     call.tools(&[("unattended", TOOL, login())]).await;
     let failed = loop {
-        let (name, data) = events.next().await.unwrap();
+        let (name, mut item) = events.next().await.unwrap();
         assert_ne!(name, EVENT, "unattended Runs never open a request");
-        if name == "tool" && data["credentialRecovery"] == true && data["status"] == "failed" {
-            assert!(data["retry"].is_object());
+        if name == "item"
+            && let Some(tool) = item.get_mut("tool")
+            && tool["credentialRecovery"] == true
+            && tool["status"] == "failed"
+        {
+            assert!(tool["retry"].is_object());
             assert!(
-                data["reason"]
+                tool["reason"]
                     .as_str()
                     .unwrap()
                     .contains("Desktop Settings")
             );
-            break data;
+            break tool.take();
         }
     };
     let notification = alerts.until("device_notification").await;

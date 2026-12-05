@@ -225,10 +225,13 @@ async fn answer(daemon: &Daemon, bot: &str, event: &Value, token: &str) -> Statu
 async fn tool_event(events: &mut ReplyStream, status: &str, retry_of: Option<&str>) -> Value {
     timeout(DEADLINE, async {
         loop {
-            let (name, value) = events.next().await.unwrap();
-            if name == "tool" && value["status"] == status && value["retryOf"].as_str() == retry_of
+            let (name, mut item) = events.next().await.unwrap();
+            if name == "item"
+                && let Some(tool) = item.get_mut("tool")
+                && tool["status"] == status
+                && tool["retryOf"].as_str() == retry_of
             {
-                return value;
+                return tool.take();
             }
         }
     })

@@ -1756,11 +1756,12 @@ mod tests {
             .published
             .unwrap();
         assert_eq!(outcome.text, "Failed: The model request timed out.");
-        let events = store.events_after(bot, 0).await.unwrap();
-        let retry_event = events.iter().find(|event| event.name == "tool").unwrap();
-        let data: serde_json::Value = serde_json::from_str(&retry_event.data).unwrap();
-        assert_eq!(data["status"], "failed");
-        assert_eq!(data["retry"]["outcomeUnknown"], false);
+        let snapshot = store.conversation_snapshot(bot).await.unwrap().unwrap();
+        let tool = snapshot.tools().next().expect("failed Action activity");
+        assert!(matches!(tool.status, crate::store::ToolStatus::Failed));
+        let retry = tool.retry.as_ref().expect("Action retry offer");
+        assert!(!retry.outcome_unknown);
+        let offer = tool.id;
         assert!(store.delete_scheduled(bot, task).await.unwrap().is_some());
         drop(store);
 
@@ -1776,7 +1777,6 @@ mod tests {
                 .unwrap(),
             crate::settings::Update::Saved(_)
         ));
-        let offer = data["id"].as_str().unwrap().parse().unwrap();
         let retry = store
             .confirm_tool_retry(
                 bot,

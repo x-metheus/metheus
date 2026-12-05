@@ -347,7 +347,10 @@ mod tests {
 
         let send = request(&mut app, Method::POST, path, Some(token), "{}");
         let replace_registration = async {
-            let queued = commands.recv().await.expect("a webhook queued for admission");
+            let queued = commands
+                .recv()
+                .await
+                .expect("a webhook queued for admission");
             store.toggle_scheduled(bot, task, false).await.unwrap();
             store.toggle_scheduled(bot, task, true).await.unwrap();
             let (replay, writer_commands) = mpsc::unbounded_channel();

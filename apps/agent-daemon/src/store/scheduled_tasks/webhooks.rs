@@ -296,11 +296,13 @@ mod tests {
         );
         assert!(
             !store
-                .events_after(bot, 0)
+                .conversation_snapshot(bot)
                 .await
                 .unwrap()
-                .iter()
-                .any(|event| event.name == "tool")
+                .unwrap()
+                .tools()
+                .next()
+                .is_some()
         );
         let (_, payloads) = run.task.instructions.rsplit_once('\n').unwrap();
         let payloads: serde_json::Value = serde_json::from_str(payloads).unwrap();
