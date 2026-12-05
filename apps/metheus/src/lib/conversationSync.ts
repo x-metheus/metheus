@@ -1,23 +1,17 @@
-import { DaemonError, type CredentialRecovery, type DeviceNotification, type MessageHistoryFrame } from "./agentDaemon.ts";
+import { DaemonError, type ConversationSyncFrame, type CredentialRecovery, type DeviceNotification } from "./agentDaemon.ts";
 import type { CredentialRequest } from "./credentialRequests.ts";
 import { ProtocolMismatch } from "./daemonProtocol.ts";
 
-type MessageDelivery = Extract<MessageHistoryFrame, { event: "message" }> & {
-  phase: "replay" | "live";
-};
-
-type FollowMessageHistory = (
-  cursor: string,
+type FollowConversationSync = (
   signal: AbortSignal,
-  received: (frame: MessageHistoryFrame) => void,
+  received: (frame: ConversationSyncFrame) => void,
 ) => Promise<void>;
 
-/** Follow the daemon's Message History and live events for a paired connection. */
+/** Follow live Device Notifications and Credential Request status. */
 export async function syncConversations(
-  follow: FollowMessageHistory,
+  follow: FollowConversationSync,
   signal: AbortSignal,
-  { receive, notify, credentials, recoveries, reconnectDelayMs = 1000 }: {
-    receive: (delivery: MessageDelivery) => void;
+  { notify, credentials, recoveries, reconnectDelayMs = 1000 }: {
     notify?: (notification: DeviceNotification) => void;
     credentials?: {
       loadPending: (signal: AbortSignal) => Promise<CredentialRequest[]>;
@@ -31,21 +25,20 @@ export async function syncConversations(
     reconnectDelayMs?: number;
   },
 ): Promise<void> {
-  let cursor = "0";
   let lastNotification = 0n;
   const pending = new Map<string, CredentialRequest>();
   const recoveryItems = new Map<string, CredentialRecovery>();
   while (!signal.aborted) {
-    let phase: MessageDelivery["phase"] = "replay";
+    let caughtUp = false;
     const catchUp = new AbortController();
     const catchUpSignal = AbortSignal.any([signal, catchUp.signal]);
     const liveBots = new Set<string>();
     const liveRecoveries = new Map<string, CredentialRecovery>();
     try {
-      await follow(cursor, signal, frame => {
+      await follow(signal, frame => {
         if (signal.aborted) return;
         if (frame.event === "caught_up") {
-          phase = "live";
+          caughtUp = true;
           if (credentials) void credentials.loadPending(catchUpSignal).then(snapshot => {
             if (catchUpSignal.aborted) return;
             // Live events can arrive after the snapshot was read and before it was delivered.
@@ -67,7 +60,7 @@ export async function syncConversations(
           const { sequence } = frame.data;
           if (!/^\d+$/.test(sequence) || BigInt(sequence) <= lastNotification) return;
           lastNotification = BigInt(sequence);
-          if (phase !== "live") return;
+          if (!caughtUp) return;
           const item = frame.data;
           if (recoveries && item.kind === "actionable_failure" && item.toolId) {
             liveRecoveries.set(item.toolId, item);
@@ -76,7 +69,7 @@ export async function syncConversations(
           }
           notify?.(item);
         } else if (frame.event === "credential_request") {
-          if (phase !== "live" || !credentials) return;
+          if (!caughtUp || !credentials) return;
           const request = frame.data;
           liveBots.add(request.bot);
           if (credentials.receive(request)) {
@@ -87,9 +80,6 @@ export async function syncConversations(
             pending.delete(request.bot);
           }
           credentials.attention(new Map(pending));
-        } else if (BigInt(frame.id) > BigInt(cursor)) {
-          receive({ ...frame, phase });
-          cursor = frame.id;
         }
       });
     } catch (error) {

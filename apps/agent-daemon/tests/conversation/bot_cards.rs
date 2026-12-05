@@ -131,20 +131,6 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
             break;
         }
     }
-    let mut history = ReplyStream::new(
-        client
-            .get(format!("{}/conversations/events", daemon.url))
-            .send()
-            .await
-            .unwrap(),
-    );
-    for message in snapshot["messages"].as_array().unwrap() {
-        assert_eq!(
-            history.expect("message").await,
-            json!({"botId": id, "message": message})
-        );
-    }
-    history.expect("caught_up").await;
     daemon.stop().await;
 }
 

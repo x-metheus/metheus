@@ -1350,20 +1350,15 @@ async fn committed_replies_match_all_history_views_and_empty_replies_are_dropped
     assert!(reply.cursor.is_some());
     assert_eq!(bot_events.cursor, reply.cursor);
 
-    let mut shared_history = ReplyStream::new(
+    let mut sync = ReplyStream::new(
         client
             .get(format!("{}/conversations/events", daemon.url))
             .send()
             .await
             .unwrap(),
     );
-    for message in snapshot["messages"].as_array().unwrap() {
-        assert_eq!(
-            shared_history.expect("message").await,
-            json!({"botId": id, "message": message})
-        );
-    }
-    shared_history.expect("caught_up").await;
+    assert_eq!(sync.expect("caught_up").await, Value::Null);
+    assert_eq!(sync.cursor, None);
 }
 
 #[tokio::test]

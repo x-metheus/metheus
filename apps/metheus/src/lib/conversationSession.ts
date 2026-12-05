@@ -19,7 +19,6 @@ import {
   type ConversationSnapshot,
   type ConversationTimelinePage,
   type QuestionOutcome,
-  type SharedMessage,
   type ToolProgress,
 } from "./agentDaemon.ts";
 import { upsertCredentialRequest, type CredentialRequest } from "./credentialRequests.ts";
@@ -137,15 +136,6 @@ function reconcileCardSubmission(feed: ConversationFeed, message: AgentMessage):
     delete feed.cardSubmission;
     if (feed.failure === uncertainCardResponse) feed.failure = "";
   }
-}
-
-export function receiveSharedMessage(feeds: Map<string, ConversationFeed>, { botId, message }: SharedMessage): void {
-  const feed = conversationFeed(feeds, botId);
-  if (feed.messages.has(message.id)) return;
-  // An open Conversation gets its ordered items from its snapshot and Bot stream.
-  if (!feed.bot) feed.messages.set(message.id, message);
-  reconcileCardSubmission(feed, message);
-  notifyConversationFeed(feed);
 }
 
 /** Merge a paired-client update and report whether the request is still pending. */

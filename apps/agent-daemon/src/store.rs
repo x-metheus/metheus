@@ -1,7 +1,6 @@
 mod approvals;
 pub(crate) mod autonomous_tasks;
 mod card_responses;
-mod conversation_sync;
 mod credential_requests;
 mod deletion;
 mod devices;
@@ -18,7 +17,6 @@ pub(crate) mod web_search;
 pub(crate) mod work;
 
 pub(crate) use card_responses::{Rejection as CardRejection, Submission as CardSubmission};
-pub(crate) use conversation_sync::SharedMessage;
 pub(crate) use devices::Device;
 pub(crate) use events::{ConversationEvent, ReplyFragment, TurnEvent};
 pub(crate) use notifications::LiveEvent;

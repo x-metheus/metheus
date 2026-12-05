@@ -324,7 +324,7 @@ The stream should wait for new events. Send a follow-up that asks for a longer r
 | `DELETE /bots/{id}` | `204` after deletion, `404 bot_not_found` for an unknown Bot |
 | `POST /bots/{id}/messages` with `{"text":"Hello"}` | `200` with a `text/event-stream` reply |
 | `GET /bots/{id}/events` | `200` with ordered durable Conversation events and live reply fragments |
-| `GET /conversations/events` | `200` with committed Message History replay and live messages for all Bots |
+| `GET /conversations/events` | `200` with `caught_up`, followed by live Device Notifications and Credential Request status for paired clients |
 | `POST /bots/{id}/work/{messageId}/retry` | `202` queues the original interrupted input, `409` for other work states |
 | `POST /bots/{id}/tools/{call}/retry` | `202` starts a linked attempt, `409` if the offer is stale or current requirements are unmet |
 | `GET /bots/{id}/attachments/{attachmentId}` | `200` with the stored bytes and media type |
@@ -350,7 +350,7 @@ Follow `/bots/{id}/events` with the snapshot's `cursor` as `Last-Event-ID`. Each
 
 A `bot` frame carries the full profile when it is edited or the Bot saves new duties. The desktop applies item and profile updates as they arrive. On reconnect it loads a fresh snapshot and follows from its cursor. Older unsettled items appear in the pending area. The stream also carries detached replies after the POST streams close. `committed` reply events share IDs across the POST and Bot streams. The daemon holds provisional text in memory and delivers fragments only to live subscribers. Fragments between a snapshot read and stream subscription can be missed. The committed reply supplies the complete text. The desktop drops any fragments that arrive after their Turn has settled. On startup the daemon removes legacy `delta` rows in a one-time migration.
 
-A paired desktop starts Conversation Sync with `GET /conversations/events` as soon as it connects. Each `message` frame carries `{botId, message}` for a committed user or assistant message, including attachment metadata when present. The SSE ID equals the committed message ID. On reconnect, pass the last processed ID from this stream as `Last-Event-ID`. The daemon replays existing messages in commit order, sends an unnumbered `caught_up` frame, and then delivers live messages on the same stream.
+A paired desktop starts Conversation Sync with `GET /conversations/events` on launch and reconnect. The stream starts with an unnumbered `caught_up` frame whose data is `null`. Subsequent frames carry live Device Notifications and Credential Request status. Device Notifications generated while a client was offline stay silent on reconnect. The desktop uses `caught_up` to fetch pending Credential Requests and recoveries. Bot content loads from the Conversation Snapshot when its Conversation opens, then updates through the Bot stream.
 
 The Conversation stream also emits `work` events with `messageId` and `status`. A request can be `queued`, `running`, `waiting` for a delegated report, `completed`, `failed`, or `interrupted`. On restart, the daemon resumes queued inputs with the current model and credential. If configuration is missing, queued work reports `reason: "provider_unconfigured"` and resumes when Settings are saved.
 

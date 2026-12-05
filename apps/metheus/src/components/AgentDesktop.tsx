@@ -12,8 +12,8 @@ import { Input } from "@/components/ui/input";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { agentDaemon, followMessageHistory, type AgentBot, type BotUpdate, type CredentialRecovery } from "../lib/agentDaemon.ts";
-import { conversationFeed, receiveCredentialRequest, receiveSharedMessage, type ConversationFeed } from "../lib/conversationSession.ts";
+import { agentDaemon, followConversationSync, type AgentBot, type BotUpdate, type CredentialRecovery } from "../lib/agentDaemon.ts";
+import { conversationFeed, receiveCredentialRequest, type ConversationFeed } from "../lib/conversationSession.ts";
 import { syncConversations } from "../lib/conversationSync.ts";
 import type { CredentialRequest } from "../lib/credentialRequests.ts";
 import {
@@ -169,10 +169,9 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: stri
   useEffect(() => {
     const controller = new AbortController();
     void syncConversations(
-      (cursor, signal, receive) => followMessageHistory(baseUrl, cursor, signal, receive),
+      (signal, receive) => followConversationSync(baseUrl, signal, receive),
       controller.signal,
       {
-        receive: ({ data }) => receiveSharedMessage(feeds, data),
         notify: notification => {
           void getShell().notifications.show(notification).catch(() => {
             console.warn("Could not show a Device Notification.");

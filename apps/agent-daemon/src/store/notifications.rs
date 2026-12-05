@@ -79,7 +79,7 @@ pub(super) fn append_credential_failure(db: &Connection, bot: Uuid, tool_id: Uui
     Ok(())
 }
 
-pub(super) fn read_page(db: &Connection, after: i64) -> Result<Vec<LiveEvent>> {
+fn read_page(db: &Connection, after: i64) -> Result<Vec<LiveEvent>> {
     let mut select = db.prepare_cached(
         "SELECT e.id, b.id, e.name, e.data, b.name FROM conversation_events e
          JOIN bots b ON b.id = e.bot_id
@@ -123,6 +123,21 @@ pub(super) fn read_page(db: &Connection, after: i64) -> Result<Vec<LiveEvent>> {
 }
 
 impl Store {
+    pub(crate) async fn live_event_boundary(&self) -> Result<i64> {
+        self.run(|db| {
+            Ok(db.connection.query_row(
+                "SELECT coalesce(max(id), 0) FROM conversation_events",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+    }
+
+    pub(crate) async fn live_events_after(&self, after: i64) -> Result<Vec<LiveEvent>> {
+        self.run(move |db| read_page(&db.connection, after)).await
+    }
+
     pub(crate) async fn pending_credential_recoveries(&self) -> Result<Vec<CredentialRecovery>> {
         self.run(|db| {
             let mut select = db.connection.prepare_cached(
@@ -214,10 +229,7 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&detached.data).unwrap()["background"],
             true
         );
-        let (_, notifications) = store
-            .conversation_sync_page(0, None, Some(0))
-            .await
-            .unwrap();
+        let notifications = store.live_events_after(0).await.unwrap();
         assert_eq!(
             notifications
                 .iter()
@@ -275,10 +287,7 @@ mod tests {
             .await
             .unwrap();
 
-        let (_, entries) = store
-            .conversation_sync_page(0, None, Some(0))
-            .await
-            .unwrap();
+        let entries = store.live_events_after(0).await.unwrap();
         assert_eq!(
             entries
                 .iter()
@@ -291,10 +300,9 @@ mod tests {
         );
         assert!(
             store
-                .conversation_sync_page(0, None, Some(entries[1].sequence()))
+                .live_events_after(entries[1].sequence())
                 .await
                 .unwrap()
-                .1
                 .is_empty()
         );
     }

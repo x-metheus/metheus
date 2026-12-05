@@ -67,7 +67,7 @@ The state returned when a client opens a **Conversation**. It contains the **Bot
 
 **Conversation Sync**
 
-The process by which each paired client catches up with a **Conversation**'s shared **Message History**.
+The connection-wide stream for live **Device Notifications** and **Credential Request** status. Each **Conversation** loads its own **Conversation Timeline** when it opens.
 
 **Bot Question**
 

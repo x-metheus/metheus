@@ -434,15 +434,13 @@ export const agentDaemon = {
 
 type DurableConversationFrame = { id: string; event: string; data: unknown };
 export type ConversationFrame = DurableConversationFrame | { id?: never; event: "fragment"; data: ReplyFragment };
-export interface SharedMessage { botId: string; message: AgentMessage }
 export interface CredentialRecovery { bot: string; botName: string; toolId: string }
 export type DeviceNotification = { sequence: string; botName: string } & (
   | { kind: "credential_request_required"; bot: string; requestId: string }
   | { kind: "actionable_failure"; bot: string; toolId: string }
   | { kind: "background_result" | "actionable_failure" | "approval_required" | "desktop_approval_required"; bot?: string; toolId?: never }
 );
-export type MessageHistoryFrame =
-  | { event: "message"; id: string; data: SharedMessage }
+export type ConversationSyncFrame =
   | { event: "device_notification"; data: DeviceNotification }
   | { event: "credential_request"; data: CredentialRequest }
   | { event: "caught_up" };
@@ -458,25 +456,21 @@ export async function followConversation(
   const response = await request(`${botPath(botId)}/events`, {
     headers: { "Last-Event-ID": cursor }, signal,
   }, baseUrl);
-  await readConversationEvents(response, cursor, received, {
+  await readConversationEvents(response, {
+    durable: { cursor, receive: received },
     connected,
     fragment: data => received({ event: "fragment", data }),
   });
 }
 
-export async function followMessageHistory(
+export async function followConversationSync(
   baseUrl: string,
-  cursor: string,
   signal: AbortSignal,
-  received: (frame: MessageHistoryFrame) => void,
+  received: (frame: ConversationSyncFrame) => void,
 ): Promise<void> {
   await probeDaemonProtocol(baseUrl, { signal });
-  const response = await request("/conversations/events", {
-    headers: { "Last-Event-ID": cursor }, signal,
-  }, baseUrl);
-  await readConversationEvents(response, cursor, ({ id, event, data }) => {
-    if (event === "message") received({ event, id, data: data as SharedMessage });
-  }, {
+  const response = await request("/conversations/events", { signal }, baseUrl);
+  await readConversationEvents(response, {
     caughtUp: () => received({ event: "caught_up" }),
     credentialRequest: data => received({ event: "credential_request", data }),
     notification: data => received({ event: "device_notification", data }),
@@ -485,9 +479,8 @@ export async function followMessageHistory(
 
 async function readConversationEvents(
   response: Response,
-  cursor: string,
-  received: (frame: DurableConversationFrame) => void,
-  { connected, fragment, caughtUp, notification, credentialRequest }: {
+  { durable, connected, fragment, caughtUp, notification, credentialRequest }: {
+    durable?: { cursor: string; receive: (frame: DurableConversationFrame) => void };
     connected?: () => void;
     fragment?: (data: ReplyFragment) => void;
     caughtUp?: () => void;
@@ -501,6 +494,7 @@ async function readConversationEvents(
   connected?.();
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
+  let cursor = durable?.cursor ?? "0";
   let pending = "";
   try {
     while (true) {
@@ -532,8 +526,8 @@ async function readConversationEvents(
           fragment?.(JSON.parse(data));
           continue;
         }
-        if (!id || !event || !/^\d+$/.test(id) || BigInt(id) <= BigInt(cursor)) continue;
-        received({ id, event, data: JSON.parse(data) });
+        if (!durable || !id || !event || !/^\d+$/.test(id) || BigInt(id) <= BigInt(cursor)) continue;
+        durable.receive({ id, event, data: JSON.parse(data) });
         cursor = id;
       }
     }

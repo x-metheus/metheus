@@ -14,17 +14,15 @@ Read-only tasks can access the public Web, files readable under the Agent Worksp
 
 The daemon exposes built-in Web search and page fetch for Bot work on the public Web. Both use the existing automatic review for verified reads. Search supports multiple configurable providers in the first release. Page fetch can read a public URL independently and follows redirects within the public Web. Private account data is available through the relevant authorized MCP Connection. [MCP permissions and authorization](mcp-and-cross-device-execution.md#mcp-tool-permissions-and-bot-approval-rules)
 
-## Conversation sync
+## Conversation Sync
 
-The Agent Daemon saves each published message once in the Bot's Message History. A paired client starts Conversation Sync as soon as it connects to the Agent Daemon at startup or after a disconnect. It catches up on missed messages and receives new messages for all Conversations, regardless of which Conversation is open. At least one client receives each published message through live sync or catch-up. When all clients are offline, the message stays in history until a client connects.
-
-For example, A is viewing a different Bot when a task publishes a result, and B is offline. A receives the result live. When B starts the app and connects, it receives the missed result during sync. When A and B open the task's Conversation, both show the result once in the same ordered history. [Current Conversation API](../../apps/agent-daemon/README.md#http-behavior)
+The Agent Daemon saves each published message once in the Bot's Conversation Timeline. Conversation Sync starts at the current position on launch or reconnect. It sends an empty `caught_up` marker followed by live Device Notifications and Credential Request status. When a paired client opens a Conversation, it loads the Bot's Conversation Snapshot and follows live item updates on the Bot stream. Older results are available through Timeline paging. [Current Conversation API](../../apps/agent-daemon/README.md#http-behavior)
 
 ## Device notifications
 
-Send new Device Notifications to all online devices for published background results, failures that need attention, and operations awaiting user approval. History catch-up on startup or reconnect is silent.
+Send new Device Notifications to all online devices for published background results, failures that need attention, and operations awaiting user approval. Alerts are silent on startup and reconnect for events that occurred while the device was offline.
 
-With two devices connected and one viewing a different Bot, publish a background result and verify both devices receive one system notification for it. Then disconnect one device, publish another result, and verify that the returning device syncs the missed result without a system notification.
+With two devices connected and one viewing a different Bot, publish a background result and verify both devices receive one system notification for it. Then disconnect one device and publish another result. Reconnect the device and verify it stays silent. Open the task's Conversation and check that the result appears in its Timeline.
 
 ## Delivery order
 

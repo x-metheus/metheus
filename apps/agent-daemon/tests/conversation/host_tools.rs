@@ -1119,20 +1119,11 @@ async fn attach_images_commits_image_only_replies_and_replays_attachment_metadat
     let mut replay = daemon.events(&client, id, before_commit).await;
     assert_eq!(replay.expect("committed").await, committed);
     let message = super::committed_message(&committed);
+    let item = replay.expect("item").await;
+    assert_eq!(item["kind"], "message");
+    assert_eq!(item["message"], message);
     assert_eq!(daemon.read(&client, id).await["messages"][1], message);
 
-    let mut history = ReplyStream::new(
-        client
-            .get(format!("{}/conversations/events", daemon.url))
-            .send()
-            .await
-            .unwrap(),
-    );
-    history.expect("message").await;
-    assert_eq!(
-        history.expect("message").await,
-        json!({"botId": id, "message": message})
-    );
     let attachment = images[0]["id"].as_str().unwrap();
     let response = client
         .get(format!("{}/bots/{id}/attachments/{attachment}", daemon.url))
