@@ -343,8 +343,6 @@ impl Store {
         let settings = Settings::load(&connection)?;
         work::restart(&mut connection, settings.connection().is_some())
             .context("recover Conversation work")?;
-        scheduled_tasks::restart(&mut connection, chrono::Utc::now())
-            .context("recover Scheduled Tasks")?;
         let user_memory = CurrentMemory::load(&connection)?;
         Ok(Self(
             Arc::new(Mutex::new(Database {

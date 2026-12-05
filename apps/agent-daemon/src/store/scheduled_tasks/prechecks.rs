@@ -1,15 +1,18 @@
 //! Durable Precheck configuration, snapshots, and stage transitions.
 
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rig_ecs::model::Connection as RigConnection;
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{ActionRun, Release, Run, Stage, Task, changed, find, release_plan};
-use crate::precheck::{Definition, Observation};
-use crate::store::{
-    Database, History, ReplyOrigin, Store, ToolStatus, restore_conversation, settle_reply, tools,
+use super::run_inputs::{self, Attempt, TriggerInput};
+use super::{
+    Release, Run, Stage, Task, action_stage, activate_run, changed, clear_run, find,
+    interruption_notice, release_plan,
 };
+use crate::precheck::{Definition, Observation};
+use crate::store::{Database, History, ReplyOrigin, Store, ToolStatus, settle_reply, tools};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct PrecheckInput {
@@ -17,6 +20,11 @@ pub(crate) struct PrecheckInput {
     pub(crate) definition: Definition,
     revision: Uuid,
     previous: Option<String>,
+    // The plan's observation can change when its Precheck is edited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trigger: Option<TriggerInput>,
 }
 
 pub(crate) struct Completion {
@@ -43,28 +51,22 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
     )
 }
 
-pub(super) fn restart(db: &rusqlite::Transaction<'_>) -> Result<()> {
-    for row in db
+pub(super) fn interrupt_detached(tx: &Transaction<'_>) -> Result<()> {
+    for row in tx
         .prepare(
             "SELECT r.bot_id, r.input FROM scheduled_precheck_runs r
-         LEFT JOIN scheduled_tasks t ON r.task_id = t.id WHERE t.id IS NULL",
+             LEFT JOIN scheduled_tasks t ON r.task_id = t.id WHERE t.id IS NULL",
         )?
         .query_map([], read_input)?
     {
         let (bot, input) = row?;
-        settle_reply(
-            db,
-            bot,
-            &format!(
-                "Scheduled task **{}** was interrupted when the Agent Daemon restarted.",
-                input.task.name
-            )
-            .into(),
-            ReplyOrigin::InterruptedScheduledTask,
-            None,
-        )?;
+        interruption_notice(tx, bot, &input.task.name)?;
     }
-    db.execute("DELETE FROM scheduled_precheck_runs", [])?;
+    tx.execute(
+        "DELETE FROM scheduled_precheck_runs
+         WHERE NOT EXISTS (SELECT 1 FROM scheduled_tasks t WHERE t.id = task_id)",
+        [],
+    )?;
     Ok(())
 }
 
@@ -119,6 +121,8 @@ pub(super) fn admit(
                 definition,
                 revision: Uuid::from_bytes(row.get(0)?),
                 previous: row.get(1)?,
+                observed: None,
+                trigger: None,
             })
         },
     )?;
@@ -126,14 +130,48 @@ pub(super) fn admit(
     Ok(Stage::Precheck(input.definition))
 }
 
+pub(super) fn interrupted(db: &Connection, run: Uuid) -> Result<Option<PrecheckInput>> {
+    Ok(db
+        .query_row(
+            "SELECT input FROM scheduled_precheck_runs WHERE id = ?1",
+            [run.as_bytes()],
+            |row| from_column(row, 0),
+        )
+        .optional()?)
+}
+
+pub(super) fn resume(
+    db: &Connection,
+    run: Uuid,
+    bot: Uuid,
+    mut input: PrecheckInput,
+    task: &Task,
+    model: Option<RigConnection>,
+) -> Result<Stage> {
+    input.task = task.clone();
+    insert(db, run, bot, &input)?;
+    if let Some(current) = input.observed {
+        let finding = input.definition.finding(input.previous, current)?;
+        action_stage(db, bot, History::Restore, model, Some(finding))
+    } else {
+        Ok(Stage::Precheck(input.definition))
+    }
+}
+
 fn insert(db: &Connection, run: Uuid, bot: Uuid, input: &PrecheckInput) -> Result<()> {
+    let stage = if input.observed.is_some() {
+        "action"
+    } else {
+        "precheck"
+    };
     db.execute(
-        "INSERT INTO scheduled_precheck_runs VALUES (?1, ?2, ?3, ?4, 'precheck')",
+        "INSERT INTO scheduled_precheck_runs VALUES (?1, ?2, ?3, ?4, ?5)",
         params![
             run.as_bytes(),
             bot.as_bytes(),
             input.task.id.as_bytes(),
-            serde_json::to_string(input)?
+            serde_json::to_string(input)?,
+            stage,
         ],
     )?;
     Ok(())
@@ -175,7 +213,7 @@ pub(super) fn clear(db: &Connection, run: Uuid) -> rusqlite::Result<()> {
 }
 
 pub(super) fn cancel(db: &Connection, bot: Uuid, run: Uuid) -> Result<()> {
-    clear(db, run)?;
+    clear_run(db, run)?;
     tools::finish_precheck_attempt(db, bot, run, ToolStatus::Cancelled)?;
     Ok(())
 }
@@ -194,17 +232,18 @@ pub(crate) fn retry(
     db: &Connection,
     id: Uuid,
     bot: Uuid,
-    input: PrecheckInput,
+    mut input: PrecheckInput,
 ) -> Result<Option<Run>> {
     let task = &input.task;
     if let Some(plan) = find(db, bot, task.id)? {
         if !plan.enabled || plan.running {
             return Ok(None);
         }
-        db.execute(
-            "UPDATE scheduled_tasks SET running = 1, active_run = ?2 WHERE id = ?1",
-            params![task.id.as_bytes(), id.as_bytes()],
-        )?;
+        let attempt = Attempt {
+            trigger: input.trigger.take(),
+            rerun: false,
+        };
+        activate_run(db, task.id, id, &attempt)?;
         changed(db, bot)?;
     } else if task.recurring
         || db.query_row(
@@ -264,40 +303,32 @@ fn complete(
     history: History,
 ) -> Result<Option<Completion>> {
     let tx = db.connection.transaction()?;
-    let Some((bot, input)) = load(&tx, run, "precheck")? else {
+    let Some((bot, mut input)) = load(&tx, run, "precheck")? else {
         return Ok(None);
     };
-    if let Some(current) = observation
-        .as_ref()
-        .ok()
-        .filter(|current| Some(current.as_str()) != input.previous.as_deref())
+    if let Ok(current) = &observation
+        && Some(current.as_str()) != input.previous.as_deref()
     {
         // A retry keeps its original baseline. It cannot overwrite a newer observation or an edited check.
         tx.execute(
             "UPDATE scheduled_prechecks SET observed = ?4 WHERE task_id = ?1 AND revision = ?2 AND observed IS ?3",
             params![input.task.id.as_bytes(), input.revision.as_bytes(), input.previous, current],
         )?;
+        input.observed = Some(current.clone());
         tx.execute(
-            "UPDATE scheduled_precheck_runs SET stage = 'action' WHERE id = ?1",
-            [run.as_bytes()],
+            "UPDATE scheduled_precheck_runs SET stage = 'action', input = ?2 WHERE id = ?1",
+            params![run.as_bytes(), serde_json::to_string(&input)?],
         )?;
         tools::finish_precheck_attempt(&tx, bot, run, ToolStatus::Completed)?;
-        let history = match history {
-            History::Restore => restore_conversation(&tx, bot)?,
-            History::Live => None,
-        };
         let finding = input.definition.finding(input.previous, current.clone())?;
+        let stage = action_stage(&tx, bot, history, db.settings.connection(), Some(finding))?;
         tx.commit()?;
         return Ok(Some(Completion {
             action: Some(Run {
                 id: run,
                 bot,
                 task: input.task,
-                stage: Stage::Action(Box::new(ActionRun {
-                    history,
-                    model: db.settings.connection(),
-                    finding: Some(finding),
-                })),
+                stage,
             }),
             release: Release::default(),
             published: false,
@@ -305,8 +336,10 @@ fn complete(
     }
     let plan =
         find(&tx, bot, input.task.id)?.filter(|plan| plan.active_run == Some(*run.as_bytes()));
-    clear(&tx, run)?;
     let published = if let Err(reason) = observation {
+        if let Some(attempt) = run_inputs::load(&tx, run)? {
+            input.trigger = attempt.trigger;
+        }
         settle_reply(
             &tx,
             bot,
@@ -323,6 +356,7 @@ fn complete(
         tools::finish_precheck_attempt(&tx, bot, run, ToolStatus::Completed)?;
         false
     };
+    clear_run(&tx, run)?;
     let release = plan
         .map(|plan| release_plan(&tx, plan, db.settings.connection()))
         .transpose()?

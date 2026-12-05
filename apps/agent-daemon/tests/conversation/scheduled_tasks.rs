@@ -866,7 +866,7 @@ async fn scheduled_subagent_retry_survives_one_time_plan_removal_and_daemon_rest
 }
 
 #[tokio::test]
-async fn scheduled_tasks_expire_offline_and_running_work_is_interrupted_on_restart() {
+async fn scheduled_tasks_expire_offline_and_interrupted_one_time_work_reruns_once() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("restart/.metheus/metheus.sqlite3");
     let client = http_client();
@@ -892,7 +892,7 @@ async fn scheduled_tasks_expire_offline_and_running_work_is_interrupted_on_resta
     let daemon = Daemon::start(&db, &provider).await;
     assert!(plans(&daemon, &client, id).await.is_empty());
     let request = "Schedule another parcel check in three seconds in Etc/UTC.";
-    let (mut stream, call, _) = chat_tool(
+    let (mut stream, call, output) = chat_tool(
         &daemon,
         &client,
         id,
@@ -910,6 +910,23 @@ async fn scheduled_tasks_expire_offline_and_running_work_is_interrupted_on_resta
     );
     daemon.stop().await;
     drop(call);
+
+    let daemon = Daemon::start(&db, &provider).await;
+    let rerun = provider.next().await;
+    let brief = rerun.last_message()["content"].as_str().unwrap();
+    assert!(brief.contains("Look up the parcel status."));
+    assert!(brief.contains("rerun after an Agent Daemon restart"));
+    assert!(brief.contains("partly completed external actions"));
+    let (_, trigger) = brief.rsplit_once('\n').unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(trigger).unwrap(),
+        json!({
+            "kind":"time", "occurrence": DateTime::from_timestamp_millis(occurrence(&output["plan"])).unwrap()
+        })
+    );
+    assert_eq!(plans(&daemon, &client, id).await[0]["running"], true);
+    daemon.stop().await;
+    drop(rerun);
 
     let daemon = Daemon::start(&db, &provider).await;
     assert!(plans(&daemon, &client, id).await.is_empty());
@@ -1531,7 +1548,23 @@ async fn recurring_scheduled_task_restores_pending_overlap_and_skips_downtime() 
 
     wait_for_occurrence(first + 2 * STEP + 100).await;
     let daemon = Daemon::start(&db, &provider).await;
-    // The accepted overlap runs at startup without opening the Conversation or sending a message.
+    // The interrupted occurrence reruns before the accepted overlap.
+    let rerun = provider.next().await;
+    let brief = rerun.last_message()["content"].as_str().unwrap();
+    assert!(brief.contains("rerun after an Agent Daemon restart"));
+    let (_, trigger) = brief.rsplit_once('\n').unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(trigger).unwrap(),
+        json!({"kind": "time", "occurrence": DateTime::from_timestamp_millis(first).unwrap()})
+    );
+    let mut events = daemon.events(&client, id, 0).await;
+    reply(rerun, "Finished the interrupted parcel check.").await;
+    assert!(
+        scheduled_result(&mut events).await["text"]
+            .as_str()
+            .unwrap()
+            .contains("Finished the interrupted parcel check.")
+    );
     let pending = provider.next().await;
     let brief = pending.last_message()["content"].as_str().unwrap();
     let (_, trigger) = brief.rsplit_once('\n').unwrap();
@@ -1542,13 +1575,6 @@ async fn recurring_scheduled_task_restores_pending_overlap_and_skips_downtime() 
     let restored = &plans(&daemon, &client, id).await[0];
     assert_eq!(occurrence(restored), first + 3 * STEP);
     assert_eq!(restored["running"], true);
-    let mut events = daemon.events(&client, id, 0).await;
-    assert!(
-        scheduled_result(&mut events).await["text"]
-            .as_str()
-            .unwrap()
-            .contains("interrupted")
-    );
     reply(pending, "Handled the pending parcel check.").await;
     assert!(
         scheduled_result(&mut events).await["text"]

@@ -231,7 +231,7 @@ mod tests {
         assert!(start("v6").await.unwrap().is_none());
         store.toggle_scheduled(bot, task, false).await.unwrap();
         store.toggle_scheduled(bot, task, true).await.unwrap();
-        assert!(store.start_pending_scheduled().await.unwrap().is_empty());
+        assert!(store.recover_scheduled().await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -273,9 +273,35 @@ mod tests {
 
         drop(store);
         let store = Store::open(file.path()).unwrap();
-        let mut runs = store.start_pending_scheduled().await.unwrap();
+        let mut runs = store.recover_scheduled().await.unwrap();
+        assert_eq!(runs.len(), 1);
+        let rerun = runs.pop().unwrap();
+        assert!(
+            rerun
+                .task
+                .instructions
+                .ends_with(r#"{"kind":"webhook","payload":null}"#)
+        );
+        drop(store);
+
+        let store = Store::open(file.path()).unwrap();
+        let mut runs = store.recover_scheduled().await.unwrap();
         assert_eq!(runs.len(), 1);
         let run = runs.pop().unwrap();
+        let history = store.conversation(bot).await.unwrap().unwrap().messages;
+        assert_eq!(history.len(), 1);
+        assert_eq!(
+            history[0].text,
+            "Scheduled task **Releases** was interrupted when the Agent Daemon restarted."
+        );
+        assert!(
+            !store
+                .events_after(bot, 0)
+                .await
+                .unwrap()
+                .iter()
+                .any(|event| event.name == "tool")
+        );
         let (_, payloads) = run.task.instructions.rsplit_once('\n').unwrap();
         let payloads: serde_json::Value = serde_json::from_str(payloads).unwrap();
         assert_eq!(payloads, json!(vec!["é".repeat(8191); 4]));

@@ -714,6 +714,14 @@ pub(crate) async fn run_conversations(
 ) {
     let watches = Watches::new(workspace, turns.clone(), wake.clone());
     let mut live = HashSet::new();
+    let runs = match store.recover_scheduled().await {
+        Ok(runs) => runs,
+        Err(error) => {
+            store_error(error);
+            return;
+        }
+    };
+    recall.history_changed();
     let queued = match store.recovery_queue().await {
         Ok(queued) => queued,
         Err(error) => {
@@ -741,16 +749,8 @@ pub(crate) async fn run_conversations(
             return;
         }
     }
-    match store.start_pending_scheduled().await {
-        Ok(runs) => {
-            for run in runs {
-                if dispatch_scheduled(&turns, &wake, &mut live, run).is_err() {
-                    return;
-                }
-            }
-        }
-        Err(error) => {
-            store_error(error);
+    for run in runs {
+        if dispatch_scheduled(&turns, &wake, &mut live, run).is_err() {
             return;
         }
     }

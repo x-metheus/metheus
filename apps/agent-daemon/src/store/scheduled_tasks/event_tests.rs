@@ -171,9 +171,23 @@ async fn the_latest_file_change_survives_restart_as_the_only_pending_trigger() {
     drop(store);
 
     let store = Store::open(file.path()).unwrap();
-    let mut pending = store.start_pending_scheduled().await.unwrap();
-    assert_eq!(pending.len(), 1);
-    let next = pending.pop().unwrap();
+    let mut reruns = store.recover_scheduled().await.unwrap();
+    assert_eq!(reruns.len(), 1);
+    let rerun = reruns.pop().unwrap();
+    assert!(
+        rerun
+            .task
+            .instructions
+            .ends_with(r#"{"kind":"file_change","path":"release.txt","change":"modified"}"#)
+    );
+    let next = store
+        .finish_scheduled(rerun.id, Report::Completed("Modified".into()))
+        .await
+        .unwrap()
+        .unwrap()
+        .release
+        .run
+        .unwrap();
     assert_ne!(next.id, run.id);
     assert!(
         next.task
@@ -341,7 +355,7 @@ async fn usual_controls_update_the_registration_and_stop_the_active_run() {
 }
 
 #[tokio::test]
-async fn restart_preserves_file_registrations_without_resuming_runs() {
+async fn restart_preserves_file_registrations_and_reruns_an_interrupted_precheck() {
     let fixture = Fixture::new().await;
     let active = fixture.create("active.txt", Some("active.txt")).await;
     let disabled = fixture.create("disabled.txt", None).await;
@@ -356,15 +370,29 @@ async fn restart_preserves_file_registrations_without_resuming_runs() {
         .await
         .unwrap()
         .unwrap();
+    manage(
+        &fixture.store,
+        fixture.bot,
+        json!({"action":"edit", "id":active.task, "instructions":"Summarize changes.", "permissionMode":"read_only"}),
+    )
+    .await;
     let Fixture { file, store, bot } = fixture;
     drop(store);
 
     let store = Store::open(file.path()).unwrap();
+    let mut reruns = store.recover_scheduled().await.unwrap();
+    assert_eq!(reruns.len(), 1);
+    let rerun = reruns.pop().unwrap();
+    assert_ne!(rerun.id, run.id);
+    assert!(matches!(rerun.stage, Stage::Precheck(_)));
+    assert!(rerun.task.instructions.starts_with("Summarize changes."));
+    assert_eq!(rerun.task.permission_mode, super::PermissionMode::ReadOnly);
     let plans = store.scheduled_plans(Some(bot)).await.unwrap();
+    assert!(plans.iter().all(|plan| plan.next_occurrence.is_none()));
     assert!(
         plans
             .iter()
-            .all(|plan| !plan.running && plan.next_occurrence.is_none())
+            .all(|plan| plan.running == (plan.id == active.task))
     );
     assert_eq!(
         plans
@@ -375,9 +403,13 @@ async fn restart_preserves_file_registrations_without_resuming_runs() {
         std::slice::from_ref(&active)
     );
     assert!(
-        store.conversation(bot).await.unwrap().unwrap().messages[0]
-            .text
-            .contains("interrupted")
+        store
+            .conversation(bot)
+            .await
+            .unwrap()
+            .unwrap()
+            .messages
+            .is_empty()
     );
     assert!(
         store
@@ -386,12 +418,18 @@ async fn restart_preserves_file_registrations_without_resuming_runs() {
             .unwrap()
             .is_none()
     );
+    let action = store
+        .complete_precheck(rerun.id, Ok("a".repeat(64)), History::Live)
+        .await
+        .unwrap()
+        .unwrap()
+        .action
+        .unwrap();
     assert!(
-        store
-            .start_scheduled_event(occurrence(&active), History::Live)
-            .await
-            .unwrap()
-            .is_some()
+        action
+            .task
+            .instructions
+            .contains("rerun after an Agent Daemon restart")
     );
 }
 
