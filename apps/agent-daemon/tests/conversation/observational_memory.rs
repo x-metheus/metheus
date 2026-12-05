@@ -163,7 +163,8 @@ async fn record_catalog(
 ) -> String {
     let text = format!(
         "Original catalog label {label}. {}",
-        "sample notes ".repeat(240)
+        // Cross the activation target while leaving room for later raw turns.
+        "sample notes ".repeat(220)
     );
     let mut stream = ReplyStream::new(daemon.send(client, bot, &text).await);
     chat_reply(provider.next().await, &mut stream, "Catalog label saved").await;
@@ -594,8 +595,9 @@ async fn smaller_model_reflects_a_fitting_prefix_with_its_own_output_budget() {
     let created = daemon.create(&client).await;
     let bot = bot_id(&created);
     let notes = ["ALPHA", "BETA", "GAMMA", "DELTA"].map(|label| {
-        // Leave room for the built-in tool definitions after the prefix is condensed.
-        let repeats = if label == "DELTA" { 210 } else { 490 };
+        // The reflector fits the first three entries. Chat fits their condensed
+        // output and DELTA alongside the built-in tool definitions.
+        let repeats = if label == "DELTA" { 75 } else { 535 };
         format!("Observation {label}. {}", "detail ".repeat(repeats))
     });
     seed_history(
@@ -1117,7 +1119,10 @@ async fn wait_for_staged_work(db: &Path, pending: &str) {
 
 async fn start_memory_daemon(db: &Path, provider: &Provider) -> Daemon {
     let mut command = memory_command(db, provider, SMALL_MODEL);
-    command.env("METHEUS_AGENT_OBSERVATION_MESSAGE_TOKENS", "1450");
+    command
+        .env("METHEUS_AGENT_OBSERVATION_MESSAGE_TOKENS", "1450")
+        // Keep the short continuation turns below the next observation batch.
+        .env("METHEUS_AGENT_OBSERVATION_BATCH_TOKENS", "500");
     Daemon::launch(command).await
 }
 
@@ -1385,7 +1390,8 @@ async fn a_slow_observation_resumes_the_request_without_blocking_another_bot() {
     let (observer, chat) = observation_and_chat(&mut provider).await;
     chat_reply(chat, &mut stream, "Label confirmed").await;
 
-    let pending_text = "More background for the catalog. ".repeat(99);
+    // The live input fits with the observation and recent tail after activation.
+    let pending_text = "More background for the catalog. ".repeat(84);
     let mut pending = ReplyStream::new(daemon.send(&client, first, &pending_text).await);
     let mut other = ReplyStream::new(daemon.send(&client, second, "Independent request").await);
     let chat = tokio::select! {
@@ -1535,7 +1541,8 @@ async fn observation_stops_before_interrupted_work_after_restart() {
     assert!(system_prompt(&chat).contains(&format!("through committed message {through} (")));
     chat_reply(chat, &mut stream, "Ready").await;
 
-    let notes = format!("Settled notes after the gap. {}", "catalog ".repeat(375));
+    // Fit the live notes beside the first summary and the unobserved tail.
+    let notes = format!("Settled notes after the gap. {}", "catalog ".repeat(305));
     let mut stream = ReplyStream::new(daemon.send(&client, bot, &notes).await);
     chat_reply(provider.next().await, &mut stream, "Notes saved").await;
     let mut stream = ReplyStream::new(daemon.send(&client, bot, "Check settled notes").await);
