@@ -21,7 +21,14 @@ test("a terminal credential event closes the native card and later pending repla
   const render = (request: CredentialRequest) => renderToStaticMarkup(
     <QueryClientProvider client={query}><CredentialRequestCard request={request} daemon={baseUrl} disabled={false} /></QueryClientProvider>,
   );
-  const frame = (id: string, data: CredentialRequest) => applyConversationFrame(feed, { id, event: "credential_request", data });
+  const position = new Map<string, string>();
+  const frame = (id: string, request: CredentialRequest) => {
+    if (!position.has(request.id)) position.set(request.id, id);
+    return applyConversationFrame(feed, { id, event: "item", data: {
+      kind: "credential_request", credentialRequest: request,
+      position: position.get(request.id)!, settled: request.status !== "pending",
+    } });
+  };
   frame("10", pending);
   const html = render(feed.credentialRequests.get(pending.id)!);
   expect(html).toContain("**Log in**");

@@ -257,6 +257,7 @@ pub(super) fn append_running(
 pub(super) fn append_progress(db: &Connection, bot: Uuid, event: &ToolProgress) -> Result<i64> {
     let position = timeline::save_tool(db, bot, event)?;
     events::append(db, bot, "tool", serde_json::to_string(event)?)?;
+    timeline::publish_item(db, bot, position, true)?;
     Ok(position)
 }
 

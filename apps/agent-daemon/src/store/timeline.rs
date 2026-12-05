@@ -198,14 +198,18 @@ fn backfill(db: &Connection) -> Result<()> {
                 )?;
                 insert_message(db, bot, id, settled)?;
             }
-            "approval" => save_approval(
-                db,
-                &serde_json::from_str(data.context("missing approval payload")?)?,
-            )?,
-            "credential_request" => save_credential_request(
-                db,
-                &serde_json::from_str(data.context("missing Credential Request payload")?)?,
-            )?,
+            "approval" => {
+                save_approval(
+                    db,
+                    &serde_json::from_str(data.context("missing approval payload")?)?,
+                )?;
+            }
+            "credential_request" => {
+                save_credential_request(
+                    db,
+                    &serde_json::from_str(data.context("missing Credential Request payload")?)?,
+                )?;
+            }
             "tool" => {
                 save_tool(
                     db,
@@ -224,31 +228,48 @@ pub(super) fn insert_message(
     bot: Uuid,
     message: i64,
     settled: bool,
-) -> rusqlite::Result<()> {
-    db.execute(
-        "INSERT INTO conversation_timeline (bot_id, kind, message_id, settled) VALUES (?1, 'message', ?2, ?3)",
-        params![bot.as_bytes(), message, settled],
-    )?;
-    Ok(())
+) -> rusqlite::Result<i64> {
+    db.prepare_cached(
+        "INSERT INTO conversation_timeline (bot_id, kind, message_id, settled)
+         VALUES (?1, 'message', ?2, ?3) RETURNING position",
+    )?
+    .query_row(params![bot.as_bytes(), message, settled], |row| row.get(0))
 }
 
-pub(super) fn close_questions(db: &Connection, bot: Uuid) -> rusqlite::Result<()> {
-    // Unsettled assistant messages are open Bot Questions. A new user message
-    // answers the selected Question and skips any other open Questions.
-    db.execute(
-        "UPDATE conversation_timeline SET settled = 1
+pub(super) fn close_questions(db: &Connection, bot: Uuid) -> Result<()> {
+    // Read the outcomes after associating the new Card Response with its message.
+    let mut positions = db
+        .prepare_cached(
+            "UPDATE conversation_timeline SET settled = 1
          WHERE bot_id = ?1 AND settled = 0 AND kind = 'message'
-             AND EXISTS (SELECT 1 FROM messages WHERE id = message_id AND role = 1)",
-        [bot.as_bytes()],
-    )?;
+             AND EXISTS (SELECT 1 FROM messages WHERE id = message_id AND role = 1)
+         RETURNING position",
+        )?
+        .query_map([bot.as_bytes()], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    positions.sort_unstable();
+    for position in positions {
+        publish_item(db, bot, position, true)?;
+    }
     Ok(())
 }
 
-pub(super) fn update_work(db: &Connection, message: i64, status: &str) -> rusqlite::Result<()> {
-    db.execute(
-        "UPDATE conversation_timeline SET settled = ?2 WHERE message_id = ?1",
-        params![message, !non_terminal(status)],
-    )?;
+pub(super) fn update_work(db: &Connection, message: i64, status: &str) -> rusqlite::Result<i64> {
+    db.prepare_cached(
+        "UPDATE conversation_timeline SET settled = ?2 WHERE message_id = ?1 RETURNING position",
+    )?
+    .query_row(params![message, !non_terminal(status)], |row| row.get(0))
+}
+
+/// Append the same item a snapshot would read, inside the mutation's transaction.
+pub(super) fn publish_item(
+    db: &Connection,
+    bot: Uuid,
+    position: i64,
+    configured: bool,
+) -> Result<()> {
+    let item = read_item(db, position, configured)?;
+    super::events::append(db, bot, "item", serde_json::to_string(&item)?)?;
     Ok(())
 }
 
@@ -257,7 +278,7 @@ fn non_terminal(status: &str) -> bool {
     matches!(status, "queued" | "running" | "waiting" | "interrupted")
 }
 
-pub(super) fn save_approval(db: &Connection, event: &crate::approvals::Event) -> Result<()> {
+pub(super) fn save_approval(db: &Connection, event: &crate::approvals::Event) -> Result<i64> {
     save_activity(
         db,
         event.bot,
@@ -265,14 +286,13 @@ pub(super) fn save_approval(db: &Connection, event: &crate::approvals::Event) ->
         event.id,
         event,
         !matches!(event.status, crate::approvals::Status::Pending),
-    )?;
-    Ok(())
+    )
 }
 
 pub(super) fn save_credential_request(
     db: &Connection,
     event: &crate::credential_requests::Event,
-) -> Result<()> {
+) -> Result<i64> {
     save_activity(
         db,
         event.bot,
@@ -280,8 +300,7 @@ pub(super) fn save_credential_request(
         event.id,
         event,
         event.status != crate::credential_requests::Status::Pending,
-    )?;
-    Ok(())
+    )
 }
 
 pub(super) fn save_tool(db: &Connection, bot: Uuid, tool: &super::ToolProgress) -> Result<i64> {
@@ -671,6 +690,16 @@ mod tests {
         let unsettled = snapshot["unsettled"].as_array().unwrap();
         assert_eq!(unsettled.len(), 3);
         assert_eq!(unsettled[0]["work"]["status"], "interrupted");
+        let interrupted_item = store
+            .events_after(bot, 0)
+            .await?
+            .into_iter()
+            .filter(|event| event.name == "item")
+            .map(|event| serde_json::from_str::<serde_json::Value>(&event.data))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .find(|item| item["work"]["status"] == "interrupted");
+        assert_eq!(interrupted_item.as_ref(), Some(&unsettled[0]));
         assert_eq!(unsettled[1]["approval"]["id"], approval.to_string());
         assert_eq!(
             unsettled[2]["questions"],

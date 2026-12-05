@@ -106,9 +106,9 @@ fn mark_stale(event: &mut Event, reason: &str) {
 }
 
 fn record(db: &Connection, event: &Event) -> Result<()> {
-    super::timeline::save_approval(db, event)?;
+    let position = super::timeline::save_approval(db, event)?;
     events::append(db, event.bot, EVENT, serde_json::to_string(event)?)?;
-    Ok(())
+    super::timeline::publish_item(db, event.bot, position, true)
 }
 
 fn review_request(db: &Connection, source: Source) -> Result<Option<ReviewRequest>> {

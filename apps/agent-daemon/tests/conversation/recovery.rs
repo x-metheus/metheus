@@ -11,7 +11,7 @@ impl ReplyStream {
     pub(super) async fn expect_reply(&mut self, name: &str) -> Value {
         loop {
             let (event, data) = self.next().await.expect("expected a reply event");
-            if !matches!(event.as_str(), "work" | "tool") {
+            if !matches!(event.as_str(), "work" | "tool" | "item") {
                 assert_eq!(event, name);
                 return data;
             }
@@ -21,7 +21,7 @@ impl ReplyStream {
     async fn expect_work(&mut self, message: i64, status: &str) -> Value {
         let work = loop {
             let (event, body) = self.next().await.expect("work status event");
-            if event == "tool" {
+            if matches!(event.as_str(), "tool" | "item") {
                 continue;
             }
             assert_eq!(event, "work");
@@ -29,6 +29,9 @@ impl ReplyStream {
         };
         assert_eq!(work["messageId"], message, "{work}");
         assert_eq!(work["status"], status, "{work}");
+        let item = self.expect("item").await;
+        assert_eq!(item["kind"], "message");
+        assert_eq!(item["work"], work);
         work
     }
 }
@@ -129,6 +132,9 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
             .next()
             .await
             .expect("interrupted tool event after restart");
+        if event == "item" {
+            continue;
+        }
         assert_eq!(event, "tool");
         if body["id"] == wait_id {
             assert_eq!(

@@ -443,6 +443,7 @@ impl Store {
     }
 
     pub(crate) async fn update_bot(&self, id: Uuid, update: BotUpdate) -> Result<Option<Bot>> {
+        let store = self.clone();
         self.run(move |db| {
             let tx = db.connection.transaction()?;
             let key = id.as_bytes().as_slice();
@@ -477,7 +478,9 @@ impl Store {
                 }
                 bot.allow_autonomous_task_creation = allowed;
             }
+            events::append(&tx, id, "bot", serde_json::to_string(&bot)?)?;
             tx.commit()?;
+            store.events_changed();
             Ok(Some(bot))
         })
         .await
@@ -581,7 +584,6 @@ impl Store {
                         params![message_id, bot.as_bytes(), request_id.as_bytes()],
                     )?;
                 }
-                timeline::close_questions(&transaction, bot)?;
                 timeline::insert_message(&transaction, bot, message_id, false)?;
                 for (position, attachment) in attachments.iter().enumerate() {
                     attachments::associate(
@@ -613,6 +615,7 @@ impl Store {
                 } else {
                     None
                 };
+                timeline::close_questions(&transaction, bot)?;
                 work::admit(&transaction, UserMessageSource { bot, message_id })?;
                 if let Some(DesktopSource(sender)) = desktop {
                     transaction.execute(
@@ -657,6 +660,14 @@ impl Store {
                     .context("chat reply has no text or staged parts")?;
                 if let Some(duties) = duties {
                     autonomous_tasks::save_duties(&transaction, bot, duties)?;
+                    let profile = restore_conversation(&transaction, bot)?
+                        .context("load Bot after saving duties")?;
+                    events::append(
+                        &transaction,
+                        bot,
+                        "bot",
+                        serde_json::to_string(&profile.bot)?,
+                    )?;
                 }
                 work::settle(&transaction, bot, work, "completed")?;
                 transaction.commit()?;
@@ -817,7 +828,7 @@ fn settle_reply(
         .cards
         .iter()
         .any(|card| matches!(card, CardPart::Question { .. }));
-    timeline::insert_message(tx, bot, id, !has_question)?;
+    let position = timeline::insert_message(tx, bot, id, !has_question)?;
     for (position, attachment) in reply.parts.attachments.iter().enumerate() {
         attachments::insert(tx, attachment)?;
         attachments::associate(tx, id, position, attachment.metadata.id)?;
@@ -852,6 +863,7 @@ fn settle_reply(
         })?
     };
     let event = events::append(tx, bot, "committed", data)?;
+    timeline::publish_item(tx, bot, position, true)?;
     let notification = match origin {
         ReplyOrigin::Chat | ReplyOrigin::InterruptedScheduledTask => None,
         ReplyOrigin::ScheduledTask | ReplyOrigin::SubagentRetry | ReplyOrigin::DelegatedReport => {

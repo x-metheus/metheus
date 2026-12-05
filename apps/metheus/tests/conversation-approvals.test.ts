@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ApprovalPrompt } from "../src/components/AgentConversation.tsx";
 import type { BotApproval } from "../src/lib/agentDaemon.ts";
-import { applyConversationFrame, createConversationFeed } from "../src/lib/conversationSession.ts";
+import { applyConversationFrame, createConversationFeed, selectConversationTimeline } from "../src/lib/conversationSession.ts";
 
 test("the Conversation replaces a pending approval with the outcome from another client", () => {
   const feed = createConversationFeed();
@@ -12,12 +12,13 @@ test("the Conversation replaces a pending approval with the outcome from another
     tool: "edit", target: "Agent Daemon host", operation: "/workspace/draft.txt",
     status: "pending" as const, reason: "An Always ask rule matches.",
   };
-  expect(applyConversationFrame(feed, { id: "1", event: "approval", data: pending }).changed).toBe(true);
-  expect(feed.approvals.get(pending.id)).toEqual(pending);
+  const item = { kind: "approval", position: "8", settled: false, approval: pending } as const;
+  applyConversationFrame(feed, { id: "10", event: "item", data: item });
+  expect(selectConversationTimeline(feed)).toEqual([{ kind: "approval", approval: pending }]);
   const resolved = { ...pending, status: "allowed" as const, reason: "Approved in Chat. An Always ask rule matches." };
-  applyConversationFrame(feed, { id: "2", event: "approval", data: resolved });
-  expect([...feed.approvals.values()]).toEqual([resolved]);
-  expect(feed.cursor).toBe("2");
+  applyConversationFrame(feed, { id: "15", event: "item", data: { ...item, settled: true, approval: resolved } });
+  expect(selectConversationTimeline(feed)).toEqual([{ kind: "approval", approval: resolved }]);
+  expect(feed.cursor).toBe("15");
 });
 
 test("credential approval renders metadata as text and retains it when the decision arrives", () => {
@@ -32,7 +33,8 @@ test("credential approval renders metadata as text and retains it when the decis
       method: "POST", targetHost: "api.example.com:8443", plaintextCommandAccess: false,
     },
   };
-  applyConversationFrame(feed, { id: "1", event: "approval", data: pending });
+  const item = { kind: "approval", position: "8", settled: false, approval: pending } as const;
+  applyConversationFrame(feed, { id: "10", event: "item", data: item });
   const markup = renderToStaticMarkup(createElement(ApprovalPrompt, {
     approval: feed.approvals.get(pending.id)!, disabled: false, respond: async () => true,
   }));
@@ -45,6 +47,6 @@ test("credential approval renders metadata as text and retains it when the decis
   expect(markup).not.toContain("will read plaintext");
 
   const stale = { ...pending, status: "stale" as const };
-  applyConversationFrame(feed, { id: "2", event: "approval", data: stale });
+  applyConversationFrame(feed, { id: "15", event: "item", data: { ...item, settled: true, approval: stale } });
   expect([...feed.approvals.values()]).toEqual([stale]);
 });

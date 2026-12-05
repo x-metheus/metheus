@@ -57,7 +57,7 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
   const { timeline, delta, connection, composerDisabled, attachments, loadingEarlier, loadEarlier } = session;
   const working = [...session.work.values()].some(work => work.status === "running");
   const readyForMessage = !composerDisabled && session.draft.trim().length > 0;
-  const duties = session.bot ? session.bot.duties : bot.duties;
+  const { name, duties } = session.bot ?? bot;
   const { pending, waitingForUser } = session;
   const toolTarget = target?.messageId.startsWith("tool-")
     ? [...timeline, ...pending].find(part => part.kind === "tools" && part.tools.some(tool => `tool-${tool.id}` === target.messageId))
@@ -122,7 +122,7 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
     }
   }
 
-  return <section aria-label={`Conversation with ${bot.name}`} className="flex h-full min-h-0 flex-col">
+  return <section aria-label={`Conversation with ${name}`} className="flex h-full min-h-0 flex-col">
     {connection === "offline" && <div className="mx-auto w-full max-w-3xl px-4 pt-3 sm:px-8">
       <Alert role="status"><CircleAlertIcon /><AlertDescription>Connection lost. Reconnecting to the Agent Daemon…</AlertDescription></Alert>
     </div>}
@@ -151,7 +151,7 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
               {session.hasHistory ? <Empty className="border-0">
                 <EmptyHeader>
                   <EmptyMedia variant="icon"><BotIcon /></EmptyMedia>
-                  <EmptyTitle>Start a Conversation with {bot.name}</EmptyTitle>
+                  <EmptyTitle>Start a Conversation with {name}</EmptyTitle>
                   <EmptyDescription>Send a message to give this Bot a job or ask for help.</EmptyDescription>
                 </EmptyHeader>
               </Empty> : <p role="status" className="mx-auto flex items-center gap-2 text-sm text-muted-foreground">
@@ -205,7 +205,7 @@ export function AgentConversationView({ bot, feed, onMissing, onScheduledTasksCh
             </Attachment>)}
           </AttachmentGroup>
         </InputGroupAddon>}
-        <InputGroupTextarea aria-label="Message" placeholder={`Message ${bot.name}…`} className="max-h-40 min-h-14 px-3" rows={2}
+        <InputGroupTextarea aria-label="Message" placeholder={`Message ${name}…`} className="max-h-40 min-h-14 px-3" rows={2}
           value={session.draft} onChange={event => session.setDraft(event.target.value)} disabled={composerDisabled}
           onKeyDown={event => {
             if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;

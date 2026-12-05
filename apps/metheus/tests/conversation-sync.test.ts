@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import botCardVectors from "../../agent-daemon/tests/fixtures/bot-cards.json";
 import { AgentConversationView, BotQuestionCard, ConversationMessage } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
-import { agentDaemon, followMessageHistory, type AgentBot, type AgentMessage, type CardResponseRequest, type ConversationSnapshot, type DeviceNotification, type DisplayBotCard, type ToolProgress } from "../src/lib/agentDaemon.ts";
+import { agentDaemon, followMessageHistory, type AgentBot, type AgentMessage, type AgentWork, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type DeviceNotification, type DisplayBotCard, type ToolProgress } from "../src/lib/agentDaemon.ts";
 import { AgentMessageAttachments } from "../src/components/AgentMessageAttachments.tsx";
 import { syncConversations } from "../src/lib/conversationSync.ts";
 import {
@@ -60,6 +60,15 @@ function messageSnapshot(messages: AgentMessage[], cursor = "21"): ConversationS
   };
 }
 
+function itemFrame(id: string, item: ConversationItem): ConversationFrame {
+  return { id, event: "item", data: item };
+}
+
+function messageFrame(id: string, position: string, message: AgentMessage, work?: AgentWork): ConversationFrame {
+  const settled = work ? work.status === "completed" || work.status === "failed" : !message.cards?.some(card => card.kind === "question");
+  return itemFrame(id, { kind: "message", position, message, settled, ...(work && { work }) });
+}
+
 function conversationMarkup(feed: ConversationFeed) {
   return renderToStaticMarkup(createElement(AgentConversationView, {
     bot, feed, onMissing: () => {}, onScheduledTasksChanged: () => {}, target: undefined,
@@ -68,21 +77,23 @@ function conversationMarkup(feed: ConversationFeed) {
 
 test("a committed Bot Question can be answered or skipped by the next user input", () => {
   const feed = createConversationFeed();
-  applyConversationFrame(feed, { id: "21", event: "committed", data: question });
+  applyConversationFrame(feed, messageFrame("21", "6", question));
   const pending = conversationMarkup(feed);
   expect(pending).toContain(card.question.prompt);
   expect(pending).toContain("Answers are sent to the Bot and kept in the Conversation.");
   expect(pending).toContain(">Formal</button>");
   expect(pending).toContain(">Casual</button>");
 
-  reconcileConversationSnapshot(feed, messageSnapshot([question, plain]));
+  const snapshot = messageSnapshot([question, plain]);
+  snapshot.items[1]!.position = "4";
+  reconcileConversationSnapshot(feed, snapshot);
   const skipped = conversationMarkup(feed);
   expect(skipped).toContain(">Skipped<");
   expect(skipped).toMatch(/<button\b[^>]*\bdisabled=""[^>]*>Formal<\/button>/);
 
   // The response committed before the plain message, even though it arrived later.
-  applyConversationFrame(feed, { id: "22", event: "message", data: answer });
-  applyConversationFrame(feed, { id: "23", event: "work", data: { messageId: answer.id, status: "interrupted" } });
+  applyConversationFrame(feed, messageFrame("22", "3", answer, { messageId: answer.id, status: "queued" }));
+  applyConversationFrame(feed, messageFrame("23", "3", answer, { messageId: answer.id, status: "interrupted" }));
   const answered = conversationMarkup(feed);
   expect(answered).toContain(">Formal<");
   expect(answered).not.toContain("Casual");
@@ -90,17 +101,23 @@ test("a committed Bot Question can be answered or skipped by the next user input
   expect(answered).toContain("Retry interrupted work");
 });
 
-test.each(["shared first", "per-Bot first"])("Card Response deliveries converge with %s", order => {
+test.each(["shared first", "per-Bot first"])("Card Response deliveries converge with %s", async order => {
   const feeds = new Map<string, ConversationFeed>();
   const feed = conversationFeed(feeds, bot.id);
+  reconcileConversationSnapshot(feed, messageSnapshot([question]));
+  const receipt = Promise.withResolvers<AgentMessage>();
+  const submitting = submitCardResponse(feed, selection, () => receipt.promise);
   const shared = () => receiveSharedMessage(feeds, { botId: bot.id, message: answer });
-  const perBot = () => applyConversationFrame(feed, { id: "22", event: "message", data: answer });
+  const perBot = () => applyConversationFrame(feed, messageFrame("22", "2", answer));
   const deliveries = order === "shared first" ? [shared, perBot] : [perBot, shared];
 
   for (const deliver of deliveries) deliver();
-  reconcileConversationSnapshot(feed, messageSnapshot([question, answer, plain], "22"));
+  receipt.reject(new TypeError("Connection lost"));
+  await submitting;
 
-  expect(selectOrderedMessages(feed)).toEqual([question, answer, plain]);
+  expect(feed.cardSubmission).toBeUndefined();
+  expect(feed.failure).toBe("");
+  expect(selectOrderedMessages(feed)).toEqual([question, answer]);
   const rendered = conversationMarkup(feed);
   expect(rendered).toContain(">Formal<");
   expect(rendered).not.toContain("Skipped");
@@ -160,7 +177,7 @@ test("tapping a Bot Question submits immediately and retrying a lost acknowledgm
     expect(requests[0]).toEqual({ ...selection, requestId: expect.stringMatching(/^[a-f\d-]{36}$/) });
     expect(requests[1]).toEqual(requests[0]);
     expect(conversationMarkup(feed)).toContain(">Formal<");
-    applyConversationFrame(feed, { id: "22", event: "message", data: answer });
+    applyConversationFrame(feed, messageFrame("22", "2", answer));
     expect(selectOrderedMessages(feed)).toEqual([question, answer]);
   } finally {
     fetcher.mockRestore();
@@ -168,17 +185,16 @@ test("tapping a Bot Question submits immediately and retrying a lost acknowledgm
   }
 });
 
-test("a snapshot replaces overlapping live items with their durable positions", () => {
+test("live messages and duties update from the snapshot cursor", () => {
   const feed = createConversationFeed();
-  applyConversationFrame(feed, { id: "21", event: "committed", data: reply });
   reconcileConversationSnapshot(feed, messageSnapshot([user, reply]));
-
-  expect(selectOrderedMessages(feed)).toEqual([user, reply]);
-  expect(feed.cursor).toBe("21");
-  applyConversationFrame(feed, { id: "22", event: "message", data: plain });
+  applyConversationFrame(feed, messageFrame("22", "3", plain, { messageId: plain.id, status: "queued" }));
+  applyConversationFrame(feed, { id: "23", event: "bot", data: { ...bot, duties: "Proofread release notes." } });
   expect(selectConversationTimeline(feed)).toEqual([
     { kind: "message", message: user }, { kind: "message", message: reply }, { kind: "message", message: plain },
   ]);
+  expect(conversationMarkup(feed)).toContain("Proofread release notes.");
+  expect(feed.cursor).toBe("23");
 });
 
 test("an older Timeline page uses the oldest loaded position and promotes pending items once", async () => {
@@ -203,10 +219,9 @@ test("an older Timeline page uses the oldest loaded position and promotes pendin
   const loading = loadEarlierTimelinePage(feed, fetchPage);
   await loadEarlierTimelinePage(feed, fetchPage);
   const completed = { ...tool, status: "completed" } as const;
-  applyConversationFrame(feed, { id: "22", event: "tool", data: completed });
+  applyConversationFrame(feed, itemFrame("22", { kind: "tool", position: "2", settled: true, tool: completed }));
   page.resolve({ items: [snapshot.unsettled[0]!], hasEarlier: false });
   await loading;
-  reconcileConversationSnapshot(feed, { ...snapshot, cursor: "22", unsettled: [] }, "refresh");
   await loadEarlierTimelinePage(feed, fetchPage);
 
   expect(requests).toBe(1);
@@ -267,7 +282,7 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
     expect(before?.textContent).toContain("Checks42Passing");
     const display = before?.innerHTML;
 
-    applyConversationFrame(feed, { id: "21", event: "committed", data: message });
+    applyConversationFrame(feed, messageFrame("21", "2", message));
     reconcileConversationSnapshot(feed, messageSnapshot([user, message, { ...user, id: 12, text: "Thanks." }]));
     const after = await render();
     expect(container.textContent).toContain("Thanks.");
@@ -296,9 +311,9 @@ test("a failed tool stays before its original reply when later messages arrive",
   snapshot.items.splice(1, 0, { position: "2", kind: "tool", tool, settled: false });
   snapshot.items[2]!.position = "3";
   reconcileConversationSnapshot(feed, snapshot);
-  applyConversationFrame(feed, { id: "22", event: "message", data: later });
-  applyConversationFrame(feed, { id: "24", event: "committed", data: laterReply });
-  applyConversationFrame(feed, { id: "25", event: "tool", data: failure });
+  applyConversationFrame(feed, messageFrame("22", "4", later));
+  applyConversationFrame(feed, messageFrame("24", "5", laterReply));
+  applyConversationFrame(feed, itemFrame("25", { kind: "tool", position: "2", settled: true, tool: failure }));
 
   expect(selectConversationTimeline(feed)).toEqual([
     { kind: "message", message: user },
@@ -308,7 +323,9 @@ test("a failed tool stays before its original reply when later messages arrive",
     { kind: "message", message: laterReply },
   ]);
 
-  applyConversationFrame(feed, { id: "26", event: "tool", data: { ...tool, id: "retry", retryOf: tool.id } });
+  applyConversationFrame(feed, itemFrame("26", {
+    kind: "tool", position: "6", settled: false, tool: { ...tool, id: "retry", retryOf: tool.id },
+  }));
   expect(selectConversationTimeline(feed)[1]).toEqual({
     kind: "tools", tools: [{ ...tool, status: "failed" }],
   });
@@ -317,8 +334,8 @@ test("a failed tool stays before its original reply when later messages arrive",
 test("new tools remain visible while waiting for their reply", () => {
   const feed = createConversationFeed();
   const tool: ToolProgress = { id: "attempt", name: "scheduled_tasks", status: "running" };
-  applyConversationFrame(feed, { id: "21", event: "committed", data: reply });
-  applyConversationFrame(feed, { id: "23", event: "tool", data: tool });
+  applyConversationFrame(feed, messageFrame("21", "5", reply));
+  applyConversationFrame(feed, itemFrame("23", { kind: "tool", position: "6", settled: false, tool }));
 
   expect(selectConversationTimeline(feed)).toEqual([
     { kind: "message", message: reply },
@@ -466,7 +483,7 @@ test("a live message is available before its Conversation is opened", () => {
   expect(openedLater.cursor).toBe("0");
 
   reconcileConversationSnapshot(openedLater, messageSnapshot([user, reply]));
-  applyConversationFrame(openedLater, { id: "21", event: "committed", data: reply });
+  applyConversationFrame(openedLater, messageFrame("21", "2", reply));
   receiveSharedMessage(feeds, { botId: bot.id, message: reply });
   expect(selectOrderedMessages(openedLater)).toEqual([user, reply]);
 });
@@ -496,7 +513,10 @@ test("paired desktop catches up on other Bots and keeps terminal requests closed
   const snapshot = Promise.withResolvers<void>();
   const feeds = new Map<string, ConversationFeed>();
   const replayed = { ...request("already-settled", "replayed-bot"), status: "fulfilled" } as const;
-  applyConversationFrame(conversationFeed(feeds, replayed.bot), { id: "14", event: "credential_request", data: replayed });
+  const credentialFrame = (id: string, request: CredentialRequest) => itemFrame(id, {
+    kind: "credential_request", position: "7", settled: request.status !== "pending", credentialRequest: request,
+  });
+  applyConversationFrame(conversationFeed(feeds, replayed.bot), credentialFrame("14", replayed));
   const notifications: DeviceNotification[] = [];
   const snapshotStarted = Promise.withResolvers<void>();
   const terminalsReceived = Promise.withResolvers<void>();
@@ -557,11 +577,12 @@ test("paired desktop catches up on other Bots and keeps terminal requests closed
     expect([...attention.values()]).toEqual([pending]);
     const feed = conversationFeed(feeds, pending.bot);
     expect([...feed.credentialRequests.values()]).toEqual([pending]);
-    applyConversationFrame(feed, { id: "81", event: "credential_request", data: pending });
-    expect(applyConversationFrame(feed, { id: "82", event: "credential_request", data: pending }).changed).toBe(false);
+    applyConversationFrame(feed, credentialFrame("81", pending));
+    applyConversationFrame(feed, credentialFrame("82", pending));
+    expect(selectConversationTimeline(feed)).toEqual([{ kind: "credential_request", request: pending }]);
     for (const terminal of terminals) {
       const feed = conversationFeed(feeds, terminal.bot);
-      applyConversationFrame(feed, { id: "90", event: "credential_request", data: { ...terminal, status: "pending" } });
+      applyConversationFrame(feed, credentialFrame("90", { ...terminal, status: "pending" }));
       expect([...feed.credentialRequests.values()]).toEqual([terminal]);
     }
     live.close();

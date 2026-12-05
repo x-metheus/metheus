@@ -310,7 +310,7 @@ Expect ordered `delta` events followed by `committed` for both replies. The foll
 operator_header | curl -fsSN "$base/bots/$bot/events" -H @- -H "Last-Event-ID: $cursor"
 ```
 
-The stream should wait for new events. Send another follow-up to check the restored Anthropic selection and watch its events arrive. Stop the stream with Ctrl+C. Run `select_provider openai gpt-4.1-mini` to switch back using the stored OpenAI key, or add `replace` to rotate it before the next Turn.
+The stream should wait for new events. Send another follow-up to check the restored Anthropic selection. Watch for `item` frames for the user message and its work transitions, then for the reply. A message keeps the same `position` as its work changes. Change the Bot's name and check for a `bot` frame with the updated profile. Stop the stream with Ctrl+C and fetch a fresh snapshot to verify the items and profile. Run `select_provider openai gpt-4.1-mini` to switch back using the stored OpenAI key, or add `replace` to rotate it before the next Turn.
 
 ## HTTP behavior
 
@@ -346,7 +346,9 @@ Open a Conversation with `GET /bots/{id}`. It returns `bot`, the newest 30 `item
 
 To load older history, pass the oldest loaded item's `position` as `before` to `GET /bots/{id}/timeline`. The response contains `items` in the same shape as the snapshot, in ascending position order and strictly before that position. Send a positive integer `limit`. The daemon caps each response at 30 items. Keep using the oldest returned position until `hasEarlier` is false.
 
-Follow `/bots/{id}/events` with the snapshot's `cursor` as `Last-Event-ID`. That stream delivers later events for the Bot, including detached replies after the POST streams close. Reply events share IDs across the POST and Bot streams. The desktop reloads the snapshot on reconnect and when it receives a queued work status or committed reply. Older unsettled items appear in its pending area.
+Follow `/bots/{id}/events` with the snapshot's `cursor` as `Last-Event-ID`. Each `item` frame carries the full Timeline item in the same shape as the snapshot and older pages. All user messages, including Card Responses and messages sent by another device, arrive on this stream. A work transition, Bot Question outcome, approval decision, Credential Request resolution, or tool status change updates the item at its original `position`. Use the SSE ID as the stream cursor and `position` to order the Timeline.
+
+A `bot` frame carries the full profile when it is edited or the Bot saves new duties. The desktop applies item and profile updates as they arrive. On reconnect it loads a fresh snapshot and follows from its cursor. Older unsettled items appear in the pending area. The stream also carries detached replies after the POST streams close. `committed` reply events share IDs across the POST and Bot streams.
 
 A paired desktop starts Conversation Sync with `GET /conversations/events` as soon as it connects. Each `message` frame carries `{botId, message}` for a committed user or assistant message, including attachment metadata when present. The SSE ID equals the committed message ID. On reconnect, pass the last processed ID from this stream as `Last-Event-ID`. The daemon replays existing messages in commit order, sends an unnumbered `caught_up` frame, and then delivers live messages on the same stream.
 
