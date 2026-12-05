@@ -639,6 +639,10 @@ pub(crate) enum ConversationCommand {
         data: serde_json::Value,
         streams: Vec<ReplySink>,
     },
+    SettleProvisional {
+        bot: Uuid,
+        turn_id: Uuid,
+    },
     Settled {
         bot: Uuid,
         turn_id: Uuid,
@@ -1212,6 +1216,12 @@ pub(crate) async fn run_conversations(
                 for stream in streams {
                     stream.send(event.clone());
                 }
+            }
+            ConversationCommand::SettleProvisional { bot, turn_id } => {
+                let _ = store
+                    .settle_provisional(bot, turn_id)
+                    .await
+                    .map_err(store_error);
             }
             ConversationCommand::Settled {
                 bot,

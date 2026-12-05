@@ -1022,8 +1022,7 @@ fn finish_turns(world: &mut World) {
             let reports = settled
                 .take::<DeliveredReports>()
                 .map_or_else(Vec::new, |reports| reports.0);
-            if turn.is_some_and(|turn| turn.streamed)
-                || answer.is_some()
+            if answer.is_some()
                 || !streams.is_empty()
                 || !started.is_empty()
                 || undelivered.is_some()
@@ -1043,6 +1042,13 @@ fn finish_turns(world: &mut World) {
                     },
                     streams,
                 });
+            } else if let Some(turn) = turn.filter(|turn| turn.streamed) {
+                let _ = conversations
+                    .outgoing
+                    .send(ConversationCommand::SettleProvisional {
+                        bot,
+                        turn_id: turn.id,
+                    });
             }
         }
     });

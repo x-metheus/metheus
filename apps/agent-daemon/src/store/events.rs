@@ -191,6 +191,18 @@ impl Store {
         }
     }
 
+    /// Clear provisional text for a Turn that settled without a reply or work to report.
+    pub(crate) async fn settle_provisional(&self, bot: Uuid, turn_id: Uuid) -> Result<()> {
+        self.run_turn_settlement(bot, turn_id, move |db| {
+            let data = serde_json::json!({ "turnId": turn_id }).to_string();
+            append(&db.connection, bot, "settled", data)?;
+            Ok(())
+        })
+        .await?;
+        self.events_changed();
+        Ok(())
+    }
+
     pub(crate) async fn events_after(
         &self,
         bot: Uuid,

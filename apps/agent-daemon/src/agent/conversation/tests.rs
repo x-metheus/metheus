@@ -13,6 +13,70 @@ use crate::recall::Recall;
 use crate::store::{MessageInput, Store, scheduled_tasks::Arguments};
 
 #[tokio::test]
+async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
+    let database = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(database.path()).unwrap();
+    let bot = store.create_bot("Silent Bot".into()).await.unwrap().id;
+    let (turns, pending) = mpsc::unbounded_channel();
+    let (writer, commands) = mpsc::unbounded_channel();
+    let mut app = App::new();
+    add(&mut app, pending, writer);
+
+    let world = app.world_mut();
+    let root = world
+        .spawn((
+            BotAgent(bot),
+            Conversation::default(),
+            LiveSources::default(),
+        ))
+        .id();
+    let mut turn = world.spawn(TurnOf(root));
+    let mut reply = turn.get_mut::<ReplyTurn>().unwrap();
+    let turn_id = reply.id;
+    reply.streamed = true;
+    store.publish_fragment(
+        bot,
+        ReplyFragment {
+            turn_id,
+            text: "Partial reply".into(),
+        },
+    );
+    turn.insert(Settled);
+    finish_turns(world);
+    drop(app);
+
+    let runtime = Handle::current();
+    timeout(
+        Duration::from_secs(5),
+        crate::api::run_conversations(
+            store.clone(),
+            turns,
+            Wake::default(),
+            commands,
+            Recall::start(&runtime, None, store.clone()),
+            Desktops::new(store.clone()),
+            ConversationStartup::default(),
+        ),
+    )
+    .await
+    .unwrap();
+
+    let events = store.events_after(bot, 0).await.unwrap();
+    assert!(store.live_events_after(0).await.unwrap().is_empty());
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].name, "settled");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&events[0].data).unwrap(),
+        json!({"turnId": turn_id})
+    );
+    let snapshot = store.conversation_snapshot(bot).await.unwrap().unwrap();
+    assert_eq!(
+        serde_json::to_value(snapshot).unwrap()["provisional"],
+        json!([])
+    );
+}
+
+#[tokio::test]
 async fn another_bot_can_send_a_message_during_file_trigger_validation() {
     let directory = tempfile::tempdir().unwrap();
     let workspace = directory.path().canonicalize().unwrap();

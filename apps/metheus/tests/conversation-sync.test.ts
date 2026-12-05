@@ -302,7 +302,7 @@ test("a fragment snapshot replaces stale provisional text before live fragments 
   }
 });
 
-test.each(["committed", "error"])("%s clears only its Turn and drops late fragments", async event => {
+test.each(["committed", "error", "settled"])("%s clears only its Turn and drops late fragments", async event => {
   const turnId = "00000000-0000-4000-8000-000000000002";
   const otherId = "00000000-0000-4000-8000-000000000003";
   await withConversationSession(async open => {
@@ -322,10 +322,12 @@ test.each(["committed", "error"])("%s clears only its Turn and drops late fragme
       await receive(messageFrame("23", "2", reply));
       expect(session().timeline).toContainEqual({ kind: "message", message: reply });
     } else {
-      await receive({ id: "22", event, data: { turnId, message: "Reply failed" } });
+      const message = event === "error" ? "Reply failed" : undefined;
+      await receive({ id: "22", event, data: { turnId, message } });
       expect([...session().provisional.values()]).toEqual(["Second partial reply"]);
-      expect(session().error).toBe("Reply failed");
+      expect(session().error).toBe(message);
     }
+    await receive({ event: "fragment_snapshot", data: { turnId, text: "Late snapshot" } });
     await receive({ event: "fragment", data: { turnId, text: "Late text" } });
     expect([...session().provisional.values()]).toEqual(["Second partial reply"]);
   });

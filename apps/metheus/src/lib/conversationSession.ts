@@ -186,6 +186,8 @@ export function applyConversationFrame(
       feed.error = "";
       return true;
     }
+    case "settled":
+      return settleProvisionalReply(feed, frame.data);
     case "error":
       settleProvisionalReply(feed, frame.data);
       feed.error =
