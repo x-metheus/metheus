@@ -33,11 +33,7 @@ pub(super) async fn read(
     let changes = store.watch_events();
     // The watch value advances on deletion. Ordinary event commits only wake the stream.
     let deletions = *changes.borrow();
-    let subscription = store
-        .subscribe_fragments(bot)
-        .await
-        .map_err(store_error)?
-        .ok_or(BOT_NOT_FOUND)?;
+    let subscription = store.subscribe_fragments(bot).ok_or(BOT_NOT_FOUND)?;
     let page = Vec::<ConversationEvent>::new().into_iter();
     let durable = stream::unfold(
         (store, changes, deletions, after, page),

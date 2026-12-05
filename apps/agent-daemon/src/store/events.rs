@@ -43,7 +43,6 @@ pub(crate) struct TurnEvent<T> {
 const FRAGMENT_BUFFER: usize = 128;
 const DELTA_REMOVAL_VERSION: i64 = 1;
 
-#[derive(Default)]
 pub(super) struct LiveReplies {
     bots: Mutex<HashMap<Uuid, BotReplies>>,
 }
@@ -55,6 +54,25 @@ struct BotReplies {
 }
 
 impl LiveReplies {
+    pub(super) fn load(db: &Connection) -> rusqlite::Result<Self> {
+        let mut select = db.prepare("SELECT id FROM bots")?;
+        let bots = select
+            .query_map([], |row| {
+                Ok((Uuid::from_bytes(row.get(0)?), BotReplies::default()))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Self {
+            bots: Mutex::new(bots),
+        })
+    }
+
+    pub(super) fn register_bot(&self, bot: Uuid) {
+        self.bots
+            .lock()
+            .expect("live replies lock poisoned")
+            .insert(bot, BotReplies::default());
+    }
+
     pub(super) fn provisional(&self, bot: Uuid) -> Vec<ReplyFragment> {
         self.bots
             .lock()
@@ -151,32 +169,24 @@ impl Store {
     }
 
     /// Capture provisional text and subscribe to later fragments under the same lock.
-    pub(crate) async fn subscribe_fragments(
-        &self,
-        bot: Uuid,
-    ) -> Result<Option<FragmentSubscription>> {
-        let live = self.3.clone();
-        self.run(move |db| {
-            // Subscribe under the database lock so deletion cannot leave an orphaned sender.
-            Ok(bot_exists(&db.connection, bot)?.then(|| {
-                let mut bots = live.bots.lock().expect("live replies lock poisoned");
-                let replies = bots.entry(bot).or_default();
-                FragmentSubscription {
-                    provisional: replies.provisional.clone(),
-                    fragments: replies
-                        .fragments
-                        .get_or_insert_with(|| broadcast::Sender::new(FRAGMENT_BUFFER))
-                        .subscribe(),
-                }
-            }))
+    pub(crate) fn subscribe_fragments(&self, bot: Uuid) -> Option<FragmentSubscription> {
+        let mut bots = self.3.bots.lock().expect("live replies lock poisoned");
+        let replies = bots.get_mut(&bot)?;
+        Some(FragmentSubscription {
+            provisional: replies.provisional.clone(),
+            fragments: replies
+                .fragments
+                .get_or_insert_with(|| broadcast::Sender::new(FRAGMENT_BUFFER))
+                .subscribe(),
         })
-        .await
     }
 
     /// Append provisional text and fan out a fragment with only the in-memory lock.
     pub(crate) fn publish_fragment(&self, bot: Uuid, fragment: ReplyFragment) {
         let mut live = self.3.bots.lock().expect("live replies lock poisoned");
-        let replies = live.entry(bot).or_default();
+        let Some(replies) = live.get_mut(&bot) else {
+            return;
+        };
         if let Some(reply) = replies
             .provisional
             .iter_mut()
@@ -241,5 +251,30 @@ impl Store {
             .await?;
         self.events_changed();
         Ok(event)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn late_fragments_do_not_recreate_reply_state_for_a_deleted_bot() {
+        let database = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(database.path()).unwrap();
+        let bot = store.create_bot("Streamer".into()).await.unwrap().id;
+        drop(store);
+
+        let store = Store::open(database.path()).unwrap();
+        let fragment = ReplyFragment {
+            turn_id: Uuid::new_v4(),
+            text: "Partial reply".into(),
+        };
+        store.publish_fragment(bot, fragment.clone());
+        assert_eq!(store.3.provisional(bot)[0].text, fragment.text);
+        assert!(store.delete_bot(bot).await.unwrap());
+
+        store.publish_fragment(bot, fragment);
+        assert!(!store.3.bots.lock().unwrap().contains_key(&bot));
     }
 }

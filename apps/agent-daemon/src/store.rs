@@ -342,6 +342,7 @@ impl Store {
         work::restart(&mut connection, settings.connection().is_some())
             .context("recover Conversation work")?;
         let user_memory = CurrentMemory::load(&connection)?;
+        let live = events::LiveReplies::load(&connection).context("load Bots for live replies")?;
         Ok(Self(
             Arc::new(Mutex::new(Database {
                 connection,
@@ -351,7 +352,7 @@ impl Store {
             })),
             user_memory,
             watch::Sender::new(0),
-            Arc::default(),
+            Arc::new(live),
         ))
     }
 
@@ -417,12 +418,14 @@ impl Store {
     }
 
     pub(crate) async fn create_bot(&self, name: String) -> Result<Bot> {
+        let live = self.3.clone();
         self.run(move |db| {
             let id = Uuid::new_v4();
             db.connection.execute(
                 "INSERT INTO bots (id, name) VALUES (?1, ?2)",
                 params![id.as_bytes().as_slice(), name],
             )?;
+            live.register_bot(id);
             Ok(Bot {
                 id,
                 name,
