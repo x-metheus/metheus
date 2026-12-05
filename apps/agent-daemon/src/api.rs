@@ -47,8 +47,8 @@ use crate::recall::{Availability, Recall};
 use crate::settings::providers::{Error as ProviderError, Mutation, Status as ProviderStatus};
 use crate::settings::{SettingsStatus, SettingsUpdate, SwitchConfirmation, Update};
 use crate::store::scheduled_tasks::{
-    Arguments, Change, Published, Report as ScheduledReport, Run, Stage,
-    events::Event as TriggerEvent,
+    Arguments, Change, Published, Release, Report as ScheduledReport, Run, Stage,
+    WebhookPendingFull, events::Event as TriggerEvent,
 };
 use crate::store::work::{Report, Retry, Settlement};
 use crate::store::{
@@ -530,7 +530,7 @@ pub(crate) enum ConversationCommand {
     },
     ReceiveWebhook {
         event: TriggerEvent,
-        observed: oneshot::Sender<()>,
+        reply: oneshot::Sender<Result<StatusCode, ApiError>>,
     },
     CompletePrecheck {
         id: Uuid,
@@ -650,6 +650,36 @@ fn send_schedule_change(
     Ok(())
 }
 
+fn dispatch_scheduled(
+    turns: &mpsc::UnboundedSender<AgentCommand>,
+    wake: &Wake,
+    live: &mut HashSet<Uuid>,
+    run: Run,
+) -> Result<(), ApiError> {
+    track_scheduled_root(live, Some(&run));
+    turns
+        .send(AgentCommand::RunScheduled(Box::new(run)))
+        .map_err(|_| UNAVAILABLE)?;
+    wake.wake();
+    Ok(())
+}
+
+fn dispatch_release(
+    turns: &mpsc::UnboundedSender<AgentCommand>,
+    wake: &Wake,
+    watches: &Watches,
+    live: &mut HashSet<Uuid>,
+    release: Release,
+) -> Result<(), ApiError> {
+    if let Some(change) = release.change {
+        send_schedule_change(turns, wake, watches, change, None)?;
+    }
+    if let Some(run) = release.run {
+        dispatch_scheduled(turns, wake, live, run)?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn run_conversations(
     store: Store,
     turns: mpsc::UnboundedSender<AgentCommand>,
@@ -679,6 +709,19 @@ pub(crate) async fn run_conversations(
             for plan in plans {
                 watches.set(plan.id, plan.registration(), None);
                 if turns.send(AgentCommand::arm_scheduled(plan)).is_err() {
+                    return;
+                }
+            }
+        }
+        Err(error) => {
+            store_error(error);
+            return;
+        }
+    }
+    match store.start_pending_scheduled().await {
+        Ok(runs) => {
+            for run in runs {
+                if dispatch_scheduled(&turns, &wake, &mut live, run).is_err() {
                     return;
                 }
             }
@@ -787,7 +830,7 @@ pub(crate) async fn run_conversations(
                         }
                         Ok(trigger.run)
                     });
-                track_scheduled_root(&mut live, &run);
+                track_scheduled_root(&mut live, run.as_ref().ok().and_then(Option::as_ref));
                 let _ = reply.send(run);
             }
             ConversationCommand::StartScheduledEvent {
@@ -799,19 +842,25 @@ pub(crate) async fn run_conversations(
                     .start_scheduled_event(event, history)
                     .await
                     .map_err(store_error);
-                track_scheduled_root(&mut live, &run);
+                track_scheduled_root(&mut live, run.as_ref().ok().and_then(Option::as_ref));
                 let _ = reply.send(run);
             }
-            ConversationCommand::ReceiveWebhook { event, observed } => {
-                if turns
-                    .send(AgentCommand::ScheduledEvents {
-                        events: vec![event],
-                        observed,
-                    })
-                    .is_ok()
-                {
-                    wake.wake();
-                }
+            ConversationCommand::ReceiveWebhook { event, reply } => {
+                let history = if live.contains(&event.registration.bot) {
+                    History::Live
+                } else {
+                    History::Restore
+                };
+                let result = match store.start_scheduled_event(event, history).await {
+                    Ok(Some(run)) => dispatch_scheduled(&turns, &wake, &mut live, run)
+                        .map(|()| StatusCode::ACCEPTED),
+                    Ok(None) => Ok(StatusCode::ACCEPTED),
+                    Err(error) if error.is::<WebhookPendingFull>() => {
+                        Ok(StatusCode::TOO_MANY_REQUESTS)
+                    }
+                    Err(error) => Err(store_error(error)),
+                };
+                let _ = reply.send(result);
             }
             ConversationCommand::CompletePrecheck {
                 id,
@@ -830,19 +879,24 @@ pub(crate) async fn run_conversations(
                         if completed.published {
                             recall.history_changed();
                         }
-                        if let Some(change) = completed.change {
-                            send_schedule_change(&turns, &wake, &watches, change, None)?;
-                        }
+                        dispatch_release(&turns, &wake, &watches, &mut live, completed.release)?;
                         Ok(completed.action)
                     });
-                track_scheduled_root(&mut live, &run);
+                track_scheduled_root(&mut live, run.as_ref().ok().and_then(Option::as_ref));
                 let _ = reply.send(run);
             }
             ConversationCommand::StopScheduledRun { bot, run, reply } => {
                 let result = store
                     .stop_scheduled_run(bot, run)
                     .await
-                    .map_err(store_error);
+                    .map_err(store_error)
+                    .and_then(|stopped| {
+                        let Some(release) = stopped else {
+                            return Ok(false);
+                        };
+                        dispatch_release(&turns, &wake, &watches, &mut live, release)?;
+                        Ok(true)
+                    });
                 let _ = reply.send(result);
             }
             ConversationCommand::FinishScheduled { id, report, reply } => {
@@ -857,9 +911,7 @@ pub(crate) async fn run_conversations(
                         if finished.published.is_some() {
                             recall.history_changed();
                         }
-                        if let Some(change) = finished.change {
-                            send_schedule_change(&turns, &wake, &watches, change, None)?;
-                        }
+                        dispatch_release(&turns, &wake, &watches, &mut live, finished.release)?;
                         Ok(finished.published)
                     });
                 let _ = reply.send(message);
@@ -1094,13 +1146,10 @@ pub(crate) async fn run_conversations(
                             wake.wake();
                             StatusCode::ACCEPTED
                         }),
-                    Ok(ToolConfirmation::Precheck(run)) => turns
-                        .send(AgentCommand::RetryPrecheck(Box::new(run)))
-                        .map_err(|_| UNAVAILABLE)
-                        .map(|()| {
-                            wake.wake();
-                            StatusCode::ACCEPTED
-                        }),
+                    Ok(ToolConfirmation::Precheck(run)) => {
+                        dispatch_scheduled(&turns, &wake, &mut live, run)
+                            .map(|()| StatusCode::ACCEPTED)
+                    }
                     Ok(ToolConfirmation::Unconfigured) => Err(UNCONFIGURED),
                     Ok(ToolConfirmation::DesktopRequired) => Err(ApiError(
                         StatusCode::CONFLICT,
@@ -1215,12 +1264,12 @@ pub(crate) async fn run_conversations(
     }
 }
 
-fn track_scheduled_root(live: &mut HashSet<Uuid>, run: &Result<Option<Run>, ApiError>) {
-    if let Ok(Some(Run {
+fn track_scheduled_root(live: &mut HashSet<Uuid>, run: Option<&Run>) {
+    if let Some(Run {
         bot,
         stage: Stage::Action(action),
         ..
-    })) = run
+    }) = run
         && action.model.is_some()
     {
         live.insert(*bot);

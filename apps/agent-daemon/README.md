@@ -359,9 +359,11 @@ Ask the Bot in chat to create or edit a Scheduled Task with an incoming webhook 
 
 Send `POST /webhooks/{bot}/{task}` with `Authorization: Bearer <webhook-token>` and `Content-Type: application/json`. The body can contain up to 16 KiB of JSON. The credential grants access to that Trigger. Use the Daemon's loopback address for a local sender or an HTTPS proxy reachable by a remote sender. Configure the proxy to preserve the authorization header and keep it out of logs.
 
-A successful `202` means the daemon processed the event. It skips overlap and discards events whose registration changed before admission. An authenticated delivery for a disabled task returns `204`. The webhook token stays valid across enablement changes and normal restarts. Deleting the Trigger invalidates its token, and rotating the operator token invalidates all webhook tokens.
+A delivery returns `202` when the daemon starts a Run or saves the payload as pending during an active Run. The next Run receives all pending payloads in arrival order and runs its Precheck once if configured. The task's current saved instructions, permissions, and reporting policy apply. The Action can use the JSON as evidence. Send only data the Bot needs for the task.
 
-The task's existing permissions and reporting policy apply. A webhook starts the saved Precheck or Action, and the Action can use the JSON as evidence. Send only data the Bot needs for the task.
+Each task can hold up to 64 KiB of pending payloads, measured in stored JSON bytes. A delivery that would exceed the limit returns `429 webhook_pending_full` with a `Retry-After` header of 60 seconds. The rejected delivery is discarded. Pending payloads survive a restart, and an enabled task with no active Run starts a Run for them at startup. Stopping the active Run preserves its pending payloads. Disabling or deleting the task or changing its Trigger clears them.
+
+An authenticated delivery for a disabled task returns `204`. A delivery whose registration changes while the request is in flight can still receive `202` and be discarded. The webhook token stays valid across enablement changes and normal restarts. Deleting the Trigger invalidates its token, and rotating the operator token invalidates all webhook tokens.
 
 ### Rig lifecycle
 

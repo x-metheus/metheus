@@ -58,7 +58,7 @@ pub(crate) enum AgentCommand {
     },
     RetryTool(Box<ToolRetry>),
     RetrySubagent(Box<SubagentRetry>),
-    RetryPrecheck(Box<Run>),
+    RunScheduled(Box<Run>),
     ReplyCommitted {
         bot: Uuid,
         entry: Option<MessageId>,
@@ -88,7 +88,7 @@ impl AgentCommand {
             }
             Self::RetryTool(retry) => retry.bot,
             Self::RetrySubagent(retry) => retry.bot,
-            Self::RetryPrecheck(run) => run.bot,
+            Self::RunScheduled(run) => run.bot,
         }
     }
 }
@@ -420,7 +420,17 @@ fn deliver(world: &mut World) {
                     super::tool_progress::dispatch(world, *retry, root);
                     continue;
                 }
-                AgentCommand::RetryPrecheck(run) => {
+                AgentCommand::RunScheduled(run) => {
+                    if matches!(run.stage, Stage::Precheck(_)) {
+                        match world.resource::<Journal>().store.precheck_is_active(run.id) {
+                            Ok(true) => {}
+                            Ok(false) => continue,
+                            Err(_) => {
+                                world.write_message(rig_harness::AppExit::error());
+                                return;
+                            }
+                        }
+                    }
                     conversations.start_scheduled(world, *run, &mut first);
                     continue;
                 }

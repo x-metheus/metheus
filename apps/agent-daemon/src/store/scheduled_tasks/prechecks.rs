@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{ActionRun, Change, Run, Stage, Task, changed, find, release_plan};
+use super::{ActionRun, Release, Run, Stage, Task, changed, find, release_plan};
 use crate::precheck::{Definition, Observation};
 use crate::store::{
     Database, History, ReplyOrigin, Store, ToolStatus, restore_conversation, settle_reply, tools,
@@ -21,7 +21,7 @@ pub(crate) struct PrecheckInput {
 
 pub(crate) struct Completion {
     pub(crate) action: Option<Run>,
-    pub(crate) change: Option<Change>,
+    pub(crate) release: Release,
     pub(crate) published: bool,
 }
 
@@ -225,6 +225,12 @@ pub(crate) fn retry(
 }
 
 impl Store {
+    /// Check that a queued Precheck has not been cancelled before dispatch.
+    pub(crate) fn precheck_is_active(&self, run: Uuid) -> Result<bool> {
+        let db = self.0.lock().expect("SQLite connection lock poisoned");
+        Ok(is_checking(&db.connection, run, None)?)
+    }
+
     /// Recheck durable eligibility at Rig's Action spawn gate.
     pub(crate) fn precheck_action_is_active(&self, run: Uuid) -> Result<bool> {
         let db = self.0.lock().expect("SQLite connection lock poisoned");
@@ -293,15 +299,12 @@ fn complete(
                     finding: Some(finding),
                 })),
             }),
-            change: None,
+            release: Release::default(),
             published: false,
         }));
     }
-    let change = find(&tx, bot, input.task.id)?
-        .filter(|plan| plan.active_run == Some(*run.as_bytes()))
-        .map(|plan| release_plan(&tx, plan))
-        .transpose()?
-        .flatten();
+    let plan =
+        find(&tx, bot, input.task.id)?.filter(|plan| plan.active_run == Some(*run.as_bytes()));
     clear(&tx, run)?;
     let published = if let Err(reason) = observation {
         settle_reply(
@@ -320,11 +323,15 @@ fn complete(
         tools::finish_precheck_attempt(&tx, bot, run, ToolStatus::Completed)?;
         false
     };
+    let release = plan
+        .map(|plan| release_plan(&tx, plan, db.settings.connection()))
+        .transpose()?
+        .unwrap_or_default();
     changed(&tx, bot)?;
     tx.commit()?;
     Ok(Some(Completion {
         action: None,
-        change,
+        release,
         published,
     }))
 }

@@ -126,7 +126,13 @@ async fn file_events_match_the_saved_scope_and_reach_action_with_event_data() {
             .contains(r#"{"kind":"file_change","path":"data/release.txt","change":"modified"}"#)
     );
     assert!(store.scheduled_action_is_active(run.id).unwrap());
-    assert!(store.stop_scheduled_run(fixture.bot, run.id).await.unwrap());
+    assert!(
+        store
+            .stop_scheduled_run(fixture.bot, run.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
     assert!(!store.scheduled_action_is_active(run.id).unwrap());
     assert_eq!(
         registration(store, fixture.bot, registered.task).await,

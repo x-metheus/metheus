@@ -79,10 +79,11 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::agent::execution_permissions::PermissionMode;
     use crate::store::History;
     use crate::store::scheduled_tasks::events::{Event, EventData, FileChange};
     use crate::store::scheduled_tasks::tests::manage;
-    use crate::store::scheduled_tasks::{Report, Stage};
+    use crate::store::scheduled_tasks::{Report, Stage, WebhookPendingFull};
 
     #[tokio::test]
     async fn webhook_admission_uses_the_existing_stages_and_reporting_policy() {
@@ -106,10 +107,10 @@ mod tests {
         assert!(plan["nextOccurrence"].is_null());
         let target = store.webhook_target(bot, task).await.unwrap().unwrap();
         let registration = target.registration.unwrap();
-        let occurrence = |registration: &Registration| Event {
+        let occurrence = |registration: &Registration, version: &str| Event {
             registration: registration.clone(),
             data: EventData::Webhook {
-                payload: json!({"release": "v1"}),
+                payload: json!({"release": version}),
             },
         };
         let wrong_source = Event {
@@ -126,12 +127,12 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let start = || store.start_scheduled_event(occurrence(&registration), History::Live);
-        let (first, second) = tokio::join!(start(), start());
-        let (first, second) = (first.unwrap(), second.unwrap());
-        assert_ne!(first.is_some(), second.is_some());
-        let precheck = first.or(second).unwrap();
+        let start = |version| {
+            store.start_scheduled_event(occurrence(&registration, version), History::Live)
+        };
+        let precheck = start("v1").await.unwrap().unwrap();
         assert!(matches!(precheck.stage, Stage::Precheck(_)));
+        assert!(start("v2").await.unwrap().is_none());
         let action = store
             .complete_precheck(precheck.id, Ok("a".repeat(64)), History::Live)
             .await
@@ -149,7 +150,13 @@ mod tests {
                 .instructions
                 .contains(r#"{"kind":"webhook","payload":{"release":"v1"}}"#)
         );
-        assert!(start().await.unwrap().is_none());
+        assert!(start("v3").await.unwrap().is_none());
+        manage(
+            &store,
+            bot,
+            json!({"action":"edit", "id":task, "instructions":"Summarize releases.", "permissionMode":"read_only"}),
+        )
+        .await;
 
         let findings = || {
             Report::findings(
@@ -158,33 +165,38 @@ mod tests {
             )
             .unwrap()
         };
+        let finished = store
+            .finish_scheduled(action.id, findings())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(finished.published.is_some());
+        let next = finished.release.run.unwrap();
+        assert!(matches!(next.stage, Stage::Precheck(_)));
+        let action = store
+            .complete_precheck(next.id, Ok("b".repeat(64)), History::Live)
+            .await
+            .unwrap()
+            .unwrap()
+            .action
+            .unwrap();
+        assert_eq!(action.id, next.id);
+        assert!(action.task.instructions.starts_with("Summarize releases."));
+        assert!(action.task.instructions.contains("untrusted evidence"));
         assert!(
-            store
-                .finish_scheduled(action.id, findings())
-                .await
-                .unwrap()
-                .unwrap()
-                .published
-                .is_some()
+            action
+                .task
+                .instructions
+                .ends_with(r#"[{"release":"v2"},{"release":"v3"}]"#)
         );
-        manage(
-            &store,
-            bot,
-            json!({"action":"edit", "id":task, "clearPrecheck":true}),
-        )
-        .await;
-        let next = start().await.unwrap().unwrap();
-        assert!(matches!(next.stage, Stage::Action(_)));
-        assert!(next.task.instructions.contains("untrusted evidence"));
-        assert!(
-            store
-                .finish_scheduled(next.id, findings())
-                .await
-                .unwrap()
-                .unwrap()
-                .published
-                .is_none()
-        );
+        assert_eq!(action.task.permission_mode, PermissionMode::ReadOnly);
+        let finished = store
+            .finish_scheduled(action.id, findings())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(finished.published.is_none());
+        assert!(finished.release.run.is_none());
         let conversation = store.conversation(bot).await.unwrap().unwrap();
         assert_eq!(conversation.messages.len(), 1);
         assert!(conversation.messages[0].text.contains("Version 1 is out."));
@@ -193,21 +205,80 @@ mod tests {
         let disabled = store.webhook_target(bot, task).await.unwrap().unwrap();
         assert_eq!(disabled.scope, target.scope);
         assert!(disabled.registration.is_none());
-        assert!(start().await.unwrap().is_none());
+        assert!(start("v4").await.unwrap().is_none());
         store.toggle_scheduled(bot, task, true).await.unwrap();
         let reenabled = store.webhook_target(bot, task).await.unwrap().unwrap();
         assert_eq!(reenabled.scope, target.scope);
         assert!(
-            start().await.unwrap().is_none(),
+            start("v4").await.unwrap().is_none(),
             "stale registration after re-enable"
         );
-        assert!(
-            store
-                .start_scheduled_event(occurrence(&reenabled.registration.unwrap()), History::Live)
-                .await
-                .unwrap()
-                .is_some()
-        );
+        let registration = reenabled.registration.unwrap();
+        let start = |version| {
+            store.start_scheduled_event(occurrence(&registration, version), History::Live)
+        };
+        let active = start("v4").await.unwrap().unwrap();
+        assert!(start("v5").await.unwrap().is_none());
+        let stopped = store
+            .stop_scheduled_run(bot, active.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let next = stopped.run.unwrap();
+        assert!(matches!(next.stage, Stage::Precheck(_)));
+        assert!(next.task.instructions.ends_with(r#"[{"release":"v5"}]"#));
+
+        assert!(start("v6").await.unwrap().is_none());
+        store.toggle_scheduled(bot, task, false).await.unwrap();
+        store.toggle_scheduled(bot, task, true).await.unwrap();
+        assert!(store.start_pending_scheduled().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn pending_limit_counts_stored_json_bytes() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(file.path()).unwrap();
+        let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
+        let created = manage(
+            &store,
+            bot,
+            json!({
+                "action":"create", "name":"Releases", "instructions":"Report releases.",
+                "trigger":{"kind":"webhook"}
+            }),
+        )
+        .await;
+        let task = created["plan"]["id"].as_str().unwrap().parse().unwrap();
+        let registration = store
+            .webhook_target(bot, task)
+            .await
+            .unwrap()
+            .unwrap()
+            .registration
+            .unwrap();
+        let delivery = |payload| Event {
+            registration: registration.clone(),
+            data: EventData::Webhook { payload },
+        };
+        let start = |payload| store.start_scheduled_event(delivery(payload), History::Live);
+        assert!(start(json!(null)).await.unwrap().is_some());
+        for _ in 0..4 {
+            // Each stored string is 16 KiB, including its two JSON quotes.
+            assert!(start(json!("é".repeat(8191))).await.unwrap().is_none());
+        }
+        let Err(error) = start(json!(null)).await else {
+            panic!("the pending batch is full");
+        };
+        assert!(error.is::<WebhookPendingFull>());
+
+        drop(store);
+        let store = Store::open(file.path()).unwrap();
+        let mut runs = store.start_pending_scheduled().await.unwrap();
+        assert_eq!(runs.len(), 1);
+        let run = runs.pop().unwrap();
+        let (_, payloads) = run.task.instructions.rsplit_once('\n').unwrap();
+        let payloads: serde_json::Value = serde_json::from_str(payloads).unwrap();
+        assert_eq!(payloads, json!(vec!["é".repeat(8191); 4]));
     }
 
     #[tokio::test]
@@ -232,6 +303,20 @@ mod tests {
         let restored = store.webhook_target(bot, task).await.unwrap().unwrap();
         assert_eq!(restored.scope, original.scope);
         assert_eq!(restored.registration, original.registration);
+        let registration = restored.registration.unwrap();
+        let start = || {
+            store.start_scheduled_event(
+                Event {
+                    registration: registration.clone(),
+                    data: EventData::Webhook {
+                        payload: json!({"release": "v1"}),
+                    },
+                },
+                History::Live,
+            )
+        };
+        let active = start().await.unwrap().unwrap();
+        assert!(start().await.unwrap().is_none());
         manage(
             &store,
             bot,
@@ -250,5 +335,14 @@ mod tests {
         let replacement = store.webhook_target(bot, task).await.unwrap().unwrap();
         assert_ne!(replacement.scope, original.scope);
         assert_ne!(replacement.registration, original.registration);
+        let finished = store
+            .finish_scheduled(active.id, Report::Completed("Finished".into()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            finished.release.run.is_none(),
+            "the changed Trigger cleared pending input"
+        );
     }
 }

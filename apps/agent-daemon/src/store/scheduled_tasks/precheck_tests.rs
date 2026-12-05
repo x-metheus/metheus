@@ -362,6 +362,7 @@ async fn stopping_disabling_or_deleting_precheck_discards_late_observations() {
                     .stop_scheduled_run(fixture.bot, run.id)
                     .await
                     .unwrap()
+                    .is_some()
             ),
             "disable" => assert!(
                 fixture
