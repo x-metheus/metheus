@@ -24,18 +24,6 @@ pub(crate) enum Rejection {
     InvalidSelection(String),
 }
 
-pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS card_responses (
-             message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
-             bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-             request_id BLOB NOT NULL,
-             response TEXT NOT NULL,
-             UNIQUE (bot_id, request_id)
-         );",
-    )
-}
-
 pub(super) fn read_json<T: DeserializeOwned>(
     row: &Row<'_>,
     index: usize,

@@ -22,6 +22,7 @@ Single files live flat at the root of `~/.metheus/`. Subdirectories exist only f
 ~/.metheus/
   config.toml          # optional operator startup settings (defaults apply when absent)
   metheus.sqlite3      # durable daemon state, settings, and API keys (0600 on Unix)
+  backups/             # automatic SQLite snapshots before schema upgrades (on demand)
   settings-token       # persistent operator bearer token & webhook signing key (0600 on Unix)
   instance-id          # stable UUID text identifying this Daemon Home (0600 on Unix)
   daemon.lock          # single-instance startup and initialization lock
@@ -34,6 +35,7 @@ Single files live flat at the root of `~/.metheus/`. Subdirectories exist only f
 | --- | --- |
 | `config.toml` | Optional operator-owned startup settings (`listen_port`, `workspace`, `host_tools_enabled`, `http_request_enabled`, `mcp_read_tools`, `mcp_oauth`). Read once at startup; defaults apply when the file is absent or omits fields. |
 | `metheus.sqlite3` | Durable state for **Bots**, **Conversations**, attachments, work, **Scheduled Tasks**, pairing records, **Provider Configurations**, **MCP Connections**, **Bot Approval Rules**, Web Search, and **Vault Credentials**. The daemon pre-creates the database and sets it and any existing SQLite sidecars to `0600` on Unix. New sidecars inherit the database permissions. |
+| `backups/` | Automatic SQLite snapshots created on demand before schema upgrades. The directory uses `0700` and its regular files use `0600` on Unix. Windows uses the user-profile ACL. |
 | `settings-token` | Persistent operator Bearer token stored as text (`0600` on Unix). The token consists of 32 random bytes encoded as 43 unpadded base64url characters. Readers ignore trailing line endings. The token authorizes operator HTTP routes and derives **Scheduled Task** webhook signing keys. |
 | `instance-id` | Plain-text UUID (`0600` on Unix) generated on first startup so the local desktop client can detect when `~/.metheus` was wiped and recreated. |
 | `daemon.lock` | OS advisory lock file opened read+write and locked with `std::fs::File::try_lock()` for the lifetime of the running daemon. |
@@ -49,9 +51,20 @@ Run the **Agent Daemon** directly. Each startup initializes missing state and va
 2. Open or create `~/.metheus/daemon.lock` with read+write access (required for Windows `LockFileEx`) and acquire a non-blocking exclusive OS lock (`File::try_lock()`). Exit immediately with `daemon_already_running` if another process holds the lock.
 3. Read `config.toml` and apply defaults for missing fields or an absent file (`listen_port = 8765`, `workspace = "workspace"`, `host_tools_enabled = false`, `http_request_enabled = true`). Resolve the configured Workspace and ensure the default `workspace/` directory exists at `0700` on Unix.
 4. Create any missing `settings-token` and `instance-id` atomically using a temporary file, `sync_all`, and rename. Tighten both files to `0600` on Unix and validate them on read. Invalid files fail with `settings_token_invalid` or `instance_id_invalid`.
-5. Prepare `metheus.sqlite3` and its existing sidecars with `0600` permissions on Unix. Bind the loopback HTTP listener, open the database, initialize its schema, then start serving.
+5. On Unix, prepare `metheus.sqlite3` and its existing sidecars with `0600` permissions.
+6. Open the database and check its SQLite `application_id` and `user_version`. Refuse a Metheus schema newer than the daemon supports with `database_schema_too_new`. Reject an unknown marker, an invalid version, or a nonempty unversioned database with `database_schema_unversioned`.
+7. After validation, tighten an existing `backups/` directory to `0700` and its regular files to `0600` on Unix. Initialize an empty database. Take an online snapshot of a supported database at an earlier schema version and apply each pending migration in order.
+8. Bind the loopback HTTP listener. After binding succeeds, recover persisted runtime state on the same database connection and start serving.
 
 Because the kernel releases `File::try_lock()` automatically when a process exits or is killed, crashes leave no stale lock state.
+
+## Schema upgrades and backups
+
+Stop all external SQLite writers before starting a daemon upgrade. `daemon.lock` coordinates **Agent Daemon** processes only.
+
+The daemon creates `backups/` on the first schema upgrade of a versioned database. A fresh database and an already-current database skip automatic snapshots. Each `.bak` file is a standalone database snapshot that includes all committed WAL data at backup time. The filename records the source schema version, a UTC timestamp, and a UUIDv4 suffix. These snapshots contain credentials and cover the database only. Use the full offline procedure to back up or restore `config.toml`, `settings-token`, `instance-id`, and the **Agent Workspace** along with the database. [Offline backup and restore](../../apps/agent-daemon/README.md#offline-backup-and-restore)
+
+A backup failure stops the upgrade with `database_backup_failed` before any migration runs. If a migration fails, startup logs `database_migration_failed` and the path to the preserved snapshot. Earlier successful migration steps stay committed. A retry takes a snapshot of the version it resumes from. The daemon prunes its own snapshots to the three newest after all pending migrations commit successfully. A pruning error is logged as a warning.
 
 ## Security and credentials
 

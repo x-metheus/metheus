@@ -220,29 +220,6 @@ pub(crate) fn valid_field_name(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
 }
 
-pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS vault_credentials (
-            handle TEXT PRIMARY KEY NOT NULL,
-            revision INTEGER NOT NULL,
-            metadata TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            last_used_at TEXT
-        );
-        CREATE TABLE IF NOT EXISTS vault_fields (
-            handle TEXT NOT NULL REFERENCES vault_credentials(handle) ON DELETE CASCADE,
-            name TEXT NOT NULL,
-            label TEXT NOT NULL,
-            secret INTEGER NOT NULL,
-            public_value TEXT,
-            secret_value TEXT,
-            PRIMARY KEY (handle, name),
-            CHECK ((secret = 0 AND secret_value IS NULL) OR (secret = 1 AND public_value IS NULL))
-        );",
-    )
-}
-
 /// Settings-facing operations for the Credential Vault in the daemon database.
 #[derive(Clone)]
 pub(crate) struct VaultStore(Store);

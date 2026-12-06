@@ -22,27 +22,6 @@ pub(crate) struct Planning {
     pub(crate) model: Model,
 }
 
-pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS bot_autonomous_tasks_disabled (
-             bot_id BLOB PRIMARY KEY NOT NULL REFERENCES bots(id) ON DELETE CASCADE
-         );
-         CREATE TABLE IF NOT EXISTS bot_duty_revisions (
-             message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
-             bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-             evidence TEXT NOT NULL,
-             planning_state INTEGER NOT NULL DEFAULT 0 CHECK (planning_state IN (0, 1, 2))
-         );
-         CREATE INDEX IF NOT EXISTS bot_duty_revisions_by_bot
-             ON bot_duty_revisions(bot_id, message_id DESC);
-         CREATE TABLE IF NOT EXISTS bot_autonomous_model_budget (
-             bot_id BLOB PRIMARY KEY NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-             day TEXT NOT NULL,
-             reserved INTEGER NOT NULL CHECK (reserved >= 0)
-         );",
-    )
-}
-
 pub(super) fn save_duties(db: &Connection, bot: Uuid, update: duties::Update) -> Result<()> {
     ensure!(
         update.source.bot == bot,
@@ -174,8 +153,7 @@ mod tests {
 
     #[test]
     fn reservations_share_a_durable_budget_and_reset_on_the_next_utc_day() {
-        let db = Connection::open_in_memory().unwrap();
-        Store::initialize(&db).unwrap();
+        let db = crate::store::schema::open_in_memory().unwrap();
         let bot = Uuid::new_v4();
         db.execute(
             "INSERT INTO bots (id, name) VALUES (?1, 'Release Bot')",

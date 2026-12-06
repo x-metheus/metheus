@@ -33,24 +33,6 @@ pub(crate) struct Completion {
     pub(crate) published: bool,
 }
 
-pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS scheduled_prechecks (
-             task_id BLOB PRIMARY KEY NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
-             revision BLOB NOT NULL,
-             definition TEXT NOT NULL,
-             observed TEXT
-         );
-         CREATE TABLE IF NOT EXISTS scheduled_precheck_runs (
-             id BLOB PRIMARY KEY NOT NULL,
-             bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-             task_id BLOB NOT NULL UNIQUE,
-             input TEXT NOT NULL,
-             stage TEXT NOT NULL CHECK (stage IN ('precheck', 'action'))
-         );",
-    )
-}
-
 pub(super) fn interrupt_detached(tx: &Transaction<'_>) -> Result<()> {
     for row in tx
         .prepare(

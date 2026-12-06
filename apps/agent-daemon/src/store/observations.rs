@@ -57,38 +57,6 @@ fn reflection_sources(
     .then_some(range)
 }
 
-pub(super) fn initialize(connection: &Connection) -> Result<()> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS memory_observations (
-             bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-             after_id INTEGER NOT NULL,
-             through_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-             text TEXT NOT NULL,
-             active INTEGER NOT NULL CHECK(active IN (0, 1)),
-             PRIMARY KEY (bot_id, through_id),
-             CHECK(after_id < through_id)
-         );
-         CREATE TABLE IF NOT EXISTS memory_staged_reflections (
-             bot_id BLOB PRIMARY KEY NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-             through_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-             sources TEXT NOT NULL,
-             text TEXT NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS memory_reports (
-             message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
-             sender TEXT NOT NULL,
-             request TEXT NOT NULL
-         );
-         CREATE VIEW IF NOT EXISTS conversation_messages AS
-         SELECT m.id, m.bot_id, m.role, m.text FROM messages m
-         WHERE NOT EXISTS (SELECT 1 FROM memory_reports r WHERE r.message_id = m.id);
-         CREATE TABLE IF NOT EXISTS memory_superseded_reports (
-             message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE
-         );",
-    )?;
-    Ok(())
-}
-
 fn correction_revision(connection: &Connection, bot: Uuid) -> rusqlite::Result<i64> {
     connection.query_row(
         "SELECT count(*) FROM memory_superseded_reports r

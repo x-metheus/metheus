@@ -3,6 +3,10 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use metheus_daemon_instance::DaemonHomeError;
+
+use crate::store::schema::{BackupOperation, OpenError};
+
 pub(super) fn init(directory: Option<std::io::Result<PathBuf>>) {
     metheus_logging::install_panic_hook();
     let (file, error) = match directory {
@@ -43,13 +47,70 @@ pub(crate) fn agent_wait<T>(operation: &'static str, wait: impl FnOnce() -> T) -
     result
 }
 
+pub(super) fn startup_failure(error: &anyhow::Error) {
+    const MESSAGE: &str = "Agent Daemon startup failed";
+    if let Some(open_error) = error.downcast_ref::<OpenError>() {
+        let error_code = open_error.code();
+        match open_error {
+            OpenError::SchemaTooNew {
+                found_version,
+                supported_version,
+            } => tracing::error!(error_code, found_version, supported_version, "{MESSAGE}"),
+            OpenError::SchemaUnversioned {
+                application_id,
+                found_version,
+            } => tracing::error!(error_code, application_id, found_version, "{MESSAGE}"),
+            OpenError::MigrationFailed {
+                from,
+                to,
+                backup_path,
+                cause,
+            } => {
+                let (sqlite_code, io_kind) = cause_codes(cause);
+                tracing::error!(
+                    error_code,
+                    from,
+                    to,
+                    backup_path = backup_path
+                        .as_ref()
+                        .map(|path| tracing::field::display(path.display())),
+                    ?sqlite_code,
+                    ?io_kind,
+                    "{MESSAGE}"
+                );
+            }
+            OpenError::BackupFailed(cause) | OpenError::BackupPermissionsFailed(cause) => {
+                let operation = cause
+                    .downcast_ref::<BackupOperation>()
+                    .map(|operation| operation.0);
+                let (sqlite_code, io_kind) = cause_codes(cause);
+                tracing::error!(error_code, operation, ?sqlite_code, ?io_kind, "{MESSAGE}");
+            }
+            OpenError::OpenFailed(_) => failure(error_code, MESSAGE, error),
+        }
+        return;
+    }
+    let error_code = error
+        .downcast_ref::<DaemonHomeError>()
+        .map(DaemonHomeError::code)
+        .or_else(|| error.downcast_ref::<&str>().copied())
+        .unwrap_or("startup_failed");
+    failure(error_code, MESSAGE, error);
+}
+
 pub(crate) fn failure(error_code: &str, message: &str, error: &anyhow::Error) {
+    let (sqlite_code, io_kind) = cause_codes(error);
+    tracing::error!(error_code, ?sqlite_code, ?io_kind, "{message}");
+}
+
+fn cause_codes(error: &anyhow::Error) -> (Option<rusqlite::ErrorCode>, Option<std::io::ErrorKind>) {
     let sqlite_code = error
-        .downcast_ref::<rusqlite::Error>()
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<rusqlite::Error>())
         .and_then(rusqlite::Error::sqlite_error_code);
     let io_kind = error
         .chain()
         .find_map(|cause| cause.downcast_ref::<std::io::Error>())
         .map(std::io::Error::kind);
-    tracing::error!(error_code, ?sqlite_code, ?io_kind, "{message}");
+    (sqlite_code, io_kind)
 }

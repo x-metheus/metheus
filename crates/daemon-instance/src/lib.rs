@@ -10,7 +10,10 @@ use zeroize::Zeroizing;
 
 mod home;
 
-pub use home::{DaemonHome, DaemonHomeError, LockedDaemonHome};
+pub use home::{
+    DaemonHome, DaemonHomeError, LockedDaemonHome, prepare_database_backups,
+    tighten_database_backup_permissions,
+};
 
 const WORKSPACE: &str = "workspace";
 

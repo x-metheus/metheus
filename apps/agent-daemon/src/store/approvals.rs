@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use anyhow::{Context, Result};
 use rig_ecs::model::Connection as Model;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -34,26 +34,6 @@ pub(super) fn stale_reason(
     } else {
         Ok(None)
     }
-}
-
-pub(super) fn initialize(db: &Connection) -> Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS bot_approval_settings (
-            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-            revision INTEGER NOT NULL,
-            settings TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS pending_bot_approvals (
-            id BLOB PRIMARY KEY NOT NULL,
-            bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-            event TEXT NOT NULL
-        );",
-    )?;
-    expire_pending(
-        db,
-        "The Agent Daemon restarted. Request this operation again.",
-    )?;
-    Ok(())
 }
 
 fn settings(db: &Connection) -> Result<(i64, Settings)> {
@@ -90,12 +70,15 @@ fn pending(db: &Connection, id: Uuid) -> Result<Option<Event>> {
         .transpose()
 }
 
-fn expire_pending(db: &Connection, reason: &str) -> Result<()> {
-    let mut statement = db.prepare("DELETE FROM pending_bot_approvals RETURNING event")?;
+pub(super) fn expire_on_restart(tx: &Transaction<'_>) -> Result<()> {
+    let mut statement = tx.prepare("DELETE FROM pending_bot_approvals RETURNING event")?;
     for data in statement.query_map([], |row| row.get::<_, String>(0))? {
         let mut event: Event = serde_json::from_str(&data?)?;
-        mark_stale(&mut event, reason);
-        record(db, &event)?;
+        mark_stale(
+            &mut event,
+            "The Agent Daemon restarted. Request this operation again.",
+        );
+        record(tx, &event)?;
     }
     Ok(())
 }

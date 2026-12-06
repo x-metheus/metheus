@@ -17,19 +17,6 @@ use crate::mcp::{
 const COLUMNS: &str =
     "id, revision, connection_revision, configuration, metadata, credential IS NOT NULL";
 
-pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS mcp_connections (
-            id BLOB PRIMARY KEY NOT NULL,
-            revision INTEGER NOT NULL,
-            connection_revision INTEGER NOT NULL,
-            configuration TEXT NOT NULL,
-            metadata TEXT NOT NULL,
-            credential TEXT
-        );",
-    )
-}
-
 fn row(raw: &rusqlite::Row<'_>) -> rusqlite::Result<(Vec<u8>, i64, i64, String, String, bool)> {
     Ok((
         raw.get(0)?,

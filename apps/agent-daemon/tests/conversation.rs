@@ -1406,46 +1406,6 @@ async fn replay_without_fragments(stream: &mut ReplyStream, through: i64) -> Vec
 }
 
 #[tokio::test]
-async fn startup_removes_legacy_deltas_from_conversation_replay() {
-    let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("legacy/.metheus/metheus.sqlite3");
-    let client = http_client();
-    let daemon = Daemon::start(&db, &provider).await;
-    let bot = daemon.create(&client).await;
-    let id = bot_id(&bot);
-    daemon.stop().await;
-
-    // Recreate the pre-fragment-migration event log while the daemon is stopped.
-    {
-        let legacy = rusqlite::Connection::open(&db).unwrap();
-        legacy.pragma_update(None, "user_version", 0).unwrap();
-        let bot = uuid::Uuid::parse_str(id).unwrap();
-        legacy
-            .execute(
-                "INSERT INTO conversation_events (bot_id, name, data) VALUES (?1, 'delta', ?2)",
-                rusqlite::params![
-                    bot.as_bytes().as_slice(),
-                    json!({"text": "Legacy fragment"}).to_string()
-                ],
-            )
-            .unwrap();
-    }
-
-    let daemon = Daemon::start(&db, &provider).await;
-    assert_eq!(daemon.snapshot(&client, id).await["cursor"], "0");
-    let mut reply = ReplyStream::new(daemon.send(&client, id, "Say hello.").await);
-    chat_reply(provider.next().await, &mut reply, "Hello.").await;
-    let snapshot = daemon.snapshot(&client, id).await;
-    let cursor = snapshot["cursor"].as_str().unwrap().parse().unwrap();
-    let mut replay = daemon.events(&client, id, 0).await;
-    let replies = replay_without_fragments(&mut replay, cursor).await;
-    assert_eq!(replies.len(), 1);
-    assert_eq!(replies[0]["text"], "Hello.");
-    daemon.stop().await;
-}
-
-#[tokio::test]
 async fn repeating_a_message_request_id_admits_one_message_and_one_work_record() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
@@ -1594,14 +1554,6 @@ fn settings_command(db: &Path, provider: &Provider) -> Command {
     let mut command = Daemon::command(db, provider);
     command.env("RUST_LOG", "trace");
     command
-}
-
-fn legacy_conversation_database(db: &Path) -> rusqlite::Connection {
-    let legacy = rusqlite::Connection::open(db).unwrap();
-    legacy
-        .execute_batch("DROP TABLE tool_retry_inputs; DROP TABLE conversation_timeline;")
-        .unwrap();
-    legacy
 }
 
 async fn settings_json(response: Response, status: StatusCode) -> Value {
@@ -1855,24 +1807,17 @@ async fn settings_select_rotate_switch_and_restore_provider_credentials() {
 async fn settings_preserve_existing_conversations_and_roll_back_storage_failure() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("legacy/.metheus/metheus.sqlite3");
-    Daemon::launch(settings_command(&db, &provider))
-        .await
-        .stop()
-        .await;
-    let bot = uuid::Uuid::new_v4();
-    let id = bot.to_string();
-    {
-        let legacy = legacy_conversation_database(&db);
-        legacy
-            .execute(
-                "INSERT INTO bots (id, name) VALUES (?1, 'Legacy Bot')",
-                [bot.as_bytes().as_slice()],
-            )
-            .unwrap();
-        legacy.execute("INSERT INTO messages VALUES (1, ?1, 0, 'Remember saffron.'), (2, ?1, 1, 'Saffron remembered.')", [bot.as_bytes().as_slice()]).unwrap();
-    }
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
     let client = http_client();
+    let daemon = Daemon::start(&db, &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "Remember saffron.").await);
+    chat_reply(provider.next().await, &mut reply, "Saffron remembered.").await;
+    daemon.stop().await;
+
     let daemon = Daemon::launch(settings_command(&db, &provider)).await;
     let saved = put_settings(
         &client,
@@ -1881,7 +1826,7 @@ async fn settings_preserve_existing_conversations_and_roll_back_storage_failure(
         StatusCode::OK,
     )
     .await;
-    let conversation = daemon.read(&client, &id).await;
+    let conversation = daemon.read(&client, id).await;
     assert_eq!(
         transcript(&conversation),
         [
@@ -1901,7 +1846,7 @@ async fn settings_preserve_existing_conversations_and_roll_back_storage_failure(
             .unwrap();
     }
     let daemon = Daemon::launch(settings_command(&db, &provider)).await;
-    assert_eq!(daemon.read(&client, &id).await, conversation);
+    assert_eq!(daemon.read(&client, id).await, conversation);
     let failed = put_settings(
         &client,
         &daemon,
@@ -1926,7 +1871,7 @@ async fn settings_preserve_existing_conversations_and_roll_back_storage_failure(
 
     let daemon = Daemon::launch(settings_command(&db, &provider)).await;
     assert_eq!(settings(&client, &daemon).await, saved);
-    let mut stream = ReplyStream::new(daemon.send(&client, &id, "Which spice?").await);
+    let mut stream = ReplyStream::new(daemon.send(&client, id, "Which spice?").await);
     let call = provider.next().await;
     call.assert_request(CHAT_PATH, MODEL, OPENAI_KEY);
     call.assert_messages(&[

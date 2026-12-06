@@ -10,11 +10,15 @@ mod notifications;
 mod observations;
 mod recall_index;
 pub(crate) mod scheduled_tasks;
+pub(crate) mod schema;
 mod timeline;
 mod tools;
 pub(crate) mod vault;
 pub(crate) mod web_search;
 pub(crate) mod work;
+
+#[cfg(test)]
+mod startup_tests;
 
 pub(crate) use card_responses::{Rejection as CardRejection, Submission as CardSubmission};
 pub(crate) use devices::Device;
@@ -28,14 +32,13 @@ pub(crate) use tools::{
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use rig_core::providers::openai::OpenAI;
 use rig_ecs::model::Connection as RigConnection;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -257,100 +260,27 @@ pub(crate) struct Store(
 );
 
 impl Store {
-    pub(crate) fn initialize(connection: &Connection) -> Result<()> {
-        connection
-            .execute_batch(
-                "PRAGMA foreign_keys = ON;
-                 PRAGMA synchronous = FULL;
-                 BEGIN IMMEDIATE;
-                 CREATE TABLE IF NOT EXISTS bots (
-                     id BLOB PRIMARY KEY NOT NULL,
-                     name TEXT NOT NULL,
-                     duties TEXT
-                 );
-                 CREATE TABLE IF NOT EXISTS messages (
-                     id INTEGER PRIMARY KEY,
-                     bot_id BLOB NOT NULL REFERENCES bots(id),
-                     role INTEGER NOT NULL CHECK (role IN (0, 1)),
-                     text TEXT NOT NULL
-                 );
-                 CREATE INDEX IF NOT EXISTS messages_by_bot ON messages(bot_id, id);
-                 CREATE TABLE IF NOT EXISTS message_requests (
-                     message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
-                     bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-                     request_id BLOB NOT NULL,
-                     UNIQUE (bot_id, request_id)
-                 );
-                 CREATE TABLE IF NOT EXISTS message_cards (
-                     message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
-                     cards TEXT NOT NULL
-                 );
-                 CREATE TABLE IF NOT EXISTS recall_vectors (
-                     message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
-                     revision TEXT NOT NULL,
-                     embedding BLOB NOT NULL
-                 );
-                 CREATE TABLE IF NOT EXISTS message_order (
-                     one INTEGER PRIMARY KEY CHECK (one = 1),
-                     high_water INTEGER NOT NULL
-                 );
-                 INSERT OR IGNORE INTO message_order (one, high_water) VALUES (1, 0);
-                 CREATE TRIGGER IF NOT EXISTS advance_message_order AFTER INSERT ON messages
-                 BEGIN
-                     UPDATE message_order SET high_water = max(high_water, NEW.id) WHERE one = 1;
-                 END;
-                 CREATE TABLE IF NOT EXISTS attachments (
-                     id BLOB PRIMARY KEY NOT NULL,
-                     name TEXT NOT NULL,
-                     media_type TEXT NOT NULL,
-                     content BLOB
-                 );
-                 CREATE TABLE IF NOT EXISTS message_attachments (
-                     message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-                     position INTEGER NOT NULL,
-                     attachment_id BLOB NOT NULL REFERENCES attachments(id),
-                     PRIMARY KEY (message_id, position)
-                 );
-                 CREATE INDEX IF NOT EXISTS message_attachments_by_attachment
-                     ON message_attachments(attachment_id);
-                 CREATE TABLE IF NOT EXISTS provider_credentials (
-                     provider TEXT PRIMARY KEY NOT NULL CHECK (provider IN ('openai', 'anthropic')),
-                     api_key TEXT NOT NULL
-                 );
-                 CREATE TABLE IF NOT EXISTS model_settings (
-                     id INTEGER PRIMARY KEY CHECK (id = 1),
-                     provider TEXT NOT NULL REFERENCES provider_credentials(provider),
-                     model TEXT NOT NULL
-                 );",
-            )
-            .context("initialize SQLite database schema")?;
-        autonomous_tasks::initialize(connection).context("initialize autonomous task settings")?;
-        deletion::initialize(connection).context("initialize Conversation deletion")?;
-        events::initialize(connection).context("initialize Conversation event storage")?;
-        events::remove_legacy_deltas(connection).context("remove legacy Conversation deltas")?;
-        work::initialize(connection).context("initialize Conversation work storage")?;
-        card_responses::initialize(connection).context("initialize Card Response storage")?;
-        observations::initialize(connection).context("initialize Observational Memory")?;
-        timeline::initialize(connection).context("initialize Conversation Timeline")?;
-        approvals::initialize(connection).context("recover Bot approval requests")?;
-        credential_requests::initialize(connection).context("recover Credential Requests")?;
-        devices::initialize(connection).context("initialize device pairing storage")?;
-        tools::initialize(connection).context("recover Conversation tool progress")?;
-        providers::initialize(connection).context("initialize provider configurations")?;
-        vault::initialize(connection).context("initialize Credential Vault")?;
-        web_search::initialize(connection).context("initialize Web Search settings")?;
-        mcp::initialize(connection).context("initialize Custom MCP settings")?;
-        scheduled_tasks::initialize(connection).context("initialize Scheduled Tasks")?;
-        connection
-            .execute_batch("COMMIT")
-            .context("commit SQLite schema")?;
-        Ok(())
+    fn recover_pending_requests_and_tools(connection: &mut Connection) -> Result<()> {
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .context("begin startup recovery")?;
+        approvals::expire_on_restart(&tx).context("recover Bot approval requests")?;
+        credential_requests::expire_on_restart(&tx).context("recover Credential Requests")?;
+        tools::recover_interrupted(&tx).context("recover Conversation tool progress")?;
+        tx.commit().context("commit startup recovery")
     }
 
-    pub(crate) fn open(path: &Path) -> Result<Self> {
-        let mut connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .context("open SQLite database")?;
-        Self::initialize(&connection)?;
+    #[cfg(test)]
+    pub(crate) fn open(path: &std::path::Path) -> Result<Self, schema::OpenError> {
+        Self::recover_on_startup(schema::open(path)?).map_err(schema::OpenError::OpenFailed)
+    }
+
+    /// Recovers persisted runtime state from a schema-checked connection.
+    ///
+    /// # Errors
+    /// Returns an error if recovery or loading the Store's runtime state fails.
+    pub(crate) fn recover_on_startup(mut connection: Connection) -> Result<Self> {
+        Self::recover_pending_requests_and_tools(&mut connection)?;
         let settings = Settings::load(&connection)?;
         work::restart(&mut connection, settings.connection().is_some())
             .context("recover Conversation work")?;

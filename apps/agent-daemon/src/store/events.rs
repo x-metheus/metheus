@@ -41,7 +41,6 @@ pub(crate) struct TurnEvent<T> {
 
 // A slow subscriber can miss fragments while the durable reply remains available.
 const FRAGMENT_BUFFER: usize = 128;
-const DELTA_REMOVAL_VERSION: i64 = 1;
 
 pub(super) struct LiveReplies {
     bots: Mutex<HashMap<Uuid, BotReplies>>,
@@ -102,30 +101,6 @@ impl LiveReplies {
             .expect("live replies lock poisoned")
             .remove(&bot);
     }
-}
-
-pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS conversation_events (
-             id INTEGER PRIMARY KEY AUTOINCREMENT,
-             bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-             name TEXT NOT NULL,
-             data TEXT NOT NULL
-         );
-         CREATE INDEX IF NOT EXISTS conversation_events_by_bot ON conversation_events(bot_id, id);
-         CREATE INDEX IF NOT EXISTS conversation_live_events ON conversation_events(id)
-             WHERE name IN ('device_notification', 'credential_request');
-         DROP INDEX IF EXISTS conversation_device_notifications;",
-    )
-}
-
-pub(super) fn remove_legacy_deltas(db: &Connection) -> rusqlite::Result<()> {
-    let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version < DELTA_REMOVAL_VERSION {
-        db.execute("DELETE FROM conversation_events WHERE name = 'delta'", [])?;
-        db.pragma_update(None, "user_version", DELTA_REMOVAL_VERSION)?;
-    }
-    Ok(())
 }
 
 fn bot_exists(db: &Connection, bot: Uuid) -> rusqlite::Result<bool> {

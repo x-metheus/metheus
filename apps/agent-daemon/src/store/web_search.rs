@@ -194,19 +194,6 @@ impl Configuration {
     }
 }
 
-pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS web_search_settings (
-            slot INTEGER PRIMARY KEY CHECK (slot = 1),
-            default_provider TEXT NOT NULL,
-            brave_api_key TEXT,
-            tavily_api_key TEXT,
-            CHECK ((default_provider = 'brave' AND brave_api_key IS NOT NULL) OR
-                   (default_provider = 'tavily' AND tavily_api_key IS NOT NULL))
-        );",
-    )
-}
-
 impl Store {
     /// Reads the latest effective credentials for a tool invocation.
     pub(crate) async fn web_search_configuration(&self) -> Result<Configuration> {

@@ -1,0 +1,688 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use rusqlite::Connection;
+use tempfile::NamedTempFile;
+
+use super::{
+    BUSY_TIMEOUT, METHEUS_APP_ID, MIGRATIONS, Migration, OpenError, backup, initialize, open,
+};
+
+const ADD_SETTINGS: Migration = Migration {
+    apply: |tx| {
+        tx.execute_batch(
+            "CREATE TABLE migration_settings (
+                bot_id BLOB PRIMARY KEY NOT NULL REFERENCES bots(id),
+                value TEXT NOT NULL
+            );
+            INSERT INTO migration_settings SELECT id, name FROM bots;
+            CREATE TABLE migration_history (
+                bot_id BLOB NOT NULL REFERENCES migration_settings(bot_id) ON DELETE CASCADE,
+                event TEXT NOT NULL
+            );
+            INSERT INTO migration_history SELECT bot_id, 'created' FROM migration_settings;",
+        )?;
+        Ok(())
+    },
+    disable_foreign_keys: false,
+};
+
+const ENCODE_SETTINGS: Migration = Migration {
+    apply: |tx| {
+        let mut statement = tx.prepare("SELECT bot_id, value FROM migration_settings")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (bot_id, value) = row?;
+            tx.execute(
+                "UPDATE migration_settings SET value = ?1 WHERE bot_id = ?2",
+                (serde_json::to_string(&value)?, bot_id),
+            )?;
+        }
+        Ok(())
+    },
+    disable_foreign_keys: false,
+};
+
+const REBUILD_SETTINGS: Migration = Migration {
+    apply: |tx| {
+        tx.execute_batch(
+            "CREATE TABLE migration_settings_new (
+                bot_id BLOB PRIMARY KEY NOT NULL REFERENCES bots(id),
+                value TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
+            );
+            INSERT INTO migration_settings_new (bot_id, value) SELECT bot_id, value FROM migration_settings;
+            DROP TABLE migration_settings;
+            ALTER TABLE migration_settings_new RENAME TO migration_settings;",
+        )?;
+        Ok(())
+    },
+    disable_foreign_keys: true,
+};
+
+fn schema(db: &Connection) -> Vec<(String, String, Option<String>)> {
+    let mut statement = db
+        .prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY type, name")
+        .unwrap();
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+fn pragma<T: rusqlite::types::FromSql>(db: &Connection, name: &str) -> T {
+    db.pragma_query_value(None, name, |row| row.get(0)).unwrap()
+}
+
+#[test]
+fn fresh_and_wal_upgrade_share_a_lossless_migration_sequence() {
+    let directory = tempfile::tempdir().unwrap();
+    let existing = directory.path().join("metheus.sqlite3");
+    fs::File::create(&existing).unwrap();
+    let v1 = open(&existing).unwrap();
+    let backups = directory.path().join("backups");
+    assert!(!backups.exists());
+    v1.execute("INSERT INTO bots (id, name) VALUES (x'01', 'Bot')", [])
+        .unwrap();
+    v1.pragma_update(None, "journal_mode", "WAL").unwrap();
+    v1.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    v1.execute("INSERT INTO bots (id, name) VALUES (x'02', 'WAL Bot')", [])
+        .unwrap();
+    assert!(
+        fs::metadata(directory.path().join("metheus.sqlite3-wal"))
+            .unwrap()
+            .len()
+            > 32
+    );
+
+    let migrations = [
+        MIGRATIONS[0],
+        ADD_SETTINGS,
+        ENCODE_SETTINGS,
+        REBUILD_SETTINGS,
+    ];
+    let mut upgraded = Connection::open(&existing).unwrap();
+    initialize(&mut upgraded, Some(&existing), &migrations).unwrap();
+    let [backup] = backup_paths(&backups).try_into().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        assert_eq!(
+            fs::metadata(&backups).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_TEMPORARY;
+
+        assert_eq!(
+            fs::metadata(&backup).unwrap().file_attributes() & FILE_ATTRIBUTE_TEMPORARY,
+            0,
+            "a published backup must have normal file attributes"
+        );
+    }
+    let clean = tempfile::tempdir().unwrap();
+    let standalone = clean.path().join(backup.file_name().unwrap());
+    fs::copy(&backup, &standalone).unwrap();
+    let snapshot =
+        Connection::open_with_flags(standalone, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    assert_eq!(pragma::<i32>(&snapshot, "user_version"), 1);
+    assert_eq!(pragma::<i32>(&snapshot, "application_id"), METHEUS_APP_ID);
+    assert!(
+        !schema(&snapshot)
+            .iter()
+            .any(|(_, name, _)| name == "migration_settings")
+    );
+    let rows: Vec<(Vec<u8>, String)> = snapshot
+        .prepare("SELECT id, name FROM bots ORDER BY id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(rows, [(vec![1], "Bot".into()), (vec![2], "WAL Bot".into())]);
+    assert_eq!(pragma::<i32>(&upgraded, "user_version"), 4);
+    assert_eq!(pragma::<i32>(&upgraded, "application_id"), METHEUS_APP_ID);
+    assert_eq!(pragma::<String>(&upgraded, "journal_mode"), "wal");
+    assert_eq!(pragma::<i32>(&upgraded, "foreign_keys"), 1);
+    assert_eq!(
+        pragma::<u64>(&upgraded, "busy_timeout"),
+        BUSY_TIMEOUT.as_millis() as u64
+    );
+    assert!(
+        !upgraded
+            .prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .exists([])
+            .unwrap()
+    );
+    let settings: (String, String, i32, String) = upgraded
+        .query_row(
+            "SELECT bots.name, settings.value, settings.enabled, history.event FROM bots
+             JOIN migration_settings AS settings ON settings.bot_id = bots.id
+             JOIN migration_history AS history ON history.bot_id = settings.bot_id
+             WHERE bots.id = x'01'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .expect("rebuilding settings must preserve dependent history");
+    assert_eq!(
+        settings,
+        ("Bot".into(), r#""Bot""#.into(), 1, "created".into())
+    );
+
+    let empty = NamedTempFile::new().unwrap();
+    let mut fresh = Connection::open(empty.path()).unwrap();
+    initialize(&mut fresh, Some(empty.path()), &migrations).unwrap();
+    assert_eq!(pragma::<i32>(&fresh, "user_version"), 4);
+    assert_eq!(pragma::<i32>(&fresh, "application_id"), METHEUS_APP_ID);
+    assert_eq!(pragma::<String>(&fresh, "journal_mode"), "delete");
+    assert_eq!(schema(&fresh), schema(&upgraded));
+}
+
+fn backup_paths(directory: &Path) -> Vec<PathBuf> {
+    fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "bak"))
+        .collect()
+}
+
+fn capture_logs(run: impl FnOnce()) -> String {
+    let output = NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(output.reopen().unwrap())
+        .finish();
+    tracing::subscriber::with_default(subscriber, run);
+    fs::read_to_string(output.path()).unwrap()
+}
+
+fn assert_logged_backup(error: OpenError, path: &Path) {
+    let diagnostics = error.to_string();
+    assert!(
+        diagnostics.contains(&path.display().to_string()),
+        "{diagnostics}"
+    );
+    let logs = capture_logs(|| {
+        // Exercise the same logging path as a failure coming out of daemon startup.
+        crate::logging::startup_failure(&anyhow::Error::new(error));
+    });
+    assert!(
+        logs.contains("error_code=\"database_migration_failed\""),
+        "{logs}"
+    );
+    assert!(logs.contains("from=2 to=3"), "{logs}");
+    assert!(
+        logs.contains("sqlite_code=Some(ConstraintViolation)"),
+        "{logs}"
+    );
+    assert!(!logs.contains("NOT NULL constraint failed"), "{logs}");
+    assert!(!logs.contains("INSERT INTO"), "{logs}");
+    assert!(
+        logs.contains(&format!("backup_path={}", path.display())),
+        "{logs}"
+    );
+}
+
+#[test]
+fn migration_startup_logging_reports_io_kind_without_raw_error_text() {
+    let error = OpenError::MigrationFailed {
+        from: 1,
+        to: 2,
+        backup_path: None,
+        cause: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "private error detail")
+            .into(),
+    };
+    let logs = capture_logs(|| crate::logging::startup_failure(&anyhow::Error::new(error)));
+    assert!(logs.contains("from=1 to=2"), "{logs}");
+    assert!(logs.contains("io_kind=Some(PermissionDenied)"), "{logs}");
+    assert!(!logs.contains("private error detail"), "{logs}");
+}
+
+fn migration_failure(error: OpenError, versions: (i32, i32)) -> anyhow::Error {
+    assert_eq!(error.code(), "database_migration_failed");
+    let OpenError::MigrationFailed {
+        from, to, cause, ..
+    } = error
+    else {
+        panic!("expected a migration failure, got {error:?}");
+    };
+    assert_eq!((from, to), versions);
+    cause
+}
+
+fn failed_rebuild(migration: Migration) -> anyhow::Error {
+    let directory = tempfile::tempdir().unwrap();
+    let file = NamedTempFile::new_in(directory.path()).unwrap();
+    let mut db = open(file.path()).unwrap();
+    db.execute("INSERT INTO bots (id, name) VALUES (x'01', 'Bot')", [])
+        .unwrap();
+    let before = schema(&db);
+    let err = initialize(&mut db, Some(file.path()), &[MIGRATIONS[0], migration]).unwrap_err();
+    let cause = migration_failure(err, (1, 2));
+    assert!(db.is_autocommit());
+    assert_eq!(pragma::<i32>(&db, "foreign_keys"), 1);
+    drop(db);
+
+    let reopened = open(file.path()).unwrap();
+    assert_eq!(pragma::<i32>(&reopened, "user_version"), 1);
+    assert_eq!(pragma::<i32>(&reopened, "application_id"), METHEUS_APP_ID);
+    assert_eq!(schema(&reopened), before);
+    let name: String = reopened
+        .query_row("SELECT name FROM bots", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(name, "Bot");
+    cause
+}
+
+#[test]
+fn foreign_key_violation_rolls_back_and_restores_enforcement() {
+    let cause = failed_rebuild(Migration {
+        apply: |tx| {
+            tx.execute_batch(
+                "UPDATE bots SET name = 'changed';
+                CREATE TABLE migration_child (bot_id BLOB REFERENCES bots(id));
+                INSERT INTO migration_child VALUES (x'02');",
+            )?;
+            Ok(())
+        },
+        disable_foreign_keys: true,
+    });
+    assert!(
+        cause.downcast_ref::<rusqlite::Error>().is_none(),
+        "{cause:#}"
+    );
+}
+
+#[test]
+fn foreign_key_check_query_error_rolls_back_and_restores_enforcement() {
+    let cause = failed_rebuild(Migration {
+        apply: |tx| {
+            tx.execute_batch(
+                "UPDATE bots SET name = 'changed';
+                CREATE TABLE migration_child (bot_name TEXT REFERENCES bots(name));
+                INSERT INTO migration_child VALUES ('changed');",
+            )?;
+            Ok(())
+        },
+        disable_foreign_keys: true,
+    });
+    let sqlite_error = cause
+        .downcast_ref::<rusqlite::Error>()
+        .expect("SQLite must reject the check query");
+    assert!(
+        sqlite_error.to_string().contains("foreign key mismatch"),
+        "{sqlite_error}"
+    );
+}
+
+#[test]
+fn failed_upgrade_keeps_the_previous_commit_and_retries_from_that_version() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = NamedTempFile::new_in(directory.path()).unwrap();
+    let mut db = open(file.path()).unwrap();
+    db.pragma_update(None, "journal_mode", "WAL").unwrap();
+    db.execute("INSERT INTO bots (id, name) VALUES (x'01', 'Bot')", [])
+        .unwrap();
+    let backups = directory.path().join("backups");
+    fs::create_dir(&backups).unwrap();
+    for second in ["00", "01"] {
+        let filename = format!(
+            "metheus.sqlite3.v1-20000101T0000{second}.000000000Z-00000000000040008000000000000000.bak"
+        );
+        fs::write(backups.join(filename), b"older snapshot").unwrap();
+    }
+    let failing_step = Migration {
+        apply: |tx| {
+            tx.execute_batch(
+                "UPDATE migration_settings SET value = 'discard';
+                CREATE TABLE migration_uncommitted (id INTEGER);
+                INSERT INTO migration_history (bot_id, event) VALUES (x'01', NULL);",
+            )?;
+            Ok(())
+        },
+        disable_foreign_keys: true,
+    };
+    let err = initialize(
+        &mut db,
+        Some(file.path()),
+        &[MIGRATIONS[0], ADD_SETTINGS, failing_step],
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), "database_migration_failed");
+    let v1_backup = backup_paths(&backups).into_iter().max().unwrap();
+    assert_logged_backup(err, &v1_backup);
+    assert_eq!(
+        pragma::<i32>(&Connection::open(&v1_backup).unwrap(), "user_version"),
+        1
+    );
+    assert_eq!(pragma::<i32>(&db, "foreign_keys"), 1);
+    drop(db);
+
+    let mut reopened = Connection::open(file.path()).unwrap();
+    assert_eq!(pragma::<i32>(&reopened, "user_version"), 2);
+    assert_eq!(pragma::<i32>(&reopened, "application_id"), METHEUS_APP_ID);
+    assert_eq!(pragma::<String>(&reopened, "journal_mode"), "wal");
+    assert!(
+        !schema(&reopened)
+            .iter()
+            .any(|(_, name, _)| name == "migration_uncommitted")
+    );
+    let settings = |db: &Connection| {
+        db.query_row("SELECT value FROM migration_settings", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(settings(&reopened), "Bot");
+
+    let err = initialize(
+        &mut reopened,
+        Some(file.path()),
+        &[MIGRATIONS[0], ADD_SETTINGS, failing_step],
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), "database_migration_failed");
+    let preserved = backup_paths(&backups);
+    assert_eq!(preserved.len(), 4);
+    assert!(preserved.contains(&v1_backup));
+    let v2_backup = preserved.iter().max().unwrap();
+    assert_logged_backup(err, v2_backup);
+    let snapshot = Connection::open(v2_backup).unwrap();
+    assert_eq!(pragma::<i32>(&snapshot, "user_version"), 2);
+    assert_eq!(settings(&snapshot), "Bot");
+    drop(snapshot);
+
+    initialize(
+        &mut reopened,
+        Some(file.path()),
+        &[MIGRATIONS[0], ADD_SETTINGS, ENCODE_SETTINGS],
+    )
+    .unwrap();
+    assert_eq!(pragma::<i32>(&reopened, "user_version"), 3);
+    assert_eq!(settings(&reopened), r#""Bot""#);
+}
+
+#[test]
+fn blocked_backup_destination_leaves_the_database_unchanged() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = NamedTempFile::new_in(directory.path()).unwrap();
+    let mut db = open(file.path()).unwrap();
+    db.execute("INSERT INTO bots (id, name) VALUES (x'01', 'Bot')", [])
+        .unwrap();
+    let original = fs::read(file.path()).unwrap();
+    let backup_destination = directory.path().join("backups");
+    fs::write(&backup_destination, b"operator file").unwrap();
+
+    let error = initialize(&mut db, Some(file.path()), &[MIGRATIONS[0], ADD_SETTINGS]).unwrap_err();
+    assert_eq!(error.code(), "database_backup_failed");
+    let logs = capture_logs(|| crate::logging::startup_failure(&anyhow::Error::new(error)));
+    assert!(
+        logs.contains("operation=\"prepare backup directory\""),
+        "{logs}"
+    );
+    assert!(logs.contains("io_kind=Some(AlreadyExists)"), "{logs}");
+    assert_eq!(pragma::<i32>(&db, "user_version"), 1);
+    assert_eq!(fs::read(file.path()).unwrap(), original);
+    assert_eq!(fs::read(backup_destination).unwrap(), b"operator file");
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn contended_backup_times_out_and_removes_the_temporary_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = NamedTempFile::new_in(directory.path()).unwrap();
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_SHARED_CACHE;
+    let mut db = Connection::open_with_flags(file.path(), flags).unwrap();
+    initialize(&mut db, Some(file.path()), MIGRATIONS).unwrap();
+    db.execute("INSERT INTO bots (id, name) VALUES (x'01', 'Bot')", [])
+        .unwrap();
+
+    // A shared-cache writer blocks backup while the schema pragmas can still read.
+    let writer = Connection::open_with_flags(file.path(), flags).unwrap();
+    writer
+        .execute_batch("BEGIN IMMEDIATE; UPDATE bots SET name = 'uncommitted';")
+        .unwrap();
+    let original = fs::read(file.path()).unwrap();
+    let error = initialize(&mut db, Some(file.path()), &[MIGRATIONS[0], ADD_SETTINGS]).unwrap_err();
+    let OpenError::BackupFailed(cause) = error else {
+        panic!("expected a backup failure, got {error:?}");
+    };
+    assert!(
+        matches!(
+            cause
+                .downcast_ref::<rusqlite::Error>()
+                .and_then(rusqlite::Error::sqlite_error_code),
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+        ),
+        "{cause:#}"
+    );
+    assert_eq!(fs::read(file.path()).unwrap(), original);
+    assert_eq!(pragma::<i32>(&db, "user_version"), 1);
+    assert!(
+        fs::read_dir(directory.path().join("backups"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+}
+
+#[test]
+fn online_backup_bounds_sqlite_busy_waits_and_restores_source_timeout() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = NamedTempFile::new_in(directory.path()).unwrap();
+    let db = open(file.path()).unwrap();
+    let writer = Connection::open(file.path()).unwrap();
+    writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+    // Take the exclusive lock after schema validation, as if a writer raced the copy.
+    let start = Instant::now();
+    let cause = backup::create(&db, file.path(), 1).unwrap_err();
+    let elapsed = start.elapsed();
+    assert_eq!(
+        cause
+            .downcast_ref::<rusqlite::Error>()
+            .and_then(rusqlite::Error::sqlite_error_code),
+        Some(rusqlite::ErrorCode::DatabaseBusy),
+        "{cause:#}"
+    );
+    assert!(
+        (Duration::from_millis(900)..Duration::from_secs(2)).contains(&elapsed),
+        "backup should retry for about one second, elapsed {elapsed:?}"
+    );
+    assert_eq!(
+        pragma::<u64>(&db, "busy_timeout"),
+        BUSY_TIMEOUT.as_millis() as u64
+    );
+    assert_eq!(
+        fs::read_dir(directory.path().join("backups"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn publishing_a_backup_preserves_an_existing_destination() {
+    let directory = tempfile::tempdir().unwrap();
+    let temp = NamedTempFile::new_in(directory.path())
+        .unwrap()
+        .into_temp_path();
+    let temp_path = temp.to_path_buf();
+    let existing = directory.path().join("snapshot.bak");
+    fs::write(&existing, b"existing backup").unwrap();
+
+    let error = backup::publish(temp, &existing, || panic!("the rename must fail")).unwrap_err();
+    assert_eq!(error.to_string(), "rename temporary backup");
+    assert_eq!(fs::read(&existing).unwrap(), b"existing backup");
+    assert!(!temp_path.exists());
+}
+
+#[test]
+fn failed_backup_directory_sync_rolls_back_publication_and_logs_cleanup_failure() {
+    let directory = tempfile::tempdir().unwrap();
+    let temp = NamedTempFile::new_in(directory.path())
+        .unwrap()
+        .into_temp_path();
+    let temp_path = temp.to_path_buf();
+    let snapshot = directory.path().join("snapshot.bak");
+    let sync_calls = std::cell::Cell::new(0);
+    let logs = capture_logs(|| {
+        let error = backup::publish(temp, &snapshot, || {
+            sync_calls.set(sync_calls.get() + 1);
+            if sync_calls.get() == 1 {
+                assert!(snapshot.is_file());
+                assert!(!temp_path.exists());
+                return Err(std::io::ErrorKind::WriteZero.into());
+            }
+            assert!(!snapshot.exists());
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "private cleanup detail",
+            ))
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "sync backup directory");
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::WriteZero
+        );
+    });
+    assert_eq!(sync_calls.get(), 2);
+    assert!(logs.contains("database_backup_cleanup_failed"), "{logs}");
+    assert!(logs.contains("sync backup removal"), "{logs}");
+    assert!(logs.contains("PermissionDenied"), "{logs}");
+    assert!(!logs.contains("private cleanup detail"), "{logs}");
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn successful_upgrades_keep_only_the_three_newest_automatic_backups() {
+    let directory = tempfile::tempdir().unwrap();
+    let seed = NamedTempFile::new_in(directory.path()).unwrap();
+    drop(open(seed.path()).unwrap());
+    let database = directory.path().join("metheus.sqlite3");
+    let backups = directory.path().join("backups");
+    fs::create_dir(&backups).unwrap();
+    let operator_files = [
+        "metheus.sqlite3.v1-20000101T000000.000000000Z-manual.bak",
+        "metheus.sqlite3.v1-20000101T000000.000000000Z-00000000000000000000000000000000.bak",
+        "metheus.sqlite3.v1-20000101T000000.000000000Z-0000000000004000c000000000000000.bak",
+    ];
+    for name in operator_files {
+        fs::write(backups.join(name), b"operator snapshot").unwrap();
+    }
+    let subdirectory = backups
+        .join("metheus.sqlite3.v1-20000101T000000.000000000Z-00000000000040008000000000000000.bak");
+    fs::create_dir(&subdirectory).unwrap();
+
+    let mut published = Vec::new();
+    for _ in 0..5 {
+        fs::copy(seed.path(), &database).unwrap();
+        let before = backup_paths(&backups);
+        let mut db = Connection::open(&database).unwrap();
+        initialize(&mut db, Some(&database), &[MIGRATIONS[0], ADD_SETTINGS]).unwrap();
+        let after = backup_paths(&backups);
+        let [snapshot] = after
+            .iter()
+            .filter(|path| !before.contains(path))
+            .cloned()
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        published.push(snapshot);
+    }
+
+    assert!(!published[0].exists());
+    assert!(!published[1].exists());
+    assert!(published[2..].iter().all(|path| path.is_file()));
+    for name in operator_files {
+        assert_eq!(
+            fs::read(backups.join(name)).unwrap(),
+            b"operator snapshot",
+            "{name}"
+        );
+    }
+    assert!(subdirectory.is_dir());
+}
+
+#[test]
+fn pruning_io_failure_warns_after_committing_the_upgrade() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("metheus.sqlite3");
+    fs::File::create(&database).unwrap();
+    let mut db = open(&database).unwrap();
+    let migration = Migration {
+        apply: |tx| {
+            (ADD_SETTINGS.apply)(tx)?;
+            // Simulate the backup directory becoming unavailable during the migration.
+            let parent = Path::new(tx.path().unwrap()).parent().unwrap();
+            let backups = parent.join("backups");
+            fs::rename(&backups, parent.join("moved-backups"))?;
+            fs::write(backups, b"operator file")?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    };
+    let logs = capture_logs(|| {
+        initialize(&mut db, Some(&database), &[MIGRATIONS[0], migration]).unwrap();
+    });
+    assert!(
+        logs.lines()
+            .any(|line| line.contains("WARN") && line.contains("database_backup_prune_failed")),
+        "{logs}"
+    );
+    assert_eq!(pragma::<i32>(&db, "user_version"), 2);
+    assert_eq!(
+        backup_paths(&directory.path().join("moved-backups")).len(),
+        1
+    );
+}
+
+#[test]
+fn failed_baseline_commit_rolls_back_schema_and_both_header_pragmas() {
+    let file = NamedTempFile::new().unwrap();
+    let mut db = Connection::open(file.path()).unwrap();
+    let failing_baseline = Migration {
+        apply: |tx| {
+            tx.execute_batch(
+                "CREATE TABLE parent (id INTEGER PRIMARY KEY);
+                CREATE TABLE child (parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+                INSERT INTO child VALUES (1);",
+            )?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    };
+    let err = initialize(&mut db, Some(file.path()), &[failing_baseline]).unwrap_err();
+    let cause = migration_failure(err, (0, 1));
+    assert_eq!(
+        cause
+            .downcast_ref::<rusqlite::Error>()
+            .and_then(rusqlite::Error::sqlite_error_code),
+        Some(rusqlite::ErrorCode::ConstraintViolation),
+    );
+    assert!(db.is_autocommit());
+    assert_eq!(pragma::<i32>(&db, "user_version"), 0);
+    assert_eq!(pragma::<i32>(&db, "application_id"), 0);
+    assert!(schema(&db).is_empty());
+    drop(db);
+
+    let reopened = open(file.path()).unwrap();
+    assert_eq!(pragma::<i32>(&reopened, "user_version"), 1);
+    assert_eq!(pragma::<i32>(&reopened, "application_id"), METHEUS_APP_ID);
+}
