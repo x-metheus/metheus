@@ -65,7 +65,7 @@ async fn queued_message_item(stream: &mut ReplyStream) -> Value {
     }
 }
 
-fn assert_delivered(call: &ProviderCall, response: &Value) {
+pub(super) fn assert_delivered(call: &ProviderCall, response: &Value) {
     let messages = call.chat_messages();
     let delivered = messages
         .iter()

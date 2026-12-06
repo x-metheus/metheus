@@ -49,7 +49,7 @@ export type CardResponse = { card: CardLink } & (
   | {
     selection: ActionSelection;
     enteredValues: Record<string, never>;
-    botAuthored: { actionName: string; label: string; userMessage?: string; context?: unknown };
+    botAuthored: { actionName: string; label: string; context?: unknown };
   }
 );
 export interface AgentMessage {

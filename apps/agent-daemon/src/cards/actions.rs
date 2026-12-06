@@ -15,8 +15,6 @@ pub(crate) struct ActionContext {
     action_name: String,
     label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    user_message: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     context: Option<Value>,
 }
 
@@ -100,11 +98,12 @@ pub(crate) fn resolve(
         .as_str()
         .filter(|name| !name.trim().is_empty())
         .ok_or("An action event needs a nonblank name.")?;
-    let user_message = event
+    if event
         .get("userMessage")
-        .map(|value| resolve_text(value, data).ok_or("Action userMessage must resolve to text."))
-        .transpose()?
-        .map(str::to_owned);
+        .is_some_and(|value| resolve_text(value, data).is_none())
+    {
+        return Err("Action userMessage must resolve to text.");
+    }
     let context = event
         .get("context")
         .map(|value| {
@@ -117,7 +116,6 @@ pub(crate) fn resolve(
     Ok(Some(ActionContext {
         action_name: name.to_owned(),
         label: label.to_owned(),
-        user_message,
         context,
     }))
 }

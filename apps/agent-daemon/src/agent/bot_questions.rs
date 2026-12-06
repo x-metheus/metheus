@@ -113,22 +113,77 @@ fn complete_empty_stop(
     let (Ok(turn), Ok(staged)) = (turns.get(turn), staged.get(agent)) else {
         return;
     };
-    if !staged
+    let Some(parts) = staged
         .for_turn(turn.index)
-        .is_some_and(|parts| !parts.cards.is_empty())
-    {
+        .filter(|parts| !parts.cards.is_empty())
+    else {
         return;
-    }
+    };
     let Ok(Answered::Completion(response)) = &mut outcome.0 else {
         return;
     };
+    let has_bot_card = parts
+        .cards
+        .iter()
+        .any(|card| matches!(card, CardPart::BotCard { .. }));
     if response.choice.is_empty()
-        && matches!(response.finish_reason(), Some(FinishReason::Stop))
         && matches!(response.stop(), StopReason::Stop)
+        && (has_bot_card || matches!(response.finish_reason(), Some(FinishReason::Stop)))
     {
         // Rig 0.47.1 skips empty choices, leaving the tool result where it expects an answer.
         std::sync::Arc::make_mut(response)
             .choice
             .push(AssistantContent::Text("".into()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use rig_core::{completion::CompletionResponse, message::Origin};
+
+    use super::*;
+
+    #[test]
+    fn an_empty_stop_without_a_finish_reason_accepts_a_staged_bot_card() {
+        let mut app = App::new();
+        app.add_observer(complete_empty_stop);
+        let world = app.world_mut();
+        let agent = world.spawn(Conversation::default()).id();
+        let turn = world.spawn(TurnOf(agent)).id();
+        let index = world.get::<Turn>(turn).unwrap().index;
+        StagedReply::stage_card(
+            world,
+            agent,
+            index,
+            CardPart::BotCard {
+                id: Uuid::nil(),
+                summary: "Build summary".into(),
+                catalog_version: 1,
+                messages: [json!({}), json!({}), json!({})],
+            },
+        )
+        .unwrap();
+        let response = CompletionResponse::new(
+            vec![],
+            Default::default(),
+            Origin::new("fixture", "fixture", "empty-stop"),
+            serde_json::Value::Null,
+        );
+        let call = world
+            .spawn((
+                TurnCall,
+                CallOf(turn),
+                ForAgent(agent),
+                Outcome(Ok(Answered::Completion(Arc::new(response)))),
+            ))
+            .id();
+        world.entity_mut(call).insert(Settled);
+        let Ok(Answered::Completion(response)) = &world.get::<Outcome>(call).unwrap().0 else {
+            panic!("expected the completed model response");
+        };
+        assert_eq!(response.finish_reason(), None);
+        assert_eq!(response.choice, [AssistantContent::text("")]);
     }
 }

@@ -276,8 +276,9 @@ impl ShowCard {
             .iter()
             .filter(|value| value["component"] == "Button")
         {
+            let id = button["id"].as_str().expect("validated component ID");
             actions::resolve(button, &components, &data)
-                .map_err(|error| format!("Button {}: {error}", button["id"]))?;
+                .map_err(|error| format!("Button '{id}': {error}"))?;
         }
         let id = Uuid::new_v4();
         let version = &CATALOG.protocol_version;

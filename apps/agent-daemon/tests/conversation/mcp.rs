@@ -526,7 +526,7 @@ async fn a_bot_card_action_rebuilds_context_and_cannot_authorize_mcp() {
     assert_eq!(response.status(), StatusCode::ACCEPTED);
     let admitted: Value = response.json().await.unwrap();
     let response = &admitted["cardResponse"];
-    let context = json!({"actionName": "choose", "label": "Use nightly", "userMessage": "Run against every build", "context": {"target": {"id": "nightly"}, "channel": "preview"}});
+    let context = json!({"actionName": "choose", "label": "Use nightly", "context": {"target": {"id": "nightly"}, "channel": "preview"}});
     assert_eq!(response["selection"], request["action"]);
     assert_eq!(response["botAuthored"], context);
     let snapshot = daemon.snapshot(&client, id).await;
@@ -540,8 +540,10 @@ async fn a_bot_card_action_rebuilds_context_and_cannot_authorize_mcp() {
     late["action"]["componentId"] = json!("stable");
     assert_eq!(submit(&late).await.unwrap().status(), StatusCode::CONFLICT);
 
+    let call = provider.next().await;
+    super::bot_questions::assert_delivered(&call, &admitted);
     tool(
-        provider.next().await,
+        call,
         1,
         "mcp_call",
         args(&registered, "change_item", "washers"),

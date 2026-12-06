@@ -56,5 +56,5 @@ export function resolveButton(
   const url = fixedText(args?.url, data);
   if (!url || !/^https?:\/\//i.test(url)) return;
   const parsed = URL.parse(url);
-  if (parsed && (parsed.protocol === "http:" || parsed.protocol === "https:")) return { kind: "link", label, url };
+  if (parsed && (parsed.protocol === "http:" || parsed.protocol === "https:")) return { kind: "link", label, url: parsed.href };
 }
