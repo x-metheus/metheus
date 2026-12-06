@@ -6,7 +6,7 @@ use std::sync::{
 };
 
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -33,16 +33,19 @@ impl Pending {
     }
 }
 
-pub(super) fn initialize(db: &Connection) -> Result<()> {
+pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS pending_credential_requests (
             id BLOB PRIMARY KEY NOT NULL,
             bot_id BLOB NOT NULL UNIQUE REFERENCES bots(id) ON DELETE CASCADE,
             request TEXT NOT NULL
         );",
-    )?;
+    )
+}
+
+pub(super) fn expire_on_restart(tx: &Transaction<'_>) -> Result<()> {
     let mut statement =
-        db.prepare("DELETE FROM pending_credential_requests RETURNING id, bot_id, request")?;
+        tx.prepare("DELETE FROM pending_credential_requests RETURNING id, bot_id, request")?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
         let event = Event {
@@ -52,7 +55,7 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
             request: serde_json::from_str(row.get_ref(2)?.as_str()?)?,
             fulfillment: None,
         };
-        append(db, &event)?;
+        append(tx, &event)?;
     }
     Ok(())
 }

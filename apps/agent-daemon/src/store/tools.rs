@@ -192,7 +192,11 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
         drop(select);
         db.execute_batch("DROP TABLE legacy_tool_retry_inputs; DROP TABLE running_tools;")?;
     }
-    let interrupted = db
+    Ok(())
+}
+
+pub(super) fn recover_interrupted(tx: &Transaction<'_>) -> Result<()> {
+    let interrupted = tx
         .prepare(
             "SELECT t.bot_id, t.data, retry.input
              FROM conversation_timeline t LEFT JOIN tool_retry_inputs retry USING (position)
@@ -236,7 +240,7 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
             event.reason = Some(reason.to_owned());
             event.retry = Some(offer);
         }
-        append_outcome(db, bot, &event)?;
+        append_outcome(tx, bot, &event)?;
     }
     Ok(())
 }

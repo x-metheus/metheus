@@ -16,6 +16,9 @@ pub(crate) mod vault;
 pub(crate) mod web_search;
 pub(crate) mod work;
 
+#[cfg(test)]
+mod startup_tests;
+
 pub(crate) use card_responses::{Rejection as CardRejection, Submission as CardSubmission};
 pub(crate) use devices::Device;
 pub(crate) use events::{ConversationEvent, ReplyFragment, TurnEvent};
@@ -35,7 +38,9 @@ use anyhow::{Context, Result};
 use rig_core::providers::openai::OpenAI;
 use rig_ecs::model::Connection as RigConnection;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+};
 use serde::Serialize;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -332,10 +337,11 @@ impl Store {
         card_responses::initialize(connection).context("initialize Card Response storage")?;
         observations::initialize(connection).context("initialize Observational Memory")?;
         timeline::initialize(connection).context("initialize Conversation Timeline")?;
-        approvals::initialize(connection).context("recover Bot approval requests")?;
-        credential_requests::initialize(connection).context("recover Credential Requests")?;
+        approvals::initialize(connection).context("initialize Bot approval storage")?;
+        credential_requests::initialize(connection)
+            .context("initialize Credential Request storage")?;
         devices::initialize(connection).context("initialize device pairing storage")?;
-        tools::initialize(connection).context("recover Conversation tool progress")?;
+        tools::initialize(connection).context("initialize Conversation tool progress storage")?;
         providers::initialize(connection).context("initialize provider configurations")?;
         vault::initialize(connection).context("initialize Credential Vault")?;
         web_search::initialize(connection).context("initialize Web Search settings")?;
@@ -347,10 +353,21 @@ impl Store {
         Ok(())
     }
 
+    fn recover_startup(connection: &mut Connection) -> Result<()> {
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .context("begin startup recovery")?;
+        approvals::expire_on_restart(&tx).context("recover Bot approval requests")?;
+        credential_requests::expire_on_restart(&tx).context("recover Credential Requests")?;
+        tools::recover_interrupted(&tx).context("recover Conversation tool progress")?;
+        tx.commit().context("commit startup recovery")
+    }
+
     pub(crate) fn open(path: &Path) -> Result<Self> {
         let mut connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .context("open SQLite database")?;
         Self::initialize(&connection)?;
+        Self::recover_startup(&mut connection)?;
         let settings = Settings::load(&connection)?;
         work::restart(&mut connection, settings.connection().is_some())
             .context("recover Conversation work")?;
