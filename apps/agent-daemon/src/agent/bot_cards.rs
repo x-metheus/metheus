@@ -11,8 +11,8 @@ use std::sync::LazyLock;
 use unicode_ident::{is_xid_continue, is_xid_start};
 use uuid::Uuid;
 
-use super::conversation::{BotAgent, ConversationTools};
-use super::staged_reply::StagedReply;
+use super::conversation::ConversationTools;
+use super::staged_reply::{ReplyAccess, StagedReply};
 use crate::cards::{
     CardPart, actions, forms,
     graph::{DataScope, Graph, MAX_COMPONENT_DEPTH, valid_pointer},
@@ -85,25 +85,30 @@ struct ComponentReference {
 pub(super) fn register(app: &mut App) {
     app.world_mut()
         .resource_mut::<ConversationTools>()
-        .root_only
+        .shared
         .extend([SHOW_CARD, CARD_COMPONENTS]);
     app.add_open_tool(
         SHOW_CARD,
-        "Stage a Bot Card rooted at 'root'. See card_components for schemas and examples. Pair Icons with Text.",
+        "Stage a Bot Card with a 'root' component. See card_components. Pair Icons with Text.",
         // Card staging is serialized on the Turn and needs no host write lock.
-        ToolOptions { footprint: Some(Touches::Independent) },
+        ToolOptions {
+            footprint: Some(Touches::Independent),
+        },
         show_card,
     );
     app.add_open_tool(
         CARD_COMPONENTS,
-        "Look up Bot Card property schemas, examples, and display functions before calling show_card.",
-        ToolOptions { footprint: Some(Touches::Reads(Scope::Anything)) },
+        "Look up Bot Card schemas, examples, and display functions.",
+        ToolOptions {
+            footprint: Some(Touches::Reads(Scope::Anything)),
+        },
         card_components,
     );
 }
 
 fn card_components(
     called: On<ToolCalled<ComponentReference>>,
+    access: ReplyAccess,
     mut decisions: Query<&mut Decision>,
 ) {
     let Ok(mut decision) = decisions.get_mut(called.call) else {
@@ -113,6 +118,9 @@ fn card_components(
         return;
     }
     let result = (|| {
+        if !access.allows(called.agent) {
+            return Err("Bot Cards need an active Conversation reply.".into());
+        }
         let mut components = HashMap::with_capacity(called.args.components.len());
         for name in &called.args.components {
             let schema = CATALOG
@@ -152,14 +160,14 @@ fn show_card(
     called: On<ToolCalled<ShowCard>>,
     calls: Query<&CallOf>,
     turns: Query<(&TurnOf, &Turn), Without<TurnOutcome>>,
-    roots: Query<(), With<BotAgent>>,
+    access: ReplyAccess,
     mut commands: Commands,
 ) {
     let call = called.call;
     let agent = called.agent;
     let card = calls.get(call).ok().and_then(|&CallOf(entity)| {
         let (owner, turn) = turns.get(entity).ok()?;
-        (owner.0 == agent && roots.contains(agent))
+        (owner.0 == agent && access.allows(agent))
             .then(|| (entity, turn.index, called.args.build()))
     });
     commands.queue(move |world: &mut World| {

@@ -179,6 +179,13 @@ impl ReplyParts {
         self.cards.iter().any(CardPart::is_interactive)
     }
 
+    fn card_summaries(&self) -> impl Iterator<Item = &str> {
+        self.cards.iter().filter_map(|card| match card {
+            CardPart::BotCard { summary, .. } => Some(summary.as_str()),
+            CardPart::Question { .. } => None,
+        })
+    }
+
     fn question_prompts(&self) -> impl Iterator<Item = &str> {
         self.cards
             .iter()
@@ -915,7 +922,11 @@ fn settle_reply(
             notifications::append_background_result(
                 tx,
                 bot,
-                reply.parts.question_prompts().next(),
+                reply
+                    .parts
+                    .card_summaries()
+                    .next()
+                    .or_else(|| reply.parts.question_prompts().next()),
             )?;
         }
         ReplyOrigin::BackgroundFailure => {

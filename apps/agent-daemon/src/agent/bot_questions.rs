@@ -8,7 +8,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::conversation::ConversationTools;
-use super::staged_reply::{ReplyAccess, StagedReply};
+use super::staged_reply::{ReplyAccess, StagedReply, restrict_card_tools};
 use crate::cards::{CardPart, Question, QuestionForm};
 
 pub(super) const ASK_QUESTION: &str = "ask_question";
@@ -24,7 +24,7 @@ pub(super) fn register(app: &mut App) {
         ToolOptions::default(),
         stage_question,
     )
-    .add_systems(AgentPass, restrict_question_tool.in_set(PrepareSystems::Edit))
+    .add_systems(AgentPass, restrict_card_tools.in_set(PrepareSystems::Edit))
     .add_observer(complete_empty_stop);
 }
 
@@ -34,20 +34,6 @@ struct QuestionArgs {
     // Keep the common tool schema compact. Decode and validate the full question in Rust.
     #[schemars(with = "Vec<serde_json::Value>")]
     questions: Vec<Question>,
-}
-
-fn restrict_question_tool(
-    mut requests: Query<(&ForAgent, &mut ModelRequest), Added<ModelRequest>>,
-    access: ReplyAccess,
-) {
-    for (&ForAgent(agent), mut request) in &mut requests {
-        if !access.allows(agent) {
-            request
-                .request_mut()
-                .tools
-                .retain(|tool| tool.name.as_str() != ASK_QUESTION);
-        }
-    }
 }
 
 fn stage_question(

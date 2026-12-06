@@ -38,12 +38,18 @@ impl Published {
         name: &str,
         mut reply: Reply,
     ) -> Self {
-        if reply.text.trim().is_empty() {
-            let prompts: Vec<_> = reply.parts.question_prompts().collect();
-            if !prompts.is_empty() {
-                let prompts = prompts.join("\n");
-                reply.text = format!("**{name}** asked for user input.\n\n{prompts}");
-            }
+        if reply.text.trim().is_empty() && !reply.parts.cards.is_empty() {
+            let mut prompts = reply.parts.question_prompts().peekable();
+            let action = if prompts.peek().is_some() {
+                "asked for user input"
+            } else {
+                "published Bot Cards"
+            };
+            let details = prompts
+                .chain(reply.parts.card_summaries())
+                .collect::<Vec<_>>()
+                .join("\n");
+            reply.text = format!("**{name}** {action}.\n\n{details}");
         }
         Self {
             message,
@@ -98,7 +104,7 @@ pub(in crate::store) fn findings_reply(
     mut reply: Reply,
 ) -> Result<Option<Reply>> {
     let text = new_finding_text(tx, scope, findings)?;
-    if text.is_none() && !reply.parts.has_interactive_card() {
+    if text.is_none() && reply.parts.cards.is_empty() {
         return Ok(None);
     }
     reply.text = text.unwrap_or_default();

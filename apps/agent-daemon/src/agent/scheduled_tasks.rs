@@ -44,8 +44,8 @@ Give each finding a stable key based on its source, such as a repository and rel
 Reuse that key every time you observe the same finding, even when its description changes.
 Include the observed version when each version is a distinct finding. Follow any identity rules in the task instructions.
 Keep wording and check timestamps out of the key. The Daemon filters previously reported keys before publishing.
-Use ask_question if you need user input. A reply with a Bot Question is published even when there are no new findings. You may leave its text empty or return the JSON findings alongside it.
-Images staged with attach_images are published with new findings or a Bot Question."#;
+Use ask_question if you need user input. A reply with a Bot Question or Bot Card publishes even without new findings. Its text may be empty or contain JSON findings.
+Images staged with attach_images are published with new findings or a card."#;
 
 #[derive(Resource)]
 pub(super) struct Writer(mpsc::UnboundedSender<ConversationCommand>);

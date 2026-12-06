@@ -69,12 +69,12 @@ pub(super) fn append(db: &Connection, bot: Uuid, kind: Kind) -> Result<()> {
 pub(super) fn append_background_result(
     db: &Connection,
     bot: Uuid,
-    prompt: Option<&str>,
+    description: Option<&str>,
 ) -> Result<()> {
-    let Some(prompt) = prompt else {
+    let Some(description) = description else {
         return append(db, bot, Kind::BackgroundResult);
     };
-    let mut chars = prompt.trim().chars();
+    let mut chars = description.trim().chars();
     let mut summary: String = chars.by_ref().take(MAX_SUMMARY_CHARS).collect();
     if chars.next().is_some() {
         summary.pop();
