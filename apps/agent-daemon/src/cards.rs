@@ -42,6 +42,24 @@ impl CardPart {
         }
     }
 
+    /// Returns the Bot Card summary or all Bot Question prompts in order.
+    pub(crate) fn description_lines(&self) -> impl Iterator<Item = &str> {
+        let (summary, questions) = match self {
+            Self::BotCard { summary, .. } => (Some(summary.as_str()), &[][..]),
+            Self::Question {
+                form: QuestionForm::Single { question },
+                ..
+            } => (None, std::slice::from_ref(question)),
+            Self::Question {
+                form: QuestionForm::Form { questions },
+                ..
+            } => (None, questions.as_slice()),
+        };
+        summary
+            .into_iter()
+            .chain(questions.iter().map(|question| question.prompt.as_str()))
+    }
+
     pub(crate) fn is_interactive(&self) -> bool {
         match self {
             Self::Question { .. } => true,

@@ -6,6 +6,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::agent::execution_permissions::ExecutionScope;
+use crate::cards::CardPart;
 use crate::store::{Reply, SubagentFailure};
 
 pub(crate) const INVALID_FINDINGS: &str = "The Subagent returned an invalid findings report.";
@@ -39,14 +40,16 @@ impl Published {
         mut reply: Reply,
     ) -> Self {
         if reply.text.trim().is_empty() && !reply.parts.cards.is_empty() {
-            let mut prompts = reply.parts.question_prompts().peekable();
-            let action = if prompts.peek().is_some() {
+            let action = if reply.parts.has_interactive_card() {
                 "asked for user input"
             } else {
                 "published Bot Cards"
             };
-            let details = prompts
-                .chain(reply.parts.card_summaries())
+            let details = reply
+                .parts
+                .cards
+                .iter()
+                .flat_map(CardPart::description_lines)
                 .collect::<Vec<_>>()
                 .join("\n");
             reply.text = format!("**{name}** {action}.\n\n{details}");

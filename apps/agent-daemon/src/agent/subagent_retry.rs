@@ -187,7 +187,7 @@ fn on_spawned(
             PromptSection::new(
                 PromptSection::ORDER_ROLE + 2,
                 "scheduled_findings",
-                FINDINGS_PROMPT,
+                FINDINGS_PROMPT.join("\n"),
             ),
             SectionOf(agent),
         ));

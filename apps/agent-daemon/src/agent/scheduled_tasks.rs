@@ -37,15 +37,22 @@ use crate::store::{
 pub(super) const DISCOVER_TOOL: &str = "discover_scheduled_tasks";
 const TOOL: &str = "scheduled_tasks";
 const AGENT_SUFFIX: &str = "-scheduled";
-pub(super) const FINDINGS_PROMPT: &str = r#"Return a JSON object as your final answer.
+pub(super) const FINDINGS_PROMPT: &[&str] = &[
+    r#"Return a JSON object as your final answer.
 Use this shape: {"findings":[{"key":"source:record-id","text":"User-facing finding in Markdown."}]}
 Return {"findings":[]} when there are no findings to report.
 Give each finding a stable key based on its source, such as a repository and release tag or a feed and entry ID.
 Reuse that key every time you observe the same finding, even when its description changes.
 Include the observed version when each version is a distinct finding. Follow any identity rules in the task instructions.
 Keep wording and check timestamps out of the key. The Daemon filters previously reported keys before publishing.
-Use ask_question if you need user input. A reply with a Bot Question or Bot Card publishes even without new findings. Its text may be empty or contain JSON findings.
-Images staged with attach_images are published with new findings or a card."#;
+Use ask_question if you need user input."#,
+    #[cfg(debug_assertions)]
+    "A reply with a Bot Question or Bot Card publishes even without new findings. Its text may be empty or contain JSON findings.\n\
+     Images from attach_images publish with new findings or a card.",
+    #[cfg(not(debug_assertions))]
+    "A reply with a Bot Question publishes even without new findings. Its text may be empty or contain JSON findings.\n\
+     Images from attach_images publish with new findings or a Bot Question.",
+];
 
 #[derive(Resource)]
 pub(super) struct Writer(mpsc::UnboundedSender<ConversationCommand>);
@@ -613,7 +620,7 @@ fn connect_spawned_run(
                 PromptSection::new(
                     PromptSection::ORDER_ROLE + 2,
                     "scheduled_findings",
-                    FINDINGS_PROMPT,
+                    FINDINGS_PROMPT.join("\n"),
                 ),
                 SectionOf(agent),
             ));

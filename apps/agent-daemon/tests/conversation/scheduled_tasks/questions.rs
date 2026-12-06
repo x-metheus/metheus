@@ -328,13 +328,13 @@ mod cards {
     }
 
     #[tokio::test]
-    async fn read_only_run_prefers_the_first_bot_card_summary_to_a_question_prompt() {
+    async fn read_only_run_prefers_a_question_prompt_to_display_card_summaries() {
         let mut task = FindingsTask::start().await;
         let online = pair(&task.daemon, &task.client, "Online desktop").await;
         let mut alerts = task.alerts(&online).await;
         let mut events = task.events().await;
         task.trigger().await;
-        let call = task.ask_about_logs().await;
+        let call = task.provider.next().await;
         assert!(tool_definition(&call, "card_components").is_some());
         call.tools(&[(
             "reference",
@@ -345,28 +345,53 @@ mod cards {
         let call = task.provider.next().await;
         let reference: Value = serde_json::from_str(latest_result(&call)).unwrap();
         assert!(reference["components"]["Text"].is_object(), "{reference}");
-        let summary = format!("Build health {}", "é".repeat(160));
-        let call = show(&mut task, call, "first", display_card(&summary)).await;
+        let call = show(&mut task, call, "first", display_card("Build health")).await;
+        call.tools(&[(
+            "logs",
+            "ask_question",
+            json!({"questions": [{"id":"logs", "kind":"text", "prompt":"Where are the build logs?"}]}),
+        )])
+        .await;
+        let call = task.provider.next().await;
         let call = show(&mut task, call, "second", display_card("Build duration")).await;
         reply(call, r#"{"findings":[]}"#).await;
 
         let result = scheduled_result(&mut events).await;
-        assert_eq!(result["cards"][0]["kind"], "question");
-        assert_eq!(result["cards"][1]["summary"], summary);
+        assert_eq!(result["cards"][0]["summary"], "Build health");
+        assert_eq!(result["cards"][1]["kind"], "question");
         assert_eq!(result["cards"][2]["summary"], "Build duration");
         let notification = alerts.expect("device_notification").await;
         assert_eq!(notification["kind"], "background_result");
         assert_eq!(notification["bot"], task.bot);
-        assert_eq!(
-            notification["summary"],
-            format!("{}…", summary.chars().take(159).collect::<String>())
+        assert_eq!(notification["summary"], "Where are the build logs?");
+
+        let mut chat = ReplyStream::new(
+            task.daemon
+                .send(&task.client, &task.bot, "What did the task report?")
+                .await,
         );
+        let root = task.provider.next().await;
+        let messages = root.body["messages"].to_string();
+        assert!(
+            messages.contains(
+                "**Build check** asked for user input.\\n\\nBuild health\\nWhere are the build logs?\\nBuild duration"
+            ),
+            "{messages}"
+        );
+        chat_reply(
+            root,
+            &mut chat,
+            "It reported build health and duration and asked for logs.",
+        )
+        .await;
         task.daemon.stop().await;
     }
 
     #[tokio::test]
     async fn findings_only_run_publishes_display_cards_with_empty_text() {
         let mut task = FindingsTask::start().await;
+        let online = pair(&task.daemon, &task.client, "Online desktop").await;
+        let mut alerts = task.alerts(&online).await;
         let mut events = task.events().await;
         task.trigger().await;
         let call = task.provider.next().await;
@@ -384,6 +409,8 @@ mod cards {
         );
         assert_eq!(result["cards"][0]["summary"], "Build health");
         assert_eq!(result["cards"][1]["summary"], "Build duration");
+        let notification = alerts.expect("device_notification").await;
+        assert_eq!(notification["summary"], "Build health");
 
         let mut chat = ReplyStream::new(
             task.daemon
@@ -405,16 +432,22 @@ mod cards {
     #[tokio::test]
     async fn findings_only_run_publishes_an_interactive_card_with_empty_text() {
         let mut task = FindingsTask::start().await;
+        let online = pair(&task.daemon, &task.client, "Online desktop").await;
+        let mut alerts = task.alerts(&online).await;
         let mut events = task.events().await;
         task.trigger().await;
         let call = task.provider.next().await;
+        let call = show(&mut task, call, "health", display_card("Build health")).await;
         show(&mut task, call, "inspect", interactive_card())
             .await
             .finish()
             .await;
 
         let result = scheduled_result(&mut events).await;
-        assert_eq!(result["cards"][0]["summary"], "Build logs available");
+        assert_eq!(result["cards"][0]["summary"], "Build health");
+        assert_eq!(result["cards"][1]["summary"], "Build logs available");
+        let notification = alerts.expect("device_notification").await;
+        assert_eq!(notification["summary"], "Build logs available");
         let snapshot = task.daemon.snapshot(&task.client, &task.bot).await;
         let item = snapshot["items"]
             .as_array()
@@ -425,9 +458,24 @@ mod cards {
         assert_eq!(
             item["cardStates"],
             json!([
-                {"cardId": result["cards"][0]["id"], "outcome": "pending"}
+                {"cardId": result["cards"][1]["id"], "outcome": "pending"}
             ])
         );
+
+        let mut chat = ReplyStream::new(
+            task.daemon
+                .send(&task.client, &task.bot, "What did the task report?")
+                .await,
+        );
+        let root = task.provider.next().await;
+        let messages = root.body["messages"].to_string();
+        assert!(
+            messages.contains(
+                "**Build check** asked for user input.\\n\\nBuild health\\nBuild logs available"
+            ),
+            "{messages}"
+        );
+        chat_reply(root, &mut chat, "It offered to inspect the logs.").await;
         task.daemon.stop().await;
     }
 
