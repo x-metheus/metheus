@@ -184,8 +184,10 @@ fn stage_images(
             let count = images.len();
             let index = turn.index;
             commands.queue(move |world: &mut World| {
-                world
-                    .entity_mut(agent)
+                let Ok(mut agent) = world.get_entity_mut(agent) else {
+                    return;
+                };
+                agent
                     .entry::<StagedReply>()
                     .or_insert_with(|| StagedReply::new(index))
                     .into_mut()
@@ -206,7 +208,7 @@ fn stage_images(
         }
         Err(error) => Outcome::refused(error),
     };
-    commands.entity(ready.entity).insert_if_new(outcome);
+    commands.entity(ready.entity).try_insert_if_new(outcome);
 }
 
 fn accept_empty_completion(

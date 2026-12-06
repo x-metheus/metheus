@@ -181,18 +181,21 @@ impl ReplyParts {
             .any(|card| matches!(card, CardPart::Question { .. }))
     }
 
-    fn question_prompt(&self) -> Option<&str> {
-        self.cards.iter().find_map(|card| match card {
-            CardPart::Question {
-                form: QuestionForm::Single { question },
-                ..
-            } => Some(question.prompt.as_str()),
-            CardPart::Question {
-                form: QuestionForm::Form { questions },
-                ..
-            } => questions.first().map(|question| question.prompt.as_str()),
-            CardPart::BotCard { .. } => None,
-        })
+    fn question_prompts(&self) -> impl Iterator<Item = &str> {
+        self.cards
+            .iter()
+            .flat_map(|card| match card {
+                CardPart::Question {
+                    form: QuestionForm::Single { question },
+                    ..
+                } => std::slice::from_ref(question),
+                CardPart::Question {
+                    form: QuestionForm::Form { questions },
+                    ..
+                } => questions.as_slice(),
+                CardPart::BotCard { .. } => &[],
+            })
+            .map(|question| question.prompt.as_str())
     }
 }
 
@@ -911,7 +914,11 @@ fn settle_reply(
         ReplyOrigin::ScheduledTask
         | ReplyOrigin::SubagentRetry
         | ReplyOrigin::DelegatedReport(_) => {
-            notifications::append_background_result(tx, bot, reply.parts.question_prompt())?;
+            notifications::append_background_result(
+                tx,
+                bot,
+                reply.parts.question_prompts().next(),
+            )?;
         }
         ReplyOrigin::BackgroundFailure => {
             notifications::append(tx, bot, notifications::Kind::ActionableFailure)?;

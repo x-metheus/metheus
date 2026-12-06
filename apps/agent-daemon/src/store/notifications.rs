@@ -74,7 +74,12 @@ pub(super) fn append_background_result(
     let Some(prompt) = prompt else {
         return append(db, bot, Kind::BackgroundResult);
     };
-    let summary = prompt.trim().chars().take(MAX_SUMMARY_CHARS).collect();
+    let mut chars = prompt.trim().chars();
+    let mut summary: String = chars.by_ref().take(MAX_SUMMARY_CHARS).collect();
+    if chars.next().is_some() {
+        summary.pop();
+        summary.push('…');
+    }
     let data = serde_json::to_string(&StoredNotification::BackgroundResult { summary })?;
     events::append(db, bot, EVENT, data)?;
     Ok(())

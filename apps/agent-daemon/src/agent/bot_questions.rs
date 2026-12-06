@@ -80,7 +80,9 @@ fn stage_question(
             return;
         }
         let result = staged.and_then(|(index, form)| {
-            let mut agent = world.entity_mut(agent);
+            let mut agent = world
+                .get_entity_mut(agent)
+                .map_err(|_| "The Agent is no longer available to stage a Bot Question.")?;
             let mut staged = agent
                 .entry::<StagedReply>()
                 .or_insert_with(|| StagedReply::new(index))

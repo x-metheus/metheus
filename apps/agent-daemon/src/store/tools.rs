@@ -511,7 +511,7 @@ impl Store {
                             &answer,
                             origin,
                             Some(format_args!("Retry of Subagent **{}**", event.name)),
-                        )?.map(|(_, message)| Published { message, text: answer.text })
+                        )?.map(|(_, message)| Published::for_background_reply(message, &event.name, answer))
                     } else {
                         None
                     }

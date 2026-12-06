@@ -1242,10 +1242,7 @@ fn publish(
     if let Some(failure) = failure {
         tools::offer_subagent(tx, bot, failure)?;
     }
-    Ok(Some(Published {
-        message,
-        text: reply.text,
-    }))
+    Ok(Some(Published::for_background_reply(message, name, reply)))
 }
 
 fn release_plan(

@@ -141,7 +141,7 @@ async fn read_only_run_publishes_a_question_without_new_findings() {
     assert_eq!(notification["bot"], task.bot);
     assert_eq!(
         notification["summary"],
-        prompt.chars().take(160).collect::<String>()
+        format!("{}…", prompt.chars().take(159).collect::<String>())
     );
 
     let mut reconnect = task.alerts(&offline).await;
@@ -179,7 +179,13 @@ async fn findings_only_run_publishes_a_question_with_empty_text() {
     let mut task = QuestionTask::start().await;
     let mut events = task.events().await;
     task.trigger().await;
-    task.ask_about_logs().await.finish().await;
+    task.ask(json!([
+        {"id":"logs", "kind":"text", "prompt":"Where are the build logs?"},
+        {"id":"branch", "kind":"text", "prompt":"Which branch should I check?"}
+    ]))
+    .await
+    .finish()
+    .await;
 
     let result = scheduled_result(&mut events).await;
     assert_eq!(
@@ -190,6 +196,25 @@ async fn findings_only_run_publishes_a_question_with_empty_text() {
         result["cards"][0]["questions"][0]["prompt"],
         "Where are the build logs?"
     );
+
+    let mut chat = ReplyStream::new(
+        task.daemon
+            .send(&task.client, &task.bot, "What did the scheduled task ask?")
+            .await,
+    );
+    let root = task.provider.next().await;
+    let messages = root.body["messages"].to_string();
+    for expected in [
+        "**Build check** asked for user input.",
+        "Where are the build logs?",
+        "Which branch should I check?",
+    ] {
+        assert!(
+            messages.contains(expected),
+            "missing {expected:?} in {messages}"
+        );
+    }
+    chat_reply(root, &mut chat, "It asked for the logs and branch.").await;
     task.daemon.stop().await;
 }
 

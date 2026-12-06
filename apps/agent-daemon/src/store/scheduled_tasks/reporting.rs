@@ -26,10 +26,30 @@ pub(crate) struct Finding {
     text: String,
 }
 
-/// The user-facing body and its committed Conversation message ID.
+/// A committed Conversation message ID and the report delivered to the receiving Agent.
 pub(crate) struct Published {
     pub(crate) message: i64,
     pub(crate) text: String,
+}
+
+impl Published {
+    pub(in crate::store) fn for_background_reply(
+        message: i64,
+        name: &str,
+        mut reply: Reply,
+    ) -> Self {
+        if reply.text.trim().is_empty() {
+            let prompts: Vec<_> = reply.parts.question_prompts().collect();
+            if !prompts.is_empty() {
+                let prompts = prompts.join("\n");
+                reply.text = format!("**{name}** asked for user input.\n\n{prompts}");
+            }
+        }
+        Self {
+            message,
+            text: reply.text,
+        }
+    }
 }
 
 impl Report {
@@ -78,8 +98,7 @@ pub(in crate::store) fn findings_reply(
     mut reply: Reply,
 ) -> Result<Option<Reply>> {
     let text = new_finding_text(tx, scope, findings)?;
-    let card_only = reply.text.trim().is_empty() && !reply.parts.cards.is_empty();
-    if text.is_none() && !card_only && !reply.parts.has_question() {
+    if text.is_none() && !reply.parts.has_question() {
         return Ok(None);
     }
     reply.text = text.unwrap_or_default();
