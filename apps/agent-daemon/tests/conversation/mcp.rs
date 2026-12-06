@@ -467,14 +467,12 @@ async fn mcp_automatic_review_uses_the_scope_of_the_current_request() {
     daemon.stop().await;
 }
 
-#[cfg(debug_assertions)]
 #[tokio::test]
 async fn a_bot_card_action_rebuilds_context_and_cannot_authorize_mcp() {
     assert_card_action_cannot_authorize_mcp("response buttons").await;
     assert_card_action_cannot_authorize_mcp("templated item action").await;
 }
 
-#[cfg(debug_assertions)]
 async fn assert_card_action_cannot_authorize_mcp(fixture: &str) {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
@@ -623,7 +621,6 @@ async fn assert_card_action_cannot_authorize_mcp(fixture: &str) {
     daemon.stop().await;
 }
 
-#[cfg(debug_assertions)]
 #[tokio::test]
 async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
     let dir = tempfile::tempdir().unwrap();

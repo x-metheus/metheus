@@ -294,7 +294,6 @@ async fn non_empty_malformed_findings_fail_even_with_a_question() {
     task.daemon.stop().await;
 }
 
-#[cfg(debug_assertions)]
 mod cards {
     use super::*;
 

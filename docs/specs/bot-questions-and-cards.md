@@ -82,7 +82,7 @@ Deliver this work as a prefactor followed by four phases:
 - **Protocol version negotiation**: must ship before the first card reaches a release build.
 - **Reply images**: independent of cards and can ship first.
 - **Bot Questions**: provenance-aware **Card Responses** ship from the first answerable question.
-- **Bot Cards**: built incrementally behind a development gate. `show_card` and `card_components` are offered to models only in development builds until the complete v1 catalog, interactive actions, background delivery, and old-catalog degradation are done. The release build then exposes the complete catalog under one protocol version increase.
+- **Bot Cards** ship with protocol version 5. Development and release builds offer `show_card` and `card_components` with the complete v1 catalog, interactive actions, background delivery, and degraded rendering for older catalogs.
 
 ### Boundary with dedicated components
 
