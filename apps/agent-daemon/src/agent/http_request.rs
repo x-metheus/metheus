@@ -174,16 +174,14 @@ fn list_called(
 fn request_called(
     called: On<ToolCalled<RequestArgs>>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    retries: Query<&RetryBot>,
-    (sources, agent_ids): (Query<&UserMessageSource>, Query<&AgentId>),
+    context: Query<(Option<&UserMessageSource>, Option<&RetryBot>)>,
+    agent_ids: Query<&AgentId>,
     (scopes, credential_scopes): (ExecutionScopes, CredentialScopes),
-    journal: Res<Journal>,
-    (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
+    (journal, runtime, wake): (Res<Journal>, Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
-    let Some(bot) = owning_bot(called.agent, &agents)
-        .or_else(|| retries.get(called.call).ok().map(|retry| retry.0))
-    else {
+    let (source, retry) = context.get(called.call).unwrap_or_default();
+    let Some(bot) = owning_bot(called.agent, &agents).or_else(|| retry.map(|retry| retry.0)) else {
         commands.entity(called.call).insert(Outcome::refused(
             "Vault access requires a Bot Conversation.",
         ));
@@ -201,7 +199,7 @@ fn request_called(
     let store = journal.store.clone();
     let credential_scope = credential_scopes.for_call(called.call, called.agent);
     let args = called.args.clone();
-    let source = sources.get(called.call).ok().map(|source| source.message_id);
+    let source = source.map(|source| source.message_id);
     let delegated = if scope.is_none() && source.is_none() && !args.credentials.is_empty() {
         let mut agent = called.agent;
         loop {
