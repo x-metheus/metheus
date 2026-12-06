@@ -22,7 +22,7 @@ import {
   type ReplyCard,
   type ToolProgress,
 } from "./agentDaemon.ts";
-import { isInteractiveCard } from "./botCardActions.ts";
+import { isInteractiveCard } from "./botCardGraph.ts";
 import { upsertCredentialRequest, type CredentialRequest } from "./credentialRequests.ts";
 import { probeDaemonProtocol, ProtocolMismatch } from "./daemonProtocol.ts";
 import { getShell } from "./shell.ts";

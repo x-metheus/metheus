@@ -25,12 +25,13 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
     let component = &tool("show_card").unwrap()["function"]["parameters"]["properties"]["components"]
         ["items"]["properties"];
     let names = component["component"]["enum"].as_array().unwrap();
-    assert_eq!(names.len(), 17);
+    assert_eq!(names.len(), 18);
     for name in [
         "Table",
         "Tabs",
         "Icon",
         "Image",
+        "List",
         "Button",
         "TextField",
         "CheckBox",
@@ -44,7 +45,7 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
     call.tools(&[(
         "reference",
         "card_components",
-        json!({"components": ["Divider", "Icon", "TextField"]}),
+        json!({"components": ["Divider", "Icon", "TextField", "List"]}),
     )])
     .await;
     let call = provider.next().await;
@@ -56,6 +57,8 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
         "paired with a Text component",
         "writable data binding",
         "@checks",
+        "componentId",
+        "/emails",
     ] {
         assert!(reference.contains(expected), "{reference}");
     }
@@ -114,13 +117,43 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
             }
         }
     }
-    assert_eq!(
-        daemon.read(&client, id).await["messages"]
-            .as_array()
+    // Tool activity can push the user's message onto an older timeline page.
+    let mut page = daemon.snapshot(&client, id).await;
+    let mut messages = Vec::new();
+    loop {
+        let items = super::timeline_items(&page);
+        messages.extend(
+            items
+                .iter()
+                .filter(|item| item["kind"] == "message")
+                .map(|item| item["message"].clone()),
+        );
+        if page["hasEarlier"] == false {
+            break;
+        }
+        let before = super::timeline_position(&items[0]);
+        page = client
+            .get(format!(
+                "{}/bots/{id}/timeline?before={before}&limit=30",
+                daemon.url
+            ))
+            .bearer_auth(super::SETTINGS_TOKEN)
+            .send()
+            .await
             .unwrap()
-            .len(),
-        1
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        messages.len(),
+        1,
+        "only the user message should be committed"
     );
+    assert_eq!(messages[0]["role"], "user");
+    assert!(messages[0]["cards"].is_null());
     call.finish().await;
     let committed = stream.expect("committed").await;
     assert_eq!(committed["text"], "");
@@ -255,6 +288,23 @@ async fn bot_card_limits_apply_before_the_reply_commits() {
         card["summary"] = json!(format!("Data depth {count}"));
         card
     };
+    let list = |items: usize, padding: usize| {
+        let children = ["list"]
+            .into_iter()
+            .chain(std::iter::repeat_n("padding", padding))
+            .collect::<Vec<_>>();
+        let row = ["cell"; 18];
+        let mut components = vec![
+            json!({"id": "root", "component": "Column", "properties": {"children": children}}),
+            json!({"id": "list", "component": "List", "properties": {"children": {"componentId": "row", "path": "/items"}}}),
+            json!({"id": "row", "component": "Row", "properties": {"children": row}}),
+            json!({"id": "cell", "component": "Divider", "properties": {}}),
+        ];
+        if padding > 0 {
+            components.push(json!({"id": "padding", "component": "Divider", "properties": {}}));
+        }
+        json!({"components": components, "data": {"items": vec![0; items]}, "summary": format!("List {items} {padding}")})
+    };
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Try the structural limits.").await);
     provider
         .next()
@@ -266,6 +316,10 @@ async fn bot_card_limits_apply_before_the_reply_commits() {
             ("count_over", "show_card", components(201)),
             ("data_ok", "show_card", data_depth(8)),
             ("data_over", "show_card", data_depth(9)),
+            ("list_ok", "show_card", list(100, 0)),
+            ("list_over", "show_card", list(101, 0)),
+            ("instances_ok", "show_card", list(100, 98)),
+            ("instances_over", "show_card", list(100, 99)),
         ])
         .await;
     let call = provider.next().await;
@@ -273,6 +327,8 @@ async fn bot_card_limits_apply_before_the_reply_commits() {
         ("depth_over", "nesting limit of 50"),
         ("count_over", "200 components"),
         ("data_over", "at most 8 levels"),
+        ("list_over", "at most 100 items"),
+        ("instances_over", "at most 2000 component instances"),
     ] {
         expect_tool_result(&call, id, expected);
     }
@@ -285,7 +341,13 @@ async fn bot_card_limits_apply_before_the_reply_commits() {
             .iter()
             .map(|card| card["summary"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["Depth 50", "Components 200", "Data depth 8"]
+        [
+            "Depth 50",
+            "Components 200",
+            "Data depth 8",
+            "List 100 0",
+            "List 100 98"
+        ]
     );
 
     let surface = "00000000-0000-0000-0000-000000000000";

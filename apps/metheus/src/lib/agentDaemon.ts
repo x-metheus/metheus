@@ -27,7 +27,7 @@ export interface BotCardPart {
 export type ReplyCard = BotQuestion | BotCardPart;
 type CardLink = { messageId: number; cardId: string };
 type SingleSelection = { questionId: string; optionId: string };
-type ActionSelection = { componentId: string };
+type ActionSelection = { componentId: string; itemIndex?: number };
 export type BotCardValue = string | boolean | number | string[];
 type ActionSubmission = ActionSelection & { values?: Record<string, BotCardValue> };
 export type QuestionAnswer = { questionId: string; optionIds?: string[]; other?: string; text?: string };

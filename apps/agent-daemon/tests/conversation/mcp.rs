@@ -470,6 +470,12 @@ async fn mcp_automatic_review_uses_the_scope_of_the_current_request() {
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn a_bot_card_action_rebuilds_context_and_cannot_authorize_mcp() {
+    assert_card_action_cannot_authorize_mcp("response buttons").await;
+    assert_card_action_cannot_authorize_mcp("templated item action").await;
+}
+
+#[cfg(debug_assertions)]
+async fn assert_card_action_cannot_authorize_mcp(fixture: &str) {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let server = Mcp::start("find_item").await;
@@ -483,8 +489,19 @@ async fn a_bot_card_action_rebuilds_context_and_cannot_authorize_mcp() {
         serde_json::from_str(include_str!("../fixtures/bot-cards.json")).unwrap();
     let card = vectors
         .iter()
-        .find(|vector| vector["interactive"] == true)
+        .find(|vector| vector["name"] == fixture)
         .unwrap();
+    let templated = card.get("submission");
+    let action = templated
+        .map(|submission| submission["action"].clone())
+        .unwrap_or_else(|| json!({"componentId": "nightly"}));
+    let mut selection = action.clone();
+    selection.as_object_mut().unwrap().remove("values");
+    let context = templated.map(|submission| submission["botAuthored"].clone())
+        .unwrap_or_else(|| json!({"actionName": "choose", "label": "Use nightly", "context": {"target": {"id": "nightly"}, "channel": "preview"}}));
+    let entered = templated
+        .map(|submission| submission["enteredValues"].clone())
+        .unwrap_or_else(|| json!({}));
     let mut reply = send_text(&daemon, id, SETTINGS_TOKEN, "Show my build choices.").await;
     provider
         .next()
@@ -505,7 +522,7 @@ async fn a_bot_card_action_rebuilds_context_and_cannot_authorize_mcp() {
     let request = json!({
         "requestId": uuid::Uuid::new_v4(),
         "card": {"messageId": committed["id"], "cardId": committed["cards"][0]["id"]},
-        "action": {"componentId": "nightly"},
+        "action": action,
     });
     let submit = |request: &Value| {
         client
@@ -518,26 +535,67 @@ async fn a_bot_card_action_rebuilds_context_and_cannot_authorize_mcp() {
     let mut forged = request.clone();
     forged["action"]["context"] = json!({"target": "all builds"});
     assert!(submit(&forged).await.unwrap().status().is_client_error());
-    let mut local = request.clone();
-    local["action"]["componentId"] = json!("docs");
-    assert!(submit(&local).await.unwrap().status().is_client_error());
+    if templated.is_some() {
+        let mut missing = request.clone();
+        missing["action"]
+            .as_object_mut()
+            .unwrap()
+            .remove("itemIndex");
+        assert!(submit(&missing).await.unwrap().status().is_client_error());
+        for index in [json!(2), json!(-1), json!(1.5)] {
+            let mut invalid = request.clone();
+            invalid["action"]["itemIndex"] = index;
+            assert!(submit(&invalid).await.unwrap().status().is_client_error());
+        }
+        let mut index_on_static = request.clone();
+        index_on_static["action"] = json!({"componentId": "done", "itemIndex": 0});
+        assert!(
+            submit(&index_on_static)
+                .await
+                .unwrap()
+                .status()
+                .is_client_error()
+        );
+        let snapshot = daemon.snapshot(&client, id).await;
+        assert!(snapshot["items"].as_array().unwrap().iter().any(|item| {
+            item["message"]["id"] == committed["id"]
+                && item["cardStates"][0]["outcome"] == "pending"
+        }));
+    } else {
+        let mut local = request.clone();
+        local["action"]["componentId"] = json!("docs");
+        assert!(submit(&local).await.unwrap().status().is_client_error());
+    }
 
     let response = submit(&request).await.unwrap();
     assert_eq!(response.status(), StatusCode::ACCEPTED);
     let admitted: Value = response.json().await.unwrap();
     let response = &admitted["cardResponse"];
-    let context = json!({"actionName": "choose", "label": "Use nightly", "context": {"target": {"id": "nightly"}, "channel": "preview"}});
-    assert_eq!(response["selection"], request["action"]);
+    assert_eq!(response["selection"], selection);
     assert_eq!(response["botAuthored"], context);
+    assert_eq!(response["enteredValues"], entered);
     let snapshot = daemon.snapshot(&client, id).await;
     assert!(snapshot["items"].as_array().unwrap().iter().any(|item| {
         item["message"]["id"] == committed["id"]
             && item["settled"] == true
             && item["cardStates"][0]["outcome"] == *response
     }));
+    if templated.is_some() {
+        loop {
+            let item = events.until("item").await;
+            if item["message"]["id"] == admitted["id"] {
+                assert_eq!(item["message"]["cardResponse"], *response);
+                break;
+            }
+        }
+    }
     let mut late = request.clone();
     late["requestId"] = json!(uuid::Uuid::new_v4());
-    late["action"]["componentId"] = json!("stable");
+    if templated.is_some() {
+        late["action"]["itemIndex"] = json!(0);
+    } else {
+        late["action"]["componentId"] = json!("stable");
+    }
     assert_eq!(submit(&late).await.unwrap().status(), StatusCode::CONFLICT);
 
     let call = provider.next().await;
@@ -552,7 +610,7 @@ async fn a_bot_card_action_rebuilds_context_and_cannot_authorize_mcp() {
     let reviewed = review(&mut provider, REQUEST_AUTHORIZED).await;
     assert_eq!(
         reviewed["request"],
-        json!({"selection": request["action"], "enteredValues": {}})
+        json!({"selection": selection, "enteredValues": entered})
     );
     assert_eq!(reviewed["quoted_untrusted_bot_text"], context);
     let pending = approval(&mut events).await;

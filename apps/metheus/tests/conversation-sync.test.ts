@@ -10,7 +10,7 @@ import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
 import { agentDaemon, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type BotCardPart, type ToolProgress } from "../src/lib/agentDaemon.ts";
 import { AgentMessageAttachments } from "../src/components/AgentMessageAttachments.tsx";
 import { BotCard } from "../src/components/BotCard.tsx";
-import { isInteractiveCard } from "../src/lib/botCardActions.ts";
+import { isInteractiveCard } from "../src/lib/botCardGraph.ts";
 import { syncConversations } from "../src/lib/conversationSync.ts";
 import {
   applyConversationFrame,
@@ -743,7 +743,7 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
     }
     const feed = createConversationFeed();
     reconcileConversationSnapshot(feed, messageSnapshot([message]));
-    const receipt = Promise.withResolvers<AgentMessage>();
+    let receipt = Promise.withResolvers<AgentMessage>();
     const submitted: CardResponseRequest[] = [];
     const render = async () => {
       await act(async () => root.render(createElement(Fragment, null, selectConversationTimeline(feed).map(part => {
@@ -763,6 +763,51 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
       return;
     }
     expect(before).not.toBeNull();
+    if (vector.name === "empty templated list") {
+      expect(isInteractiveCard(displayCard)).toBe(false);
+      expect(before?.querySelectorAll("li")).toHaveLength(0);
+      expect(before?.querySelector("button")).toBeNull();
+      return;
+    }
+    if (vector.submission) {
+      expect(isInteractiveCard(displayCard)).toBe(true);
+      const rows = [...before!.querySelectorAll("ul > li")];
+      expect(rows[0]?.textContent).toContain("Invoice in inbox");
+      expect(rows[1]?.textContent).toContain("Release notes in inbox");
+      const fields = rows.map(row => row.querySelector("input")!);
+      const buttons = rows.map(row => row.querySelector("button")!);
+      const { label, action, enteredValues, botAuthored } = vector.submission;
+      expect(buttons[1]?.textContent).toBe(label);
+      await act(async () => {
+        for (const [index, note] of ["Other row", action.values.note].entries()) {
+          fields[index]!.value = note;
+          fields[index]!.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+        }
+      });
+      await act(async () => { buttons[1]!.click(); buttons[0]!.click(); });
+      expect(submitted.map(request => request.action)).toEqual([action]);
+      await render();
+      expect(buttons.every(button => button.disabled)).toBe(true);
+      expect(fields.every(field => field.disabled)).toBe(true);
+      await act(async () => receipt.reject(new Error("Lost acknowledgment")));
+      await render();
+      expect(buttons[0]?.disabled).toBe(true);
+      expect(buttons[1]?.textContent).toBe(`Retry ${label}`);
+      receipt = Promise.withResolvers<AgentMessage>();
+      await act(async () => buttons[1]!.click());
+      expect(submitted).toHaveLength(2);
+      expect(submitted[1]).toEqual(submitted[0]!);
+      const { values: _, ...selection } = action;
+      const response: AgentMessage = { ...answer, cardResponse: {
+        card: { messageId: message.id, cardId: displayCard.id }, selection, enteredValues, botAuthored,
+      } };
+      receipt.resolve(response);
+      applyConversationFrame(feed, messageFrame("22", "2", response));
+      await render();
+      expect(container.querySelector('[aria-label="Answered Bot Card"]')?.textContent).toContain(label);
+      expect(container.querySelector("ul")).toBeNull();
+      return;
+    }
     if (vector.name === "batch form") {
       const field = before!.querySelector<HTMLInputElement>('input[value="Quarterly review"]')!;
       const controls = [...before!.querySelectorAll("button")];

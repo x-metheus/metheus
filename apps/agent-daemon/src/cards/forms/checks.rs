@@ -3,6 +3,8 @@ use std::sync::LazyLock;
 use regex::{Regex, RegexBuilder};
 use serde_json::Value;
 
+use crate::cards::graph::DataScope;
+
 const EMAIL_PATTERN: &str = r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$";
 static EMAIL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(EMAIL_PATTERN).expect("valid email pattern"));
@@ -167,7 +169,7 @@ fn portable_pattern(mut rest: &str) -> Option<String> {
     (class_size == 0 && groups.len() == 1).then_some(pattern)
 }
 
-pub(super) fn validate_response(component: &Value, data: &Value) -> Result<(), String> {
+pub(super) fn validate_response(component: &Value, data: DataScope<'_>) -> Result<(), String> {
     for rule in conditions(component) {
         if !condition(&rule["condition"], data) {
             let id = component["id"].as_str().unwrap_or_default();
@@ -180,14 +182,14 @@ pub(super) fn validate_response(component: &Value, data: &Value) -> Result<(), S
     Ok(())
 }
 
-fn resolve<'a>(value: &'a Value, data: &'a Value) -> &'a Value {
+fn resolve<'a>(value: &'a Value, data: DataScope<'a>) -> &'a Value {
     match value["@path"].as_str() {
         Some(path) => data.pointer(path).unwrap_or(&Value::Null),
         None => value,
     }
 }
 
-fn condition(expression: &Value, data: &Value) -> bool {
+fn condition(expression: &Value, data: DataScope<'_>) -> bool {
     // Interpret directives only in card-authored expressions, never inside resolved values.
     let Some(call) = expression["@call"].as_str() else {
         let value = resolve(expression, data);

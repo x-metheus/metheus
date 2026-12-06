@@ -1,5 +1,6 @@
 pub(crate) mod actions;
 pub(crate) mod forms;
+pub(crate) mod graph;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -44,9 +45,10 @@ impl CardPart {
     pub(crate) fn is_interactive(&self) -> bool {
         match self {
             Self::Question { .. } => true,
-            Self::BotCard { messages, .. } => actions::components(messages)
-                .iter()
-                .any(actions::is_response_button),
+            Self::BotCard { messages, .. } => graph::has_rendered_response_button(
+                actions::components(messages),
+                &messages[2]["updateDataModel"]["value"],
+            ),
         }
     }
 }
@@ -346,8 +348,9 @@ impl CardResponse {
         !self.entered_values.is_empty()
             && match &self.selection {
                 Selection::Single(_) => false,
-                Selection::Action(_) => {
-                    matches!(&self.bot_authored, BotAuthored::Action(context) if context.prefilled_values.is_empty())
+                Selection::Action(selection) => {
+                    selection.item_index.is_none()
+                        && matches!(&self.bot_authored, BotAuthored::Action(context) if context.prefilled_values.is_empty())
                         && self
                             .entered_values
                             .values()
