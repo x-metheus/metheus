@@ -25,8 +25,8 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
     let component = &tool("show_card").unwrap()["function"]["parameters"]["properties"]["components"]
         ["items"]["properties"];
     let names = component["component"]["enum"].as_array().unwrap();
-    assert_eq!(names.len(), 11);
-    for name in ["Table", "Tabs", "Icon", "Image"] {
+    assert_eq!(names.len(), 12);
+    for name in ["Table", "Tabs", "Icon", "Image", "Button"] {
         assert!(names.contains(&json!(name)));
     }
     assert_eq!(component["properties"]["type"], "object");
@@ -51,6 +51,7 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
         serde_json::from_str(include_str!("../fixtures/bot-cards.json")).unwrap();
     let mut calls: Vec<_> = vectors
         .iter()
+        .filter(|vector| vector["interactive"] != true)
         .map(|vector| {
             (
                 vector["name"].as_str().unwrap(),
@@ -64,9 +65,28 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
         "ask_question",
         json!({"questions": [{"id": "build", "prompt": "Inspect the build?", "kind": "single", "options": [{"id": "inspect", "label": "Inspect"}]}]}),
     ));
+    let interactive = vectors
+        .iter()
+        .find(|vector| vector["interactive"] == true)
+        .unwrap();
+    calls.push((
+        "second_interactive",
+        "show_card",
+        interactive["card"].clone(),
+    ));
     call.tools(&calls).await;
     let call = provider.next().await;
-    for vector in &vectors {
+    assert!(call.chat_messages().iter().any(|message| {
+        message["tool_call_id"] == "second_interactive"
+            && message["content"]
+                .as_str()
+                .unwrap()
+                .contains("Only one interactive card")
+    }));
+    for vector in vectors
+        .iter()
+        .filter(|vector| vector["interactive"] != true)
+    {
         let result = call
             .chat_messages()
             .iter()
@@ -94,7 +114,7 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
     let cards = committed["cards"].as_array().unwrap();
     let summaries: Vec<_> = vectors
         .iter()
-        .filter(|vector| vector.get("error").is_none())
+        .filter(|vector| vector.get("error").is_none() && vector["interactive"] != true)
         .map(|vector| &vector["card"]["summary"])
         .collect();
     let (question, bot_cards) = cards.split_last().expect("the reply has a Bot Question");
@@ -111,6 +131,21 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
         "the Bot Question should be last"
     );
     assert_eq!(question["question"]["prompt"], "Inspect the build?");
+    let snapshot = daemon.snapshot(&client, id).await;
+    let item = snapshot["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["message"]["id"] == committed["id"])
+        .unwrap();
+    assert_eq!(
+        item["cardStates"],
+        json!([{"cardId": question["id"], "outcome": "pending"}])
+    );
+    let link_only = bot_cards
+        .iter()
+        .find(|card| card["summary"] == "Build documentation")
+        .unwrap();
     let card = &bot_cards[0];
     assert_eq!(card["kind"], "bot_card");
     assert_eq!(card["catalogVersion"], 1);
@@ -132,8 +167,8 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
             .post(format!("{}/bots/{id}/card-responses", daemon.url))
             .json(&json!({
                 "requestId": uuid::Uuid::new_v4(),
-                "card": {"messageId": committed["id"], "cardId": card["id"]},
-                "selection": {"questionId": "build", "optionId": "inspect"},
+                "card": {"messageId": committed["id"], "cardId": link_only["id"]},
+                "action": {"componentId": "root"},
             }))
             .send()
             .await

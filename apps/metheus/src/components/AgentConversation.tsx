@@ -112,9 +112,15 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
           <ConversationMessage message={message} attachmentContext={{
             botId: bot.id, connected: connection === "connected", reuseDisabled: composerDisabled, onReuse: session.attach,
           }}>
-            {part.questions?.map(question => <BotQuestionCard key={question.card.id} question={question}
-              disabled={composerDisabled || Boolean(session.cardSubmission?.submitting)}
-              attempt={session.cardSubmission?.request} respond={session.respondToCard} />)}
+            {part.cards?.map(({ card, messageId, outcome }) => {
+              const controls = {
+                disabled: composerDisabled || Boolean(session.cardSubmission?.submitting),
+                attempt: session.cardSubmission?.request,
+                respond: session.respondToCard,
+              };
+              if (card.kind === "bot_card") return <BotCard key={card.id} card={card} messageId={messageId} outcome={outcome} {...controls} />;
+              if (outcome !== undefined) return <BotQuestionCard key={card.id} question={{ card, messageId, outcome }} {...controls} />;
+            })}
             {work && work.status !== "running" && work.status !== "completed" &&
               <WorkNotice work={work} retry={() => void session.retry(message.id)} />}
           </ConversationMessage>
@@ -256,7 +262,6 @@ export function ConversationMessage({ message, children, attachmentContext }: {
         <BubbleContent>{fromUser ? <p className="whitespace-pre-wrap">{text}</p> : <AssistantMarkdown text={text} />}</BubbleContent>
       </Bubble>}
       {fromUser && attachments && <AgentMessageAttachments {...attachments} />}
-      {!fromUser && "id" in message && message.cards?.map(card => card.kind === "bot_card" && <BotCard key={card.id} card={card} />)}
       {children}
     </MessageContent>
   </Message>;

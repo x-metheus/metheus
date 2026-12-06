@@ -22,8 +22,7 @@ use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
 use crate::logging::agent_wait;
 use crate::store::{
-    Admission, History, Reply, ReplyFragment, ReplyParts, RestoredConversation, SubagentRetry,
-    ToolRetry,
+    Admission, History, Reply, ReplyFragment, RestoredConversation, SubagentRetry, ToolRetry,
     scheduled_tasks::{Plan, Run, Stage, events::Event as TriggerEvent},
     work::Settlement,
 };
@@ -984,19 +983,17 @@ fn finish_turns(world: &mut World) {
                 None => Default::default(),
             };
             let mut settled = world.entity_mut(settled);
-            let mut parts = settled.take::<ReplyParts>().unwrap_or_default();
             let answer = match settled.get::<TurnOutcome>() {
                 Some(TurnOutcome::Answered(Message::Assistant(message))) => {
-                    if message
+                    let parts = if message
                         .stop
                         .as_ref()
                         .is_some_and(rig_core::message::StopReason::is_failure)
                     {
-                        parts = ReplyParts::default();
+                        Default::default()
                     } else {
-                        parts.attachments = staged.attachments;
-                        parts.cards.extend(staged.cards);
-                    }
+                        staged
+                    };
                     let mut reply = Reply {
                         text: message.text(),
                         parts,

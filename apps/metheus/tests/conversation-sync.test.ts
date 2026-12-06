@@ -7,8 +7,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import botCardVectors from "../../agent-daemon/tests/fixtures/bot-cards.json";
 import { AgentConversationView, BotQuestionCard, ConversationMessage } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
-import { agentDaemon, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type DisplayBotCard, type ToolProgress } from "../src/lib/agentDaemon.ts";
+import { agentDaemon, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type BotCardPart, type ToolProgress } from "../src/lib/agentDaemon.ts";
 import { AgentMessageAttachments } from "../src/components/AgentMessageAttachments.tsx";
+import { BotCard } from "../src/components/BotCard.tsx";
+import { isInteractiveCard } from "../src/lib/botCardActions.ts";
 import { syncConversations } from "../src/lib/conversationSync.ts";
 import {
   applyConversationFrame,
@@ -31,7 +33,7 @@ import type { Shell } from "../src/lib/shell.ts";
 import { TimelineCache, type CachedConversationTimeline } from "../src/lib/timelineCache.ts";
 import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
 
-const protocol = { version: 3, header: "x-metheus-protocol-version" };
+const protocol = { version: 4, header: "x-metheus-protocol-version" };
 const service = "metheus-agent-daemon";
 const bot: AgentBot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
 const user: AgentMessage = { id: 5, role: "user", text: "Check the draft." };
@@ -68,7 +70,7 @@ function itemFrame(id: string, item: ConversationItem): ConversationFrame {
 }
 
 function messageFrame(id: string, position: string, message: AgentMessage, work?: AgentWork): ConversationFrame {
-  const settled = work ? work.status === "completed" || work.status === "failed" : !message.cards?.some(card => card.kind === "question");
+  const settled = work ? work.status === "completed" || work.status === "failed" : !message.cards?.some(isInteractiveCard);
   return itemFrame(id, { kind: "message", position, message, settled, ...(work && { work }) });
 }
 
@@ -264,10 +266,11 @@ test("a Bot Question form validates answers, filters options, and collapses when
 
   async function render() {
     const item = selectConversationTimeline(feed).find(item => item.kind === "message" && item.message === formQuestion);
-    const formState = item?.kind === "message" ? item.questions?.[0] : undefined;
-    if (!formState) throw new Error("Expected a Bot Question in the Timeline");
+    const formState = item?.kind === "message" ? item.cards?.[0] : undefined;
+    if (formState?.card.kind !== "question" || formState.outcome === undefined) throw new Error("Expected a Bot Question in the Timeline");
+    const question = { ...formState, card: formState.card, outcome: formState.outcome };
     await act(async () => root.render(createElement(BotQuestionCard, {
-      question: formState, disabled: Boolean(feed.cardSubmission?.submitting), attempt: feed.cardSubmission?.request,
+      question, disabled: Boolean(feed.cardSubmission?.submitting), attempt: feed.cardSubmission?.request,
       respond: input => submitCardResponse(feed, input, async request => {
         requests.push(request);
         if (requests.length === 1) throw new TypeError("Connection lost");
@@ -704,11 +707,14 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
   environment.window = browser as unknown as typeof window;
   environment.IS_REACT_ACT_ENVIRONMENT = true;
   const root = createRoot(container);
+  const originalShell = globalThis.__METHEUS_SHELL__;
+  const opened: string[] = [];
+  globalThis.__METHEUS_SHELL__ = { browser: { open: async (url: string) => { opened.push(url); } } } as Shell;
   try {
     const { summary, components, data } = vector.card;
     const surfaceId = `fixture-${vector.name.replaceAll(" ", "-")}`;
     const dataModel = { ...data, largeNumber: 1e20, padding: "" };
-    const displayCard: DisplayBotCard = {
+    const displayCard: BotCardPart = {
       kind: "bot_card", id: surfaceId, summary, catalogVersion: 1,
       messages: [
         { version: "1.0", createSurface: { surfaceId, catalogId: "https://metheus.app/bot-card/v1" } },
@@ -726,10 +732,18 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
     }
     const feed = createConversationFeed();
     reconcileConversationSnapshot(feed, messageSnapshot([message]));
+    const receipt = Promise.withResolvers<AgentMessage>();
+    const submitted: CardResponseRequest[] = [];
     const render = async () => {
-      await act(async () => root.render(createElement(Fragment, null, selectOrderedMessages(feed).map(
-        entry => createElement(ConversationMessage, { key: entry.id, message: entry }),
-      ))));
+      await act(async () => root.render(createElement(Fragment, null, selectConversationTimeline(feed).map(part => {
+        if (part.kind !== "message") return null;
+        return createElement(ConversationMessage, { key: part.message.id, message: part.message },
+          part.cards?.map(({ card, messageId, outcome }) => card.kind === "bot_card" && createElement(BotCard, {
+            key: card.id, card, messageId, outcome,
+            disabled: Boolean(feed.cardSubmission?.submitting), attempt: feed.cardSubmission?.request,
+            respond: input => submitCardResponse(feed, input, request => { submitted.push(request); return receipt.promise; }),
+          })));
+      }))));
       return container.querySelector(`[aria-label="${summary}"]`);
     };
     const before = await render();
@@ -738,6 +752,47 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
       return;
     }
     expect(before).not.toBeNull();
+    if ("interactive" in vector) {
+      expect(isInteractiveCard(displayCard)).toBe(vector.interactive);
+      expect(opened).toEqual([]);
+      const button = (label: string) => [...container.querySelectorAll("button")].find(element => element.textContent === label)!;
+      await act(async () => button("Open docs").click());
+      expect(opened).toEqual([`${vector.interactive ? "https" : "http"}://example.com/docs`]);
+      expect(submitted).toEqual([]);
+      if (!vector.interactive) {
+        const display = before?.innerHTML;
+        applyConversationFrame(feed, messageFrame("22", "2", plain));
+        expect((await render())?.innerHTML).toBe(display);
+        const timeline = selectConversationTimeline(feed)[0];
+        expect(timeline?.kind === "message" && timeline.cards?.[0]?.outcome).toBeUndefined();
+        return;
+      }
+      expect(before?.textContent).toContain("Answers are sent to the Bot");
+      await act(async () => { button("Use nightly").click(); button("Use stable").click(); });
+      expect(submitted).toHaveLength(1);
+      expect(submitted[0]?.action).toEqual({ componentId: "nightly" });
+      await render();
+      expect(button("Use nightly").disabled).toBe(true);
+      expect(button("Use stable").disabled).toBe(true);
+      expect(button("Open docs").disabled).toBe(false);
+      const response: AgentMessage = { ...answer, cardResponse: {
+        card: { messageId: message.id, cardId: displayCard.id }, selection: { componentId: "nightly" },
+        enteredValues: {}, botAuthored: { actionName: "choose", label: "Use nightly" },
+      } };
+      applyConversationFrame(feed, messageFrame("22", "2", response));
+      receipt.resolve(response);
+      await render();
+      expect(container.querySelector('[aria-label="Answered Bot Card"]')?.textContent).toContain("Use nightly");
+      expect(container.textContent).not.toContain("Use stable");
+      expect(container.textContent).not.toContain(answer.text);
+
+      reconcileConversationSnapshot(feed, messageSnapshot([message, plain]));
+      expect((await render())?.hasAttribute("data-skipped")).toBe(true);
+      expect(container.textContent).toContain("Skipped");
+      expect(button("Use nightly").disabled).toBe(true);
+      expect(button("Open docs").disabled).toBe(false);
+      return;
+    }
     if (vector.name === "comparison tabs") {
       expect(before?.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("0");
       expect(before?.querySelector("table")?.textContent).toBe("PlanSeatsTeam10");
@@ -772,10 +827,14 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
     expect(after).toBe(before);
     expect(after?.innerHTML).toBe(display);
     expect(selectConversationTimeline(feed)).toContainEqual({
-      kind: "message", message, questions: [{ card, messageId: message.id, outcome: "skipped" }],
+      kind: "message", message, cards: [
+        { card: displayCard, messageId: message.id, outcome: undefined },
+        { card, messageId: message.id, outcome: "skipped" },
+      ],
     });
   } finally {
     await act(async () => root.unmount());
+    globalThis.__METHEUS_SHELL__ = originalShell;
     environment.window = originalWindow;
     if (originalAct === undefined) delete environment.IS_REACT_ACT_ENVIRONMENT;
     else environment.IS_REACT_ACT_ENVIRONMENT = originalAct;
@@ -909,7 +968,7 @@ test("startup and reconnect request a live stream without a cursor", async () =>
 test.each([
   { name: "previous-version remote on first stream connection", local: false, reconnect: false, health: { protocolVersion: 2 }, version: 2, guidance: "on the host" },
   { name: "version-0 local on first stream connection", local: true, reconnect: false, health: {}, version: 0, guidance: "Stop the running Agent Daemon" },
-  { name: "newer daemon on reconnect", local: false, reconnect: true, health: { protocolVersion: 4 }, version: 4, guidance: "Check for updates" },
+  { name: "newer daemon on reconnect", local: false, reconnect: true, health: { protocolVersion: 5 }, version: 5, guidance: "Check for updates" },
 ])("$name blocks the desktop", async ({ local, reconnect, health, version, guidance }) => {
   const baseUrl = local ? "http://127.0.0.1:8765" : "https://daemon.example";
   const daemon = { baseUrl: "http://127.0.0.1:8765", paired: local, autostart: true } as Shell["agentDaemon"];

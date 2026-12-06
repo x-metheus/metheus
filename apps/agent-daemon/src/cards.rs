@@ -1,3 +1,5 @@
+pub(crate) mod actions;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -29,6 +31,23 @@ pub(crate) enum CardPart {
         catalog_version: u32,
         messages: [Value; 3],
     },
+}
+
+impl CardPart {
+    pub(crate) fn id(&self) -> Uuid {
+        match self {
+            Self::Question { id, .. } | Self::BotCard { id, .. } => *id,
+        }
+    }
+
+    pub(crate) fn is_interactive(&self) -> bool {
+        match self {
+            Self::Question { .. } => true,
+            Self::BotCard { messages, .. } => actions::components(messages)
+                .iter()
+                .any(actions::is_response_button),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -302,6 +321,7 @@ pub(crate) struct QuestionAnswer {
 pub(crate) enum Selection {
     Single(SingleSelection),
     Form(Vec<QuestionSelection>),
+    Action(actions::ActionSelection),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -324,7 +344,7 @@ impl CardResponse {
     pub(crate) fn is_text_only(&self) -> bool {
         !self.entered_values.is_empty()
             && match &self.selection {
-                Selection::Single(_) => false,
+                Selection::Single(_) | Selection::Action(_) => false,
                 Selection::Form(answers) => {
                     answers.iter().all(|answer| answer.option_ids.is_empty())
                 }
@@ -340,6 +360,7 @@ pub(crate) enum BotAuthored {
         option_label: String,
     },
     Form(Vec<QuestionContext>),
+    Action(actions::ActionContext),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

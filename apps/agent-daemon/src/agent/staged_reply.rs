@@ -5,6 +5,7 @@ use rig_core::completion::Message;
 use rig_harness::prelude::*;
 
 use super::{conversation::BotAgent, scheduled_tasks::ScheduledRun, subagent_retry::Work};
+use crate::cards::CardPart;
 use crate::store::{Reply, ReplyParts};
 
 type ReplyAgents<'w, 's> = Query<'w, 's, (), Or<(With<BotAgent>, With<ScheduledRun>)>>;
@@ -44,6 +45,27 @@ impl StagedReply {
             *self = Self::new(turn);
         }
         &mut self.parts
+    }
+
+    pub(super) fn stage_card(
+        world: &mut World,
+        agent: Entity,
+        turn: u64,
+        card: CardPart,
+    ) -> Result<(), &'static str> {
+        let mut agent = world
+            .get_entity_mut(agent)
+            .map_err(|_| "The Agent is no longer available to stage a card.")?;
+        let mut staged = agent
+            .entry::<Self>()
+            .or_insert_with(|| Self::new(turn))
+            .into_mut();
+        let parts = staged.for_turn_mut(turn);
+        if card.is_interactive() && parts.has_interactive_card() {
+            return Err("Only one interactive card can be added to a reply.");
+        }
+        parts.cards.push(card);
+        Ok(())
     }
 
     pub(super) fn take(&mut self, turn: u64) -> ReplyParts {

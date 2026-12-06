@@ -1108,11 +1108,11 @@ pub(crate) async fn run_conversations(
                     Ok(Admission::CardRejected(reason)) => Err(match reason {
                         CardRejection::NotFound => ApiError(
                             StatusCode::NOT_FOUND,
-                            Problem::new("card_not_found", "The Bot Question could not be found."),
+                            Problem::new("card_not_found", "The card is unavailable for a response."),
                         ),
                         CardRejection::Closed => ApiError(
                             StatusCode::CONFLICT,
-                            Problem::new("card_closed", "This Bot Question is already closed."),
+                            Problem::new("card_closed", "This card is already closed."),
                         ),
                         CardRejection::InvalidSelection(reason) => ApiError(
                             StatusCode::BAD_REQUEST,

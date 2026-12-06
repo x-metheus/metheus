@@ -98,7 +98,7 @@ pub(in crate::store) fn findings_reply(
     mut reply: Reply,
 ) -> Result<Option<Reply>> {
     let text = new_finding_text(tx, scope, findings)?;
-    if text.is_none() && !reply.parts.has_question() {
+    if text.is_none() && !reply.parts.has_interactive_card() {
         return Ok(None);
     }
     reply.text = text.unwrap_or_default();
