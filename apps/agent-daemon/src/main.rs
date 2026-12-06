@@ -39,7 +39,7 @@ use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
-use crate::store::Store;
+use crate::store::{Store, schema};
 
 const DESKTOP_INGRESS_ENV: &str = "METHEUS_DESKTOP_HTTPS_INGRESS_TOKEN";
 
@@ -122,7 +122,7 @@ fn run(command: Command) -> Result<AppExit> {
 
 fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
     let instance = home.initialize(random_secret::<32>)?;
-    let store = Store::open(&home.database())?;
+    let connection = schema::open(&home.database())?;
     let runtime = Runtime::new().context("http_runtime_failed")?;
     let listener = runtime
         .block_on(TcpListener::bind(SocketAddrV4::new(
@@ -131,6 +131,7 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
         )))
         .context("http_bind_failed")?;
     let address = listener.local_addr().context("http_address_failed")?;
+    let store = Store::recover_on_startup(connection).map_err(schema::OpenError::OpenFailed)?;
     let runs = runtime
         .block_on(store.recover_scheduled())
         .context("scheduled_recovery_failed")?;

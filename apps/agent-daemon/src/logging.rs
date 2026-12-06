@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use metheus_daemon_instance::DaemonHomeError;
 
-use crate::store::schema::OpenError;
+use crate::store::schema::{BackupOperation, OpenError};
 
 pub(super) fn init(directory: Option<std::io::Result<PathBuf>>) {
     metheus_logging::install_panic_hook();
@@ -64,8 +64,9 @@ pub(super) fn startup_failure(error: &anyhow::Error) {
                 from,
                 to,
                 backup_path,
-                ..
+                cause,
             } => {
+                let (sqlite_code, io_kind) = cause_codes(cause);
                 tracing::error!(
                     error_code,
                     from,
@@ -73,12 +74,19 @@ pub(super) fn startup_failure(error: &anyhow::Error) {
                     backup_path = backup_path
                         .as_ref()
                         .map(|path| tracing::field::display(path.display())),
+                    ?sqlite_code,
+                    ?io_kind,
                     "{MESSAGE}"
                 );
             }
-            OpenError::BackupFailed(_) | OpenError::OpenFailed(_) => {
-                failure(error_code, MESSAGE, error);
+            OpenError::BackupFailed(cause) => {
+                let operation = cause
+                    .downcast_ref::<BackupOperation>()
+                    .map(|operation| operation.0);
+                let (sqlite_code, io_kind) = cause_codes(cause);
+                tracing::error!(error_code, operation, ?sqlite_code, ?io_kind, "{MESSAGE}");
             }
+            OpenError::OpenFailed(_) => failure(error_code, MESSAGE, error),
         }
         return;
     }
@@ -91,6 +99,11 @@ pub(super) fn startup_failure(error: &anyhow::Error) {
 }
 
 pub(crate) fn failure(error_code: &str, message: &str, error: &anyhow::Error) {
+    let (sqlite_code, io_kind) = cause_codes(error);
+    tracing::error!(error_code, ?sqlite_code, ?io_kind, "{message}");
+}
+
+fn cause_codes(error: &anyhow::Error) -> (Option<rusqlite::ErrorCode>, Option<std::io::ErrorKind>) {
     let sqlite_code = error
         .chain()
         .find_map(|cause| cause.downcast_ref::<rusqlite::Error>())
@@ -99,5 +112,5 @@ pub(crate) fn failure(error_code: &str, message: &str, error: &anyhow::Error) {
         .chain()
         .find_map(|cause| cause.downcast_ref::<std::io::Error>())
         .map(std::io::Error::kind);
-    tracing::error!(error_code, ?sqlite_code, ?io_kind, "{message}");
+    (sqlite_code, io_kind)
 }

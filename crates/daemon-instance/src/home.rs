@@ -12,6 +12,19 @@ use crate::{Config, Instance, WORKSPACE};
 
 const INSTANCE_ID: &str = "instance-id";
 const SETTINGS_TOKEN: &str = "settings-token";
+const BACKUPS: &str = "backups";
+#[cfg(unix)]
+const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
+
+/// Creates the private backup directory beside a database on demand.
+///
+/// # Errors
+/// Returns an I/O error if the directory cannot be created or made private.
+pub fn prepare_database_backups(database_parent: &Path) -> io::Result<PathBuf> {
+    let directory = database_parent.join(BACKUPS);
+    private_directory(&directory)?;
+    Ok(directory)
+}
 
 /// The flat directory containing the Agent Daemon's configuration and state.
 #[derive(Debug)]
@@ -338,9 +351,9 @@ impl LockedDaemonHome {
 
     #[cfg(unix)]
     fn tighten_backup_permissions(&self) -> io::Result<()> {
-        let path = self.home.path.join("backups");
+        let path = self.home.path.join(BACKUPS);
         if path.is_dir() {
-            set_mode(&path, 0o700)?;
+            set_mode(&path, PRIVATE_DIRECTORY_MODE)?;
             for entry in fs::read_dir(path)? {
                 let entry = entry?;
                 if entry.file_type()?.is_file() {
@@ -429,7 +442,9 @@ fn private_directory(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     let created = {
         use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new().mode(0o700).create(path)
+        fs::DirBuilder::new()
+            .mode(PRIVATE_DIRECTORY_MODE)
+            .create(path)
     };
     #[cfg(not(unix))]
     let created = fs::create_dir(path);
@@ -443,7 +458,7 @@ fn private_directory(path: &Path) -> io::Result<()> {
         Err(error) => return Err(error),
     }
     #[cfg(unix)]
-    set_mode(path, 0o700)?;
+    set_mode(path, PRIVATE_DIRECTORY_MODE)?;
     Ok(())
 }
 

@@ -7,6 +7,7 @@ use std::{error, fmt};
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 mod backup;
+pub(crate) use backup::BackupOperation;
 #[cfg(test)]
 mod tests;
 

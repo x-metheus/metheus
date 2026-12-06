@@ -208,6 +208,12 @@ async fn newer_database_is_refused_before_binding_an_occupied_port() {
 
 #[tokio::test]
 async fn newer_version_committed_in_a_crash_left_wal_is_refused() {
+    for arg in [None, Some("--file-logs")] {
+        assert_crash_left_wal_refused(arg).await;
+    }
+}
+
+async fn assert_crash_left_wal_refused(arg: Option<&str>) {
     let profile = tempfile::tempdir().unwrap();
     let home = configured_home(profile.path());
     let database = home.join("metheus.sqlite3");
@@ -240,10 +246,62 @@ async fn newer_version_committed_in_a_crash_left_wal_is_refused() {
     );
 
     let _listener = occupied_daemon_port(&home);
-    let output = startup_failure(daemon(profile.path())).await;
-    assert_downgrade_diagnostic(&String::from_utf8_lossy(&output.stderr));
+    let mut command = daemon(profile.path());
+    command.args(arg);
+    let output = startup_failure(command).await;
+    if arg.is_some() {
+        assert!(output.stderr.is_empty());
+        let logs = fs::read_to_string(home.join("logs/agent-daemon.log")).unwrap();
+        assert_downgrade_diagnostic(&logs);
+    } else {
+        assert_downgrade_diagnostic(&String::from_utf8_lossy(&output.stderr));
+    }
     assert_eq!(database_contents(&database), before);
     assert!(!home.join("backups").exists());
+}
+
+#[tokio::test]
+async fn occupied_port_leaves_running_conversation_work_for_the_next_start() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = configured_home(profile.path());
+    let database = home.join("metheus.sqlite3");
+    let occupied = occupied_daemon_port(&home);
+    failed(daemon(profile.path()), "http_bind_failed").await;
+
+    let db = rusqlite::Connection::open(&database).unwrap();
+    // The first bind failure still initialized the schema on this fresh Daemon Home.
+    assert_eq!(database_marker(&db), (METHEUS_APP_ID, 1));
+    db.execute_batch(
+        "INSERT INTO bots (id, name) VALUES (zeroblob(16), 'Bot');
+         INSERT INTO messages (id, bot_id, role, text) VALUES (1, zeroblob(16), 0, 'Started work');
+         INSERT INTO conversation_timeline (bot_id, kind, message_id, settled)
+         VALUES (zeroblob(16), 'message', 1, 0);
+         INSERT INTO conversation_work (message_id, status) VALUES (1, 'running');",
+    )
+    .unwrap();
+    let work = || {
+        db.query_row(
+            "SELECT status, (SELECT COUNT(*) FROM conversation_events)
+             FROM conversation_work WHERE message_id = 1",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i32>(1)?)),
+        )
+        .unwrap()
+    };
+    let before = work();
+    failed(daemon(profile.path()), "http_bind_failed").await;
+    assert_eq!(work(), before);
+
+    drop(occupied);
+    fs::write(home.join("config.toml"), "listen_port = 0\n").unwrap();
+    let (mut started, _) = listening(daemon(profile.path())).await;
+    let (status, events) = work();
+    assert_eq!(status, "interrupted");
+    assert!(
+        events > before.1,
+        "recovery must publish a Conversation event"
+    );
+    started.kill().unwrap();
 }
 
 #[tokio::test]

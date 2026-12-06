@@ -32,7 +32,6 @@ pub(crate) use tools::{
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
@@ -261,7 +260,7 @@ pub(crate) struct Store(
 );
 
 impl Store {
-    fn recover_startup(connection: &mut Connection) -> Result<()> {
+    fn recover_pending_requests_and_tools(connection: &mut Connection) -> Result<()> {
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .context("begin startup recovery")?;
@@ -271,12 +270,17 @@ impl Store {
         tx.commit().context("commit startup recovery")
     }
 
-    pub(crate) fn open(path: &Path) -> Result<Self, schema::OpenError> {
-        Self::restore(schema::open(path)?).map_err(schema::OpenError::OpenFailed)
+    #[cfg(test)]
+    pub(crate) fn open(path: &std::path::Path) -> Result<Self, schema::OpenError> {
+        Self::recover_on_startup(schema::open(path)?).map_err(schema::OpenError::OpenFailed)
     }
 
-    fn restore(mut connection: Connection) -> Result<Self> {
-        Self::recover_startup(&mut connection)?;
+    /// Recovers persisted runtime state from a schema-checked connection.
+    ///
+    /// # Errors
+    /// Returns an error if recovery or loading the Store's runtime state fails.
+    pub(crate) fn recover_on_startup(mut connection: Connection) -> Result<Self> {
+        Self::recover_pending_requests_and_tools(&mut connection)?;
         let settings = Settings::load(&connection)?;
         work::restart(&mut connection, settings.connection().is_some())
             .context("recover Conversation work")?;

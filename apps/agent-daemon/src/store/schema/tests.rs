@@ -1,10 +1,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 use tempfile::NamedTempFile;
 
-use super::{METHEUS_APP_ID, MIGRATIONS, Migration, OpenError, initialize, open};
+use super::{
+    BUSY_TIMEOUT, METHEUS_APP_ID, MIGRATIONS, Migration, OpenError, backup, initialize, open,
+};
 
 const ADD_SETTINGS: Migration = Migration {
     apply: |tx| {
@@ -143,6 +146,10 @@ fn fresh_and_wal_upgrade_share_a_lossless_migration_sequence() {
     assert_eq!(pragma::<i32>(&upgraded, "application_id"), METHEUS_APP_ID);
     assert_eq!(pragma::<String>(&upgraded, "journal_mode"), "wal");
     assert_eq!(pragma::<i32>(&upgraded, "foreign_keys"), 1);
+    assert_eq!(
+        pragma::<u64>(&upgraded, "busy_timeout"),
+        BUSY_TIMEOUT.as_millis() as u64
+    );
     assert!(
         !upgraded
             .prepare("PRAGMA foreign_key_check")
@@ -208,9 +215,30 @@ fn assert_logged_backup(error: OpenError, path: &Path) {
     );
     assert!(logs.contains("from=2 to=3"), "{logs}");
     assert!(
+        logs.contains("sqlite_code=Some(ConstraintViolation)"),
+        "{logs}"
+    );
+    assert!(!logs.contains("NOT NULL constraint failed"), "{logs}");
+    assert!(!logs.contains("INSERT INTO"), "{logs}");
+    assert!(
         logs.contains(&format!("backup_path={}", path.display())),
         "{logs}"
     );
+}
+
+#[test]
+fn migration_startup_logging_reports_io_kind_without_raw_error_text() {
+    let error = OpenError::MigrationFailed {
+        from: 1,
+        to: 2,
+        backup_path: None,
+        cause: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "private error detail")
+            .into(),
+    };
+    let logs = capture_logs(|| crate::logging::startup_failure(&anyhow::Error::new(error)));
+    assert!(logs.contains("from=1 to=2"), "{logs}");
+    assert!(logs.contains("io_kind=Some(PermissionDenied)"), "{logs}");
+    assert!(!logs.contains("private error detail"), "{logs}");
 }
 
 fn migration_failure(error: OpenError, versions: (i32, i32)) -> anyhow::Error {
@@ -390,6 +418,12 @@ fn blocked_backup_destination_leaves_the_database_unchanged() {
 
     let error = initialize(&mut db, Some(file.path()), &[MIGRATIONS[0], ADD_SETTINGS]).unwrap_err();
     assert_eq!(error.code(), "database_backup_failed");
+    let logs = capture_logs(|| crate::logging::startup_failure(&anyhow::Error::new(error)));
+    assert!(
+        logs.contains("operation=\"prepare backup directory\""),
+        "{logs}"
+    );
+    assert!(logs.contains("io_kind=Some(AlreadyExists)"), "{logs}");
     assert_eq!(pragma::<i32>(&db, "user_version"), 1);
     assert_eq!(fs::read(file.path()).unwrap(), original);
     assert_eq!(fs::read(backup_destination).unwrap(), b"operator file");
@@ -437,6 +471,95 @@ fn contended_backup_times_out_and_removes_the_temporary_file() {
 }
 
 #[test]
+fn online_backup_bounds_sqlite_busy_waits_and_restores_source_timeout() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = NamedTempFile::new_in(directory.path()).unwrap();
+    let db = open(file.path()).unwrap();
+    let writer = Connection::open(file.path()).unwrap();
+    writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+    // Take the exclusive lock after schema validation, as if a writer raced the copy.
+    let start = Instant::now();
+    let cause = backup::create(&db, file.path(), 1).unwrap_err();
+    let elapsed = start.elapsed();
+    assert_eq!(
+        cause
+            .downcast_ref::<rusqlite::Error>()
+            .and_then(rusqlite::Error::sqlite_error_code),
+        Some(rusqlite::ErrorCode::DatabaseBusy),
+        "{cause:#}"
+    );
+    assert!(
+        (Duration::from_millis(900)..Duration::from_secs(2)).contains(&elapsed),
+        "backup should retry for about one second, elapsed {elapsed:?}"
+    );
+    assert_eq!(
+        pragma::<u64>(&db, "busy_timeout"),
+        BUSY_TIMEOUT.as_millis() as u64
+    );
+    assert_eq!(
+        fs::read_dir(directory.path().join("backups"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn publishing_a_backup_preserves_an_existing_destination() {
+    let directory = tempfile::tempdir().unwrap();
+    let temp = NamedTempFile::new_in(directory.path())
+        .unwrap()
+        .into_temp_path();
+    let temp_path = temp.to_path_buf();
+    let existing = directory.path().join("snapshot.bak");
+    fs::write(&existing, b"existing backup").unwrap();
+
+    let error = backup::publish(temp, &existing, || panic!("the rename must fail")).unwrap_err();
+    assert_eq!(error.to_string(), "rename temporary backup");
+    assert_eq!(fs::read(&existing).unwrap(), b"existing backup");
+    assert!(!temp_path.exists());
+}
+
+#[test]
+fn failed_backup_directory_sync_rolls_back_publication_and_logs_cleanup_failure() {
+    let directory = tempfile::tempdir().unwrap();
+    let temp = NamedTempFile::new_in(directory.path())
+        .unwrap()
+        .into_temp_path();
+    let temp_path = temp.to_path_buf();
+    let snapshot = directory.path().join("snapshot.bak");
+    let sync_calls = std::cell::Cell::new(0);
+    let logs = capture_logs(|| {
+        let error = backup::publish(temp, &snapshot, || {
+            sync_calls.set(sync_calls.get() + 1);
+            if sync_calls.get() == 1 {
+                assert!(snapshot.is_file());
+                assert!(!temp_path.exists());
+                return Err(std::io::ErrorKind::WriteZero.into());
+            }
+            assert!(!snapshot.exists());
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "private cleanup detail",
+            ))
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "sync backup directory");
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::WriteZero
+        );
+    });
+    assert_eq!(sync_calls.get(), 2);
+    assert!(logs.contains("database_backup_cleanup_failed"), "{logs}");
+    assert!(logs.contains("sync backup removal"), "{logs}");
+    assert!(logs.contains("PermissionDenied"), "{logs}");
+    assert!(!logs.contains("private cleanup detail"), "{logs}");
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn successful_upgrades_keep_only_the_three_newest_automatic_backups() {
     let directory = tempfile::tempdir().unwrap();
     let seed = NamedTempFile::new_in(directory.path()).unwrap();
@@ -444,8 +567,14 @@ fn successful_upgrades_keep_only_the_three_newest_automatic_backups() {
     let database = directory.path().join("metheus.sqlite3");
     let backups = directory.path().join("backups");
     fs::create_dir(&backups).unwrap();
-    let manual = backups.join("metheus.sqlite3.v1-20000101T000000.000000000Z-manual.bak");
-    fs::write(&manual, b"operator snapshot").unwrap();
+    let operator_files = [
+        "metheus.sqlite3.v1-20000101T000000.000000000Z-manual.bak",
+        "metheus.sqlite3.v1-20000101T000000.000000000Z-00000000000000000000000000000000.bak",
+        "metheus.sqlite3.v1-20000101T000000.000000000Z-0000000000004000c000000000000000.bak",
+    ];
+    for name in operator_files {
+        fs::write(backups.join(name), b"operator snapshot").unwrap();
+    }
     let subdirectory = backups
         .join("metheus.sqlite3.v1-20000101T000000.000000000Z-00000000000040008000000000000000.bak");
     fs::create_dir(&subdirectory).unwrap();
@@ -470,7 +599,13 @@ fn successful_upgrades_keep_only_the_three_newest_automatic_backups() {
     assert!(!published[0].exists());
     assert!(!published[1].exists());
     assert!(published[2..].iter().all(|path| path.is_file()));
-    assert_eq!(fs::read(manual).unwrap(), b"operator snapshot");
+    for name in operator_files {
+        assert_eq!(
+            fs::read(backups.join(name)).unwrap(),
+            b"operator snapshot",
+            "{name}"
+        );
+    }
     assert!(subdirectory.is_dir());
 }
 

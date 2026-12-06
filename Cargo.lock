@@ -4024,6 +4024,7 @@ dependencies = [
  "ring",
  "rmcp",
  "rusqlite",
+ "rustix",
  "schemars 1.2.3",
  "scraper",
  "serde",
@@ -4037,6 +4038,7 @@ dependencies = [
  "unicode-ident",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

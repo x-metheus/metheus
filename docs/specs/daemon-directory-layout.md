@@ -53,7 +53,8 @@ Run the **Agent Daemon** directly. Each startup initializes missing state and va
 4. Create any missing `settings-token` and `instance-id` atomically using a temporary file, `sync_all`, and rename. Tighten both files to `0600` on Unix and validate them on read. Invalid files fail with `settings_token_invalid` or `instance_id_invalid`.
 5. On Unix, prepare `metheus.sqlite3` and its existing sidecars with `0600` permissions. If `backups/` already exists, tighten its mode to `0700` and its regular files to `0600`.
 6. Open the database and check its SQLite `application_id` and `user_version`. Initialize an empty database. Refuse a Metheus schema newer than the daemon supports with `database_schema_too_new`. Reject an unknown marker, an invalid version, or a nonempty unversioned database with `database_schema_unversioned`.
-7. For a supported database at an earlier schema version, take an online snapshot and apply each pending migration in order. The daemon then binds the loopback HTTP listener and starts serving.
+7. For a supported database at an earlier schema version, take an online snapshot and apply each pending migration in order.
+8. Bind the loopback HTTP listener. After binding succeeds, recover persisted runtime state on the same database connection and start serving.
 
 Because the kernel releases `File::try_lock()` automatically when a process exits or is killed, crashes leave no stale lock state.
 
@@ -61,7 +62,7 @@ Because the kernel releases `File::try_lock()` automatically when a process exit
 
 Stop all external SQLite writers before starting a daemon upgrade. `daemon.lock` coordinates **Agent Daemon** processes only.
 
-The daemon creates `backups/` on the first schema upgrade of a versioned database. A fresh database and an already-current database skip automatic snapshots. Each `.bak` file is a standalone database snapshot that includes all committed WAL data at backup time. The filename records the source schema version, a UTC timestamp, and a unique suffix. These snapshots contain credentials and cover the database only. Use the full offline procedure to back up or restore `config.toml`, `settings-token`, `instance-id`, and the **Agent Workspace** along with the database. [Offline backup and restore](../../apps/agent-daemon/README.md#offline-backup-and-restore)
+The daemon creates `backups/` on the first schema upgrade of a versioned database. A fresh database and an already-current database skip automatic snapshots. Each `.bak` file is a standalone database snapshot that includes all committed WAL data at backup time. The filename records the source schema version, a UTC timestamp, and a UUIDv4 suffix. These snapshots contain credentials and cover the database only. Use the full offline procedure to back up or restore `config.toml`, `settings-token`, `instance-id`, and the **Agent Workspace** along with the database. [Offline backup and restore](../../apps/agent-daemon/README.md#offline-backup-and-restore)
 
 A backup failure stops the upgrade with `database_backup_failed` before any migration runs. If a migration fails, startup logs `database_migration_failed` and the path to the preserved snapshot. Earlier successful migration steps stay committed. A retry takes a snapshot of the version it resumes from. The daemon prunes its own snapshots to the three newest after all pending migrations commit successfully. A pruning error is logged as a warning.
 
