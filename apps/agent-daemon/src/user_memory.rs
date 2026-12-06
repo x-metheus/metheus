@@ -55,21 +55,6 @@ struct Snapshot {
 
 impl CurrentMemory {
     pub(crate) fn load(db: &Connection) -> Result<Self> {
-        db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS user_memory (
-                 key TEXT PRIMARY KEY NOT NULL,
-                 value TEXT NOT NULL,
-                 source_bot_id BLOB NOT NULL,
-                 source_message_id INTEGER NOT NULL,
-                 source_order INTEGER NOT NULL,
-                 evidence_start INTEGER NOT NULL,
-                 evidence_end INTEGER NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS user_memory_forgotten (
-                 key TEXT PRIMARY KEY NOT NULL,
-                 source_order INTEGER NOT NULL
-             );",
-        )?;
         let mut query = db.prepare("SELECT key, value FROM user_memory")?;
         let values = query
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
@@ -443,23 +428,19 @@ mod tests {
 
     #[test]
     fn retrying_the_same_committed_inputs_after_reopening_keeps_the_key_forgotten() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("memory.sqlite3");
+        let file = tempfile::NamedTempFile::new().unwrap();
         let bot = Uuid::new_v4();
         let old = "Always use metric units.";
         let clear = "Forget my units preference.";
         let proposed = UserMessageSource { bot, message_id: 1 };
         let forgotten = UserMessageSource { bot, message_id: 2 };
         {
-            let mut db = Connection::open(&path).unwrap();
-            db.execute_batch(
-                "CREATE TABLE bots (id BLOB PRIMARY KEY, name TEXT NOT NULL);
-                 CREATE TABLE messages (id INTEGER PRIMARY KEY, bot_id BLOB NOT NULL,
-                     role INTEGER NOT NULL, text TEXT NOT NULL);",
+            let mut db = crate::store::schema::open(file.path()).unwrap();
+            db.execute(
+                "INSERT INTO bots (id, name) VALUES (?1, 'Lumen')",
+                [bot.as_bytes()],
             )
             .unwrap();
-            db.execute("INSERT INTO bots VALUES (?1, 'Lumen')", [bot.as_bytes()])
-                .unwrap();
             db.execute(
                 "INSERT INTO messages (id, bot_id, role, text) VALUES (1, ?1, 0, ?2), (2, ?1, 0, ?3)",
                 params![bot.as_bytes(), old, clear],
@@ -471,7 +452,7 @@ mod tests {
             ));
         }
 
-        let mut db = Connection::open(&path).unwrap();
+        let mut db = crate::store::schema::open(file.path()).unwrap();
         let memory = CurrentMemory::load(&db).unwrap();
         let proposal = Proposal {
             key: UNITS.into(),

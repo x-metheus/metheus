@@ -36,21 +36,6 @@ pub(super) fn stale_reason(
     }
 }
 
-pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS bot_approval_settings (
-            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-            revision INTEGER NOT NULL,
-            settings TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS pending_bot_approvals (
-            id BLOB PRIMARY KEY NOT NULL,
-            bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-            event TEXT NOT NULL
-        );",
-    )
-}
-
 fn settings(db: &Connection) -> Result<(i64, Settings)> {
     let row = db
         .query_row(

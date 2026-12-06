@@ -14,15 +14,6 @@ pub(crate) struct WebhookTarget {
     pub(crate) registration: Option<Registration>,
 }
 
-pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS scheduled_task_webhooks (
-             task_id BLOB PRIMARY KEY NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
-             scope BLOB NOT NULL
-         );",
-    )
-}
-
 pub(super) fn configure(db: &Connection, plan: &Plan) -> rusqlite::Result<()> {
     let task = plan.id.as_bytes();
     if plan

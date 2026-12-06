@@ -392,30 +392,22 @@ async fn user_memory_source_order_survives_existing_history_and_deletion() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("memory/.metheus/metheus.sqlite3");
-    Daemon::launch(Daemon::command(&db, &provider))
-        .await
-        .stop()
-        .await;
-    let legacy_bot = uuid::Uuid::new_v4();
-    {
-        let legacy = super::legacy_conversation_database(&db);
-        legacy
-            .execute(
-                "INSERT INTO bots (id, name) VALUES (?1, 'Legacy Bot')",
-                [legacy_bot.as_bytes()],
-            )
-            .unwrap();
-        legacy
-            .execute(
-                "INSERT INTO messages VALUES (73, ?1, 0, 'Original message.')",
-                [legacy_bot.as_bytes()],
-            )
-            .unwrap();
-    }
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
-    let old_history = daemon.read(&client, &legacy_bot.to_string()).await;
-    assert_eq!(old_history["messages"][0]["id"], 73);
+    let existing_bot = daemon.create(&client).await;
+    let existing_bot_id = bot_id(&existing_bot);
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, existing_bot_id, "Original message.")
+            .await,
+    );
+    chat_reply(provider.next().await, &mut stream, "Original reply.").await;
+    let old_history = daemon.read(&client, existing_bot_id).await;
+    let previous_order = old_history["messages"][1]["id"].as_i64().unwrap();
+    daemon.stop().await;
+
+    let daemon = Daemon::start(&db, &provider).await;
+    assert_eq!(daemon.read(&client, existing_bot_id).await, old_history);
 
     let writer = daemon.create(&client).await;
     let statement = "Please call me Rowan.";
@@ -437,7 +429,7 @@ async fn user_memory_source_order_survives_existing_history_and_deletion() {
     let history = daemon.read(&client, bot_id(&writer)).await;
     let forget_order = history["messages"][2]["id"].as_i64().unwrap();
     let last_id = history["messages"][3]["id"].as_i64().unwrap();
-    assert!(history["messages"][0]["id"].as_i64().unwrap() > 73);
+    assert!(history["messages"][0]["id"].as_i64().unwrap() > previous_order);
     let url = format!("{}/bots/{}", daemon.url, bot_id(&writer));
     let deleted = client.delete(&url).send().await.unwrap();
     assert_eq!(deleted.status(), reqwest::StatusCode::NO_CONTENT);

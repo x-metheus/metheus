@@ -33,16 +33,6 @@ impl Pending {
     }
 }
 
-pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS pending_credential_requests (
-            id BLOB PRIMARY KEY NOT NULL,
-            bot_id BLOB NOT NULL UNIQUE REFERENCES bots(id) ON DELETE CASCADE,
-            request TEXT NOT NULL
-        );",
-    )
-}
-
 pub(super) fn expire_on_restart(tx: &Transaction<'_>) -> Result<()> {
     let mut statement =
         tx.prepare("DELETE FROM pending_credential_requests RETURNING id, bot_id, request")?;

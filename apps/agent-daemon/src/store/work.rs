@@ -29,31 +29,6 @@ pub(crate) enum Retry {
     NotFound,
 }
 
-pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS conversation_work (
-             message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
-             status TEXT NOT NULL CHECK (status IN (
-                 'queued', 'running', 'waiting', 'completed', 'failed', 'interrupted'
-             ))
-         );
-         CREATE TABLE IF NOT EXISTS desktop_work (
-             message_id INTEGER PRIMARY KEY REFERENCES conversation_work(message_id) ON DELETE CASCADE,
-             sender BLOB NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS conversation_delegations (
-             id INTEGER PRIMARY KEY,
-             bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-             agent TEXT NOT NULL,
-             request TEXT NOT NULL,
-             message_id INTEGER NOT NULL REFERENCES conversation_work(message_id) ON DELETE CASCADE,
-             UNIQUE (bot_id, request)
-         );
-         CREATE INDEX IF NOT EXISTS conversation_delegations_by_work
-             ON conversation_delegations(message_id);",
-    )
-}
-
 fn status_event(
     db: &Connection,
     source: UserMessageSource,

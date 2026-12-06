@@ -2,7 +2,7 @@
 
 use std::num::NonZeroUsize;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, Serializer};
 use uuid::Uuid;
@@ -120,125 +120,6 @@ struct CardState {
 enum CardOutcome {
     Closed(CardResponse),
     Status(&'static str),
-}
-
-pub(super) fn initialize(db: &Connection) -> Result<()> {
-    if table_exists(db, "conversation_timeline")? {
-        return Ok(());
-    }
-    // AUTOINCREMENT persists the daemon-wide high-water mark even after deletion.
-    db.execute_batch(
-        "CREATE TABLE conversation_timeline (
-             position INTEGER PRIMARY KEY AUTOINCREMENT,
-             bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-             kind TEXT NOT NULL CHECK (kind IN ('message', 'approval', 'credential_request', 'tool')),
-             message_id INTEGER UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
-             item_id TEXT,
-             data TEXT,
-             settled INTEGER NOT NULL CHECK (settled IN (0, 1)),
-             UNIQUE (bot_id, kind, item_id),
-             CHECK ((kind = 'message' AND message_id IS NOT NULL AND item_id IS NULL AND data IS NULL)
-                 OR (kind != 'message' AND message_id IS NULL AND item_id IS NOT NULL AND data IS NOT NULL))
-         );
-         CREATE INDEX conversation_timeline_by_bot ON conversation_timeline(bot_id, position);
-         CREATE INDEX conversation_timeline_unsettled ON conversation_timeline(bot_id, position)
-             WHERE settled = 0;",
-    )?;
-    backfill(db)?;
-    Ok(())
-}
-
-pub(super) fn table_exists(db: &Connection, name: &str) -> rusqlite::Result<bool> {
-    db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
-        [name],
-        |row| row.get(0),
-    )
-}
-
-fn backfill(db: &Connection) -> Result<()> {
-    // A message without events goes before the next message with a known event,
-    // or after the known events if no later message has an event for this Bot.
-    let mut select = db.prepare(
-        "WITH message_events AS (
-             SELECT bot_id, CASE name WHEN 'work' THEN json_extract(data, '$.messageId')
-                                 ELSE json_extract(data, '$.id') END AS message_id,
-                    min(id) AS first_event
-             FROM conversation_events WHERE name IN ('message', 'committed', 'work')
-             GROUP BY bot_id, message_id
-         ), message_items AS (
-             SELECT m.bot_id, m.id, e.first_event,
-                    min(e.first_event) OVER (
-                        PARTITION BY m.bot_id ORDER BY m.id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING
-                    ) AS next_event
-             FROM conversation_messages m LEFT JOIN message_events e
-               ON e.bot_id = m.bot_id AND e.message_id = m.id
-         ), activity AS (
-             SELECT bot_id, name, data,
-                    min(id) OVER (PARTITION BY bot_id, name, json_extract(data, '$.id')) AS first_event,
-                    row_number() OVER (PARTITION BY bot_id, name, json_extract(data, '$.id') ORDER BY id DESC) AS latest
-             FROM conversation_events
-             WHERE name IN ('approval', 'credential_request', 'tool') AND json_type(data, '$.id') = 'text'
-         )
-         SELECT bot_id, 'message' AS kind, id AS message_id, NULL AS data,
-                coalesce(first_event, next_event) AS event_order, first_event IS NOT NULL AS has_event
-         FROM message_items
-         UNION ALL
-         SELECT bot_id, name, NULL, data, first_event, 1 FROM activity WHERE latest = 1
-         ORDER BY event_order NULLS LAST, has_event, message_id",
-    )?;
-    let mut rows = select.query([])?;
-    while let Some(row) = rows.next()? {
-        let bot = Uuid::from_bytes(row.get(0)?);
-        let kind = row.get_ref(1)?.as_str()?;
-        let data = row.get_ref(3)?.as_str_or_null()?;
-        match kind {
-            "message" => {
-                let id = row.get(2)?;
-                let (work_settled, has_later_input, cards): (bool, bool, Option<Vec<CardPart>>) =
-                    db.query_row(
-                        "SELECT NOT EXISTS (
-                         SELECT 1 FROM conversation_work WHERE message_id = ?1 AND
-                             status IN ('queued', 'running', 'waiting', 'interrupted')
-                     ), EXISTS (
-                         SELECT 1 FROM messages WHERE bot_id = ?2 AND id > ?1 AND role = 0
-                     ), (SELECT cards FROM message_cards WHERE message_id = ?1)",
-                        params![id, bot.as_bytes()],
-                        |row| {
-                            Ok((
-                                row.get(0)?,
-                                row.get(1)?,
-                                super::card_responses::read_cards(row, 2, id)?,
-                            ))
-                        },
-                    )?;
-                let pending_card = !has_later_input
-                    && cards.is_some_and(|cards| cards.iter().any(CardPart::is_interactive));
-                insert_message(db, bot, id, work_settled && !pending_card)?;
-            }
-            "approval" => {
-                save_approval(
-                    db,
-                    &serde_json::from_str(data.context("missing approval payload")?)?,
-                )?;
-            }
-            "credential_request" => {
-                save_credential_request(
-                    db,
-                    &serde_json::from_str(data.context("missing Credential Request payload")?)?,
-                )?;
-            }
-            "tool" => {
-                save_tool(
-                    db,
-                    bot,
-                    &serde_json::from_str(data.context("missing tool payload")?)?,
-                )?;
-            }
-            _ => unreachable!("unexpected legacy timeline item kind {kind}"),
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn insert_message(
@@ -582,102 +463,12 @@ fn read_message(db: &Connection, id: i64, settled: bool, configured: bool) -> Re
 
 #[cfg(test)]
 mod tests {
-    use super::super::{
-        History, Reply, ReplyOrigin, ReplyParts, Role, Store, ToolConfirmation, events,
-        settle_reply,
-    };
+    use super::super::{Reply, ReplyOrigin, ReplyParts, Role, Store, settle_reply};
     use crate::approvals::{Event as Approval, Status};
-    use crate::desktop_tools::Desktops;
-    use rusqlite::{Connection, params};
+    use rusqlite::params;
     use serde_json::json;
     use std::num::NonZeroUsize;
     use uuid::Uuid;
-
-    #[tokio::test]
-    async fn migration_keeps_first_positions_and_last_outcomes() -> anyhow::Result<()> {
-        let file = tempfile::NamedTempFile::new()?;
-        let db = Connection::open(file.path())?;
-        let bot = Uuid::new_v4();
-        let tool = Uuid::new_v4();
-        let request = Uuid::new_v4();
-        db.execute_batch(
-            "CREATE TABLE bots (id BLOB PRIMARY KEY, name TEXT NOT NULL, duties TEXT);
-             CREATE TABLE messages (id INTEGER PRIMARY KEY, bot_id BLOB NOT NULL, role INTEGER NOT NULL, text TEXT NOT NULL);
-             CREATE TABLE memory_reports (message_id INTEGER PRIMARY KEY, sender TEXT NOT NULL, request TEXT NOT NULL);",
-        )?;
-        events::initialize(&db)?;
-        db.execute_batch(
-            "CREATE TABLE running_tools (id BLOB PRIMARY KEY, bot_id BLOB, event_id INTEGER REFERENCES conversation_events(id));
-             CREATE TABLE tool_retry_inputs (id BLOB PRIMARY KEY, bot_id BLOB, input TEXT, offer_event_id INTEGER REFERENCES conversation_events(id));",
-        )?;
-        db.execute(
-            "INSERT INTO bots VALUES (?1, 'Test', NULL)",
-            [bot.as_bytes()],
-        )?;
-        db.execute("INSERT INTO messages VALUES (1, ?1, 0, 'Old'), (2, ?1, 1, 'New'), (3, ?1, 1, 'Internal')", [bot.as_bytes()])?;
-        db.execute(
-            "INSERT INTO memory_reports VALUES (3, 'delegate', 'request')",
-            [],
-        )?;
-        let tool_event = |status| json!({"id": tool, "name": "read", "status": status}).to_string();
-        events::append(&db, bot, "tool", tool_event("running"))?;
-        let mut credential = json!({"id": request, "bot": bot, "status": "pending", "kind": "api_token", "persistence": "ephemeral", "label": "Token", "reason": "Connect", "fields": []});
-        events::append(&db, bot, "credential_request", credential.to_string())?;
-        events::append(&db, bot, "committed", json!({"id": 2}).to_string())?;
-        let failure = events::append(&db, bot, "tool", json!({
-            "id": tool, "name": "read", "status": "failed", "retry": {"desktop": false, "outcomeUnknown": false}
-        }).to_string())?;
-        let input = json!({
-            "function": {"name": "read", "arguments": {"path": "draft.txt"}}, "destination": "Daemon",
-            "source": null, "recall_through": null, "may_change_external_state": false,
-        }).to_string();
-        db.execute(
-            "INSERT INTO tool_retry_inputs VALUES (?1, ?2, ?3, ?4)",
-            params![tool.as_bytes(), bot.as_bytes(), input, failure.id],
-        )?;
-        credential["status"] = json!("fulfilled");
-        credential["fulfillment"] =
-            json!({"persistence": "ephemeral", "fields": {"token": "do-not-copy"}});
-        let last = events::append(&db, bot, "credential_request", credential.to_string())?;
-        drop(db);
-
-        let store = Store::open(file.path())?;
-        let snapshot = serde_json::to_value(store.conversation_snapshot(bot).await?)?;
-        let items = snapshot["items"].as_array().unwrap();
-        assert_eq!(items.len(), 4);
-        assert_eq!(items[0]["tool"]["status"], "failed");
-        assert_eq!(items[0]["settled"], true);
-        assert_eq!(items[1]["credentialRequest"]["status"], "fulfilled");
-        assert_eq!(
-            items[1]["credentialRequest"]["fulfillment"],
-            json!({"persistence": "ephemeral"})
-        );
-        assert_eq!(items[2]["message"]["text"], "Old");
-        assert_eq!(items[3]["message"]["text"], "New");
-        assert_eq!(snapshot["cursor"], last.id.to_string());
-        drop(store);
-
-        let store = Store::open(file.path())?;
-        assert_eq!(
-            serde_json::to_value(store.conversation_snapshot(bot).await?)?,
-            snapshot
-        );
-        let desktops = Desktops::new(store.clone());
-        let confirmed = store
-            .confirm_tool_retry(bot, tool, None, desktops.clone(), History::Live)
-            .await?;
-        let ToolConfirmation::Accepted(retry) = confirmed else {
-            panic!("the migrated tool offer must be usable");
-        };
-        assert_eq!(retry.event.retry_of, Some(tool));
-        assert!(matches!(
-            store
-                .confirm_tool_retry(bot, tool, None, desktops, History::Live)
-                .await?,
-            ToolConfirmation::Unavailable
-        ));
-        Ok(())
-    }
 
     #[tokio::test]
     async fn startup_settles_unreadable_and_unsupported_pending_cards() -> anyhow::Result<()> {

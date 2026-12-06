@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use tokio::time::timeout;
 
 const DEADLINE: Duration = Duration::from_secs(10);
+const METHEUS_APP_ID: i32 = 0x4D54_4853;
 
 struct ChildGuard(Child);
 
@@ -81,7 +82,7 @@ async fn listening(mut command: Command) -> (ChildGuard, String) {
     (child, endpoint.to_owned())
 }
 
-async fn failed(mut command: Command, diagnostic: &str) {
+async fn startup_failure(mut command: Command) -> std::process::Output {
     let output = timeout(
         DEADLINE,
         tokio::task::spawn_blocking(move || command.output()),
@@ -92,14 +93,214 @@ async fn failed(mut command: Command, diagnostic: &str) {
     .unwrap();
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
+    output
+}
+
+async fn failed(command: Command, diagnostic: &str) {
+    let output = startup_failure(command).await;
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(diagnostic), "{stderr}");
+}
+
+fn occupied_daemon_port(home: &Path) -> std::net::TcpListener {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    fs::write(home.join("config.toml"), format!("listen_port = {port}\n")).unwrap();
+    listener
+}
+
+fn database_with_marker(path: &Path, application_id: i32, version: i32) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch("CREATE TABLE saved (value TEXT); INSERT INTO saved VALUES ('preserved');")
+        .unwrap();
+    db.pragma_update(None, "application_id", application_id)
+        .unwrap();
+    db.pragma_update(None, "user_version", version).unwrap();
+    db
+}
+
+fn database_marker(db: &rusqlite::Connection) -> (i32, i32) {
+    (
+        db.pragma_query_value(None, "application_id", |row| row.get(0))
+            .unwrap(),
+        db.pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap(),
+    )
+}
+
+fn schema_definitions(db: &rusqlite::Connection) -> Vec<(String, Option<String>)> {
+    db.prepare("SELECT name, sql FROM sqlite_schema ORDER BY name")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+#[derive(Debug, PartialEq)]
+struct DatabaseContents {
+    marker: (i32, i32),
+    schema: Vec<(String, Option<String>)>,
+    rows: Vec<String>,
+}
+
+fn database_contents(path: &Path) -> DatabaseContents {
+    let db = rusqlite::Connection::open(path).unwrap();
+    DatabaseContents {
+        marker: database_marker(&db),
+        schema: schema_definitions(&db),
+        rows: db
+            .prepare("SELECT value FROM saved ORDER BY rowid")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap(),
+    }
+}
+
+fn commit_newer_version(db: &mut rusqlite::Connection) {
+    let tx = db.transaction().unwrap();
+    tx.execute_batch("CREATE TABLE saved (value TEXT); INSERT INTO saved VALUES ('WAL row');")
+        .unwrap();
+    tx.pragma_update(None, "user_version", 2).unwrap();
+    tx.commit().unwrap();
+}
+
+fn assert_downgrade_diagnostic(logs: &str) {
+    let refusal = logs
+        .lines()
+        .find(|line| line.contains("database_schema_too_new"))
+        .unwrap_or_else(|| panic!("missing downgrade refusal: {logs}"));
+    assert!(refusal.contains("found_version=2"), "{refusal}");
+    assert!(refusal.contains("supported_version=1"), "{refusal}");
+}
+
+#[tokio::test]
+async fn newer_database_is_refused_before_binding_an_occupied_port() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = configured_home(profile.path());
+    let database = home.join("metheus.sqlite3");
+    let (mut initial, _) = listening(daemon(profile.path())).await;
+    initial.kill().unwrap();
+    let mut db = rusqlite::Connection::open(&database).unwrap();
+    db.pragma_update(None, "journal_mode", "WAL").unwrap();
+    commit_newer_version(&mut db);
+    drop(db);
+    assert!(!home.join("metheus.sqlite3-wal").exists());
+    let before = database_contents(&database);
+    let _listener = occupied_daemon_port(&home);
+
+    let output = startup_failure(daemon(profile.path())).await;
+    assert_downgrade_diagnostic(&String::from_utf8_lossy(&output.stderr));
+    assert_eq!(database_contents(&database), before);
+    assert!(!home.join("backups").exists());
+
+    let mut command = daemon(profile.path());
+    command.arg("--file-logs");
+    let output = startup_failure(command).await;
+    assert!(output.stderr.is_empty());
+    let logs = fs::read_to_string(home.join("logs/agent-daemon.log")).unwrap();
+    assert_downgrade_diagnostic(&logs);
+    assert_eq!(database_contents(&database), before);
+    assert!(!home.join("backups").exists());
+}
+
+#[tokio::test]
+async fn newer_version_committed_in_a_crash_left_wal_is_refused() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = configured_home(profile.path());
+    let database = home.join("metheus.sqlite3");
+    let (mut initial, _) = listening(daemon(profile.path())).await;
+    initial.kill().unwrap();
+
+    let db = rusqlite::Connection::open(&database).unwrap();
+    db.pragma_update(None, "journal_mode", "WAL").unwrap();
+    drop(db);
+    let (mut running, _) = listening(daemon(profile.path())).await;
+    let mut writer = rusqlite::Connection::open(&database).unwrap();
+    writer.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    commit_newer_version(&mut writer);
+    let before = database_contents(&database);
+    assert_eq!(before.marker, (METHEUS_APP_ID, 2));
+    drop(writer);
+    // The daemon keeps the WAL open until it is killed. The upgrade was never checkpointed.
+    running.kill().unwrap();
+    let main_file = fs::read(&database).unwrap();
+    assert_eq!(
+        &main_file[60..64],
+        &1i32.to_be_bytes(),
+        "main file user_version"
+    );
+    assert!(
+        fs::metadata(home.join("metheus.sqlite3-wal"))
+            .unwrap()
+            .len()
+            > 32
+    );
+
+    let _listener = occupied_daemon_port(&home);
+    let output = startup_failure(daemon(profile.path())).await;
+    assert_downgrade_diagnostic(&String::from_utf8_lossy(&output.stderr));
+    assert_eq!(database_contents(&database), before);
+    assert!(!home.join("backups").exists());
+}
+
+#[tokio::test]
+async fn invalid_database_markers_and_versions_are_refused_before_binding() {
+    for (application_id, version) in [
+        (0, 1),
+        (0, 0),
+        (METHEUS_APP_ID, 0),
+        (METHEUS_APP_ID, -1),
+        (1234, 2),
+    ] {
+        let profile = tempfile::tempdir().unwrap();
+        let home = configured_home(profile.path());
+        let _listener = occupied_daemon_port(&home);
+        let database = home.join("metheus.sqlite3");
+        drop(database_with_marker(&database, application_id, version));
+        let before = database_contents(&database);
+        assert_eq!(before.marker, (application_id, version));
+
+        let output = startup_failure(daemon(profile.path())).await;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("database_schema_unversioned"),
+            "application_id={application_id} user_version={version}: {stderr}"
+        );
+        assert_eq!(database_contents(&database), before);
+        assert!(!home.join("backups").exists());
+    }
+}
+
+#[tokio::test]
+async fn unreadable_sqlite_content_reports_database_open_failure_before_binding() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = configured_home(profile.path());
+    let _listener = occupied_daemon_port(&home);
+    let database = home.join("metheus.sqlite3");
+    let bytes = b"invalid SQLite file";
+    fs::write(&database, bytes).unwrap();
+
+    let output = startup_failure(daemon(profile.path())).await;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr
+            .lines()
+            .any(|line| { line.contains("database_open_failed") && line.contains("NotADatabase") }),
+        "{stderr}"
+    );
+    assert_eq!(fs::read(&database).unwrap(), bytes);
+    assert!(!home.join("backups").exists());
 }
 
 #[tokio::test]
 async fn ordinary_start_bootstraps_a_flat_daemon_home() {
     let profile = tempfile::tempdir().unwrap();
     let home = configured_home(profile.path());
+    let database = home.join("metheus.sqlite3");
+    fs::File::create(&database).unwrap();
     for name in ["settings-token", "instance-id"] {
         fs::write(
             home.join(format!(".{name}.00000000-0000-4000-8000-000000000000.tmp")),
@@ -138,7 +339,33 @@ async fn ordinary_start_bootstraps_a_flat_daemon_home() {
             assert_eq!(mode(name), 0o600, "{name}");
         }
     }
-    for name in ["data", "secrets", "cache", "logs", "master.key"] {
+    let db = rusqlite::Connection::open(&database).unwrap();
+    assert_eq!(database_marker(&db), (METHEUS_APP_ID, 1));
+    let schema = schema_definitions(&db);
+    for name in [
+        "advance_message_order",
+        "remove_unreferenced_attachment",
+        "conversation_messages",
+        "user_memory",
+        "user_memory_forgotten",
+        "provider_credentials",
+        "provider_configurations",
+        "scheduled_tasks",
+        "scheduled_precheck_runs",
+    ] {
+        assert!(
+            schema.iter().any(|(object, _)| object == name),
+            "missing {name}"
+        );
+    }
+    let order: (i64, i64) = db
+        .query_row("SELECT one, high_water FROM message_order", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(order, (1, 0));
+    drop(db);
+    for name in ["data", "secrets", "cache", "logs", "master.key", "backups"] {
         assert!(!home.join(name).exists(), "unexpected {name}");
     }
     assert!(!unused.exists());
@@ -223,6 +450,13 @@ async fn the_startup_lock_survives_until_exit_and_restart_preserves_state() {
         .await
         .unwrap();
     first.kill().unwrap();
+    let db = rusqlite::Connection::open(home.join("metheus.sqlite3")).unwrap();
+    assert_eq!(database_marker(&db), (METHEUS_APP_ID, 1));
+    let schema_version: i32 = db
+        .pragma_query_value(None, "schema_version", |row| row.get(0))
+        .unwrap();
+    let schema = schema_definitions(&db);
+    assert!(!home.join("backups").exists());
 
     let mut restart = daemon(profile.path());
     restart.current_dir(&other_cwd);
@@ -263,6 +497,14 @@ async fn the_startup_lock_survives_until_exit_and_restart_preserves_state() {
         .await
         .unwrap();
     assert_eq!(bots[0]["id"], bot["id"]);
+    assert_eq!(database_marker(&db), (METHEUS_APP_ID, 1));
+    assert_eq!(schema_definitions(&db), schema);
+    assert_eq!(
+        db.pragma_query_value(None, "schema_version", |row| row.get::<_, i32>(0))
+            .unwrap(),
+        schema_version
+    );
+    assert!(!home.join("backups").exists());
     restarted.kill().unwrap();
 }
 

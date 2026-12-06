@@ -220,53 +220,6 @@ const COLUMNS: &str = "id, bot_id, name, instructions, time_zone, deadline, runn
     EXISTS (SELECT 1 FROM scheduled_autonomous_tasks WHERE task_id = scheduled_tasks.id)";
 const ZONE_REQUIRED: &str = "Ask the user which IANA time zone to use, such as Europe/Paris.";
 
-pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS scheduled_tasks (
-             id BLOB PRIMARY KEY NOT NULL,
-             bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-             name TEXT NOT NULL,
-             instructions TEXT NOT NULL,
-             time_zone TEXT NOT NULL,
-             deadline INTEGER NOT NULL,
-             running INTEGER NOT NULL DEFAULT 0 CHECK (running IN (0, 1)),
-             recurrence TEXT,
-             anchor INTEGER,
-             enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
-             active_run BLOB,
-             active_run_input TEXT,
-             read_only INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
-             request_message_id INTEGER,
-             event_trigger TEXT,
-             event_revision BLOB
-         );
-         CREATE INDEX IF NOT EXISTS scheduled_tasks_by_bot ON scheduled_tasks(bot_id, deadline, id);
-         CREATE UNIQUE INDEX IF NOT EXISTS scheduled_tasks_by_active_run ON scheduled_tasks(active_run)
-         WHERE active_run IS NOT NULL;
-         CREATE TABLE IF NOT EXISTS scheduled_task_new_findings_mode (
-             task_id BLOB PRIMARY KEY NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE
-         );
-         CREATE TABLE IF NOT EXISTS scheduled_task_reported_findings (
-             task_id BLOB NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
-             finding_key TEXT NOT NULL,
-             PRIMARY KEY (task_id, finding_key)
-         );
-         CREATE TABLE IF NOT EXISTS scheduled_autonomous_tasks (
-             task_id BLOB PRIMARY KEY NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE
-         );
-         CREATE TABLE IF NOT EXISTS scheduled_autonomous_reported_findings (
-             bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-             task_id BLOB NOT NULL,
-             finding_key TEXT NOT NULL,
-             PRIMARY KEY (bot_id, task_id, finding_key)
-         );",
-    )?;
-    pending::initialize(db)?;
-    run_inputs::initialize(db)?;
-    webhooks::initialize(db)?;
-    prechecks::initialize(db)
-}
-
 fn read(row: &Row<'_>) -> rusqlite::Result<Plan> {
     let deadline = row.get(5)?;
     let enabled: bool = row.get(9)?;

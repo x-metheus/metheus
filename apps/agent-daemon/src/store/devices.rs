@@ -18,27 +18,6 @@ pub(crate) struct Device {
     pub(crate) revoked_at: Option<u64>,
 }
 
-pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS device_pairing_codes (
-            digest BLOB PRIMARY KEY NOT NULL,
-            name TEXT NOT NULL,
-            expires_at INTEGER NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS paired_devices (
-            id BLOB PRIMARY KEY NOT NULL,
-            name TEXT NOT NULL,
-            digest BLOB UNIQUE NOT NULL,
-            created_at INTEGER NOT NULL,
-            revoked_at INTEGER
-         );
-         CREATE TABLE IF NOT EXISTS paired_device_native_credentials (
-            device BLOB PRIMARY KEY NOT NULL REFERENCES paired_devices(id) ON DELETE CASCADE,
-            digest BLOB NOT NULL
-         );",
-    )
-}
-
 fn device_id(row: &Row<'_>) -> rusqlite::Result<Uuid> {
     Ok(Uuid::from_bytes(row.get(0)?))
 }

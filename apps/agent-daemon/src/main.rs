@@ -28,7 +28,7 @@ use std::{env, io};
 
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use metheus_daemon_instance::{DaemonHome, DaemonHomeError, LockedDaemonHome};
+use metheus_daemon_instance::{DaemonHome, LockedDaemonHome};
 use rig_harness::AppExit;
 use rig_harness::prelude::Wake;
 use ring::{
@@ -57,12 +57,7 @@ fn main() -> AppExit {
     match command.and_then(run) {
         Ok(exit) => exit,
         Err(error) => {
-            let error_code = error
-                .downcast_ref::<DaemonHomeError>()
-                .map(DaemonHomeError::code)
-                .or_else(|| error.downcast_ref::<&str>().copied())
-                .unwrap_or("startup_failed");
-            logging::failure(error_code, "Agent Daemon startup failed", &error);
+            logging::startup_failure(&error);
             AppExit::error()
         }
     }
@@ -127,6 +122,7 @@ fn run(command: Command) -> Result<AppExit> {
 
 fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
     let instance = home.initialize(random_secret::<32>)?;
+    let store = Store::open(&home.database())?;
     let runtime = Runtime::new().context("http_runtime_failed")?;
     let listener = runtime
         .block_on(TcpListener::bind(SocketAddrV4::new(
@@ -135,7 +131,6 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
         )))
         .context("http_bind_failed")?;
     let address = listener.local_addr().context("http_address_failed")?;
-    let store = Store::open(&home.database()).context("database_open_failed")?;
     let runs = runtime
         .block_on(store.recover_scheduled())
         .context("scheduled_recovery_failed")?;

@@ -4,7 +4,7 @@ use std::fmt;
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Transaction, params};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -22,18 +22,6 @@ impl fmt::Display for WebhookPendingFull {
 }
 
 impl std::error::Error for WebhookPendingFull {}
-
-pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS scheduled_pending_triggers (
-             id INTEGER PRIMARY KEY,
-             task_id BLOB NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
-             input TEXT NOT NULL
-         );
-         CREATE INDEX IF NOT EXISTS scheduled_pending_triggers_by_task
-         ON scheduled_pending_triggers(task_id, id);",
-    )
-}
 
 pub(super) fn append_webhook(tx: &Transaction<'_>, task: Uuid, payload: Value) -> Result<()> {
     let input = serde_json::to_string(&payload)?;

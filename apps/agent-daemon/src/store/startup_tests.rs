@@ -102,6 +102,9 @@ async fn startup_recovery_rolls_back_on_publication_failure_and_retries() {
     )
     .unwrap();
     let error = Store::open(file.path()).err().expect("startup should fail");
+    let super::schema::OpenError::OpenFailed(error) = error else {
+        panic!("unexpected startup error: {error}");
+    };
     assert!(
         matches!(
             error.downcast_ref::<rusqlite::Error>(),
@@ -117,7 +120,7 @@ async fn startup_recovery_rolls_back_on_publication_failure_and_retries() {
         )
         .unwrap();
     assert_eq!(published, 0, "failed recovery must publish no events");
-    Store::initialize(&db).expect("schema initialization must succeed while recovery is blocked");
+    super::schema::open(file.path()).expect("schema open must succeed while recovery is blocked");
 
     db.execute_batch("DROP TRIGGER fail_publication;").unwrap();
     let store = Store::open(file.path()).expect("startup should retry recovery");

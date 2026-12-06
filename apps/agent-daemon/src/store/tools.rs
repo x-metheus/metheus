@@ -163,38 +163,6 @@ pub(crate) enum ToolConfirmation {
     DesktopRequired,
 }
 
-pub(super) fn initialize(db: &Connection) -> Result<()> {
-    if timeline::table_exists(db, "running_tools")? {
-        db.execute_batch("ALTER TABLE tool_retry_inputs RENAME TO legacy_tool_retry_inputs")?;
-    }
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS tool_retry_inputs (
-             position INTEGER PRIMARY KEY REFERENCES conversation_timeline(position) ON DELETE CASCADE,
-             input TEXT NOT NULL
-         );",
-    )?;
-    if timeline::table_exists(db, "legacy_tool_retry_inputs")? {
-        let mut select = db.prepare("SELECT id, bot_id, input FROM legacy_tool_retry_inputs")?;
-        let mut rows = select.query([])?;
-        while let Some(row) = rows.next()? {
-            let id = Uuid::from_bytes(row.get(0)?).to_string();
-            let bot: [u8; 16] = row.get(1)?;
-            let input: String = row.get(2)?;
-            db.execute(
-                "INSERT INTO tool_retry_inputs (position, input)
-                 SELECT position, ?3 FROM conversation_timeline
-                 WHERE bot_id = ?1 AND kind = 'tool' AND item_id = ?2
-                   AND (settled = 0 OR json_type(data, '$.retry') = 'object')",
-                params![bot, id, input],
-            )?;
-        }
-        drop(rows);
-        drop(select);
-        db.execute_batch("DROP TABLE legacy_tool_retry_inputs; DROP TABLE running_tools;")?;
-    }
-    Ok(())
-}
-
 pub(super) fn recover_interrupted(tx: &Transaction<'_>) -> Result<()> {
     let interrupted = tx
         .prepare(

@@ -356,26 +356,6 @@ impl Saved {
     }
 }
 
-pub(crate) fn initialize(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS provider_configurations (
-            id BLOB PRIMARY KEY NOT NULL,
-            name TEXT NOT NULL,
-            base_url TEXT NOT NULL,
-            model TEXT NOT NULL,
-            api_key TEXT,
-            revision INTEGER NOT NULL DEFAULT 0,
-            context_window INTEGER,
-            max_input_tokens INTEGER,
-            max_output_tokens INTEGER
-        );
-        CREATE TABLE IF NOT EXISTS current_provider_configuration (
-            slot INTEGER PRIMARY KEY CHECK (slot = 1),
-            configuration_id BLOB NOT NULL REFERENCES provider_configurations(id)
-        );",
-    )
-}
-
 fn current_id(db: &Connection) -> rusqlite::Result<Option<Uuid>> {
     db.query_row(
         "SELECT configuration_id FROM current_provider_configuration WHERE slot = 1",
@@ -717,9 +697,9 @@ fn responses_connection(
 mod tests {
     use super::{Authentication, ModelTokenLimits, Mutation, SaveInput};
     use crate::settings::Settings;
-    use crate::store::Store;
+    use crate::store::schema;
     use axum::{Json, Router, extract::Path, http::HeaderMap, routing::get};
-    use rusqlite::{Connection, params};
+    use rusqlite::params;
     use serde_json::json;
     use uuid::Uuid;
 
@@ -764,11 +744,9 @@ mod tests {
             }),
         );
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("metheus.sqlite3");
-        let mut db = Connection::open(&path).unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut db = schema::open(file.path()).unwrap();
         let saved_id = Uuid::new_v4();
-        Store::initialize(&db).unwrap();
         db.execute(
             "INSERT INTO provider_configurations (id, name, base_url, model, api_key)
              VALUES (?1, 'Saved provider', ?2, ?3, ?4)",
@@ -833,8 +811,7 @@ mod tests {
 
         drop(settings);
         drop(db);
-        let mut db = Connection::open(path).unwrap();
-        Store::initialize(&db).unwrap();
+        let mut db = schema::open(file.path()).unwrap();
         let mut restored = Settings::load(&db).unwrap();
         assert_limits(&restored, FRESH_MODEL, fresh_limits);
         restored
