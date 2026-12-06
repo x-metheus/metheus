@@ -15,13 +15,12 @@ use super::conversation::{BotAgent, ConversationTools};
 use super::staged_reply::StagedReply;
 use crate::cards::{
     CardPart, actions, forms,
-    graph::{DataScope, Graph, valid_pointer},
+    graph::{DataScope, Graph, MAX_COMPONENT_DEPTH, valid_pointer},
 };
 
 pub(super) const SHOW_CARD: &str = "show_card";
 pub(super) const CARD_COMPONENTS: &str = "card_components";
 const MAX_COMPONENTS: usize = 200;
-const MAX_COMPONENT_DEPTH: usize = 50;
 const MAX_DATA_DEPTH: usize = 8;
 const MAX_CARD_BYTES: usize = 64 * 1024;
 const MAX_REPLY_CARD_BYTES: usize = 256 * 1024;
@@ -90,7 +89,7 @@ pub(super) fn register(app: &mut App) {
         .extend([SHOW_CARD, CARD_COMPONENTS]);
     app.add_open_tool(
         SHOW_CARD,
-        "Stage a Bot Card rooted at 'root'. See card_components for schemas and examples.",
+        "Stage a Bot Card rooted at 'root'. See card_components for schemas and examples. Pair Icons with Text.",
         // Card staging is serialized on the Turn and needs no host write lock.
         ToolOptions { footprint: Some(Touches::Independent) },
         show_card,

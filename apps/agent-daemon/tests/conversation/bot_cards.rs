@@ -117,14 +117,43 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
             }
         }
     }
-    let before_commit = daemon.read(&client, id).await;
-    assert!(
-        before_commit["messages"]
-            .as_array()
+    // Tool activity can push the user's message onto an older timeline page.
+    let mut page = daemon.snapshot(&client, id).await;
+    let mut messages = Vec::new();
+    loop {
+        let items = super::timeline_items(&page);
+        messages.extend(
+            items
+                .iter()
+                .filter(|item| item["kind"] == "message")
+                .map(|item| item["message"].clone()),
+        );
+        if page["hasEarlier"] == false {
+            break;
+        }
+        let before = super::timeline_position(&items[0]);
+        page = client
+            .get(format!(
+                "{}/bots/{id}/timeline?before={before}&limit=30",
+                daemon.url
+            ))
+            .bearer_auth(super::SETTINGS_TOKEN)
+            .send()
+            .await
             .unwrap()
-            .iter()
-            .all(|message| message["cards"].is_null())
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        messages.len(),
+        1,
+        "only the user message should be committed"
     );
+    assert_eq!(messages[0]["role"], "user");
+    assert!(messages[0]["cards"].is_null());
     call.finish().await;
     let committed = stream.expect("committed").await;
     assert_eq!(committed["text"], "");

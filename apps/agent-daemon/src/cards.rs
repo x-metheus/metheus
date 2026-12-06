@@ -45,17 +45,10 @@ impl CardPart {
     pub(crate) fn is_interactive(&self) -> bool {
         match self {
             Self::Question { .. } => true,
-            Self::BotCard { messages, .. } => {
-                let components = actions::components(messages);
-                if !components
-                    .iter()
-                    .any(|component| component["component"] == "List")
-                {
-                    return components.iter().any(actions::is_response_button);
-                }
-                graph::Graph::build(components, &messages[2]["updateDataModel"]["value"])
-                    .is_ok_and(|graph| graph.is_interactive())
-            }
+            Self::BotCard { messages, .. } => graph::has_rendered_response_button(
+                actions::components(messages),
+                &messages[2]["updateDataModel"]["value"],
+            ),
         }
     }
 }

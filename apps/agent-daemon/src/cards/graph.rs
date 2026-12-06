@@ -2,7 +2,10 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-const MAX_COMPONENT_DEPTH: usize = 50;
+use super::actions::is_response_button;
+
+/// Nesting limit for component references and component JSON in the renderer.
+pub(crate) const MAX_COMPONENT_DEPTH: usize = 50;
 const MAX_LIST_ITEMS: usize = 100;
 const MAX_RENDERED_COMPONENTS: usize = 2_000;
 
@@ -61,6 +64,67 @@ fn overlaps(left: &str, right: &str) -> bool {
         .all(|(left, right)| left == right)
 }
 
+fn static_children(component: &Value) -> impl Iterator<Item = &str> {
+    component["children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(component.get("child"))
+        .chain(
+            component["tabs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|tab| &tab["child"]),
+        )
+        .filter_map(Value::as_str)
+}
+
+fn list_template(component: &Value) -> Option<&Value> {
+    component
+        .get("children")
+        .filter(|children| component["component"] == "List" && children.is_object())
+}
+
+/// Checks for a rendered response button in a card validated at creation.
+pub(super) fn has_rendered_response_button(components: &[Value], data: &Value) -> bool {
+    if !components.iter().any(is_response_button) {
+        return false;
+    }
+    // Validation guarantees every component is reachable. Only a template can render zero copies.
+    if !components
+        .iter()
+        .any(|component| list_template(component).is_some())
+    {
+        return true;
+    }
+
+    let mut unvisited: HashMap<_, _> = components
+        .iter()
+        .filter_map(|component| Some((component["id"].as_str()?, component)))
+        .collect();
+    let mut pending = vec!["root"];
+    while let Some(id) = pending.pop() {
+        let Some(component) = unvisited.remove(id) else {
+            continue;
+        };
+        if is_response_button(component) {
+            return true;
+        }
+        pending.extend(static_children(component));
+        if let Some(template) = list_template(component)
+            && let Some(child) = template["componentId"].as_str()
+            && let Some(path) = template["path"].as_str()
+            && a2ui_pointer(data, path)
+                .and_then(Value::as_array)
+                .is_some_and(|items| !items.is_empty())
+        {
+            pending.push(child);
+        }
+    }
+    false
+}
+
 #[derive(Clone, Copy)]
 struct Template<'a> {
     list: &'a str,
@@ -109,9 +173,7 @@ impl<'a> Graph<'a> {
         for component in components {
             let id = component["id"].as_str().ok_or("Missing component ID.")?;
             graph.components.insert(id, component);
-            if component["component"] == "List"
-                && let Some(children) = component["children"].as_object()
-            {
+            if let Some(children) = list_template(component) {
                 let child = children
                     .get("componentId")
                     .and_then(Value::as_str)
@@ -181,31 +243,17 @@ impl<'a> Graph<'a> {
         self.components.iter().any(|(id, component)| {
             let placement = self.placement(id);
             (placement.outside || placement.items().is_some_and(|items| !items.is_empty()))
-                && super::actions::is_response_button(component)
+                && is_response_button(component)
         })
     }
 
     fn edges(&self, id: &str) -> impl Iterator<Item = (&'a str, usize)> + use<'a> {
         let component = self.components[id];
-        component["children"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .chain(component.get("child"))
-            .chain(
-                component["tabs"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|tab| &tab["child"]),
-            )
-            .filter_map(Value::as_str)
-            .map(|child| (child, 1))
-            .chain(
-                self.templates
-                    .get(id)
-                    .map(|template| (template.child, template.items.len())),
-            )
+        static_children(component).map(|child| (child, 1)).chain(
+            self.templates
+                .get(id)
+                .map(|template| (template.child, template.items.len())),
+        )
     }
 
     fn place(&mut self, id: &'a str, template: Option<Template<'a>>) -> Result<(), String> {
@@ -280,4 +328,37 @@ impl<'a> Graph<'a> {
 struct Topology {
     height: usize,
     instances: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::has_rendered_response_button;
+
+    #[test]
+    fn response_button_must_render_at_least_once() {
+        let mut components = [
+            json!({"id": "root", "component": "Column", "children": ["list"]}),
+            json!({"id": "list", "component": "List", "children": {"componentId": "button", "path": "/mail~1items"}}),
+            json!({"id": "button", "component": "Button", "child": "label", "action": {"event": {"name": "archive"}}}),
+            json!({"id": "label", "component": "Text", "text": "Archive"}),
+        ];
+        let empty = json!({"mail/items": []});
+        let populated = json!({"mail/items": [{}]});
+        assert!(
+            !has_rendered_response_button(&components, &empty),
+            "an empty template renders no button"
+        );
+        assert!(
+            has_rendered_response_button(&components, &populated),
+            "a populated template renders its button"
+        );
+
+        components[0]["children"] = json!(["list", "button"]);
+        assert!(
+            has_rendered_response_button(&components, &empty),
+            "the button also renders outside the empty template"
+        );
+    }
 }
