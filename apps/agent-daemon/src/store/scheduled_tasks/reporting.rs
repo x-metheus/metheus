@@ -6,14 +6,14 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::agent::execution_permissions::ExecutionScope;
-use crate::store::{Reply, ReplyParts, SubagentFailure};
+use crate::store::{Reply, SubagentFailure};
 
 pub(crate) const INVALID_FINDINGS: &str = "The Subagent returned an invalid findings report.";
 
 /// The final outcome delivered by a scheduled Action.
 pub(crate) enum Report {
     Completed(Reply),
-    Findings(Vec<Finding>, ReplyParts),
+    Findings(Vec<Finding>, Reply),
     Failed(Box<SubagentFailure>),
     InvalidFindings(ExecutionScope),
 }
@@ -26,29 +26,49 @@ pub(crate) struct Finding {
     text: String,
 }
 
-/// The user-facing body and its committed Conversation message ID.
+/// A committed Conversation message ID and the report delivered to the receiving Agent.
 pub(crate) struct Published {
     pub(crate) message: i64,
     pub(crate) text: String,
 }
 
+impl Published {
+    pub(in crate::store) fn for_background_reply(
+        message: i64,
+        name: &str,
+        mut reply: Reply,
+    ) -> Self {
+        if reply.text.trim().is_empty() {
+            let prompts: Vec<_> = reply.parts.question_prompts().collect();
+            if !prompts.is_empty() {
+                let prompts = prompts.join("\n");
+                reply.text = format!("**{name}** asked for user input.\n\n{prompts}");
+            }
+        }
+        Self {
+            message,
+            text: reply.text,
+        }
+    }
+}
+
 impl Report {
     /// Decode a findings report and carry its staged parts to settlement.
-    pub(crate) fn findings(answer: &str, parts: ReplyParts) -> Option<Self> {
-        if answer.trim().is_empty() && !parts.attachments.is_empty() {
-            return Some(Self::Findings(Vec::new(), parts));
-        }
-        Self::parse_findings(answer).map(|findings| Self::Findings(findings, parts))
+    pub(crate) fn findings(reply: Reply) -> Option<Self> {
+        Self::parse_findings(&reply).map(|findings| Self::Findings(findings, reply))
     }
 
-    pub(crate) fn parse_findings(answer: &str) -> Option<Vec<Finding>> {
+    pub(crate) fn parse_findings(reply: &Reply) -> Option<Vec<Finding>> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Findings {
             findings: Vec<Finding>,
         }
 
-        let answer = answer.trim();
+        let answer = reply.text.trim();
+        if answer.is_empty() && !reply.parts.is_empty() {
+            return Some(Vec::new());
+        }
         let json = answer
             .strip_prefix("```json\n")
             .and_then(|value| value.strip_suffix("```"))
@@ -70,8 +90,22 @@ pub(in crate::store) enum FindingScope {
     Autonomous { bot: Uuid, task: Uuid },
 }
 
-/// The caller commits the keys and the resulting Conversation message together.
-pub(in crate::store) fn new_finding_text(
+/// Filter findings and decide whether to commit the reply in the same transaction.
+pub(in crate::store) fn findings_reply(
+    tx: &Transaction<'_>,
+    scope: FindingScope,
+    findings: Vec<Finding>,
+    mut reply: Reply,
+) -> Result<Option<Reply>> {
+    let text = new_finding_text(tx, scope, findings)?;
+    if text.is_none() && !reply.parts.has_question() {
+        return Ok(None);
+    }
+    reply.text = text.unwrap_or_default();
+    Ok(Some(reply))
+}
+
+fn new_finding_text(
     tx: &Transaction<'_>,
     scope: FindingScope,
     findings: Vec<Finding>,

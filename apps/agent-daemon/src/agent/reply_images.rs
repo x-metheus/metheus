@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use bevy_ecs::system::SystemParam;
 use bevy_tasks::AsyncComputeTaskPool;
-use rig_core::completion::{AssistantContent, Message};
+use rig_core::completion::AssistantContent;
 use rig_core::effect::Answered;
 use rig_core::message::StopReason;
-use rig_harness::rig_tools::workspace::{Local, Workspace};
 use rig_harness::prelude::*;
+use rig_harness::rig_tools::workspace::{Local, Workspace};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
@@ -20,13 +20,12 @@ use super::conversation::{BotAgent, ConversationTools, UserMessageSource};
 use super::execution_permissions::{ExecutionScope, ExecutionScopes};
 use super::host_approval::{AbortOnDrop, Host};
 use super::recovery::Journal;
-use super::scheduled_tasks::ScheduledRun;
-use super::subagent_retry::Work;
+use super::staged_reply::{ReplyAccess, StagedReply};
 use super::tool_progress::owning_bot;
 use crate::approvals::{self, Proposal, ReviewArguments, Source};
 use crate::attachments::{MAX_IMAGE_BYTES, Stored};
 use crate::host_tools::{READ, WorkspaceRoot};
-use crate::store::{Reply, ReplyParts, Store};
+use crate::store::Store;
 use crate::workspace_path;
 
 pub(crate) const NAME: &str = "attach_images";
@@ -36,59 +35,6 @@ const MAX_REPLY_IMAGES: usize = 20;
 #[serde(deny_unknown_fields)]
 struct Arguments {
     paths: Vec<String>,
-}
-
-#[derive(Component)]
-pub(super) struct StagedImages {
-    turn: u64,
-    images: Vec<Stored>,
-}
-
-impl StagedImages {
-    fn for_turn(&self, turn: u64) -> &[Stored] {
-        if self.turn == turn { &self.images } else { &[] }
-    }
-
-    pub(super) fn take(&mut self, turn: u64) -> ReplyParts {
-        let images = std::mem::take(&mut self.images);
-        ReplyParts {
-            attachments: if self.turn == turn {
-                images
-            } else {
-                Vec::new()
-            },
-            ..ReplyParts::default()
-        }
-    }
-}
-
-/// Use Rig's actual answer when images were staged, including an empty answer that Rig's
-/// Subagent report would otherwise replace with a diagnostic.
-pub(super) fn report(
-    conversation: &Conversation,
-    staged: Option<Mut<StagedImages>>,
-    incoming: &Incoming,
-) -> Reply {
-    if let Some(mut staged) = staged
-        && let Some((_, turn)) = conversation.turns().next_back()
-    {
-        let parts = staged.take(turn.index);
-        if !parts.attachments.is_empty()
-            && incoming.author.kind == AuthorKind::Agent
-            && let Some(TurnEnd::Answered {
-                answer: Some(answer),
-            }) = turn.end
-            && let Some(index) = conversation.index_of(answer)
-            && let Some(message) = conversation.messages().get(index)
-            && matches!(&**message, Message::Assistant(_))
-        {
-            return Reply {
-                text: message.final_answer().unwrap_or_default(),
-                parts,
-            };
-        }
-    }
-    incoming.text().to_owned().into()
 }
 
 pub(crate) fn install(app: &mut App) {
@@ -111,12 +57,9 @@ pub(crate) fn install(app: &mut App) {
     );
 }
 
-type ReplyAgents<'w, 's> = Query<'w, 's, (), Or<(With<BotAgent>, With<ScheduledRun>)>>;
-
 #[derive(SystemParam)]
 struct ImageAccess<'w, 's> {
-    replies: ReplyAgents<'w, 's>,
-    work: Query<'w, 's, &'static Work>,
+    replies: ReplyAccess<'w, 's>,
     tools: Query<'w, 's, &'static ToolAccess>,
 }
 
@@ -125,7 +68,7 @@ impl ImageAccess<'_, '_> {
         self.tools
             .get(agent)
             .is_ok_and(|access| access.allows(READ))
-            && (self.replies.contains(agent) || self.work.get(agent).is_ok_and(Work::is_retry))
+            && self.replies.allows(agent)
     }
 }
 
@@ -146,7 +89,7 @@ fn restrict_image_tool(
 type ImageCalls<'w, 's> = (
     Query<'w, 's, (&'static CallOf, Option<&'static UserMessageSource>)>,
     Query<'w, 's, &'static Turn>,
-    Query<'w, 's, &'static StagedImages>,
+    Query<'w, 's, &'static StagedReply>,
 );
 
 type ImageReads<'w> = (
@@ -187,7 +130,9 @@ fn attach(
     let paths = &called.args.paths;
     let count = staged
         .get(agent)
-        .map_or(0, |staged| staged.for_turn(turn.index).len());
+        .ok()
+        .and_then(|staged| staged.for_turn(turn.index))
+        .map_or(0, |parts| parts.attachments.len());
     if paths.is_empty() || paths.len() > MAX_REPLY_IMAGES - count {
         call_commands.insert(refuse(
             "Give at least one file path and attach at most 20 images per reply.",
@@ -227,7 +172,6 @@ fn stage_images(
     ready: On<Add<ImageBatch>>,
     mut calls: Query<(&ForAgent, &CallOf, &mut ImageBatch), Without<Outcome>>,
     turns: Query<&Turn, Without<TurnOutcome>>,
-    mut staged: Query<&mut StagedImages>,
     scopes: ExecutionScopes,
     mut commands: Commands,
 ) {
@@ -236,28 +180,26 @@ fn stage_images(
     };
     let Ok(turn) = turns.get(turn) else { return };
     let outcome = match std::mem::replace(&mut batch.0, Ok(Vec::new())) {
-        Ok(mut images) => {
+        Ok(images) => {
             let count = images.len();
-            if let Ok(mut current) = staged.get_mut(agent) {
-                if current.turn == turn.index {
-                    current.images.append(&mut images);
-                } else {
-                    *current = StagedImages {
-                        turn: turn.index,
-                        images,
-                    };
-                }
-            } else {
-                commands.entity(agent).insert(StagedImages {
-                    turn: turn.index,
-                    images,
-                });
-            }
+            let index = turn.index;
+            commands.queue(move |world: &mut World| {
+                let Ok(mut agent) = world.get_entity_mut(agent) else {
+                    return;
+                };
+                agent
+                    .entry::<StagedReply>()
+                    .or_insert_with(|| StagedReply::new(index))
+                    .into_mut()
+                    .for_turn_mut(index)
+                    .attachments
+                    .extend(images);
+            });
             let condition = if scopes
                 .for_call(ready.entity, agent)
                 .is_some_and(ExecutionScope::reports_new_findings)
             {
-                " The images are published only if the reply contains a new finding."
+                " The images are published only if the reply is published as a finding."
             } else {
                 ""
             };
@@ -266,17 +208,19 @@ fn stage_images(
         }
         Err(error) => Outcome::refused(error),
     };
-    commands.entity(ready.entity).insert_if_new(outcome);
+    commands.entity(ready.entity).try_insert_if_new(outcome);
 }
 
 fn accept_empty_completion(
     mut calls: Query<(&ForAgent, &CallOf, &mut Outcome), (With<TurnCall>, ReadyToSettle)>,
     turns: Query<&Turn, Without<TurnOutcome>>,
-    staged: Query<&StagedImages>,
+    staged: Query<&StagedReply>,
 ) {
     for (&ForAgent(agent), &CallOf(turn), mut outcome) in &mut calls {
         if let (Ok(turn), Ok(staged)) = (turns.get(turn), staged.get(agent))
-            && !staged.for_turn(turn.index).is_empty()
+            && staged
+                .for_turn(turn.index)
+                .is_some_and(|parts| !parts.attachments.is_empty())
             && let Ok(Answered::Completion(response)) = &mut outcome.0
             && !response
                 .choice

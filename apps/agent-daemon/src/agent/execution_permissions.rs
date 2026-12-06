@@ -39,6 +39,7 @@ impl PermissionMode {
                     | WAIT
                     | crate::host_tools::READ
                     | super::reply_images::NAME
+                    | super::bot_questions::ASK_QUESTION
                     | super::web_fetch::NAME
                     | super::http_request::LIST
                     | super::http_request::REQUEST

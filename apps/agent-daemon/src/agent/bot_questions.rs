@@ -7,7 +7,8 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::conversation::{BotAgent, ConversationTools};
+use super::conversation::ConversationTools;
+use super::staged_reply::{ReplyAccess, StagedReply};
 use crate::cards::{CardPart, Question, QuestionForm};
 
 pub(super) const ASK_QUESTION: &str = "ask_question";
@@ -15,7 +16,7 @@ pub(super) const ASK_QUESTION: &str = "ask_question";
 pub(super) fn register(app: &mut App) {
     app.world_mut()
         .resource_mut::<ConversationTools>()
-        .root_only
+        .shared
         .push(ASK_QUESTION);
     app.add_open_tool(
         ASK_QUESTION,
@@ -23,85 +24,110 @@ pub(super) fn register(app: &mut App) {
         ToolOptions::default(),
         stage_question,
     )
-    .add_observer(prepare_turn)
+    .add_systems(AgentPass, restrict_question_tool.in_set(PrepareSystems::Edit))
     .add_observer(complete_empty_stop);
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct QuestionArgs {
-    // Every root model call carries this schema. Decode and validate the full question in Rust.
+    // Keep the common tool schema compact. Decode and validate the full question in Rust.
     #[schemars(with = "Vec<serde_json::Value>")]
     questions: Vec<Question>,
 }
 
-#[derive(Component, Default)]
-pub(super) struct QuestionTurn(pub(super) Option<CardPart>);
-
-fn prepare_turn(
-    added: On<Add<TurnOf>>,
-    turns: Query<&TurnOf>,
-    roots: Query<(), With<BotAgent>>,
-    mut commands: Commands,
+fn restrict_question_tool(
+    mut requests: Query<(&ForAgent, &mut ModelRequest), Added<ModelRequest>>,
+    access: ReplyAccess,
 ) {
-    if let Ok(&TurnOf(agent)) = turns.get(added.entity)
-        && roots.contains(agent)
-    {
-        commands
-            .entity(added.entity)
-            .try_insert_if_new(QuestionTurn::default());
+    for (&ForAgent(agent), mut request) in &mut requests {
+        if !access.allows(agent) {
+            request
+                .request_mut()
+                .tools
+                .retain(|tool| tool.name.as_str() != ASK_QUESTION);
+        }
     }
 }
 
 fn stage_question(
     called: On<ToolCalled<QuestionArgs>>,
-    mut decisions: Query<&mut Decision>,
+    decisions: Query<&Decision>,
     calls: Query<&CallOf>,
-    mut turns: Query<(&TurnOf, &mut QuestionTurn), Without<TurnOutcome>>,
+    turns: Query<(&TurnOf, &Turn), Without<TurnOutcome>>,
+    access: ReplyAccess,
+    mut commands: Commands,
 ) {
-    let Ok(mut decision) = decisions.get_mut(called.call) else {
-        return;
-    };
-    if decision.is_decided() {
+    let call = called.call;
+    let agent = called.agent;
+    if !decisions
+        .get(call)
+        .is_ok_and(|decision| !decision.is_decided())
+    {
         return;
     }
-    let turn = calls
-        .get(called.call)
-        .ok()
-        .and_then(|&CallOf(turn)| turns.get_mut(turn).ok());
-    let staged = match turn {
-        Some((&TurnOf(agent), mut stage)) if agent == called.agent => {
-            if stage.0.is_some() {
-                Err("Only one interactive card can be added to a reply.".into())
-            } else {
-                QuestionForm::build(&called.args.questions).map(|form| {
-                    let id = Uuid::new_v4();
-                    stage.0 = Some(CardPart::Question { id, form });
-                    id
-                })
-            }
+    let staged = (|| {
+        let turn = calls
+            .get(call)
+            .ok()
+            .and_then(|&CallOf(turn)| turns.get(turn).ok())
+            .filter(|(owner, _)| owner.0 == agent && access.allows(agent))
+            .ok_or("A Bot Question requires a reply published to the Conversation.")?;
+        QuestionForm::build(&called.args.questions).map(|form| (turn.1.index, form))
+    })();
+    commands.queue(move |world: &mut World| {
+        if world.get::<Decision>(call).is_none_or(Decision::is_decided) {
+            return;
         }
-        _ => Err("A question must belong to the Bot's current conversation turn.".into()),
-    };
-    let result = match staged {
-        Ok(id) => ToolResult::success(json!({ "cardId": id }).into()),
-        Err(reason) => ToolResult::failed(ToolExecutionError::refused(reason)),
-    };
-    decision.decide(Decider::plugin(ASK_QUESTION), result);
+        let result = staged.and_then(|(index, form)| {
+            let mut agent = world
+                .get_entity_mut(agent)
+                .map_err(|_| "The Agent is no longer available to stage a Bot Question.")?;
+            let mut staged = agent
+                .entry::<StagedReply>()
+                .or_insert_with(|| StagedReply::new(index))
+                .into_mut();
+            let parts = staged.for_turn_mut(index);
+            if !parts.cards.is_empty() {
+                return Err("Only one interactive card can be added to a reply.".into());
+            }
+            let id = Uuid::new_v4();
+            parts.cards.push(CardPart::Question { id, form });
+            Ok(id)
+        });
+        let result = match result {
+            Ok(id) => ToolResult::success(json!({ "cardId": id }).into()),
+            Err(reason) => ToolResult::failed(ToolExecutionError::refused(reason)),
+        };
+        if let Some(mut decision) = world.get_mut::<Decision>(call) {
+            decision.decide(Decider::plugin(ASK_QUESTION), result);
+        }
+    });
 }
 
-type CompletingCalls<'w, 's> =
-    Query<'w, 's, (&'static CallOf, &'static mut Outcome), (With<TurnCall>, Without<SupersededBy>)>;
+type CompletingCalls<'w, 's> = Query<
+    'w,
+    's,
+    (&'static CallOf, &'static ForAgent, &'static mut Outcome),
+    (With<TurnCall>, Without<SupersededBy>),
+>;
 
 fn complete_empty_stop(
     added: On<Add<Settled>>,
     mut calls: CompletingCalls,
-    turns: Query<&QuestionTurn, (With<TurnOf>, Without<TurnOutcome>)>,
+    turns: Query<&Turn, (With<TurnOf>, Without<TurnOutcome>)>,
+    staged: Query<&StagedReply>,
 ) {
-    let Ok((&CallOf(turn), mut outcome)) = calls.get_mut(added.entity) else {
+    let Ok((&CallOf(turn), &ForAgent(agent), mut outcome)) = calls.get_mut(added.entity) else {
         return;
     };
-    if !turns.get(turn).is_ok_and(|stage| stage.0.is_some()) {
+    let (Ok(turn), Ok(staged)) = (turns.get(turn), staged.get(agent)) else {
+        return;
+    };
+    if !staged
+        .for_turn(turn.index)
+        .is_some_and(|parts| !parts.cards.is_empty())
+    {
         return;
     }
     let Ok(Answered::Completion(response)) = &mut outcome.0 else {

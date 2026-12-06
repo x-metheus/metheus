@@ -160,8 +160,7 @@ mod tests {
 
         let findings = || {
             Report::findings(
-                r#"{"findings":[{"key":"release:v1","text":"Version 1 is out."}]}"#,
-                Default::default(),
+                r#"{"findings":[{"key":"release:v1","text":"Version 1 is out."}]}"#.into(),
             )
             .unwrap()
         };

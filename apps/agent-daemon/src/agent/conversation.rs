@@ -9,12 +9,11 @@ use rig_harness::prelude::*;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-use super::bot_questions::QuestionTurn;
 use super::execution_permissions::ExecutionScopes;
 use super::memory::{IncompleteContext, LiveSources};
 use super::recovery::{DeliveredReports, Journal};
-use super::reply_images::StagedImages;
 use super::scheduled_tasks::{self, Alarm};
+use super::staged_reply::StagedReply;
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
 use crate::attachments::Stored as StoredAttachment;
 use crate::cards::CardResponse;
@@ -978,16 +977,14 @@ fn finish_turns(world: &mut World) {
                 None
             };
 
-            let images = match world.get::<Turn>(settled).map(|turn| turn.index) {
+            let staged = match world.get::<Turn>(settled).map(|turn| turn.index) {
                 Some(turn) => world
-                    .get_mut::<StagedImages>(agent)
+                    .get_mut::<StagedReply>(agent)
                     .map_or_else(Default::default, |mut staged| staged.take(turn)),
                 None => Default::default(),
             };
             let mut settled = world.entity_mut(settled);
             let mut parts = settled.take::<ReplyParts>().unwrap_or_default();
-            parts.attachments = images.attachments;
-            let question = settled.take::<QuestionTurn>().and_then(|stage| stage.0);
             let answer = match settled.get::<TurnOutcome>() {
                 Some(TurnOutcome::Answered(Message::Assistant(message))) => {
                     if message
@@ -997,7 +994,8 @@ fn finish_turns(world: &mut World) {
                     {
                         parts = ReplyParts::default();
                     } else {
-                        parts.cards.extend(question);
+                        parts.attachments = staged.attachments;
+                        parts.cards.extend(staged.cards);
                     }
                     let mut reply = Reply {
                         text: message.text(),

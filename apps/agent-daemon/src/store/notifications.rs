@@ -8,6 +8,7 @@ use uuid::Uuid;
 use super::{ConversationEvent, Store, events};
 
 pub(super) const EVENT: &str = "device_notification";
+const MAX_SUMMARY_CHARS: usize = 160;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -24,6 +25,7 @@ pub(crate) enum Kind {
 enum StoredNotification {
     CredentialRequest { request_id: Uuid },
     CredentialFailure { tool_id: Uuid },
+    BackgroundResult { summary: String },
     Kind(Kind),
 }
 
@@ -34,6 +36,7 @@ pub(crate) struct Notification {
     pub(crate) kind: Kind,
     pub(crate) request_id: Option<Uuid>,
     pub(crate) tool_id: Option<Uuid>,
+    pub(crate) summary: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -60,6 +63,25 @@ impl LiveEvent {
 
 pub(super) fn append(db: &Connection, bot: Uuid, kind: Kind) -> Result<()> {
     events::append(db, bot, EVENT, serde_json::to_string(&kind)?)?;
+    Ok(())
+}
+
+pub(super) fn append_background_result(
+    db: &Connection,
+    bot: Uuid,
+    prompt: Option<&str>,
+) -> Result<()> {
+    let Some(prompt) = prompt else {
+        return append(db, bot, Kind::BackgroundResult);
+    };
+    let mut chars = prompt.trim().chars();
+    let mut summary: String = chars.by_ref().take(MAX_SUMMARY_CHARS).collect();
+    if chars.next().is_some() {
+        summary.pop();
+        summary.push('…');
+    }
+    let data = serde_json::to_string(&StoredNotification::BackgroundResult { summary })?;
+    events::append(db, bot, EVENT, data)?;
     Ok(())
 }
 
@@ -92,16 +114,22 @@ fn read_page(db: &Connection, after: i64) -> Result<Vec<LiveEvent>> {
         let sequence = row.get(0)?;
         let name = row.get_ref(2)?.as_str()?;
         let entry = if name == EVENT {
-            let (kind, request_id, tool_id) = match serde_json::from_str(row.get_ref(3)?.as_str()?)?
-            {
-                StoredNotification::Kind(kind) => (kind, None, None),
-                StoredNotification::CredentialRequest { request_id } => {
-                    (Kind::CredentialRequestRequired, Some(request_id), None)
-                }
-                StoredNotification::CredentialFailure { tool_id } => {
-                    (Kind::ActionableFailure, None, Some(tool_id))
-                }
-            };
+            let (kind, request_id, tool_id, summary) =
+                match serde_json::from_str(row.get_ref(3)?.as_str()?)? {
+                    StoredNotification::Kind(kind) => (kind, None, None, None),
+                    StoredNotification::CredentialRequest { request_id } => (
+                        Kind::CredentialRequestRequired,
+                        Some(request_id),
+                        None,
+                        None,
+                    ),
+                    StoredNotification::CredentialFailure { tool_id } => {
+                        (Kind::ActionableFailure, None, Some(tool_id), None)
+                    }
+                    StoredNotification::BackgroundResult { summary } => {
+                        (Kind::BackgroundResult, None, None, Some(summary))
+                    }
+                };
             LiveEvent::Notification(Notification {
                 sequence,
                 bot: Uuid::from_bytes(row.get(1)?),
@@ -109,6 +137,7 @@ fn read_page(db: &Connection, after: i64) -> Result<Vec<LiveEvent>> {
                 kind,
                 request_id,
                 tool_id,
+                summary,
             })
         } else {
             LiveEvent::CredentialRequest(ConversationEvent {

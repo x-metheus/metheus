@@ -26,11 +26,11 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub(crate) use pending::WebhookPendingFull;
-pub(super) use reporting::{FindingScope, new_finding_text};
+pub(super) use reporting::{FindingScope, findings_reply};
 pub(crate) use reporting::{INVALID_FINDINGS, Published, Report};
 
 use super::{
-    History, Reply, ReplyOrigin, RestoredConversation, Store, SubagentFailure, autonomous_tasks,
+    History, ReplyOrigin, RestoredConversation, Store, SubagentFailure, autonomous_tasks,
     events as conversation_events, restore_conversation, settle_reply, tools,
 };
 use crate::agent::conversation::UserMessageSource;
@@ -1191,22 +1191,23 @@ fn publish(
     report: Report,
 ) -> Result<Option<Published>> {
     let report = match report {
-        Report::Completed(reply) if task.autonomous => Report::findings(&reply.text, reply.parts)
-            .unwrap_or_else(|| Report::InvalidFindings(task.execution(run))),
+        Report::Completed(reply) if task.autonomous => {
+            Report::findings(reply).unwrap_or_else(|| Report::InvalidFindings(task.execution(run)))
+        }
         report => report,
     };
     let (reply, failure) = match report {
         Report::Completed(reply) => (reply, None),
-        Report::Findings(findings, parts) => {
+        Report::Findings(findings, reply) => {
             let scope = if task.autonomous {
                 FindingScope::Autonomous { bot, task: task.id }
             } else {
                 FindingScope::Plan(task_id)
             };
-            let Some(text) = new_finding_text(tx, scope, findings)? else {
+            let Some(reply) = findings_reply(tx, scope, findings, reply)? else {
                 return Ok(None);
             };
-            (Reply { text, parts }, None)
+            (reply, None)
         }
         Report::Failed(failure) => (format!("Failed: {}", failure.reason).into(), Some(*failure)),
         Report::InvalidFindings(scope) => {
@@ -1241,10 +1242,7 @@ fn publish(
     if let Some(failure) = failure {
         tools::offer_subagent(tx, bot, failure)?;
     }
-    Ok(Some(Published {
-        message,
-        text: reply.text,
-    }))
+    Ok(Some(Published::for_background_reply(message, name, reply)))
 }
 
 fn release_plan(
@@ -1830,11 +1828,7 @@ mod tests {
             .iter()
             .map(|(key, text)| serde_json::json!({"key":key,"text":text}))
             .collect();
-        Report::findings(
-            &serde_json::json!({"findings":entries}).to_string(),
-            Default::default(),
-        )
-        .unwrap()
+        Report::findings(serde_json::json!({"findings":entries}).to_string().into()).unwrap()
     }
 
     pub(super) async fn manage(

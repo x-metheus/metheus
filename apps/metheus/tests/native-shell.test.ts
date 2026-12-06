@@ -136,6 +136,15 @@ test("credential notifications send an address and route their native activation
   expect(received).toEqual([detail]);
 });
 
+test("background result notifications pass a Bot Question summary to the native App", async () => {
+  const { shell, calls } = install();
+  const summary = "Which build should I check?";
+  await shell.notifications.show({ botName: "Reports", kind: "background_result", sequence: "1", summary });
+  expect(calls).toEqual([{
+    command: "show_device_notification", args: { botName: "Reports", kind: "background_result", summary, target: null },
+  }]);
+});
+
 test("native shell rejects failed or unpaired attachment downloads before writing", async () => {
   const attachment = "/bots/ab193370-7814-45b9-9f33-6af3cf97818b/attachments/e30e61e5-aaea-4840-a622-ebe5167d4df5";
   const unpaired = install();
