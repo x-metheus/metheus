@@ -51,6 +51,20 @@ pub(super) fn read_json<T: DeserializeOwned>(
         .transpose()
 }
 
+pub(super) fn read_cards(
+    row: &Row<'_>,
+    index: usize,
+    message_id: i64,
+) -> rusqlite::Result<Option<Vec<CardPart>>> {
+    match read_json(row, index) {
+        Err(error @ rusqlite::Error::FromSqlConversionFailure(..)) => {
+            tracing::warn!(message_id, %error, "ignoring unreadable message cards");
+            Ok(None)
+        }
+        result => result,
+    }
+}
+
 impl Store {
     pub(crate) async fn requires_card_credential_approval(
         &self,
@@ -97,7 +111,9 @@ pub(super) fn resolve(
 ) -> rusqlite::Result<Result<CardResponse, Rejection>> {
     let card = db
         .prepare_cached(
-            "SELECT c.cards, t.settled
+            "SELECT c.cards, t.settled OR EXISTS (
+                 SELECT 1 FROM messages u WHERE u.bot_id = m.bot_id AND u.id > m.id AND u.role = ?4
+             )
              FROM message_cards c JOIN messages m ON m.id = c.message_id
              JOIN conversation_timeline t ON t.message_id = m.id
              WHERE m.bot_id = ?1 AND m.id = ?2 AND m.role = ?3",
@@ -106,11 +122,12 @@ pub(super) fn resolve(
             params![
                 bot.as_bytes(),
                 submitted.card.message_id,
-                Role::Assistant as i64
+                Role::Assistant as i64,
+                Role::User as i64,
             ],
             |row| {
                 Ok((
-                    read_json::<Vec<CardPart>>(row, 0)?.unwrap_or_default(),
+                    read_cards(row, 0, submitted.card.message_id)?.unwrap_or_default(),
                     row.get::<_, bool>(1)?,
                 ))
             },
@@ -125,7 +142,7 @@ pub(super) fn resolve(
     else {
         return Ok(Err(Rejection::NotFound));
     };
-    // Admission serializes this check with closing the Timeline item.
+    // Admission serializes this check with inserting a user message and closing the Timeline item.
     if closed {
         return Ok(Err(Rejection::Closed));
     }

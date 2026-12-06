@@ -345,18 +345,30 @@ function isActionResponse(outcome: BotCardProps["outcome"]): outcome is ActionRe
   return typeof outcome === "object" && "actionName" in outcome.botAuthored;
 }
 
-function storedFieldValue(value: ActionResponse["enteredValues"][string], labels?: Record<string, string>): string {
-  if ("text" in value) return value.text;
-  if ("value" in value) return Array.isArray(value.value) ? value.value.join(", ") : String(value.value);
+function storedFieldValue(
+  value: ActionResponse["enteredValues"][string] | undefined,
+  prefilled: BotCardValue | undefined,
+  labels?: Record<string, string>,
+): string {
   const names = (options: string[]) => options.map(option => labels && Object.hasOwn(labels, option) ? labels[option] : option).join(", ");
-  const changes = [];
-  if (value.added.length) changes.push(`Added ${names(value.added)}`);
-  if (value.removed.length) changes.push(`Removed ${names(value.removed)}`);
-  return changes.join(", ");
+  if (value && "text" in value) return value.text;
+  if (value && "value" in value) return Array.isArray(value.value) ? names(value.value) : String(value.value);
+  const parts = [];
+  if (Array.isArray(prefilled)) {
+    if (prefilled.length) parts.push(`Kept ${names(prefilled)}`);
+  } else if (prefilled !== undefined) {
+    parts.push(String(prefilled));
+  }
+  if (value?.added.length) parts.push(`Added ${names(value.added)}`);
+  if (value?.removed.length) parts.push(`Removed ${names(value.removed)}`);
+  return parts.join(", ");
 }
 
 function DegradedBotCard({ card, outcome }: ConversationCard<BotCardPart>) {
   const answer = isActionResponse(outcome) ? outcome : undefined;
+  const entered = answer?.enteredValues ?? {};
+  const prefilled = answer?.botAuthored.prefilledValues ?? {};
+  const fieldIds = new Set([...Object.keys(entered), ...Object.keys(prefilled)]);
   const skipped = outcome === "skipped";
   const state = skipped ? "Skipped" : outcome === "pending" ? "Pending" : answer ? "Answered" : undefined;
   return <Card size="sm" role="group" aria-label={card.summary} data-skipped={skipped ? "" : undefined}
@@ -367,13 +379,15 @@ function DegradedBotCard({ card, outcome }: ConversationCard<BotCardPart>) {
     </CardHeader>
     {answer && <CardContent className="flex min-w-0 flex-col items-start gap-2">
       <Badge className="h-auto max-w-full whitespace-normal wrap-anywhere">{answer.botAuthored.label}</Badge>
-      {Object.keys(answer.enteredValues).length > 0 && <dl className="flex min-w-0 flex-col gap-1 wrap-anywhere">
-        {Object.entries(answer.enteredValues).map(([id, value]) => {
+      {fieldIds.size > 0 && <dl className="flex min-w-0 flex-col gap-1 wrap-anywhere">
+        {[...fieldIds].map(id => {
           const fields = answer.botAuthored.fields;
           const field = fields && Object.hasOwn(fields, id) ? fields[id] : undefined;
+          const value = Object.hasOwn(entered, id) ? entered[id] : undefined;
+          const defaultValue = Object.hasOwn(prefilled, id) ? prefilled[id] : undefined;
           return <div key={id}>
             <dt className="text-muted-foreground">{field?.label ?? id}</dt>
-            <dd className="whitespace-pre-wrap">{storedFieldValue(value, field?.optionLabels) || "Empty"}</dd>
+            <dd className="whitespace-pre-wrap">{storedFieldValue(value, defaultValue, field?.optionLabels) || "Empty"}</dd>
           </div>;
         })}
       </dl>}

@@ -208,7 +208,7 @@ fn backfill(db: &Connection) -> Result<()> {
                             Ok((
                                 row.get(0)?,
                                 row.get(1)?,
-                                super::card_responses::read_json(row, 2)?,
+                                super::card_responses::read_cards(row, 2, id)?,
                             ))
                         },
                     )?;
@@ -254,29 +254,29 @@ pub(super) fn insert_message(
     .query_row(params![bot.as_bytes(), message, settled], |row| row.get(0))
 }
 
-/// Close pending Bot Cards whose catalog is older than the daemon's catalog.
-pub(super) fn skip_old_catalog_cards(db: &mut Connection) -> Result<()> {
-    let version = crate::cards::catalog_version();
+fn has_unsupported_catalog(card: &CardPart) -> bool {
+    matches!(card, CardPart::BotCard { catalog_version, .. } if *catalog_version != crate::cards::catalog_version())
+}
+
+/// Close pending items with unsupported or unreadable Bot Cards.
+pub(super) fn skip_unsupported_catalog_cards(db: &mut Connection) -> Result<()> {
     let tx = db.transaction()?;
     let pending = tx
         .prepare(
-            "SELECT t.bot_id, t.position, c.cards FROM conversation_timeline t
+            "SELECT t.bot_id, t.position, c.message_id, c.cards FROM conversation_timeline t
              JOIN message_cards c ON c.message_id = t.message_id
              WHERE t.kind = 'message' AND t.settled = 0 ORDER BY t.position",
         )?
         .query_map([], |row| {
             let bot = Uuid::from_bytes(row.get(0)?);
             let position = row.get(1)?;
-            let cards =
-                super::card_responses::read_json::<Vec<CardPart>>(row, 2)?.unwrap_or_default();
+            let cards = super::card_responses::read_cards(row, 3, row.get(2)?)?;
             Ok((bot, position, cards))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (bot, position, cards) in pending {
-        if cards.iter().any(|card| {
-            matches!(card, CardPart::BotCard { catalog_version, .. } if *catalog_version < version)
-                && card.is_interactive()
-        }) {
+        // The unsettled item records whether the original catalog offered a response.
+        if cards.is_none_or(|cards| cards.iter().any(has_unsupported_catalog)) {
             close_cards(&tx, bot, Some(position))?;
         }
     }
@@ -546,7 +546,12 @@ fn read_message(db: &Connection, id: i64, settled: bool, configured: bool) -> Re
         reason: (status == "queued" && !configured).then_some("provider_unconfigured"),
         status,
     });
-    let mut response = if settled && !message.cards.is_empty() {
+    let mut response = if settled
+        && message
+            .cards
+            .iter()
+            .any(|card| has_unsupported_catalog(card) || card.is_interactive())
+    {
         db.prepare_cached(
             "SELECT r.response FROM messages next LEFT JOIN card_responses r ON r.message_id = next.id
              WHERE next.bot_id = (SELECT bot_id FROM messages WHERE id = ?1)
@@ -675,6 +680,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn startup_settles_unreadable_and_unsupported_pending_cards() -> anyhow::Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        let store = Store::open(file.path())?;
+        let bot = store.create_bot("Test".into()).await?.id;
+        let version = crate::cards::catalog_version();
+        let card = |version, component| {
+            json!([{
+                "kind": "bot_card", "id": Uuid::new_v4(), "summary": "Fixture",
+                "catalogVersion": version, "messages": [null,
+                    {"updateComponents": {"components": [{
+                        "component": component, "action": {"event": {"name": "confirm"}}
+                    }]}}, null]
+            }])
+            .to_string()
+        };
+        let cases = [
+            ("Unknown card shape", "[{\"kind\":\"unknown\"}]".to_owned()),
+            ("Old response component", card(0, "OldButton")),
+            ("Newer catalog", card(version + 1, "Button")),
+            ("Current catalog", card(version, "Button")),
+        ];
+        store
+            .run(move |db| {
+                let tx = db.connection.transaction()?;
+                for (text, cards) in cases {
+                    let id = super::super::insert_message(&tx, bot, Role::Assistant, text)?;
+                    super::insert_message(&tx, bot, id, false)?;
+                    tx.execute(
+                        "INSERT INTO message_cards VALUES (?1, ?2)",
+                        params![id, cards],
+                    )?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        drop(store);
+
+        let store = Store::open(file.path())?;
+        let snapshot = serde_json::to_value(store.conversation_snapshot(bot).await?)?;
+        let items = snapshot["items"].as_array().expect("message timeline");
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0]["message"]["text"], "Unknown card shape");
+        assert!(items[0]["message"].get("cards").is_none());
+        for item in &items[..3] {
+            assert_eq!(item["settled"], true, "{}", item["message"]["text"]);
+        }
+        assert_eq!(items[3]["settled"], false);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn the_snapshot_keeps_only_unsettled_items_from_before_the_page() -> anyhow::Result<()> {
         let file = tempfile::NamedTempFile::new()?;
         let store = Store::open(file.path())?;
@@ -788,11 +845,23 @@ mod tests {
             json!({"items": snapshot["items"], "hasEarlier": true})
         );
 
+        let question_message = unsettled[2]["message"]["id"].clone();
         store
             .run(move |db| {
+                use super::super::card_responses::{Rejection, resolve};
+
                 let tx = db.connection.transaction()?;
                 let message =
                     super::super::insert_message(&tx, bot, Role::User, "Skip the question")?;
+                let submission = serde_json::from_value(json!({
+                    "requestId": Uuid::new_v4(),
+                    "card": {"messageId": question_message, "cardId": card},
+                    "selection": {"questionId": "tone", "optionId": "formal"},
+                }))?;
+                assert!(
+                    matches!(resolve(&tx, bot, submission)?, Err(Rejection::Closed)),
+                    "the later user message should close the question before its item is settled"
+                );
                 super::close_cards(&tx, bot, None)?;
                 super::insert_message(&tx, bot, message, true)?;
                 tx.commit()?;

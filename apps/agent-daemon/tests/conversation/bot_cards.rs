@@ -308,6 +308,14 @@ async fn startup_skips_pending_old_catalog_cards_and_replays_stored_responses() 
             .unwrap();
         assert_eq!(updated, 1);
     }
+    // The older catalog's action need not be recognizable to replay an existing answer.
+    connection
+        .execute(
+            "UPDATE message_cards SET cards = json_set(cards, '$[0].messages[1]', NULL)
+             WHERE message_id = ?1",
+            [answered["id"].as_i64().unwrap()],
+        )
+        .unwrap();
     drop(connection);
 
     let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
