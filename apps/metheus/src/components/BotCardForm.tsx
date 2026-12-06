@@ -10,26 +10,27 @@ import { datetimeType, displayedDate, initialFieldValue, type BotCardFieldKind }
 
 type FormState = {
   data: Record<string, unknown>;
-  values: ReadonlyMap<string, BotCardValue>;
-  setValue: (id: string, value: BotCardValue) => void;
+  value: (id: string, itemIndex?: number) => BotCardValue | undefined;
+  setValue: (id: string, itemIndex: number | undefined, value: BotCardValue) => void;
   disabled: boolean;
 };
 export const BotCardForm = createContext<FormState | null>(null);
 
 type FieldProps = {
   id: string;
+  itemIndex: number | undefined;
   kind: BotCardFieldKind;
   props: Record<string, unknown>;
   properties: Record<string, unknown>;
   errorId: string | undefined;
 };
 
-export function BotCardField({ id, kind, props, properties, errorId }: FieldProps) {
+export function BotCardField({ id, itemIndex, kind, props, properties, errorId }: FieldProps) {
   const form = useContext(BotCardForm);
   const inputId = useId();
   if (!form) return null;
-  const value = form.values.get(id) ?? initialFieldValue(properties, form.data);
-  const change = (value: BotCardValue) => form.setValue(id, value);
+  const value = form.value(id, itemIndex) ?? initialFieldValue(properties, form.data);
+  const change = (value: BotCardValue) => form.setValue(id, itemIndex, value);
   const disabled = form.disabled;
   const label = typeof props.label === "string" && props.label.trim() ? props.label : undefined;
   const text = typeof value === "string" ? value : "";

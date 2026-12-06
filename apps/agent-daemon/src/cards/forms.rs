@@ -11,7 +11,8 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::actions::{is_response_button, resolve_text};
+use super::actions::resolve_text;
+use super::graph::{DataScope, Graph};
 use super::trimmed_answer;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, Serialize)]
@@ -61,17 +62,26 @@ fn parent_and_key(path: &str) -> Option<(&str, String)> {
     Some((parent, key.replace("~1", "/").replace("~0", "~")))
 }
 
-pub(crate) fn validate_card(components: &[Value], data: &Value) -> Result<(), String> {
+pub(crate) fn validate_card(
+    components: &[Value],
+    data: &Value,
+    graph: &Graph<'_>,
+) -> Result<(), String> {
     let mut paths = BTreeSet::new();
     let mut has_fields = false;
     for component in components {
         let result = (|| {
             checks::validate_definitions(component)?;
-            if field_id(component).is_none() {
+            let Some(id) = field_id(component) else {
                 return Ok(());
-            }
-            has_fields = true;
+            };
+            let placement = graph.placement(id);
+            let mut scopes = placement.scopes(data).peekable();
+            has_fields |= scopes.peek().is_some();
             if let Some(path) = binding(component) {
+                if graph.frozen_binding(path, placement) {
+                    return Err("Input bindings cannot change a frozen List template collection.");
+                }
                 let writable = parent_and_key(path).is_some_and(|(parent, _)| {
                     data.pointer(parent).is_some_and(Value::is_object)
                         || data.pointer(path).is_some()
@@ -92,7 +102,10 @@ pub(crate) fn validate_card(components: &[Value], data: &Value) -> Result<(), St
                     return Err("ChoicePicker option values must be unique.");
                 }
             }
-            validate_value(component, initial_value(component, data), data)
+            for scope in scopes {
+                validate_value(component, initial_value(component, data), scope)?;
+            }
+            Ok(())
         })();
         result.map_err(|reason| format!("{}: {reason}", component["id"]))?;
     }
@@ -107,7 +120,7 @@ pub(crate) fn validate_card(components: &[Value], data: &Value) -> Result<(), St
             parent = next;
         }
     }
-    if has_fields && !components.iter().any(is_response_button) {
+    if has_fields && !graph.is_interactive() {
         return Err("Add a response button to submit the form fields.".into());
     }
     Ok(())
@@ -117,18 +130,29 @@ pub(super) fn submit(
     components: &[Value],
     button: &Value,
     data: &Value,
+    graph: &Graph<'_>,
+    item_index: Option<usize>,
     submitted: &BTreeMap<String, Value>,
 ) -> Result<Provenance, String> {
+    let button_placement = graph.placement(button["id"].as_str().expect("validated button ID"));
     let fields: BTreeMap<_, _> = components
         .iter()
-        .filter_map(|component| Some((field_id(component)?, component)))
+        .filter_map(|component| {
+            let id = field_id(component)?;
+            let placement = graph.placement(id);
+            let item = item_index
+                .filter(|_| placement.list() == button_placement.list())
+                .and_then(|index| placement.items()?.get(index));
+            (placement.outside || item.is_some()).then_some((id, (component, item)))
+        })
         .collect();
     if submitted.keys().any(|id| !fields.contains_key(id.as_str())) {
         return Err("The response contains an unknown Bot Card field.".into());
     }
     let mut provenance = Provenance::default();
     let mut filled = data.clone();
-    for (&id, &component) in &fields {
+    for (&id, &(component, item)) in &fields {
+        let scope = DataScope::new(data, item);
         let stored = initial_value(component, data);
         let default = if stored.is_none() {
             match component["component"].as_str() {
@@ -156,7 +180,7 @@ pub(super) fn submit(
             .transpose()
             .map_err(|reason| format!("{id}: {reason}"))?;
         let edit = edit.as_deref();
-        validate_value(component, edit.or(initial), data)
+        validate_value(component, edit.or(initial), scope)
             .map_err(|reason| format!("{id}: {reason}"))?;
         if let Some(value) = edit.or(default.as_ref())
             && let Some(path) = binding(component)
@@ -171,9 +195,10 @@ pub(super) fn submit(
                 return Err(format!("{id}: The value binding could not be updated."));
             }
         }
-        record_provenance(&mut provenance, id, component, initial, edit, data);
+        record_provenance(&mut provenance, id, component, initial, edit, scope);
     }
-    checks::validate_response(button, &filled)?;
+    let item = item_index.and_then(|index| button_placement.items()?.get(index));
+    checks::validate_response(button, DataScope::new(&filled, item))?;
     Ok(provenance)
 }
 
@@ -183,7 +208,7 @@ fn record_provenance(
     component: &Value,
     initial: Option<&Value>,
     edit: Option<&Value>,
-    data: &Value,
+    data: DataScope<'_>,
 ) {
     let mut option_labels = BTreeMap::new();
     if component["component"] == "ChoicePicker" {
@@ -252,7 +277,7 @@ fn record_provenance(
 fn validate_value(
     component: &Value,
     value: Option<&Value>,
-    data: &Value,
+    data: DataScope<'_>,
 ) -> Result<(), &'static str> {
     match component["component"].as_str() {
         Some("TextField") => {
@@ -334,7 +359,7 @@ static DATETIME_SHAPE: LazyLock<Regex> = LazyLock::new(|| {
 fn validate_date(
     component: &Value,
     value: Option<&Value>,
-    data: &Value,
+    data: DataScope<'_>,
 ) -> Result<(), &'static str> {
     let date = component["enableDate"] == true;
     let time = component["enableTime"] == true;

@@ -3,18 +3,22 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::graph::{DataScope, Graph};
 use super::{BotAuthored, CardLink, CardResponse, Selection};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ActionSelection {
     component_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) item_index: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ActionSubmission {
     component_id: String,
+    item_index: Option<usize>,
     #[serde(default)]
     values: BTreeMap<String, Value>,
 }
@@ -42,14 +46,14 @@ pub(crate) fn is_response_button(component: &Value) -> bool {
     component["component"] == "Button" && component["action"]["event"].is_object()
 }
 
-pub(super) fn resolve_text<'a>(value: &'a Value, data: &'a Value) -> Option<&'a str> {
+pub(super) fn resolve_text<'a>(value: &'a Value, data: DataScope<'a>) -> Option<&'a str> {
     match value.get("@path") {
         Some(path) => data.pointer(path.as_str()?)?.as_str(),
         None => value.as_str(),
     }
 }
 
-fn resolve_context(value: &Value, data: &Value) -> Result<Value, &'static str> {
+fn resolve_context(value: &Value, data: DataScope<'_>) -> Result<Value, &'static str> {
     Ok(match value {
         Value::Object(fields) => {
             if let Some(path) = fields.get("@path") {
@@ -85,7 +89,7 @@ fn resolve_context(value: &Value, data: &Value) -> Result<Value, &'static str> {
 pub(crate) fn resolve(
     button: &Value,
     components: &[Value],
-    data: &Value,
+    data: DataScope<'_>,
 ) -> Result<Option<ActionContext>, &'static str> {
     let label = components
         .iter()
@@ -143,6 +147,7 @@ pub(crate) fn respond(
 ) -> Result<CardResponse, String> {
     let ActionSubmission {
         component_id,
+        item_index,
         values,
     } = submission;
     let components = components(messages);
@@ -151,14 +156,29 @@ pub(crate) fn respond(
         .find(|component| component["id"] == component_id && is_response_button(component))
         .ok_or("Select a response button offered by this Bot Card.")?;
     let data = &messages[2]["updateDataModel"]["value"];
-    let mut context = resolve(button, components, data)?
+    let graph = Graph::build(components, data)?;
+    let placement = graph.placement(&component_id);
+    let item = match item_index {
+        Some(index) => Some(
+            placement
+                .items()
+                .and_then(|items| items.get(index))
+                .ok_or("Select a valid Bot Card item index for this response button.")?,
+        ),
+        None if placement.outside => None,
+        None => return Err("This response button requires a Bot Card item index.".into()),
+    };
+    let mut context = resolve(button, components, DataScope::new(data, item))?
         .ok_or("Select a response button offered by this Bot Card.")?;
-    let form = super::forms::submit(components, button, data, &values)?;
+    let form = super::forms::submit(components, button, data, &graph, item_index, &values)?;
     context.prefilled_values = form.prefilled;
     context.fields = form.fields;
     Ok(CardResponse {
         card,
-        selection: Selection::Action(ActionSelection { component_id }),
+        selection: Selection::Action(ActionSelection {
+            component_id,
+            item_index,
+        }),
         entered_values: form.entered,
         bot_authored: BotAuthored::Action(Box::new(context)),
     })

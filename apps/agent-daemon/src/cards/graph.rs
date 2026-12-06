@@ -1,0 +1,283 @@
+use std::collections::{HashMap, HashSet};
+
+use serde_json::Value;
+
+const MAX_COMPONENT_DEPTH: usize = 50;
+const MAX_LIST_ITEMS: usize = 100;
+const MAX_RENDERED_COMPONENTS: usize = 2_000;
+
+#[derive(Clone, Copy)]
+pub(crate) struct DataScope<'a> {
+    pub(super) root: &'a Value,
+    pub(super) item: Option<&'a Value>,
+}
+
+impl<'a> DataScope<'a> {
+    pub(crate) fn new(root: &'a Value, item: Option<&'a Value>) -> Self {
+        Self { root, item }
+    }
+
+    pub(crate) fn pointer(self, path: &str) -> Option<&'a Value> {
+        match self.item {
+            Some(item) if matches!(path, "" | ".") => Some(item),
+            Some(_) if path.starts_with('/') => a2ui_pointer(self.root, path),
+            Some(item) => a2ui_pointer(item, path),
+            None => self.root.pointer(path),
+        }
+    }
+}
+
+pub(crate) fn valid_pointer(path: &str, relative: bool) -> bool {
+    (relative || path.is_empty() || path.starts_with('/'))
+        && path.split('/').all(|segment| {
+            segment
+                .split('~')
+                .skip(1)
+                .all(|escape| escape.starts_with(['0', '1']))
+                && !matches!(segment, "__proto__" | "prototype" | "constructor")
+        })
+}
+
+fn segments(path: &str) -> impl Iterator<Item = &str> {
+    // The pinned A2UI renderer skips empty segments when reading the data model.
+    path.split('/').filter(|segment| !segment.is_empty())
+}
+
+fn a2ui_pointer<'a>(data: &'a Value, path: &str) -> Option<&'a Value> {
+    segments(path).try_fold(data, |value, segment| {
+        if value.is_array() {
+            if segment.starts_with('+') || (segment.len() > 1 && segment.starts_with('0')) {
+                return None;
+            }
+            return value.get(segment.parse::<usize>().ok()?);
+        }
+        value.get(segment.replace("~1", "/").replace("~0", "~"))
+    })
+}
+
+fn overlaps(left: &str, right: &str) -> bool {
+    segments(left)
+        .zip(segments(right))
+        .all(|(left, right)| left == right)
+}
+
+#[derive(Clone, Copy)]
+struct Template<'a> {
+    list: &'a str,
+    child: &'a str,
+    path: &'a str,
+    items: &'a [Value],
+}
+
+#[derive(Default)]
+pub(crate) struct Placement<'a> {
+    pub(crate) outside: bool,
+    template: Option<Template<'a>>,
+}
+
+impl<'a> Placement<'a> {
+    pub(crate) fn items(&self) -> Option<&'a [Value]> {
+        self.template.map(|template| template.items)
+    }
+
+    pub(crate) fn scopes(&self, root: &'a Value) -> impl Iterator<Item = DataScope<'a>> {
+        self.outside
+            .then_some(None)
+            .into_iter()
+            .chain(self.items().unwrap_or_default().iter().map(Some))
+            .map(move |item| DataScope::new(root, item))
+    }
+
+    pub(super) fn list(&self) -> Option<&'a str> {
+        self.template.map(|template| template.list)
+    }
+}
+
+pub(crate) struct Graph<'a> {
+    components: HashMap<&'a str, &'a Value>,
+    templates: HashMap<&'a str, Template<'a>>,
+    placements: HashMap<&'a str, Placement<'a>>,
+}
+
+impl<'a> Graph<'a> {
+    pub(crate) fn build(components: &'a [Value], data: &'a Value) -> Result<Self, String> {
+        let mut graph = Self {
+            components: HashMap::with_capacity(components.len()),
+            templates: HashMap::new(),
+            placements: HashMap::new(),
+        };
+        for component in components {
+            let id = component["id"].as_str().ok_or("Missing component ID.")?;
+            graph.components.insert(id, component);
+            if component["component"] == "List"
+                && let Some(children) = component["children"].as_object()
+            {
+                let child = children
+                    .get("componentId")
+                    .and_then(Value::as_str)
+                    .ok_or("A List template needs a component ID.")?;
+                let path = children
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .filter(|path| !matches!(*path, "" | ".") && valid_pointer(path, true))
+                    .ok_or("A List template needs a valid JSON pointer to an array.")?;
+                let items = a2ui_pointer(data, path)
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| {
+                        format!("List '{id}' template path must resolve to an array.")
+                    })?;
+                if items.len() > MAX_LIST_ITEMS {
+                    return Err(format!(
+                        "List '{id}' may render at most {MAX_LIST_ITEMS} items."
+                    ));
+                }
+                graph.templates.insert(
+                    id,
+                    Template {
+                        list: id,
+                        child,
+                        path,
+                        items,
+                    },
+                );
+            }
+        }
+        if !graph.components.contains_key("root") {
+            return Err("A Bot Card must have a component with the ID 'root'.".into());
+        }
+        let root = graph.visit("root", 1, &mut HashSet::new(), &mut HashMap::new())?;
+        if root.instances > MAX_RENDERED_COMPONENTS {
+            return Err(format!(
+                "A Bot Card may render at most {MAX_RENDERED_COMPONENTS} component instances."
+            ));
+        }
+        graph.place("root", None)?;
+        if let Some(id) = components
+            .iter()
+            .filter_map(|component| component["id"].as_str())
+            .find(|id| !graph.placements.contains_key(id))
+        {
+            return Err(format!(
+                "Component '{id}' is an orphan. Every component must be reachable from root."
+            ));
+        }
+        Ok(graph)
+    }
+
+    pub(crate) fn placement(&self, id: &str) -> &Placement<'a> {
+        &self.placements[id]
+    }
+
+    pub(super) fn frozen_binding(&self, path: &str, placement: &Placement<'_>) -> bool {
+        // A relative write edits the current item. Replacing an ancestor can also replace a collection.
+        (placement.template.is_some() && !path.starts_with('/'))
+            || self
+                .templates
+                .values()
+                .any(|template| overlaps(path, template.path))
+    }
+
+    pub(super) fn is_interactive(&self) -> bool {
+        self.components.iter().any(|(id, component)| {
+            let placement = self.placement(id);
+            (placement.outside || placement.items().is_some_and(|items| !items.is_empty()))
+                && super::actions::is_response_button(component)
+        })
+    }
+
+    fn edges(&self, id: &str) -> impl Iterator<Item = (&'a str, usize)> + use<'a> {
+        let component = self.components[id];
+        component["children"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(component.get("child"))
+            .chain(
+                component["tabs"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|tab| &tab["child"]),
+            )
+            .filter_map(Value::as_str)
+            .map(|child| (child, 1))
+            .chain(
+                self.templates
+                    .get(id)
+                    .map(|template| (template.child, template.items.len())),
+            )
+    }
+
+    fn place(&mut self, id: &'a str, template: Option<Template<'a>>) -> Result<(), String> {
+        let placement = self.placements.entry(id).or_default();
+        if let Some(template) = template {
+            if self.templates.contains_key(id) {
+                return Err(format!(
+                    "List '{id}' cannot be nested inside a templated list."
+                ));
+            }
+            if let Some(previous) = placement.template {
+                return if previous.list == template.list {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "Component '{id}' belongs to more than one templated list."
+                    ))
+                };
+            }
+            placement.template = Some(template);
+        } else if std::mem::replace(&mut placement.outside, true) {
+            return Ok(());
+        }
+        let template = self.templates.get(id).copied().or(template);
+        for (child, _) in self.edges(id) {
+            self.place(child, template)?;
+        }
+        Ok(())
+    }
+
+    fn visit(
+        &self,
+        id: &'a str,
+        depth: usize,
+        active: &mut HashSet<&'a str>,
+        visited: &mut HashMap<&'a str, Topology>,
+    ) -> Result<Topology, String> {
+        let too_deep =
+            || format!("Component '{id}' exceeds the nesting limit of {MAX_COMPONENT_DEPTH}.");
+        if depth > MAX_COMPONENT_DEPTH {
+            return Err(too_deep());
+        }
+        if let Some(&subtree) = visited.get(id) {
+            if depth + subtree.height - 1 > MAX_COMPONENT_DEPTH {
+                return Err(too_deep());
+            }
+            return Ok(subtree);
+        }
+        if !self.components.contains_key(id) {
+            return Err(format!("Child reference '{id}' is missing."));
+        }
+        if !active.insert(id) {
+            return Err(format!("Component '{id}' creates a cycle."));
+        }
+        let mut subtree = Topology {
+            height: 1,
+            instances: 1,
+        };
+        for (child, count) in self.edges(id) {
+            let child = self.visit(child, depth + 1, active, visited)?;
+            subtree.height = subtree.height.max(child.height + 1);
+            subtree.instances =
+                (subtree.instances + child.instances * count).min(MAX_RENDERED_COMPONENTS + 1);
+        }
+        active.remove(id);
+        visited.insert(id, subtree);
+        Ok(subtree)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Topology {
+    height: usize,
+    instances: usize,
+}

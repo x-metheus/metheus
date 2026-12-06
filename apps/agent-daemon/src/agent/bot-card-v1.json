@@ -6,6 +6,18 @@
     "ComponentId": { "type": "string", "minLength": 1 },
     "Child": { "$ref": "#/$defs/ComponentId" },
     "ChildList": { "type": "array", "items": { "$ref": "#/$defs/ComponentId" } },
+    "TemplateChildList": {
+      "oneOf": [
+        { "type": "array", "items": { "$ref": "#/$defs/ComponentId" } },
+        {
+          "type": "object", "required": ["componentId", "path"], "additionalProperties": false,
+          "properties": {
+            "componentId": { "$ref": "#/$defs/ComponentId" },
+            "path": { "type": "string", "minLength": 1, "description": "Path to an array of up to 100 items in the initial data model" }
+          }
+        }
+      ]
+    },
     "Weight": { "type": "number" },
     "FixedString": { "anyOf": [{ "type": "string" }, { "$ref": "#/$defs/DataBinding" }] },
     "Action": {
@@ -39,7 +51,7 @@
     },
     "DataBinding": {
       "type": "object", "required": ["@path"], "additionalProperties": false,
-      "properties": { "@path": { "type": "string", "description": "An absolute JSON Pointer into the initial data model" } }
+      "properties": { "@path": { "type": "string", "description": "A JSON Pointer into the initial data model. In a List template, a path without a leading slash is relative to the current item." } }
     },
     "FunctionCall": {
       "type": "object", "required": ["@call", "args"], "additionalProperties": false,
@@ -90,6 +102,16 @@
         "justify": { "$ref": "#/$defs/Justify" }, "align": { "$ref": "#/$defs/Align" }, "weight": { "$ref": "#/$defs/Weight" }
       },
       "examples": [{ "children": ["heading", "detail"] }]
+    },
+    "List": {
+      "type": "object", "required": ["children"], "additionalProperties": false,
+      "description": "Use fixed child IDs or repeat one child per array item. Templates cannot nest or share components between lists. Input bindings cannot change template collections. The card may render at most 2000 components. The first response click locks the card.",
+      "properties": {
+        "children": { "$ref": "#/$defs/TemplateChildList" },
+        "direction": { "enum": ["vertical", "horizontal"], "default": "vertical" },
+        "align": { "$ref": "#/$defs/Align" }, "weight": { "$ref": "#/$defs/Weight" }
+      },
+      "examples": [{ "children": { "componentId": "mailRow", "path": "/emails" } }]
     },
     "Card": {
       "type": "object", "required": ["child"], "additionalProperties": false,

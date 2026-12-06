@@ -1,5 +1,3 @@
-import type { ReplyCard } from "./agentDaemon.ts";
-
 export function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
@@ -8,13 +6,11 @@ function responseEvent(component: Record<string, unknown> | undefined) {
   return component?.component === "Button" ? record(record(component.action)?.event) : undefined;
 }
 
-export function isInteractiveCard(card: ReplyCard): boolean {
-  if (card.kind === "question") return true;
-  const components = record(record(card.messages[1])?.updateComponents)?.components;
-  return Array.isArray(components) && components.some(component => responseEvent(record(component)) !== undefined);
+export function isResponseButton(component: Record<string, unknown> | undefined): boolean {
+  return responseEvent(component) !== undefined;
 }
 
-export function resolvePointer(path: string, data: Record<string, unknown>): unknown {
+export function resolvePointer(path: string, data: unknown): unknown {
   if (path === "") return data;
   return path.slice(1).split("/").reduce<unknown>((parent, token) => {
     const key = token.replaceAll("~1", "/").replaceAll("~0", "~");
@@ -22,6 +18,21 @@ export function resolvePointer(path: string, data: Record<string, unknown>): unk
     return parent && typeof parent === "object" && Object.hasOwn(parent, key)
       ? (parent as Record<string, unknown>)[key] : undefined;
   }, data);
+}
+
+export function resolveA2uiPointer(path: string, data: unknown): unknown {
+  const segments = path.split("/").filter(Boolean);
+  return resolvePointer(segments.length ? `/${segments.join("/")}` : "", data);
+}
+
+export type ResolveBinding = (path: string) => unknown;
+
+export function bindingResolver(data: Record<string, unknown>, item?: unknown): ResolveBinding {
+  return path => {
+    if (item === undefined) return resolvePointer(path, data);
+    if (path === "" || path === ".") return item;
+    return resolveA2uiPointer(path, path.startsWith("/") ? data : item);
+  };
 }
 
 const formFields = ["TextField", "CheckBox", "ChoicePicker", "Slider", "DateTimeInput"] as const;
@@ -125,7 +136,8 @@ function validCheck(value: unknown): boolean {
 }
 
 // Additional constraints for writable bindings and known default values.
-export function validFormComponent(component: string, props: Record<string, unknown>, data: Record<string, unknown>, paths: Set<string>) {
+export function validFormComponent(component: string, props: Record<string, unknown>, data: Record<string, unknown>,
+  paths: Set<string>, scopes: ResolveBinding[]) {
   const checks = props["@checks"];
   if (!validCheck(checks) || (checks !== undefined && component === "Button" && !responseEvent({ ...props, component }))) return false;
   if (!isFormField(component)) return true;
@@ -138,7 +150,10 @@ export function validFormComponent(component: string, props: Record<string, unkn
     }
     paths.add(path);
   }
-  const value = initialFieldValue(props, data);
+  return scopes.every(resolve => validFieldValue(component, props, initialFieldValue(props, data), resolve));
+}
+
+function validFieldValue(component: BotCardFieldKind, props: Record<string, unknown>, value: unknown, resolve: ResolveBinding) {
   switch (component) {
     case "TextField":
       return value === undefined || (typeof value === "string"
@@ -162,8 +177,8 @@ export function validFormComponent(component: string, props: Record<string, unkn
     }
     case "DateTimeInput": {
       const type = datetimeType(props);
-      const low = fixedText(props.min, data);
-      const high = fixedText(props.max, data);
+      const low = fixedText(props.min, resolve);
+      const high = fixedText(props.max, resolve);
       if ((props.min !== undefined && !validDate(low, type)) || (props.max !== undefined && !validDate(high, type))) return false;
       if (value !== undefined && value !== "" && !validDate(value, type)) return false;
       // Local time comparisons are independent of the device's time zone.
@@ -178,36 +193,36 @@ export function validFormComponent(component: string, props: Record<string, unkn
   }
 }
 
-function fixedText(value: unknown, data: Record<string, unknown>) {
+function fixedText(value: unknown, resolve: ResolveBinding) {
   const path = record(value)?.["@path"];
-  const resolved = typeof path === "string" ? resolvePointer(path, data) : value;
+  const resolved = typeof path === "string" ? resolve(path) : value;
   return typeof resolved === "string" ? resolved : undefined;
 }
 
-function validContext(value: unknown, data: Record<string, unknown>): boolean {
-  if (Array.isArray(value)) return value.every(child => validContext(child, data));
+function validContext(value: unknown, resolve: ResolveBinding): boolean {
+  if (Array.isArray(value)) return value.every(child => validContext(child, resolve));
   const fields = record(value);
   if (!fields) return true;
-  if (typeof fields["@path"] === "string") return resolvePointer(fields["@path"], data) !== undefined;
-  return !("@call" in fields) && Object.values(fields).every(child => validContext(child, data));
+  if (typeof fields["@path"] === "string") return resolve(fields["@path"]) !== undefined;
+  return !("@call" in fields) && Object.values(fields).every(child => validContext(child, resolve));
 }
 
 export type BotCardButton = { label: string } & ({ kind: "response" } | { kind: "link"; url: string });
 
 // The catalog schema and pointer syntax are checked before resolving button properties.
 export function resolveButton(
-  component: Record<string, unknown>, child: Record<string, unknown> | undefined, data: Record<string, unknown>,
+  component: Record<string, unknown>, child: Record<string, unknown> | undefined, resolve: ResolveBinding,
 ): BotCardButton | undefined {
-  const label = child?.component === "Text" ? fixedText(child.text, data) : undefined;
+  const label = child?.component === "Text" ? fixedText(child.text, resolve) : undefined;
   if (!label || !label.replace(/\p{White_Space}/gu, "")) return;
   const event = responseEvent(component);
   if (event) {
-    if (typeof event.name !== "string" || !event.name.replace(/\p{White_Space}/gu, "") || !validContext(event.context, data)
-      || (event.userMessage !== undefined && fixedText(event.userMessage, data) === undefined)) return;
+    if (typeof event.name !== "string" || !event.name.replace(/\p{White_Space}/gu, "") || !validContext(event.context, resolve)
+      || (event.userMessage !== undefined && fixedText(event.userMessage, resolve) === undefined)) return;
     return { kind: "response", label };
   }
   const args = record(record(record(component.action)?.functionCall)?.args);
-  const url = fixedText(args?.url, data);
+  const url = fixedText(args?.url, resolve);
   if (!url || !/^https?:\/\//i.test(url)) return;
   const parsed = URL.parse(url);
   if (parsed && (parsed.protocol === "http:" || parsed.protocol === "https:")) return { kind: "link", label, url: parsed.href };
