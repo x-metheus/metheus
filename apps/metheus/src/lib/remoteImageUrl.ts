@@ -6,10 +6,18 @@ function isLocalIpv4(first: number, second: number): boolean {
     (first === 192 && second === 168);
 }
 
+export function parseHttpsImageUrl(src: string): URL | undefined {
+  try {
+    const url = new URL(src);
+    if (url.protocol === "https:") return url;
+  } catch {
+    return;
+  }
+}
+
 export function remoteImageUrl(src: string): string | undefined {
-  let url: URL;
-  try { url = new URL(src); } catch { return; }
-  if (url.protocol !== "https:") return;
+  const url = parseHttpsImageUrl(src);
+  if (!url) return;
 
   // The URL parser normalizes alternate IPv4 spellings and compresses IPv6 literals.
   const host = url.hostname.replace(/\.$/, "");

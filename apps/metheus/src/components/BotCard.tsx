@@ -7,9 +7,14 @@ import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import definition from "../../../agent-daemon/src/agent/bot-card-v1.json";
 import type { DisplayBotCard } from "../lib/agentDaemon.ts";
+import { parseHttpsImageUrl } from "../lib/remoteImageUrl.ts";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
+import { BotCardIcon } from "./BotCardIcon.tsx";
+import { RemoteImageElement } from "./RemoteImageElement.tsx";
 
 const schema = Catalog.fromJson({ ...definition, functions: {} });
 
@@ -43,6 +48,21 @@ function layout(name: "Row" | "Column") {
   });
 }
 
+const imageVariants = {
+  icon: "size-6",
+  avatar: "size-10 rounded-full",
+  smallFeature: "h-24 w-36",
+  mediumFeature: "h-36 w-56",
+  largeFeature: "h-56 w-96",
+  header: "h-48 w-full",
+};
+const imageFits = {
+  contain: "object-contain", cover: "object-cover", fill: "object-fill", none: "object-none", scaleDown: "object-scale-down",
+};
+
+type ComparisonTable = { headers: string[]; rows: (string | number)[][] };
+type CardTab = { title: unknown; child: string };
+
 const catalog = schema.withEntries([
   createComponentImplementation(component("Text"), ({ props }) => <div className={
     props.variant === "caption" ? "text-xs text-muted-foreground" : undefined
@@ -61,6 +81,46 @@ const catalog = schema.withEntries([
     <dt className="text-xs text-muted-foreground">{typeof props.label === "string" ? props.label : ""}</dt>
     <dd className="text-lg font-semibold tabular-nums">{["string", "number"].includes(typeof props.value) ? props.value : ""}</dd>
   </dl>),
+  createComponentImplementation(component("Table"), ({ props }) => {
+    const { headers, rows } = props as ComparisonTable;
+    return <Table>
+      <TableHeader><TableRow>
+        {headers.map((header, index) => <TableHead key={index} scope="col">{header}</TableHead>)}
+      </TableRow></TableHeader>
+      <TableBody>
+        {rows.map((row, index) => <TableRow key={index}>
+          {row.map((cell, column) => <TableCell key={column}>{cell}</TableCell>)}
+        </TableRow>)}
+      </TableBody>
+    </Table>;
+  }),
+  createComponentImplementation(component("Tabs"), ({ props, buildChild }) => {
+    const tabs = props.tabs as CardTab[];
+    return <Tabs defaultValue={0} className="min-w-0">
+      <TabsList className="max-w-full justify-start overflow-x-auto">
+        {tabs.map(({ title }, index) => <TabsTrigger key={index} value={index}>
+          {typeof title === "string" ? title : `Tab ${index + 1}`}
+        </TabsTrigger>)}
+      </TabsList>
+      {tabs.map(({ child }, index) => <TabsContent key={index} value={index} className="min-w-0">
+        {buildChild(child)}
+      </TabsContent>)}
+    </Tabs>;
+  }),
+  createComponentImplementation(component("Icon"), ({ props }) => <BotCardIcon name={props.name} />),
+  createComponentImplementation(component("Image"), ({ props, context }) => {
+    const url = context.componentModel.properties.url;
+    if (typeof url !== "string") return null;
+    const { description, fit = "fill", variant = "mediumFeature" } = props as {
+      description?: unknown;
+      fit?: keyof typeof imageFits;
+      variant?: keyof typeof imageVariants;
+    };
+    const alt = typeof description === "string" ? description : "";
+    return <RemoteImageElement src={url} alt={alt} loading="lazy"
+      className={cn("max-w-full rounded-lg", imageVariants[variant], imageFits[fit])}
+      fallback={<span className="text-sm text-muted-foreground">{alt || "Content unavailable"}</span>} />;
+  }),
 ], BASIC_FUNCTIONS.filter(fn => Object.hasOwn(definition.functions, fn.name)));
 
 const pointer = /^(?:\/(?:[^~/]|~[01])*)*$/;
@@ -133,7 +193,11 @@ function cardSurface(card: DisplayBotCard) {
     if (!isValidUax31Identifier(id) || graph.has(id) || !validDirectives(props, dataModel)
       || !schema.components.get(component)?.schema.safeParse(props).success) return;
     if ((component === "Row" || component === "Column") && !Array.isArray(props.children)) return;
-    graph.set(id, props.children ?? (props.child === undefined ? [] : [props.child]));
+    if (component === "Image" && !parseHttpsImageUrl(props.url)) return;
+    if (component === "Table" && (props as ComparisonTable).rows.some(row => row.length !== props.headers.length)) return;
+    const children = component === "Tabs" ? (props.tabs as CardTab[]).map(tab => tab.child)
+      : props.children ?? (props.child === undefined ? [] : [props.child]);
+    graph.set(id, children);
   }
   if (!graph.has("root")) return;
   // This catalog checks v1.0 directives explicitly. The processor's legacy path scan

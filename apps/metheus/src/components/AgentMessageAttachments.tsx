@@ -7,6 +7,7 @@ import { Dialog, DialogTrigger } from "@/components/ui/dialog";
 import { isAttachmentImage, type AgentAttachment } from "../lib/agentAttachments.ts";
 import type { AgentMessage } from "../lib/agentDaemon.ts";
 import { AgentAttachmentPreview, useAttachmentPreview, type AttachmentSource, type PreviewSource, type RemoteImage } from "./AgentAttachmentPreview.tsx";
+import { RemoteImageElement } from "./RemoteImageElement.tsx";
 
 const imageTileLimit = 3;
 
@@ -61,7 +62,7 @@ export function AgentMessageAttachments(props: AgentMessageAttachmentsProps) {
         const label = available ? viewLabel : `${viewLabel}, content unavailable`;
         return <Attachment key={`${id}:${index}`} orientation="vertical" className="h-28 w-36 overflow-hidden">
           {remote ? <AttachmentMedia variant="image" className="absolute inset-0 size-full rounded-none">
-            {available && <img src={image.url} alt="" referrerPolicy="no-referrer" loading="lazy"
+            {available && <RemoteImageElement src={image.url} alt="" loading="lazy"
               className={cn("absolute inset-0 size-full object-cover", imageLoads[image.url] !== "loaded" && "invisible")}
               onLoad={() => setImageLoads(loads => ({ ...loads, [image.url]: "loaded" }))}
               onError={() => setImageLoads(loads => ({ ...loads, [image.url]: "error" }))} />}

@@ -9,6 +9,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { isAttachmentImage, type AgentAttachment } from "../lib/agentAttachments.ts";
 import { agentDaemon, DaemonError } from "../lib/agentDaemon.ts";
 import { getShell } from "../lib/shell.ts";
+import { RemoteImageElement } from "./RemoteImageElement.tsx";
 
 type Preview = { kind: "text" | "image" | "unavailable" | "error"; value: string };
 
@@ -120,7 +121,7 @@ function RemoteImagePreview({ url, name }: RemoteImage) {
   return <>
     <div className={galleryImageFrame}>
       {load === "error" ? <span role="status">Content unavailable</span> :
-        <img src={url} alt={name} referrerPolicy="no-referrer"
+        <RemoteImageElement src={url} alt={name}
           className={cn("max-h-full max-w-full object-contain", load !== "loaded" && "invisible")}
           onLoad={() => setLoad("loaded")} onError={() => setLoad("error")} />}
     </div>

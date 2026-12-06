@@ -24,7 +24,11 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
     }
     let component = &tool("show_card").unwrap()["function"]["parameters"]["properties"]["components"]
         ["items"]["properties"];
-    assert_eq!(component["component"]["enum"].as_array().unwrap().len(), 7);
+    let names = component["component"]["enum"].as_array().unwrap();
+    assert_eq!(names.len(), 11);
+    for name in ["Table", "Tabs", "Icon", "Image"] {
+        assert!(names.contains(&json!(name)));
+    }
     assert_eq!(component["properties"]["type"], "object");
     call.tools(&[(
         "reference",
@@ -83,10 +87,24 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
     let committed = stream.expect("committed").await;
     assert_eq!(committed["text"], "");
     let cards = committed["cards"].as_array().unwrap();
-    assert_eq!(cards.len(), 2);
-    assert_eq!(cards[1]["kind"], "question");
-    assert_eq!(cards[1]["question"]["prompt"], "Inspect the build?");
-    let card = &cards[0];
+    let summaries: Vec<_> = vectors
+        .iter()
+        .filter(|vector| vector.get("error").is_none())
+        .map(|vector| &vector["card"]["summary"])
+        .collect();
+    assert_eq!(cards.len(), summaries.len() + 1);
+    for summary in summaries {
+        assert!(cards.iter().any(|card| &card["summary"] == summary));
+    }
+    let question = cards
+        .iter()
+        .find(|card| card["kind"] == "question")
+        .unwrap();
+    assert_eq!(question["question"]["prompt"], "Inspect the build?");
+    let card = cards
+        .iter()
+        .find(|card| card["summary"] == "Build summary")
+        .unwrap();
     assert_eq!(card["kind"], "bot_card");
     assert_eq!(card["catalogVersion"], 1);
     assert_eq!(card["summary"], "Build summary");
