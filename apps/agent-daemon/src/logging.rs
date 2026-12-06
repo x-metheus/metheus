@@ -79,7 +79,7 @@ pub(super) fn startup_failure(error: &anyhow::Error) {
                     "{MESSAGE}"
                 );
             }
-            OpenError::BackupFailed(cause) => {
+            OpenError::BackupFailed(cause) | OpenError::BackupPermissionsFailed(cause) => {
                 let operation = cause
                     .downcast_ref::<BackupOperation>()
                     .map(|operation| operation.0);

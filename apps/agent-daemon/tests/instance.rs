@@ -206,6 +206,45 @@ async fn newer_database_is_refused_before_binding_an_occupied_port() {
     assert!(!home.join("backups").exists());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn backup_permissions_are_tightened_after_schema_validation() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let profile = tempfile::tempdir().unwrap();
+    let home = configured_home(profile.path());
+    let database = home.join("metheus.sqlite3");
+    let (mut initial, _) = listening(daemon(profile.path())).await;
+    initial.kill().unwrap();
+
+    let backups = home.join("backups");
+    let snapshot = backups.join("manual.sqlite3");
+    fs::create_dir(&backups).unwrap();
+    fs::write(&snapshot, b"operator snapshot").unwrap();
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    fs::set_permissions(&backups, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&snapshot, fs::Permissions::from_mode(0o644)).unwrap();
+
+    let mut db = rusqlite::Connection::open(&database).unwrap();
+    commit_newer_version(&mut db);
+    drop(db);
+    let before = database_contents(&database);
+    let output = startup_failure(daemon(profile.path())).await;
+    assert_downgrade_diagnostic(&String::from_utf8_lossy(&output.stderr));
+    assert_eq!(database_contents(&database), before);
+    assert_eq!(mode(&backups), 0o755);
+    assert_eq!(mode(&snapshot), 0o644);
+
+    let db = rusqlite::Connection::open(&database).unwrap();
+    db.pragma_update(None, "user_version", 1).unwrap();
+    drop(db);
+    let (mut restarted, _) = listening(daemon(profile.path())).await;
+    assert_eq!(mode(&backups), 0o700);
+    assert_eq!(mode(&snapshot), 0o600);
+    assert_eq!(fs::read(&snapshot).unwrap(), b"operator snapshot");
+    restarted.kill().unwrap();
+}
+
 #[tokio::test]
 async fn newer_version_committed_in_a_crash_left_wal_is_refused() {
     for arg in [None, Some("--file-logs")] {

@@ -51,9 +51,9 @@ Run the **Agent Daemon** directly. Each startup initializes missing state and va
 2. Open or create `~/.metheus/daemon.lock` with read+write access (required for Windows `LockFileEx`) and acquire a non-blocking exclusive OS lock (`File::try_lock()`). Exit immediately with `daemon_already_running` if another process holds the lock.
 3. Read `config.toml` and apply defaults for missing fields or an absent file (`listen_port = 8765`, `workspace = "workspace"`, `host_tools_enabled = false`, `http_request_enabled = true`). Resolve the configured Workspace and ensure the default `workspace/` directory exists at `0700` on Unix.
 4. Create any missing `settings-token` and `instance-id` atomically using a temporary file, `sync_all`, and rename. Tighten both files to `0600` on Unix and validate them on read. Invalid files fail with `settings_token_invalid` or `instance_id_invalid`.
-5. On Unix, prepare `metheus.sqlite3` and its existing sidecars with `0600` permissions. If `backups/` already exists, tighten its mode to `0700` and its regular files to `0600`.
-6. Open the database and check its SQLite `application_id` and `user_version`. Initialize an empty database. Refuse a Metheus schema newer than the daemon supports with `database_schema_too_new`. Reject an unknown marker, an invalid version, or a nonempty unversioned database with `database_schema_unversioned`.
-7. For a supported database at an earlier schema version, take an online snapshot and apply each pending migration in order.
+5. On Unix, prepare `metheus.sqlite3` and its existing sidecars with `0600` permissions.
+6. Open the database and check its SQLite `application_id` and `user_version`. Refuse a Metheus schema newer than the daemon supports with `database_schema_too_new`. Reject an unknown marker, an invalid version, or a nonempty unversioned database with `database_schema_unversioned`.
+7. After validation, tighten an existing `backups/` directory to `0700` and its regular files to `0600` on Unix. Initialize an empty database. Take an online snapshot of a supported database at an earlier schema version and apply each pending migration in order.
 8. Bind the loopback HTTP listener. After binding succeeds, recover persisted runtime state on the same database connection and start serving.
 
 Because the kernel releases `File::try_lock()` automatically when a process exits or is killed, crashes leave no stale lock state.

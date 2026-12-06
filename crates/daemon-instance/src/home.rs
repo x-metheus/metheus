@@ -16,14 +16,47 @@ const BACKUPS: &str = "backups";
 #[cfg(unix)]
 const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
 
-/// Creates the private backup directory beside a database on demand.
+/// Prepares the private backup directory beside a database, creating it on demand.
 ///
 /// # Errors
 /// Returns an I/O error if the directory cannot be created or made private.
 pub fn prepare_database_backups(database_parent: &Path) -> io::Result<PathBuf> {
     let directory = database_parent.join(BACKUPS);
     private_directory(&directory)?;
+    #[cfg(unix)]
+    tighten_backup_files(&directory)?;
     Ok(directory)
+}
+
+/// Tightens an existing backup directory and its regular files on Unix.
+///
+/// Call after validating the database schema, before serving requests.
+///
+/// # Errors
+/// Returns an I/O error if existing backup permissions cannot be tightened.
+pub fn tighten_database_backup_permissions(database_parent: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let directory = database_parent.join(BACKUPS);
+        if directory.is_dir() {
+            set_mode(&directory, PRIVATE_DIRECTORY_MODE)?;
+            tighten_backup_files(&directory)?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = database_parent;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn tighten_backup_files(directory: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            set_mode(&entry.path(), 0o600)?;
+        }
+    }
+    Ok(())
 }
 
 /// The flat directory containing the Agent Daemon's configuration and state.
@@ -252,11 +285,6 @@ impl LockedDaemonHome {
             }
         }
 
-        #[cfg(unix)]
-        self.tighten_backup_permissions().map_err(|error| {
-            DaemonHomeError::caused_by("daemon_directory_permissions_failed", error)
-        })?;
-
         self.ensure_bootstrap_file(SETTINGS_TOKEN, "settings_token_invalid", generate_token)?;
         let token = self.home.settings_token()?;
         self.ensure_bootstrap_file(INSTANCE_ID, "instance_id_invalid", || {
@@ -347,21 +375,6 @@ impl LockedDaemonHome {
         private_directory(&default)
             .map_err(|error| DaemonHomeError::caused_by("default_workspace_unavailable", error))?;
         Ok(workspace)
-    }
-
-    #[cfg(unix)]
-    fn tighten_backup_permissions(&self) -> io::Result<()> {
-        let path = self.home.path.join(BACKUPS);
-        if path.is_dir() {
-            set_mode(&path, PRIVATE_DIRECTORY_MODE)?;
-            for entry in fs::read_dir(path)? {
-                let entry = entry?;
-                if entry.file_type()?.is_file() {
-                    set_mode(&entry.path(), 0o600)?;
-                }
-            }
-        }
-        Ok(())
     }
 
     fn prepare_database(&self) -> io::Result<()> {
@@ -630,11 +643,23 @@ mod tests {
         home.initialize(|| panic!("the fixture already has a token"))
             .unwrap();
         let unix_mode = |name| fs::metadata(path.join(name)).unwrap().permissions().mode() & 0o777;
-        for name in [".", "workspace", "cache", "logs", "backups"] {
+        for name in [".", "workspace", "cache", "logs"] {
             assert_eq!(unix_mode(name), 0o700, "{name}");
         }
-        assert_eq!(unix_mode("backups/operator"), 0o755);
+        assert_eq!(unix_mode("backups"), 0o755);
         for (name, _) in files {
+            let expected = if name.starts_with("backups/") {
+                0o644
+            } else {
+                0o600
+            };
+            assert_eq!(unix_mode(name), expected, "{name}");
+        }
+
+        tighten_database_backup_permissions(&path).unwrap();
+        assert_eq!(unix_mode("backups"), 0o700);
+        assert_eq!(unix_mode("backups/operator"), 0o755);
+        for name in ["backups/automatic.bak", "backups/manual.sqlite3"] {
             assert_eq!(unix_mode(name), 0o600, "{name}");
         }
     }

@@ -1,7 +1,7 @@
 //! Private, standalone SQLite snapshots made before forward migrations.
 
 use std::fmt;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use chrono::{NaiveDateTime, Utc};
-use metheus_daemon_instance::prepare_database_backups;
+use metheus_daemon_instance::{prepare_database_backups, tighten_database_backup_permissions};
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, ErrorCode, OpenFlags, ffi};
-use tempfile::{NamedTempFile, TempPath};
+use tempfile::{Builder, TempPath};
 use uuid::{Uuid, Variant, Version};
 
 const PREFIX: &str = "metheus.sqlite3.v";
@@ -31,20 +31,38 @@ impl fmt::Display for BackupOperation {
     }
 }
 
+fn database_parent(database: &Path) -> &Path {
+    database
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+pub(super) fn tighten_existing_permissions(database: &Path) -> anyhow::Result<()> {
+    tighten_database_backup_permissions(database_parent(database))
+        .context(BackupOperation("tighten existing backup permissions"))
+}
+
 /// Publishes a synced snapshot beside an existing versioned database.
 ///
 /// # Errors
 /// Returns an error if SQLite cannot copy the database or the snapshot cannot be persisted.
 pub(super) fn create(db: &Connection, database: &Path, version: i32) -> anyhow::Result<PathBuf> {
-    let parent = database
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let parent = database_parent(database);
     let directory =
         prepare_database_backups(parent).context(BackupOperation("prepare backup directory"))?;
     // Make the directory entry durable before publishing any snapshot inside it.
     sync_directory(parent).context(BackupOperation("sync database directory"))?;
-    let (file, temp) = NamedTempFile::new_in(&directory)
+    // Use normal file attributes so the published snapshot is never marked temporary on Windows.
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let (file, temp) = Builder::new()
+        .make_in(&directory, |path| options.open(path))
         .context(BackupOperation("create temporary backup"))?
         .into_parts();
     let snapshot = write_snapshot(db, &file, &temp);

@@ -121,6 +121,17 @@ fn fresh_and_wal_upgrade_share_a_lossless_migration_sequence() {
             0o600
         );
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_TEMPORARY;
+
+        assert_eq!(
+            fs::metadata(&backup).unwrap().file_attributes() & FILE_ATTRIBUTE_TEMPORARY,
+            0,
+            "a published backup must have normal file attributes"
+        );
+    }
     let clean = tempfile::tempdir().unwrap();
     let standalone = clean.path().join(backup.file_name().unwrap());
     fs::copy(&backup, &standalone).unwrap();

@@ -43,6 +43,7 @@ pub(crate) enum OpenError {
         found_version: i32,
     },
     BackupFailed(anyhow::Error),
+    BackupPermissionsFailed(anyhow::Error),
     MigrationFailed {
         from: i32,
         to: i32,
@@ -59,6 +60,7 @@ impl OpenError {
             Self::SchemaTooNew { .. } => "database_schema_too_new",
             Self::SchemaUnversioned { .. } => "database_schema_unversioned",
             Self::BackupFailed(_) => "database_backup_failed",
+            Self::BackupPermissionsFailed(_) => "daemon_directory_permissions_failed",
             Self::MigrationFailed { .. } => "database_migration_failed",
             Self::OpenFailed(_) => "database_open_failed",
         }
@@ -83,6 +85,7 @@ impl fmt::Display for OpenError {
                 "unsupported database marker and version (application_id={application_id}, user_version={found_version})"
             ),
             Self::BackupFailed(_) => f.write_str("failed to back up the database before migration"),
+            Self::BackupPermissionsFailed(_) => f.write_str("failed to tighten backup permissions"),
             Self::MigrationFailed {
                 from,
                 to,
@@ -105,6 +108,7 @@ impl error::Error for OpenError {
         match self {
             Self::MigrationFailed { cause, .. }
             | Self::BackupFailed(cause)
+            | Self::BackupPermissionsFailed(cause)
             | Self::OpenFailed(cause) => Some(cause.as_ref()),
             _ => None,
         }
@@ -165,11 +169,17 @@ fn initialize(
         }
     }
 
-    let backup_path = path
-        .filter(|_| 0 < found_version && found_version < current_version)
-        .map(|path| backup::create(db, path, found_version))
-        .transpose()
-        .map_err(OpenError::BackupFailed)?;
+    let backup_path = match path {
+        Some(path) if 0 < found_version && found_version < current_version => {
+            Some(backup::create(db, path, found_version).map_err(OpenError::BackupFailed)?)
+        }
+        Some(path) => {
+            backup::tighten_existing_permissions(path)
+                .map_err(OpenError::BackupPermissionsFailed)?;
+            None
+        }
+        None => None,
+    };
 
     let completed =
         usize::try_from(found_version).expect("validated schema version is nonnegative");
