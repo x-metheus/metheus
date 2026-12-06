@@ -6,15 +6,15 @@ import { CreateSurfaceMessageSchema, UpdateComponentsMessageSchema, UpdateDataMo
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { FieldError } from "@/components/ui/field";
 import { Separator } from "@/components/ui/separator";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import definition from "../../../agent-daemon/src/agent/bot-card-v1.json";
-import type { BotCardPart, BotCardValue } from "../lib/agentDaemon.ts";
+import type { BotCardPart, BotCardValue, CardResponse } from "../lib/agentDaemon.ts";
 import { bindingResolver, initialFieldValue, isFormField, record, resolveButton, resolvePointer, validFormComponent, type BotCardButton, type BotCardFieldKind, type ResolveBinding } from "../lib/botCardActions.ts";
-import { buildCardGraph, forbiddenSegment, instanceKey, validPointer } from "../lib/botCardGraph.ts";
+import { buildCardGraph, forbiddenSegment, instanceKey, supportsBotCardCatalog, validPointer } from "../lib/botCardGraph.ts";
 import type { CardControls, ConversationCard } from "../lib/conversationSession.ts";
 import { parseHttpsImageUrl } from "../lib/remoteImageUrl.ts";
 import { getShell } from "../lib/shell.ts";
@@ -273,7 +273,7 @@ function withinDataDepth(value: unknown, remaining: number): boolean {
 }
 
 function cardSurface(card: BotCardPart) {
-  if (card.catalogVersion !== definition.catalogVersion || card.messages.length !== 3) return;
+  if (card.messages.length !== 3) return;
   const create = CreateSurfaceMessageSchema.safeParse(card.messages[0]);
   const update = UpdateComponentsMessageSchema.safeParse(card.messages[1]);
   const data = UpdateDataModelMessageSchema.safeParse(card.messages[2]);
@@ -339,7 +339,54 @@ function cardSurface(card: BotCardPart) {
   return { surface, buttons, data: dataModel, fields, graph };
 }
 
+type ActionResponse = Extract<CardResponse, { botAuthored: { actionName: string } }>;
+
+function isActionResponse(outcome: BotCardProps["outcome"]): outcome is ActionResponse {
+  return typeof outcome === "object" && "actionName" in outcome.botAuthored;
+}
+
+function storedFieldValue(value: ActionResponse["enteredValues"][string], labels?: Record<string, string>): string {
+  if ("text" in value) return value.text;
+  if ("value" in value) return Array.isArray(value.value) ? value.value.join(", ") : String(value.value);
+  const names = (options: string[]) => options.map(option => labels && Object.hasOwn(labels, option) ? labels[option] : option).join(", ");
+  const changes = [];
+  if (value.added.length) changes.push(`Added ${names(value.added)}`);
+  if (value.removed.length) changes.push(`Removed ${names(value.removed)}`);
+  return changes.join(", ");
+}
+
+function DegradedBotCard({ card, outcome }: ConversationCard<BotCardPart>) {
+  const answer = isActionResponse(outcome) ? outcome : undefined;
+  const skipped = outcome === "skipped";
+  const state = skipped ? "Skipped" : outcome === "pending" ? "Pending" : answer ? "Answered" : undefined;
+  return <Card size="sm" role="group" aria-label={card.summary} data-skipped={skipped ? "" : undefined}
+    className="w-full min-w-0 data-[skipped]:opacity-60">
+    <CardHeader>
+      <CardTitle className="wrap-anywhere">{card.summary}</CardTitle>
+      {state && <CardAction><Badge variant="secondary">{state}</Badge></CardAction>}
+    </CardHeader>
+    {answer && <CardContent className="flex min-w-0 flex-col items-start gap-2">
+      <Badge className="h-auto max-w-full whitespace-normal wrap-anywhere">{answer.botAuthored.label}</Badge>
+      {Object.keys(answer.enteredValues).length > 0 && <dl className="flex min-w-0 flex-col gap-1 wrap-anywhere">
+        {Object.entries(answer.enteredValues).map(([id, value]) => {
+          const fields = answer.botAuthored.fields;
+          const field = fields && Object.hasOwn(fields, id) ? fields[id] : undefined;
+          return <div key={id}>
+            <dt className="text-muted-foreground">{field?.label ?? id}</dt>
+            <dd className="whitespace-pre-wrap">{storedFieldValue(value, field?.optionLabels) || "Empty"}</dd>
+          </div>;
+        })}
+      </dl>}
+    </CardContent>}
+  </Card>;
+}
+
 export function BotCard(props: BotCardProps) {
+  if (!supportsBotCardCatalog(props.card)) return <DegradedBotCard {...props} />;
+  return <CurrentBotCard {...props} />;
+}
+
+function CurrentBotCard(props: BotCardProps) {
   const { card, outcome } = props;
   const model = useMemo(() => cardSurface(card), [card]);
   const descriptionId = useId();
@@ -359,7 +406,7 @@ export function BotCard(props: BotCardProps) {
     }
     model.surface.dataModel.set("", filled);
   }, [model, outcome, values]);
-  const answer = typeof outcome === "object" && "actionName" in outcome.botAuthored ? outcome.botAuthored : undefined;
+  const answer = isActionResponse(outcome) ? outcome.botAuthored : undefined;
   if (answer) return <Card size="sm" role="group" aria-label="Answered Bot Card" className="w-fit max-w-full">
     <CardHeader><CardTitle className="wrap-anywhere">{card.summary}</CardTitle></CardHeader>
     <CardContent><Badge className="h-auto max-w-full whitespace-normal wrap-anywhere">{answer.label}</Badge></CardContent>

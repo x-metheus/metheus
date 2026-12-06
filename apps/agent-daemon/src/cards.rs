@@ -15,6 +15,21 @@ const MAX_OPTIONS: usize = 10;
 const MAX_QUESTIONS: usize = 10;
 const MAX_ANSWER: usize = 1024;
 
+pub(crate) const CATALOG_JSON: &str = include_str!("agent/bot-card-v1.json");
+
+/// Reads the current catalog version in both debug and release builds.
+pub(crate) fn catalog_version() -> u32 {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Version {
+        catalog_version: u32,
+    }
+
+    serde_json::from_str::<Version>(CATALOG_JSON)
+        .expect("embedded Bot Card catalog must declare a valid version")
+        .catalog_version
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",

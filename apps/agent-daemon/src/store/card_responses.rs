@@ -97,16 +97,15 @@ pub(super) fn resolve(
 ) -> rusqlite::Result<Result<CardResponse, Rejection>> {
     let card = db
         .prepare_cached(
-            "SELECT c.cards, EXISTS(SELECT 1 FROM messages u
-             WHERE u.bot_id = m.bot_id AND u.id > m.id AND u.role = ?3)
-         FROM message_cards c JOIN messages m ON m.id = c.message_id
-         WHERE m.bot_id = ?1 AND m.id = ?2 AND m.role = ?4",
+            "SELECT c.cards, t.settled
+             FROM message_cards c JOIN messages m ON m.id = c.message_id
+             JOIN conversation_timeline t ON t.message_id = m.id
+             WHERE m.bot_id = ?1 AND m.id = ?2 AND m.role = ?3",
         )?
         .query_row(
             params![
                 bot.as_bytes(),
                 submitted.card.message_id,
-                Role::User as i64,
                 Role::Assistant as i64
             ],
             |row| {
@@ -126,8 +125,7 @@ pub(super) fn resolve(
     else {
         return Ok(Err(Rejection::NotFound));
     };
-    // State is derived from the first later user message. Admission serializes this
-    // check with inserting that message, whether it answers this card or skips it.
+    // Admission serializes this check with closing the Timeline item.
     if closed {
         return Ok(Err(Rejection::Closed));
     }

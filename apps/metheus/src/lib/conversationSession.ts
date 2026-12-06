@@ -342,12 +342,11 @@ export function selectConversationTimeline(feed: ConversationFeed, area: "page" 
     const following = nextUser[userIndex];
     const saved = feed.cardOutcomes.get(message.id);
     const cards = message.cards?.map((card): ConversationCard => {
-      let outcome = saved?.find(state => state.cardId === card.id)?.outcome
-        ?? (isInteractiveCard(card) ? "pending" : undefined);
-      if (outcome === "pending" && following) {
-        const response = following.cardResponse;
-        outcome = response?.card.messageId === message.id && response.card.cardId === card.id ? response : "skipped";
-      }
+      const savedOutcome = saved?.find(state => state.cardId === card.id)?.outcome;
+      const response = following?.cardResponse;
+      const answered = response?.card.messageId === message.id && response.card.cardId === card.id ? response : undefined;
+      let outcome = savedOutcome ?? answered ?? (isInteractiveCard(card) ? "pending" : undefined);
+      if (outcome === "pending" && following) outcome = answered ?? "skipped";
       return { card, messageId: message.id, outcome };
     });
     add(message.id, cards?.length ? { kind: "message", message, cards } : { kind: "message", message },

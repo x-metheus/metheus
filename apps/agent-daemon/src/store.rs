@@ -353,6 +353,7 @@ impl Store {
         let settings = Settings::load(&connection)?;
         work::restart(&mut connection, settings.connection().is_some())
             .context("recover Conversation work")?;
+        timeline::skip_old_catalog_cards(&mut connection).context("skip old-catalog Bot Cards")?;
         let user_memory = CurrentMemory::load(&connection)?;
         let live = events::LiveReplies::load(&connection).context("load Bots for live replies")?;
         Ok(Self(
@@ -633,7 +634,7 @@ impl Store {
                 } else {
                     None
                 };
-                timeline::close_cards(&transaction, bot)?;
+                timeline::close_cards(&transaction, bot, None)?;
                 work::admit(&transaction, UserMessageSource { bot, message_id })?;
                 if let Some(DesktopSource(sender)) = desktop {
                     transaction.execute(

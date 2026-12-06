@@ -806,6 +806,27 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
       await render();
       expect(container.querySelector('[aria-label="Answered Bot Card"]')?.textContent).toContain(label);
       expect(container.querySelector("ul")).toBeNull();
+
+      const oldCard = { ...displayCard, catalogVersion: 0 };
+      const oldMessage = { ...message, cards: [oldCard] };
+      const snapshot = messageSnapshot([oldMessage]);
+      const opened = snapshot.items[0]!;
+      for (const [outcome, state] of [
+        ["pending", "Pending"], ["skipped", "Skipped"], [response.cardResponse!, "Answered"],
+      ] as const) {
+        snapshot.items[0] = { ...opened, kind: "message", message: oldMessage,
+          settled: outcome !== "pending", cardStates: [{ cardId: oldCard.id, outcome }] };
+        reconcileConversationSnapshot(feed, snapshot);
+        const degraded = await render();
+        expect(degraded?.textContent).toContain(summary);
+        expect(degraded?.textContent).toContain(state);
+        expect(degraded?.textContent).not.toContain("Invoice in inbox");
+        expect(degraded?.querySelector("button, input")).toBeNull();
+        if (state === "Answered") {
+          expect(degraded?.textContent).toContain(label);
+          expect(degraded?.textContent).toContain("Save a copy");
+        }
+      }
       return;
     }
     if (vector.name === "batch form") {

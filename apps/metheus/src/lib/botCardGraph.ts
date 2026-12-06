@@ -1,4 +1,5 @@
-import type { ReplyCard } from "./agentDaemon.ts";
+import definition from "../../../agent-daemon/src/agent/bot-card-v1.json";
+import type { BotCardPart, ReplyCard } from "./agentDaemon.ts";
 import { isResponseButton, record, resolveA2uiPointer } from "./botCardActions.ts";
 
 const maxItems = 100;
@@ -96,8 +97,13 @@ export function buildCardGraph(components: Component[], data: Record<string, unk
   };
 }
 
+export function supportsBotCardCatalog(card: BotCardPart): boolean {
+  return card.catalogVersion === definition.catalogVersion;
+}
+
 export function isInteractiveCard(card: ReplyCard): boolean {
   if (card.kind === "question") return true;
+  if (!supportsBotCardCatalog(card)) return false;
   const components = record(record(card.messages[1])?.updateComponents)?.components;
   if (!Array.isArray(components)) return false;
   if (!components.some(component => record(component)?.component === "List")) {

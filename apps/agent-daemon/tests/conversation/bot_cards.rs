@@ -244,6 +244,129 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
 }
 
 #[cfg(debug_assertions)]
+#[tokio::test]
+async fn startup_skips_pending_old_catalog_cards_and_replays_stored_responses() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("upgrade/.metheus/metheus.sqlite3");
+    let mut provider = Provider::start().await;
+    let client = http_client();
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let vectors: Vec<Value> =
+        serde_json::from_str(include_str!("../fixtures/bot-cards.json")).unwrap();
+    let fixture = vectors
+        .iter()
+        .find(|vector| vector["name"] == "templated item action")
+        .unwrap();
+    let tool_call = [("card", "show_card", fixture["card"].clone())];
+
+    let mut stream = ReplyStream::new(daemon.send(&client, id, "Show the inbox.").await);
+    provider.next().await.tools(&tool_call).await;
+    provider.next().await.finish().await;
+    let answered = stream.expect("committed").await;
+    let mut events = daemon
+        .events(&client, id, cursor(&daemon.snapshot(&client, id).await))
+        .await;
+    let submit = |daemon: &Daemon, message: &Value| {
+        client
+            .post(format!("{}/bots/{id}/card-responses", daemon.url))
+            .bearer_auth(super::SETTINGS_TOKEN)
+            .json(&json!({
+                "requestId": uuid::Uuid::new_v4(),
+                "card": {"messageId": message["id"], "cardId": message["cards"][0]["id"]},
+                "action": fixture["submission"]["action"],
+            }))
+    };
+    let admitted = submit(&daemon, &answered).send().await.unwrap();
+    assert_eq!(admitted.status(), reqwest::StatusCode::ACCEPTED);
+    let admitted: Value = admitted.json().await.unwrap();
+    let response = &admitted["cardResponse"];
+    assert_eq!(
+        response["enteredValues"],
+        fixture["submission"]["enteredValues"]
+    );
+    provider.next().await.tools(&tool_call).await;
+    provider.next().await.finish().await;
+    let pending = events.until("committed").await;
+
+    let before_restart = daemon.snapshot(&client, id).await;
+    let pending_item = message_item(&before_restart, &pending);
+    assert_eq!(pending_item["settled"], false);
+    assert_eq!(pending_item["cardStates"][0]["outcome"], "pending");
+    daemon.stop().await;
+
+    // Simulate cards written before a catalog upgrade, keeping the shipped version.
+    let connection = rusqlite::Connection::open(&db).unwrap();
+    for message in [&answered, &pending] {
+        let updated = connection
+            .execute(
+                "UPDATE message_cards SET cards = json_set(cards, '$[0].catalogVersion', 0)
+             WHERE message_id = ?1",
+                [message["id"].as_i64().unwrap()],
+            )
+            .unwrap();
+        assert_eq!(updated, 1);
+    }
+    drop(connection);
+
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+    let snapshot = daemon.snapshot(&client, id).await;
+    let skipped = message_item(&snapshot, &pending);
+    assert_eq!(skipped["position"], pending_item["position"]);
+    assert_eq!(skipped["message"]["cards"][0]["catalogVersion"], 0);
+    assert_eq!(skipped["settled"], true);
+    assert_eq!(
+        skipped["cardStates"],
+        json!([{ "cardId": pending["cards"][0]["id"], "outcome": "skipped" }])
+    );
+    let mut events = daemon.events(&client, id, cursor(&before_restart)).await;
+    assert_eq!(events.until("item").await, *skipped);
+    let closed = submit(&daemon, &pending).send().await.unwrap();
+    assert_eq!(closed.status(), reqwest::StatusCode::CONFLICT);
+    assert_eq!(closed.json::<Value>().await.unwrap()["code"], "card_closed");
+
+    let answered_item = message_item(&snapshot, &answered);
+    assert_eq!(answered_item["message"]["cards"][0]["catalogVersion"], 0);
+    assert_eq!(answered_item["cardStates"][0]["outcome"], *response);
+    assert_eq!(
+        message_item(&snapshot, &admitted)["message"]["cardResponse"],
+        *response
+    );
+    // A page before the response message still carries the response on the Bot Card.
+    let before = super::timeline_position(message_item(&snapshot, &admitted));
+    let page: Value = client
+        .get(format!(
+            "{}/bots/{id}/timeline?before={before}&limit=30",
+            daemon.url
+        ))
+        .bearer_auth(super::SETTINGS_TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(message_item(&page, &answered), answered_item);
+    daemon.stop().await;
+}
+
+#[cfg(debug_assertions)]
+fn cursor(snapshot: &Value) -> i64 {
+    snapshot["cursor"].as_str().unwrap().parse().unwrap()
+}
+
+#[cfg(debug_assertions)]
+fn message_item<'a>(page: &'a Value, message: &Value) -> &'a Value {
+    super::timeline_items(page)
+        .iter()
+        .find(|item| item["message"]["id"] == message["id"])
+        .unwrap()
+}
+
+#[cfg(debug_assertions)]
 fn text_card(text: &str) -> Value {
     json!({"components": [{"id": "root", "component": "Text", "properties": {"text": text}}], "data": {}, "summary": "Fixture"})
 }
