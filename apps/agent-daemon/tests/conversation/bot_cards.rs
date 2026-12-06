@@ -16,12 +16,7 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
     let call = provider.next().await;
     let tools = call.body["tools"].as_array().unwrap();
     let tool = |name| tools.iter().find(|tool| tool["function"]["name"] == name);
-    assert_eq!(tool("show_card").is_some(), cfg!(debug_assertions));
-    assert_eq!(tool("card_components").is_some(), cfg!(debug_assertions));
-    if !cfg!(debug_assertions) {
-        super::chat_reply(call, &mut stream, "Card tools are unavailable.").await;
-        return;
-    }
+    assert!(tool("card_components").is_some());
     let component = &tool("show_card").unwrap()["function"]["parameters"]["properties"]["components"]
         ["items"]["properties"];
     let names = component["component"]["enum"].as_array().unwrap();
@@ -243,7 +238,6 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
     daemon.stop().await;
 }
 
-#[cfg(debug_assertions)]
 #[tokio::test]
 async fn startup_skips_pending_old_catalog_cards_and_replays_stored_responses() {
     let directory = tempfile::tempdir().unwrap();
@@ -361,12 +355,10 @@ async fn startup_skips_pending_old_catalog_cards_and_replays_stored_responses() 
     daemon.stop().await;
 }
 
-#[cfg(debug_assertions)]
 fn cursor(snapshot: &Value) -> i64 {
     snapshot["cursor"].as_str().unwrap().parse().unwrap()
 }
 
-#[cfg(debug_assertions)]
 fn message_item<'a>(page: &'a Value, message: &Value) -> &'a Value {
     super::timeline_items(page)
         .iter()
@@ -374,12 +366,10 @@ fn message_item<'a>(page: &'a Value, message: &Value) -> &'a Value {
         .unwrap()
 }
 
-#[cfg(debug_assertions)]
 fn text_card(text: &str) -> Value {
     json!({"components": [{"id": "root", "component": "Text", "properties": {"text": text}}], "data": {}, "summary": "Fixture"})
 }
 
-#[cfg(debug_assertions)]
 #[tokio::test]
 async fn bot_card_limits_apply_before_the_reply_commits() {
     let mut provider = Provider::start().await;
@@ -518,7 +508,6 @@ async fn bot_card_limits_apply_before_the_reply_commits() {
     daemon.stop().await;
 }
 
-#[cfg(debug_assertions)]
 fn expect_tool_result(call: &super::ProviderCall, id: &str, expected: &str) {
     let result = call
         .chat_messages()
@@ -529,7 +518,6 @@ fn expect_tool_result(call: &super::ProviderCall, id: &str, expected: &str) {
     assert!(result.contains(expected), "{id}: {result}");
 }
 
-#[cfg(debug_assertions)]
 #[tokio::test]
 async fn bot_cards_from_a_failed_or_interrupted_reply_do_not_commit() {
     let mut provider = Provider::start().await;

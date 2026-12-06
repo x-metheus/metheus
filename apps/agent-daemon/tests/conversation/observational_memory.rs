@@ -16,8 +16,9 @@ use super::{
 };
 
 const CATALOG_ID: &str = "BUD-917-X";
-// The unknown-model fallback gives the pressure fixtures an 8K context window.
-const SMALL_MODEL: &str = "scripted-model";
+// Use a catalog model with an 8,192-token context window for pressure fixtures.
+const SMALL_MODEL: &str = "gpt-4";
+const UNLISTED_MODEL: &str = "scripted-model";
 
 #[tokio::test]
 async fn an_oversized_active_turn_fails_before_dispatch() {
@@ -25,9 +26,9 @@ async fn an_oversized_active_turn_fails_before_dispatch() {
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
     let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
-    let daemon = Daemon::launch(memory_command(&db, &provider, SMALL_MODEL)).await;
+    let daemon = Daemon::launch(memory_command(&db, &provider, UNLISTED_MODEL)).await;
     let bot = daemon.create(&client).await;
-    let input = "active context ".repeat(2_000).trim_end().to_owned();
+    let input = "active context ".repeat(8_000).trim_end().to_owned();
     let bot = bot_id(&bot);
     let response = daemon.send(&client, bot, &input).await;
     let mut stream = ReplyStream::new(response);
@@ -37,12 +38,14 @@ async fn an_oversized_active_turn_fails_before_dispatch() {
     }
     let history = daemon.read(&client, bot).await;
     let source = &history["messages"][0]["id"];
-    let mut follow_up = ReplyStream::new(daemon.send(&client, bot, "Hello").await);
+    // An independent Turn fits the 64K fallback even though it exceeds the old 8K window.
+    let independent = "Independent context. ".repeat(1_000).trim_end().to_owned();
+    let mut follow_up = ReplyStream::new(daemon.send(&client, bot, &independent).await);
     let chat = tokio::select! {
         call = provider.next() => call,
         error = follow_up.expect("error") => panic!("independent input was refused: {error}"),
     };
-    chat.assert_model_messages(SMALL_MODEL, &[("user", "Hello")]);
+    chat.assert_model_messages(UNLISTED_MODEL, &[("user", &independent)]);
     chat_reply(chat, &mut follow_up, "Hi").await;
     put_settings(
         &client,
@@ -84,8 +87,11 @@ async fn dense_tool_result_is_refused_without_replaying_a_completed_write() {
     use super::host_tools::{latest_result, start_for_model, tool};
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let (daemon, workspace) = start_for_model(directory.path(), &provider, SMALL_MODEL).await;
-    std::fs::write(workspace.join("dense.txt"), "🫠".repeat(4_000)).unwrap();
+    // The 32K catalog window fits the tool definitions, while the dense read exceeds its input budget.
+    let (daemon, workspace) = start_for_model(directory.path(), &provider, "gpt-4-32k").await;
+    // Keep each line below the read tool's per-line truncation limit.
+    let dense_line = format!("{}\n", "🫠".repeat(500));
+    std::fs::write(workspace.join("dense.txt"), dense_line.repeat(16)).unwrap();
     let client = http_client();
     let bot = daemon.create(&client).await;
     let bot = bot_id(&bot);
@@ -591,13 +597,13 @@ async fn smaller_model_reflects_a_fitting_prefix_with_its_own_output_budget() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
     let client = http_client();
-    let daemon = start_reflection_daemon(&db, &provider, "gpt-4.1-mini", "25000").await;
+    let daemon = start_reflection_daemon(&db, &provider, "gpt-4.1-mini", "130000").await;
     let created = daemon.create(&client).await;
     let bot = bot_id(&created);
     let notes = ["ALPHA", "BETA", "GAMMA", "DELTA"].map(|label| {
-        // The reflector fits the first three entries. Chat fits their condensed
-        // output and DELTA alongside the built-in tool definitions.
-        let repeats = if label == "DELTA" { 75 } else { 535 };
+        // Only the first three fit together in one Reflector transcript.
+        // Chat needs their condensed output to fit DELTA at the alias budget.
+        let repeats = if label == "DELTA" { 8_000 } else { 2_900 };
         format!("Observation {label}. {}", "detail ".repeat(repeats))
     });
     seed_history(
@@ -614,7 +620,7 @@ async fn smaller_model_reflects_a_fitting_prefix_with_its_own_output_budget() {
     put_settings(
         &client,
         &daemon,
-        json!({"provider":"openai", "model":SMALL_MODEL, "apiKey":BOOTSTRAP_KEY}),
+        json!({"provider":"openai", "model":UNLISTED_MODEL, "apiKey":BOOTSTRAP_KEY}),
         reqwest::StatusCode::OK,
     )
     .await;
@@ -709,7 +715,7 @@ async fn smaller_model_compacts_one_oversized_active_reflection_atomically() {
             "Read with the smaller model"
         };
         let mut stream = ReplyStream::new(daemon.send(&client, bot, live).await);
-        let first = next_reflection_fragment(&mut provider, &mut stream).await;
+        let first = next_reflection_fragment(&mut provider, &mut stream, SMALL_MODEL).await;
         let first_input = transcript_sent_to_observer(&first);
         let (_, prefix) = first_input
             .split_once("\n\nSource continuation:\n")
@@ -719,7 +725,7 @@ async fn smaller_model_compacts_one_oversized_active_reflection_atomically() {
         first.text("First notebook fact.").await;
         first.finish().await;
 
-        let last = next_reflection_fragment(&mut provider, &mut stream).await;
+        let last = next_reflection_fragment(&mut provider, &mut stream, SMALL_MODEL).await;
         let input = transcript_sent_to_observer(&last);
         let (prior, suffix) = input.split_once("\n\nSource continuation:\n").unwrap();
         assert!(prior.ends_with("First notebook fact."));
@@ -810,7 +816,8 @@ async fn oversized_range_is_enough(older_count: usize, threshold: &str) {
     let older: Vec<_> = (1..=older_count)
         .map(|index| format!("Appointment {index} on Monday."))
         .collect();
-    let oversized = format!("First late fact. {} Last late fact.", "🗃".repeat(3475));
+    // This range needs two fragments at the Reflector's 64 KiB transcript limit.
+    let oversized = format!("First late fact. {} Last late fact.", "🗃".repeat(17_000));
     let mut entries = Vec::new();
     for note in &older {
         entries.push(("Original appointment", Some(note.as_str())));
@@ -826,21 +833,34 @@ async fn oversized_range_is_enough(older_count: usize, threshold: &str) {
     put_settings(
         &client,
         &daemon,
-        json!({"provider":"openai", "model":SMALL_MODEL, "apiKey":BOOTSTRAP_KEY}),
+        json!({"provider":"openai", "model":UNLISTED_MODEL, "apiKey":BOOTSTRAP_KEY}),
         reqwest::StatusCode::OK,
     )
     .await;
 
-    let live = "Read the appointments and the late notes";
+    // The live Turn leaves too little input budget for the uncondensed range.
+    let live = format!(
+        "Read the appointments and the late notes. {}",
+        "More background for the catalog. ".repeat(1_600)
+    );
+    let live = live.trim_end();
     let mut stream = ReplyStream::new(daemon.send(&client, bot, live).await);
-    let first = next_reflection_fragment(&mut provider, &mut stream).await;
-    finish_late_reflection(first, &mut provider, &mut stream, &whole, condensed).await;
+    let first = next_reflection_fragment(&mut provider, &mut stream, UNLISTED_MODEL).await;
+    finish_late_reflection(
+        first,
+        &mut provider,
+        &mut stream,
+        &whole,
+        condensed,
+        UNLISTED_MODEL,
+    )
+    .await;
 
     let chat = tokio::select! {
         error = stream.expect("error") => panic!("request failed after compacting the oversized range: {error}"),
         call = provider.next() => call,
     };
-    chat.assert_request(CHAT_PATH, SMALL_MODEL, BOOTSTRAP_KEY);
+    chat.assert_request(CHAT_PATH, UNLISTED_MODEL, BOOTSTRAP_KEY);
     assert!(!chat.is_reflection() && !chat.is_observation());
     let system = system_prompt(&chat);
     for note in &older {
@@ -918,11 +938,19 @@ async fn compact_both_ranges(unchanged: Option<&str>) {
     let mut saw_late = false;
     let mut saw_unchanged = false;
     for _ in 0..2 + usize::from(unchanged.is_some()) {
-        let call = next_reflection_fragment(&mut provider, &mut stream).await;
+        let call = next_reflection_fragment(&mut provider, &mut stream, SMALL_MODEL).await;
         let input = transcript_sent_to_observer(&call);
         if input.contains("Source continuation:") {
             assert!(!saw_late);
-            finish_late_reflection(call, &mut provider, &mut stream, &whole, late_summary).await;
+            finish_late_reflection(
+                call,
+                &mut provider,
+                &mut stream,
+                &whole,
+                late_summary,
+                SMALL_MODEL,
+            )
+            .await;
             saw_late = true;
         } else if let Some(note) = unchanged.filter(|note| input.contains(note)) {
             assert!(!saw_unchanged);
@@ -983,6 +1011,7 @@ async fn finish_late_reflection(
     stream: &mut ReplyStream,
     whole: &str,
     condensed: &str,
+    model: &str,
 ) {
     let (_, part) = transcript_sent_to_observer(&first)
         .split_once("\n\nSource continuation:\n")
@@ -991,7 +1020,7 @@ async fn finish_late_reflection(
     let prefix_len = part.len();
     first.text("First late fact.").await;
     first.finish().await;
-    let last = next_reflection_fragment(provider, stream).await;
+    let last = next_reflection_fragment(provider, stream, model).await;
     let (prior, suffix) = transcript_sent_to_observer(&last)
         .split_once("\n\nSource continuation:\n")
         .unwrap();
@@ -1008,14 +1037,20 @@ fn reflection_transcript((after, through, text, _): &(i64, i64, String, bool)) -
 async fn next_reflection_fragment(
     provider: &mut Provider,
     stream: &mut ReplyStream,
+    model: &str,
 ) -> ProviderCall {
     let call = tokio::select! {
         error = stream.expect("error") => panic!("request failed before reflection completed: {error}"),
         call = provider.next() => call,
     };
     assert!(call.is_reflection());
-    call.assert_request(CHAT_PATH, SMALL_MODEL, BOOTSTRAP_KEY);
-    assert!(transcript_sent_to_observer(&call).len() < 12_000);
+    call.assert_request(CHAT_PATH, model, BOOTSTRAP_KEY);
+    let transcript_limit = if model == SMALL_MODEL {
+        12_000
+    } else {
+        64 * 1024
+    };
+    assert!(transcript_sent_to_observer(&call).len() < transcript_limit);
     call
 }
 
@@ -1118,7 +1153,7 @@ async fn wait_for_staged_work(db: &Path, pending: &str) {
 }
 
 async fn start_memory_daemon(db: &Path, provider: &Provider) -> Daemon {
-    let mut command = memory_command(db, provider, SMALL_MODEL);
+    let mut command = memory_command(db, provider, UNLISTED_MODEL);
     command
         .env("METHEUS_AGENT_OBSERVATION_MESSAGE_TOKENS", "1450")
         // Keep the short continuation turns below the next observation batch.
@@ -1190,7 +1225,7 @@ async fn observe_committed_prefix(recall_model: Option<OsString>) {
     );
     assert!(!observed.contains(recent));
     chat.assert_model_messages(
-        SMALL_MODEL,
+        UNLISTED_MODEL,
         &[
             ("user", &oldest),
             ("assistant", "Catalog label saved"),
@@ -1203,7 +1238,7 @@ async fn observe_committed_prefix(recall_model: Option<OsString>) {
     let mut stream = ReplyStream::new(daemon.send(&client, bot, during).await);
     let chat = provider.next().await;
     chat.assert_model_messages(
-        SMALL_MODEL,
+        UNLISTED_MODEL,
         &[
             ("user", &oldest),
             ("assistant", "Catalog label saved"),
@@ -1244,7 +1279,7 @@ async fn observe_committed_prefix(recall_model: Option<OsString>) {
 
     let with_recall = recall_model.is_some();
     let daemon = if let Some(path) = recall_model {
-        let mut command = memory_command(&db, &provider, SMALL_MODEL);
+        let mut command = memory_command(&db, &provider, UNLISTED_MODEL);
         command.env("METHEUS_AGENT_RECALL_MODEL_DIR", path);
         let daemon = Daemon::launch(command).await;
         recall_status(&client, &daemon, "ready").await;
@@ -1391,14 +1426,14 @@ async fn a_slow_observation_resumes_the_request_without_blocking_another_bot() {
     chat_reply(chat, &mut stream, "Label confirmed").await;
 
     // The live input fits with the observation and recent tail after activation.
-    let pending_text = "More background for the catalog. ".repeat(84);
+    let pending_text = "More background for the catalog. ".repeat(3_125);
     let mut pending = ReplyStream::new(daemon.send(&client, first, &pending_text).await);
     let mut other = ReplyStream::new(daemon.send(&client, second, "Independent request").await);
     let chat = tokio::select! {
         call = provider.next() => call,
         error = pending.expect("error") => panic!("the first Bot was refused before the independent request: {error}"),
     };
-    chat.assert_model_messages(SMALL_MODEL, &[("user", "Independent request")]);
+    chat.assert_model_messages(UNLISTED_MODEL, &[("user", "Independent request")]);
     chat_reply(chat, &mut other, "Independent reply").await;
     assert_waits_for_slow_worker(&mut provider, &mut pending).await;
     observer.text("The historical catalog was confirmed.").await;
@@ -1483,7 +1518,7 @@ async fn observation_stops_before_interrupted_work_after_restart() {
     let interrupted = daemon.send(&client, bot, INTERRUPTED).await;
     let (observation, chat) = observation_and_chat(&mut provider).await;
     chat.assert_model_messages(
-        SMALL_MODEL,
+        UNLISTED_MODEL,
         &[
             ("user", &oldest),
             ("assistant", "Catalog label saved"),
@@ -1498,7 +1533,7 @@ async fn observation_stops_before_interrupted_work_after_restart() {
     let mut stream = ReplyStream::new(daemon.send(&client, bot, &later).await);
     let (observation, chat) = observation_and_chat(&mut provider).await;
     chat.assert_model_messages(
-        SMALL_MODEL,
+        UNLISTED_MODEL,
         &[
             ("user", &oldest),
             ("assistant", "Catalog label saved"),
@@ -1516,7 +1551,7 @@ async fn observation_stops_before_interrupted_work_after_restart() {
     let mut stream = ReplyStream::new(daemon.send(&client, bot, recent).await);
     let (observation, chat) = observation_and_chat(&mut provider).await;
     chat.assert_model_messages(
-        SMALL_MODEL,
+        UNLISTED_MODEL,
         &[
             ("user", &oldest),
             ("assistant", "Catalog label saved"),
@@ -1612,7 +1647,7 @@ async fn deleting_bots_cancels_pending_observation_and_removes_saved_observation
     );
     let (held_observation, chat) = observation_and_chat(&mut provider).await;
     chat_reply(chat, &mut stream, "Checked.").await;
-    let pressure = "More background for the catalog. ".repeat(99);
+    let pressure = "More background for the catalog. ".repeat(3_140);
     let _held = daemon.send(&client, pending, &pressure).await;
     assert!(
         timeout(Duration::from_millis(80), provider.next())

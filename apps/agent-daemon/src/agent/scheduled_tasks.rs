@@ -46,12 +46,8 @@ Reuse that key every time you observe the same finding, even when its descriptio
 Include the observed version when each version is a distinct finding. Follow any identity rules in the task instructions.
 Keep wording and check timestamps out of the key. The Daemon filters previously reported keys before publishing.
 Use ask_question if you need user input."#,
-    #[cfg(debug_assertions)]
     "A reply with a Bot Question or Bot Card publishes even without new findings. Its text may be empty or contain JSON findings.\n\
-     Images from attach_images publish with new findings or a card.",
-    #[cfg(not(debug_assertions))]
-    "A reply with a Bot Question publishes even without new findings. Its text may be empty or contain JSON findings.\n\
-     Images from attach_images publish with new findings or a Bot Question.",
+     Images from attach_images publish with new findings, a Bot Question, or a Bot Card.",
 ];
 
 #[derive(Resource)]

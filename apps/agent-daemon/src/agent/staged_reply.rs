@@ -10,9 +10,7 @@ use crate::store::{Reply, ReplyParts};
 
 pub(super) const CARD_TOOLS: &[&str] = &[
     super::bot_questions::ASK_QUESTION,
-    #[cfg(debug_assertions)]
     super::bot_cards::SHOW_CARD,
-    #[cfg(debug_assertions)]
     super::bot_cards::CARD_COMPONENTS,
 ];
 

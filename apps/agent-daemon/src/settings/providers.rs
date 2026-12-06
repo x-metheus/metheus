@@ -120,7 +120,8 @@ fn normalize_model_list(body: &[u8], discovery: Option<&ModelLimitDiscovery>) ->
         let limits = ModelTokenLimits {
             context_window: read("context_window")
                 .or_else(|| read("context_length"))
-                .or_else(|| read("max_context_length")),
+                .or_else(|| read("max_context_length"))
+                .or_else(|| read("max_model_len")),
             max_input_tokens: read("max_input_tokens"),
             max_output_tokens: read("max_output_tokens")
                 .or_else(|| read("max_completion_tokens"))
@@ -739,6 +740,7 @@ mod tests {
     async fn custom_limits_follow_saved_models_across_edits_and_restart() {
         const SAVED_MODEL: &str = "saved-alias";
         const FRESH_MODEL: &str = "new-alias";
+        const VLLM_MODEL: &str = "local/vllm-model";
         const KEY: &str = "test-fixture-provider-key";
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
@@ -756,7 +758,8 @@ mod tests {
                     {"id": SAVED_MODEL, "context_window": "invalid", "context_length": 114_688,
                      "max_input_tokens": -5, "max_output_tokens": 0, "max_completion_tokens": 4_096},
                     {"id": FRESH_MODEL, "context_window": 196_608, "context_length": 300_000,
-                     "max_input_tokens": 131_072, "max_output_tokens": 32_768, "max_completion_tokens": 8_192}
+                     "max_input_tokens": 131_072, "max_output_tokens": 32_768, "max_completion_tokens": 8_192},
+                    {"id": VLLM_MODEL, "object": "model", "owned_by": "vllm", "max_model_len": 8_192}
                 ]}))
             }),
         );
@@ -828,7 +831,6 @@ mod tests {
         };
         assert_limits(&settings, FRESH_MODEL, fresh_limits);
 
-        server.abort();
         drop(settings);
         drop(db);
         let mut db = Connection::open(path).unwrap();
@@ -839,5 +841,27 @@ mod tests {
             .mutate_provider(&mut db, Mutation::Activate(saved_id), Default::default())
             .unwrap();
         assert_limits(&restored, SAVED_MODEL, saved_limits);
+
+        let vllm_edit = SaveInput {
+            name: "vLLM provider".into(),
+            model: VLLM_MODEL.into(),
+            base_url: format!("{base_url}/fresh"),
+            authentication: Authentication::None,
+            api_key: None,
+            revision: Some(1),
+        };
+        let edit = super::prepare_save(&db, Some(saved_id), vllm_edit).unwrap();
+        restored
+            .mutate_provider(&mut db, edit.validate().await.unwrap(), Default::default())
+            .unwrap();
+        assert_limits(
+            &restored,
+            VLLM_MODEL,
+            ModelTokenLimits {
+                context_window: Some(8_192),
+                ..Default::default()
+            },
+        );
+        server.abort();
     }
 }

@@ -458,6 +458,19 @@ def get_json(base, path, key):
         return json.load(response)
 
 
+def conversation_history(base, bot, key):
+    path = f"/bots/{bot}"
+    page = get_json(base, path, key)
+    if "messages" in page:
+        return page["messages"]
+    pages = [page["items"]]
+    while page["hasEarlier"]:
+        before = page["items"][0]["position"]
+        page = get_json(base, f"{path}/timeline?before={before}&limit=30", key)
+        pages.append(page["items"])
+    return [item["message"] for items in reversed(pages) for item in items if item["kind"] == "message"]
+
+
 def send_turn(base, bot, key, prompt):
     start = time.monotonic()
     answer = None
@@ -553,7 +566,11 @@ def run_workload(cfg, workload, scenario, sample):
                         checked = {step: passed for call in calls for step, passed in call["tool_result_checks"].items()}
                         if requested != expected_ids:
                             issues.append(f"Turn {marker}: expected {len(expected_ids)} sequential fixture tool calls")
-                        if not expected_error and checked != dict.fromkeys(expected_ids, True):
+                        expected_results = expected_ids[:-1] if expected_error else expected_ids
+                        if expected_error and expected_ids[-1] in checked:
+                            issues.append(f"Turn {marker}: provider received the oversized tool result")
+                            del checked[expected_ids[-1]]
+                        if checked != dict.fromkeys(expected_results, True):
                             issues.append(f"Turn {marker}: one or more fixture tool results were missing or incorrect")
                     for call in calls:
                         input_tokens = (call["usage"] or {}).get("prompt_tokens")
@@ -561,8 +578,6 @@ def run_workload(cfg, workload, scenario, sample):
                             issues.append(f"Turn {marker}: wrong model or estimated input above {budget}")
                         if call["foreign"] or not call["pairs_ok"]:
                             issues.append(f"Turn {marker}: cross-Bot marker or invalid tool pairing")
-                        if expected_error and call["tool_results"]:
-                            issues.append(f"Turn {marker}: provider received the oversized tool result")
                         if cfg.mode == "offline":
                             represented = Counter(call["raw"]) + Counter(call["observations"])
                             invalid = [source for source in [*eligible, user_marker] if represented[source] != 1]
@@ -574,7 +589,7 @@ def run_workload(cfg, workload, scenario, sample):
                         eligible.append(user_marker)
                         if cfg.mode == "offline":
                             eligible.append(f"OMFIX-A-{marker}")
-                history = get_json(base, f"/bots/{bot}", key)["messages"]
+                history = conversation_history(base, bot, key)
                 source_ids = committed_sources(cfg.mode, history)
                 with provider.lock:
                     for call in provider.calls:

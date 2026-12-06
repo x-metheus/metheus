@@ -28,15 +28,15 @@ cargo test --locked -p metheus-agent-daemon --test conversation observational_me
 
 ## Workloads and expectations
 
-The [workload file](../../tools/memory-eval/workloads.json) defines the shared scenario and the model, input ceiling, and load for each case. The scripted alias exercises the unknown-model fallback with an 8,192-token ceiling. The catalog entry for `gpt-4.1-mini` exercises the large-window path. These ceiling values are inputs to the runner's independent wire check. The daemon applies its own estimate and reply headroom.
+The [workload file](../../tools/memory-eval/workloads.json) defines the shared scenario and the model, input ceiling, and load for each case. The scripted alias exercises the 65,536-token fallback for unknown models. The catalog entry for `gpt-4.1-mini` exercises the large-window path. These ceiling values are inputs to the runner's independent wire check. The daemon applies its own estimate and reply headroom.
 
 | Workload | Request behavior |
 | --- | --- |
 | `small-text` | Fourteen ledger pages add history while the scripted Observer takes an extra 40 ms for each call. Subsequent requests must keep all settled sources represented during observation lag. |
 | `large-text` | Thirty-two larger ledger pages provide material for repeated observation and reflection across Turns. Verify that the report records those calls when running a policy intended to trigger them. |
 | `long-tool-chain` | Sixteen large ledger pages precede twelve sequential reads from the disposable Workspace. All twelve results must arrive intact and paired with their calls. Use this workload for the 60k and 80k raw threshold trials. |
-| `oversized-tool` | One read yields about 50 KiB of text. The 8,192-token alias must return `incomplete_context` before forwarding that result. |
-| `smaller-model-switch` | Build history on the catalog model and switch to the 8,192-token alias before the first probe. The same sources and answers are expected. |
+| `oversized-tool` | Four sequential reads yield about 50 KiB each. The daemon must return `incomplete_context` before forwarding the fourth result to the alias. |
+| `smaller-model-switch` | Build history on `gpt-4.1-mini` and switch to the 65,536-token alias before the first probe. The same sources and answers are expected. |
 
 Every case seeds a second Bot with the sentinel `VEIL-915-X`. No evaluation Bot request may contain that sentinel. For offline coverage, each submitted user message and scripted assistant reply carries a distinct source marker. The scripted Observer and Reflector copy the markers from their inputs. A main request must include each earlier settled marker exactly once in raw history or Observational Memory and must contain the current user marker exactly once. The runner matches advertised observation ranges to committed IDs from `GET /bots/{id}`. It also checks original authored text, tool-call and result IDs, and the request size ceiling. For live coverage, only a marker at the start of an authored user message counts as a source. Live probes measure answer quality separately.
 
@@ -44,7 +44,7 @@ The four live probes expect the decision **hold**, the case-sensitive ID **VXQ-7
 
 ## Opt-in live replay
 
-Use an authorized HTTPS Chat Completions endpoint and models that support tools and non-streaming completions. Choose model IDs and model window ceilings that match the gateway and the daemon's catalog. To exercise the daemon's small-window fallback live, use a real gateway model alias that the daemon treats as an unknown model. An override to `--input-budget` changes the evaluator's check and leaves the daemon's model limits governed by its model specification.
+Use an authorized HTTPS Chat Completions endpoint and models that support tools and non-streaming completions. Choose model IDs and model window ceilings that match the gateway and the daemon's catalog. To exercise the 65,536-token fallback live, use a gateway model alias that the daemon treats as an unknown model. An override to `--input-budget` changes the evaluator's check and leaves the daemon's model limits governed by its model specification.
 
 Make the verified [Recall assets](README.md#offline-provision) available locally so the runner can wait for `/recall/status` to report `ready`. Set `METHEUS_MEMORY_EVAL_OPENAI_API_KEY` via the approved credential environment. Set `METHEUS_MEMORY_EVAL_OPENAI_BASE_URL` to the provider API root, including `/v1` where required. For catalog runs the daemon receives a synthetic credential for the loopback endpoint. The runner uses the real credential for the configured HTTPS endpoint. The daemon reads the supplied Recall directory through `METHEUS_AGENT_RECALL_MODEL_DIR`.
 
@@ -158,6 +158,8 @@ The 30,000 raw and 40,000 observation targets come from Mastra's documented defa
 | `advertised_model_metadata`, `model_budget_checks` | Opt-in limits per workload and model, with each model's peak measured history budget and its check against the advertised input ceiling. The status is `unmeasured` when no trace is available for that model. |
 
 Provider and model IDs, fixture and runner hashes, revision, Python and host platform, requested thresholds, cache label, and sample counts are in the report. Archive both reports and the exact run commands for each accepted comparison.
+
+The measurements below used earlier fixtures with an 8,192-token fallback for the scripted alias. Use the same fixture revision for both runs when comparing those results.
 
 ### Rolling-summary reference
 

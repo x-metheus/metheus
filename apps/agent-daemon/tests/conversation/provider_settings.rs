@@ -600,7 +600,7 @@ async fn saved_custom_model_limits_select_observational_memory_defaults() {
         (
             "unknown-limits",
             json!({"id": "scripted-model"}),
-            [4_608, 3_072, 922, 922],
+            [16_000, 12_000, 3_200, 3_200],
         ),
         (
             "narrow-input",
