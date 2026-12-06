@@ -1,0 +1,146 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{BotAuthored, CardLink, CardResponse, Selection};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ActionSelection {
+    component_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ActionContext {
+    action_name: String,
+    label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<Value>,
+}
+
+pub(crate) fn components(messages: &[Value; 3]) -> &[Value] {
+    messages[1]["updateComponents"]["components"]
+        .as_array()
+        .map_or(&[], Vec::as_slice)
+}
+
+pub(crate) fn is_response_button(component: &Value) -> bool {
+    component["component"] == "Button" && component["action"]["event"].is_object()
+}
+
+fn resolve_text<'a>(value: &'a Value, data: &'a Value) -> Option<&'a str> {
+    match value.get("@path") {
+        Some(path) => data.pointer(path.as_str()?)?.as_str(),
+        None => value.as_str(),
+    }
+}
+
+fn resolve_context(value: &Value, data: &Value) -> Result<Value, &'static str> {
+    Ok(match value {
+        Value::Object(fields) => {
+            if let Some(path) = fields.get("@path") {
+                return path
+                    .as_str()
+                    .and_then(|path| data.pointer(path))
+                    .cloned()
+                    .ok_or("Action context binding is missing from the data model.");
+            }
+            if fields.contains_key("@call") {
+                return Err("Action context accepts literals and data bindings.");
+            }
+            Value::Object(
+                fields
+                    .iter()
+                    .map(|(key, value)| {
+                        resolve_context(value, data).map(|resolved| (key.clone(), resolved))
+                    })
+                    .collect::<Result<_, _>>()?,
+            )
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| resolve_context(item, data))
+                .collect::<Result<_, _>>()?,
+        ),
+        _ => value.clone(),
+    })
+}
+
+// Both creation and response admission resolve against the immutable initial data.
+pub(crate) fn resolve(
+    button: &Value,
+    components: &[Value],
+    data: &Value,
+) -> Result<Option<ActionContext>, &'static str> {
+    let label = components
+        .iter()
+        .find(|child| child["id"] == button["child"] && child["component"] == "Text")
+        .and_then(|child| resolve_text(&child["text"], data))
+        .filter(|label| !label.trim().is_empty())
+        .ok_or("A Button needs a Text child with a nonblank literal or bound label.")?;
+    if !is_response_button(button) {
+        let url = resolve_text(&button["action"]["functionCall"]["args"]["url"], data);
+        let valid = url.is_some_and(|url| {
+            url.split_once("://").is_some_and(|(scheme, _)| {
+                scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+            }) && url::Url::parse(url).is_ok()
+        });
+        return if valid {
+            Ok(None)
+        } else {
+            Err("openUrl requires an absolute HTTP or HTTPS URL.")
+        };
+    }
+
+    let event = &button["action"]["event"];
+    let name = event["name"]
+        .as_str()
+        .filter(|name| !name.trim().is_empty())
+        .ok_or("An action event needs a nonblank name.")?;
+    let user_message = event
+        .get("userMessage")
+        .map(|value| resolve_text(value, data).ok_or("Action userMessage must resolve to text."))
+        .transpose()?
+        .map(str::to_owned);
+    let context = event
+        .get("context")
+        .map(|value| {
+            if !value.is_object() {
+                return Err("Action context must be an object.");
+            }
+            resolve_context(value, data)
+        })
+        .transpose()?;
+    Ok(Some(ActionContext {
+        action_name: name.to_owned(),
+        label: label.to_owned(),
+        user_message,
+        context,
+    }))
+}
+
+pub(crate) fn respond(
+    card: CardLink,
+    selection: ActionSelection,
+    messages: &[Value; 3],
+) -> Result<CardResponse, &'static str> {
+    let components = components(messages);
+    let button = components
+        .iter()
+        .find(|component| {
+            component["id"] == selection.component_id && is_response_button(component)
+        })
+        .ok_or("Select a response button offered by this Bot Card.")?;
+    let data = &messages[2]["updateDataModel"]["value"];
+    let context = resolve(button, components, data)?
+        .ok_or("Select a response button offered by this Bot Card.")?;
+    Ok(CardResponse {
+        card,
+        selection: Selection::Action(selection),
+        entered_values: Default::default(),
+        bot_authored: BotAuthored::Action(context),
+    })
+}

@@ -11,16 +11,18 @@ import {
   type ApprovalDecision,
   type BotApproval,
   type BotQuestion,
-  type BotQuestionState,
+  type CardOutcome,
+  type CardState,
   type CardResponseInput,
   type CardResponseRequest,
   type ConversationFrame,
   type ConversationItem,
   type ConversationSnapshot,
   type ConversationTimelinePage,
-  type QuestionOutcome,
+  type ReplyCard,
   type ToolProgress,
 } from "./agentDaemon.ts";
+import { isInteractiveCard } from "./botCardActions.ts";
 import { upsertCredentialRequest, type CredentialRequest } from "./credentialRequests.ts";
 import { probeDaemonProtocol, ProtocolMismatch } from "./daemonProtocol.ts";
 import { getShell } from "./shell.ts";
@@ -29,17 +31,25 @@ import type { CachedConversationTimeline } from "./timelineCache.ts";
 export type ConversationConnection = "connecting" | "connected" | "offline";
 export type TraceStatus = "running" | "error" | "pending" | undefined;
 
-export interface ConversationQuestion {
-  card: BotQuestion;
+export interface ConversationCard<T extends ReplyCard = ReplyCard> {
+  card: T;
   messageId: number;
-  outcome: QuestionOutcome;
+  outcome: T extends BotQuestion ? CardOutcome : CardOutcome | undefined;
+}
+
+export type ConversationQuestion = ConversationCard<BotQuestion>;
+
+export interface CardControls {
+  disabled: boolean;
+  attempt: CardResponseInput | undefined;
+  respond: (input: CardResponseInput) => Promise<void>;
 }
 
 const uncertainCardResponse = "Could not confirm the answer. Retry the same answer or check the Conversation.";
 const timelinePageSize = 30;
 
 type ConversationTimelinePart =
-  | { kind: "message"; message: AgentMessage; questions?: ConversationQuestion[] }
+  | { kind: "message"; message: AgentMessage; cards?: ConversationCard[] }
   | { kind: "response-work"; work: AgentWork }
   | { kind: "tools"; tools: ToolProgress[] }
   | { kind: "approval"; approval: BotApproval }
@@ -57,7 +67,7 @@ export interface ConversationFeed {
   before?: string;
   timelineRequest?: TimelineRequest;
   timelineError?: string;
-  questionOutcomes: Map<number, BotQuestionState[]>;
+  cardOutcomes: Map<number, CardState[]>;
   work: Map<number, AgentWork>;
   tools: Map<string, ToolProgress>;
   approvals: Map<string, BotApproval>;
@@ -101,7 +111,7 @@ export function createConversationFeed(): ConversationFeed {
     cursor: "0",
     messages: new Map(),
     placements: new Map(),
-    questionOutcomes: new Map(),
+    cardOutcomes: new Map(),
     work: new Map(),
     tools: new Map(),
     approvals: new Map(),
@@ -222,7 +232,9 @@ function placeTimelineItem(
       const id = item.message.id;
       feed.messages.set(id, item.message);
       if (item.work) feed.work.set(id, item.work);
-      if (item.questions) feed.questionOutcomes.set(id, item.questions);
+      // Events and cached pages from protocol 4 carry question states under `questions`.
+      const states = item.cardStates ?? item.questions;
+      if (states) feed.cardOutcomes.set(id, states);
       reconcileCardSubmission(feed, item.message);
       break;
     }
@@ -256,7 +268,7 @@ export function reconcileConversationSnapshot(
   else delete feed.before;
   feed.messages.clear();
   feed.placements.clear();
-  feed.questionOutcomes.clear();
+  feed.cardOutcomes.clear();
   feed.work.clear();
   feed.tools.clear();
   feed.approvals.clear();
@@ -328,18 +340,18 @@ export function selectConversationTimeline(feed: ConversationFeed, area: "page" 
     }
     while (nextUser[userIndex] && nextUser[userIndex]!.id <= message.id) userIndex++;
     const following = nextUser[userIndex];
-    const saved = feed.questionOutcomes.get(message.id);
-    const questions = message.cards?.filter(card => card.kind === "question")
-      .map((card): ConversationQuestion => {
-        let outcome = saved?.find(question => question.cardId === card.id)?.outcome ?? "pending";
-        if (outcome === "pending" && following) {
-          const response = following.cardResponse;
-          outcome = response?.card.messageId === message.id && response.card.cardId === card.id ? response : "skipped";
-        }
-        return { card, messageId: message.id, outcome };
-      });
-    add(message.id, questions?.length ? { kind: "message", message, questions } : { kind: "message", message },
-      pendingWork || Boolean(questions?.some(question => question.outcome === "pending")));
+    const saved = feed.cardOutcomes.get(message.id);
+    const cards = message.cards?.map((card): ConversationCard => {
+      let outcome = saved?.find(state => state.cardId === card.id)?.outcome
+        ?? (isInteractiveCard(card) ? "pending" : undefined);
+      if (outcome === "pending" && following) {
+        const response = following.cardResponse;
+        outcome = response?.card.messageId === message.id && response.card.cardId === card.id ? response : "skipped";
+      }
+      return { card, messageId: message.id, outcome };
+    });
+    add(message.id, cards?.length ? { kind: "message", message, cards } : { kind: "message", message },
+      pendingWork || Boolean(cards?.some(card => card.outcome === "pending")));
   }
   for (const approval of feed.approvals.values()) {
     add(approval.id, { kind: "approval", approval }, approval.status === "pending");
@@ -379,7 +391,8 @@ export async function submitCardResponse(
   const previous = feed.cardSubmission;
   if (previous && (previous.submitting || previous.request.card.cardId !== card.cardId ||
     previous.request.card.messageId !== card.messageId ||
-    JSON.stringify(previous.request.answers ?? previous.request.selection) !== JSON.stringify(input.answers ?? input.selection))) return;
+    JSON.stringify(previous.request.answers ?? previous.request.selection ?? previous.request.action) !==
+      JSON.stringify(input.answers ?? input.selection ?? input.action))) return;
   for (const message of feed.messages.values()) {
     if (message.role === "user" && message.id > card.messageId) return;
   }

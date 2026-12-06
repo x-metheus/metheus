@@ -5,20 +5,17 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import type { BotQuestionPrompt, CardResponse, CardResponseInput, QuestionAnswer } from "../lib/agentDaemon.ts";
-import type { ConversationQuestion } from "../lib/conversationSession.ts";
+import type { BotQuestionPrompt, CardResponse, QuestionAnswer } from "../lib/agentDaemon.ts";
+import type { CardControls, ConversationQuestion } from "../lib/conversationSession.ts";
 
-const answerNotice = "Answers are sent to the Bot and kept in the Conversation. Do not share passwords or one-time codes.";
+export const answerNotice = "Answers are sent to the Bot and kept in the Conversation. Do not share passwords or one-time codes.";
 const maxAnswerLength = 1024;
 const optionLayout = "h-auto min-h-7 justify-start whitespace-normal wrap-anywhere text-left";
 type ChoiceQuestion = Extract<BotQuestionPrompt, { options: unknown }>;
 
 export function BotQuestionCard({ question: { card, messageId, outcome }, disabled, attempt, respond }: {
   question: ConversationQuestion;
-  disabled: boolean;
-  attempt: CardResponseInput | undefined;
-  respond: (input: CardResponseInput) => Promise<void>;
-}) {
+} & CardControls) {
   if (typeof outcome !== "string") return <AnsweredQuestions response={outcome} />;
 
   const link = { messageId, cardId: card.id };
@@ -57,12 +54,14 @@ export function BotQuestionCard({ question: { card, messageId, outcome }, disabl
 }
 
 function AnsweredQuestions({ response }: { response: CardResponse }) {
-  const rows = Array.isArray(response.botAuthored) ? response.botAuthored.map(context => {
+  const { botAuthored } = response;
+  if ("actionName" in botAuthored) return null;
+  const rows = Array.isArray(botAuthored) ? botAuthored.map(context => {
     const entered = Object.hasOwn(response.enteredValues, context.questionId) ? response.enteredValues[context.questionId] : undefined;
     const values = [...context.optionLabels];
     if (entered) values.push("other" in entered ? `Other — ${entered.other}` : entered.text);
     return { id: context.questionId, prompt: context.prompt, values };
-  }) : [{ id: "single", prompt: response.botAuthored.prompt, values: [response.botAuthored.optionLabel] }];
+  }) : [{ id: "single", prompt: botAuthored.prompt, values: [botAuthored.optionLabel] }];
   return <Card size="sm" role="group" aria-label="Answered Bot Question" className="w-fit max-w-full">
     <CardContent className="flex min-w-0 flex-col gap-3">
       {rows.map(({ id, prompt, values }) => <div key={id} className="flex min-w-0 flex-col items-start gap-1">

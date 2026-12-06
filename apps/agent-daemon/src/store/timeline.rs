@@ -86,7 +86,7 @@ enum Content {
         #[serde(skip_serializing_if = "Option::is_none")]
         work: Option<Work>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
-        questions: Vec<Question>,
+        card_states: Vec<CardState>,
     },
     Approval {
         approval: crate::approvals::Event,
@@ -110,14 +110,14 @@ struct Work {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Question {
-    card_id: String,
-    outcome: QuestionOutcome,
+struct CardState {
+    card_id: Uuid,
+    outcome: CardOutcome,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
-enum QuestionOutcome {
+enum CardOutcome {
     Closed(CardResponse),
     Status(&'static str),
 }
@@ -195,20 +195,26 @@ fn backfill(db: &Connection) -> Result<()> {
         match kind {
             "message" => {
                 let id = row.get(2)?;
-                let settled = db.query_row(
-                    "SELECT NOT EXISTS (
+                let (work_settled, has_later_input, cards): (bool, bool, Option<Vec<CardPart>>) =
+                    db.query_row(
+                        "SELECT NOT EXISTS (
                          SELECT 1 FROM conversation_work WHERE message_id = ?1 AND
                              status IN ('queued', 'running', 'waiting', 'interrupted')
-                     ) AND (NOT EXISTS (
-                         SELECT 1 FROM message_cards c, json_each(c.cards) part
-                         WHERE c.message_id = ?1 AND json_extract(part.value, '$.kind') = 'question'
-                     ) OR EXISTS (
+                     ), EXISTS (
                          SELECT 1 FROM messages WHERE bot_id = ?2 AND id > ?1 AND role = 0
-                     ))",
-                    params![id, bot.as_bytes()],
-                    |row| row.get(0),
-                )?;
-                insert_message(db, bot, id, settled)?;
+                     ), (SELECT cards FROM message_cards WHERE message_id = ?1)",
+                        params![id, bot.as_bytes()],
+                        |row| {
+                            Ok((
+                                row.get(0)?,
+                                row.get(1)?,
+                                super::card_responses::read_json(row, 2)?,
+                            ))
+                        },
+                    )?;
+                let pending_card = !has_later_input
+                    && cards.is_some_and(|cards| cards.iter().any(CardPart::is_interactive));
+                insert_message(db, bot, id, work_settled && !pending_card)?;
             }
             "approval" => {
                 save_approval(
@@ -248,7 +254,7 @@ pub(super) fn insert_message(
     .query_row(params![bot.as_bytes(), message, settled], |row| row.get(0))
 }
 
-pub(super) fn close_questions(db: &Connection, bot: Uuid) -> Result<()> {
+pub(super) fn close_cards(db: &Connection, bot: Uuid) -> Result<()> {
     // Read the outcomes after associating the new Card Response with its message.
     let mut positions = db
         .prepare_cached(
@@ -509,12 +515,12 @@ fn read_message(db: &Connection, id: i64, configured: bool) -> Result<Content> {
         reason: (status == "queued" && !configured).then_some("provider_unconfigured"),
         status,
     });
-    let cards = message.cards.iter().filter_map(|part| match part {
-        CardPart::Question { id, .. } => Some(id),
-        CardPart::BotCard { .. } => None,
-    });
-    let mut cards = cards.peekable();
-    let mut questions = Vec::new();
+    let mut cards = message
+        .cards
+        .iter()
+        .filter(|card| card.is_interactive())
+        .peekable();
+    let mut card_states = Vec::new();
     if cards.peek().is_some() {
         let following = db.prepare_cached(
             "SELECT r.response FROM messages next LEFT JOIN card_responses r ON r.message_id = next.id
@@ -524,23 +530,21 @@ fn read_message(db: &Connection, id: i64, configured: bool) -> Result<Content> {
         let unanswered = following.is_none();
         let mut response = following.flatten();
         for card in cards {
+            let card_id = card.id();
             let outcome = match response.take_if(|response| {
-                response.card.message_id == id && response.card.card_id == *card
+                response.card.message_id == id && response.card.card_id == card_id
             }) {
-                Some(response) => QuestionOutcome::Closed(response),
-                None if unanswered => QuestionOutcome::Status("pending"),
-                None => QuestionOutcome::Status("skipped"),
+                Some(response) => CardOutcome::Closed(response),
+                None if unanswered => CardOutcome::Status("pending"),
+                None => CardOutcome::Status("skipped"),
             };
-            questions.push(Question {
-                card_id: card.to_string(),
-                outcome,
-            });
+            card_states.push(CardState { card_id, outcome });
         }
     }
     Ok(Content::Message {
         message,
         work,
-        questions,
+        card_states,
     })
 }
 
@@ -729,7 +733,7 @@ mod tests {
         assert_eq!(interrupted_item.as_ref(), Some(&unsettled[0]));
         assert_eq!(unsettled[1]["approval"]["id"], approval.to_string());
         assert_eq!(
-            unsettled[2]["questions"],
+            unsettled[2]["cardStates"],
             json!([{"cardId": card, "outcome": "pending"}])
         );
 
@@ -762,7 +766,7 @@ mod tests {
                 let tx = db.connection.transaction()?;
                 let message =
                     super::super::insert_message(&tx, bot, Role::User, "Skip the question")?;
-                super::close_questions(&tx, bot)?;
+                super::close_cards(&tx, bot)?;
                 super::insert_message(&tx, bot, message, true)?;
                 tx.commit()?;
                 Ok(())

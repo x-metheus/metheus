@@ -594,7 +594,7 @@ async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance(
         .iter()
         .find(|item| item["kind"] == "message" && item["message"]["id"] == committed["id"])
         .expect("the Bot Question is in the Timeline");
-    assert_eq!(unanswered["questions"][0]["outcome"], "pending");
+    assert_eq!(unanswered["cardStates"][0]["outcome"], "pending");
     assert_eq!(unanswered["message"]["cards"], committed["cards"]);
     let (response, original) = submit_form(&daemon, &client, id, &committed).await;
     // The item is queued while the provider still holds the active turn.
@@ -607,7 +607,7 @@ async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance(
     assert_eq!(answered["position"], unanswered["position"]);
     assert_eq!(answered["settled"], true);
     assert_eq!(
-        answered["questions"],
+        answered["cardStates"],
         json!([{"cardId": response["card"]["cardId"], "outcome": original["cardResponse"]}])
     );
     daemon.stop().await;

@@ -1,22 +1,19 @@
-//! Development tools for composing display-only Bot Cards in a Conversation Turn.
+//! Development tools for composing Bot Cards in a Conversation Turn.
 
-use std::collections::{HashMap, HashSet};
-use std::io;
-use std::sync::{Arc, LazyLock};
-
-use rig_core::effect::Answered;
-use rig_core::message::{AssistantContent, StopReason};
 use rig_core::tool::{Scope, ToolExecutionError, ToolResult, Touches, validate};
 use rig_harness::prelude::*;
 use schemars::{JsonSchema, Schema};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use std::collections::{HashMap, HashSet};
+use std::io;
+use std::sync::LazyLock;
 use unicode_ident::{is_xid_continue, is_xid_start};
 use uuid::Uuid;
 
 use super::conversation::{BotAgent, ConversationTools};
-use crate::cards::CardPart;
-use crate::store::ReplyParts;
+use super::staged_reply::StagedReply;
+use crate::cards::{CardPart, actions};
 
 pub(super) const SHOW_CARD: &str = "show_card";
 pub(super) const CARD_COMPONENTS: &str = "card_components";
@@ -91,7 +88,7 @@ pub(super) fn register(app: &mut App) {
         .extend([SHOW_CARD, CARD_COMPONENTS]);
     app.add_open_tool(
         SHOW_CARD,
-        "Stage a display-only Bot Card. Use card_components for schemas and examples. The root id is 'root'. Pair every decorative Icon with Text that conveys its meaning. A card can be the entire reply.",
+        "Stage a Bot Card rooted at 'root'. Use card_components for schemas and examples. Pair decorative Icons with Text. A card can be the entire reply.",
         // Card staging is serialized on the Turn and needs no host write lock.
         ToolOptions { footprint: Some(Touches::Independent) },
         show_card,
@@ -102,28 +99,6 @@ pub(super) fn register(app: &mut App) {
         ToolOptions { footprint: Some(Touches::Reads(Scope::Anything)) },
         card_components,
     );
-    app.add_systems(AgentPass, accept_empty_card_reply.in_set(Stage::Review));
-}
-
-type CompletedTurnCalls = (With<TurnCall>, Added<Outcome>);
-
-fn accept_empty_card_reply(
-    mut calls: Query<(&CallOf, &mut Outcome), CompletedTurnCalls>,
-    turns: Query<&ReplyParts>,
-) {
-    for (&CallOf(turn), mut outcome) in &mut calls {
-        if let Ok(parts) = turns.get(turn)
-            && !parts.cards.is_empty()
-            && let Ok(Answered::Completion(response)) = &mut outcome.0
-            && response.choice.is_empty()
-            && response.stop() == StopReason::Stop
-        {
-            // Rig needs an assistant message to settle; the card supplies the visible reply.
-            Arc::make_mut(response)
-                .choice
-                .push(AssistantContent::text(""));
-        }
-    }
 }
 
 fn card_components(
@@ -175,39 +150,31 @@ fn property_reference(schema: &Value) -> HashMap<&str, &Value> {
 fn show_card(
     called: On<ToolCalled<ShowCard>>,
     calls: Query<&CallOf>,
-    turns: Query<(), With<Turn>>,
+    turns: Query<(&TurnOf, &Turn), Without<TurnOutcome>>,
     roots: Query<(), With<BotAgent>>,
     mut commands: Commands,
 ) {
     let call = called.call;
-    let turn = calls
-        .get(call)
-        .ok()
-        .map(|link| link.0)
-        .filter(|&turn| turns.contains(turn) && roots.contains(called.agent));
-    let card = turn.map(|turn| (turn, called.args.build()));
+    let agent = called.agent;
+    let card = calls.get(call).ok().and_then(|&CallOf(entity)| {
+        let (owner, turn) = turns.get(entity).ok()?;
+        (owner.0 == agent && roots.contains(agent))
+            .then(|| (entity, turn.index, called.args.build()))
+    });
     commands.queue(move |world: &mut World| {
         if world.get::<Decision>(call).is_none_or(Decision::is_decided) {
             return;
         }
         let result = (|| {
-            let (turn, card) = card.ok_or("Bot Cards need an active Conversation reply.")?;
+            let (turn, index, card) = card.ok_or("Bot Cards need an active Conversation reply.")?;
             let (card, size) = card?;
-            let mut turn = world.entity_mut(turn);
-            let mut staged = turn
-                .entry::<StagedCardBytes>()
-                .or_insert(StagedCardBytes(2))
-                .into_mut();
-            let total = staged.0 + usize::from(staged.0 > 2) + size;
+            let previous = world.get::<StagedCardBytes>(turn).map_or(2, |size| size.0);
+            let total = previous + usize::from(previous > 2) + size;
             if total > MAX_REPLY_CARD_BYTES {
                 return Err("Bot Cards in one reply may total at most 256 KiB.".into());
             }
-            staged.0 = total;
-            turn.entry::<ReplyParts>()
-                .or_default()
-                .into_mut()
-                .cards
-                .push(card);
+            StagedReply::stage_card(world, agent, index, card)?;
+            world.entity_mut(turn).insert(StagedCardBytes(total));
             Ok(ToolResult::success(
                 "Bot Card staged. It will display when this reply finishes.".into(),
             ))
@@ -252,7 +219,17 @@ impl ShowCard {
             let validate = || {
                 check_schema(schema, &properties)?;
                 input.check_properties()?;
-                check_directives(&properties, &self.data, 0)
+                for (name, value) in &input.properties {
+                    if input.component == "Button"
+                        && name == "action"
+                        && let Some(call) = value.get("functionCall")
+                    {
+                        check_directives(&call["args"], &self.data, 3)?;
+                    } else {
+                        check_directives(value, &self.data, 1)?;
+                    }
+                }
+                Ok::<(), String>(())
             };
             if let Err(error) = validate() {
                 errors.push(format!("{} '{}': {error}", input.component, input.id));
@@ -294,6 +271,14 @@ impl ShowCard {
             ));
         }
 
+        let data = Value::Object(self.data.clone());
+        for button in components
+            .iter()
+            .filter(|value| value["component"] == "Button")
+        {
+            actions::resolve(button, &components, &data)
+                .map_err(|error| format!("Button {}: {error}", button["id"]))?;
+        }
         let id = Uuid::new_v4();
         let version = &CATALOG.protocol_version;
         let card = CardPart::BotCard {
@@ -303,7 +288,7 @@ impl ShowCard {
             messages: [
                 json!({"version": version, "createSurface": {"surfaceId": id, "catalogId": CATALOG.catalog_id}}),
                 json!({"version": version, "updateComponents": {"surfaceId": id, "components": components}}),
-                json!({"version": version, "updateDataModel": {"surfaceId": id, "path": "/", "value": self.data}}),
+                json!({"version": version, "updateDataModel": {"surfaceId": id, "path": "/", "value": data}}),
             ],
         };
         let size = serialized_size(&card);

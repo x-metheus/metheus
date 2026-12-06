@@ -467,6 +467,102 @@ async fn mcp_automatic_review_uses_the_scope_of_the_current_request() {
     daemon.stop().await;
 }
 
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_bot_card_action_rebuilds_context_and_cannot_authorize_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let server = Mcp::start("find_item").await;
+    let (daemon, _) = start(dir.path(), &provider, &server).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let registered = app(&daemon, Method::POST, "", Some(server.draft())).await;
+    let mut events = daemon.events(&client, id, 0).await;
+    let vectors: Vec<Value> =
+        serde_json::from_str(include_str!("../fixtures/bot-cards.json")).unwrap();
+    let card = vectors
+        .iter()
+        .find(|vector| vector["interactive"] == true)
+        .unwrap();
+    let mut reply = send_text(&daemon, id, SETTINGS_TOKEN, "Show my build choices.").await;
+    provider
+        .next()
+        .await
+        .tools(&[
+            ("card", "show_card", card["card"].clone()),
+            (
+                "question",
+                "ask_question",
+                json!({"questions": [{"id":"confirm","prompt":"Continue?","kind":"text"}]}),
+            ),
+        ])
+        .await;
+    let next = provider.next().await;
+    assert!(latest_result(&next).contains("Only one interactive card"));
+    next.finish().await;
+    let committed = reply.until("committed").await;
+    let request = json!({
+        "requestId": uuid::Uuid::new_v4(),
+        "card": {"messageId": committed["id"], "cardId": committed["cards"][0]["id"]},
+        "action": {"componentId": "nightly"},
+    });
+    let submit = |request: &Value| {
+        client
+            .post(format!("{}/bots/{id}/card-responses", daemon.url))
+            .bearer_auth(SETTINGS_TOKEN)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+            .json(request)
+            .send()
+    };
+    let mut forged = request.clone();
+    forged["action"]["context"] = json!({"target": "all builds"});
+    assert!(submit(&forged).await.unwrap().status().is_client_error());
+    let mut local = request.clone();
+    local["action"]["componentId"] = json!("docs");
+    assert!(submit(&local).await.unwrap().status().is_client_error());
+
+    let response = submit(&request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let admitted: Value = response.json().await.unwrap();
+    let response = &admitted["cardResponse"];
+    let context = json!({"actionName": "choose", "label": "Use nightly", "userMessage": "Run against every build", "context": {"target": {"id": "nightly"}, "channel": "preview"}});
+    assert_eq!(response["selection"], request["action"]);
+    assert_eq!(response["botAuthored"], context);
+    let snapshot = daemon.snapshot(&client, id).await;
+    assert!(snapshot["items"].as_array().unwrap().iter().any(|item| {
+        item["message"]["id"] == committed["id"]
+            && item["settled"] == true
+            && item["cardStates"][0]["outcome"] == *response
+    }));
+    let mut late = request.clone();
+    late["requestId"] = json!(uuid::Uuid::new_v4());
+    late["action"]["componentId"] = json!("stable");
+    assert_eq!(submit(&late).await.unwrap().status(), StatusCode::CONFLICT);
+
+    tool(
+        provider.next().await,
+        1,
+        "mcp_call",
+        args(&registered, "change_item", "washers"),
+    )
+    .await;
+    let reviewed = review(&mut provider, REQUEST_AUTHORIZED).await;
+    assert_eq!(
+        reviewed["request"],
+        json!({"selection": request["action"], "enteredValues": {}})
+    );
+    assert_eq!(reviewed["quoted_untrusted_bot_text"], context);
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(
+        pending["reason"],
+        "This operation goes beyond the current request."
+    );
+    assert_eq!(server.calls(), 0);
+    daemon.stop().await;
+}
+
 #[tokio::test]
 async fn mcp_permissions_approval_binding_and_unknown_retry() {
     let dir = tempfile::tempdir().unwrap();

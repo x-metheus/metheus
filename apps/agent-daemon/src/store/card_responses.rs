@@ -6,7 +6,7 @@ use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use super::{Message, Role, Store};
-use crate::cards::{CardLink, CardPart, CardResponse, QuestionAnswer, SingleSelection};
+use crate::cards::{CardLink, CardPart, CardResponse, QuestionAnswer, SingleSelection, actions};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -15,6 +15,7 @@ pub(crate) struct Submission {
     card: CardLink,
     selection: Option<SingleSelection>,
     answers: Option<Vec<QuestionAnswer>>,
+    action: Option<actions::ActionSelection>,
 }
 
 pub(crate) enum Rejection {
@@ -119,10 +120,10 @@ pub(super) fn resolve(
     let Some((cards, closed)) = card else {
         return Ok(Err(Rejection::NotFound));
     };
-    let Some(form) = cards.into_iter().find_map(|card| match card {
-        CardPart::Question { id, form } if id == submitted.card.card_id => Some(form),
-        CardPart::Question { .. } | CardPart::BotCard { .. } => None,
-    }) else {
+    let Some(card) = cards
+        .into_iter()
+        .find(|card| card.id() == submitted.card.card_id && card.is_interactive())
+    else {
         return Ok(Err(Rejection::NotFound));
     };
     // State is derived from the first later user message. Admission serializes this
@@ -130,10 +131,22 @@ pub(super) fn resolve(
     if closed {
         return Ok(Err(Rejection::Closed));
     }
-    let response = match (submitted.selection, submitted.answers) {
-        (Some(selection), None) => form.respond_to_single(submitted.card, selection),
-        (None, Some(answers)) => form.respond(submitted.card, answers),
-        _ => Err("Provide either a single selection or a list of answers."),
+    let response = match (
+        card,
+        submitted.selection,
+        submitted.answers,
+        submitted.action,
+    ) {
+        (CardPart::Question { form, .. }, Some(selection), None, None) => {
+            form.respond_to_single(submitted.card, selection)
+        }
+        (CardPart::Question { form, .. }, None, Some(answers), None) => {
+            form.respond(submitted.card, answers)
+        }
+        (CardPart::BotCard { messages, .. }, None, None, Some(action)) => {
+            actions::respond(submitted.card, action, &messages)
+        }
+        _ => Err("Provide the response offered by the card."),
     };
     Ok(response.map_err(Rejection::InvalidSelection))
 }

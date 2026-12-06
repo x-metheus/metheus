@@ -164,7 +164,7 @@ impl From<&str> for Reply {
 }
 
 /// Reply attachments and card payloads staged together with the assistant text.
-#[derive(bevy_ecs::component::Component, Default)]
+#[derive(Default)]
 pub(crate) struct ReplyParts {
     pub(crate) attachments: Vec<Stored>,
     pub(crate) cards: Vec<CardPart>,
@@ -175,10 +175,8 @@ impl ReplyParts {
         self.attachments.is_empty() && self.cards.is_empty()
     }
 
-    fn has_question(&self) -> bool {
-        self.cards
-            .iter()
-            .any(|card| matches!(card, CardPart::Question { .. }))
+    pub(crate) fn has_interactive_card(&self) -> bool {
+        self.cards.iter().any(CardPart::is_interactive)
     }
 
     fn question_prompts(&self) -> impl Iterator<Item = &str> {
@@ -644,7 +642,7 @@ impl Store {
                 } else {
                     None
                 };
-                timeline::close_questions(&transaction, bot)?;
+                timeline::close_cards(&transaction, bot)?;
                 work::admit(&transaction, UserMessageSource { bot, message_id })?;
                 if let Some(DesktopSource(sender)) = desktop {
                     transaction.execute(
@@ -869,7 +867,7 @@ fn settle_reply(
         return Ok(None);
     }
     let id = insert_message(tx, bot, Role::Assistant, text)?;
-    let position = timeline::insert_message(tx, bot, id, !reply.parts.has_question())?;
+    let position = timeline::insert_message(tx, bot, id, !reply.parts.has_interactive_card())?;
     for (position, attachment) in reply.parts.attachments.iter().enumerate() {
         attachments::insert(tx, attachment)?;
         attachments::associate(tx, id, position, attachment.metadata.id)?;

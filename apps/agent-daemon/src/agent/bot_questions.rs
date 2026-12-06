@@ -80,19 +80,8 @@ fn stage_question(
             return;
         }
         let result = staged.and_then(|(index, form)| {
-            let mut agent = world
-                .get_entity_mut(agent)
-                .map_err(|_| "The Agent is no longer available to stage a Bot Question.")?;
-            let mut staged = agent
-                .entry::<StagedReply>()
-                .or_insert_with(|| StagedReply::new(index))
-                .into_mut();
-            let parts = staged.for_turn_mut(index);
-            if !parts.cards.is_empty() {
-                return Err("Only one interactive card can be added to a reply.".into());
-            }
             let id = Uuid::new_v4();
-            parts.cards.push(CardPart::Question { id, form });
+            StagedReply::stage_card(world, agent, index, CardPart::Question { id, form })?;
             Ok(id)
         });
         let result = match result {

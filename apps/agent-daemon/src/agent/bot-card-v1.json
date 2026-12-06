@@ -7,6 +7,36 @@
     "Child": { "$ref": "#/$defs/ComponentId" },
     "ChildList": { "type": "array", "items": { "$ref": "#/$defs/ComponentId" } },
     "Weight": { "type": "number" },
+    "FixedString": { "anyOf": [{ "type": "string" }, { "$ref": "#/$defs/DataBinding" }] },
+    "Action": {
+      "description": "An event answers the card once. openUrl opens a web link locally. Event strings and context may use literals or data bindings.",
+      "oneOf": [
+        {
+          "type": "object", "required": ["event"], "additionalProperties": false,
+          "properties": { "event": {
+            "type": "object", "required": ["name"], "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "userMessage": { "$ref": "#/$defs/FixedString" },
+              "context": { "type": "object" }
+            }
+          } }
+        },
+        {
+          "type": "object", "required": ["functionCall"], "additionalProperties": false,
+          "properties": { "functionCall": {
+            "type": "object", "required": ["@call", "args"], "additionalProperties": false,
+            "properties": {
+              "@call": { "const": "openUrl" },
+              "args": {
+                "type": "object", "required": ["url"], "additionalProperties": false,
+                "properties": { "url": { "$ref": "#/$defs/FixedString", "description": "An absolute HTTP or HTTPS URL" } }
+              }
+            }
+          } }
+        }
+      ]
+    },
     "DataBinding": {
       "type": "object", "required": ["@path"], "additionalProperties": false,
       "properties": { "@path": { "type": "string", "description": "An absolute JSON Pointer into the initial data model" } }
@@ -52,6 +82,19 @@
       "type": "object", "required": ["child"], "additionalProperties": false,
       "properties": { "child": { "$ref": "#/$defs/Child", "description": "ID of the single child; use Row or Column for multiple children" }, "weight": { "$ref": "#/$defs/Weight" } },
       "examples": [{ "child": "body" }]
+    },
+    "Button": {
+      "type": "object", "required": ["child", "action"], "additionalProperties": false,
+      "properties": {
+        "child": { "$ref": "#/$defs/Child", "description": "ID of a Text component with a literal or bound plain-text label" },
+        "action": { "$ref": "#/$defs/Action" },
+        "variant": { "enum": ["default", "primary", "borderless"], "default": "default" },
+        "weight": { "$ref": "#/$defs/Weight" }
+      },
+      "examples": [
+        { "child": "label", "action": { "event": { "name": "choose", "context": { "item": { "@path": "/item" } } } } },
+        { "child": "label", "action": { "functionCall": { "@call": "openUrl", "args": { "url": "https://example.com" } } } }
+      ]
     },
     "Divider": {
       "type": "object", "additionalProperties": false,

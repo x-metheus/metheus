@@ -17,20 +17,22 @@ export type BotQuestion = { kind: "question"; id: string } & (
   | { question: ChoiceQuestion & { kind: "single" } }
   | { questions: readonly BotQuestionPrompt[] }
 );
-export interface DisplayBotCard {
+export interface BotCardPart {
   kind: "bot_card";
   id: string;
   summary: string;
   catalogVersion: number;
   messages: unknown[];
 }
-export type ReplyCard = BotQuestion | DisplayBotCard;
+export type ReplyCard = BotQuestion | BotCardPart;
 type CardLink = { messageId: number; cardId: string };
 type SingleSelection = { questionId: string; optionId: string };
+type ActionSelection = { componentId: string };
 export type QuestionAnswer = { questionId: string; optionIds?: string[]; other?: string; text?: string };
 export type CardResponseInput = { card: CardLink } & (
-  | { selection: SingleSelection; answers?: never }
-  | { answers: QuestionAnswer[]; selection?: never }
+  | { selection: SingleSelection; answers?: never; action?: never }
+  | { answers: QuestionAnswer[]; selection?: never; action?: never }
+  | { action: ActionSelection; selection?: never; answers?: never }
 );
 export type CardResponseRequest = CardResponseInput & { requestId: string };
 export type CardResponse = { card: CardLink } & (
@@ -44,6 +46,11 @@ export type CardResponse = { card: CardLink } & (
     enteredValues: Record<string, { other: string } | { text: string }>;
     botAuthored: { questionId: string; prompt: string; optionLabels: string[] }[];
   }
+  | {
+    selection: ActionSelection;
+    enteredValues: Record<string, never>;
+    botAuthored: { actionName: string; label: string; userMessage?: string; context?: unknown };
+  }
 );
 export interface AgentMessage {
   id: number;
@@ -54,10 +61,10 @@ export interface AgentMessage {
   cards?: ReplyCard[];
   cardResponse?: CardResponse;
 }
-export type QuestionOutcome = "pending" | "skipped" | CardResponse;
-export interface BotQuestionState { cardId: string; outcome: QuestionOutcome }
+export type CardOutcome = "pending" | "skipped" | CardResponse;
+export interface CardState { cardId: string; outcome: CardOutcome }
 export type ConversationItem = { position: string; settled: boolean } & (
-  | { kind: "message"; message: AgentMessage; work?: AgentWork; questions?: BotQuestionState[] }
+  | { kind: "message"; message: AgentMessage; work?: AgentWork; cardStates?: CardState[]; questions?: CardState[] }
   | { kind: "approval"; approval: BotApproval }
   | { kind: "credential_request"; credentialRequest: CredentialRequest }
   | { kind: "tool"; tool: ToolProgress }
