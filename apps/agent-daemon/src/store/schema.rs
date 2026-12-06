@@ -1,11 +1,12 @@
 //! SQLite schema migrations and compatibility checks for the Agent Daemon.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{error, fmt};
 
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
+mod backup;
 #[cfg(test)]
 mod tests;
 
@@ -40,9 +41,11 @@ pub(crate) enum OpenError {
         application_id: i32,
         found_version: i32,
     },
+    BackupFailed(anyhow::Error),
     MigrationFailed {
         from: i32,
         to: i32,
+        backup_path: Option<PathBuf>,
         cause: anyhow::Error,
     },
     OpenFailed(anyhow::Error),
@@ -54,6 +57,7 @@ impl OpenError {
         match self {
             Self::SchemaTooNew { .. } => "database_schema_too_new",
             Self::SchemaUnversioned { .. } => "database_schema_unversioned",
+            Self::BackupFailed(_) => "database_backup_failed",
             Self::MigrationFailed { .. } => "database_migration_failed",
             Self::OpenFailed(_) => "database_open_failed",
         }
@@ -77,8 +81,18 @@ impl fmt::Display for OpenError {
                 f,
                 "unsupported database marker and version (application_id={application_id}, user_version={found_version})"
             ),
-            Self::MigrationFailed { from, to, .. } => {
-                write!(f, "database migration from version {from} to {to} failed")
+            Self::BackupFailed(_) => f.write_str("failed to back up the database before migration"),
+            Self::MigrationFailed {
+                from,
+                to,
+                backup_path,
+                ..
+            } => {
+                write!(f, "database migration from version {from} to {to} failed")?;
+                if let Some(path) = backup_path {
+                    write!(f, " (preserved backup at {})", path.display())?;
+                }
+                Ok(())
             }
             Self::OpenFailed(_) => f.write_str("failed to open the database"),
         }
@@ -88,7 +102,9 @@ impl fmt::Display for OpenError {
 impl error::Error for OpenError {
     fn source(&self) -> Option<&(dyn error::Error + 'static)> {
         match self {
-            Self::MigrationFailed { cause, .. } | Self::OpenFailed(cause) => Some(cause.as_ref()),
+            Self::MigrationFailed { cause, .. }
+            | Self::BackupFailed(cause)
+            | Self::OpenFailed(cause) => Some(cause.as_ref()),
             _ => None,
         }
     }
@@ -106,18 +122,22 @@ impl From<rusqlite::Error> for OpenError {
 /// Returns [`OpenError`] if the database cannot be opened, initialized, or used by this daemon.
 pub(crate) fn open(path: &Path) -> Result<Connection, OpenError> {
     let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    initialize(&mut db, MIGRATIONS)?;
+    initialize(&mut db, Some(path), MIGRATIONS)?;
     Ok(db)
 }
 
 #[cfg(test)]
 pub(super) fn open_in_memory() -> Result<Connection, OpenError> {
     let mut db = Connection::open_in_memory()?;
-    initialize(&mut db, MIGRATIONS)?;
+    initialize(&mut db, None, MIGRATIONS)?;
     Ok(db)
 }
 
-fn initialize(db: &mut Connection, migrations: &[Migration]) -> Result<(), OpenError> {
+fn initialize(
+    db: &mut Connection,
+    path: Option<&Path>,
+    migrations: &[Migration],
+) -> Result<(), OpenError> {
     let current_version =
         i32::try_from(migrations.len()).expect("migration count fits user_version");
     db.busy_timeout(BUSY_TIMEOUT)?;
@@ -144,14 +164,33 @@ fn initialize(db: &mut Connection, migrations: &[Migration]) -> Result<(), OpenE
         }
     }
 
+    let backup_path = path
+        .filter(|_| 0 < found_version && found_version < current_version)
+        .map(|path| backup::create(db, path, found_version))
+        .transpose()
+        .map_err(OpenError::BackupFailed)?;
+
     let completed =
         usize::try_from(found_version).expect("validated schema version is nonnegative");
     for (to, migration) in (1..=current_version).zip(migrations).skip(completed) {
-        apply_migration(db, migration, to).map_err(|cause| OpenError::MigrationFailed {
-            from: to - 1,
-            to,
-            cause,
-        })?;
+        if let Err(cause) = apply_migration(db, migration, to) {
+            return Err(OpenError::MigrationFailed {
+                from: to - 1,
+                to,
+                backup_path,
+                cause,
+            });
+        }
+    }
+    if let Some(directory) = backup_path.as_deref().and_then(Path::parent)
+        && let Err(error) = backup::prune(directory)
+    {
+        tracing::warn!(
+            error_code = "database_backup_prune_failed",
+            backup_directory = %directory.display(),
+            kind = ?error.kind(),
+            "Could not prune automatic database backups"
+        );
     }
     Ok(())
 }

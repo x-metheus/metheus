@@ -60,10 +60,25 @@ pub(super) fn startup_failure(error: &anyhow::Error) {
                 application_id,
                 found_version,
             } => tracing::error!(error_code, application_id, found_version, "{MESSAGE}"),
-            OpenError::MigrationFailed { from, to, .. } => {
-                tracing::error!(error_code, from, to, "{MESSAGE}");
+            OpenError::MigrationFailed {
+                from,
+                to,
+                backup_path,
+                ..
+            } => {
+                tracing::error!(
+                    error_code,
+                    from,
+                    to,
+                    backup_path = backup_path
+                        .as_ref()
+                        .map(|path| tracing::field::display(path.display())),
+                    "{MESSAGE}"
+                );
             }
-            OpenError::OpenFailed(_) => failure(error_code, MESSAGE, error),
+            OpenError::BackupFailed(_) | OpenError::OpenFailed(_) => {
+                failure(error_code, MESSAGE, error);
+            }
         }
         return;
     }

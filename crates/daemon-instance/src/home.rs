@@ -239,6 +239,11 @@ impl LockedDaemonHome {
             }
         }
 
+        #[cfg(unix)]
+        self.tighten_backup_permissions().map_err(|error| {
+            DaemonHomeError::caused_by("daemon_directory_permissions_failed", error)
+        })?;
+
         self.ensure_bootstrap_file(SETTINGS_TOKEN, "settings_token_invalid", generate_token)?;
         let token = self.home.settings_token()?;
         self.ensure_bootstrap_file(INSTANCE_ID, "instance_id_invalid", || {
@@ -329,6 +334,21 @@ impl LockedDaemonHome {
         private_directory(&default)
             .map_err(|error| DaemonHomeError::caused_by("default_workspace_unavailable", error))?;
         Ok(workspace)
+    }
+
+    #[cfg(unix)]
+    fn tighten_backup_permissions(&self) -> io::Result<()> {
+        let path = self.home.path.join("backups");
+        if path.is_dir() {
+            set_mode(&path, 0o700)?;
+            for entry in fs::read_dir(path)? {
+                let entry = entry?;
+                if entry.file_type()?.is_file() {
+                    set_mode(&entry.path(), 0o600)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn prepare_database(&self) -> io::Result<()> {
@@ -486,7 +506,7 @@ mod tests {
             path.join("workspace").canonicalize().unwrap()
         );
         assert_eq!(fs::metadata(home.database()).unwrap().len(), 0);
-        for name in ["cache", "logs", "config.toml"] {
+        for name in ["backups", "cache", "logs", "config.toml"] {
             assert!(!path.join(name).exists(), "unexpected {name}");
         }
         assert_eq!(home.cache_dir().unwrap(), path.join("cache"));
@@ -567,7 +587,7 @@ mod tests {
         let path = profile.path().join(".metheus");
         fs::create_dir(&path).unwrap();
         set_mode(&path, 0o755).unwrap();
-        let directories = ["workspace", "cache", "logs"];
+        let directories = ["workspace", "cache", "logs", "backups", "backups/operator"];
         for name in directories {
             fs::create_dir(path.join(name)).unwrap();
             set_mode(&path.join(name), 0o755).unwrap();
@@ -582,18 +602,23 @@ mod tests {
             ("metheus.sqlite3-wal", ""),
             ("metheus.sqlite3-shm", ""),
             ("metheus.sqlite3-journal", ""),
+            ("backups/automatic.bak", "snapshot"),
+            ("backups/manual.sqlite3", "operator snapshot"),
         ];
         for (name, contents) in files {
             fs::write(path.join(name), contents).unwrap();
             set_mode(&path.join(name), 0o644).unwrap();
         }
+        std::os::unix::fs::symlink(path.join("backups/operator"), path.join("backups/link"))
+            .unwrap();
         let mut home = DaemonHome::at(&path).unwrap().lock().unwrap();
         home.initialize(|| panic!("the fixture already has a token"))
             .unwrap();
         let unix_mode = |name| fs::metadata(path.join(name)).unwrap().permissions().mode() & 0o777;
-        for name in [".", "workspace", "cache", "logs"] {
+        for name in [".", "workspace", "cache", "logs", "backups"] {
             assert_eq!(unix_mode(name), 0o700, "{name}");
         }
+        assert_eq!(unix_mode("backups/operator"), 0o755);
         for (name, _) in files {
             assert_eq!(unix_mode(name), 0o600, "{name}");
         }

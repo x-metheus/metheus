@@ -1,3 +1,6 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
 use rusqlite::Connection;
 use tempfile::NamedTempFile;
 
@@ -74,12 +77,24 @@ fn pragma<T: rusqlite::types::FromSql>(db: &Connection, name: &str) -> T {
 
 #[test]
 fn fresh_and_wal_upgrade_share_a_lossless_migration_sequence() {
-    let existing = NamedTempFile::new().unwrap();
-    let v1 = open(existing.path()).unwrap();
-    v1.pragma_update(None, "journal_mode", "WAL").unwrap();
-    v1.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let existing = directory.path().join("metheus.sqlite3");
+    fs::File::create(&existing).unwrap();
+    let v1 = open(&existing).unwrap();
+    let backups = directory.path().join("backups");
+    assert!(!backups.exists());
     v1.execute("INSERT INTO bots (id, name) VALUES (x'01', 'Bot')", [])
         .unwrap();
+    v1.pragma_update(None, "journal_mode", "WAL").unwrap();
+    v1.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    v1.execute("INSERT INTO bots (id, name) VALUES (x'02', 'WAL Bot')", [])
+        .unwrap();
+    assert!(
+        fs::metadata(directory.path().join("metheus.sqlite3-wal"))
+            .unwrap()
+            .len()
+            > 32
+    );
 
     let migrations = [
         MIGRATIONS[0],
@@ -87,8 +102,43 @@ fn fresh_and_wal_upgrade_share_a_lossless_migration_sequence() {
         ENCODE_SETTINGS,
         REBUILD_SETTINGS,
     ];
-    let mut upgraded = Connection::open(existing.path()).unwrap();
-    initialize(&mut upgraded, &migrations).unwrap();
+    let mut upgraded = Connection::open(&existing).unwrap();
+    initialize(&mut upgraded, Some(&existing), &migrations).unwrap();
+    let [backup] = backup_paths(&backups).try_into().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        assert_eq!(
+            fs::metadata(&backups).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let clean = tempfile::tempdir().unwrap();
+    let standalone = clean.path().join(backup.file_name().unwrap());
+    fs::copy(&backup, &standalone).unwrap();
+    let snapshot =
+        Connection::open_with_flags(standalone, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    assert_eq!(pragma::<i32>(&snapshot, "user_version"), 1);
+    assert_eq!(pragma::<i32>(&snapshot, "application_id"), METHEUS_APP_ID);
+    assert!(
+        !schema(&snapshot)
+            .iter()
+            .any(|(_, name, _)| name == "migration_settings")
+    );
+    let rows: Vec<(Vec<u8>, String)> = snapshot
+        .prepare("SELECT id, name FROM bots ORDER BY id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(rows, [(vec![1], "Bot".into()), (vec![2], "WAL Bot".into())]);
     assert_eq!(pragma::<i32>(&upgraded, "user_version"), 4);
     assert_eq!(pragma::<i32>(&upgraded, "application_id"), METHEUS_APP_ID);
     assert_eq!(pragma::<String>(&upgraded, "journal_mode"), "wal");
@@ -104,7 +154,8 @@ fn fresh_and_wal_upgrade_share_a_lossless_migration_sequence() {
         .query_row(
             "SELECT bots.name, settings.value, settings.enabled, history.event FROM bots
              JOIN migration_settings AS settings ON settings.bot_id = bots.id
-             JOIN migration_history AS history ON history.bot_id = settings.bot_id",
+             JOIN migration_history AS history ON history.bot_id = settings.bot_id
+             WHERE bots.id = x'01'",
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
@@ -116,16 +167,58 @@ fn fresh_and_wal_upgrade_share_a_lossless_migration_sequence() {
 
     let empty = NamedTempFile::new().unwrap();
     let mut fresh = Connection::open(empty.path()).unwrap();
-    initialize(&mut fresh, &migrations).unwrap();
+    initialize(&mut fresh, Some(empty.path()), &migrations).unwrap();
     assert_eq!(pragma::<i32>(&fresh, "user_version"), 4);
     assert_eq!(pragma::<i32>(&fresh, "application_id"), METHEUS_APP_ID);
     assert_eq!(pragma::<String>(&fresh, "journal_mode"), "delete");
     assert_eq!(schema(&fresh), schema(&upgraded));
 }
 
+fn backup_paths(directory: &Path) -> Vec<PathBuf> {
+    fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "bak"))
+        .collect()
+}
+
+fn capture_logs(run: impl FnOnce()) -> String {
+    let output = NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(output.reopen().unwrap())
+        .finish();
+    tracing::subscriber::with_default(subscriber, run);
+    fs::read_to_string(output.path()).unwrap()
+}
+
+fn assert_logged_backup(error: OpenError, path: &Path) {
+    let diagnostics = error.to_string();
+    assert!(
+        diagnostics.contains(&path.display().to_string()),
+        "{diagnostics}"
+    );
+    let logs = capture_logs(|| {
+        // Exercise the same logging path as a failure coming out of daemon startup.
+        crate::logging::startup_failure(&anyhow::Error::new(error));
+    });
+    assert!(
+        logs.contains("error_code=\"database_migration_failed\""),
+        "{logs}"
+    );
+    assert!(logs.contains("from=2 to=3"), "{logs}");
+    assert!(
+        logs.contains(&format!("backup_path={}", path.display())),
+        "{logs}"
+    );
+}
+
 fn migration_failure(error: OpenError, versions: (i32, i32)) -> anyhow::Error {
     assert_eq!(error.code(), "database_migration_failed");
-    let OpenError::MigrationFailed { from, to, cause } = error else {
+    let OpenError::MigrationFailed {
+        from, to, cause, ..
+    } = error
+    else {
         panic!("expected a migration failure, got {error:?}");
     };
     assert_eq!((from, to), versions);
@@ -133,12 +226,13 @@ fn migration_failure(error: OpenError, versions: (i32, i32)) -> anyhow::Error {
 }
 
 fn failed_rebuild(migration: Migration) -> anyhow::Error {
-    let file = NamedTempFile::new().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let file = NamedTempFile::new_in(directory.path()).unwrap();
     let mut db = open(file.path()).unwrap();
     db.execute("INSERT INTO bots (id, name) VALUES (x'01', 'Bot')", [])
         .unwrap();
     let before = schema(&db);
-    let err = initialize(&mut db, &[MIGRATIONS[0], migration]).unwrap_err();
+    let err = initialize(&mut db, Some(file.path()), &[MIGRATIONS[0], migration]).unwrap_err();
     let cause = migration_failure(err, (1, 2));
     assert!(db.is_autocommit());
     assert_eq!(pragma::<i32>(&db, "foreign_keys"), 1);
@@ -198,11 +292,20 @@ fn foreign_key_check_query_error_rolls_back_and_restores_enforcement() {
 
 #[test]
 fn failed_upgrade_keeps_the_previous_commit_and_retries_from_that_version() {
-    let file = NamedTempFile::new().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let file = NamedTempFile::new_in(directory.path()).unwrap();
     let mut db = open(file.path()).unwrap();
     db.pragma_update(None, "journal_mode", "WAL").unwrap();
     db.execute("INSERT INTO bots (id, name) VALUES (x'01', 'Bot')", [])
         .unwrap();
+    let backups = directory.path().join("backups");
+    fs::create_dir(&backups).unwrap();
+    for second in ["00", "01"] {
+        let filename = format!(
+            "metheus.sqlite3.v1-20000101T0000{second}.000000000Z-00000000000040008000000000000000.bak"
+        );
+        fs::write(backups.join(filename), b"older snapshot").unwrap();
+    }
     let failing_step = Migration {
         apply: |tx| {
             tx.execute_batch(
@@ -214,8 +317,19 @@ fn failed_upgrade_keeps_the_previous_commit_and_retries_from_that_version() {
         },
         disable_foreign_keys: true,
     };
-    let err = initialize(&mut db, &[MIGRATIONS[0], ADD_SETTINGS, failing_step]).unwrap_err();
-    migration_failure(err, (2, 3));
+    let err = initialize(
+        &mut db,
+        Some(file.path()),
+        &[MIGRATIONS[0], ADD_SETTINGS, failing_step],
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), "database_migration_failed");
+    let v1_backup = backup_paths(&backups).into_iter().max().unwrap();
+    assert_logged_backup(err, &v1_backup);
+    assert_eq!(
+        pragma::<i32>(&Connection::open(&v1_backup).unwrap(), "user_version"),
+        1
+    );
     assert_eq!(pragma::<i32>(&db, "foreign_keys"), 1);
     drop(db);
 
@@ -236,13 +350,161 @@ fn failed_upgrade_keeps_the_previous_commit_and_retries_from_that_version() {
     };
     assert_eq!(settings(&reopened), "Bot");
 
+    let err = initialize(
+        &mut reopened,
+        Some(file.path()),
+        &[MIGRATIONS[0], ADD_SETTINGS, failing_step],
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), "database_migration_failed");
+    let preserved = backup_paths(&backups);
+    assert_eq!(preserved.len(), 4);
+    assert!(preserved.contains(&v1_backup));
+    let v2_backup = preserved.iter().max().unwrap();
+    assert_logged_backup(err, v2_backup);
+    let snapshot = Connection::open(v2_backup).unwrap();
+    assert_eq!(pragma::<i32>(&snapshot, "user_version"), 2);
+    assert_eq!(settings(&snapshot), "Bot");
+    drop(snapshot);
+
     initialize(
         &mut reopened,
+        Some(file.path()),
         &[MIGRATIONS[0], ADD_SETTINGS, ENCODE_SETTINGS],
     )
     .unwrap();
     assert_eq!(pragma::<i32>(&reopened, "user_version"), 3);
     assert_eq!(settings(&reopened), r#""Bot""#);
+}
+
+#[test]
+fn blocked_backup_destination_leaves_the_database_unchanged() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = NamedTempFile::new_in(directory.path()).unwrap();
+    let mut db = open(file.path()).unwrap();
+    db.execute("INSERT INTO bots (id, name) VALUES (x'01', 'Bot')", [])
+        .unwrap();
+    let original = fs::read(file.path()).unwrap();
+    let backup_destination = directory.path().join("backups");
+    fs::write(&backup_destination, b"operator file").unwrap();
+
+    let error = initialize(&mut db, Some(file.path()), &[MIGRATIONS[0], ADD_SETTINGS]).unwrap_err();
+    assert_eq!(error.code(), "database_backup_failed");
+    assert_eq!(pragma::<i32>(&db, "user_version"), 1);
+    assert_eq!(fs::read(file.path()).unwrap(), original);
+    assert_eq!(fs::read(backup_destination).unwrap(), b"operator file");
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn contended_backup_times_out_and_removes_the_temporary_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = NamedTempFile::new_in(directory.path()).unwrap();
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_SHARED_CACHE;
+    let mut db = Connection::open_with_flags(file.path(), flags).unwrap();
+    initialize(&mut db, Some(file.path()), MIGRATIONS).unwrap();
+    db.execute("INSERT INTO bots (id, name) VALUES (x'01', 'Bot')", [])
+        .unwrap();
+
+    // A shared-cache writer blocks backup while the schema pragmas can still read.
+    let writer = Connection::open_with_flags(file.path(), flags).unwrap();
+    writer
+        .execute_batch("BEGIN IMMEDIATE; UPDATE bots SET name = 'uncommitted';")
+        .unwrap();
+    let original = fs::read(file.path()).unwrap();
+    let error = initialize(&mut db, Some(file.path()), &[MIGRATIONS[0], ADD_SETTINGS]).unwrap_err();
+    let OpenError::BackupFailed(cause) = error else {
+        panic!("expected a backup failure, got {error:?}");
+    };
+    assert!(
+        matches!(
+            cause
+                .downcast_ref::<rusqlite::Error>()
+                .and_then(rusqlite::Error::sqlite_error_code),
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+        ),
+        "{cause:#}"
+    );
+    assert_eq!(fs::read(file.path()).unwrap(), original);
+    assert_eq!(pragma::<i32>(&db, "user_version"), 1);
+    assert!(
+        fs::read_dir(directory.path().join("backups"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+}
+
+#[test]
+fn successful_upgrades_keep_only_the_three_newest_automatic_backups() {
+    let directory = tempfile::tempdir().unwrap();
+    let seed = NamedTempFile::new_in(directory.path()).unwrap();
+    drop(open(seed.path()).unwrap());
+    let database = directory.path().join("metheus.sqlite3");
+    let backups = directory.path().join("backups");
+    fs::create_dir(&backups).unwrap();
+    let manual = backups.join("metheus.sqlite3.v1-20000101T000000.000000000Z-manual.bak");
+    fs::write(&manual, b"operator snapshot").unwrap();
+    let subdirectory = backups
+        .join("metheus.sqlite3.v1-20000101T000000.000000000Z-00000000000040008000000000000000.bak");
+    fs::create_dir(&subdirectory).unwrap();
+
+    let mut published = Vec::new();
+    for _ in 0..5 {
+        fs::copy(seed.path(), &database).unwrap();
+        let before = backup_paths(&backups);
+        let mut db = Connection::open(&database).unwrap();
+        initialize(&mut db, Some(&database), &[MIGRATIONS[0], ADD_SETTINGS]).unwrap();
+        let after = backup_paths(&backups);
+        let [snapshot] = after
+            .iter()
+            .filter(|path| !before.contains(path))
+            .cloned()
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        published.push(snapshot);
+    }
+
+    assert!(!published[0].exists());
+    assert!(!published[1].exists());
+    assert!(published[2..].iter().all(|path| path.is_file()));
+    assert_eq!(fs::read(manual).unwrap(), b"operator snapshot");
+    assert!(subdirectory.is_dir());
+}
+
+#[test]
+fn pruning_io_failure_warns_after_committing_the_upgrade() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("metheus.sqlite3");
+    fs::File::create(&database).unwrap();
+    let mut db = open(&database).unwrap();
+    let migration = Migration {
+        apply: |tx| {
+            (ADD_SETTINGS.apply)(tx)?;
+            // Simulate the backup directory becoming unavailable during the migration.
+            let parent = Path::new(tx.path().unwrap()).parent().unwrap();
+            let backups = parent.join("backups");
+            fs::rename(&backups, parent.join("moved-backups"))?;
+            fs::write(backups, b"operator file")?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    };
+    let logs = capture_logs(|| {
+        initialize(&mut db, Some(&database), &[MIGRATIONS[0], migration]).unwrap();
+    });
+    assert!(
+        logs.lines()
+            .any(|line| line.contains("WARN") && line.contains("database_backup_prune_failed")),
+        "{logs}"
+    );
+    assert_eq!(pragma::<i32>(&db, "user_version"), 2);
+    assert_eq!(
+        backup_paths(&directory.path().join("moved-backups")).len(),
+        1
+    );
 }
 
 #[test]
@@ -260,7 +522,7 @@ fn failed_baseline_commit_rolls_back_schema_and_both_header_pragmas() {
         },
         disable_foreign_keys: false,
     };
-    let err = initialize(&mut db, &[failing_baseline]).unwrap_err();
+    let err = initialize(&mut db, Some(file.path()), &[failing_baseline]).unwrap_err();
     let cause = migration_failure(err, (0, 1));
     assert_eq!(
         cause
