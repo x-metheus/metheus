@@ -60,6 +60,9 @@ pub(super) fn startup_failure(error: &anyhow::Error) {
                 application_id,
                 found_version,
             } => tracing::error!(error_code, application_id, found_version, "{MESSAGE}"),
+            OpenError::MigrationFailed { from, to, .. } => {
+                tracing::error!(error_code, from, to, "{MESSAGE}");
+            }
             OpenError::OpenFailed(_) => failure(error_code, MESSAGE, error),
         }
         return;

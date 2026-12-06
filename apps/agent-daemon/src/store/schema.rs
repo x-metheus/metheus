@@ -1,15 +1,34 @@
-//! SQLite schema initialization and compatibility checks for the Agent Daemon.
+//! SQLite schema migrations and compatibility checks for the Agent Daemon.
 
 use std::path::Path;
 use std::time::Duration;
 use std::{error, fmt};
 
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
+
+#[cfg(test)]
+mod tests;
 
 // "MTHS" in the SQLite file header. This marker is shared by all released schemas.
 const METHEUS_APP_ID: i32 = 0x4D54_4853;
-const CURRENT_VERSION: i32 = 1;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy)]
+struct Migration {
+    // SQL scripts and Rust hooks run in the supplied transaction. Only the runner
+    // manages transactions and sets user_version, application_id, and foreign_keys.
+    apply: fn(&Transaction<'_>) -> anyhow::Result<()>,
+    disable_foreign_keys: bool,
+}
+
+// Entry n advances the schema to version n + 1. Append new steps here.
+const MIGRATIONS: &[Migration] = &[Migration {
+    apply: |tx| {
+        tx.execute_batch(include_str!("schema/v1.sql"))?;
+        Ok(())
+    },
+    disable_foreign_keys: false,
+}];
 
 #[derive(Debug)]
 pub(crate) enum OpenError {
@@ -21,6 +40,11 @@ pub(crate) enum OpenError {
         application_id: i32,
         found_version: i32,
     },
+    MigrationFailed {
+        from: i32,
+        to: i32,
+        cause: anyhow::Error,
+    },
     OpenFailed(anyhow::Error),
 }
 
@@ -30,6 +54,7 @@ impl OpenError {
         match self {
             Self::SchemaTooNew { .. } => "database_schema_too_new",
             Self::SchemaUnversioned { .. } => "database_schema_unversioned",
+            Self::MigrationFailed { .. } => "database_migration_failed",
             Self::OpenFailed(_) => "database_open_failed",
         }
     }
@@ -52,6 +77,9 @@ impl fmt::Display for OpenError {
                 f,
                 "unsupported database marker and version (application_id={application_id}, user_version={found_version})"
             ),
+            Self::MigrationFailed { from, to, .. } => {
+                write!(f, "database migration from version {from} to {to} failed")
+            }
             Self::OpenFailed(_) => f.write_str("failed to open the database"),
         }
     }
@@ -60,7 +88,7 @@ impl fmt::Display for OpenError {
 impl error::Error for OpenError {
     fn source(&self) -> Option<&(dyn error::Error + 'static)> {
         match self {
-            Self::OpenFailed(cause) => Some(cause.as_ref()),
+            Self::MigrationFailed { cause, .. } | Self::OpenFailed(cause) => Some(cause.as_ref()),
             _ => None,
         }
     }
@@ -77,18 +105,21 @@ impl From<rusqlite::Error> for OpenError {
 /// # Errors
 /// Returns [`OpenError`] if the database cannot be opened, initialized, or used by this daemon.
 pub(crate) fn open(path: &Path) -> Result<Connection, OpenError> {
-    initialize(Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE,
-    )?)
+    let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    initialize(&mut db, MIGRATIONS)?;
+    Ok(db)
 }
 
 #[cfg(test)]
 pub(super) fn open_in_memory() -> Result<Connection, OpenError> {
-    initialize(Connection::open_in_memory()?)
+    let mut db = Connection::open_in_memory()?;
+    initialize(&mut db, MIGRATIONS)?;
+    Ok(db)
 }
 
-fn initialize(mut db: Connection) -> Result<Connection, OpenError> {
+fn initialize(db: &mut Connection, migrations: &[Migration]) -> Result<(), OpenError> {
+    let current_version =
+        i32::try_from(migrations.len()).expect("migration count fits user_version");
     db.busy_timeout(BUSY_TIMEOUT)?;
     db.pragma_update(None, "foreign_keys", true)?;
     db.pragma_update(None, "synchronous", "FULL")?;
@@ -97,20 +128,14 @@ fn initialize(mut db: Connection) -> Result<Connection, OpenError> {
     let application_id = db.pragma_query_value(None, "application_id", |row| row.get(0))?;
     let found_version = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
     match (application_id, found_version) {
-        (METHEUS_APP_ID, CURRENT_VERSION) => {}
-        (METHEUS_APP_ID, found_version) if found_version > CURRENT_VERSION => {
+        (METHEUS_APP_ID, found_version) if found_version > current_version => {
             return Err(OpenError::SchemaTooNew {
                 found_version,
-                supported_version: CURRENT_VERSION,
+                supported_version: current_version,
             });
         }
-        (0, 0) if schema_is_empty(&db)? => {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(include_str!("schema/v1.sql"))?;
-            tx.pragma_update(None, "application_id", METHEUS_APP_ID)?;
-            tx.pragma_update(None, "user_version", 1)?;
-            tx.commit()?;
-        }
+        (METHEUS_APP_ID, 1..) => {}
+        (0, 0) if schema_is_empty(db)? => {}
         _ => {
             return Err(OpenError::SchemaUnversioned {
                 application_id,
@@ -118,7 +143,47 @@ fn initialize(mut db: Connection) -> Result<Connection, OpenError> {
             });
         }
     }
-    Ok(db)
+
+    let completed =
+        usize::try_from(found_version).expect("validated schema version is nonnegative");
+    for (to, migration) in (1..=current_version).zip(migrations).skip(completed) {
+        apply_migration(db, migration, to).map_err(|cause| OpenError::MigrationFailed {
+            from: to - 1,
+            to,
+            cause,
+        })?;
+    }
+    Ok(())
+}
+
+fn apply_migration(db: &mut Connection, migration: &Migration, to: i32) -> anyhow::Result<()> {
+    if !migration.disable_foreign_keys {
+        return apply_in_transaction(db, migration, to);
+    }
+
+    // SQLite ignores changes to foreign_keys while a transaction is active.
+    let result = db
+        .pragma_update(None, "foreign_keys", false)
+        .map_err(anyhow::Error::from)
+        .and_then(|()| apply_in_transaction(db, migration, to));
+    // The transaction has committed or been dropped and rolled back before restoration.
+    let restore = db.pragma_update(None, "foreign_keys", true);
+    result.and(restore.map_err(anyhow::Error::from))
+}
+
+fn apply_in_transaction(db: &mut Connection, migration: &Migration, to: i32) -> anyhow::Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    (migration.apply)(&tx)?;
+    if migration.disable_foreign_keys {
+        let has_violation = tx.prepare("PRAGMA foreign_key_check")?.exists([])?;
+        anyhow::ensure!(!has_violation, "foreign key check found a violation");
+    }
+    if to == 1 {
+        tx.pragma_update(None, "application_id", METHEUS_APP_ID)?;
+    }
+    tx.pragma_update(None, "user_version", to)?;
+    tx.commit()?;
+    Ok(())
 }
 
 fn schema_is_empty(db: &Connection) -> rusqlite::Result<bool> {
