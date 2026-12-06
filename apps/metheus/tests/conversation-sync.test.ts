@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import botCardVectors from "../../agent-daemon/tests/fixtures/bot-cards.json";
 import { AgentConversationView, BotQuestionCard, ConversationMessage } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
-import { agentDaemon, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type BotCardPart, type ToolProgress } from "../src/lib/agentDaemon.ts";
+import { agentDaemon, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponse, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type BotCardPart, type ToolProgress } from "../src/lib/agentDaemon.ts";
 import { AgentMessageAttachments } from "../src/components/AgentMessageAttachments.tsx";
 import { BotCard } from "../src/components/BotCard.tsx";
 import { isInteractiveCard } from "../src/lib/botCardGraph.ts";
@@ -806,6 +806,45 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
       await render();
       expect(container.querySelector('[aria-label="Answered Bot Card"]')?.textContent).toContain(label);
       expect(container.querySelector("ul")).toBeNull();
+
+      const oldCard = { ...displayCard, catalogVersion: 0 };
+      const oldMessage = { ...message, cards: [oldCard] };
+      const snapshot = messageSnapshot([oldMessage]);
+      const opened = snapshot.items[0]!;
+      const storedResponse: CardResponse = {
+        card: { messageId: message.id, cardId: displayCard.id }, selection,
+        enteredValues: { ...enteredValues, recipients: { added: ["ops"], removed: ["eng"] } },
+        botAuthored: {
+          ...botAuthored,
+          prefilledValues: { folder: "Shared inbox", recipients: ["fin"] },
+          fields: {
+            ...botAuthored.fields,
+            folder: { label: "Destination" },
+            recipients: { label: "Recipients", optionLabels: { fin: "Finance", ops: "Operations", eng: "Engineering" } },
+          },
+        },
+      };
+      for (const [outcome, state] of [
+        ["pending", "Pending"], ["skipped", "Skipped"], [storedResponse, "Answered"],
+      ] as const) {
+        snapshot.items[0] = { ...opened, kind: "message", message: oldMessage,
+          settled: outcome !== "pending", cardStates: [{ cardId: oldCard.id, outcome }] };
+        reconcileConversationSnapshot(feed, snapshot);
+        const degraded = await render();
+        expect(degraded?.textContent).toContain(summary);
+        expect(degraded?.textContent).toContain(state);
+        expect(degraded?.textContent).not.toContain("Invoice in inbox");
+        expect(degraded?.querySelector("button, input")).toBeNull();
+        if (state === "Answered") {
+          expect(degraded?.textContent).toContain(label);
+          expect(degraded?.textContent).toContain("Save a copy");
+          const fields = [...degraded!.querySelectorAll("dl > div")];
+          expect(fields.find(field => field.querySelector("dt")?.textContent === "Destination")
+            ?.querySelector("dd")?.textContent).toBe("Shared inbox");
+          expect(fields.find(field => field.querySelector("dt")?.textContent === "Recipients")
+            ?.querySelector("dd")?.textContent).toBe("Kept Finance, Added Operations, Removed Engineering");
+        }
+      }
       return;
     }
     if (vector.name === "batch form") {

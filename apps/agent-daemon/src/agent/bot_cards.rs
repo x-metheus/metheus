@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::conversation::ConversationTools;
 use super::staged_reply::{ReplyAccess, StagedReply};
 use crate::cards::{
-    CardPart, actions, forms,
+    CATALOG_JSON, CardPart, actions, forms,
     graph::{DataScope, Graph, MAX_COMPONENT_DEPTH, valid_pointer},
 };
 
@@ -26,8 +26,8 @@ const MAX_CARD_BYTES: usize = 64 * 1024;
 const MAX_REPLY_CARD_BYTES: usize = 256 * 1024;
 
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
-    let mut catalog: Catalog = serde_json::from_str(include_str!("bot-card-v1.json"))
-        .expect("embedded Bot Card catalog must be valid JSON");
+    let mut catalog: Catalog =
+        serde_json::from_str(CATALOG_JSON).expect("embedded Bot Card catalog must be valid JSON");
     for schema in catalog
         .components
         .values_mut()

@@ -89,12 +89,13 @@ impl Message {
         (SELECT response FROM card_responses WHERE message_id = m.id)";
 
     fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
+        let id = row.get(0)?;
         Ok(Self {
-            id: row.get(0)?,
+            id,
             role: row.get(1)?,
             text: row.get(2)?,
             attachments: Vec::new(),
-            cards: card_responses::read_json(row, 3)?.unwrap_or_default(),
+            cards: card_responses::read_cards(row, 3, id)?.unwrap_or_default(),
             card_response: card_responses::read_json(row, 4)?,
         })
     }
@@ -353,6 +354,8 @@ impl Store {
         let settings = Settings::load(&connection)?;
         work::restart(&mut connection, settings.connection().is_some())
             .context("recover Conversation work")?;
+        timeline::skip_unsupported_catalog_cards(&mut connection)
+            .context("skip unsupported Bot Cards")?;
         let user_memory = CurrentMemory::load(&connection)?;
         let live = events::LiveReplies::load(&connection).context("load Bots for live replies")?;
         Ok(Self(
@@ -633,7 +636,7 @@ impl Store {
                 } else {
                     None
                 };
-                timeline::close_cards(&transaction, bot)?;
+                timeline::close_cards(&transaction, bot, None)?;
                 work::admit(&transaction, UserMessageSource { bot, message_id })?;
                 if let Some(DesktopSource(sender)) = desktop {
                     transaction.execute(

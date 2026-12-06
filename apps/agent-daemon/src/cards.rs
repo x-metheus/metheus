@@ -3,6 +3,7 @@ pub(crate) mod forms;
 pub(crate) mod graph;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -14,6 +15,24 @@ const MAX_LABEL: usize = 256;
 const MAX_OPTIONS: usize = 10;
 const MAX_QUESTIONS: usize = 10;
 const MAX_ANSWER: usize = 1024;
+
+pub(crate) const CATALOG_JSON: &str = include_str!("agent/bot-card-v1.json");
+
+/// Reads the current catalog version in both debug and release builds.
+pub(crate) fn catalog_version() -> u32 {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Version {
+        catalog_version: u32,
+    }
+
+    static VERSION: LazyLock<u32> = LazyLock::new(|| {
+        serde_json::from_str::<Version>(CATALOG_JSON)
+            .expect("embedded Bot Card catalog must declare a valid version")
+            .catalog_version
+    });
+    *VERSION
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
