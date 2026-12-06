@@ -4,9 +4,9 @@
     {
       "name": "small-text",
       "model": "scripted-model",
-      "input_budget": 8192,
+      "input_budget": 65536,
       "filler_turns": 14,
-      "filler_repeats": 52,
+      "filler_repeats": 190,
       "observer_delay_ms": 40
     },
     {
@@ -28,9 +28,9 @@
     {
       "name": "oversized-tool",
       "model": "scripted-model",
-      "input_budget": 8192,
+      "input_budget": 65536,
       "tool_prompt": "Evaluation tool chain. Read each fixture file sequentially and acknowledge the result.",
-      "repeated_read": {"count": 1, "lines": 950},
+      "repeated_read": {"count": 4, "lines": 950},
       "expected_tool_error": "incomplete_context"
     },
     {
@@ -38,9 +38,9 @@
       "model": "gpt-4.1-mini",
       "input_budget": 1047576,
       "filler_turns": 5,
-      "filler_repeats": 52,
+      "filler_repeats": 350,
       "switch_model": "scripted-model",
-      "switch_input_budget": 8192
+      "switch_input_budget": 65536
     }
   ],
   "scenario": {

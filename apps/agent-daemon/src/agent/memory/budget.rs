@@ -5,7 +5,7 @@ use rig_core::completion::{AssistantContent, Message};
 use rig_core::message::{ToolResultContent, UserContent};
 use rig_harness::rig_memory::request_tokens;
 
-const ALIAS_INPUT_TOKENS: u64 = 8_192;
+const ALIAS_INPUT_TOKENS: u64 = 65_536;
 
 pub(super) fn input_limit(spec: &ModelSpec, reserve: u64) -> u64 {
     let limit = spec.input_limit().map_or(ALIAS_INPUT_TOKENS, u64::from);
