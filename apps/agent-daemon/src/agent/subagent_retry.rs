@@ -13,14 +13,13 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::autonomous_tasks::BUDGET_EXHAUSTED;
-use super::bot_questions::ASK_QUESTION;
 use super::conversation::{BotAgent, ConversationTools};
 use super::execution_permissions::{ExecutionScope, ExecutionScopes, PermissionMode};
 use super::http_request::{self, scheduled_credential_failure};
 use super::memory::LiveSources;
 use super::reply_images;
 use super::scheduled_tasks::{self, FINDINGS_PROMPT, ScheduledRun, discard_report};
-use super::staged_reply::{self, StagedReply};
+use super::staged_reply::{self, CARD_TOOLS, StagedReply};
 use super::tool_progress::owning_bot;
 use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
 use crate::desktop_tools::DESKTOP_SHELL;
@@ -71,12 +70,15 @@ pub(super) fn spawn(world: &mut World, root: Entity, input: SubagentInput, event
             (shared.contains(&name.as_str()) || input.execution.is_some() && name == DESKTOP_SHELL)
                 && access.is_some_and(|access| access.keeps(name))
         });
-        // Saved Scheduled Task failures can predate Bot Questions in Runs.
-        if input.execution.is_some()
-            && access.is_some_and(|access| access.keeps(ASK_QUESTION))
-            && !tools.iter().any(|name| name == ASK_QUESTION)
-        {
-            tools.push(ASK_QUESTION.to_owned());
+        // Saved Scheduled Task failures can predate card tools in Runs.
+        if input.execution.is_some() {
+            for &tool in CARD_TOOLS {
+                if access.is_some_and(|access| access.keeps(tool))
+                    && !tools.iter().any(|name| name == tool)
+                {
+                    tools.push(tool.to_owned());
+                }
+            }
         }
     }
     if input
@@ -185,7 +187,7 @@ fn on_spawned(
             PromptSection::new(
                 PromptSection::ORDER_ROLE + 2,
                 "scheduled_findings",
-                FINDINGS_PROMPT,
+                FINDINGS_PROMPT.join("\n"),
             ),
             SectionOf(agent),
         ));
@@ -260,11 +262,10 @@ fn on_tool_started(
         return;
     };
     let name = request.call.function.name.as_str();
-    if matches!(
-        name,
-        TASK | MESSAGE | WAIT | reply_images::NAME | ASK_QUESTION
-    ) || crate::host_tools::credential_attempt(name, &request.call.function.arguments)
-        && work.get(agent).is_ok_and(|work| work.execution.is_some())
+    if matches!(name, TASK | MESSAGE | WAIT | reply_images::NAME)
+        || CARD_TOOLS.contains(&name)
+        || crate::host_tools::credential_attempt(name, &request.call.function.arguments)
+            && work.get(agent).is_ok_and(|work| work.execution.is_some())
         || !tools.shared.contains(&name)
         || footprint.is_some_and(|footprint| footprint.0.reads_only())
     {

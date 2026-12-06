@@ -9,7 +9,7 @@ use super::{
     tool_definition,
 };
 
-struct QuestionTask {
+struct FindingsTask {
     daemon: Daemon,
     _directory: TempDir,
     client: Client,
@@ -18,7 +18,7 @@ struct QuestionTask {
     webhook: Webhook,
 }
 
-impl QuestionTask {
+impl FindingsTask {
     async fn start() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let client = http_client();
@@ -101,7 +101,7 @@ impl QuestionTask {
 
 #[tokio::test]
 async fn read_only_run_publishes_a_question_without_new_findings() {
-    let mut task = QuestionTask::start().await;
+    let mut task = FindingsTask::start().await;
     let online = pair(&task.daemon, &task.client, "Online desktop").await;
     let offline = pair(&task.daemon, &task.client, "Offline desktop").await;
     let mut alerts = task.alerts(&online).await;
@@ -176,7 +176,7 @@ async fn read_only_run_publishes_a_question_without_new_findings() {
 
 #[tokio::test]
 async fn findings_only_run_publishes_a_question_with_empty_text() {
-    let mut task = QuestionTask::start().await;
+    let mut task = FindingsTask::start().await;
     let mut events = task.events().await;
     task.trigger().await;
     task.ask(json!([
@@ -220,7 +220,7 @@ async fn findings_only_run_publishes_a_question_with_empty_text() {
 
 #[tokio::test]
 async fn findings_only_action_retry_publishes_a_question_with_empty_text() {
-    let mut task = QuestionTask::start().await;
+    let mut task = FindingsTask::start().await;
     let mut events = task.events().await;
     task.trigger().await;
     task.provider.next().await.finish().await;
@@ -250,7 +250,7 @@ async fn findings_only_action_retry_publishes_a_question_with_empty_text() {
 
 #[tokio::test]
 async fn cancelled_run_discards_its_staged_question() {
-    let mut task = QuestionTask::start().await;
+    let mut task = FindingsTask::start().await;
     task.trigger().await;
     let cancelled = task.ask_about_logs().await;
     let response = task
@@ -277,7 +277,7 @@ async fn cancelled_run_discards_its_staged_question() {
 
 #[tokio::test]
 async fn non_empty_malformed_findings_fail_even_with_a_question() {
-    let mut task = QuestionTask::start().await;
+    let mut task = FindingsTask::start().await;
     let mut events = task.events().await;
     task.trigger().await;
     reply(task.ask_about_logs().await, "Malformed findings").await;
@@ -292,4 +292,273 @@ async fn non_empty_malformed_findings_fail_even_with_a_question() {
     let failed = offer(&mut events).await;
     assert_eq!(failed["retry"]["outcomeUnknown"], false);
     task.daemon.stop().await;
+}
+
+#[cfg(debug_assertions)]
+mod cards {
+    use super::*;
+
+    fn display_card(summary: &str) -> Value {
+        json!({"summary": summary, "data": {}, "components": [
+            {"id": "root", "component": "Text", "properties": {"text": "The build passed."}}
+        ]})
+    }
+
+    fn interactive_card() -> Value {
+        json!({"summary": "Build logs available", "data": {}, "components": [
+            {"id": "root", "component": "Button", "properties": {
+                "child": "label", "action": {"event": {"name": "inspectLogs"}}
+            }},
+            {"id": "label", "component": "Text", "properties": {"text": "Inspect logs"}}
+        ]})
+    }
+
+    async fn show(
+        task: &mut FindingsTask,
+        call: ProviderCall,
+        id: &str,
+        card: Value,
+    ) -> ProviderCall {
+        assert!(tool_definition(&call, "show_card").is_some());
+        call.tools(&[(id, "show_card", card)]).await;
+        let call = task.provider.next().await;
+        let result = latest_result(&call);
+        assert!(result.contains("Bot Card staged"), "{result}");
+        call
+    }
+
+    #[tokio::test]
+    async fn read_only_run_prefers_a_question_prompt_to_display_card_summaries() {
+        let mut task = FindingsTask::start().await;
+        let online = pair(&task.daemon, &task.client, "Online desktop").await;
+        let mut alerts = task.alerts(&online).await;
+        let mut events = task.events().await;
+        task.trigger().await;
+        let call = task.provider.next().await;
+        assert!(tool_definition(&call, "card_components").is_some());
+        call.tools(&[(
+            "reference",
+            "card_components",
+            json!({"components": ["Text"]}),
+        )])
+        .await;
+        let call = task.provider.next().await;
+        let reference: Value = serde_json::from_str(latest_result(&call)).unwrap();
+        assert!(reference["components"]["Text"].is_object(), "{reference}");
+        let call = show(&mut task, call, "first", display_card("Build health")).await;
+        call.tools(&[(
+            "logs",
+            "ask_question",
+            json!({"questions": [{"id":"logs", "kind":"text", "prompt":"Where are the build logs?"}]}),
+        )])
+        .await;
+        let call = task.provider.next().await;
+        let call = show(&mut task, call, "second", display_card("Build duration")).await;
+        reply(call, r#"{"findings":[]}"#).await;
+
+        let result = scheduled_result(&mut events).await;
+        assert_eq!(result["cards"][0]["summary"], "Build health");
+        assert_eq!(result["cards"][1]["kind"], "question");
+        assert_eq!(result["cards"][2]["summary"], "Build duration");
+        let notification = alerts.expect("device_notification").await;
+        assert_eq!(notification["kind"], "background_result");
+        assert_eq!(notification["bot"], task.bot);
+        assert_eq!(notification["summary"], "Where are the build logs?");
+
+        let mut chat = ReplyStream::new(
+            task.daemon
+                .send(&task.client, &task.bot, "What did the task report?")
+                .await,
+        );
+        let root = task.provider.next().await;
+        let messages = root.body["messages"].to_string();
+        assert!(
+            messages.contains(
+                "**Build check** asked for user input.\\n\\nBuild health\\nWhere are the build logs?\\nBuild duration"
+            ),
+            "{messages}"
+        );
+        chat_reply(
+            root,
+            &mut chat,
+            "It reported build health and duration and asked for logs.",
+        )
+        .await;
+        task.daemon.stop().await;
+    }
+
+    #[tokio::test]
+    async fn findings_only_run_publishes_display_cards_with_empty_text() {
+        let mut task = FindingsTask::start().await;
+        let online = pair(&task.daemon, &task.client, "Online desktop").await;
+        let mut alerts = task.alerts(&online).await;
+        let mut events = task.events().await;
+        task.trigger().await;
+        let call = task.provider.next().await;
+        assert!(tool_definition(&call, "write").is_none());
+        let call = show(&mut task, call, "health", display_card("Build health")).await;
+        show(&mut task, call, "duration", display_card("Build duration"))
+            .await
+            .finish()
+            .await;
+
+        let result = scheduled_result(&mut events).await;
+        assert_eq!(
+            result["text"].as_str().unwrap().trim(),
+            "Scheduled task **Build check**"
+        );
+        assert_eq!(result["cards"][0]["summary"], "Build health");
+        assert_eq!(result["cards"][1]["summary"], "Build duration");
+        let notification = alerts.expect("device_notification").await;
+        assert_eq!(notification["summary"], "Build health");
+
+        let mut chat = ReplyStream::new(
+            task.daemon
+                .send(&task.client, &task.bot, "What did the task report?")
+                .await,
+        );
+        let root = task.provider.next().await;
+        let messages = root.body["messages"].to_string();
+        assert!(
+            messages.contains(
+                "**Build check** published Bot Cards.\\n\\nBuild health\\nBuild duration"
+            ),
+            "{messages}"
+        );
+        chat_reply(root, &mut chat, "It reported build health and duration.").await;
+        task.daemon.stop().await;
+    }
+
+    #[tokio::test]
+    async fn findings_only_run_publishes_an_interactive_card_with_empty_text() {
+        let mut task = FindingsTask::start().await;
+        let online = pair(&task.daemon, &task.client, "Online desktop").await;
+        let mut alerts = task.alerts(&online).await;
+        let mut events = task.events().await;
+        task.trigger().await;
+        let call = task.provider.next().await;
+        let call = show(&mut task, call, "health", display_card("Build health")).await;
+        show(&mut task, call, "inspect", interactive_card())
+            .await
+            .finish()
+            .await;
+
+        let result = scheduled_result(&mut events).await;
+        assert_eq!(result["cards"][0]["summary"], "Build health");
+        assert_eq!(result["cards"][1]["summary"], "Build logs available");
+        let notification = alerts.expect("device_notification").await;
+        assert_eq!(notification["summary"], "Build logs available");
+        let snapshot = task.daemon.snapshot(&task.client, &task.bot).await;
+        let item = snapshot["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["message"]["id"] == result["id"])
+            .expect("the Bot Card is in the Conversation Timeline");
+        assert_eq!(
+            item["cardStates"],
+            json!([
+                {"cardId": result["cards"][1]["id"], "outcome": "pending"}
+            ])
+        );
+
+        let mut chat = ReplyStream::new(
+            task.daemon
+                .send(&task.client, &task.bot, "What did the task report?")
+                .await,
+        );
+        let root = task.provider.next().await;
+        let messages = root.body["messages"].to_string();
+        assert!(
+            messages.contains(
+                "**Build check** asked for user input.\\n\\nBuild health\\nBuild logs available"
+            ),
+            "{messages}"
+        );
+        chat_reply(root, &mut chat, "It offered to inspect the logs.").await;
+        task.daemon.stop().await;
+    }
+
+    #[tokio::test]
+    async fn findings_only_action_retry_publishes_a_display_card_with_empty_text() {
+        let mut task = FindingsTask::start().await;
+        let mut events = task.events().await;
+        task.trigger().await;
+        task.provider.next().await.finish().await;
+        let failed = offer(&mut events).await;
+        assert_eq!(
+            confirm(&task.daemon, &task.client, &task.bot, &failed).await,
+            StatusCode::ACCEPTED
+        );
+
+        let call = task.provider.next().await;
+        show(&mut task, call, "health", display_card("Build health"))
+            .await
+            .finish()
+            .await;
+        let result = scheduled_result(&mut events).await;
+        assert_eq!(
+            result["text"].as_str().unwrap().trim(),
+            "Retry of Subagent **Build check**"
+        );
+        assert_eq!(result["cards"][0]["summary"], "Build health");
+        let snapshot = task.daemon.snapshot(&task.client, &task.bot).await;
+        assert!(snapshot["items"].as_array().unwrap().iter().any(|item| {
+            let tool = &item["tool"];
+            tool["retryOf"] == failed["id"] && tool["status"] == "completed"
+        }));
+        task.daemon.stop().await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_run_discards_its_staged_bot_card() {
+        let mut task = FindingsTask::start().await;
+        task.trigger().await;
+        let call = task.provider.next().await;
+        let cancelled = show(&mut task, call, "health", display_card("Build health")).await;
+        let response = task
+            .client
+            .delete(format!(
+                "{}/bots/{}/scheduled-tasks/{}",
+                task.daemon.url, task.bot, task.webhook.task
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        timeout(DEADLINE, cancelled.frames.closed())
+            .await
+            .expect("the cancelled model call stops");
+        let messages = task.daemon.read(&task.client, &task.bot).await;
+        assert_eq!(
+            messages["messages"].as_array().unwrap().len(),
+            2,
+            "{messages}"
+        );
+        task.daemon.stop().await;
+    }
+
+    #[tokio::test]
+    async fn non_empty_malformed_findings_fail_even_with_a_bot_card() {
+        let mut task = FindingsTask::start().await;
+        let mut events = task.events().await;
+        task.trigger().await;
+        let call = task.provider.next().await;
+        reply(
+            show(&mut task, call, "health", display_card("Build health")).await,
+            "Malformed findings",
+        )
+        .await;
+        let result = scheduled_result(&mut events).await;
+        assert!(
+            result["text"]
+                .as_str()
+                .unwrap()
+                .contains("invalid findings report")
+        );
+        assert!(result["cards"].is_null());
+        let failed = offer(&mut events).await;
+        assert_eq!(failed["retry"]["outcomeUnknown"], false);
+        task.daemon.stop().await;
+    }
 }

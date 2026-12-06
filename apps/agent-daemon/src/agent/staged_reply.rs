@@ -8,6 +8,14 @@ use super::{conversation::BotAgent, scheduled_tasks::ScheduledRun, subagent_retr
 use crate::cards::CardPart;
 use crate::store::{Reply, ReplyParts};
 
+pub(super) const CARD_TOOLS: &[&str] = &[
+    super::bot_questions::ASK_QUESTION,
+    #[cfg(debug_assertions)]
+    super::bot_cards::SHOW_CARD,
+    #[cfg(debug_assertions)]
+    super::bot_cards::CARD_COMPONENTS,
+];
+
 type ReplyAgents<'w, 's> = Query<'w, 's, (), Or<(With<BotAgent>, With<ScheduledRun>)>>;
 
 #[derive(SystemParam)]
@@ -19,6 +27,20 @@ pub(super) struct ReplyAccess<'w, 's> {
 impl ReplyAccess<'_, '_> {
     pub(super) fn allows(&self, agent: Entity) -> bool {
         self.replies.contains(agent) || self.work.get(agent).is_ok_and(Work::is_retry)
+    }
+}
+
+pub(super) fn restrict_card_tools(
+    mut requests: Query<(&ForAgent, &mut ModelRequest), Added<ModelRequest>>,
+    access: ReplyAccess,
+) {
+    for (&ForAgent(agent), mut request) in &mut requests {
+        if !access.allows(agent) {
+            request
+                .request_mut()
+                .tools
+                .retain(|tool| !CARD_TOOLS.contains(&tool.name.as_str()));
+        }
     }
 }
 

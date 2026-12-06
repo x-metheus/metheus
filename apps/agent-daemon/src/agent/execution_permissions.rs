@@ -10,6 +10,7 @@ use uuid::Uuid;
 use super::autonomous_tasks::{self, ACTION_OUTPUT_TOKENS, BUDGET_EXHAUSTED};
 use super::conversation::{BotAgent, UserMessageSource};
 use super::recovery::Journal;
+use super::staged_reply::CARD_TOOLS;
 use super::tool_progress::owning_bot;
 use crate::approvals::Source;
 use crate::logging::agent_wait;
@@ -33,13 +34,13 @@ pub(crate) enum PermissionMode {
 impl PermissionMode {
     fn allows_tool(self, name: &str) -> bool {
         self == Self::Normal
+            || CARD_TOOLS.contains(&name)
             || matches!(
                 name,
                 TASK | MESSAGE
                     | WAIT
                     | crate::host_tools::READ
                     | super::reply_images::NAME
-                    | super::bot_questions::ASK_QUESTION
                     | super::web_fetch::NAME
                     | super::http_request::LIST
                     | super::http_request::REQUEST

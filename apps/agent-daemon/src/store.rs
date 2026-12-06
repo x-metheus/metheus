@@ -42,7 +42,7 @@ use uuid::Uuid;
 
 use crate::agent::conversation::UserMessageSource;
 use crate::attachments::{self, Metadata, Stored, Submission};
-use crate::cards::{CardPart, CardResponse, QuestionForm};
+use crate::cards::{CardPart, CardResponse};
 use crate::settings::providers::{
     self, DiscoveryInput, Error as ProviderError, Mutation, PreparedSave, SaveInput,
     Status as ProviderStatus,
@@ -179,21 +179,12 @@ impl ReplyParts {
         self.cards.iter().any(CardPart::is_interactive)
     }
 
-    fn question_prompts(&self) -> impl Iterator<Item = &str> {
+    fn background_summary(&self) -> Option<&str> {
         self.cards
             .iter()
-            .flat_map(|card| match card {
-                CardPart::Question {
-                    form: QuestionForm::Single { question },
-                    ..
-                } => std::slice::from_ref(question),
-                CardPart::Question {
-                    form: QuestionForm::Form { questions },
-                    ..
-                } => questions.as_slice(),
-                CardPart::BotCard { .. } => &[],
-            })
-            .map(|question| question.prompt.as_str())
+            .find(|card| card.is_interactive())
+            .or_else(|| self.cards.first())
+            .and_then(|card| card.description_lines().next())
     }
 }
 
@@ -912,11 +903,7 @@ fn settle_reply(
         ReplyOrigin::ScheduledTask
         | ReplyOrigin::SubagentRetry
         | ReplyOrigin::DelegatedReport(_) => {
-            notifications::append_background_result(
-                tx,
-                bot,
-                reply.parts.question_prompts().next(),
-            )?;
+            notifications::append_background_result(tx, bot, reply.parts.background_summary())?;
         }
         ReplyOrigin::BackgroundFailure => {
             notifications::append(tx, bot, notifications::Kind::ActionableFailure)?;
