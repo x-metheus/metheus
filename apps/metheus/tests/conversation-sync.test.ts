@@ -739,16 +739,19 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
     }
     expect(before).not.toBeNull();
     if (vector.name === "comparison tabs") {
-      expect(before?.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Plans");
+      expect(before?.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("0");
       expect(before?.querySelector("table")?.textContent).toBe("PlanSeatsTeam10");
       expect(before?.querySelector("svg")).not.toBeNull();
       const chart = [...before!.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(tab => tab.textContent === "Chart");
       await act(async () => chart!.click());
       expect(chart?.getAttribute("aria-selected")).toBe("true");
-      const image = before?.querySelector("img");
-      expect(image?.getAttribute("src")).toBe("https://example.com/chart.png");
-      expect(image?.getAttribute("alt")).toBe("Plan chart");
-      expect(image?.getAttribute("referrerpolicy")).toBe("no-referrer");
+      const image = before!.querySelector("img")!;
+      expect(image.getAttribute("src")).toBe("https://example.com/chart.png");
+      expect(image.getAttribute("alt")).toBe("Plan chart");
+      expect(image.getAttribute("referrerpolicy")).toBe("no-referrer");
+      await act(async () => image.dispatchEvent(new browser.Event("error") as unknown as Event));
+      expect(before?.querySelector('[role="status"]')?.textContent).toBe("Content unavailable");
+      expect(before?.querySelector("img")).toBeNull();
       return;
     }
     if (vector.name === "refused image host") {

@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { A2uiSurface, createComponentImplementation } from "@a2ui/react";
 import { Catalog, ExpressionParser, MessageProcessor, isValidUax31Identifier } from "@a2ui/web_core";
 import { BASIC_FUNCTIONS } from "@a2ui/web_core/catalogs/basic/v1";
@@ -49,16 +49,24 @@ function layout(name: "Row" | "Column") {
 }
 
 const imageVariants = {
-  icon: "size-6",
-  avatar: "size-10 rounded-full",
-  smallFeature: "h-24 w-36",
-  mediumFeature: "h-36 w-56",
-  largeFeature: "h-56 w-96",
-  header: "h-48 w-full",
+  icon: "[--image-width:--spacing(6)] [--image-height:--spacing(6)]",
+  avatar: "[--image-width:--spacing(10)] [--image-height:--spacing(10)] rounded-full",
+  smallFeature: "[--image-width:--spacing(36)] [--image-height:--spacing(24)]",
+  mediumFeature: "[--image-width:--spacing(56)] [--image-height:--spacing(36)]",
+  largeFeature: "[--image-width:--spacing(96)] [--image-height:--spacing(56)]",
+  header: "[--image-width:100%] [--image-height:--spacing(48)]",
 };
 const imageFits = {
   contain: "object-contain", cover: "object-cover", fill: "object-fill", none: "object-none", scaleDown: "object-scale-down",
 };
+
+function BotCardImage({ src, alt, className }: { src: string; alt: string; className: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return <span role="status" className="text-sm text-muted-foreground">Content unavailable</span>;
+  return <RemoteImageElement src={src} alt={alt} className={className} loading="lazy"
+    onError={() => setFailed(true)}
+    fallback={<span className="text-sm text-muted-foreground">{alt || "Content unavailable"}</span>} />;
+}
 
 type ComparisonTable = { headers: string[]; rows: (string | number)[][] };
 type CardTab = { title: unknown; child: string };
@@ -99,7 +107,7 @@ const catalog = schema.withEntries([
     return <Tabs defaultValue={0} className="min-w-0">
       <TabsList className="max-w-full justify-start overflow-x-auto">
         {tabs.map(({ title }, index) => <TabsTrigger key={index} value={index}>
-          {typeof title === "string" ? title : `Tab ${index + 1}`}
+          {typeof title === "string" || typeof title === "number" ? title : `Tab ${index + 1}`}
         </TabsTrigger>)}
       </TabsList>
       {tabs.map(({ child }, index) => <TabsContent key={index} value={index} className="min-w-0">
@@ -109,17 +117,18 @@ const catalog = schema.withEntries([
   }),
   createComponentImplementation(component("Icon"), ({ props }) => <BotCardIcon name={props.name} />),
   createComponentImplementation(component("Image"), ({ props, context }) => {
-    const url = context.componentModel.properties.url;
+    const { url, fit } = context.componentModel.properties as { url: unknown; fit?: keyof typeof imageFits };
     if (typeof url !== "string") return null;
-    const { description, fit = "fill", variant = "mediumFeature" } = props as {
+    const { description, variant = "mediumFeature" } = props as {
       description?: unknown;
-      fit?: keyof typeof imageFits;
       variant?: keyof typeof imageVariants;
     };
-    const alt = typeof description === "string" ? description : "";
-    return <RemoteImageElement src={url} alt={alt} loading="lazy"
-      className={cn("max-w-full rounded-lg", imageVariants[variant], imageFits[fit])}
-      fallback={<span className="text-sm text-muted-foreground">{alt || "Content unavailable"}</span>} />;
+    // For the A2UI default fill, cap both intrinsic dimensions to preserve the image ratio.
+    const size = fit === undefined
+      ? "h-auto w-auto max-h-(--image-height) max-w-[min(100%,var(--image-width))]"
+      : "h-(--image-height) w-(--image-width) max-w-full";
+    return <BotCardImage key={url} src={url} alt={typeof description === "string" ? description : ""}
+      className={cn("rounded-lg", imageVariants[variant], size, imageFits[fit ?? "fill"])} />;
   }),
 ], BASIC_FUNCTIONS.filter(fn => Object.hasOwn(definition.functions, fn.name)));
 

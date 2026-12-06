@@ -106,6 +106,7 @@
       "examples": [{ "tabs": [{ "title": "Overview", "child": "overview" }, { "title": "Details", "child": "details" }] }]
     },
     "Icon": {
+      "description": "Icons are decorative and must be paired with a Text component that conveys their meaning.",
       "type": "object", "required": ["name"], "additionalProperties": false,
       "properties": {
         "name": {

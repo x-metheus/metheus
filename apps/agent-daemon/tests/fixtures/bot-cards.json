@@ -19,13 +19,14 @@
     "name": "comparison tabs",
     "card": {
       "summary": "Plan comparison",
-      "data": { "plansLabel": "Plans" },
+      "data": { "planCount": 0 },
       "components": [
-        { "id": "root", "component": "Tabs", "properties": { "tabs": [{ "title": { "@path": "/plansLabel" }, "child": "overview" }, { "title": "Chart", "child": "chart" }] } },
-        { "id": "overview", "component": "Column", "properties": { "children": ["status", "comparison"] } },
+        { "id": "root", "component": "Tabs", "properties": { "tabs": [{ "title": { "@path": "/planCount" }, "child": "overview" }, { "title": "Chart", "child": "chart" }] } },
+        { "id": "overview", "component": "Column", "properties": { "children": ["status", "statusLabel", "comparison"] } },
         { "id": "status", "component": "Icon", "properties": { "name": "check" } },
+        { "id": "statusLabel", "component": "Text", "properties": { "text": "Plans verified" } },
         { "id": "comparison", "component": "Table", "properties": { "headers": ["Plan", "Seats"], "rows": [["Team", 10]] } },
-        { "id": "chart", "component": "Image", "properties": { "url": "https://example.com/chart.png", "description": "Plan chart", "fit": "contain" } }
+        { "id": "chart", "component": "Image", "properties": { "url": "https://example.com/chart.png", "description": "Plan chart" } }
       ]
     }
   },
@@ -69,7 +70,12 @@
     "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "other", "component": "Divider", "properties": {} }] }
   },
   {
-    "name": "cycle",
+    "name": "children cycle",
+    "error": "cycle",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Card", "properties": { "child": "other" } }, { "id": "other", "component": "Row", "properties": { "children": ["root"] } }] }
+  },
+  {
+    "name": "Tabs cycle",
     "error": "cycle",
     "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Card", "properties": { "child": "other" } }, { "id": "other", "component": "Tabs", "properties": { "tabs": [{ "title": "Loop", "child": "root" }] } }] }
   },

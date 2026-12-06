@@ -91,7 +91,7 @@ pub(super) fn register(app: &mut App) {
         .extend([SHOW_CARD, CARD_COMPONENTS]);
     app.add_open_tool(
         SHOW_CARD,
-        "Stage a display-only Bot Card for this reply. Use card_components for property schemas and examples. Every component has id, component, and properties. The root id is 'root'. A card can be the entire reply.",
+        "Stage a display-only Bot Card. Use card_components for schemas and examples. The root id is 'root'. Pair every decorative Icon with Text that conveys its meaning. A card can be the entire reply.",
         // Card staging is serialized on the Turn and needs no host write lock.
         ToolOptions { footprint: Some(Touches::Independent) },
         show_card,

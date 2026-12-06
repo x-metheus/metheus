@@ -33,12 +33,17 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
     call.tools(&[(
         "reference",
         "card_components",
-        json!({"components": ["Divider"]}),
+        json!({"components": ["Divider", "Icon"]}),
     )])
     .await;
     let call = provider.next().await;
     let reference = call.last_message()["content"].as_str().unwrap();
-    for expected in ["axis", "vertical", "example"] {
+    for expected in [
+        "axis",
+        "vertical",
+        "example",
+        "paired with a Text component",
+    ] {
         assert!(reference.contains(expected), "{reference}");
     }
 
@@ -92,19 +97,21 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
         .filter(|vector| vector.get("error").is_none())
         .map(|vector| &vector["card"]["summary"])
         .collect();
-    assert_eq!(cards.len(), summaries.len() + 1);
-    for summary in summaries {
-        assert!(cards.iter().any(|card| &card["summary"] == summary));
-    }
-    let question = cards
-        .iter()
-        .find(|card| card["kind"] == "question")
-        .unwrap();
+    let (question, bot_cards) = cards.split_last().expect("the reply has a Bot Question");
+    assert_eq!(
+        bot_cards
+            .iter()
+            .map(|card| &card["summary"])
+            .collect::<Vec<_>>(),
+        summaries,
+        "Bot Cards should follow fixture order"
+    );
+    assert_eq!(
+        question["kind"], "question",
+        "the Bot Question should be last"
+    );
     assert_eq!(question["question"]["prompt"], "Inspect the build?");
-    let card = cards
-        .iter()
-        .find(|card| card["summary"] == "Build summary")
-        .unwrap();
+    let card = &bot_cards[0];
     assert_eq!(card["kind"], "bot_card");
     assert_eq!(card["catalogVersion"], 1);
     assert_eq!(card["summary"], "Build summary");
