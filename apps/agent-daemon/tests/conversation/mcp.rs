@@ -583,9 +583,20 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
     let typed = json!({"summary": "Describe the inventory change", "data": {}, "components": [
         {"id":"root", "component":"Column", "properties":{"children":["request", "confirm"]}},
         {"id":"request", "component":"TextField", "properties":{"label":"Request", "value":{"@path":"/request"}}},
-        {"id":"confirm", "component":"Button", "properties":{"child":"label", "action":{"event":{"name":"respond"}}}},
+        {"id":"confirm", "component":"Button", "properties":{"child":"label", "action":{"event":{"name":"respond"}}, "@checks":[{
+            "condition":{"@call":"or", "args":{"values":[
+                {"@call":"not", "args":{"value":{"@call":"required", "args":{"value":{"@path":"/email"}}}}},
+                {"@call":"email", "args":{"value":{"@path":"/email"}}}
+            ]}}
+        }]}},
         {"id":"label", "component":"Text", "properties":{"text":"Submit"}}
     ]});
+    let mut edited_default = typed.clone();
+    edited_default["data"]["request"] = json!("Update all inventory");
+    let mut cancel_form = batch.clone();
+    let defaults = cancel_form["data"]["form"].as_object_mut().unwrap();
+    defaults.remove("notify");
+    defaults.remove("priority");
     let mut mixed = typed.clone();
     mixed["components"][0]["properties"]["children"] = json!(["request", "notify", "confirm"]);
     mixed["components"].as_array_mut().unwrap().push(json!({
@@ -594,30 +605,48 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
     let cases = [
         (
             batch,
+            "confirm",
             json!({"items":["bolts","washers"], "note":"Quarterly review"}),
             json!({}),
             json!({"note":"Quarterly review", "notify":true, "items":["washers","bolts"], "priority":3, "date":"2027-03-15"}),
         ),
         (
             batch,
+            "confirm",
             json!({"note":"Change washers and screws", "notify":false, "items":["washers","screws"], "priority":5, "date":"2027-03-20"}),
-            json!({"note":{"text":"Change washers and screws"}, "notify":{"value":false}, "items":{"added":["screws"],"removed":["bolts"]}, "priority":{"value":5}, "date":{"value":"2027-03-20"}}),
+            json!({"note":{"value":"Change washers and screws"}, "notify":{"value":false}, "items":{"added":["screws"],"removed":["bolts"]}, "priority":{"value":5}, "date":{"value":"2027-03-20"}}),
             json!({"items":["washers"]}),
         ),
         (
             &mixed,
+            "confirm",
             json!({"request":"Update the washers", "notify":true}),
             json!({"request":{"text":"Update the washers"}, "notify":{"value":true}}),
             json!({}),
         ),
         (
+            &edited_default,
+            "confirm",
+            json!({"request":"Update all inventory!"}),
+            json!({"request":{"value":"Update all inventory!"}}),
+            json!({}),
+        ),
+        (
+            &cancel_form,
+            "cancel",
+            json!({"note":""}),
+            json!({"note":{"value":""}}),
+            json!({"notify":false, "items":["washers","bolts"], "priority":1, "date":"2027-03-15"}),
+        ),
+        (
             &typed,
-            json!({"request":"Update the washers"}),
+            "confirm",
+            json!({"request":"  Update the washers  "}),
             json!({"request":{"text":"Update the washers"}}),
             json!({}),
         ),
     ];
-    for (index, (card, values, entered, prefilled)) in cases.into_iter().enumerate() {
+    for (index, (card, button, values, entered, prefilled)) in cases.into_iter().enumerate() {
         let bot = daemon.create(&client).await;
         let id = bot_id(&bot);
         let mut events = daemon.events(&client, id, 0).await;
@@ -634,7 +663,7 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
         let request = json!({
             "requestId": uuid::Uuid::new_v4(),
             "card": {"messageId": committed["id"], "cardId": committed["cards"][0]["id"]},
-            "action": {"componentId": "confirm", "values": values}
+            "action": {"componentId": button, "values": values}
         });
         let submit = |request: &Value| {
             client
@@ -653,6 +682,7 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
                 ("priority", json!(2.5)),
                 ("date", json!("2027-03-32")),
                 ("note", json!("")),
+                ("note", json!("é".repeat(1025))),
                 ("items", json!([])),
             ] {
                 let mut invalid = request.clone();
@@ -676,7 +706,7 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
         let admitted: Value = response.json().await.unwrap();
         let response = &admitted["cardResponse"];
         let authored = &response["botAuthored"];
-        assert_eq!(response["selection"], json!({"componentId":"confirm"}));
+        assert_eq!(response["selection"], json!({"componentId":button}));
         assert_eq!(response["enteredValues"], entered);
         assert_eq!(
             authored.get("prefilledValues"),
@@ -705,7 +735,7 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
         assert_eq!(reviewed["request"]["enteredValues"], entered);
         assert_eq!(reviewed["quoted_untrusted_bot_text"], *authored);
         let prompt = approval(&mut events).await;
-        if index == 3 {
+        if std::ptr::eq(card, &typed) {
             assert_eq!(prompt["status"], "allowed", "{prompt}");
         } else {
             assert_eq!(prompt["status"], "pending", "{prompt}");

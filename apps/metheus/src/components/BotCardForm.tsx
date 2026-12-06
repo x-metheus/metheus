@@ -21,9 +21,10 @@ type FieldProps = {
   kind: BotCardFieldKind;
   props: Record<string, unknown>;
   properties: Record<string, unknown>;
+  errorId: string | undefined;
 };
 
-export function BotCardField({ id, kind, props, properties }: FieldProps) {
+export function BotCardField({ id, kind, props, properties, errorId }: FieldProps) {
   const form = useContext(BotCardForm);
   const inputId = useId();
   if (!form) return null;
@@ -32,7 +33,8 @@ export function BotCardField({ id, kind, props, properties }: FieldProps) {
   const disabled = form.disabled;
   const label = typeof props.label === "string" && props.label.trim() ? props.label : undefined;
   const text = typeof value === "string" ? value : "";
-  const common = { id: inputId, disabled };
+  const validation = { "aria-invalid": errorId ? true : undefined, "aria-describedby": errorId };
+  const common = { id: inputId, disabled, ...validation };
 
   switch (kind) {
     case "TextField": {
@@ -49,7 +51,7 @@ export function BotCardField({ id, kind, props, properties }: FieldProps) {
         <FieldLabel htmlFor={inputId}>{label ?? "Check box"}</FieldLabel>
       </Field>;
     case "ChoicePicker":
-      return <CardChoices id={inputId} label={label ?? "Choices"} disabled={disabled}
+      return <CardChoices id={inputId} label={label ?? "Choices"} disabled={disabled} validation={validation}
         props={props} selected={Array.isArray(value) ? value : []} change={change} />;
     case "Slider": {
       const min = typeof props.min === "number" ? props.min : 0;
@@ -58,7 +60,7 @@ export function BotCardField({ id, kind, props, properties }: FieldProps) {
       const step = (max - min) / (typeof props.steps === "number" ? props.steps : 1000);
       return <Field>
         <FieldLabel>{label ?? "Value"}{typeof value === "number" ? ` (${value})` : ""}</FieldLabel>
-        <Slider thumbLabel={label ?? "Value"} disabled={disabled} min={min} max={max} step={step}
+        <Slider {...validation} thumbLabel={label ?? "Value"} disabled={disabled} min={min} max={max} step={step}
           value={[typeof value === "number" ? value : min]} onValueChange={next => {
             if (Array.isArray(next) && next[0] !== undefined) change(next[0]);
           }} />
@@ -77,10 +79,11 @@ export function BotCardField({ id, kind, props, properties }: FieldProps) {
   }
 }
 
-function CardChoices({ id, label, disabled, props, selected, change }: {
+function CardChoices({ id, label, disabled, validation, props, selected, change }: {
   id: string;
   label: string;
   disabled: boolean;
+  validation: { "aria-invalid": boolean | undefined; "aria-describedby": string | undefined };
   props: Record<string, unknown>;
   selected: string[];
   change: (value: string[]) => void;
@@ -93,7 +96,7 @@ function CardChoices({ id, label, disabled, props, selected, change }: {
   const toggle = (value: string, checked: boolean) => {
     change(checked ? (multiple ? [...selected, value] : [value]) : selected.filter(option => option !== value));
   };
-  return <FieldSet disabled={disabled}>
+  return <FieldSet disabled={disabled} {...validation}>
     <FieldLegend id={id} variant="label">{label}</FieldLegend>
     {props.filterable === true && <Input type="search" aria-label={`Filter ${label}`} value={query}
       onInput={event => setQuery(event.currentTarget.value)} />}

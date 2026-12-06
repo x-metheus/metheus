@@ -52,13 +52,14 @@
     "FieldString": { "anyOf": [{ "type": "string" }, { "$ref": "#/$defs/DataBinding" }] },
     "Checks": {
       "type": "array",
-      "description": "Validation rules evaluated against the submitted data model. Use a boolean binding or required, regex, length, numeric, email, and, or, not.",
-      "items": {
-        "type": "object", "required": ["condition"], "additionalProperties": false,
-        "properties": {
-          "condition": { "anyOf": [{ "$ref": "#/$defs/DataBinding" }, { "$ref": "#/$defs/FunctionCall" }] },
-          "message": { "type": "string" }
-        }
+      "description": "Button checks gate submission. Field checks show feedback. Use a boolean binding or required, regex, length, numeric, email, and, or, not.",
+      "items": { "$ref": "#/$defs/CheckRule" }
+    },
+    "CheckRule": {
+      "type": "object", "required": ["condition"], "additionalProperties": false,
+      "properties": {
+        "condition": { "anyOf": [{ "$ref": "#/$defs/DataBinding" }, { "$ref": "#/$defs/FunctionCall" }] },
+        "message": { "type": "string" }
       }
     },
     "Justify": { "enum": ["start", "center", "end", "spaceBetween", "spaceAround", "spaceEvenly", "stretch"], "default": "start" },

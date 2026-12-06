@@ -60,6 +60,58 @@ function validDate(value: unknown, type: ReturnType<typeof datetimeType>) {
 
 const predicates = new Set(["required", "regex", "length", "numeric", "email", "and", "or", "not"]);
 
+// Keep in sync with PORTABLE_REGEX_TOKENS and portable_pattern in checks.rs.
+const portableRegexTokens = /^(?:\\(?:[dDwWsSbBfnrtv^$\\.*+?()[\]{}|/\-]|x[0-9A-Fa-f]{2}|u(?:[0-9A-Ca-cE-Fe-f][0-9A-Fa-f]|[Dd][0-7])[0-9A-Fa-f]{2})|\(\?:|[^\\])/u;
+const regexRepeat = /^\{([0-9]+)(?:,([0-9]*))?\}/;
+const maxRegexSize = 256;
+
+function portableRegex(pattern: string): boolean {
+  if (Array.from(pattern).length > maxRegexSize) return false;
+  try { new RegExp(pattern, "u"); } catch { return false; }
+  const groups = [0];
+  let classSize = 0;
+  let atomSize = 0;
+  for (let rest = pattern; rest;) {
+    let token = portableRegexTokens.exec(rest)?.[0];
+    if (!token) return false;
+    let size = 0;
+    let repeatable = false;
+    if (classSize) {
+      if (token === "]") {
+        size = classSize;
+        classSize = 0;
+        repeatable = true;
+      } else {
+        if (["[", "(?:", "\\b", "\\B"].includes(token) || /^(?:&&|--|~~)/.test(rest)) return false;
+        classSize++;
+      }
+    } else if (token === "[") {
+      if (rest.startsWith("[]") || rest.startsWith("[^]")) return false;
+      classSize = 1;
+    } else if (token === "(" || token === "(?:") {
+      if (token === "(" && rest.startsWith("(?")) return false;
+      groups.push(1);
+    } else if (token === ")") {
+      size = groups.pop()!;
+      repeatable = true;
+    } else if (token === "{") {
+      const repeat = regexRepeat.exec(rest)!;
+      token = repeat[0];
+      size = atomSize * Math.max(0, Number(repeat[2] || repeat[1]) - 1);
+    } else if (!["*", "+", "?"].includes(token)) {
+      size = 1;
+      repeatable = !["^", "$", "|", "\\b", "\\B"].includes(token);
+    }
+    // Match the daemon's size bound after expanding counted repetitions.
+    const group = groups.length - 1;
+    groups[group] = groups[group]! + size;
+    if (groups[group]! > maxRegexSize) return false;
+    atomSize = repeatable ? size : 0;
+    rest = rest.slice(token.length);
+  }
+  return true;
+}
+
 function validCheck(value: unknown): boolean {
   if (Array.isArray(value)) return value.every(validCheck);
   const fields = record(value);
@@ -67,8 +119,7 @@ function validCheck(value: unknown): boolean {
   if (typeof fields["@call"] === "string" && !predicates.has(fields["@call"])) return false;
   if (fields["@call"] === "regex") {
     const pattern = record(fields.args)?.pattern;
-    if (typeof pattern !== "string" || Array.from(pattern).length > 256) return false;
-    try { new RegExp(pattern, "u"); } catch { return false; }
+    if (typeof pattern !== "string" || !portableRegex(pattern)) return false;
   }
   return Object.values(fields).every(validCheck);
 }

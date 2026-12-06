@@ -2,13 +2,17 @@
 
 mod checks;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::LazyLock;
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime};
+use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+use regex::Regex;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::actions::resolve_text;
+use super::actions::{is_response_button, resolve_text};
+use super::trimmed_answer;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,12 +63,14 @@ fn parent_and_key(path: &str) -> Option<(&str, String)> {
 
 pub(crate) fn validate_card(components: &[Value], data: &Value) -> Result<(), String> {
     let mut paths = BTreeSet::new();
+    let mut has_fields = false;
     for component in components {
         let result = (|| {
             checks::validate_definitions(component)?;
             if field_id(component).is_none() {
                 return Ok(());
             }
+            has_fields = true;
             if let Some(path) = binding(component) {
                 let writable = parent_and_key(path).is_some_and(|(parent, _)| {
                     data.pointer(parent).is_some_and(Value::is_object)
@@ -101,6 +107,9 @@ pub(crate) fn validate_card(components: &[Value], data: &Value) -> Result<(), St
             parent = next;
         }
     }
+    if has_fields && !components.iter().any(is_response_button) {
+        return Err("Add a response button to submit the form fields.".into());
+    }
     Ok(())
 }
 
@@ -120,11 +129,36 @@ pub(super) fn submit(
     let mut provenance = Provenance::default();
     let mut filled = data.clone();
     for (&id, &component) in &fields {
-        let initial = initial_value(component, data);
-        let edit = submitted.get(id);
+        let stored = initial_value(component, data);
+        let default = if stored.is_none() {
+            match component["component"].as_str() {
+                Some("CheckBox") => Some(Value::Bool(false)),
+                Some("Slider") => Some(component.get("min").cloned().unwrap_or_else(|| json!(0))),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let initial = stored.or(default.as_ref());
+        let edit = submitted
+            .get(id)
+            .map(|value| -> Result<_, &'static str> {
+                if component["component"] == "TextField"
+                    && let Some(text) = value.as_str()
+                {
+                    let trimmed = trimmed_answer(Some(text))?.unwrap_or_default();
+                    if trimmed != text {
+                        return Ok(Cow::Owned(Value::String(trimmed.to_owned())));
+                    }
+                }
+                Ok(Cow::Borrowed(value))
+            })
+            .transpose()
+            .map_err(|reason| format!("{id}: {reason}"))?;
+        let edit = edit.as_deref();
         validate_value(component, edit.or(initial), data)
             .map_err(|reason| format!("{id}: {reason}"))?;
-        if let Some(value) = edit
+        if let Some(value) = edit.or(default.as_ref())
             && let Some(path) = binding(component)
         {
             if let Some(slot) = filled.pointer_mut(path) {
@@ -139,9 +173,7 @@ pub(super) fn submit(
         }
         record_provenance(&mut provenance, id, component, initial, edit, data);
     }
-    for component in fields.into_values().chain(std::iter::once(button)) {
-        checks::validate_response(component, &filled)?;
-    }
+    checks::validate_response(button, &filled)?;
     Ok(provenance)
 }
 
@@ -184,16 +216,26 @@ fn record_provenance(
                 option_labels.insert(value.to_owned(), label.to_owned());
             }
         }
+    } else if component["component"] == "TextField" {
+        let before = initial.and_then(Value::as_str).unwrap_or_default();
+        if let Some(text) = edit.and_then(Value::as_str).filter(|text| *text != before) {
+            // An edit of a nonempty Bot default can carry Bot-authored text into the answer.
+            let entered = if before.is_empty() {
+                json!({"text": text})
+            } else {
+                json!({"value": text})
+            };
+            provenance.entered.insert(id.to_owned(), entered);
+        } else if let Some(value) = initial {
+            provenance.prefilled.insert(id.to_owned(), value.clone());
+        }
     } else if let Some(value) = edit.filter(|value| {
         Some(*value) != initial
             && !(value.is_number() && value.as_f64() == initial.and_then(Value::as_f64))
     }) {
-        let entered = if component["component"] == "TextField" {
-            json!({"text": value})
-        } else {
-            json!({"value": value})
-        };
-        provenance.entered.insert(id.to_owned(), entered);
+        provenance
+            .entered
+            .insert(id.to_owned(), json!({"value": value}));
     } else if let Some(value) = initial {
         provenance.prefilled.insert(id.to_owned(), value.clone());
     }
@@ -217,7 +259,7 @@ fn validate_value(
             if let Some(value) = value {
                 let text = value.as_str().ok_or("TextField needs a string value.")?;
                 if component["variant"] == "number"
-                    && !text.is_empty()
+                    && !text.trim().is_empty()
                     && checks::number(value).is_none()
                 {
                     return Err("Enter a number.");
@@ -276,6 +318,19 @@ fn validate_slider(component: &Value, value: Option<&Value>) -> Result<(), &'sta
     Ok(())
 }
 
+const DATE: &str = r"[0-9]{4}-[0-9]{2}-[0-9]{2}";
+const TIME: &str = r"(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\.[0-9]{1,9})?)?";
+static DATE_SHAPE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"\A{DATE}\z")).expect("valid date shape"));
+static TIME_SHAPE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"\A{TIME}\z")).expect("valid time shape"));
+static DATETIME_SHAPE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"\A({DATE}T{TIME})(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?\z"
+    ))
+    .expect("valid datetime shape")
+});
+
 fn validate_date(
     component: &Value,
     value: Option<&Value>,
@@ -285,22 +340,22 @@ fn validate_date(
     let time = component["enableTime"] == true;
     let midnight = NaiveTime::default();
     let parse = |text: &str| match (date, time) {
-        (true, true) => DateTime::parse_from_rfc3339(text)
-            .map(|value| value.naive_local())
+        (true, true) => {
+            let local = DATETIME_SHAPE.captures(text)?.get(1)?.as_str();
+            NaiveDateTime::parse_from_str(local, "%Y-%m-%dT%H:%M:%S%.f")
+                .or_else(|_| NaiveDateTime::parse_from_str(local, "%Y-%m-%dT%H:%M"))
+                .ok()
+        }
+        (false, true) if TIME_SHAPE.is_match(text) => {
+            NaiveTime::parse_from_str(text, "%H:%M:%S%.f")
+                .or_else(|_| NaiveTime::parse_from_str(text, "%H:%M"))
+                .ok()
+                .map(|time| NaiveDate::default().and_time(time))
+        }
+        (_, false) if DATE_SHAPE.is_match(text) => NaiveDate::parse_from_str(text, "%Y-%m-%d")
             .ok()
-            .or_else(|| {
-                NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f")
-                    .or_else(|_| NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M"))
-                    .ok()
-            }),
-        (false, true) => NaiveTime::parse_from_str(text, "%H:%M:%S%.f")
-            .or_else(|_| NaiveTime::parse_from_str(text, "%H:%M"))
-            .ok()
-            .map(|time| NaiveDate::default().and_time(time)),
-        (_, false) => NaiveDate::parse_from_str(text, "%Y-%m-%d")
-            .ok()
-            .filter(|date| date.format("%Y-%m-%d").to_string() == text)
             .map(|date| date.and_time(midnight)),
+        _ => None,
     };
     let bound = |name| {
         component

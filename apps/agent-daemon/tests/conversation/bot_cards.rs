@@ -193,10 +193,13 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
     let mut later = ReplyStream::new(daemon.send(&client, id, "Thanks.").await);
     super::chat_reply(provider.next().await, &mut later, "You're welcome.").await;
     let snapshot = daemon.read(&client, id).await;
-    assert_eq!(
-        snapshot["messages"][1],
-        super::committed_message(&committed)
-    );
+    let historical = snapshot["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["id"] == committed["id"])
+        .unwrap();
+    assert_eq!(*historical, super::committed_message(&committed));
     let mut bot_events = daemon.events(&client, id, 0).await;
     while let Some((event, body)) = bot_events.next().await {
         if event == "committed" {
