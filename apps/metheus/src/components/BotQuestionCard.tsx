@@ -59,7 +59,8 @@ function AnsweredQuestions({ response }: { response: CardResponse }) {
   const rows = Array.isArray(botAuthored) ? botAuthored.map(context => {
     const entered = Object.hasOwn(response.enteredValues, context.questionId) ? response.enteredValues[context.questionId] : undefined;
     const values = [...context.optionLabels];
-    if (entered) values.push("other" in entered ? `Other — ${entered.other}` : entered.text);
+    if (entered && "other" in entered) values.push(`Other — ${entered.other}`);
+    if (entered && "text" in entered) values.push(entered.text);
     return { id: context.questionId, prompt: context.prompt, values };
   }) : [{ id: "single", prompt: botAuthored.prompt, values: [botAuthored.optionLabel] }];
   return <Card size="sm" role="group" aria-label="Answered Bot Question" className="w-fit max-w-full">

@@ -703,8 +703,19 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
   const container = element as unknown as HTMLElement;
   const environment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
   const originalWindow = environment.window;
+  const browserGlobals = {
+    document: browser.document,
+    HTMLElement: browser.HTMLElement,
+    Element: browser.Element,
+    Node: browser.Node,
+    MutationObserver: browser.MutationObserver,
+    requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
+    cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
+  };
+  const originalGlobals = Object.fromEntries(Object.keys(browserGlobals).map(key => [key, Reflect.get(environment, key)]));
   const originalAct = environment.IS_REACT_ACT_ENVIRONMENT;
   environment.window = browser as unknown as typeof window;
+  Object.assign(environment, browserGlobals);
   environment.IS_REACT_ACT_ENVIRONMENT = true;
   const root = createRoot(container);
   const originalShell = globalThis.__METHEUS_SHELL__;
@@ -752,6 +763,39 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
       return;
     }
     expect(before).not.toBeNull();
+    if (vector.name === "batch form") {
+      const field = before!.querySelector<HTMLInputElement>('input[value="Quarterly review"]')!;
+      const confirm = [...before!.querySelectorAll("button")].find(button => button.textContent === "Confirm all")!;
+      expect(field.value).toBe("Quarterly review");
+      expect(before!.querySelectorAll('[role="checkbox"][aria-checked="true"]')).toHaveLength(3);
+      expect(before!.querySelector<HTMLInputElement>('input[type="range"]')?.value).toBe("3");
+      expect(before!.querySelector<HTMLInputElement>('input[type="date"]')?.value).toBe("2027-03-15");
+      expect(confirm.parentElement?.textContent).toContain("Answers are sent to the Bot");
+      expect(container.ownerDocument.getElementById(confirm.getAttribute("aria-describedby")!)?.textContent)
+        .toContain("kept in the Conversation");
+      await act(async () => {
+        field.value = "Update washers";
+        field.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+      });
+      await act(async () => confirm.click());
+      expect(submitted[0]?.action).toEqual({ componentId: "confirm", values: { note: "Update washers" } });
+      await render();
+      expect(confirm.disabled).toBe(true);
+      expect(field.disabled).toBe(true);
+      const response: AgentMessage = { ...answer, cardResponse: {
+        card: { messageId: message.id, cardId: displayCard.id }, selection: { componentId: "confirm" },
+        enteredValues: { note: { text: "Update washers" } }, botAuthored: { actionName: "confirmInventory", label: "Confirm all" },
+      } };
+      receipt.resolve(response);
+      applyConversationFrame(feed, messageFrame("22", "2", response));
+      await render();
+      expect(container.querySelector('[aria-label="Answered Bot Card"]')?.textContent).toContain("Confirm all");
+      expect(container.querySelector("input")).toBeNull();
+      reconcileConversationSnapshot(feed, messageSnapshot([message, plain]));
+      expect((await render())?.hasAttribute("data-skipped")).toBe(true);
+      expect(container.querySelector<HTMLInputElement>('input[value="Quarterly review"]')?.disabled).toBe(true);
+      return;
+    }
     if ("interactive" in vector) {
       expect(isInteractiveCard(displayCard)).toBe(vector.interactive);
       expect(opened).toEqual([]);
@@ -836,6 +880,7 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
     await act(async () => root.unmount());
     globalThis.__METHEUS_SHELL__ = originalShell;
     environment.window = originalWindow;
+    Object.assign(environment, originalGlobals);
     if (originalAct === undefined) delete environment.IS_REACT_ACT_ENVIRONMENT;
     else environment.IS_REACT_ACT_ENVIRONMENT = originalAct;
     await browser.happyDOM.abort();

@@ -28,11 +28,13 @@ export type ReplyCard = BotQuestion | BotCardPart;
 type CardLink = { messageId: number; cardId: string };
 type SingleSelection = { questionId: string; optionId: string };
 type ActionSelection = { componentId: string };
+export type BotCardValue = string | boolean | number | string[];
+type ActionSubmission = ActionSelection & { values?: Record<string, BotCardValue> };
 export type QuestionAnswer = { questionId: string; optionIds?: string[]; other?: string; text?: string };
 export type CardResponseInput = { card: CardLink } & (
   | { selection: SingleSelection; answers?: never; action?: never }
   | { answers: QuestionAnswer[]; selection?: never; action?: never }
-  | { action: ActionSelection; selection?: never; answers?: never }
+  | { action: ActionSubmission; selection?: never; answers?: never }
 );
 export type CardResponseRequest = CardResponseInput & { requestId: string };
 export type CardResponse = { card: CardLink } & (
@@ -48,8 +50,14 @@ export type CardResponse = { card: CardLink } & (
   }
   | {
     selection: ActionSelection;
-    enteredValues: Record<string, never>;
-    botAuthored: { actionName: string; label: string; context?: unknown };
+    enteredValues: Record<string, { text: string } | { value: BotCardValue } | { added: string[]; removed: string[] }>;
+    botAuthored: {
+      actionName: string;
+      label: string;
+      context?: unknown;
+      prefilledValues?: Record<string, BotCardValue>;
+      fields?: Record<string, { label?: string; path?: string; optionLabels?: Record<string, string> }>;
+    };
   }
 );
 export interface AgentMessage {

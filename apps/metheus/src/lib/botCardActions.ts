@@ -24,6 +24,109 @@ export function resolvePointer(path: string, data: Record<string, unknown>): unk
   }, data);
 }
 
+const formFields = ["TextField", "CheckBox", "ChoicePicker", "Slider", "DateTimeInput"] as const;
+export type BotCardFieldKind = typeof formFields[number];
+
+export function isFormField(component: string): component is BotCardFieldKind {
+  return formFields.some(name => name === component);
+}
+
+export function initialFieldValue(properties: Record<string, unknown>, data: Record<string, unknown>) {
+  const path = record(properties.value)?.["@path"];
+  return typeof path === "string" ? resolvePointer(path, data) : properties.value;
+}
+
+export function datetimeType(properties: Record<string, unknown>) {
+  return properties.enableTime ? (properties.enableDate ? "datetime-local" : "time") : "date";
+}
+
+export function displayedDate(value: string, type: ReturnType<typeof datetimeType>) {
+  // Native inputs edit wall-clock values. Keep any original offset on untouched defaults.
+  return type === "datetime-local" ? value.replace(/(?:Z|[+-]\d\d:\d\d)$/i, "") : value;
+}
+
+function validDate(value: unknown, type: ReturnType<typeof datetimeType>) {
+  if (typeof value !== "string") return false;
+  const local = displayedDate(value, type);
+  const date = "(\\d{4}-\\d{2}-\\d{2})";
+  const time = "(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d{1,9})?)?";
+  const shape = new RegExp(`^(?:${type === "time" ? time : type === "date" ? date : `${date}T${time}`})$`);
+  const match = shape.exec(local);
+  if (!match || (local !== value && !Number.isFinite(Date.parse(value)))) return false;
+  const day = match[1];
+  const parsed = day && Date.parse(`${day}T00:00:00Z`);
+  return !day || (typeof parsed === "number" && Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 10) === day);
+}
+
+const predicates = new Set(["required", "regex", "length", "numeric", "email", "and", "or", "not"]);
+
+function validCheck(value: unknown): boolean {
+  if (Array.isArray(value)) return value.every(validCheck);
+  const fields = record(value);
+  if (!fields) return true;
+  if (typeof fields["@call"] === "string" && !predicates.has(fields["@call"])) return false;
+  if (fields["@call"] === "regex") {
+    const pattern = record(fields.args)?.pattern;
+    if (typeof pattern !== "string" || Array.from(pattern).length > 256) return false;
+    try { new RegExp(pattern, "u"); } catch { return false; }
+  }
+  return Object.values(fields).every(validCheck);
+}
+
+// Additional constraints for writable bindings and known default values.
+export function validFormComponent(component: string, props: Record<string, unknown>, data: Record<string, unknown>, paths: Set<string>) {
+  const checks = props["@checks"];
+  if (!validCheck(checks) || (checks !== undefined && component === "Button" && !responseEvent({ ...props, component }))) return false;
+  if (!isFormField(component)) return true;
+  const path = record(props.value)?.["@path"];
+  if (typeof path === "string") {
+    const parent = path.slice(0, path.lastIndexOf("/"));
+    if (!path || (!record(resolvePointer(parent, data)) && resolvePointer(path, data) === undefined)) return false;
+    for (const other of paths) {
+      if (other === path || other.startsWith(`${path}/`) || path.startsWith(`${other}/`)) return false;
+    }
+    paths.add(path);
+  }
+  const value = initialFieldValue(props, data);
+  switch (component) {
+    case "TextField":
+      return value === undefined || (typeof value === "string"
+        && (props.variant !== "number" || value === "" || (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim()) && Number.isFinite(Number(value)))));
+    case "CheckBox":
+      return value === undefined || typeof value === "boolean";
+    case "ChoicePicker": {
+      const options = (props.options as { value: string }[]).map(option => option.value);
+      return new Set(options).size === options.length && (value === undefined || (Array.isArray(value)
+        && new Set(value).size === value.length && value.every(option => options.includes(option))
+        && (props.variant === "multipleSelection" || value.length <= 1)));
+    }
+    case "Slider": {
+      const min = typeof props.min === "number" ? props.min : 0;
+      const max = props.max as number;
+      if (!(max > min) || !Number.isFinite(max - min)) return false;
+      if (value === undefined) return true;
+      if (typeof value !== "number" || value < min || value > max) return false;
+      const position = (value - min) / (max - min) * (props.steps as number);
+      return props.steps === undefined || Math.abs(position - Math.round(position)) <= 1e-9;
+    }
+    case "DateTimeInput": {
+      const type = datetimeType(props);
+      const low = fixedText(props.min, data);
+      const high = fixedText(props.max, data);
+      if ((props.min !== undefined && !validDate(low, type)) || (props.max !== undefined && !validDate(high, type))) return false;
+      if (value !== undefined && value !== "" && !validDate(value, type)) return false;
+      // Local time comparisons are independent of the device's time zone.
+      const timestamp = (text: string) => {
+        const local = displayedDate(text, type);
+        return Date.parse(type === "time" ? `2000-01-01T${local}Z` : type === "date" ? `${local}T00:00:00Z` : `${local}Z`);
+      };
+      const min = low === undefined ? -Infinity : timestamp(low);
+      const max = high === undefined ? Infinity : timestamp(high);
+      return min <= max && (typeof value !== "string" || value === "" || (timestamp(value) >= min && timestamp(value) <= max));
+    }
+  }
+}
+
 function fixedText(value: unknown, data: Record<string, unknown>) {
   const path = record(value)?.["@path"];
   const resolved = typeof path === "string" ? resolvePointer(path, data) : value;

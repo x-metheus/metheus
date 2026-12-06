@@ -1116,7 +1116,10 @@ pub(crate) async fn run_conversations(
                         ),
                         CardRejection::InvalidSelection(reason) => ApiError(
                             StatusCode::BAD_REQUEST,
-                            Problem::new("invalid_card_selection", reason),
+                            Problem {
+                                code: "invalid_card_selection",
+                                message: reason.into(),
+                            },
                         ),
                     }),
                     Err(error) => Err(store_error(error)),
@@ -1336,15 +1339,18 @@ fn event(name: &'static str, value: impl Serialize) -> Event {
         .expect("serialize reply event")
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Serialize)]
 struct Problem {
     code: &'static str,
-    message: &'static str,
+    message: std::borrow::Cow<'static, str>,
 }
 
 impl Problem {
     const fn new(code: &'static str, message: &'static str) -> Self {
-        Self { code, message }
+        Self {
+            code,
+            message: std::borrow::Cow::Borrowed(message),
+        }
     }
 }
 

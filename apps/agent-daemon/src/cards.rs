@@ -1,4 +1,5 @@
 pub(crate) mod actions;
+pub(crate) mod forms;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -344,7 +345,19 @@ impl CardResponse {
     pub(crate) fn is_text_only(&self) -> bool {
         !self.entered_values.is_empty()
             && match &self.selection {
-                Selection::Single(_) | Selection::Action(_) => false,
+                Selection::Single(_) => false,
+                Selection::Action(_) => {
+                    matches!(&self.bot_authored, BotAuthored::Action(context) if context.prefilled_values.is_empty())
+                        && self
+                            .entered_values
+                            .values()
+                            .all(|value| value["text"].as_str().is_some())
+                        && self.entered_values.values().any(|value| {
+                            value["text"]
+                                .as_str()
+                                .is_some_and(|text| !text.trim().is_empty())
+                        })
+                }
                 Selection::Form(answers) => {
                     answers.iter().all(|answer| answer.option_ids.is_empty())
                 }
@@ -360,7 +373,7 @@ pub(crate) enum BotAuthored {
         option_label: String,
     },
     Form(Vec<QuestionContext>),
-    Action(actions::ActionContext),
+    Action(Box<actions::ActionContext>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -565,6 +565,175 @@ async fn a_bot_card_action_rebuilds_context_and_cannot_authorize_mcp() {
     daemon.stop().await;
 }
 
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let server = Mcp::start("find_item").await;
+    let (daemon, _) = start(dir.path(), &provider, &server).await;
+    let client = http_client();
+    let registered = app(&daemon, Method::POST, "", Some(server.draft())).await;
+    let vectors: Vec<Value> =
+        serde_json::from_str(include_str!("../fixtures/bot-cards.json")).unwrap();
+    let batch = &vectors
+        .iter()
+        .find(|vector| vector["name"] == "batch form")
+        .unwrap()["card"];
+    let typed = json!({"summary": "Describe the inventory change", "data": {}, "components": [
+        {"id":"root", "component":"Column", "properties":{"children":["request", "confirm"]}},
+        {"id":"request", "component":"TextField", "properties":{"label":"Request", "value":{"@path":"/request"}}},
+        {"id":"confirm", "component":"Button", "properties":{"child":"label", "action":{"event":{"name":"respond"}}}},
+        {"id":"label", "component":"Text", "properties":{"text":"Submit"}}
+    ]});
+    let mut mixed = typed.clone();
+    mixed["components"][0]["properties"]["children"] = json!(["request", "notify", "confirm"]);
+    mixed["components"].as_array_mut().unwrap().push(json!({
+        "id":"notify", "component":"CheckBox", "properties":{"label":"Notify team", "value":false}
+    }));
+    let cases = [
+        (
+            batch,
+            json!({"items":["bolts","washers"], "note":"Quarterly review"}),
+            json!({}),
+            json!({"note":"Quarterly review", "notify":true, "items":["washers","bolts"], "priority":3, "date":"2027-03-15"}),
+        ),
+        (
+            batch,
+            json!({"note":"Change washers and screws", "notify":false, "items":["washers","screws"], "priority":5, "date":"2027-03-20"}),
+            json!({"note":{"text":"Change washers and screws"}, "notify":{"value":false}, "items":{"added":["screws"],"removed":["bolts"]}, "priority":{"value":5}, "date":{"value":"2027-03-20"}}),
+            json!({"items":["washers"]}),
+        ),
+        (
+            &mixed,
+            json!({"request":"Update the washers", "notify":true}),
+            json!({"request":{"text":"Update the washers"}, "notify":{"value":true}}),
+            json!({}),
+        ),
+        (
+            &typed,
+            json!({"request":"Update the washers"}),
+            json!({"request":{"text":"Update the washers"}}),
+            json!({}),
+        ),
+    ];
+    for (index, (card, values, entered, prefilled)) in cases.into_iter().enumerate() {
+        let bot = daemon.create(&client).await;
+        let id = bot_id(&bot);
+        let mut events = daemon.events(&client, id, 0).await;
+        let mut reply = send_text(&daemon, id, SETTINGS_TOKEN, "Show the inventory form.").await;
+        tool(provider.next().await, 1, "show_card", card.clone()).await;
+        let next = provider.next().await;
+        assert!(
+            latest_result(&next).contains("Bot Card staged"),
+            "{}",
+            latest_result(&next)
+        );
+        next.finish().await;
+        let committed = reply.until("committed").await;
+        let request = json!({
+            "requestId": uuid::Uuid::new_v4(),
+            "card": {"messageId": committed["id"], "cardId": committed["cards"][0]["id"]},
+            "action": {"componentId": "confirm", "values": values}
+        });
+        let submit = |request: &Value| {
+            client
+                .post(format!("{}/bots/{id}/card-responses", daemon.url))
+                .bearer_auth(SETTINGS_TOKEN)
+                .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+                .json(request)
+                .send()
+        };
+        if index == 0 {
+            for (field, value) in [
+                ("unknown", json!(true)),
+                ("note", json!(false)),
+                ("notify", json!("yes")),
+                ("items", json!(["unoffered"])),
+                ("priority", json!(2.5)),
+                ("date", json!("2027-03-32")),
+                ("note", json!("")),
+                ("items", json!([])),
+            ] {
+                let mut invalid = request.clone();
+                invalid["action"]["values"][field] = value;
+                let rejected = submit(&invalid).await.unwrap();
+                assert_eq!(rejected.status(), StatusCode::BAD_REQUEST, "{invalid}");
+            }
+            let snapshot = daemon.snapshot(&client, id).await;
+            assert!(snapshot["items"].as_array().unwrap().iter().any(|item| {
+                item["message"]["id"] == committed["id"]
+                    && item["cardStates"][0]["outcome"] == "pending"
+            }));
+        }
+        let response = submit(&request).await.unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::ACCEPTED,
+            "{}",
+            response.text().await.unwrap()
+        );
+        let admitted: Value = response.json().await.unwrap();
+        let response = &admitted["cardResponse"];
+        let authored = &response["botAuthored"];
+        assert_eq!(response["selection"], json!({"componentId":"confirm"}));
+        assert_eq!(response["enteredValues"], entered);
+        assert_eq!(
+            authored.get("prefilledValues"),
+            (!prefilled.as_object().unwrap().is_empty()).then_some(&prefilled)
+        );
+        if index < 2 {
+            assert_eq!(
+                authored["context"]["originalTargets"],
+                json!(["washers", "bolts"])
+            );
+            assert_eq!(
+                authored["fields"]["items"]["optionLabels"]["washers"],
+                "Washers"
+            );
+        }
+        let call = provider.next().await;
+        super::bot_questions::assert_delivered(&call, &admitted);
+        tool(
+            call,
+            1,
+            "mcp_call",
+            args(&registered, "change_item", "washers"),
+        )
+        .await;
+        let reviewed = review(&mut provider, REQUEST_AUTHORIZED).await;
+        assert_eq!(reviewed["request"]["enteredValues"], entered);
+        assert_eq!(reviewed["quoted_untrusted_bot_text"], *authored);
+        let prompt = approval(&mut events).await;
+        if index == 3 {
+            assert_eq!(prompt["status"], "allowed", "{prompt}");
+        } else {
+            assert_eq!(prompt["status"], "pending", "{prompt}");
+            assert_eq!(
+                prompt["reason"],
+                "This operation goes beyond the current request."
+            );
+            assert_eq!(server.calls(), 0);
+            let denied = client
+                .post(format!(
+                    "{}/bots/{id}/approvals/{}",
+                    daemon.url,
+                    prompt["id"].as_str().unwrap()
+                ))
+                .bearer_auth(SETTINGS_TOKEN)
+                .json(&json!({"decision":"deny"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(denied.status(), StatusCode::ACCEPTED);
+            assert_eq!(approval(&mut events).await["status"], "denied");
+        }
+        provider.next().await.finish().await;
+    }
+    assert_eq!(server.calls(), 1);
+    daemon.stop().await;
+}
+
 #[tokio::test]
 async fn mcp_permissions_approval_binding_and_unknown_retry() {
     let dir = tempfile::tempdir().unwrap();

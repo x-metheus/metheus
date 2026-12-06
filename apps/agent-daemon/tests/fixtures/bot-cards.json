@@ -130,6 +130,30 @@
     ] }
   },
   {
+    "name": "batch form",
+    "interactive": true,
+    "card": { "summary": "Review inventory changes", "data": { "form": { "note": "Quarterly review", "notify": true, "items": ["washers", "bolts"], "priority": 3, "date": "2027-03-15" } }, "components": [
+      { "id": "root", "component": "Column", "properties": { "children": ["note", "notify", "items", "priority", "date", "confirm"] } },
+      { "id": "note", "component": "TextField", "properties": { "label": "Note", "value": { "@path": "/form/note" }, "@checks": [{ "condition": { "@call": "required", "args": { "value": { "@path": "/form/note" } } }, "message": "Enter a note." }] } },
+      { "id": "notify", "component": "CheckBox", "properties": { "label": "Notify the team", "value": { "@path": "/form/notify" } } },
+      { "id": "items", "component": "ChoicePicker", "properties": { "label": "Inventory items", "variant": "multipleSelection", "filterable": true, "options": [{ "value": "washers", "label": "Washers" }, { "value": "bolts", "label": "Bolts" }, { "value": "screws", "label": "Screws" }], "value": { "@path": "/form/items" } } },
+      { "id": "priority", "component": "Slider", "properties": { "label": "Priority", "min": 1, "max": 5, "steps": 4, "value": { "@path": "/form/priority" } } },
+      { "id": "date", "component": "DateTimeInput", "properties": { "label": "Date", "enableDate": true, "min": "2027-03-01", "max": "2027-04-01", "value": { "@path": "/form/date" } } },
+      { "id": "confirm", "component": "Button", "properties": { "child": "label", "variant": "primary", "action": { "event": { "name": "confirmInventory", "context": { "originalTargets": { "@path": "/form/items" } } } }, "@checks": [{ "condition": { "@call": "length", "args": { "value": { "@path": "/form/items" }, "min": 1 } }, "message": "Choose an inventory item." }] } },
+      { "id": "label", "component": "Text", "properties": { "text": "Confirm all" } }
+    ] }
+  },
+  {
+    "name": "obscured field",
+    "error": "variant",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "TextField", "properties": { "label": "Password", "value": "", "variant": "obscured" } }] }
+  },
+  {
+    "name": "invalid choice default",
+    "error": "offered",
+    "card": { "summary": "Invalid", "data": { "selected": ["unoffered"] }, "components": [{ "id": "root", "component": "ChoicePicker", "properties": { "options": [{ "value": "offered", "label": "Offered" }], "value": { "@path": "/selected" } } }] }
+  },
+  {
     "name": "refused link scheme",
     "error": "Button 'root': openUrl requires an absolute HTTP or HTTPS URL",
     "card": { "summary": "Invalid", "data": {}, "components": [
