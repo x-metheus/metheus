@@ -695,7 +695,9 @@ test("an older Timeline page uses the oldest loaded position and promotes pendin
 
 test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation", async vector => {
   const browser = new Window();
-  const container = browser.document.createElement("div") as unknown as HTMLElement;
+  const element = browser.document.createElement("div");
+  browser.document.body.append(element);
+  const container = element as unknown as HTMLElement;
   const environment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
   const originalWindow = environment.window;
   const originalAct = environment.IS_REACT_ACT_ENVIRONMENT;
@@ -736,6 +738,27 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
       return;
     }
     expect(before).not.toBeNull();
+    if (vector.name === "comparison tabs") {
+      expect(before?.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("0");
+      expect(before?.querySelector("table")?.textContent).toBe("PlanSeatsTeam10");
+      expect(before?.querySelector("svg")).not.toBeNull();
+      const chart = [...before!.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(tab => tab.textContent === "Chart");
+      await act(async () => chart!.click());
+      expect(chart?.getAttribute("aria-selected")).toBe("true");
+      const image = before!.querySelector("img")!;
+      expect(image.getAttribute("src")).toBe("https://example.com/chart.png");
+      expect(image.getAttribute("alt")).toBe("Plan chart");
+      expect(image.getAttribute("referrerpolicy")).toBe("no-referrer");
+      await act(async () => image.dispatchEvent(new browser.Event("error") as unknown as Event));
+      expect(before?.querySelector('[role="status"]')?.textContent).toBe("Content unavailable");
+      expect(before?.querySelector("img")).toBeNull();
+      return;
+    }
+    if (vector.name === "refused image host") {
+      expect(before?.querySelector("img")).toBeNull();
+      expect(before?.textContent).toBe("Internal chart");
+      return;
+    }
     if (vector.name !== "display summary") return;
     expect(before?.querySelector("strong")?.textContent).toBe("Build results");
     expect(before?.textContent).toContain("Preview chart");

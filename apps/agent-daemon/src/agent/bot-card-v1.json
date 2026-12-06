@@ -75,6 +75,72 @@
         "weight": { "$ref": "#/$defs/Weight" }
       },
       "examples": [{ "label": "Checks", "value": 42 }]
+    },
+    "Table": {
+      "type": "object", "required": ["headers", "rows"], "additionalProperties": false,
+      "properties": {
+        "headers": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "rows": {
+          "type": "array", "description": "Plain text or numeric comparison cells, one per header in each row",
+          "items": { "type": "array", "items": { "type": ["string", "number"] } }
+        },
+        "weight": { "$ref": "#/$defs/Weight" }
+      },
+      "examples": [{ "headers": ["Plan", "Seats"], "rows": [["Basic", 3], ["Team", 10]] }]
+    },
+    "Tabs": {
+      "type": "object", "required": ["tabs"], "additionalProperties": false,
+      "properties": {
+        "tabs": {
+          "type": "array", "minItems": 1, "description": "Tabs in display order; each has a title and a child component ID",
+          "items": {
+            "type": "object", "required": ["title", "child"], "additionalProperties": false,
+            "properties": {
+              "title": { "$ref": "#/$defs/DynamicString" },
+              "child": { "$ref": "#/$defs/Child" }
+            }
+          }
+        },
+        "weight": { "$ref": "#/$defs/Weight" }
+      },
+      "examples": [{ "tabs": [{ "title": "Overview", "child": "overview" }, { "title": "Details", "child": "details" }] }]
+    },
+    "Icon": {
+      "description": "Icons are decorative and must be paired with a Text component that conveys their meaning.",
+      "type": "object", "required": ["name"], "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "An A2UI icon name, an SVG path on a 24 by 24 canvas, or a data binding",
+          "oneOf": [
+            { "type": "string", "enum": [
+              "accountCircle", "add", "arrowBack", "arrowForward", "attachFile", "calendarToday", "call", "camera",
+              "check", "close", "delete", "download", "edit", "event", "error", "fastForward", "favorite", "favoriteOff",
+              "folder", "help", "home", "info", "locationOn", "lock", "lockOpen", "mail", "menu", "moreVert", "moreHoriz",
+              "notificationsOff", "notifications", "pause", "payment", "person", "phone", "photo", "play", "print", "refresh",
+              "rewind", "search", "send", "settings", "share", "shoppingCart", "skipNext", "skipPrevious", "star", "starHalf",
+              "starOff", "stop", "upload", "visibility", "visibilityOff", "volumeDown", "volumeMute", "volumeOff", "volumeUp", "warning"
+            ] },
+            {
+              "type": "object", "required": ["svgPath"], "additionalProperties": false,
+              "properties": { "svgPath": { "$ref": "#/$defs/DynamicString" } }
+            },
+            { "$ref": "#/$defs/DataBinding" }
+          ]
+        },
+        "weight": { "$ref": "#/$defs/Weight" }
+      },
+      "examples": [{ "name": "check" }]
+    },
+    "Image": {
+      "type": "object", "required": ["url"], "additionalProperties": false,
+      "properties": {
+        "url": { "type": "string", "pattern": "^[Hh][Tt][Tt][Pp][Ss]://", "description": "A literal HTTPS URL. Bindings and function calls are unsupported." },
+        "description": { "$ref": "#/$defs/DynamicString", "description": "Accessibility text for the image" },
+        "fit": { "enum": ["contain", "cover", "fill", "none", "scaleDown"], "default": "fill" },
+        "variant": { "enum": ["icon", "avatar", "smallFeature", "mediumFeature", "largeFeature", "header"], "default": "mediumFeature" },
+        "weight": { "$ref": "#/$defs/Weight" }
+      },
+      "examples": [{ "url": "https://example.com/chart.png", "description": "Build results chart", "fit": "contain" }]
     }
   },
   "functions": {

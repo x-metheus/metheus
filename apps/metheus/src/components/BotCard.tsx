@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { A2uiSurface, createComponentImplementation } from "@a2ui/react";
 import { Catalog, ExpressionParser, MessageProcessor, isValidUax31Identifier } from "@a2ui/web_core";
 import { BASIC_FUNCTIONS } from "@a2ui/web_core/catalogs/basic/v1";
@@ -7,9 +7,14 @@ import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import definition from "../../../agent-daemon/src/agent/bot-card-v1.json";
 import type { DisplayBotCard } from "../lib/agentDaemon.ts";
+import { parseHttpsImageUrl } from "../lib/remoteImageUrl.ts";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
+import { BotCardIcon } from "./BotCardIcon.tsx";
+import { RemoteImageElement } from "./RemoteImageElement.tsx";
 
 const schema = Catalog.fromJson({ ...definition, functions: {} });
 
@@ -43,6 +48,29 @@ function layout(name: "Row" | "Column") {
   });
 }
 
+const imageVariants = {
+  icon: "[--image-width:--spacing(6)] [--image-height:--spacing(6)]",
+  avatar: "[--image-width:--spacing(10)] [--image-height:--spacing(10)] rounded-full",
+  smallFeature: "[--image-width:--spacing(36)] [--image-height:--spacing(24)]",
+  mediumFeature: "[--image-width:--spacing(56)] [--image-height:--spacing(36)]",
+  largeFeature: "[--image-width:--spacing(96)] [--image-height:--spacing(56)]",
+  header: "[--image-width:100%] [--image-height:--spacing(48)]",
+};
+const imageFits = {
+  contain: "object-contain", cover: "object-cover", fill: "object-fill", none: "object-none", scaleDown: "object-scale-down",
+};
+
+function BotCardImage({ src, alt, className }: { src: string; alt: string; className: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return <span role="status" className="text-sm text-muted-foreground">Content unavailable</span>;
+  return <RemoteImageElement src={src} alt={alt} className={className} loading="lazy"
+    onError={() => setFailed(true)}
+    fallback={<span className="text-sm text-muted-foreground">{alt || "Content unavailable"}</span>} />;
+}
+
+type ComparisonTable = { headers: string[]; rows: (string | number)[][] };
+type CardTab = { title: unknown; child: string };
+
 const catalog = schema.withEntries([
   createComponentImplementation(component("Text"), ({ props }) => <div className={
     props.variant === "caption" ? "text-xs text-muted-foreground" : undefined
@@ -61,6 +89,47 @@ const catalog = schema.withEntries([
     <dt className="text-xs text-muted-foreground">{typeof props.label === "string" ? props.label : ""}</dt>
     <dd className="text-lg font-semibold tabular-nums">{["string", "number"].includes(typeof props.value) ? props.value : ""}</dd>
   </dl>),
+  createComponentImplementation(component("Table"), ({ props }) => {
+    const { headers, rows } = props as ComparisonTable;
+    return <Table>
+      <TableHeader><TableRow>
+        {headers.map((header, index) => <TableHead key={index} scope="col">{header}</TableHead>)}
+      </TableRow></TableHeader>
+      <TableBody>
+        {rows.map((row, index) => <TableRow key={index}>
+          {row.map((cell, column) => <TableCell key={column}>{cell}</TableCell>)}
+        </TableRow>)}
+      </TableBody>
+    </Table>;
+  }),
+  createComponentImplementation(component("Tabs"), ({ props, buildChild }) => {
+    const tabs = props.tabs as CardTab[];
+    return <Tabs defaultValue={0} className="min-w-0">
+      <TabsList className="max-w-full justify-start overflow-x-auto">
+        {tabs.map(({ title }, index) => <TabsTrigger key={index} value={index}>
+          {typeof title === "string" || typeof title === "number" ? title : `Tab ${index + 1}`}
+        </TabsTrigger>)}
+      </TabsList>
+      {tabs.map(({ child }, index) => <TabsContent key={index} value={index} className="min-w-0">
+        {buildChild(child)}
+      </TabsContent>)}
+    </Tabs>;
+  }),
+  createComponentImplementation(component("Icon"), ({ props }) => <BotCardIcon name={props.name} />),
+  createComponentImplementation(component("Image"), ({ props, context }) => {
+    const { url, fit } = context.componentModel.properties as { url: unknown; fit?: keyof typeof imageFits };
+    if (typeof url !== "string") return null;
+    const { description, variant = "mediumFeature" } = props as {
+      description?: unknown;
+      variant?: keyof typeof imageVariants;
+    };
+    // For the A2UI default fill, cap both intrinsic dimensions to preserve the image ratio.
+    const size = fit === undefined
+      ? "h-auto w-auto max-h-(--image-height) max-w-[min(100%,var(--image-width))]"
+      : "h-(--image-height) w-(--image-width) max-w-full";
+    return <BotCardImage key={url} src={url} alt={typeof description === "string" ? description : ""}
+      className={cn("rounded-lg", imageVariants[variant], size, imageFits[fit ?? "fill"])} />;
+  }),
 ], BASIC_FUNCTIONS.filter(fn => Object.hasOwn(definition.functions, fn.name)));
 
 const pointer = /^(?:\/(?:[^~/]|~[01])*)*$/;
@@ -133,7 +202,11 @@ function cardSurface(card: DisplayBotCard) {
     if (!isValidUax31Identifier(id) || graph.has(id) || !validDirectives(props, dataModel)
       || !schema.components.get(component)?.schema.safeParse(props).success) return;
     if ((component === "Row" || component === "Column") && !Array.isArray(props.children)) return;
-    graph.set(id, props.children ?? (props.child === undefined ? [] : [props.child]));
+    if (component === "Image" && !parseHttpsImageUrl(props.url)) return;
+    if (component === "Table" && (props as ComparisonTable).rows.some(row => row.length !== props.headers.length)) return;
+    const children = component === "Tabs" ? (props.tabs as CardTab[]).map(tab => tab.child)
+      : props.children ?? (props.child === undefined ? [] : [props.child]);
+    graph.set(id, children);
   }
   if (!graph.has("root")) return;
   // This catalog checks v1.0 directives explicitly. The processor's legacy path scan

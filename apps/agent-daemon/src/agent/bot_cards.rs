@@ -91,7 +91,7 @@ pub(super) fn register(app: &mut App) {
         .extend([SHOW_CARD, CARD_COMPONENTS]);
     app.add_open_tool(
         SHOW_CARD,
-        "Stage a display-only Bot Card for this reply. Use card_components for property schemas and examples. Every component has id, component, and properties. The root id is 'root'. A card can be the entire reply.",
+        "Stage a display-only Bot Card. Use card_components for schemas and examples. The root id is 'root'. Pair every decorative Icon with Text that conveys its meaning. A card can be the entire reply.",
         // Card staging is serialized on the Turn and needs no host write lock.
         ToolOptions { footprint: Some(Touches::Independent) },
         show_card,
@@ -251,6 +251,7 @@ impl ShowCard {
             let mut properties = Value::Object(input.properties.clone());
             let validate = || {
                 check_schema(schema, &properties)?;
+                input.check_properties()?;
                 check_directives(&properties, &self.data, 0)
             };
             if let Err(error) = validate() {
@@ -310,6 +311,58 @@ impl ShowCard {
             return Err("A Bot Card may be at most 64 KiB when serialized.".into());
         }
         Ok((card, size))
+    }
+}
+
+impl ComponentInput {
+    fn check_properties(&self) -> Result<(), String> {
+        match self.component.as_str() {
+            "Image" => {
+                let url = self.properties["url"]
+                    .as_str()
+                    .expect("validated Image URL");
+                let https = url
+                    .split_once("://")
+                    .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("https"));
+                if !https || url::Url::parse(url).is_err() {
+                    return Err("'url' must be a literal HTTPS URL.".into());
+                }
+            }
+            "Table" => {
+                let headers = self.properties["headers"]
+                    .as_array()
+                    .expect("validated Table headers");
+                let rows = self.properties["rows"]
+                    .as_array()
+                    .expect("validated Table rows");
+                if rows
+                    .iter()
+                    .any(|row| row.as_array().expect("validated Table row").len() != headers.len())
+                {
+                    return Err("Each Table row must have one cell per header.".into());
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn children(&self) -> impl Iterator<Item = &str> {
+        self.properties
+            .get("children")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .chain(self.properties.get("child"))
+            .chain(
+                self.properties
+                    .get("tabs")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|tab| &tab["child"]),
+            )
+            .filter_map(Value::as_str)
     }
 }
 
@@ -537,15 +590,7 @@ fn visit<'a>(
         height: 1,
         instances: 1,
     };
-    let children = component
-        .properties
-        .get("children")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .chain(component.properties.get("child"))
-        .filter_map(Value::as_str);
-    for child in children {
+    for child in component.children() {
         let child = visit(child, depth + 1, graph, active, visited)?;
         subtree.height = subtree.height.max(child.height + 1);
         subtree.instances += child.instances;

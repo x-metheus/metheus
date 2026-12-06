@@ -16,14 +16,68 @@
     }
   },
   {
+    "name": "comparison tabs",
+    "card": {
+      "summary": "Plan comparison",
+      "data": { "planCount": 0 },
+      "components": [
+        { "id": "root", "component": "Tabs", "properties": { "tabs": [{ "title": { "@path": "/planCount" }, "child": "overview" }, { "title": "Chart", "child": "chart" }] } },
+        { "id": "overview", "component": "Column", "properties": { "children": ["status", "statusLabel", "comparison"] } },
+        { "id": "status", "component": "Icon", "properties": { "name": "check" } },
+        { "id": "statusLabel", "component": "Text", "properties": { "text": "Plans verified" } },
+        { "id": "comparison", "component": "Table", "properties": { "headers": ["Plan", "Seats"], "rows": [["Team", 10]] } },
+        { "id": "chart", "component": "Image", "properties": { "url": "https://example.com/chart.png", "description": "Plan chart" } }
+      ]
+    }
+  },
+  {
+    "name": "refused image host",
+    "card": { "summary": "Unavailable chart", "data": {}, "components": [{ "id": "root", "component": "Image", "properties": { "url": "https://127.0.0.1/chart.png", "description": "Internal chart" } }] }
+  },
+  {
+    "name": "bound image URL",
+    "error": "url",
+    "card": { "summary": "Invalid", "data": { "imageUrl": "https://example.com/chart.png" }, "components": [{ "id": "root", "component": "Image", "properties": { "url": { "@path": "/imageUrl" } } }] }
+  },
+  {
+    "name": "computed image URL",
+    "error": "url",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Image", "properties": { "url": { "@call": "formatString", "args": { "value": "https://example.com/chart.png" } } } }] }
+  },
+  {
+    "name": "non-HTTPS image URL",
+    "error": "literal HTTPS URL",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Image", "properties": { "url": "http://example.com/chart.png" } }] }
+  },
+  {
+    "name": "malformed HTTPS image URL",
+    "error": "literal HTTPS URL",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Image", "properties": { "url": "https://" } }] }
+  },
+  {
+    "name": "uneven table row",
+    "error": "one cell per header",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Table", "properties": { "headers": ["Plan", "Seats"], "rows": [["Team"]] } }] }
+  },
+  {
+    "name": "unknown icon name",
+    "error": "name",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Icon", "properties": { "name": "unknown" } }] }
+  },
+  {
     "name": "missing root",
     "error": "root",
     "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "other", "component": "Divider", "properties": {} }] }
   },
   {
-    "name": "cycle",
+    "name": "children cycle",
     "error": "cycle",
     "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Card", "properties": { "child": "other" } }, { "id": "other", "component": "Row", "properties": { "children": ["root"] } }] }
+  },
+  {
+    "name": "Tabs cycle",
+    "error": "cycle",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Card", "properties": { "child": "other" } }, { "id": "other", "component": "Tabs", "properties": { "tabs": [{ "title": "Loop", "child": "root" }] } }] }
   },
   {
     "name": "dangling child",
