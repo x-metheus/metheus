@@ -15,13 +15,13 @@ pub(crate) struct Submission {
     card: CardLink,
     selection: Option<SingleSelection>,
     answers: Option<Vec<QuestionAnswer>>,
-    action: Option<actions::ActionSelection>,
+    action: Option<actions::ActionSubmission>,
 }
 
 pub(crate) enum Rejection {
     NotFound,
     Closed,
-    InvalidSelection(&'static str),
+    InvalidSelection(String),
 }
 
 pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
@@ -137,16 +137,16 @@ pub(super) fn resolve(
         submitted.answers,
         submitted.action,
     ) {
-        (CardPart::Question { form, .. }, Some(selection), None, None) => {
-            form.respond_to_single(submitted.card, selection)
-        }
+        (CardPart::Question { form, .. }, Some(selection), None, None) => form
+            .respond_to_single(submitted.card, selection)
+            .map_err(str::to_owned),
         (CardPart::Question { form, .. }, None, Some(answers), None) => {
-            form.respond(submitted.card, answers)
+            form.respond(submitted.card, answers).map_err(str::to_owned)
         }
         (CardPart::BotCard { messages, .. }, None, None, Some(action)) => {
             actions::respond(submitted.card, action, &messages)
         }
-        _ => Err("Provide the response offered by the card."),
+        _ => Err("Provide the response offered by the card.".into()),
     };
     Ok(response.map_err(Rejection::InvalidSelection))
 }

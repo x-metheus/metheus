@@ -26,6 +26,7 @@ cap-fs-ext = "4"
 cap-std = "4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 chrono-tz = "0.10"
+regex = "1"
 ego-tree = "0.11"
 encoding_rs = "0.8"
 fastembed = { version = "=4.9.1", default-features = false, optional = true }

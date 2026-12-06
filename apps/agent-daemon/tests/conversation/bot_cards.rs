@@ -25,15 +25,26 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
     let component = &tool("show_card").unwrap()["function"]["parameters"]["properties"]["components"]
         ["items"]["properties"];
     let names = component["component"]["enum"].as_array().unwrap();
-    assert_eq!(names.len(), 12);
-    for name in ["Table", "Tabs", "Icon", "Image", "Button"] {
+    assert_eq!(names.len(), 17);
+    for name in [
+        "Table",
+        "Tabs",
+        "Icon",
+        "Image",
+        "Button",
+        "TextField",
+        "CheckBox",
+        "ChoicePicker",
+        "Slider",
+        "DateTimeInput",
+    ] {
         assert!(names.contains(&json!(name)));
     }
     assert_eq!(component["properties"]["type"], "object");
     call.tools(&[(
         "reference",
         "card_components",
-        json!({"components": ["Divider", "Icon"]}),
+        json!({"components": ["Divider", "Icon", "TextField"]}),
     )])
     .await;
     let call = provider.next().await;
@@ -43,6 +54,8 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
         "vertical",
         "example",
         "paired with a Text component",
+        "writable data binding",
+        "@checks",
     ] {
         assert!(reference.contains(expected), "{reference}");
     }
@@ -180,10 +193,13 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
     let mut later = ReplyStream::new(daemon.send(&client, id, "Thanks.").await);
     super::chat_reply(provider.next().await, &mut later, "You're welcome.").await;
     let snapshot = daemon.read(&client, id).await;
-    assert_eq!(
-        snapshot["messages"][1],
-        super::committed_message(&committed)
-    );
+    let historical = snapshot["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["id"] == committed["id"])
+        .unwrap();
+    assert_eq!(*historical, super::committed_message(&committed));
     let mut bot_events = daemon.events(&client, id, 0).await;
     while let Some((event, body)) = bot_events.next().await {
         if event == "committed" {

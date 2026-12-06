@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useId, useMemo, useState } from "react";
 import { A2uiSurface, createComponentImplementation } from "@a2ui/react";
 import { Catalog, ExpressionParser, MessageProcessor, isValidUax31Identifier } from "@a2ui/web_core";
 import { BASIC_FUNCTIONS } from "@a2ui/web_core/catalogs/basic/v1";
@@ -7,16 +7,18 @@ import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { FieldError } from "@/components/ui/field";
 import { Separator } from "@/components/ui/separator";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import definition from "../../../agent-daemon/src/agent/bot-card-v1.json";
-import type { BotCardPart } from "../lib/agentDaemon.ts";
-import { record, resolveButton, resolvePointer, type BotCardButton } from "../lib/botCardActions.ts";
+import type { BotCardPart, BotCardValue } from "../lib/agentDaemon.ts";
+import { initialFieldValue, isFormField, record, resolveButton, resolvePointer, validFormComponent, type BotCardButton, type BotCardFieldKind } from "../lib/botCardActions.ts";
 import type { CardControls, ConversationCard } from "../lib/conversationSession.ts";
 import { parseHttpsImageUrl } from "../lib/remoteImageUrl.ts";
 import { getShell } from "../lib/shell.ts";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
+import { BotCardField, BotCardForm } from "./BotCardForm.tsx";
 import { BotCardIcon } from "./BotCardIcon.tsx";
 import { answerNotice } from "./BotQuestionCard.tsx";
 import { RemoteImageElement } from "./RemoteImageElement.tsx";
@@ -77,12 +79,13 @@ type ComparisonTable = { headers: string[]; rows: (string | number)[][] };
 type CardTab = { title: unknown; child: string };
 
 type BotCardProps = ConversationCard<BotCardPart> & CardControls;
-const CardActions = createContext<(BotCardProps & { buttons: Map<string, BotCardButton> }) | null>(null);
+const CardActions = createContext<(BotCardProps & { buttons: Map<string, BotCardButton>; noticeId: string | undefined }) | null>(null);
 const buttonVariants = { default: "outline", primary: "default", borderless: "link" } as const;
 const buttonLayout = "h-auto min-h-7 whitespace-normal wrap-anywhere";
 
 function CardButton({ id, variant }: { id: string; variant: keyof typeof buttonVariants }) {
   const controls = useContext(CardActions);
+  const form = useContext(BotCardForm);
   const [linkError, setLinkError] = useState(false);
   const button = controls?.buttons.get(id);
   if (!controls || !button) return null;
@@ -99,13 +102,34 @@ function CardButton({ id, variant }: { id: string; variant: keyof typeof buttonV
   </>;
 
   const { card, messageId, outcome, attempt, disabled, respond } = controls;
-  const retry = attempt?.card.cardId === card.id && attempt.card.messageId === messageId && attempt.action?.componentId === id;
+  const retry = attempt?.card.cardId === card.id && attempt.card.messageId === messageId && attempt.action?.componentId === id
+    ? attempt.action : undefined;
+  const pending = outcome === "pending";
   return <Button type="button" size="sm" variant={buttonVariants[variant]}
-    className={buttonLayout} disabled={disabled || outcome !== "pending" || (Boolean(attempt) && !retry)}
-    aria-describedby={outcome === "pending" ? `card-${card.id}-notice` : undefined}
-    onClick={() => respond({ card: { messageId, cardId: card.id }, action: { componentId: id } })}>
+    className={buttonLayout} disabled={disabled || !pending || (Boolean(attempt) && !retry)}
+    aria-describedby={controls.noticeId}
+    onClick={() => respond({ card: { messageId, cardId: card.id }, action: retry ?? {
+      componentId: id,
+      ...(form?.values.size ? { values: Object.fromEntries(form.values) } : {}),
+    } })}>
     {retry && !disabled ? `Retry ${button.label}` : button.label}
   </Button>;
+}
+
+function field(kind: BotCardFieldKind) {
+  return createComponentImplementation(component(kind), ({ props, context }) =>
+    <ValidatedField id={context.componentModel.id} kind={kind} props={props} properties={context.componentModel.properties} />);
+}
+
+function ValidatedField({ id, kind, props, properties }: Omit<Parameters<typeof BotCardField>[0], "errorId">) {
+  const form = useContext(BotCardForm);
+  const errorId = useId();
+  const errors = !form?.disabled && Array.isArray(props.validationErrors) ? props.validationErrors as string[] : [];
+  const invalid = errors.length > 0;
+  return <div data-invalid={invalid || undefined} className="flex flex-col gap-1">
+    <BotCardField id={id} kind={kind} props={props} properties={properties} errorId={invalid ? errorId : undefined} />
+    {invalid && <FieldError id={errorId} errors={errors.map(message => ({ message }))} />}
+  </div>;
 }
 
 const catalog = schema.withEntries([
@@ -118,6 +142,11 @@ const catalog = schema.withEntries([
     <Card size="sm"><CardContent>{buildChild(props.child)}</CardContent></Card>),
   createComponentImplementation(component("Button"), ({ props, context }) =>
     <CardButton id={context.componentModel.id} variant={props.variant ?? "default"} />),
+  field("TextField"),
+  field("CheckBox"),
+  field("ChoicePicker"),
+  field("Slider"),
+  field("DateTimeInput"),
   createComponentImplementation(component("Divider"), ({ props }) => {
     const vertical = props.axis === "vertical";
     return <Separator className={vertical ? "min-h-5" : undefined} orientation={vertical ? "vertical" : "horizontal"} />;
@@ -235,17 +264,29 @@ function cardSurface(card: BotCardPart) {
   const graph = new Map<string, string[]>();
   const byId = new Map(components.map(entry => [entry.id, entry]));
   const buttons = new Map<string, BotCardButton>();
+  const formPaths = new Set<string>();
+  const fields = new Map<string, { path: string; kind: BotCardFieldKind; fallback?: BotCardValue }>();
   for (const { id, component, ...props } of components) {
     if (!isValidUax31Identifier(id) || graph.has(id)
-      || !schema.components.get(component)?.schema.safeParse(props).success) return;
+      || !schema.components.get(component)?.schema.safeParse(props).success
+      || !validFormComponent(component, props, dataModel, formPaths)) return;
+    const { "@checks": checks, ...properties } = props;
+    if (!validDirectives(checks, dataModel)) return;
+    const path = record(props.value)?.["@path"];
+    if (isFormField(component) && typeof path === "string") {
+      const fallback = initialFieldValue(props, dataModel) !== undefined ? undefined
+        : component === "CheckBox" ? false
+        : component === "Slider" ? (props.min as number | undefined) ?? 0 : undefined;
+      fields.set(id, { path, kind: component, ...(fallback !== undefined ? { fallback } : {}) });
+    }
     if (component === "Button") {
-      const { action, ...rest } = props;
+      const { action, ...rest } = properties;
       const call = record(record(action)?.functionCall);
       if (!validDirectives(rest, dataModel) || !validDirectives(call ? call.args : action, dataModel)) return;
       const button = resolveButton({ component, action }, byId.get(props.child), dataModel);
       if (!button) return;
       buttons.set(id, button);
-    } else if (!validDirectives(props, dataModel)) return;
+    } else if (!validDirectives(properties, dataModel)) return;
     if ((component === "Row" || component === "Column") && !Array.isArray(props.children)) return;
     if (component === "Image" && !parseHttpsImageUrl(props.url)) return;
     if (component === "Table" && (props as ComparisonTable).rows.some(row => row.length !== props.headers.length)) return;
@@ -253,7 +294,8 @@ function cardSurface(card: BotCardPart) {
       : props.children ?? (props.child === undefined ? [] : [props.child]);
     graph.set(id, children);
   }
-  if (!graph.has("root")) return;
+  const interactive = Array.from(buttons.values()).some(button => button.kind === "response");
+  if (!graph.has("root") || (!interactive && components.some(({ component }) => isFormField(component)))) return;
   // This catalog checks v1.0 directives explicitly. The processor's legacy path scan
   // also treats ordinary fields named path as bindings, including inside literal arguments.
   const processor = new MessageProcessor([catalog]);
@@ -278,12 +320,28 @@ function cardSurface(card: BotCardPart) {
   }
   const root = size("root");
   if (root.height > 50 || root.instances > 2_000) return;
-  return { surface, buttons };
+  return { surface, buttons, data: dataModel, fields, interactive };
 }
 
 export function BotCard(props: BotCardProps) {
   const { card, outcome } = props;
   const model = useMemo(() => cardSurface(card), [card]);
+  const descriptionId = useId();
+  const [values, setValues] = useState<ReadonlyMap<string, BotCardValue>>(() => new Map());
+  useEffect(() => {
+    if (!model || model.fields.size === 0) return;
+    const filled = structuredClone(model.data);
+    for (const [id, { path, kind, fallback }] of model.fields) {
+      const edit = outcome === "pending" ? values.get(id) : undefined;
+      const value = kind === "TextField" && typeof edit === "string" ? edit.trim() : edit ?? fallback;
+      if (value === undefined) continue;
+      const split = path.lastIndexOf("/");
+      const parent = resolvePointer(path.slice(0, split), filled) as object;
+      const key = path.slice(split + 1).replaceAll("~1", "/").replaceAll("~0", "~");
+      Reflect.set(parent, key, value);
+    }
+    model.surface.dataModel.set("", filled);
+  }, [model, outcome, values]);
   const answer = typeof outcome === "object" && "actionName" in outcome.botAuthored ? outcome.botAuthored : undefined;
   if (answer) return <Card size="sm" role="group" aria-label="Answered Bot Card" className="w-fit max-w-full">
     <CardHeader><CardTitle className="wrap-anywhere">{card.summary}</CardTitle></CardHeader>
@@ -291,12 +349,18 @@ export function BotCard(props: BotCardProps) {
   </Card>;
   if (!model) return null;
   const skipped = outcome === "skipped";
+  const noticeId = outcome === "pending" && model.interactive ? descriptionId : undefined;
   return <section aria-label={card.summary} data-skipped={skipped ? "" : undefined}
     className="flex w-full max-w-full min-w-0 flex-col gap-2 data-[skipped]:opacity-60">
     {skipped && <Badge variant="secondary">Skipped</Badge>}
-    <CardActions.Provider value={{ ...props, buttons: model.buttons }}>
-      <A2uiSurface surface={model.surface} />
+    <CardActions.Provider value={{ ...props, buttons: model.buttons, noticeId }}>
+      <BotCardForm.Provider value={{ data: model.data, values: skipped ? new Map() : values,
+        disabled: props.disabled || Boolean(props.attempt) || outcome !== "pending",
+        setValue: (id, value) => setValues(previous => new Map(previous).set(id, value)),
+      }}>
+        <A2uiSurface surface={model.surface} />
+      </BotCardForm.Provider>
     </CardActions.Provider>
-    {outcome === "pending" && <CardDescription id={`card-${card.id}-notice`}>{answerNotice}</CardDescription>}
+    {noticeId && <CardDescription id={noticeId}>{answerNotice}</CardDescription>}
   </section>;
 }

@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::conversation::{BotAgent, ConversationTools};
 use super::staged_reply::StagedReply;
-use crate::cards::{CardPart, actions};
+use crate::cards::{CardPart, actions, forms};
 
 pub(super) const SHOW_CARD: &str = "show_card";
 pub(super) const CARD_COMPONENTS: &str = "card_components";
@@ -88,7 +88,7 @@ pub(super) fn register(app: &mut App) {
         .extend([SHOW_CARD, CARD_COMPONENTS]);
     app.add_open_tool(
         SHOW_CARD,
-        "Stage a Bot Card rooted at 'root'. Use card_components for schemas and examples. Pair decorative Icons with Text. A card can be the entire reply.",
+        "Stage a Bot Card rooted at 'root'. See card_components for schemas and examples. Pair Icons with Text.",
         // Card staging is serialized on the Turn and needs no host write lock.
         ToolOptions { footprint: Some(Touches::Independent) },
         show_card,
@@ -272,6 +272,9 @@ impl ShowCard {
         }
 
         let data = Value::Object(self.data.clone());
+        forms::validate_card(&components, &data).map_err(|error| {
+            format!("{error} Use card_components for form property references.")
+        })?;
         for button in components
             .iter()
             .filter(|value| value["component"] == "Button")
@@ -372,11 +375,14 @@ fn unknown_component(name: &str) -> String {
 
 fn check_schema(schema: &Value, value: &Value) -> Result<(), String> {
     // Rig's tool validator treats null in optional fields as absent; the renderer does not.
+    let properties = schema
+        .get("properties")
+        .unwrap_or(&schema["allOf"][0]["properties"]);
     if let Some((key, _)) = value.as_object().and_then(|fields| {
         fields.iter().find(|(key, value)| {
             value.is_null()
-                && schema["properties"][key.as_str()].is_object()
-                && schema["properties"][key.as_str()] != json!({})
+                && properties[key.as_str()].is_object()
+                && properties[key.as_str()] != json!({})
         })
     }) {
         return Err(format!("'{key}' cannot be null."));
