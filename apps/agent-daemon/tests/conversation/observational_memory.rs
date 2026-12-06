@@ -87,17 +87,19 @@ async fn dense_tool_result_is_refused_without_replaying_a_completed_write() {
     use super::host_tools::{latest_result, start_for_model, tool};
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let (daemon, workspace) = start_for_model(directory.path(), &provider, UNLISTED_MODEL).await;
-    std::fs::write(workspace.join("dense.txt"), "🫠".repeat(4_000)).unwrap();
+    // The 32K catalog window fits the tool definitions, while the dense read exceeds its input budget.
+    let (daemon, workspace) = start_for_model(directory.path(), &provider, "gpt-4-32k").await;
+    // Keep each line below the read tool's per-line truncation limit.
+    let dense_line = format!("{}\n", "🫠".repeat(500));
+    std::fs::write(workspace.join("dense.txt"), dense_line.repeat(16)).unwrap();
     let client = http_client();
     let bot = daemon.create(&client).await;
     let bot = bot_id(&bot);
-    // Leave room for the write and tool calls, but less than the dense read needs.
-    let input = format!(
-        "Write note.txt, then read dense.txt. {}",
-        "active context ".repeat(6_400)
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, bot, "Write note.txt, then read dense.txt.")
+            .await,
     );
-    let mut stream = ReplyStream::new(daemon.send(&client, bot, input.trim_end()).await);
     tool(
         provider.next().await,
         1,

@@ -47,7 +47,7 @@ Include the observed version when each version is a distinct finding. Follow any
 Keep wording and check timestamps out of the key. The Daemon filters previously reported keys before publishing.
 Use ask_question if you need user input."#,
     "A reply with a Bot Question or Bot Card publishes even without new findings. Its text may be empty or contain JSON findings.\n\
-     Images from attach_images publish with new findings or a card.",
+     Images from attach_images publish with new findings, a Bot Question, or a Bot Card.",
 ];
 
 #[derive(Resource)]

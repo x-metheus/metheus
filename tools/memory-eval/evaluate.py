@@ -569,7 +569,8 @@ def run_workload(cfg, workload, scenario, sample):
                         expected_results = expected_ids[:-1] if expected_error else expected_ids
                         if expected_error and expected_ids[-1] in checked:
                             issues.append(f"Turn {marker}: provider received the oversized tool result")
-                        elif checked != dict.fromkeys(expected_results, True):
+                            del checked[expected_ids[-1]]
+                        if checked != dict.fromkeys(expected_results, True):
                             issues.append(f"Turn {marker}: one or more fixture tool results were missing or incorrect")
                     for call in calls:
                         input_tokens = (call["usage"] or {}).get("prompt_tokens")
