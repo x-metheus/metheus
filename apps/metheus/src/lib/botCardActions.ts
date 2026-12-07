@@ -56,6 +56,14 @@ export function displayedDate(value: string, type: ReturnType<typeof datetimeTyp
   return type === "datetime-local" ? value.replace(/(?:Z|[+-]\d\d:\d\d)$/i, "") : value;
 }
 
+export function wallClockTimestamp(value: string, type: ReturnType<typeof datetimeType>): number {
+  const local = displayedDate(value, type);
+  // Anchor wall-clock values to UTC so ordering and formatting preserve their written time.
+  if (type === "time") return Date.parse(`2000-01-01T${local}Z`);
+  if (type === "date") return Date.parse(`${local}T00:00:00Z`);
+  return Date.parse(`${local}Z`);
+}
+
 function validDate(value: unknown, type: ReturnType<typeof datetimeType>) {
   if (typeof value !== "string") return false;
   const local = displayedDate(value, type);
@@ -181,14 +189,12 @@ function validFieldValue(component: BotCardFieldKind, props: Record<string, unkn
       const high = fixedText(props.max, resolve);
       if ((props.min !== undefined && !validDate(low, type)) || (props.max !== undefined && !validDate(high, type))) return false;
       if (value !== undefined && value !== "" && !validDate(value, type)) return false;
-      // Local time comparisons are independent of the device's time zone.
-      const timestamp = (text: string) => {
-        const local = displayedDate(text, type);
-        return Date.parse(type === "time" ? `2000-01-01T${local}Z` : type === "date" ? `${local}T00:00:00Z` : `${local}Z`);
-      };
-      const min = low === undefined ? -Infinity : timestamp(low);
-      const max = high === undefined ? Infinity : timestamp(high);
-      return min <= max && (typeof value !== "string" || value === "" || (timestamp(value) >= min && timestamp(value) <= max));
+      const min = low === undefined ? -Infinity : wallClockTimestamp(low, type);
+      const max = high === undefined ? Infinity : wallClockTimestamp(high, type);
+      if (!(min <= max)) return false;
+      if (typeof value !== "string" || value === "") return true;
+      const timestamp = wallClockTimestamp(value, type);
+      return timestamp >= min && timestamp <= max;
     }
   }
 }

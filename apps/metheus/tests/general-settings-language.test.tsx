@@ -108,8 +108,9 @@ test("Conversation translates attachment, activity, and card controls while pres
     const card: BotCardPart = { kind: "bot_card", id: "date_card", summary: "Schedule proofing", catalogVersion: 1, messages: [
       { version: "1.0", createSurface: { surfaceId: "date_card", catalogId: "https://metheus.app/bot-card/v1" } },
       { version: "1.0", updateComponents: { surfaceId: "date_card", components: [
-        { id: "root", component: "Column", children: ["when", "confirm", "label"] },
+        { id: "root", component: "Column", children: ["when", "deadline", "confirm", "label"] },
         { id: "when", component: "DateTimeInput", enableDate: true, value: "2027-03-15" },
+        { id: "deadline", component: "DateTimeInput", label: "Deadline", enableDate: true, enableTime: true, value: "2027-03-15T09:30:00+08:00" },
         { id: "confirm", component: "Button", child: "label", action: { event: { name: "confirm" } } },
         { id: "label", component: "Text", text: "Confirm proofing" },
       ] } },
@@ -131,6 +132,7 @@ test("Conversation translates attachment, activity, and card controls while pres
       onMissing={() => {}} onScheduledTasksChanged={() => {}} />);
     const { document } = browser;
     expect(document.querySelector('button[aria-label="View draft.txt"]')).not.toBeNull();
+    expect(document.querySelector('time[datetime="2027-03-15"]')?.textContent).toBe("March 15, 2027");
 
     await chooseLanguage(browser, "日本語");
     expect(document.querySelector('button[aria-label="draft.txt を表示"]') !== null).toBe(true);
@@ -140,8 +142,10 @@ test("Conversation translates attachment, activity, and card controls while pres
     expect(document.querySelector('[aria-label="Schedule proofing"] button')?.textContent).toBe("Confirm proofing");
     const date = document.querySelector('input[type="date"]');
     expect(date?.getAttribute("lang")).toBe("ja");
-    expect(date?.getAttribute("title")).toBe("2027年3月15日");
+    expect(document.querySelector('time[datetime="2027-03-15"]')?.textContent).toBe("2027年3月15日");
     expect(date?.getAttribute("value")).toBe("2027-03-15");
+    expect(document.querySelector('time[datetime="2027-03-15T09:30:00"]')?.textContent).toBe("2027年3月15日 9:30");
+    expect(document.body.textContent).toContain("Deadline");
   });
 });
 

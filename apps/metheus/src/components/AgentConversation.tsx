@@ -210,7 +210,7 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
       {session.error && <Alert variant="destructive" role="alert"><CircleAlertIcon /><AlertDescription>{session.error}</AlertDescription></Alert>}
       <InputGroup className="overflow-hidden">
         {attachments.length > 0 && <InputGroupAddon align="block-start" className="min-w-0">
-          <AttachmentGroup className="w-full" aria-label={translate(locale, "conversation.draftAttachments")}>
+          <AttachmentGroup role="group" className="w-full" aria-label={translate(locale, "conversation.draftAttachments")}>
             {attachments.map((attachment, index) => {
               const remove = translate(locale, "conversation.removeAttachment", { name: attachment.name });
               return <Attachment key={index} size="xs">

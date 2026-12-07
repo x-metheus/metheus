@@ -1,12 +1,12 @@
 import { createContext, useContext, useId, useState } from "react";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Field, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
+import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { BotCardValue } from "../lib/agentDaemon.ts";
-import { datetimeType, displayedDate, initialFieldValue, type BotCardFieldKind } from "../lib/botCardActions.ts";
+import { datetimeType, displayedDate, initialFieldValue, wallClockTimestamp, type BotCardFieldKind } from "../lib/botCardActions.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { Locale } from "../lib/i18n/locale.ts";
@@ -28,10 +28,9 @@ type FieldProps = {
   errorId: string | undefined;
 };
 
-function dateFieldTitle(locale: Locale, value: string, type: ReturnType<typeof datetimeType>) {
+function formatDateField(locale: Locale, value: string, type: ReturnType<typeof datetimeType>) {
   if (!value) return;
-  // Native inputs store wall-clock values. Format the same components without a time-zone conversion.
-  const timestamp = Date.parse(type === "time" ? `2000-01-01T${value}Z` : type === "date" ? `${value}T00:00:00Z` : `${value}Z`);
+  const timestamp = wallClockTimestamp(value, type);
   if (!Number.isFinite(timestamp)) return;
   return new Intl.DateTimeFormat(locale, {
     ...(type !== "time" && { dateStyle: "long" }),
@@ -89,11 +88,15 @@ export function BotCardField({ id, itemIndex, kind, props, properties, errorId }
       const min = typeof props.min === "string" ? displayedDate(props.min, type) : undefined;
       const max = typeof props.max === "string" ? displayedDate(props.max, type) : undefined;
       const date = displayedDate(text, type);
+      const formatted = formatDateField(locale, text, type);
+      const dateId = `${inputId}-formatted`;
       const labelKey = type === "time" ? "conversation.card.time" : type === "date" ? "conversation.card.date" : "conversation.card.dateTime";
       return <Field>
         <FieldLabel htmlFor={inputId}>{label ?? translate(locale, labelKey)}</FieldLabel>
         <Input {...common} type={type} min={min} max={max} step={type === "date" ? undefined : "any"}
-          lang={locale} title={dateFieldTitle(locale, date, type)} value={date} onInput={event => change(event.currentTarget.value)} />
+          lang={locale} aria-describedby={formatted ? [dateId, errorId].filter(Boolean).join(" ") : errorId}
+          value={date} onInput={event => change(event.currentTarget.value)} />
+        {formatted && <FieldDescription id={dateId}><time dateTime={date}>{formatted}</time></FieldDescription>}
       </Field>;
     }
   }
