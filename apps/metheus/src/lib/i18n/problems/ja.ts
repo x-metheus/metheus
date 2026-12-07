@@ -37,6 +37,7 @@ export const jaProblems = problemMessages({
   shell_local_daemon_port_required: "ローカルの Agent Daemon に固定の待ち受けポートを設定し、再試行してください。",
   shell_local_daemon_missing: "Agent Daemon をインストールするか、起動済みの Agent Daemon のアドレスを入力してください。",
   shell_local_daemon_start_failed: "ローカルの Agent Daemon を起動できませんでした。設定を確認して再試行してください。",
+  shell_local_daemon_shutdown_failed: "ローカルの Agent Daemon を停止できませんでした。",
   shell_local_autostart_failed: "ローカルの Agent Daemon の起動設定を保存または読み取りできませんでした。Metheus が設定にアクセスできるか確認してください。",
   shell_local_login_autostart_failed: "サインイン時にローカルの Agent Daemon を起動する設定を更新できませんでした。もう一度お試しください。",
   shell_daemon_unreachable: "Agent Daemon に接続できませんでした。アドレスとネットワーク接続を確認してください。",

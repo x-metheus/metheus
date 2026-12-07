@@ -4,16 +4,15 @@ use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use metheus_daemon_instance::LockedDaemonHome;
+use metheus_daemon_instance::{
+    LockedDaemonHome, MANAGED_SESSION_PATH_ENV, MANAGED_SHUTDOWN_TOKEN_ENV,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-const TOKEN_ENV: &str = "METHEUS_MANAGED_SHUTDOWN_TOKEN";
-const PATH_ENV: &str = "METHEUS_MANAGED_SESSION_PATH";
-
 pub(crate) fn shutdown_token() -> Result<Option<Zeroizing<String>>> {
-    match env::var(TOKEN_ENV) {
+    match env::var(MANAGED_SHUTDOWN_TOKEN_ENV) {
         Ok(token) if !token.is_empty() => Ok(Some(Zeroizing::new(token))),
         Err(env::VarError::NotPresent) => Ok(None),
         _ => anyhow::bail!("managed_shutdown_token_invalid"),
@@ -34,9 +33,12 @@ struct SessionBoot {
     boot_id: Uuid,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ManagedBootId(pub(crate) Uuid);
+
 pub(crate) struct ManagedSession<'home> {
     path: PathBuf,
-    boot_id: Uuid,
+    pub(crate) boot_id: ManagedBootId,
     _home: &'home LockedDaemonHome,
 }
 
@@ -47,7 +49,7 @@ impl<'home> ManagedSession<'home> {
         instance_id: Uuid,
         token: &str,
     ) -> Result<Option<Self>> {
-        let Some(path) = env::var_os(PATH_ENV).map(PathBuf::from) else {
+        let Some(path) = env::var_os(MANAGED_SESSION_PATH_ENV).map(PathBuf::from) else {
             return Ok(None);
         };
         let session = SessionFile {
@@ -78,7 +80,7 @@ impl<'home> ManagedSession<'home> {
             .context("managed_session_write_failed")?;
         Ok(Some(Self {
             path,
-            boot_id: session.boot_id,
+            boot_id: ManagedBootId(session.boot_id),
             _home: home,
         }))
     }
@@ -90,7 +92,7 @@ impl Drop for ManagedSession<'_> {
             return;
         };
         let belongs_to_this_boot = serde_json::from_reader::<_, SessionBoot>(BufReader::new(file))
-            .is_ok_and(|session| session.boot_id == self.boot_id);
+            .is_ok_and(|session| session.boot_id == self.boot_id.0);
         if belongs_to_this_boot
             && let Err(error) = fs::remove_file(&self.path)
             && error.kind() != io::ErrorKind::NotFound

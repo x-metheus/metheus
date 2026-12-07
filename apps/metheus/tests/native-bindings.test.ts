@@ -16,7 +16,7 @@ import { connectionState, initializeConnection, pairService, subscribePairingReq
 import { agentSettingsOptions } from "../src/lib/useAgentSettings.ts";
 import { emitNativeEvent, installNativeFixture } from "./helpers/native-daemon.ts";
 
-const localDaemon: LocalDaemonInfo = { baseUrl: "http://127.0.0.1:8765", autostart: false, paired: false };
+const localDaemon: LocalDaemonInfo = { baseUrl: "http://127.0.0.1:8765", mode: "manual", managed: false, paired: false };
 let restoreNative: (() => void) | undefined;
 afterEach(() => { restoreNative?.(); restoreNative = undefined; });
 
@@ -24,7 +24,7 @@ function recordNative(options: Parameters<typeof installNativeFixture>[0] = {}, 
   const calls: { command: string; args: unknown }[] = [];
   const replies = {
     pair_remote_connection: null,
-    ensure_local_daemon: { attached: true },
+    ensure_local_daemon: { attached: true, managed: false },
     local_daemon_pairing_code: null,
     set_desktop_tools_enabled: null,
     show_device_notification: null,

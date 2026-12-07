@@ -24,7 +24,7 @@ self.onmessage = async ({ data: mode }) => {
   const botNames = { "0": "Previous Bot", "1": "Replacement Bot" } as Record<string, string>;
   let current: BootstrapState = {
     paired: true, baseUrl, connectionGeneration: "0", revokedOrigin: null,
-    localDaemon: { baseUrl: "http://127.0.0.1:8765", autostart: false, paired: false },
+    localDaemon: { baseUrl: "http://127.0.0.1:8765", mode: "manual", managed: false, paired: false },
     preferredLanguages: [mode === "switch" ? "ja" : "en"], macos: false,
     protocol: { version: 6, header: "x-metheus-protocol-version" }, problem: null,
   };

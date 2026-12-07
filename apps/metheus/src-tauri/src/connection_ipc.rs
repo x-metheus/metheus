@@ -66,13 +66,15 @@ pub(super) struct CancellationHandle {
     pub(super) cancellation_id: CancellationId,
 }
 
-/// Local Agent Daemon address and the current desktop launch preference.
+/// Local Agent Daemon address, desktop lifecycle preference and attachment ownership.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct LocalDaemonInfo {
     pub(super) base_url: String,
-    pub(super) autostart: bool,
+    /// No selection means the desktop is using legacy launch-on-open behavior.
+    pub(super) mode: Option<agent_daemon::LocalLifecycleMode>,
     pub(super) paired: bool,
+    pub(super) managed: bool,
 }
 
 /// The exact protocol version and request header used by this desktop.
@@ -90,7 +92,7 @@ pub(super) struct BootstrapState {
     /// Canonical active origin, with a null value when unpaired.
     pub(super) base_url: Option<String>,
     pub(super) connection_generation: ConnectionGeneration,
-    local_daemon: LocalDaemonInfo,
+    pub(super) local_daemon: LocalDaemonInfo,
     protocol: DaemonProtocol,
     pub(super) problem: Option<ShellError>,
     pub(super) revoked_origin: Option<String>,
@@ -184,8 +186,7 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
             crate::check_update,
             crate::install_update,
             agent_daemon::ensure_local_daemon,
-            agent_daemon::set_daemon_autostart,
-            agent_daemon::set_daemon_lifecycle_mode,
+            agent_daemon::set_local_daemon_mode,
             desktop_tools::set_desktop_tools_enabled,
             agent_daemon::local_daemon_pairing_code,
             mcp_oauth_callback::prepare_mcp_oauth_callback,

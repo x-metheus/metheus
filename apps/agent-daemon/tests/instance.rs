@@ -567,8 +567,25 @@ async fn managed_daemon_atomically_publishes_its_private_session() {
     #[cfg(unix)]
     let old_file = fs::File::open(&path).unwrap();
 
-    let (mut daemon, _) = listening(managed_daemon(profile.path(), &path, "managed-token")).await;
+    let (mut daemon, endpoint) =
+        listening(managed_daemon(profile.path(), &path, "managed-token")).await;
     let session: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let health: Value = Client::builder()
+        .no_proxy()
+        .timeout(DEADLINE)
+        .build()
+        .unwrap()
+        .get(format!("{endpoint}/health"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["managedBootId"], session["bootId"]);
+    assert!(!health.to_string().contains("managed-token"));
     let boot_id = session["bootId"].as_str().expect("session bootId");
     assert_eq!(uuid::Uuid::parse_str(boot_id).unwrap().get_version_num(), 4);
     assert_eq!(

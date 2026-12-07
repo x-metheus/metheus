@@ -207,7 +207,11 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
     let _managed_session = if let Some(token) = managed_token {
         router = shutdown.mount(router, token_digest(&token));
         app.insert_resource(shutdown.clone());
-        managed_session::ManagedSession::publish(&home, instance.id, &token)?
+        let session = managed_session::ManagedSession::publish(&home, instance.id, &token)?;
+        if let Some(session) = &session {
+            router = router.layer(axum::Extension(session.boot_id));
+        }
+        session
     } else {
         None
     };

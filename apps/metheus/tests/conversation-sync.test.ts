@@ -1391,7 +1391,7 @@ test.each([
   { name: "newer daemon on reconnect", local: false, reconnect: true, health: { protocolVersion: 7 }, version: 7, guidance: "Check for updates" },
 ])("$name blocks the desktop", async ({ local, reconnect, health, version, guidance }) => {
   const baseUrl = local ? "http://127.0.0.1:8765" : "https://daemon.example";
-  const daemon = { baseUrl: "http://127.0.0.1:8765", paired: local, autostart: true } satisfies LocalDaemonInfo;
+  const daemon = { baseUrl: "http://127.0.0.1:8765", paired: local, mode: null, managed: false } satisfies LocalDaemonInfo;
   const restoreNative = installNativeFixture({ protocol, baseUrl });
   const fetcher = spyOn(globalThis, "fetch");
   if (reconnect) {

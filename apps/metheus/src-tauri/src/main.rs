@@ -12,7 +12,7 @@ mod notifications;
 mod remote_images;
 mod shell_error;
 
-use agent_daemon::LocalDaemon;
+use agent_daemon::{AutostartRegistrar, LocalDaemon};
 use connection_ipc::{BootstrapState, ConnectionChanged, ConnectionGeneration, ConnectionScope};
 use daemon_proxy::{connection_changed, CurrentProxy, Proxy};
 #[cfg(target_os = "linux")]
@@ -22,7 +22,9 @@ use metheus_protocol::ShellProblem::*;
 use serde::{Deserialize, Serialize};
 use shell_error::ShellError;
 use specta::Type;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{EventTarget, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_opener::OpenerExt;
 #[cfg(desktop)]
 use tauri_plugin_updater::UpdaterExt;
@@ -34,6 +36,15 @@ use zeroize::Zeroizing;
 const KEYCHAIN_SERVICE: &str = "com.metheus.desktop";
 const KEYCHAIN_USER: &str = "agent-daemon-connection";
 const RESTART_EXIT_CODE: i32 = 75;
+
+#[derive(Default)]
+struct UpdateExit(AtomicBool);
+
+impl UpdateExit {
+    fn suppresses_shutdown(&self, code: i32) -> bool {
+        code == RESTART_EXIT_CODE || self.0.load(Ordering::Acquire)
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -316,6 +327,7 @@ async fn pair_local_connection(
         &state,
         connection_generation,
         connection,
+        &*app.autolaunch(),
         persist_connection,
     )
     .await
@@ -344,6 +356,7 @@ async fn pair_remote_connection(
         &state,
         connection_generation,
         connection,
+        &*app.autolaunch(),
         persist_connection,
     )
     .await
@@ -369,6 +382,7 @@ async fn save_connection<R: tauri::Runtime>(
     state: &ShellState,
     generation: ConnectionGeneration,
     connection: Result<Connection, ShellError>,
+    registrar: &impl AutostartRegistrar,
     persist: impl FnOnce(Zeroizing<String>) -> Result<(), ShellError> + Send + 'static,
 ) -> Result<BootstrapState, ShellError> {
     let mut state = state.commit.lock().await;
@@ -392,7 +406,7 @@ async fn save_connection<R: tauri::Runtime>(
     keychain_task(move || persist(secret))
         .await
         .map_err(ShellError::pairing_save)?;
-    Ok(publish_connection(app, &mut state, Some(connection), None).await)
+    Ok(publish_connection(app, &mut state, Some(connection), None, registrar).await)
 }
 
 #[tauri::command]
@@ -415,7 +429,7 @@ async fn clear_connection(
     })
     .await?;
     let revoked_origin = revoked.then_some(scope.expected_origin);
-    Ok(publish_connection(&app, &mut state, None, revoked_origin).await)
+    Ok(publish_connection(&app, &mut state, None, revoked_origin, &*app.autolaunch()).await)
 }
 
 #[tauri::command]
@@ -434,7 +448,7 @@ async fn retry_connection_load(
         return Ok(state.bootstrap.clone());
     }
     let connection = keychain_task(read_connection).await?;
-    Ok(publish_connection(&app, &mut state, connection, None).await)
+    Ok(publish_connection(&app, &mut state, connection, None, &*app.autolaunch()).await)
 }
 
 /// Called after the keychain operation succeeds, with the connection commit lock held.
@@ -443,6 +457,7 @@ async fn publish_connection<R: tauri::Runtime>(
     state: &mut ConnectionState,
     connection: Option<Connection>,
     revoked_origin: Option<String>,
+    registrar: &impl AutostartRegistrar,
 ) -> BootstrapState {
     let proxies = app.state::<CurrentProxy>();
     proxies.get().retire();
@@ -455,22 +470,23 @@ async fn publish_connection<R: tauri::Runtime>(
     let saved = connection
         .as_ref()
         .and_then(Connection::saved_local_instance);
-    let paired = saved.is_some();
-    daemon.set_saved_instance(saved).await;
-    let local = connection_ipc::LocalDaemonInfo {
-        base_url: daemon.origin(),
-        autostart: daemon.autostart().unwrap_or_else(|error| {
-            tracing::warn!(
-                ?error,
-                "Could not load the local Agent Daemon lifecycle mode"
-            );
-            false
-        }),
-        paired,
+    let login_problem = if connection.is_some() && saved.is_none() {
+        agent_daemon::disable_login_startup(registrar).err()
+    } else {
+        None
     };
+    daemon.set_saved_instance(saved).await;
+    let local = daemon.info().await;
     state
         .bootstrap
         .replace_connection(connection.as_ref(), local, revoked_origin);
+    if let Some(error) = login_problem {
+        tracing::warn!(
+            ?error,
+            "Could not disable local Agent Daemon startup at sign-in"
+        );
+        state.bootstrap.problem = Some(error);
+    }
     state.pending_pairing = None;
     store_revocation_notice(app, state.bootstrap.revoked_origin.clone()).await;
 
@@ -728,16 +744,23 @@ async fn install_update(app: tauri::AppHandle) -> Result<(), ShellError> {
     let update = available_update(&app).await?.ok_or_else(|| {
         ShellError::new(ShellUpdateUnavailable, "No newer app release is available")
     })?;
-    update
-        .download_and_install(|_, _| {}, || {})
-        .await
-        .map_err(|error| {
-            ShellError::new(
-                ShellUpdateInstallFailed,
-                "Could not verify and install the app update",
-            )
-            .detail(error)
-        })?;
+    let failed = |error| {
+        ShellError::new(
+            ShellUpdateInstallFailed,
+            "Could not verify and install the app update",
+        )
+        .detail(error)
+    };
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(failed)?;
+    let exit = app.state::<UpdateExit>();
+    if exit.0.swap(true, Ordering::AcqRel) {
+        return Ok(());
+    }
+    // On Windows the updater may exit the process from inside install.
+    if let Err(error) = update.install(bytes) {
+        exit.0.store(false, Ordering::Release);
+        return Err(failed(error));
+    }
     app.exit(RESTART_EXIT_CODE);
     Ok(())
 }
@@ -787,6 +810,7 @@ async fn resolve_pairing_request(
         &state,
         pending.info.connection_generation,
         connection,
+        &*app.autolaunch(),
         persist_connection,
     )
     .await
@@ -970,6 +994,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
+        .manage(UpdateExit::default())
         .manage(desktop_tools::DesktopTools::default())
         .manage(mcp_oauth_callback::McpOauthCallbacks::default())
         .manage(CurrentProxy::new(Proxy::new(
@@ -988,15 +1013,7 @@ fn main() {
                 app.path().resource_dir().ok(),
                 saved_instance.clone(),
             );
-            let autostart = daemon.autostart().unwrap_or_else(|error| {
-                tracing::warn!(?error, "Could not load the local Agent Daemon lifecycle mode");
-                false
-            });
-            let local = connection_ipc::LocalDaemonInfo {
-                base_url: daemon.origin(),
-                autostart,
-                paired: saved_instance.is_some(),
-            };
+            let local = tauri::async_runtime::block_on(daemon.info());
             app.manage(daemon);
             let revoked = if connection.is_none() {
                 std::fs::read_to_string(app.path().app_config_dir()?.join("revoked-agent-daemon"))
@@ -1057,6 +1074,14 @@ fn main() {
         let shell = handle.state::<ShellState>();
         let _commit = shell.commit.lock().await;
         handle.state::<desktop_tools::DesktopTools>().stop().await;
+        let update = handle.state::<UpdateExit>();
+        if let Err(error) = handle
+            .state::<LocalDaemon>()
+            .shutdown_on_exit(exit, &update)
+            .await
+        {
+            tracing::warn!(?error, "Could not shut down the local Agent Daemon");
+        }
     });
     if exit == RESTART_EXIT_CODE {
         close_log_file();

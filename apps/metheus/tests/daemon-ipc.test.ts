@@ -8,7 +8,7 @@ const snapshot: BootstrapState = {
   paired: true,
   baseUrl,
   connectionGeneration: "12",
-  localDaemon: { baseUrl: "http://127.0.0.1:8765", autostart: false, paired: false },
+  localDaemon: { baseUrl: "http://127.0.0.1:8765", mode: "manual", managed: false, paired: false },
   protocol: { version: 6, header: "x-metheus-protocol-version" },
   problem: null,
   revokedOrigin: null,

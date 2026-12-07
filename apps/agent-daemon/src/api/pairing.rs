@@ -3,7 +3,7 @@
 use std::{collections::HashMap, sync::Arc, time::SystemTime};
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Body,
     extract::{Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
@@ -24,6 +24,7 @@ use super::{
     request::{RequestJson, RequestPath},
     store_error,
 };
+use crate::managed_session::ManagedBootId;
 use crate::store::{Device, Store};
 use crate::{random_secret, token_digest as hash};
 
@@ -197,11 +198,15 @@ struct ProtocolMismatch {
     protocol_version: u32,
 }
 
-async fn health(State(daemon): State<Daemon>) -> Json<Health> {
+async fn health(
+    State(daemon): State<Daemon>,
+    boot: Option<Extension<ManagedBootId>>,
+) -> Json<Health> {
     Json(Health {
         service: SERVICE.into(),
         instance_id: daemon.pairing.instance_id,
         protocol_version: PROTOCOL_VERSION,
+        managed_boot_id: boot.map(|Extension(boot)| boot.0),
     })
 }
 

@@ -23,7 +23,7 @@ const listeners = new Set<() => void>();
 
 function publishSnapshot(bootstrap: BootstrapState, cacheReset?: Promise<void>, previousAddress?: string): void {
   const { paired, baseUrl, revokedOrigin, localDaemon, problem, connectionGeneration } = bootstrap;
-  startupProblem = problem;
+  startupProblem = connectionGeneration === "0" ? problem : null;
   publish({
     paired, pending: false, connectionGeneration, localDaemon,
     serviceUrl: baseUrl ?? revokedOrigin ?? previousAddress ?? localDaemon.baseUrl,

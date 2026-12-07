@@ -37,8 +37,7 @@ export const commands = {
 	checkUpdate: (options?: InvokeOptions) => typedError<string | null, ShellError>(__TAURI_INVOKE("check_update", undefined, options)),
 	installUpdate: (options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("install_update", undefined, options)),
 	ensureLocalDaemon: (initialize: boolean, retry: boolean | null, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<LocalReadiness | null, ShellError>(__TAURI_INVOKE("ensure_local_daemon", { initialize, retry, connectionGeneration }, options)),
-	setDaemonAutostart: (enabled: boolean, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_daemon_autostart", { enabled, connectionGeneration }, options)),
-	setDaemonLifecycleMode: (mode: LocalLifecycleMode, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_daemon_lifecycle_mode", { mode }, options)),
+	setLocalDaemonMode: (mode: LocalLifecycleMode, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_local_daemon_mode", { mode, connectionGeneration }, options)),
 	setDesktopToolsEnabled: (enabled: boolean, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_desktop_tools_enabled", { enabled, connectionGeneration }, options)),
 	localDaemonPairingCode: (connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<PairingRequest, ShellError>(__TAURI_INVOKE("local_daemon_pairing_code", { connectionGeneration }, options)),
 	/**
@@ -174,17 +173,20 @@ export type JsonResponse = {
 	outcome: JsonOutcome,
 };
 
-/**  Local Agent Daemon address and the current desktop launch preference. */
+/**  Local Agent Daemon address, desktop lifecycle preference and attachment ownership. */
 export type LocalDaemonInfo = {
 	baseUrl: string,
-	autostart: boolean,
+	/**  No selection means the desktop is using legacy launch-on-open behavior. */
+	mode: LocalLifecycleMode | null,
 	paired: boolean,
+	managed: boolean,
 };
 
 export type LocalLifecycleMode = "background" | "app-bound" | "manual";
 
 export type LocalReadiness = {
 	attached: boolean,
+	managed: boolean,
 	protocolVersion?: number | null,
 };
 
@@ -676,7 +678,7 @@ export type ProtocolMismatchCode = "protocol_version_mismatch";
 export type ShellError = ProblemBody | { code: ProtocolMismatchCode; protocolVersion: number; baseUrl: string };
 
 /**  Stable problem codes returned by the desktop shell. */
-export type ShellProblem = { code: "shell_command_failed" } | { code: "shell_keychain_unavailable" } | { code: "shell_saved_connection_invalid" } | { code: "shell_pairing_save_failed" } | { code: "shell_daemon_address_invalid" } | { code: "shell_pairing_link_required" } | { code: "shell_local_pairing_required" } | { code: "shell_pairing_code_invalid" } | { code: "shell_pairing_code_unavailable" } | { code: "shell_local_daemon_changed" } | { code: "shell_local_daemon_unverified" } | { code: "shell_local_daemon_config_invalid" } | { code: "shell_local_daemon_port_required" } | { code: "shell_local_daemon_missing" } | { code: "shell_local_daemon_start_failed" } | { code: "shell_local_autostart_failed" } | { code: "shell_local_login_autostart_failed" } | { code: "shell_daemon_unreachable" } | { code: "shell_daemon_response_invalid" } | { code: "shell_daemon_certificate_untrusted" } | { code: "shell_connection_changed" } | { code: "shell_daemon_request_denied" } | { code: "shell_daemon_request_cancelled" } | { code: "shell_browser_url_invalid" } | { code: "shell_browser_link_authenticated" } | { code: "shell_browser_open_failed" } | { code: "shell_attachment_source_invalid" } | { code: "shell_attachment_download_failed" } |
+export type ShellProblem = { code: "shell_command_failed" } | { code: "shell_keychain_unavailable" } | { code: "shell_saved_connection_invalid" } | { code: "shell_pairing_save_failed" } | { code: "shell_daemon_address_invalid" } | { code: "shell_pairing_link_required" } | { code: "shell_local_pairing_required" } | { code: "shell_pairing_code_invalid" } | { code: "shell_pairing_code_unavailable" } | { code: "shell_local_daemon_changed" } | { code: "shell_local_daemon_unverified" } | { code: "shell_local_daemon_config_invalid" } | { code: "shell_local_daemon_port_required" } | { code: "shell_local_daemon_missing" } | { code: "shell_local_daemon_start_failed" } | { code: "shell_local_daemon_shutdown_failed" } | { code: "shell_local_autostart_failed" } | { code: "shell_local_login_autostart_failed" } | { code: "shell_daemon_unreachable" } | { code: "shell_daemon_response_invalid" } | { code: "shell_daemon_certificate_untrusted" } | { code: "shell_connection_changed" } | { code: "shell_daemon_request_denied" } | { code: "shell_daemon_request_cancelled" } | { code: "shell_browser_url_invalid" } | { code: "shell_browser_link_authenticated" } | { code: "shell_browser_open_failed" } | { code: "shell_attachment_source_invalid" } | { code: "shell_attachment_download_failed" } |
 /**  An Agent Daemon attachment exceeded the native transfer limit. */
 { code: "shell_attachment_too_large"; params: {
 	max_kib: number,
