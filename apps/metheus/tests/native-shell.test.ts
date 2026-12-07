@@ -135,7 +135,10 @@ test("native shell exposes startup notices and certificate diagnosis through the
 
 test("credential notifications send an address and route their native activation", async () => {
   const { shell, window, calls } = install();
-  const address = { bot: "reports", requestId: "sign-in" };
+  const address = {
+    bot: "ab193370-7814-45b9-9f33-6af3cf97818b",
+    requestId: "63864e01-c061-4b58-bc36-1383b333cef5",
+  };
   const detail = { ...address, toolId: null };
   await shell.notifications.show(composeDeviceNotification({
     botName: "Reports", kind: "credential_request_required", sequence: "1", ...address,
@@ -169,9 +172,12 @@ for (const [notification, body] of localizedNotifications) {
   });
 }
 
-test("a language switch changes notification copy and preserves the tool target", async () => {
+test("failure notifications follow the Display Language and preserve the tool target", async () => {
   const { shell, calls } = install();
-  const target = { bot: "reports", toolId: "fetch-report" };
+  const target = {
+    bot: "ab193370-7814-45b9-9f33-6af3cf97818b",
+    toolId: "315b3383-a929-4a67-af79-ff555ab4998a",
+  };
   const notification: DeviceNotification = { botName: "Reports", sequence: "1", kind: "actionable_failure", ...target };
   await shell.notifications.show(composeDeviceNotification(notification, "en"));
   await shell.notifications.show(composeDeviceNotification(notification, "zh-Hant"));

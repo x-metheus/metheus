@@ -35,14 +35,15 @@ pub(super) fn set_application_menu_labels(app: AppHandle, labels: Labels) -> Res
 
 impl Labels {
     fn install(self, app: &AppHandle) -> tauri::Result<()> {
+        let application = SubmenuBuilder::new(app, &self.application);
         let about = AboutMetadata {
-            name: Some(self.application.clone()),
+            name: Some(self.application),
             version: Some(app.package_info().version.to_string()),
             copyright: app.config().bundle.copyright.clone(),
             authors: app.config().bundle.publisher.clone().map(|name| vec![name]),
             ..Default::default()
         };
-        let application = SubmenuBuilder::new(app, self.application)
+        let application = application
             .about_with_text(self.about, Some(about))
             .separator()
             .services_with_text(self.services)
