@@ -511,10 +511,11 @@ function visibleMessages(session: Session): AgentMessage[] {
 
 test("the Conversation refetches pages cached under protocol 5", async () => {
   const store = memoryTimelineCacheStore();
-  const oldCache = new TimelineCache(store, () => 5).forBot(cacheKey);
-  const oldPage = { items: [timelineMessage(1)], hasEarlier: false };
-  await oldCache.savePage("3", oldPage);
-  expect(await oldCache.readBefore("3", 30)).toEqual(oldPage);
+  // Protocol 5 wrote the origin directly as the daemon key.
+  await store.withBot(cacheKey, "readwrite", async tx => {
+    await tx.remember({ item: timelineMessage(1), cachedAt: Date.now() });
+    tx.saveRanges([{ start: 0n, end: 2n }]);
+  });
 
   const upgraded = new TimelineCache(store, () => 6);
   const cache = upgraded.forBot(cacheKey);
@@ -532,7 +533,7 @@ test("the Conversation refetches pages cached under protocol 5", async () => {
     expect(visibleMessages(session())).toEqual([history.message, latest.message]);
   });
   await upgraded.removeUnpairedDaemons(cacheKey.daemon);
-  expect(await oldCache.readBefore("3", 30)).toBeUndefined();
+  expect(await store.bots(cacheKey.daemon)).toEqual([]);
   expect(await cache.readBefore("3", 30)).toEqual({ items: [history], hasEarlier: false });
 });
 

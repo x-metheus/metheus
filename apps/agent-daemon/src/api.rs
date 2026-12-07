@@ -1371,12 +1371,10 @@ impl IntoResponse for ApiError {
 
 const BOT_NOT_FOUND: ApiError = ApiError(
     StatusCode::NOT_FOUND,
-    Problem::Coded(ProblemBody {
-        problem: DaemonProblem::BotNotFound,
-        message: Cow::Borrowed("Bot not found"),
-        field: None,
-        output: None,
-    }),
+    Problem::Coded(ProblemBody::new(
+        DaemonProblem::BotNotFound,
+        Cow::Borrowed("Bot not found"),
+    )),
 );
 const ATTACHMENT_NOT_FOUND: ApiError = ApiError(
     StatusCode::NOT_FOUND,

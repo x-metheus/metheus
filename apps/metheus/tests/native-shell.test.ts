@@ -162,22 +162,18 @@ test("native shell rejects failed or unpaired attachment downloads before writin
 
 test.each(["HTTP request", "native attachment bridge"])("a protocol-5 mismatch from the %s opens the upgrade screen", async path => {
   const baseUrl = "https://protocol-five.example";
-  const mismatchResponse = () => Response.json({
-    code: "protocol_version_mismatch",
-    message: "the desktop and Agent Daemon protocol versions must match",
-    protocolVersion: 5,
-  }, { status: 409 });
-  const { shell, calls } = install({ protocolVersion: 6, connection: { baseUrl, token: "fixture-pairing" } }, async (_url, options) => {
+  const respondWithMismatch: Parameters<typeof install>[1] = async (_url, options) => {
     expect(new Headers(options?.headers).get("x-metheus-protocol-version")).toBe("6");
-    return mismatchResponse();
-  });
+    return Response.json({
+      code: "protocol_version_mismatch",
+      message: "the desktop and Agent Daemon protocol versions must match",
+      protocolVersion: 5,
+    }, { status: 409 });
+  };
+  const { shell, calls } = install({ protocolVersion: 6, connection: { baseUrl, token: "fixture-pairing" } }, respondWithMismatch);
   const originalShell = globalThis.__METHEUS_SHELL__;
   globalThis.__METHEUS_SHELL__ = shell;
-  const fetcher = spyOn(globalThis, "fetch");
-  fetcher.mockImplementationOnce((async (_url, options) => {
-    expect(new Headers(options?.headers).get("x-metheus-protocol-version")).toBe("6");
-    return mismatchResponse();
-  }) as typeof fetch);
+  const fetcher = spyOn(globalThis, "fetch").mockImplementationOnce(respondWithMismatch as typeof fetch);
   try {
     const request = path === "HTTP request" ? agentDaemon.bots() : agentDaemon.saveAttachment(
       "ab193370-7814-45b9-9f33-6af3cf97818b", "e30e61e5-aaea-4840-a622-ebe5167d4df5", "report.txt",
