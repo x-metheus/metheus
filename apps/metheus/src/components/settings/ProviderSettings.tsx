@@ -21,8 +21,10 @@ import { useProviderModelDiscovery, type ProviderConnectionDraft } from "../../l
 import {
   agentDaemon, DaemonError, type Provider, type ProviderConfiguration, type ProviderConfigurations, type ProviderConnection,
 } from "../../lib/agentDaemon.ts";
+import type { ConnectionGeneration } from "../../lib/generated/bindings.ts";
 import type { DisplayProblem } from "../../lib/i18n/problems/types.ts";
 import { problemField, problemFromError } from "../../lib/problems.ts";
+import { agentSettingsKey, useAgentSettings } from "../../lib/useAgentSettings.ts";
 import { ProblemDisplay } from "../ProblemDisplay.tsx";
 
 const builtInProviders = { openai: "OpenAI", anthropic: "Anthropic" } satisfies Record<Provider, string>;
@@ -38,16 +40,17 @@ function fieldFeedback(problem: DisplayProblem | undefined, field: string, input
   return { error, id, input };
 }
 
-export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
+export function ProviderSettings({ baseUrl, connectionGeneration }: { baseUrl: string; connectionGeneration: ConnectionGeneration }) {
   const { locale } = useDisplayLanguage();
   const queryClient = useQueryClient();
-  const settingsKey = ["agent-settings", baseUrl];
-  const providersKey = ["provider-configurations", baseUrl];
-  const settingsQuery = useQuery({ queryKey: settingsKey, queryFn: agentDaemon.settings });
+  const scope = { expectedOrigin: baseUrl, connectionGeneration };
+  const settingsKey = agentSettingsKey(baseUrl, connectionGeneration);
+  const providersKey = ["provider-configurations", baseUrl, connectionGeneration];
+  const settingsQuery = useAgentSettings(baseUrl, connectionGeneration);
   const settings = settingsQuery.data;
   const providers = useQuery({
     queryKey: providersKey,
-    queryFn: ({ signal }) => agentDaemon.providerConfigurations(signal),
+    queryFn: ({ signal }) => agentDaemon.providerConfigurations(signal, scope),
     enabled: settings !== undefined,
   });
   const [editor, setEditor] = useState<ProviderEditor>();
@@ -192,7 +195,7 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
             {!current && writable && <Button variant="outline" size="sm" disabled={busy}
               aria-label={translate(locale, "settings.provider.setCurrentNamed", { name })}
               onClick={() => void update(async confirmed => {
-                await applyConfigurations(await agentDaemon.activateProviderConfiguration(configuration.id, confirmed));
+                await applyConfigurations(await agentDaemon.activateProviderConfiguration(configuration.id, confirmed, scope));
               }, "settings.provider.currentUpdated")}>
               {translate(locale, "settings.provider.setCurrent")}
             </Button>}
@@ -221,7 +224,7 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
             keyStored={settings.storedCredentials[editor.provider]} disabled={disabled} saving={busy} close={closeEditor}
             problem={inlineError} clearError={clearError}
             save={(model, apiKey) => void update(async confirmed => {
-              const saved = await agentDaemon.saveSettings({ provider: editor.provider, model, ...(apiKey ? { apiKey } : {}) }, confirmed);
+              const saved = await agentDaemon.saveSettings({ provider: editor.provider, model, ...(apiKey ? { apiKey } : {}) }, confirmed, scope);
               await Promise.all([
                 queryClient.cancelQueries({ queryKey: settingsKey }),
                 queryClient.cancelQueries({ queryKey: providersKey }),
@@ -233,7 +236,7 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
             configuration={editor.configuration} disabled={disabled} saving={busy} close={closeEditor}
             problem={inlineError} clearError={clearError} reloadProviders={reloadProviders}
             save={(connection, name, model) => void update(async confirmed => {
-              const saved = await agentDaemon.saveProviderConfiguration({ ...connection, name, model }, editor.configuration, confirmed);
+              const saved = await agentDaemon.saveProviderConfiguration({ ...connection, name, model }, editor.configuration, confirmed, scope);
               await applyConfigurations(saved);
             }, "settings.provider.configurationSaved")} /> : editor.configuration && <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-2">
               <dt className="text-muted-foreground">{translate(locale, "settings.provider.baseUrl")}</dt><dd className="wrap-anywhere">{editor.configuration.baseUrl}</dd>

@@ -479,19 +479,19 @@ export const agentDaemon = {
       method: "POST", body: JSON.stringify({ decision }),
     }, scope);
   },
-  settings: () => json<AgentSettings>("/settings"),
-  saveSettings: (settings: { provider: Provider; model: string; apiKey?: string }, confirmed = false) =>
-    json<AgentSettings>(switchPath("/settings", confirmed), { method: "PUT", body: JSON.stringify(settings) }),
-  providerConfigurations: (signal: AbortSignal) => json<ProviderConfigurations>(providersPath, { signal }),
+  settings: (signal?: AbortSignal, scope?: ConnectionScope) => json<AgentSettings>("/settings", signal ? { signal } : {}, scope),
+  saveSettings: (settings: { provider: Provider; model: string; apiKey?: string }, confirmed = false, scope?: ConnectionScope) =>
+    json<AgentSettings>(switchPath("/settings", confirmed), { method: "PUT", body: JSON.stringify(settings) }, scope),
+  providerConfigurations: (signal: AbortSignal, scope?: ConnectionScope) => json<ProviderConfigurations>(providersPath, { signal }, scope),
   providerModels: (connection: ProviderConnection & { id?: string }, signal: AbortSignal) =>
     json<{ models: string[] }>(`${providersPath}/models`, { method: "POST", body: JSON.stringify(connection), signal }),
-  saveProviderConfiguration: (configuration: ProviderConfigurationUpdate, edit?: Pick<ProviderConfiguration, "id" | "revision">, confirmed = false) =>
+  saveProviderConfiguration: (configuration: ProviderConfigurationUpdate, edit?: Pick<ProviderConfiguration, "id" | "revision">, confirmed = false, scope?: ConnectionScope) =>
     json<ProviderConfigurations>(switchPath(edit ? providerPath(edit.id) : providersPath, confirmed), {
       method: edit ? "PUT" : "POST",
       body: JSON.stringify(edit ? { ...configuration, revision: edit.revision } : configuration),
-    }),
-  activateProviderConfiguration: (id: string, confirmed = false) =>
-    json<ProviderConfigurations>(switchPath(`${providerPath(id)}/activate`, confirmed), { method: "POST" }),
+    }, scope),
+  activateProviderConfiguration: (id: string, confirmed = false, scope?: ConnectionScope) =>
+    json<ProviderConfigurations>(switchPath(`${providerPath(id)}/activate`, confirmed), { method: "POST" }, scope),
 };
 
 type DurableConversationFrame = { id: string; event: string; data: unknown };

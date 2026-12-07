@@ -7,6 +7,8 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Sidebar, SidebarContent, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
+import { closeSettings, openSettings, selectSettingsSection, useAppUi, type SettingsSectionId } from "../../lib/appUiStore.ts";
+import type { ConnectionGeneration } from "../../lib/generated/bindings.ts";
 import { translate, type PlainMessageKey } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
 import type { Locale } from "../../lib/i18n/locale.ts";
@@ -17,10 +19,10 @@ import { CredentialVault } from "./CredentialVault.tsx";
 import { GeneralSettings } from "./GeneralSettings.tsx";
 import { ProviderSettings } from "./ProviderSettings.tsx";
 
-type SettingsProps = { baseUrl: string; local: LocalDaemonController };
+type SettingsProps = { baseUrl: string; connectionGeneration: ConnectionGeneration; local: LocalDaemonController };
 type SettingsItem = { id: string; titleKey: PlainMessageKey; keywordsKey: PlainMessageKey };
 type SettingsSection = {
-  id: string;
+  id: SettingsSectionId;
   titleKey: PlainMessageKey;
   Icon: typeof SettingsIcon;
   View: ComponentType<SettingsProps>;
@@ -86,20 +88,15 @@ export function searchSettingsItems(query: string, locale: Locale = "en"): Setti
   return matches;
 }
 
-// Old Settings links can still open a section. Dialog navigation stays local to the workspace.
 export function useSettingsDialog() {
-  const [state, setState] = useState(() => {
-    const section = resolveSettingsSection(window.location.hash);
-    return { open: section !== null, section: section ?? general };
-  });
+  const state = useAppUi(state => state.settings);
   useEffect(() => {
-    function followLink(event: HashChangeEvent) {
+    function followLink(event?: HashChangeEvent) {
       const section = resolveSettingsSection(window.location.hash);
-      if (section) setState({ open: true, section });
-      else if (resolveSettingsSection(new URL(event.oldURL).hash)) {
-        setState(current => ({ ...current, open: false }));
-      }
+      if (section) openSettings(section.id, null);
+      else if (event && resolveSettingsSection(new URL(event.oldURL).hash)) closeSettings();
     }
+    followLink();
     window.addEventListener("hashchange", followLink);
     return () => window.removeEventListener("hashchange", followLink);
   }, []);
@@ -109,22 +106,21 @@ export function useSettingsDialog() {
       const { pathname, search } = window.location;
       window.history.replaceState(window.history.state, "", `${pathname}${search}`);
     }
-    setState(current => ({ ...current, open: false }));
+    closeSettings();
   }
 
   return {
     ...state,
-    show: () => setState({ open: true, section: general }),
+    section: sections.find(section => section.id === state.section) ?? general,
     close,
-    select: (section: SettingsSection) => setState(current => ({ ...current, section })),
   };
 }
 
-export function SettingsDialog({ baseUrl, local, settings, returnFocus }: SettingsProps & {
+export function SettingsDialog({ baseUrl, connectionGeneration, local, settings, returnFocus }: SettingsProps & {
   settings: ReturnType<typeof useSettingsDialog>;
   returnFocus: () => HTMLElement | null;
 }) {
-  const { open, section, close, select } = settings;
+  const { open, section, close } = settings;
   const { locale } = useDisplayLanguage();
   const searchLabel = translate(locale, "settings.search");
   const searchInput = useRef<HTMLInputElement>(null);
@@ -175,7 +171,7 @@ export function SettingsDialog({ baseUrl, local, settings, returnFocus }: Settin
   }
 
   function choose(next: SettingsSection, item?: SettingsItem) {
-    select(next);
+    selectSettingsSection(next.id);
     setPendingItem(item);
     setSearchExpanded(false);
     setQuery("");
@@ -196,7 +192,7 @@ export function SettingsDialog({ baseUrl, local, settings, returnFocus }: Settin
     setPendingItem(undefined);
   }}>
     <DialogContent
-      showCloseButton={false} initialFocus={searchControl} finalFocus={returnFocus}
+      showCloseButton={false} initialFocus={searchControl} finalFocus={() => settings.returnFocus?.() ?? returnFocus()}
       className={cn(
         "h-dvh max-w-none grid-cols-[3.5rem_minmax(0,1fr)] grid-rows-1 gap-0 overflow-hidden p-0",
         "max-sm:inset-0 max-sm:translate-none max-sm:rounded-none max-sm:ring-0",
@@ -279,7 +275,7 @@ export function SettingsDialog({ baseUrl, local, settings, returnFocus }: Settin
         <div ref={content} key={section.id} role="region" aria-label={translate(locale, section.titleKey)} tabIndex={-1}
           className="min-h-0 min-w-0 overflow-y-auto overscroll-contain outline-none">
           <div className="mx-auto max-w-3xl px-4 pt-2 pb-6 sm:px-6 min-[900px]:px-8">
-            <View baseUrl={baseUrl} local={local} />
+            <View baseUrl={baseUrl} connectionGeneration={connectionGeneration} local={local} />
           </div>
         </div>
       </div>

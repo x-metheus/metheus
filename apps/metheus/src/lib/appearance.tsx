@@ -1,25 +1,11 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
+import { restoreAppearancePreference, setAppearanceMode, useAppUi, type ColorMode } from "./appUiStore.ts";
 
-export type ColorMode = "system" | "light" | "dark";
+export { isColorMode, type ColorMode } from "./appUiStore.ts";
 export type ResolvedColorMode = "light" | "dark";
-
-const storageKey = "metheus.appearance";
-
-export function isColorMode(value: unknown): value is ColorMode {
-  return value === "system" || value === "light" || value === "dark";
-}
 
 export function resolveColorMode(mode: ColorMode, prefersDark: boolean): ResolvedColorMode {
   return mode === "system" ? (prefersDark ? "dark" : "light") : mode;
-}
-
-function readStoredMode(): ColorMode {
-  try {
-    const saved = localStorage.getItem(storageKey);
-    return isColorMode(saved) ? saved : "system";
-  } catch {
-    return "system";
-  }
 }
 
 function readSystemDark(): boolean {
@@ -36,9 +22,10 @@ export interface AppearanceContextValue {
 const AppearanceContext = createContext<AppearanceContextValue | null>(null);
 
 export function AppearanceProvider({ children }: { children: ReactNode }) {
-  const [mode, setModeState] = useState<ColorMode>(readStoredMode);
+  const mode = useAppUi(state => state.appearanceMode);
   const [systemDark, setSystemDark] = useState<boolean>(readSystemDark);
 
+  useLayoutEffect(restoreAppearancePreference, []);
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const media = window.matchMedia("(prefers-color-scheme: dark)");
@@ -56,16 +43,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     root.style.colorScheme = resolvedMode;
   }, [resolvedMode]);
 
-  const setMode = useCallback((next: ColorMode) => {
-    setModeState(next);
-    try {
-      localStorage.setItem(storageKey, next);
-    } catch {
-      // Preference still applies for the active session.
-    }
-  }, []);
-
-  const value = useMemo(() => ({ mode, setMode }), [mode, setMode]);
+  const value = useMemo(() => ({ mode, setMode: setAppearanceMode }), [mode]);
 
   return <AppearanceContext.Provider value={value}>{children}</AppearanceContext.Provider>;
 }

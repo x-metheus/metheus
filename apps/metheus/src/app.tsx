@@ -2,15 +2,17 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { StrictMode, useEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
+import { StrictMode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { ProblemDisplay } from "./components/ProblemDisplay.tsx";
 import { AgentDesktop } from "./components/AgentDesktop.tsx";
+import { queueNotificationTarget, setUiConnectionGeneration } from "./lib/appUiStore.ts";
 import { applicationMenuLabels } from "./lib/applicationMenu.ts";
 import { daemonBootstrap, resultOf } from "./lib/daemonIpc.ts";
-import { commands, type BootstrapState, type PairingDecision, type PendingPairingInfo } from "./lib/generated/bindings.ts";
+import { commands, events, type BootstrapState, type PairingDecision, type PendingPairingInfo } from "./lib/generated/bindings.ts";
 import { desktopTimelineCache } from "./lib/indexedTimelineCache.ts";
-import { connectionState, initializeConnection, resolvePairingLink, subscribeConnection, subscribePairingRequests, watchConnection } from "./lib/pairing.ts";
+import { subscribeNativeEvent } from "./lib/nativeEvents.ts";
+import { connectionState, initializeConnection, resolvePairingLink, subscribeConnection, subscribePairingRequests, visibleConnectionScope, watchConnection } from "./lib/pairing.ts";
 import { translate } from "./lib/i18n/catalogs.ts";
 import { problemFromError, shellNotice, type ShellNotice } from "./lib/problems.ts";
 import { AppearanceProvider } from "./lib/appearance.tsx";
@@ -33,11 +35,17 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   const connection = useSyncExternalStore(subscribeConnection, connectionState);
   const { locale } = useDisplayLanguage();
   const [menuProblem, setMenuProblem] = useState<ShellNotice>();
+  const [notificationOpenProblem, setNotificationOpenProblem] = useState<ShellNotice>();
   const [pairingRequestProblem, setPairingRequestProblem] = useState<ShellNotice>();
   const [link, setLink] = useState<PendingPairingInfo>();
   const cancel = useRef<HTMLButtonElement>(null);
   const activeLink = link?.connectionGeneration === connection.connectionGeneration ? link : undefined;
+  useLayoutEffect(() => setUiConnectionGeneration(connection.connectionGeneration), [connection.connectionGeneration]);
   useEffect(() => watchConnection(error => setPairingRequestProblem(shellNotice(error))), []);
+  useEffect(() => subscribeNativeEvent(events.deviceNotificationOpened, target => {
+    const scope = visibleConnectionScope();
+    if (scope) queueNotificationTarget(scope, target);
+  }, error => setNotificationOpenProblem(shellNotice(error, { code: "shell_notification_failed" }))), []);
   useEffect(() => subscribePairingRequests(request => {
     setPairingRequestProblem(undefined);
     setLink(request);
@@ -73,7 +81,7 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
           daemon={connection.localDaemon} paired={connection.paired} baseUrl={connection.serviceUrl}
           connectionGeneration={connection.connectionGeneration} cacheReset={connection.cacheReset}
           pairingError={connection.problem ?? pairingRequestProblem}
-          pairingPending={connection.pending} menuProblem={menuProblem} />
+          pairingPending={connection.pending} menuProblem={menuProblem} notificationOpenProblem={notificationOpenProblem} />
         {activeLink?.requiresConfirmation && <AlertDialog open onOpenChange={open => {
           if (!open && !connection.pending) void decide(activeLink, "cancel");
         }}>

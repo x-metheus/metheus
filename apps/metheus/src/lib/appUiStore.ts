@@ -1,0 +1,141 @@
+import { createStore, useSelector } from "@tanstack/react-store";
+import type { AgentBot } from "./agentDaemon.ts";
+import type { ConnectionGeneration, ConnectionScope, NotificationTarget } from "./generated/bindings.ts";
+
+export type SettingsSectionId = "general" | "providers" | "connect-apps" | "credential-vault" | "bot";
+type ReturnFocus = () => HTMLElement | null;
+
+type SettingsState = {
+  open: boolean;
+  section: SettingsSectionId;
+  returnFocus?: ReturnFocus | undefined;
+};
+
+export type ColorMode = "system" | "light" | "dark";
+export type OnboardingConnectionTab = "local" | "remote";
+export type BotAction = { kind: "create" } | { kind: "edit" | "delete"; bot: AgentBot };
+
+type QueuedNotification = { scope: ConnectionScope; target: NotificationTarget };
+
+type AppUiState = {
+  settings: SettingsState;
+  appearanceMode: ColorMode;
+  selectedBots: Readonly<Record<string, string | undefined>>;
+  connectionGeneration?: ConnectionGeneration;
+  providerStepSkipped: boolean;
+  onboardingConnectionTab: OnboardingConnectionTab;
+  notificationTargets: readonly QueuedNotification[];
+  tasksOpen: boolean;
+  botAction: BotAction | undefined;
+};
+
+const appearanceKey = "metheus.appearance";
+const selectedBotKey = (baseUrl: string) => `metheus.agent-bot:${baseUrl}`;
+const closedSettings: SettingsState = { open: false, section: "general" };
+const appUiStore = createStore<AppUiState>({
+  settings: closedSettings, appearanceMode: "system", selectedBots: {}, providerStepSkipped: false,
+  onboardingConnectionTab: "local", notificationTargets: [], tasksOpen: false, botAction: undefined,
+});
+
+export function useAppUi<T>(select: (state: AppUiState) => T): T {
+  return useSelector(appUiStore, select);
+}
+
+export function setUiConnectionGeneration(connectionGeneration: ConnectionGeneration) {
+  appUiStore.setState(state => state.connectionGeneration === connectionGeneration ? state : {
+    ...state, connectionGeneration,
+    providerStepSkipped: false, onboardingConnectionTab: "local",
+    settings: closedSettings, tasksOpen: false, botAction: undefined,
+    notificationTargets: state.notificationTargets.filter(entry => entry.scope.connectionGeneration === connectionGeneration),
+  });
+}
+
+export function skipProviderStep(connectionGeneration: ConnectionGeneration) {
+  appUiStore.setState(state => state.connectionGeneration === connectionGeneration
+    ? { ...state, providerStepSkipped: true } : state);
+}
+
+export function useProviderStepSkipped(connectionGeneration: ConnectionGeneration) {
+  return useAppUi(state => state.connectionGeneration === connectionGeneration && state.providerStepSkipped);
+}
+
+export function setOnboardingConnectionTab(onboardingConnectionTab: OnboardingConnectionTab) {
+  appUiStore.setState(state => ({ ...state, onboardingConnectionTab }));
+}
+
+export function setTasksOpen(tasksOpen: boolean) {
+  appUiStore.setState(state => ({ ...state, tasksOpen }));
+}
+
+export function setBotAction(botAction: BotAction | undefined, expected?: BotAction) {
+  appUiStore.setState(state => expected && state.botAction !== expected ? state : { ...state, botAction });
+}
+
+export function queueNotificationTarget(scope: ConnectionScope, target: NotificationTarget) {
+  if (!target.requestId && !target.toolId) return;
+  appUiStore.setState(state => ({ ...state, notificationTargets: [...state.notificationTargets, { scope, target }] }));
+}
+
+export function useNotificationTarget(scope: ConnectionScope) {
+  return useAppUi(state => state.notificationTargets.find(entry => entry.scope.expectedOrigin === scope.expectedOrigin &&
+    entry.scope.connectionGeneration === scope.connectionGeneration));
+}
+
+export function consumeNotificationTarget(entry: QueuedNotification) {
+  if (!appUiStore.get().notificationTargets.includes(entry)) return false;
+  appUiStore.setState(state => ({ ...state, notificationTargets: state.notificationTargets.filter(target => target !== entry) }));
+  return true;
+}
+
+export function isColorMode(value: unknown): value is ColorMode {
+  return value === "system" || value === "light" || value === "dark";
+}
+
+export function restoreAppearancePreference() {
+  const saved = readPreference(appearanceKey);
+  const appearanceMode = isColorMode(saved) ? saved : "system";
+  appUiStore.setState(state => state.appearanceMode === appearanceMode ? state : { ...state, appearanceMode });
+}
+
+export function setAppearanceMode(appearanceMode: ColorMode) {
+  writePreference(appearanceKey, appearanceMode);
+  appUiStore.setState(state => ({ ...state, appearanceMode }));
+}
+
+export function restoreSelectedBot(baseUrl: string) {
+  if (Object.hasOwn(appUiStore.get().selectedBots, baseUrl)) return;
+  const botId = readPreference(selectedBotKey(baseUrl)) ?? "";
+  appUiStore.setState(state => ({ ...state, selectedBots: { ...state.selectedBots, [baseUrl]: botId } }));
+}
+
+export function selectBot(baseUrl: string, botId: string) {
+  writePreference(selectedBotKey(baseUrl), botId);
+  appUiStore.setState(state => ({ ...state, selectedBots: { ...state.selectedBots, [baseUrl]: botId } }));
+}
+
+function readPreference(key: string) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function writePreference(key: string, value: string) {
+  try { localStorage.setItem(key, value); } catch { /* Keep the preference for this session. */ }
+}
+
+export function openSettings(section: SettingsSectionId = "general", returnFocus?: ReturnFocus | null) {
+  const active = typeof document !== "undefined" ? document.activeElement : null;
+  const restore = returnFocus === undefined && active instanceof HTMLElement && active !== document.body
+    ? () => active.isConnected ? active : null
+    : returnFocus ?? undefined;
+  appUiStore.setState(state => ({
+    ...state,
+    settings: { open: true, section, returnFocus: state.settings.open ? state.settings.returnFocus : restore },
+  }));
+}
+
+export function selectSettingsSection(section: SettingsSectionId) {
+  appUiStore.setState(state => ({ ...state, settings: { ...state.settings, section } }));
+}
+
+export function closeSettings() {
+  appUiStore.setState(state => ({ ...state, settings: { ...state.settings, open: false } }));
+}

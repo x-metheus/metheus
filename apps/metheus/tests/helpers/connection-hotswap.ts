@@ -19,6 +19,8 @@ self.onmessage = async ({ data: mode }) => {
     IS_REACT_ACT_ENVIRONMENT: true,
   });
   const baseUrl = "https://daemon.example";
+  const protocolReady = Promise.withResolvers<string>();
+  const notificationBot = { id: "notified", name: "Notification Bot", duties: null, allowAutonomousTaskCreation: false };
   const botNames = { "0": "Previous Bot", "1": "Replacement Bot" } as Record<string, string>;
   let current: BootstrapState = {
     paired: true, baseUrl, connectionGeneration: "0", revokedOrigin: null,
@@ -49,14 +51,12 @@ self.onmessage = async ({ data: mode }) => {
       }
       case "set_desktop_tools_enabled":
       case "register_daemon_request": return null;
-      case "probe_daemon_protocol": return current.connectionGeneration;
+      case "probe_daemon_protocol": return mode === "notification" ? protocolReady.promise : current.connectionGeneration;
       case "daemon_json_request": {
         const { connectionGeneration } = args.scope as CancellationHandle;
-        return {
-          connectionGeneration, status: 200, outcome: { kind: "json", body: [
-            { id: connectionGeneration, name: botNames[connectionGeneration], duties: null, allowAutonomousTaskCreation: false },
-          ] },
-        };
+        const bots = [{ id: connectionGeneration, name: botNames[connectionGeneration], duties: null, allowAutonomousTaskCreation: false }];
+        if (mode === "notification") bots.push(notificationBot);
+        return { connectionGeneration, status: 200, outcome: { kind: "json", body: bots } };
       }
       case "stream_daemon_events": {
         const { connectionGeneration, cancellationId } = args.handle as CancellationHandle;
@@ -84,6 +84,14 @@ self.onmessage = async ({ data: mode }) => {
       await act(async () => Bun.sleep(10));
     }
     return root.querySelector("nav")?.textContent;
+  }
+  if (mode === "notification") {
+    const workspaceBeforeClick = Boolean(root.querySelector("nav"));
+    await act(async () => emit("device-notification-opened", { bot: notificationBot.id, requestId: "request", toolId: null }));
+    await act(async () => protocolReady.resolve("0"));
+    await waitForWorkspace("0");
+    postMessage({ workspaceBeforeClick, selected: root.querySelector('nav [aria-current="page"]')?.textContent });
+    return;
   }
   const before = await waitForWorkspace("0");
   if (mode === "switch") {

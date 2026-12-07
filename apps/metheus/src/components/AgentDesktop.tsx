@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BotIcon, CircleAlertIcon, ClockIcon, EllipsisIcon, MessageSquareIcon, PencilIcon, PlusIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -13,6 +13,9 @@ import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupConte
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { agentDaemon, followConversationSync, type AgentBot, type BotUpdate, type CredentialRecovery, type DeviceNotification } from "../lib/agentDaemon.ts";
+import {
+  consumeNotificationTarget, openSettings, restoreSelectedBot, selectBot, setBotAction, setTasksOpen, useAppUi, useNotificationTarget, type BotAction,
+} from "../lib/appUiStore.ts";
 import { conversationFeed, receiveCredentialRequest, type ConversationFeed } from "../lib/conversationSession.ts";
 import { syncConversations } from "../lib/conversationSync.ts";
 import type { CredentialRequest } from "../lib/credentialRequests.ts";
@@ -21,7 +24,7 @@ import {
 } from "../lib/daemonProtocol.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
 import { composeDeviceNotification } from "../lib/deviceNotifications.ts";
-import { commands, events, type ConnectionGeneration, type ConnectionScope, type LocalDaemonInfo } from "../lib/generated/bindings.ts";
+import { commands, type ConnectionGeneration, type ConnectionScope, type LocalDaemonInfo } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
@@ -29,7 +32,6 @@ import { desktopTimelineCache } from "../lib/indexedTimelineCache.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
 import { disconnectService, isCurrentConnection } from "../lib/pairing.ts";
 import { problemField, problemFromError, shellNotice, type ShellNotice } from "../lib/problems.ts";
-import { subscribeNativeEvent } from "../lib/nativeEvents.ts";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
@@ -37,7 +39,8 @@ import { ProtocolUpgrade } from "./ProtocolUpgrade.tsx";
 import { ScheduledTasks, scheduledTasksKey } from "./ScheduledTasks.tsx";
 import { SettingsDialog, useSettingsDialog } from "./settings/Settings.tsx";
 
-export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "0", cacheAvailable = true, pairingError, pairingPending = false, menuProblem }: {
+export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "0", cacheAvailable = true,
+  pairingError, pairingPending = false, menuProblem, notificationOpenProblem }: {
   daemon: LocalDaemonInfo;
   paired: boolean;
   baseUrl: string;
@@ -46,6 +49,7 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
   pairingError?: DisplayProblem | undefined;
   pairingPending?: boolean;
   menuProblem?: ShellNotice | undefined;
+  notificationOpenProblem?: ShellNotice | undefined;
 }) {
   const { locale } = useDisplayLanguage();
   const local = useLocalDaemon(daemon, paired, connectionGeneration);
@@ -98,6 +102,7 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
   const shellProblems = <>
     {menuProblem && <ProblemDisplay problem={menuProblem} />}
     {toolsProblem && <ProblemDisplay problem={toolsProblem} />}
+    {notificationOpenProblem && <ProblemDisplay problem={notificationOpenProblem} />}
   </>;
   if (mismatch) return <ProtocolUpgrade key={mismatch.baseUrl} mismatch={mismatch} local={localMismatch}
     actions={paired ? <DisconnectService scope={scope} /> : <Button variant="outline" disabled={checking}
@@ -175,8 +180,6 @@ function DisconnectService({ scope }: { scope: ConnectionScope }) {
   </>;
 }
 
-type BotAction = { kind: "create" } | { kind: "edit" | "delete"; bot: AgentBot };
-
 function AgentWorkspace({ scope, cacheAvailable, local, feeds, pairingError, shellProblems }: {
   scope: ConnectionScope;
   cacheAvailable: boolean;
@@ -200,22 +203,21 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, pairingError, she
       return current;
     },
   });
-  const selectedKey = `metheus.agent-bot:${baseUrl}`;
-  const [selected, setSelected] = useState(() => {
-    try { return localStorage.getItem(selectedKey) ?? ""; } catch { return ""; }
-  });
+  const selected = useAppUi(state => state.selectedBots[baseUrl]);
+  useLayoutEffect(() => restoreSelectedBot(baseUrl), [baseUrl]);
   const [target, setTarget] = useState<{ bot: string; messageId: string }>();
   const [missingBot, setMissingBot] = useState<DisplayProblem>();
   const [syncProblem, setSyncProblem] = useState<DisplayProblem>();
   const settings = useSettingsDialog();
   const settingsButton = useRef<HTMLButtonElement>(null);
   const sidebarButton = useRef<HTMLButtonElement>(null);
-  const [tasksOpen, setTasksOpen] = useState(false);
+  const settingsReturnFocus = () => settingsButton.current?.getClientRects().length ? settingsButton.current : sidebarButton.current;
+  const tasksOpen = useAppUi(state => state.tasksOpen);
   const tasksButton = useRef<HTMLButtonElement>(null);
   const refreshTasks = useCallback((botId: string) => {
     void queryClient.invalidateQueries({ queryKey: scheduledTasksKey(baseUrl, botId) });
   }, [baseUrl, queryClient]);
-  const [action, setAction] = useState<BotAction>();
+  const action = useAppUi(state => state.botAction);
   const [credentialRequests, setCredentialRequests] = useState<ReadonlyMap<string, CredentialRequest>>(() => new Map());
   const [credentialFailures, setCredentialFailures] = useState<CredentialRecovery[]>([]);
   const credentialFailure = credentialFailures[0];
@@ -281,21 +283,21 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, pairingError, she
   const select = useCallback((id: string, messageId?: string) => {
     setMissingBot(undefined);
     setTarget(messageId ? { bot: id, messageId } : undefined);
-    setSelected(id);
-    try { localStorage.setItem(selectedKey, id); } catch { /* Selection is still available this session. */ }
-  }, [selectedKey]);
+    selectBot(baseUrl, id);
+  }, [baseUrl]);
 
   const targetReached = useCallback((reached: { messageId: string }) => {
     setTarget(current => current === reached ? undefined : current);
     setCredentialFailures(current => current.filter(entry => `tool-${entry.toolId}` !== reached.messageId));
   }, []);
 
-  useEffect(() => subscribeNativeEvent(events.deviceNotificationOpened, ({ bot, requestId, toolId }) => {
-    if (isCurrentConnection(scope) && (requestId || toolId)) {
-      select(bot, requestId ? `credential-request-${requestId}` : `tool-${toolId}`);
-      void queryClient.invalidateQueries({ queryKey: ["agent-bots", baseUrl] });
-    }
-  }, error => setNotificationProblem(shellNotice(error, { code: "shell_notification_failed" }))), [baseUrl, queryClient, scope, select]);
+  const notificationTarget = useNotificationTarget(scope);
+  useEffect(() => {
+    if (!notificationTarget || !isCurrentConnection(scope) || !consumeNotificationTarget(notificationTarget)) return;
+    const { bot, requestId, toolId } = notificationTarget.target;
+    select(bot, requestId ? `credential-request-${requestId}` : `tool-${toolId}`);
+    void queryClient.invalidateQueries({ queryKey: ["agent-bots", baseUrl] });
+  }, [baseUrl, notificationTarget, queryClient, scope, select]);
 
   const forget = useCallback((id: string, problem?: DisplayProblem) => {
     setMissingBot(problem);
@@ -309,12 +311,12 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, pairingError, she
     void queryClient.invalidateQueries({ queryKey: ["agent-bots", baseUrl] });
   }, [baseUrl, cacheAvailable, feeds, queryClient, scope]);
 
-  const create = () => setAction({ kind: "create" });
+  const create = () => setBotAction({ kind: "create" });
 
   return <SidebarProvider className="h-dvh overflow-hidden">
     <AgentBotNav bots={bots.data ?? []} selected={bot?.id} select={select} baseUrl={baseUrl}
       credentialRequests={credentialRequests}
-      settingsButton={settingsButton} settingsOpen={settings.open} showSettings={settings.show} create={create} />
+      settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />
     <SidebarInset className="min-w-0 overflow-hidden">
       <header className="flex min-h-16 shrink-0 items-center gap-3 border-b px-4 sm:px-6">
         <SidebarTrigger ref={sidebarButton} label={translate(locale, "conversation.nav.toggleSidebar")} />
@@ -322,7 +324,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, pairingError, she
           <h1 className="min-w-0 flex-1 truncate text-base font-semibold" title={bot.name}>{bot.name}</h1>
           <Button ref={tasksButton} variant="ghost" size="icon" aria-label="Scheduled Tasks" title="Scheduled Tasks"
             aria-expanded={tasksOpen} aria-controls={tasksOpen ? "scheduled-tasks" : undefined}
-            onClick={() => setTasksOpen(open => !open)}><ClockIcon /></Button>
+            onClick={() => setTasksOpen(!tasksOpen)}><ClockIcon /></Button>
           <DropdownMenu>
             <DropdownMenuTrigger render={<Button variant="ghost" size="icon" aria-label={translate(locale, "conversation.nav.actions")}
               title={translate(locale, "conversation.nav.actions")} />}>
@@ -330,11 +332,11 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, pairingError, she
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuGroup>
-                <DropdownMenuItem onClick={() => setAction({ kind: "edit", bot })}><PencilIcon /> {translate(locale, "conversation.nav.editBot")}</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setBotAction({ kind: "edit", bot })}><PencilIcon /> {translate(locale, "conversation.nav.editBot")}</DropdownMenuItem>
               </DropdownMenuGroup>
               <DropdownMenuSeparator />
               <DropdownMenuGroup>
-                <DropdownMenuItem variant="destructive" onClick={() => setAction({ kind: "delete", bot })}><Trash2Icon /> {translate(locale, "conversation.nav.deleteBot")}</DropdownMenuItem>
+                <DropdownMenuItem variant="destructive" onClick={() => setBotAction({ kind: "delete", bot })}><Trash2Icon /> {translate(locale, "conversation.nav.deleteBot")}</DropdownMenuItem>
               </DropdownMenuGroup>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -377,26 +379,27 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, pairingError, she
         }} />}
       </div>
     </SidebarInset>
-    <SettingsDialog baseUrl={baseUrl} local={local} settings={settings} returnFocus={() =>
-      settingsButton.current?.getClientRects().length ? settingsButton.current : sidebarButton.current
-    } />
-    {action && <BotDialog action={action} close={() => setAction(undefined)} reload={() => {
-      setAction(undefined);
+    <SettingsDialog baseUrl={baseUrl} connectionGeneration={scope.connectionGeneration} local={local} settings={settings} returnFocus={settingsReturnFocus} />
+    {action && <BotDialog key={action.kind === "create" ? "create" : `${action.kind}:${action.bot.id}`}
+      action={action} close={() => setBotAction(undefined, action)} reload={() => {
+      setBotAction(undefined, action);
       void bots.refetch();
     }} submit={async (name, update) => {
       if (action.kind === "delete") {
         await agentDaemon.remove(action.bot.id, scope);
+        if (!isCurrentConnection(scope)) return;
         forget(action.bot.id);
       } else {
         const changed = action.kind === "create" ? await agentDaemon.create(name, scope) : await agentDaemon.updateBot(action.bot.id, update, scope);
         await queryClient.cancelQueries({ queryKey: ["agent-bots", baseUrl] });
+        if (!isCurrentConnection(scope)) return;
         queryClient.setQueryData<AgentBot[]>(["agent-bots", baseUrl], current => action.kind === "create"
           ? [...(current ?? []), changed]
           : current?.map(candidate => candidate.id === changed.id ? changed : candidate));
         if (action.kind === "create") select(changed.id);
         void queryClient.invalidateQueries({ queryKey: ["agent-bots", baseUrl] });
       }
-      setAction(undefined);
+      setBotAction(undefined, action);
     }} />}
   </SidebarProvider>;
 }

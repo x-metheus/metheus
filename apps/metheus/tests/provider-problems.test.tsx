@@ -31,17 +31,17 @@ async function withDesktop(run: (browser: Window) => Promise<void>, language = "
   const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)]));
   Object.assign(globalThis, globals);
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false, gcTime: Infinity } } });
-  client.setQueryData(["agent-settings", baseUrl], {
+  client.setQueryData(["agent-settings", baseUrl, "0"], {
     writable: true, active: { provider: "openai", model: "model" }, storedCredentials: { openai: true },
   });
-  client.setQueryData(["provider-configurations", baseUrl], { configurations: [configuration], currentId: null });
+  client.setQueryData(["provider-configurations", baseUrl, "0"], { configurations: [configuration], currentId: null });
   const element = browser.document.createElement("div");
   browser.document.body.append(element);
   const root = createRoot(element as unknown as HTMLElement);
   try {
     await act(async () => root.render(
       <QueryClientProvider client={client}>
-        <DisplayLanguageProvider preferredLanguages={[language]}>{content ?? <ProviderSettings baseUrl={baseUrl} />}</DisplayLanguageProvider>
+        <DisplayLanguageProvider preferredLanguages={[language]}>{content ?? <ProviderSettings baseUrl={baseUrl} connectionGeneration="0" />}</DisplayLanguageProvider>
       </QueryClientProvider>,
     ));
     await run(browser);

@@ -97,6 +97,86 @@ test("General applies a chosen language immediately and remembers it on the next
   });
 });
 
+test("appearance changes from the desktop UI store apply and persist across launches", async () => {
+  const { setAppearanceMode } = await import("../src/lib/appUiStore.ts");
+  await withDesktop(async (browser, start) => {
+    browser.localStorage.setItem("metheus.appearance", "light");
+    await start(["en"]);
+    expect(browser.document.documentElement.style.colorScheme).toBe("light");
+
+    await act(async () => setAppearanceMode("dark"));
+    expect(browser.document.documentElement.classList.contains("dark")).toBe(true);
+    expect(browser.localStorage.getItem("metheus.appearance")).toBe("dark");
+
+    await start(["en"]);
+    expect(browser.document.documentElement.style.colorScheme).toBe("dark");
+  });
+});
+
+test("selected Bot preferences keep separate choices for each Agent Daemon", async () => {
+  const { restoreSelectedBot, selectBot, useAppUi } = await import("../src/lib/appUiStore.ts");
+  const first = "https://first-daemon.example";
+  const second = "https://second-daemon.example";
+  function Selection() {
+    const stored = useAppUi(state => state.selectedBots[first]);
+    const other = useAppUi(state => state.selectedBots[second]);
+    return <output>{stored} / {other}</output>;
+  }
+
+  await withDesktop(async (browser, start) => {
+    browser.localStorage.setItem(`metheus.agent-bot:${first}`, "first-bot");
+    browser.localStorage.setItem(`metheus.agent-bot:${second}`, "second-bot");
+    restoreSelectedBot(first);
+    restoreSelectedBot(second);
+    await start(["en"]);
+    expect(browser.document.querySelector("output")?.textContent).toBe("first-bot / second-bot");
+    await act(async () => selectBot(first, "replacement-bot"));
+    expect(browser.document.querySelector("output")?.textContent).toBe("replacement-bot / second-bot");
+    expect(browser.localStorage.getItem(`metheus.agent-bot:${first}`)).toBe("replacement-bot");
+    expect(browser.localStorage.getItem(`metheus.agent-bot:${second}`)).toBe("second-bot");
+  }, <Selection />);
+});
+
+test("skipping provider setup lasts only for the current connection generation", async () => {
+  const { setUiConnectionGeneration, skipProviderStep, useProviderStepSkipped } = await import("../src/lib/appUiStore.ts");
+  const generation = "41";
+  function ProviderStep() {
+    const skipped = useProviderStepSkipped(generation);
+    return <button id="skip-setup" onClick={() => skipProviderStep(generation)}>{skipped ? "Skipped" : "Skip setup"}</button>;
+  }
+
+  await withDesktop(async (browser, start) => {
+    setUiConnectionGeneration(generation);
+    await start(["en"]);
+    const skip = browser.document.querySelector<BrowserElement>("#skip-setup")!;
+    expect(skip.textContent).toBe("Skip setup");
+    const storedKeys = browser.localStorage.length;
+    await act(async () => skip.click());
+    expect(skip.textContent).toBe("Skipped");
+    expect(browser.localStorage.length).toBe(storedKeys);
+    await start(["en"]);
+    expect(browser.document.querySelector("#skip-setup")?.textContent).toBe("Skipped");
+    await act(async () => setUiConnectionGeneration("42"));
+    expect(browser.document.querySelector("#skip-setup")?.textContent).toBe("Skip setup");
+  }, <ProviderStep />);
+});
+
+test("onboarding starts on Local and shares the selected connection tab", async () => {
+  const { setOnboardingConnectionTab, useAppUi } = await import("../src/lib/appUiStore.ts");
+  function ConnectionTabs() {
+    const tab = useAppUi(state => state.onboardingConnectionTab);
+    return <output>{tab}</output>;
+  }
+  await withDesktop(async (browser, start) => {
+    await start(["en"]);
+    const selected = browser.document.querySelector("output")!;
+    expect(selected.textContent).toBe("local");
+    await act(async () => setOnboardingConnectionTab("remote"));
+    expect(selected.textContent).toBe("remote");
+    await act(async () => setOnboardingConnectionTab("local"));
+  }, <ConnectionTabs />);
+});
+
 test("the open Conversation and composer follow a language change", async () => {
   await withDesktop(async (browser, start) => {
     const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
@@ -246,6 +326,10 @@ test("Conversation navigation follows the Display Language", async () => {
       await act(async () => (submit as BrowserElement).click());
       const name = await waitForSettingsElement(browser, '#bot-name[aria-invalid="true"]');
       expectFieldProblem(browser, name as unknown as Element, "請輸入 Bot 名稱。");
+
+      const { setBotAction } = await import("../src/lib/appUiStore.ts");
+      await act(async () => setBotAction(undefined));
+      expect(browser.document.querySelector('[role="dialog"]')).toBeNull();
     });
   } finally {
     fetcher.mockRestore();
@@ -304,11 +388,36 @@ async function waitForSettingsElement(browser: Window, selector: string) {
   throw new Error(`Settings did not render ${selector}`);
 }
 
+test("programmatic Settings navigation opens Providers and restores focus when closed", async () => {
+  const { openSettings } = await import("../src/lib/appUiStore.ts");
+  function Settings() {
+    const settings = useSettingsDialog();
+    return <SidebarProvider>
+      <button id="open-provider-settings" onClick={() => openSettings("providers")}>Configure provider</button>
+      <SettingsDialog baseUrl={baseUrl} connectionGeneration="0" local={local} settings={settings} returnFocus={() => null} />
+    </SidebarProvider>;
+  }
+
+  await withSettingsResponses({
+    "/settings": { active: null, storedCredentials: {}, writable: true },
+    "/settings/providers": { currentId: null, configurations: [] },
+  }, async (browser, start) => {
+    await start(["en"]);
+    const trigger = browser.document.querySelector<BrowserElement>("#open-provider-settings")!;
+    await act(async () => { trigger.focus(); trigger.click(); });
+    await waitForSettingsElement(browser, '#settings-providers');
+    const close = browser.document.querySelector<BrowserElement>('button[aria-label="Close Settings"]')!;
+    await act(async () => close.click());
+    expect(browser.document.querySelector('[role="dialog"]')).toBeNull();
+    expect(browser.document.activeElement).toBe(trigger);
+  }, <Settings />);
+});
+
 test("Settings search shows results for a localized section title and an English keyword", async () => {
   function Settings() {
     const settings = useSettingsDialog();
     return <SidebarProvider>
-      <SettingsDialog baseUrl={baseUrl} local={local} settings={settings} returnFocus={() => null} />
+      <SettingsDialog baseUrl={baseUrl} connectionGeneration="0" local={local} settings={settings} returnFocus={() => null} />
     </SidebarProvider>;
   }
 
@@ -348,6 +457,28 @@ test("the Credential Vault formats the last-used date in the Display Language", 
   }, <CredentialVault baseUrl={baseUrl} />);
 });
 
+test("the workspace reflects the shared Scheduled Tasks panel state", async () => {
+  const { setTasksOpen } = await import("../src/lib/appUiStore.ts");
+  const bot = { id: "planner", name: "Planner", duties: null };
+  const daemon: LocalDaemonInfo = { baseUrl, paired: false, autostart: false };
+  await withSettingsResponses({
+    "/health": { service: "metheus-agent-daemon", protocolVersion: 1 },
+    "/bots": [bot],
+    "/bots/planner": { bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [] },
+    "/bots/planner/scheduled-tasks": [],
+  }, async (browser, start) => {
+    initializeConnection(await daemonBootstrap());
+    await start(["en"]);
+    const toggle = await waitForSettingsElement(browser, 'button[aria-label="Scheduled Tasks"]');
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => setTasksOpen(true));
+    await waitForSettingsElement(browser, "#scheduled-tasks");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => (toggle as BrowserElement).click());
+    expect(browser.document.querySelector("#scheduled-tasks")).toBeNull();
+  }, <TooltipProvider><AgentDesktop daemon={daemon} paired baseUrl={baseUrl} /></TooltipProvider>);
+});
+
 test("Settings sections render localized chrome alongside saved rules", async () => {
   await withSettingsResponses({
     "/settings": { active: null, storedCredentials: { openai: false, anthropic: false }, writable: true } satisfies AgentSettings,
@@ -362,7 +493,43 @@ test("Settings sections render localized chrome alongside saved rules", async ()
     expect(browser.document.querySelector("form")?.getAttribute("aria-label")).toBe("Bot 權限");
     expect(browser.document.querySelector('label[for="rules-always-ask"]')?.textContent).toBe("一律詢問");
     expect(browser.document.querySelector("textarea")?.value).toBe("Ask before sending email");
-  }, <><ProviderSettings baseUrl={baseUrl} /><BotPermissions baseUrl={baseUrl} /></>);
+  }, <><ProviderSettings baseUrl={baseUrl} connectionGeneration="0" /><BotPermissions baseUrl={baseUrl} /></>);
+});
+
+test("activating a Provider Configuration updates another Agent Settings subscriber", async () => {
+  const { useAgentSettings } = await import("../src/lib/useAgentSettings.ts");
+  function ActiveProvider() {
+    const { data } = useAgentSettings(baseUrl, "0");
+    return <output data-active-model={data?.active?.model}>{data?.active?.model ?? "No active provider"}</output>;
+  }
+
+  const configuration = {
+    id: "custom", revision: 0, name: "Fixture", baseUrl: "https://models.example/v1",
+    model: "custom-model", authentication: "none", hasApiKey: false,
+  } satisfies ProviderConfigurations["configurations"][number];
+  const initialSettings = {
+    active: { provider: "openai", model: "original-model", source: "saved" },
+    storedCredentials: { openai: true, anthropic: false }, writable: true,
+  } satisfies AgentSettings;
+  const configurations = { configurations: [configuration], currentId: null };
+  const responses: Record<string, unknown> = {
+    "/settings": initialSettings,
+    "/settings/providers": configurations,
+    "POST /settings/providers/custom/activate": { ...configurations, currentId: "custom" },
+  };
+
+  await withSettingsResponses(responses, async (browser, start) => {
+    await start(["en"]);
+    const activate = await waitForSettingsElement(browser, 'button[aria-label="Set as current (Fixture)"]');
+    expect(browser.document.querySelector("output")?.textContent).toBe("original-model");
+
+    responses["/settings"] = {
+      ...initialSettings, active: { provider: "custom", model: "custom-model", name: "Fixture", source: "saved" },
+    } satisfies AgentSettings;
+    await act(async () => (activate as BrowserElement).click());
+    await waitForSettingsElement(browser, 'output[data-active-model="custom-model"]');
+    expect(browser.document.querySelector("output")?.textContent).toBe("custom-model");
+  }, <><ActiveProvider /><ProviderSettings baseUrl={baseUrl} connectionGeneration="0" /></>);
 });
 
 const diagnostic = "English diagnostic from the Agent Daemon";

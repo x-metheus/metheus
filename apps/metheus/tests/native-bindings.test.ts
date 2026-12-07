@@ -9,10 +9,11 @@ import { agentDaemon, type DeviceNotification } from "../src/lib/agentDaemon.ts"
 import { clearProtocolMismatch, ProtocolMismatch, protocolMismatch, reportProtocolMismatch } from "../src/lib/daemonProtocol.ts";
 import { composeDeviceNotification } from "../src/lib/deviceNotifications.ts";
 import { daemonBootstrap, resultOf } from "../src/lib/daemonIpc.ts";
-import { commands, events, type BootstrapState, type LocalDaemonInfo, type PendingPairingInfo } from "../src/lib/generated/bindings.ts";
+import { commands, events, type BootstrapState, type CancellationHandle, type ConnectionScope, type LocalDaemonInfo, type PendingPairingInfo } from "../src/lib/generated/bindings.ts";
 import { subscribeNativeEvent } from "../src/lib/nativeEvents.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { connectionState, initializeConnection, pairService, subscribePairingRequests } from "../src/lib/pairing.ts";
+import { agentSettingsOptions } from "../src/lib/useAgentSettings.ts";
 import { emitNativeEvent, installNativeFixture } from "./helpers/native-daemon.ts";
 
 const localDaemon: LocalDaemonInfo = { baseUrl: "http://127.0.0.1:8765", autostart: false, paired: false };
@@ -82,7 +83,7 @@ async function withNativeDesktop(
   }
 }
 
-async function exerciseConnectionSwap(mode: "re-pair" | "switch"): Promise<unknown> {
+async function exerciseConnectionSwap(mode: "re-pair" | "switch" | "notification"): Promise<unknown> {
   const worker = new Worker(new URL("./helpers/connection-hotswap.ts", import.meta.url));
   try {
     return await new Promise((resolve, reject) => {
@@ -101,6 +102,12 @@ test("same-origin re-pairing renders fresh queries and replaces Conversation Syn
   });
 });
 
+test("a Device Notification clicked before the workspace mounts opens its Bot when ready", async () => {
+  expect(await exerciseConnectionSwap("notification")).toEqual({
+    workspaceBeforeClick: false, selected: "Notification Bot",
+  });
+});
+
 test("a switch link uses a localized confirmation before the App sends a decision", async () => {
   const cancel = { id: "cancel-link", decision: "cancel" };
   expect(await exerciseConnectionSwap("switch")).toEqual({
@@ -111,6 +118,45 @@ test("a switch link uses a localized confirmation before the App sends a decisio
     afterConfirm: "Replacement Bot",
     decisions: [cancel, { id: "confirm-link", decision: "confirm_switch" }],
   });
+});
+
+test("Agent Settings requests use the paired origin and generation and cancel through native IPC", async () => {
+  const baseUrl = "https://settings-daemon.example";
+  const request = Promise.withResolvers<{ scope: ConnectionScope; cancellationId: string; request: { path: string } }>();
+  const cancelled = Promise.withResolvers<CancellationHandle>();
+  const response = Promise.withResolvers<never>();
+  recordNative({ baseUrl, bootstrap: { connectionGeneration: "13" }, handlers: {
+    register_daemon_request: () => null,
+    daemon_json_request: args => {
+      request.resolve(args as Awaited<typeof request.promise>);
+      return response.promise;
+    },
+    cancel_daemon_request: ({ handle }) => {
+      cancelled.resolve(handle as CancellationHandle);
+      response.reject({ code: "shell_daemon_unreachable" });
+      return null;
+    },
+  } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  const options = agentSettingsOptions(baseUrl, "13");
+  client.setQueryData(agentSettingsOptions(baseUrl, "12").queryKey, {
+    active: null, storedCredentials: { openai: false, anthropic: false }, writable: true,
+  });
+  const fetchSettings = client.fetchQuery(options);
+  const fetchOutcome = fetchSettings.catch((error: unknown) => error);
+  try {
+    const sent = await Promise.race([request.promise, fetchSettings.then(() => { throw new Error("The new connection reused cached settings."); })]);
+    expect(sent).toMatchObject({
+      scope: { expectedOrigin: baseUrl, connectionGeneration: "13" },
+      cancellationId: expect.any(String),
+      request: { path: "/settings" },
+    });
+    await client.cancelQueries({ queryKey: options.queryKey });
+    expect(await cancelled.promise).toEqual({ ...sent.scope, cancellationId: sent.cancellationId });
+    expect(await fetchOutcome).toMatchObject({ message: "CancelledError" });
+  } finally {
+    client.clear();
+  }
 });
 
 test("bootstrap preserves OS language preference order and returns public connection metadata", async () => {
