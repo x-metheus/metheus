@@ -631,13 +631,8 @@ impl Store {
                         Some(answer)
                     };
                     if let Some(answer) = answer {
-                        settle_reply(
-                            &tx,
-                            bot,
-                            &answer,
-                            ReplyOrigin::SubagentRetry,
-                            (!event.is_scheduled_action()).then_some(format_args!("Retry of Subagent **{}**", event.name)),
-                        )?.map(|(_, message)| Published::for_background_reply(message, &event.name, answer))
+                        settle_reply(&tx, bot, &answer, ReplyOrigin::SubagentRetry)?
+                            .map(|(_, message)| Published::for_background_reply(message, &event.name, answer))
                     } else {
                         None
                     }
