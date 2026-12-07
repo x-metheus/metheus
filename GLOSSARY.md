@@ -39,6 +39,7 @@ One execution of a **Scheduled Task**, beginning when a **Trigger** is accepted 
 **Agent Daemon**
 
 The service that runs **Agents** and connects them to desktop clients. It can run on the same computer as a client or on a remote host.
+_Avoid_: Service, Service Host
 
 **Daemon Home**
 
@@ -102,6 +103,11 @@ A **Bot**'s on-demand retrieval of earlier original messages and their sources.
 
 **Desktop Settings**:
 The controls for preferences on the current desktop and for configuration shared by **Bots** on its connected **Agent Daemon**.
+
+**Display Language**
+
+The language of Metheus's own text on the current desktop, chosen in **Desktop Settings**. It does not change the language a **Bot** uses in a **Conversation**.
+_Avoid_: UI language, app language, locale
 
 **Provider Configuration**
 
