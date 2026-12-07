@@ -5,7 +5,7 @@ import { getShell } from "./lib/shell.ts";
 try {
   const shell = getShell();
   for (const [capability, methods] of [
-    [shell.service, ["baseUrl", "deviceToken", "status", "certificateUntrusted", "store", "clear"]],
+    [shell.service, ["baseUrl", "paired", "status", "pair", "clear"]],
     [shell.pairing, ["onRequest"]],
     [shell.browser, ["open"]],
     [shell.attachments, ["save"]],
@@ -17,7 +17,7 @@ try {
     }
   }
   const serviceUrl = shell.service.baseUrl();
-  const paired = shell.service.deviceToken() && !shell.service.status().revoked;
+  const paired = shell.service.paired() && !shell.service.status().revoked;
   void desktopTimelineCache.removeUnpairedDaemons(paired ? serviceUrl : undefined).catch(error => {
     console.warn("Could not remove cached Conversations for unpaired daemons.", error);
   });

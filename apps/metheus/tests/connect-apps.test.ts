@@ -119,8 +119,8 @@ test("MCP Settings CRUD uses the selected daemon and its device pairing", async 
       [officialPath, "PATCH"], [connectionPath, "DELETE"],
     ]);
     expect(calls.every(call => call.authorization === "Bearer fixture-pairing" && call.protocol === "1")).toBe(true);
-    expect(calls[0]?.signal).toBe(signal);
-    expect(calls[2]?.signal).toBe(signal);
+    expect(calls[0]?.signal).toBeInstanceOf(AbortSignal);
+    expect(calls[2]?.signal).toBeInstanceOf(AbortSignal);
     expect(JSON.parse(String(calls[1]?.body))).not.toHaveProperty("credential");
     expect(JSON.parse(String(calls[3]?.body))).toHaveProperty("credential", "explicit-token");
     expect(JSON.parse(String(calls[5]?.body))).toEqual({ permission });

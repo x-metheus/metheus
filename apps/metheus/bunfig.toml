@@ -1,2 +1,2 @@
 [test]
-preload = ["./tests/helpers/dom.ts"]
+preload = ["./tests/helpers/dom.ts", "./tests/helpers/native-daemon.ts"]

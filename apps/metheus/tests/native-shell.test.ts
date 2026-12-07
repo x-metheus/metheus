@@ -52,13 +52,6 @@ test("native startup exposes preferred OS languages in order without an IPC call
   expect(calls).toEqual([]);
 });
 
-test("remote connection storage leaves local startup alone", async () => {
-  const { shell, calls } = install();
-  await shell.service.store("https://service.example", "paired-device-fixture");
-  expect(shell.agentDaemon.paired).toBe(false);
-  expect(calls.map(call => call.command)).toEqual(["store_connection"]);
-});
-
 test("HTTPS pairing stays in the native shell", async () => {
   const { shell, calls } = install({}, () => {
     throw new Error("Pairing used the WebView network");
@@ -144,11 +137,10 @@ test("native attachment saves authenticated bytes and returns the Downloads coll
   expect(calls.filter(call => call.command === "open_browser")).toEqual([{ command: "open_browser", args: { value: "https://example.com/docs" } }]);
 });
 
-test("native shell carries a startup keychain problem through storage and certificate diagnosis", async () => {
+test("native shell carries a startup keychain problem and supports legacy certificate diagnosis", async () => {
   const error = { code: "shell_keychain_unavailable" as const, message: "Keychain load failed", output: "Secret Service is locked" };
   const { shell } = install({ error, revoked: "https://service.example" });
   expect(shell.service.status()).toEqual({ error, revoked: true });
-  await expect(shell.service.store("https://service.example", "fixture-token")).rejects.toEqual(error);
   expect(await shell.service.certificateUntrusted("https://service.example")).toBe(true);
 });
 

@@ -6,12 +6,19 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{Runtime, State, Webview};
 
-use crate::{shell_error::ShellError, Connection};
+use crate::{daemon_proxy, shell_error::ShellError, Connection};
 
 /// Monotonic within one App process. A decimal string on the wire preserves all 64 bits in JavaScript.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Type)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type,
+)]
 #[serde(into = "String", try_from = "String")]
 pub(super) struct ConnectionGeneration(u64);
+
+impl ConnectionGeneration {
+    // The current pairing flow starts a new App process on each connection change.
+    pub(super) const INITIAL: Self = Self(0);
+}
 
 impl From<ConnectionGeneration> for String {
     fn from(generation: ConnectionGeneration) -> Self {
@@ -28,7 +35,7 @@ impl TryFrom<String> for ConnectionGeneration {
 }
 
 /// Pins a request to one pairing at a canonical Agent Daemon origin.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ConnectionScope {
     pub(super) expected_origin: String,
@@ -41,7 +48,7 @@ pub(super) struct ConnectionScope {
 pub(super) struct CancellationId(#[specta(type = String)] uuid::Uuid);
 
 /// Identifies a request or stream to cancel within its original connection scope.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct CancellationHandle {
     #[serde(flatten)]
@@ -97,8 +104,7 @@ impl BootstrapState {
         Self {
             paired: connection.is_some(),
             base_url: connection.map(|saved| saved.base_url.clone()),
-            // The legacy pairing flow restarts the App on every connection change.
-            connection_generation: ConnectionGeneration(0),
+            connection_generation: ConnectionGeneration::INITIAL,
             local_daemon,
             protocol: DaemonProtocol {
                 version: PROTOCOL_VERSION,
@@ -133,7 +139,13 @@ pub(super) fn bootstrap<R: Runtime>(
 
 pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::new()
-        .commands(tauri_specta::collect_commands![bootstrap::<tauri::Wry>])
+        .commands(tauri_specta::collect_commands![
+            bootstrap::<tauri::Wry>,
+            daemon_proxy::daemon_json_request::<tauri::Wry>,
+            daemon_proxy::probe_daemon_protocol::<tauri::Wry>,
+            daemon_proxy::register_daemon_request::<tauri::Wry>,
+            daemon_proxy::cancel_daemon_request::<tauri::Wry>,
+        ])
         .events(tauri_specta::collect_events![ConnectionChanged])
         .typ::<CancellationHandle>()
         .error_handling(tauri_specta::ErrorHandlingMode::Result)

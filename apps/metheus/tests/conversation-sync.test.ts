@@ -858,7 +858,7 @@ test("a message send retries the same requestId and restores the draft after rej
       await act(async () => { session().setDraft(draft); });
       await act(async () => session().send());
       expect(session().draft).toBe(draft);
-      expect(session().error).toEqual({ code: "shell_daemon_response_invalid" });
+      expect(session().error).toMatchObject({ code: "shell_daemon_response_invalid" });
       expect(session().composerDisabled).toBe(false);
       expect(fetcher).toHaveBeenCalledTimes(2);
       const bodies = fetcher.mock.calls.map(([url, options]) => {
@@ -1312,54 +1312,39 @@ test("startup and reconnect request a live stream without a cursor", async () =>
   const summary = "Which build should I check?";
   const sse = (body: string) => new Response(body, { headers: { "content-type": "text/event-stream" } });
   const originalShell = globalThis.__METHEUS_SHELL__;
-  let token: string | undefined;
+  let token: string | undefined = "fixture-pairing";
+  const pair = async (origin: string, code: string) => {
+    expect(origin).toBe(otherUrl);
+    expect(code).toBe("pairing-code");
+    throw { code: "protocol_version_mismatch", baseUrl: origin, protocolVersion: 0 };
+  };
   globalThis.__METHEUS_SHELL__ = {
     protocol,
     service: {
       baseUrl: () => baseUrl,
+      paired: () => Boolean(token),
       deviceToken: () => token,
       status: () => ({ revoked: false }),
-      store: async (_origin: string, pairedToken: string) => { token = pairedToken; },
+      pair,
       clear: async () => { token = undefined; },
     },
   } as unknown as Shell;
   const fetcher = spyOn(globalThis, "fetch");
   let streams = 0;
-  fetcher.mockImplementation((async (url: string | URL | Request) => String(url) === `${otherUrl}/health`
-    ? Response.json({ service, protocolVersion: 0 })
-    : String(url) === `${baseUrl}/bots` ? Response.json([bot])
-    : String(url).endsWith("/health") ? Response.json({ service, protocolVersion: protocol.version })
+  fetcher.mockImplementation((async (url: string | URL | Request) => String(url) === `${baseUrl}/bots`
+    ? Response.json([bot])
+    : String(url) === `${baseUrl}/health` ? Response.json({ service, protocolVersion: protocol.version })
     : sse(++streams === 1
       ? alert("100", "background_result") + marker + liveAlert
       : alert("121", "actionable_failure") + marker + alert("122", "background_result", summary))) as typeof fetch);
   const notifications: DeviceNotification[] = [];
 
   try {
-    fetcher.mockResolvedValueOnce(Response.json({ service, protocolVersion: protocol.version }))
-      .mockResolvedValueOnce(Response.json({ token: "fixture-pairing" }));
-    await pairService({ serviceUrl: baseUrl, code: "fixture-code" });
-    expect(connectionState()).toMatchObject({ paired: true, pending: false, serviceUrl: baseUrl });
-    fetcher.mockClear();
-
-    const shell = globalThis.__METHEUS_SHELL__;
-    const pair = async (origin: string, code: string) => {
-      expect(origin).toBe(otherUrl);
-      expect(code).toBe("pairing-code");
-      throw { code: "protocol_version_mismatch", baseUrl: origin, protocolVersion: 0 };
-    };
-    globalThis.__METHEUS_SHELL__ = { ...shell, service: { ...shell.service, pair } };
     await pairService({ serviceUrl: otherUrl, code: " pairing-code " });
     expect(connectionState()).toMatchObject({ paired: true, pending: false, serviceUrl: baseUrl });
     expect(connectionState().problem).toEqual({ code: "desktop_pairing_protocol_mismatch" });
     expect(fetcher).not.toHaveBeenCalled();
-    globalThis.__METHEUS_SHELL__ = shell;
-
-    for (let attempt = 0; attempt < 2; attempt++) {
-      await pairService({ serviceUrl: otherUrl, code: "pairing-code" });
-      expect(connectionState()).toMatchObject({ paired: true, pending: false, serviceUrl: baseUrl });
-      expect(connectionState().problem).toEqual({ code: "desktop_pairing_protocol_mismatch" });
-      expect(await agentDaemon.bots()).toEqual([bot]);
-    }
+    expect(await agentDaemon.bots()).toEqual([bot]);
     await syncConversations(
       (signal, receive) => followConversationSync(baseUrl, signal, receive),
       AbortSignal.any([controller.signal, AbortSignal.timeout(2000)]),
@@ -1375,9 +1360,6 @@ test("startup and reconnect request a live stream without a cursor", async () =>
       const headers = new Headers(options?.headers);
       return [url, headers.get("Authorization"), headers.get("Last-Event-ID"), headers.get("x-metheus-protocol-version")];
     })).toEqual([
-      [`${otherUrl}/health`, null, null, null],
-      [`${baseUrl}/bots`, "Bearer fixture-pairing", null, String(protocol.version)],
-      [`${otherUrl}/health`, null, null, null],
       [`${baseUrl}/bots`, "Bearer fixture-pairing", null, String(protocol.version)],
       [`${baseUrl}/health`, null, null, null],
       [`${baseUrl}/conversations/events`, "Bearer fixture-pairing", null, String(protocol.version)],

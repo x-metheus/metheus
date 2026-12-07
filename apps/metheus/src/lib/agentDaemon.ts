@@ -1,11 +1,13 @@
 import { maxMessageBytes, prepareAttachment, type AgentAttachment, type DraftAttachment } from "./agentAttachments.ts";
 import type { CredentialRequest, CredentialResolution } from "./credentialRequests.ts";
+import { connectionChanged, daemonBootstrap, withDaemonCancellation } from "./daemonIpc.ts";
 import {
   isProtocolVersion, nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, protocolMismatchCode,
   reportProtocolMismatch,
 } from "./daemonProtocol.ts";
+import { commands, type ConnectionScope } from "./generated/bindings.ts";
 import type { ProblemBody } from "./generated/problems.ts";
-import { decodeProblem, ProblemError } from "./problems.ts";
+import { decodeProblem, problemFromError, ProblemError } from "./problems.ts";
 import { deviceRevoked } from "./pairing.ts";
 import { DaemonError, invalidDaemonResponse, readDaemonBody, readDaemonJson, serviceFetch } from "./serviceFetch.ts";
 import { getShell } from "./shell.ts";
@@ -265,7 +267,8 @@ export function isRetryableMessageSendError(error: unknown): boolean {
 
 const messageSendRetryDelays = [250, 500];
 
-async function request(path: string, options: RequestInit = {}, daemon?: string): Promise<Response> {
+// SSE and attachment previews still use the legacy WebView transport.
+async function legacyRequest(path: string, options: RequestInit = {}, daemon?: string): Promise<Response> {
   const { service, protocol } = getShell();
   const baseUrl = service.baseUrl();
   if (daemon !== undefined && baseUrl !== daemon) throw new DaemonError(undefined, { code: "desktop_connection_changed" });
@@ -294,8 +297,56 @@ async function request(path: string, options: RequestInit = {}, daemon?: string)
   throw invalidDaemonResponse(response);
 }
 
-async function json<T>(path: string, options?: RequestInit, daemon?: string): Promise<T> {
-  return readDaemonJson<T>(await request(path, options, daemon), options?.signal);
+type JsonRequestOptions = Pick<RequestInit, "method"> & { body?: string; signal?: AbortSignal };
+
+async function pairedScope(expectedOrigin?: string): Promise<ConnectionScope> {
+  const snapshot = await daemonBootstrap();
+  if (!snapshot.paired || !snapshot.baseUrl || (expectedOrigin !== undefined && snapshot.baseUrl !== expectedOrigin)) {
+    throw connectionChanged();
+  }
+  return { expectedOrigin: snapshot.baseUrl, connectionGeneration: snapshot.connectionGeneration };
+}
+
+async function checkActiveScope(scope: ConnectionScope) {
+  const current = await daemonBootstrap();
+  if (!current.paired || current.baseUrl !== scope.expectedOrigin || current.connectionGeneration !== scope.connectionGeneration) {
+    throw connectionChanged();
+  }
+  return current;
+}
+
+async function request(path: string, options: JsonRequestOptions = {}, daemon?: string | ConnectionScope) {
+  const { signal } = options;
+  signal?.throwIfAborted();
+  const scope = typeof daemon === "object" ? daemon : await pairedScope(daemon);
+  const mismatch = protocolMismatch(scope.expectedOrigin);
+  if (mismatch) throw mismatch;
+  const response = await withDaemonCancellation(scope, signal, cancellationId => commands.daemonJsonRequest(scope, {
+    method: options.method ?? "GET", path, body: options.body ?? null,
+  }, cancellationId)).catch((cause: unknown) => {
+    signal?.throwIfAborted();
+    if (cause instanceof DaemonError) throw cause;
+    throw new DaemonError(undefined, problemFromError(cause), { cause });
+  });
+  if (response.connectionGeneration !== scope.connectionGeneration) throw connectionChanged();
+  const { protocol } = await checkActiveScope(scope);
+  signal?.throwIfAborted();
+  const { outcome, status } = response;
+  if (outcome.kind === "problem") {
+    if (status === 401 && outcome.problem.code === "device_pairing_required") deviceRevoked(scope);
+    throw new DaemonError(status, outcome.problem);
+  }
+  if (outcome.kind === "protocol_mismatch") {
+    if (status === 409) throw reportProtocolMismatch(scope.expectedOrigin, outcome.protocolVersion, protocol.version);
+    throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
+  }
+  return response;
+}
+
+async function json<T>(path: string, options?: JsonRequestOptions, daemon?: string): Promise<T> {
+  const { status, outcome } = await request(path, options, daemon);
+  if (outcome.kind === "json") return outcome.body as T;
+  throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
 }
 
 const botPath = (id: string) => `/bots/${encodeURIComponent(id)}`;
@@ -320,15 +371,10 @@ export const agentDaemon = {
     json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify(update) }),
   async remove(id: string) { await request(botPath(id), { method: "DELETE" }); },
   async send(id: string, text: string, selected: readonly DraftAttachment[]) {
-    const service = getShell().service;
-    const origin = service.baseUrl();
-    const token = service.deviceToken();
+    const scope = await pairedScope();
     const requestId = crypto.randomUUID();
     const attachments = selected.length ? await Promise.all(selected.map(prepareAttachment)) : undefined;
-    const sameConnection = () => service.baseUrl() === origin && service.deviceToken() === token;
-    if (!sameConnection()) {
-      throw new DaemonError(undefined, { code: "desktop_connection_changed" });
-    }
+    await checkActiveScope(scope);
     const body = JSON.stringify({ text, requestId, attachments });
     if (attachments && new TextEncoder().encode(body).length > maxMessageBytes) {
       throw new ProblemError({ code: "desktop_message_too_large", params: { max_mib: maxMessageBytes / (1024 * 1024) } });
@@ -336,16 +382,14 @@ export const agentDaemon = {
     const path = `${botPath(id)}/messages`;
     for (let attempt = 0; ; attempt++) {
       try {
-        const response = await request(path, { method: "POST", body }, origin);
-        // The per-Bot feed already carries the replies across submissions.
-        void response.body?.cancel().catch(() => undefined);
+        await request(path, { method: "POST", body }, scope);
         return;
       } catch (error) {
         if (!isRetryableMessageSendError(error)) throw error;
         const delay = messageSendRetryDelays[attempt];
         if (delay === undefined) throw new MessageSendUnconfirmed(error);
         await new Promise<void>(resolve => setTimeout(resolve, delay));
-        if (!sameConnection()) throw new MessageSendUnconfirmed(error);
+        await checkActiveScope(scope).catch(() => { throw new MessageSendUnconfirmed(error); });
       }
     }
   },
@@ -363,7 +407,7 @@ export const agentDaemon = {
       method: "PATCH", body: JSON.stringify({ enabled }),
     });
   },
-  attachment: (botId: string, id: string, signal: AbortSignal) => request(attachmentPath(botId, id), { signal }),
+  attachment: (botId: string, id: string, signal: AbortSignal) => legacyRequest(attachmentPath(botId, id), { signal }),
   async saveAttachment(botId: string, id: string, filename: string) {
     const shell = getShell();
     const baseUrl = shell.service.baseUrl();
@@ -488,7 +532,7 @@ export async function followConversation(
   received: (frame: ConversationFrame) => void,
 ): Promise<void> {
   const baseUrl = getShell().service.baseUrl();
-  const response = await request(`${botPath(botId)}/events`, {
+  const response = await legacyRequest(`${botPath(botId)}/events`, {
     headers: { "Last-Event-ID": cursor }, signal,
   }, baseUrl);
   await readConversationEvents(response, signal, {
@@ -504,7 +548,7 @@ export async function followConversationSync(
   received: (frame: ConversationSyncFrame) => void,
 ): Promise<void> {
   await probeDaemonProtocol(baseUrl, { signal });
-  const response = await request("/conversations/events", { signal }, baseUrl);
+  const response = await legacyRequest("/conversations/events", { signal }, baseUrl);
   await readConversationEvents(response, signal, {
     caughtUp: () => received({ event: "caught_up" }),
     credentialRequest: data => received({ event: "credential_request", data }),

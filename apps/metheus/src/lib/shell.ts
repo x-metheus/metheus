@@ -1,3 +1,4 @@
+import type { ConnectionScope } from "./generated/bindings.ts";
 import type { ShellProblemBody } from "./problems.ts";
 import type { ApplicationMenuLabels } from "./applicationMenu.ts";
 
@@ -33,12 +34,13 @@ export interface Shell {
   readonly agentDaemon: LocalAgentDaemon;
   readonly service: {
     baseUrl(): string;
+    paired(): boolean;
+    /** Legacy SSE and attachment transport. */
     deviceToken(): string | undefined;
     status(): { error?: ShellProblemBody | undefined; revoked: boolean };
     certificateUntrusted(origin: string): Promise<boolean>;
-    pair?(baseUrl: string, code: string): Promise<void>;
-    store(baseUrl: string, token: string): Promise<void>;
-    clear(revoked?: boolean): Promise<void>;
+    pair(baseUrl: string, code: string): Promise<void>;
+    clear(revoked?: boolean, scope?: ConnectionScope): Promise<void>;
   };
   readonly pairing: { onRequest(listener: (request: PairingRequest) => void, onError?: (error: unknown) => void): () => void };
   readonly browser: { open(url: string): Promise<void> };

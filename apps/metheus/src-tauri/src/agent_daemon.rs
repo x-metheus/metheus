@@ -384,6 +384,23 @@ impl LocalDaemon {
         Ok(client)
     }
 
+    /// Probe the configured loopback daemon and check its identity before reporting its protocol.
+    pub(super) async fn probe_verified_protocol(
+        &self,
+        origin: &str,
+        expected_id: Option<Uuid>,
+    ) -> Result<(), ShellError> {
+        let address = configured_address(self.home()?)?;
+        if origin != local_origin(address) {
+            return Err(unverified());
+        }
+        let (_, health) = self.verified_instance(address).await?;
+        if expected_id.is_some_and(|id| id != health.instance_id) {
+            return Err(unverified());
+        }
+        check_pairing_protocol(health.protocol_version, origin)
+    }
+
     async fn verified_instance(&self, address: SocketAddr) -> Result<(Client, Health), ShellError> {
         let client = local_client()?;
         match self
@@ -423,7 +440,7 @@ impl LocalDaemon {
         let address = configured_address(home)?;
         let origin = local_origin(address);
         let (client, health) = self.verified_instance(address).await?;
-        check_pairing_protocol(&health, &origin)?;
+        check_pairing_protocol(health.protocol_version, &origin)?;
         let id = health.instance_id;
         let token = home.settings_token_for(id).map_err(|error| {
             ShellError::new(
@@ -491,7 +508,7 @@ impl LocalDaemon {
                 "The local Agent Daemon changed while pairing",
             ));
         }
-        check_pairing_protocol(&health, &origin)?;
+        check_pairing_protocol(health.protocol_version, &origin)?;
         #[derive(Deserialize)]
         struct Paired {
             token: String,
@@ -545,35 +562,7 @@ async fn exchange_remote_code(
     base_url: String,
     code: &str,
 ) -> Result<super::Connection, ShellError> {
-    let response = client
-        .get(format!("{base_url}/health"))
-        .timeout(REQUEST_TIMEOUT)
-        .send()
-        .await
-        .map_err(remote_pairing_request_error)?;
-    let invalid_health = || {
-        ShellError::new(
-            ShellDaemonResponseInvalid,
-            "Could not read the Agent Daemon health response",
-        )
-    };
-    let health: serde_json::Value = read_json(response).await.map_err(|error| match error {
-        JsonResponseError::Daemon(problem) => ShellError::Problem(problem),
-        JsonResponseError::TimedOut => ShellError::new(
-            ShellDaemonUnreachable,
-            "The remote Agent Daemon health response timed out",
-        ),
-        JsonResponseError::Refused | JsonResponseError::Invalid => invalid_health(),
-    })?;
-    if health.get("service").and_then(serde_json::Value::as_str) != Some(SERVICE) {
-        return Err(ShellError::new(
-            ShellDaemonResponseInvalid,
-            "This address did not respond as an Agent Daemon",
-        )
-        .field("baseUrl"));
-    }
-    let health: Health = serde_json::from_value(health).map_err(|_| invalid_health())?;
-    check_pairing_protocol(&health, &base_url)?;
+    probe_remote_protocol(client, &base_url, REQUEST_TIMEOUT).await?;
 
     // The pairing API only receives the verifier, even when the pairing code came from the WebView.
     let mut bytes = Zeroizing::new([0; 32]);
@@ -591,7 +580,7 @@ async fn exchange_remote_code(
         .json(&serde_json::json!({"code": code, "nativeCredentialDigest": digest.as_ref()}))
         .send()
         .await
-        .map_err(remote_pairing_request_error)?;
+        .map_err(daemon_request_error)?;
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Paired {
@@ -622,7 +611,50 @@ async fn exchange_remote_code(
     })
 }
 
-fn remote_pairing_request_error(error: reqwest::Error) -> ShellError {
+/// Read the frozen, credential-free HTTPS health contract with the native TLS client.
+pub(super) async fn probe_remote_protocol(
+    client: &Client,
+    base_url: &str,
+    timeout: Duration,
+) -> Result<(), ShellError> {
+    let response = client
+        .get(format!("{base_url}/health"))
+        .timeout(timeout)
+        .send()
+        .await
+        .map_err(daemon_request_error)?;
+    let invalid_health = || {
+        ShellError::new(
+            ShellDaemonResponseInvalid,
+            "Could not read the Agent Daemon health response",
+        )
+    };
+    let health: serde_json::Value = read_json(response).await.map_err(|error| match error {
+        JsonResponseError::Daemon(problem) => ShellError::Problem(problem),
+        JsonResponseError::TimedOut => ShellError::new(
+            ShellDaemonUnreachable,
+            "The remote Agent Daemon health response timed out",
+        ),
+        JsonResponseError::Refused | JsonResponseError::Invalid => invalid_health(),
+    })?;
+    if health.get("service").and_then(serde_json::Value::as_str) != Some(SERVICE) {
+        return Err(ShellError::new(
+            ShellDaemonResponseInvalid,
+            "This address did not respond as an Agent Daemon",
+        )
+        .field("baseUrl"));
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ProtocolHealth {
+        #[serde(default)]
+        protocol_version: u32,
+    }
+    let health: ProtocolHealth = serde_json::from_value(health).map_err(|_| invalid_health())?;
+    check_pairing_protocol(health.protocol_version, base_url)
+}
+
+pub(super) fn daemon_request_error(error: reqwest::Error) -> ShellError {
     let mut source = std::error::Error::source(&error);
     while let Some(cause) = source {
         if matches!(
@@ -635,13 +667,17 @@ fn remote_pairing_request_error(error: reqwest::Error) -> ShellError {
             )
             .detail(cause);
         }
-        source = cause.source();
+        // io::Error::source can skip the wrapped rustls error by calling its source().
+        source = match cause
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+        {
+            Some(inner) => Some(inner),
+            None => cause.source(),
+        };
     }
-    ShellError::new(
-        ShellDaemonUnreachable,
-        "Could not reach the remote Agent Daemon",
-    )
-    .detail(error.without_url())
+    ShellError::new(ShellDaemonUnreachable, "Could not reach the Agent Daemon")
+        .detail(error.without_url())
 }
 
 fn address(config: &Config) -> SocketAddr {
@@ -772,11 +808,11 @@ async fn probe_health(
     }
 }
 
-fn check_pairing_protocol(health: &Health, origin: &str) -> Result<(), ShellError> {
-    if health.protocol_version == PROTOCOL_VERSION {
+fn check_pairing_protocol(version: u32, origin: &str) -> Result<(), ShellError> {
+    if version == PROTOCOL_VERSION {
         return Ok(());
     }
-    Err(ShellError::protocol_mismatch(health.protocol_version, origin.into()))
+    Err(ShellError::protocol_mismatch(version, origin.into()))
 }
 
 async fn request_json<T: DeserializeOwned>(

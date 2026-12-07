@@ -1,9 +1,9 @@
-import { clearProtocolMismatch, nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, ProtocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
+import { nativeProtocolMismatch, ProtocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
+import type { ConnectionScope } from "./generated/bindings.ts";
 import { desktopTimelineCache } from "./indexedTimelineCache.ts";
 import { getShell, type PairingRequest } from "./shell.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
-import { decodeProblem, decodeShellProblem, problemFromError, ProblemError, shellNotice } from "./problems.ts";
-import { invalidDaemonResponse, readDaemonJson, serviceFetch } from "./serviceFetch.ts";
+import { decodeShellProblem, problemFromError, ProblemError, shellNotice } from "./problems.ts";
 
 interface ConnectionState {
   paired: boolean;
@@ -22,7 +22,7 @@ export function connectionState(): ConnectionState {
   const startupStatus = service.status();
   const problem = startupStatus.error ?? (startupStatus.revoked ? revokedProblem : undefined);
   return state = {
-    paired: Boolean(service.deviceToken()),
+    paired: service.paired(),
     pending: false,
     serviceUrl: service.baseUrl(),
     ...(problem ? { problem } : {}),
@@ -68,41 +68,16 @@ export async function pairService(
       publish({ ...current, pending: false });
       return;
     }
-    const service = getShell().service;
-    if (service.pair) {
-      try {
-        await service.pair(address.origin, pairingCode);
-      } catch (cause) {
-        const problem = decodeShellProblem(cause);
-        if (problem?.code === "shell_daemon_response_invalid" && problem.field === "baseUrl") {
-          throw new ProblemError({ code: "desktop_not_agent_daemon", field: "baseUrl" });
-        }
-        throw cause;
-      }
-      publish({ ...current, pending: false });
-      return;
-    }
-    const mismatch = protocolMismatch(address.origin);
-    await probeDaemonProtocol(address.origin, { trackMismatch: false });
-    if (mismatch) clearProtocolMismatch(mismatch);
-    const response = await serviceFetch(`${address.origin}/api/pairing/exchange`, {
-      method: "POST",
-      redirect: "error",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ code: pairingCode }),
-    });
-    const body = await readDaemonJson<{ token?: unknown } | null>(response);
-    if (!response.ok) {
-      const problem = decodeProblem(body);
-      throw problem ? new ProblemError(problem, problem.message) : invalidDaemonResponse(response);
-    }
-    if (typeof body?.token !== "string" || !body.token) throw invalidDaemonResponse(response);
     try {
-      await service.store(address.origin, body.token);
+      await getShell().service.pair(address.origin, pairingCode);
     } catch (cause) {
-      throw new ProblemError(shellNotice(cause, { code: "shell_pairing_save_failed" }));
+      const problem = decodeShellProblem(cause);
+      if (problem?.code === "shell_daemon_response_invalid" && problem.field === "baseUrl") {
+        throw new ProblemError({ code: "desktop_not_agent_daemon", field: "baseUrl" });
+      }
+      throw cause;
     }
-    publish({ paired: true, pending: false, serviceUrl: address.origin });
+    publish({ ...current, pending: false });
   } catch (error) {
     const nativeMismatch = nativeProtocolMismatch(error, undefined, false);
     const mismatch = nativeMismatch ?? (error instanceof ProtocolMismatch ? error : undefined);
@@ -139,11 +114,12 @@ export async function disconnectService(): Promise<void> {
   }
 }
 
-export function deviceRevoked(): void {
+export function deviceRevoked(scope?: ConnectionScope): void {
   if (!connectionState().paired) return;
   const serviceUrl = getShell().service.baseUrl();
+  if (scope && serviceUrl !== scope.expectedOrigin) return;
   publish({ paired: false, pending: true, serviceUrl, problem: revokedProblem });
-  void removeDaemonCache(serviceUrl).then(() => getShell().service.clear()).then(
+  void removeDaemonCache(serviceUrl).then(() => getShell().service.clear(true, scope)).then(
     () => publish({ ...connectionState(), pending: false }),
     error => {
       const problem = shellNotice(error, { code: "shell_saved_connection_invalid" });

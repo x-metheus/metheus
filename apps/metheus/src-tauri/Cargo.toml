@@ -12,6 +12,7 @@ tauri-build = { version = "=2.7.4", features = [] }
 tauri = { version = "=2.12.5", features = [] }
 tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
 specta = { version = "=2.0.0-rc.28", features = ["derive", "function"] }
+specta-typescript = "=0.0.15"
 tauri-plugin-deep-link = "=2.6.3"
 tauri-plugin-dialog = "=2.8.4"
 tauri-plugin-notification = "=2.8.1"
@@ -37,13 +38,13 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-native-certs = "0.8"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "sync", "time"] }
+tokio-util = "0.7"
 tracing.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
 metheus-daemon-instance = { workspace = true, features = ["test-util"] }
-specta-typescript = "=0.0.15"
 tauri = { version = "=2.12.5", features = ["test"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

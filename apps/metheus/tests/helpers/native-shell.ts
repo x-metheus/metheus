@@ -22,7 +22,6 @@ export function install(initial: Record<string, unknown> = {}, fetcher: (input: 
         if (command === "ensure_local_daemon") return { attached: true };
         if (command === "set_desktop_tools_enabled") return;
         if (command === "pair_remote_connection") return;
-        if (command === "store_connection") return;
         throw new Error(`Unexpected native command: ${command}`);
       } },
     }),

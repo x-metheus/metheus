@@ -5,6 +5,7 @@ mod agent_daemon;
 mod application_menu;
 mod attachments;
 mod connection_ipc;
+mod daemon_proxy;
 mod desktop_tools;
 mod logging;
 mod mcp_oauth_callback;
@@ -160,34 +161,8 @@ fn decode_connection(secret: &str) -> Result<Connection, ShellError> {
 }
 
 #[tauri::command]
-fn store_connection(
-    app: tauri::AppHandle,
-    state: tauri::State<ShellState>,
-    base_url: String,
-    token: String,
-) -> Result<(), ShellError> {
-    let url = service_origin(&base_url)?;
-    if url.scheme() != "https" {
-        return Err(ShellError::new(
-            ShellLocalPairingRequired,
-            "Local HTTP requires native pairing",
-        )
-        .field("baseUrl"));
-    }
-    let origin = url.origin().ascii_serialization();
-    if state.origin.as_ref().is_some_and(|paired| paired != &origin)
-        && state.pairing_origin.as_ref() != Some(&origin)
-    {
-        return Err(ShellError::new(
-            ShellPairingLinkRequired,
-            "A pairing link is required to change the Agent Daemon",
-        ));
-    }
-    save_connection(&app, &state, Connection { base_url: origin, token, local_instance_id: None, native_credential: None })
-}
-
-#[tauri::command]
 async fn pair_local_connection(
+    webview: tauri::Webview,
     app: tauri::AppHandle,
     state: tauri::State<'_, ShellState>,
     daemon: tauri::State<'_, LocalDaemon>,
@@ -195,6 +170,7 @@ async fn pair_local_connection(
     code: String,
     local_instance_id: Option<uuid::Uuid>,
 ) -> Result<(), ShellError> {
+    daemon_proxy::require_main(&webview)?;
     let connection = daemon
         .exchange_pairing_code(&base_url, &code, local_instance_id)
         .await?;
@@ -203,11 +179,13 @@ async fn pair_local_connection(
 
 #[tauri::command]
 async fn pair_remote_connection(
+    webview: tauri::Webview,
     app: tauri::AppHandle,
     state: tauri::State<'_, ShellState>,
     base_url: String,
     code: String,
 ) -> Result<(), ShellError> {
+    daemon_proxy::require_main(&webview)?;
     let origin = service_origin(&base_url)?;
     let base_url = origin.origin().ascii_serialization();
     if state.origin.as_ref().is_some_and(|paired| paired != &base_url)
@@ -245,6 +223,8 @@ fn save_connection(
         .keychain
         .lock()
         .map_err(|_| ShellError::new(ShellCommandFailed, "The keychain lock is unavailable"))?;
+    let proxy = app.state::<daemon_proxy::Proxy>();
+    proxy.require_current(None)?;
     let secret = Zeroizing::new(serde_json::to_string(&connection).map_err(|error| {
         ShellError::new(
             ShellCommandFailed,
@@ -253,6 +233,7 @@ fn save_connection(
         .detail(error)
     })?);
     keychain()?.set_password(&secret).map_err(keychain_error)?;
+    proxy.retire();
     if let Ok(directory) = app.path().app_config_dir() { let _ = std::fs::remove_file(directory.join("revoked-agent-daemon")); }
     app.exit(RESTART_EXIT_CODE);
     Ok(())
@@ -260,19 +241,28 @@ fn save_connection(
 
 #[tauri::command]
 fn clear_connection(
+    webview: tauri::Webview,
     app: tauri::AppHandle,
     state: tauri::State<ShellState>,
+    proxy: tauri::State<daemon_proxy::Proxy>,
     revoked: Option<bool>,
+    scope: Option<connection_ipc::ConnectionScope>,
 ) -> Result<(), ShellError> {
+    daemon_proxy::require_main(&webview)?;
     let _guard = state
         .keychain
         .lock()
         .map_err(|_| ShellError::new(ShellCommandFailed, "The keychain lock is unavailable"))?;
+    proxy.require_current(None)?;
+    if let Some(scope) = &scope {
+        proxy.paired_connection(scope)?;
+    }
     // A restart notice is optional; it must never prevent credential removal.
     match keychain()?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => {},
         Err(error) => return Err(keychain_error(error)),
     }
+    proxy.retire();
     if revoked.unwrap_or(true) {
         if let (Some(origin), Ok(directory)) = (&state.origin, app.path().app_config_dir()) {
             let notice = std::fs::create_dir_all(&directory).and_then(|_| std::fs::write(directory.join("revoked-agent-daemon"), origin));
@@ -631,14 +621,11 @@ fn main() {
         connection.local_instance_id.map(|id| (id, connection.base_url.clone()))
     });
     let mut policy = context.config().app.security.csp.clone().expect("CSP configured").to_string();
-    let mut network = origin.clone().unwrap_or_else(|| "https://*:*/health https://*:*/api/pairing/exchange".into());
-    if let (Some(origin), Some(pairing)) = (&origin, &pairing_origin) {
-        if pairing != origin && pairing.starts_with("https://") {
-            network.push_str(&format!(" {pairing}/health {pairing}/api/pairing/exchange"));
-        }
+    // The paired origin is still used by the legacy SSE and attachment transports.
+    if let Some(origin) = &origin {
+        policy = policy.replace("connect-src 'self' ipc: http://ipc.localhost", &format!("connect-src 'self' ipc: http://ipc.localhost {origin}"));
+        policy = policy.replace("img-src 'self' data: blob:", &format!("img-src 'self' data: blob: {origin}"));
     }
-    policy = policy.replace("connect-src 'self' ipc: http://ipc.localhost", &format!("connect-src 'self' ipc: http://ipc.localhost {network}"));
-    if let Some(origin) = &origin { policy = policy.replace("img-src 'self' data: blob:", &format!("img-src 'self' data: blob: {origin}")); }
     context.config_mut().app.security.csp = Some(tauri::utils::config::Csp::Policy(policy));
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
@@ -663,10 +650,14 @@ fn main() {
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .manage(desktop_tools::DesktopTools::default())
         .manage(mcp_oauth_callback::McpOauthCallbacks::default())
+        .manage(daemon_proxy::Proxy::new(connection.clone(), pairing_origin.clone()))
         .manage(ShellState { origin, pairing_origin, keychain: Mutex::new(()), pending_pairing: Mutex::new(None), restart_link: Mutex::new(None) })
         .invoke_handler(tauri::generate_handler![
             connection_ipc::bootstrap,
-            store_connection,
+            daemon_proxy::daemon_json_request,
+            daemon_proxy::probe_daemon_protocol,
+            daemon_proxy::register_daemon_request,
+            daemon_proxy::cancel_daemon_request,
             pair_local_connection,
             pair_remote_connection,
             clear_connection,

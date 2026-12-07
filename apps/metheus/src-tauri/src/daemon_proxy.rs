@@ -1,0 +1,554 @@
+//! Restricted native transport for desktop Agent Daemon JSON and health requests.
+
+use std::collections::{hash_map::Entry, BTreeMap, HashMap};
+use std::sync::{Mutex, MutexGuard};
+use std::{future::Future, time::Duration};
+
+use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
+use metheus_protocol::{Problem, ProblemBody, ProblemKind, ShellProblem};
+use reqwest::header::{ACCEPT, CONTENT_TYPE};
+use reqwest::{Client, Method, Response, StatusCode};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use specta::Type;
+use tauri::{Manager, Runtime, State, Webview};
+use tokio::sync::OnceCell;
+use tokio_util::sync::CancellationToken;
+
+use crate::agent_daemon::{daemon_request_error, https_client, probe_remote_protocol, LocalDaemon};
+use crate::connection_ipc::{
+    CancellationHandle, CancellationId, ConnectionGeneration, ConnectionScope,
+};
+use crate::{shell_error::ShellError, Connection};
+
+pub(super) struct Proxy {
+    connection: Option<Connection>,
+    pairing_origin: Option<String>,
+    generation: ConnectionGeneration,
+    https: OnceCell<Client>,
+    retired: CancellationToken,
+    requests: Mutex<HashMap<CancellationHandle, CancellableRequest>>,
+}
+
+struct CancellableRequest {
+    token: CancellationToken,
+    started: bool,
+}
+
+struct ActiveCancellation<'a> {
+    proxy: &'a Proxy,
+    handle: CancellationHandle,
+    token: CancellationToken,
+}
+
+impl Drop for ActiveCancellation<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut requests) = self.proxy.requests.lock() {
+            requests.remove(&self.handle);
+        }
+    }
+}
+
+impl Proxy {
+    pub(super) fn new(connection: Option<Connection>, pairing_origin: Option<String>) -> Self {
+        Self {
+            connection,
+            pairing_origin,
+            generation: ConnectionGeneration::INITIAL,
+            https: OnceCell::new(),
+            retired: CancellationToken::new(),
+            requests: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Stop in-flight requests when the legacy pairing flow commits a change and restarts.
+    pub(super) fn retire(&self) {
+        self.retired.cancel();
+    }
+
+    pub(super) fn require_current(
+        &self,
+        scope: Option<&ConnectionScope>,
+    ) -> Result<(), ShellError> {
+        if self.retired.is_cancelled()
+            || scope.is_some_and(|scope| scope.connection_generation != self.generation)
+        {
+            return Err(connection_changed());
+        }
+        Ok(())
+    }
+
+    fn requests(
+        &self,
+    ) -> Result<MutexGuard<'_, HashMap<CancellationHandle, CancellableRequest>>, ShellError> {
+        self.requests.lock().map_err(|_| {
+            ShellError::new(
+                ShellProblem::ShellCommandFailed,
+                "Agent Daemon cancellation is unavailable",
+            )
+        })
+    }
+
+    fn register(&self, handle: CancellationHandle) -> Result<(), ShellError> {
+        // Bound registrations that haven't yet been consumed by an IPC request.
+        const MAX_CANCELLABLE_REQUESTS: usize = 256;
+        let mut requests = self.requests()?;
+        if requests.len() >= MAX_CANCELLABLE_REQUESTS {
+            return Err(request_denied("cancellationId"));
+        }
+        match requests.entry(handle) {
+            Entry::Vacant(entry) => {
+                entry.insert(CancellableRequest {
+                    token: self.retired.child_token(),
+                    started: false,
+                });
+                Ok(())
+            }
+            Entry::Occupied(_) => Err(request_denied("cancellationId")),
+        }
+    }
+
+    fn cancel(&self, handle: &CancellationHandle) -> Result<(), ShellError> {
+        if let Entry::Occupied(entry) = self.requests()?.entry(handle.clone()) {
+            entry.get().token.cancel();
+            if !entry.get().started {
+                entry.remove();
+            }
+        }
+        Ok(())
+    }
+
+    fn start(&self, handle: CancellationHandle) -> Result<ActiveCancellation<'_>, ShellError> {
+        let mut requests = self.requests()?;
+        let request = requests.get_mut(&handle).ok_or_else(request_cancelled)?;
+        if request.started {
+            return Err(request_denied("cancellationId"));
+        }
+        request.started = true;
+        Ok(ActiveCancellation {
+            proxy: self,
+            handle,
+            token: request.token.clone(),
+        })
+    }
+
+    async fn run<T>(
+        &self,
+        scope: &ConnectionScope,
+        cancellation_id: Option<CancellationId>,
+        operation: impl Future<Output = Result<T, ShellError>>,
+    ) -> Result<T, ShellError> {
+        self.require_current(Some(scope))?;
+        let cancellation = cancellation_id
+            .map(|cancellation_id| {
+                self.start(CancellationHandle {
+                    scope: scope.clone(),
+                    cancellation_id,
+                })
+            })
+            .transpose()?;
+        let token = cancellation
+            .as_ref()
+            .map_or(&self.retired, |request| &request.token);
+        let result = tokio::select! {
+            biased;
+            () = token.cancelled() => Err(request_cancelled()),
+            result = operation => result,
+        };
+        self.require_current(Some(scope))?;
+        result
+    }
+
+    async fn https(&self) -> Result<&Client, ShellError> {
+        self.https
+            .get_or_try_init(|| async {
+                let client =
+                    tauri::async_runtime::spawn_blocking(|| https_client(Duration::from_secs(5)))
+                        .await
+                        .map_err(|error| {
+                            ShellError::new(
+                                ShellProblem::ShellCommandFailed,
+                                "Could not start the Agent Daemon TLS client",
+                            )
+                            .detail(error)
+                        })?;
+                client.map_err(|error| {
+                    ShellError::new(
+                        ShellProblem::ShellDaemonUnreachable,
+                        "Could not create the Agent Daemon TLS client",
+                    )
+                    .detail(error)
+                })
+            })
+            .await
+    }
+
+    pub(super) fn paired_connection(
+        &self,
+        scope: &ConnectionScope,
+    ) -> Result<&Connection, ShellError> {
+        self.require_current(Some(scope))?;
+        self.connection
+            .as_ref()
+            .filter(|connection| connection.base_url == scope.expected_origin)
+            .ok_or_else(connection_changed)
+    }
+
+    fn probe_origin(&self, scope: &ConnectionScope) -> Result<url::Url, ShellError> {
+        self.require_current(Some(scope))?;
+        let url = crate::service_origin(&scope.expected_origin)?;
+        if url.origin().ascii_serialization() != scope.expected_origin
+            || (self
+                .connection
+                .as_ref()
+                .is_some_and(|active| active.base_url != scope.expected_origin)
+                && self.pairing_origin.as_deref() != Some(&scope.expected_origin))
+        {
+            return Err(connection_changed());
+        }
+        Ok(url)
+    }
+}
+
+fn connection_changed() -> ShellError {
+    ShellError::new(
+        ShellProblem::ShellConnectionChanged,
+        "The Agent Daemon connection changed",
+    )
+}
+
+pub(super) fn require_main<R: Runtime>(webview: &Webview<R>) -> Result<(), ShellError> {
+    if webview.label() == "main" {
+        Ok(())
+    } else {
+        Err(ShellError::new(
+            ShellProblem::ShellCommandFailed,
+            "Agent Daemon requests are restricted to the main WebView",
+        ))
+    }
+}
+
+#[derive(Debug, Deserialize, Type)]
+pub(super) struct JsonRequest {
+    method: String,
+    path: String,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+    body: Option<String>,
+}
+
+impl JsonRequest {
+    fn validate(&self) -> Result<Method, ShellError> {
+        let method =
+            Method::from_bytes(self.method.as_bytes()).map_err(|_| request_denied("method"))?;
+        if self.body.is_some() && !matches!(method, Method::POST | Method::PUT | Method::PATCH) {
+            return Err(request_denied("body"));
+        }
+        for (name, value) in &self.headers {
+            let allowed = name.eq_ignore_ascii_case("accept")
+                || (self.body.is_some() && name.eq_ignore_ascii_case("content-type"));
+            if !allowed || value != "application/json" {
+                return Err(request_denied("headers"));
+            }
+        }
+        let (path, query) = self
+            .path
+            .split_once('?')
+            .map_or((self.path.as_str(), None), |(path, query)| {
+                (path, Some(query))
+            });
+        let segments: Vec<_> = path
+            .strip_prefix('/')
+            .ok_or_else(|| request_denied("path"))?
+            .split('/')
+            .collect();
+        let valid_path = match segments.as_slice() {
+            // Vault Credential handles contain one colon, escaped by encodeURIComponent.
+            ["settings", "credential-vault", handle] => handle
+                .strip_prefix("vault%3A")
+                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()),
+            _ => segments.iter().all(|segment| valid_segment(segment)),
+        };
+        if !valid_path || !allowed_route(&method, &segments, query) {
+            return Err(request_denied("path"));
+        }
+        Ok(method)
+    }
+}
+
+fn request_denied(field: &str) -> ShellError {
+    ShellError::new(
+        ShellProblem::ShellDaemonRequestDenied,
+        "This Agent Daemon request is not allowed",
+    )
+    .field(field)
+}
+
+fn request_cancelled() -> ShellError {
+    ShellError::new(
+        ShellProblem::ShellDaemonRequestCancelled,
+        "The Agent Daemon request was cancelled",
+    )
+}
+
+fn valid_segment(segment: &str) -> bool {
+    // Reject delimiters and escapes before URL parsing can reinterpret the route.
+    !matches!(segment, "" | "." | "..")
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte))
+}
+
+fn allowed_route(method: &Method, path: &[&str], query: Option<&str>) -> bool {
+    match (method.as_str(), path, query) {
+        ("GET" | "POST", ["bots"], None)
+        | ("GET" | "PATCH" | "DELETE", ["bots", _], None)
+        | ("POST", ["bots", _, "messages" | "card-responses"], None)
+        | ("POST", ["bots", _, "work" | "tools", _, "retry"], None)
+        | ("POST", ["bots", _, "approvals" | "credential-requests", _], None)
+        | ("GET", ["bots", _, "credential-requests"], Some("status=pending"))
+        | ("GET", ["credential-recoveries"], None)
+        | ("POST", ["credential-requests", "host-bindings"], None)
+        | ("GET", ["bots", _, "scheduled-tasks"], None)
+        | ("PATCH" | "DELETE", ["bots", _, "scheduled-tasks", _], None)
+        | ("GET", ["bots", _, "scheduled-tasks", _, "webhook"], None)
+        | ("GET", ["settings"] | ["settings", "providers"], None)
+        | ("PUT", ["settings"] | ["settings", "providers", _], None | Some("confirmSwitch=true"))
+        | (
+            "POST",
+            ["settings", "providers"] | ["settings", "providers", _, "activate"],
+            None | Some("confirmSwitch=true"),
+        )
+        | ("POST", ["settings", "providers", "models"], None)
+        | ("GET" | "PUT", ["settings", "bot-permissions"], None)
+        | ("GET" | "POST", ["settings", "credential-vault" | "mcp"], None)
+        | ("PATCH" | "DELETE", ["settings", "credential-vault", _], None)
+        | ("GET" | "PUT" | "PATCH" | "DELETE", ["settings", "mcp", _], None)
+        | ("DELETE", ["settings", "mcp", _, "connections", _], None)
+        | ("POST", ["settings", "mcp", _, "authorization"], None)
+        | ("GET" | "DELETE", ["settings", "mcp", "authorization", _], None)
+        | ("POST", ["settings", "mcp", "authorization", _, "callback"], None) => true,
+        ("GET", ["bots", _, "timeline"], Some(query)) => {
+            let Some((before, limit)) = query
+                .strip_prefix("before=")
+                .and_then(|query| query.split_once("&limit="))
+            else {
+                return false;
+            };
+            [before, limit]
+                .iter()
+                .all(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+        }
+        _ => false,
+    }
+}
+
+/// The HTTP status and typed outcome returned for the requested connection generation.
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct JsonResponse {
+    connection_generation: ConnectionGeneration,
+    status: u16,
+    outcome: JsonOutcome,
+}
+
+#[derive(Debug, Serialize, Type)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+enum JsonOutcome {
+    Json {
+        #[specta(type = specta_typescript::Unknown)]
+        body: Value,
+    },
+    Empty,
+    Problem {
+        problem: ProblemBody,
+    },
+    ProtocolMismatch {
+        protocol_version: u32,
+    },
+}
+
+async fn json_outcome(
+    response: Response,
+    message_submission: bool,
+) -> Result<JsonOutcome, ShellError> {
+    let status = response.status();
+    if status.is_redirection() {
+        return Err(ShellError::new(
+            ShellProblem::ShellDaemonResponseInvalid,
+            "The Agent Daemon returned a redirect",
+        ));
+    }
+    if status.is_success() && (message_submission || status == StatusCode::NO_CONTENT) {
+        // The per-Bot event feed carries replies. Drop the submission's SSE body at the headers.
+        return Ok(JsonOutcome::Empty);
+    }
+    if status == StatusCode::UNAUTHORIZED {
+        return Ok(JsonOutcome::Problem {
+            problem: ProblemBody::new(
+                Problem::DevicePairingRequired,
+                "This device must pair with the Agent Daemon again".into(),
+            ),
+        });
+    }
+    let bytes = response.bytes().await.map_err(daemon_request_error)?;
+    if status.is_success() {
+        if bytes.is_empty() {
+            return Ok(JsonOutcome::Empty);
+        }
+        if let Ok(body) = serde_json::from_slice(&bytes) {
+            return Ok(JsonOutcome::Json { body });
+        }
+    } else {
+        if status == StatusCode::CONFLICT {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Mismatch {
+                code: String,
+                protocol_version: u32,
+            }
+            if let Ok(mismatch) = serde_json::from_slice::<Mismatch>(&bytes) {
+                if mismatch.code == "protocol_version_mismatch" {
+                    return Ok(JsonOutcome::ProtocolMismatch {
+                        protocol_version: mismatch.protocol_version,
+                    });
+                }
+            }
+        }
+        if let Ok(problem) = serde_json::from_slice::<ProblemBody>(&bytes) {
+            if matches!(problem.problem, ProblemKind::Daemon(_)) {
+                return Ok(JsonOutcome::Problem { problem });
+            }
+        }
+    }
+    Ok(JsonOutcome::Problem {
+        problem: ProblemBody::shell(
+            ShellProblem::ShellDaemonResponseInvalid,
+            "The Agent Daemon sent an invalid JSON response".into(),
+        ),
+    })
+}
+
+/// Send a permitted JSON request to the currently paired Agent Daemon.
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn daemon_json_request<R: Runtime>(
+    webview: Webview<R>,
+    proxy: State<'_, Proxy>,
+    scope: ConnectionScope,
+    request: JsonRequest,
+    cancellation_id: Option<CancellationId>,
+) -> Result<JsonResponse, ShellError> {
+    require_main(&webview)?;
+    proxy
+        .run(&scope, cancellation_id, async {
+            let connection = proxy.paired_connection(&scope)?;
+            send_json_request(&webview, &proxy, &scope, connection, request).await
+        })
+        .await
+}
+
+async fn send_json_request<R: Runtime>(
+    webview: &Webview<R>,
+    proxy: &Proxy,
+    scope: &ConnectionScope,
+    connection: &Connection,
+    request: JsonRequest,
+) -> Result<JsonResponse, ShellError> {
+    let method = request.validate()?;
+    let client = match connection.local_instance_id {
+        Some(id) => {
+            webview
+                .state::<LocalDaemon>()
+                .verified_client(id, &connection.base_url)
+                .await?
+        }
+        None => proxy.https().await?.clone(),
+    };
+    let message_submission = method == Method::POST && request.path.ends_with("/messages");
+    let mut outgoing = client
+        .request(method, format!("{}{}", connection.base_url, request.path))
+        .bearer_auth(&connection.token)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION.to_string())
+        .header(ACCEPT, "application/json");
+    if let Some(body) = request.body {
+        outgoing = outgoing.header(CONTENT_TYPE, "application/json").body(body);
+    }
+    let response = outgoing.send().await.map_err(daemon_request_error)?;
+    let status = response.status().as_u16();
+    let outcome = json_outcome(response, message_submission).await?;
+    Ok(JsonResponse {
+        connection_generation: scope.connection_generation,
+        status,
+        outcome,
+    })
+}
+
+/// Verify the Agent Daemon's protocol using its unauthenticated health endpoint.
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn probe_daemon_protocol<R: Runtime>(
+    webview: Webview<R>,
+    proxy: State<'_, Proxy>,
+    scope: ConnectionScope,
+    cancellation_id: Option<CancellationId>,
+) -> Result<ConnectionGeneration, ShellError> {
+    require_main(&webview)?;
+    proxy
+        .run(&scope, cancellation_id, async {
+            let url = proxy.probe_origin(&scope)?;
+            if url.scheme() == "https" {
+                probe_remote_protocol(
+                    proxy.https().await?,
+                    &scope.expected_origin,
+                    Duration::from_secs(5),
+                )
+                .await?;
+            } else {
+                let id = proxy
+                    .connection
+                    .as_ref()
+                    .filter(|connection| connection.base_url == scope.expected_origin)
+                    .and_then(|connection| connection.local_instance_id);
+                webview
+                    .state::<LocalDaemon>()
+                    .probe_verified_protocol(&scope.expected_origin, id)
+                    .await?;
+            }
+            Ok(scope.connection_generation)
+        })
+        .await
+}
+
+/// Reserve a cancellation handle before starting the request so an early abort cannot race registration.
+#[tauri::command]
+#[specta::specta]
+pub(super) fn register_daemon_request<R: Runtime>(
+    webview: Webview<R>,
+    proxy: State<'_, Proxy>,
+    handle: CancellationHandle,
+) -> Result<(), ShellError> {
+    require_main(&webview)?;
+    proxy.probe_origin(&handle.scope)?;
+    proxy.register(handle)
+}
+
+/// Cancel a registered request in its original connection scope.
+#[tauri::command]
+#[specta::specta]
+pub(super) fn cancel_daemon_request<R: Runtime>(
+    webview: Webview<R>,
+    proxy: State<'_, Proxy>,
+    handle: CancellationHandle,
+) -> Result<(), ShellError> {
+    require_main(&webview)?;
+    proxy.probe_origin(&handle.scope)?;
+    proxy.cancel(&handle)
+}
+
+#[cfg(test)]
+mod tests;

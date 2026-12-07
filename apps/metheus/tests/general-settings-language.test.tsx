@@ -228,8 +228,8 @@ test("Conversation navigation follows the Display Language", async () => {
   const shell: Shell = {
     protocol: { version: 5, header: "x-metheus-protocol-version" }, preferredLanguages: ["en"], agentDaemon: daemon,
     setDesktopToolsEnabled: async () => {},
-    service: { baseUrl: () => baseUrl, deviceToken: () => "fixture-pairing", status: () => ({ revoked: false }),
-      certificateUntrusted: unexpectedDaemonCall, store: unexpectedDaemonCall, clear: unexpectedDaemonCall },
+    service: { baseUrl: () => baseUrl, paired: () => true, deviceToken: () => "fixture-pairing", status: () => ({ revoked: false }),
+      certificateUntrusted: unexpectedDaemonCall, pair: unexpectedDaemonCall, clear: unexpectedDaemonCall },
     notifications: { onOpen: () => () => {}, show: unexpectedDaemonCall },
     pairing: { onRequest: () => () => {} }, browser: { open: unexpectedDaemonCall },
     attachments: { save: unexpectedDaemonCall, saveRemoteImage: unexpectedDaemonCall },

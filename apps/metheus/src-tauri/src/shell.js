@@ -37,17 +37,13 @@ function installNativeShell(initial) {
     setDesktopToolsEnabled: enabled => invoke("set_desktop_tools_enabled", { enabled }),
     service: {
       baseUrl: () => connection?.baseUrl ?? initial.revoked ?? initial.localDaemon.baseUrl,
+      paired: () => Boolean(connection),
       deviceToken: () => connection?.token,
       status: () => ({ error: initial.error ?? undefined, revoked: Boolean(initial.revoked) }),
       certificateUntrusted: origin => invoke("certificate_untrusted", { origin }),
       pair: (baseUrl, code) => invoke("pair_remote_connection", { baseUrl, code }),
-      async store(baseUrl, token) {
-        if (initial.error) throw initial.error;
-        await invoke("store_connection", { baseUrl, token });
-        connection = { baseUrl, token };
-      },
-      async clear(revoked) {
-        await invoke("clear_connection", revoked === undefined ? undefined : { revoked });
+      async clear(revoked, scope) {
+        await invoke("clear_connection", { revoked, scope });
         connection = null;
       },
     },

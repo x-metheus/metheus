@@ -9,6 +9,14 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	/**  Read the initial native connection metadata. */
 	bootstrap: (options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("bootstrap", undefined, options)),
+	/**  Send a permitted JSON request to the currently paired Agent Daemon. */
+	daemonJsonRequest: (scope: ConnectionScope, request: JsonRequest, cancellationId: CancellationId | null, options?: InvokeOptions) => typedError<JsonResponse, ShellError>(__TAURI_INVOKE("daemon_json_request", { scope, request, cancellationId }, options)),
+	/**  Verify the Agent Daemon's protocol using its unauthenticated health endpoint. */
+	probeDaemonProtocol: (scope: ConnectionScope, cancellationId: CancellationId | null, options?: InvokeOptions) => typedError<ConnectionGeneration, ShellError>(__TAURI_INVOKE("probe_daemon_protocol", { scope, cancellationId }, options)),
+	/**  Reserve a cancellation handle before starting the request so an early abort cannot race registration. */
+	registerDaemonRequest: (handle: CancellationHandle, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("register_daemon_request", { handle }, options)),
+	/**  Cancel a registered request in its original connection scope. */
+	cancelDaemonRequest: (handle: CancellationHandle, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("cancel_daemon_request", { handle }, options)),
 };
 
 /** Events */
@@ -53,6 +61,22 @@ export type ConnectionScope = {
 export type DaemonProtocol = {
 	version: number,
 	header: string,
+};
+
+export type JsonOutcome = { kind: "json"; body: unknown } | { kind: "empty" } | { kind: "problem"; problem: ProblemBody } | { kind: "protocol_mismatch"; protocolVersion: number };
+
+export type JsonRequest = {
+	method: string,
+	path: string,
+	headers?: { [key in string]: string },
+	body: string | null,
+};
+
+/**  The HTTP status and typed outcome returned for the requested connection generation. */
+export type JsonResponse = {
+	connectionGeneration: ConnectionGeneration,
+	status: number,
+	outcome: JsonOutcome,
 };
 
 /**  Local Agent Daemon address and the current desktop launch preference. */
@@ -520,7 +544,7 @@ export type ProtocolMismatchCode = "protocol_version_mismatch";
 export type ShellError = ProblemBody | { code: ProtocolMismatchCode; protocolVersion: number; baseUrl: string };
 
 /**  Stable problem codes returned by the desktop shell. */
-export type ShellProblem = { code: "shell_command_failed" } | { code: "shell_keychain_unavailable" } | { code: "shell_saved_connection_invalid" } | { code: "shell_pairing_save_failed" } | { code: "shell_daemon_address_invalid" } | { code: "shell_pairing_link_required" } | { code: "shell_local_pairing_required" } | { code: "shell_pairing_code_invalid" } | { code: "shell_pairing_code_unavailable" } | { code: "shell_local_daemon_changed" } | { code: "shell_local_daemon_unverified" } | { code: "shell_local_daemon_config_invalid" } | { code: "shell_local_daemon_port_required" } | { code: "shell_local_daemon_missing" } | { code: "shell_local_daemon_start_failed" } | { code: "shell_local_autostart_failed" } | { code: "shell_daemon_unreachable" } | { code: "shell_daemon_response_invalid" } | { code: "shell_daemon_certificate_untrusted" } | { code: "shell_browser_url_invalid" } | { code: "shell_browser_link_authenticated" } | { code: "shell_browser_open_failed" } | { code: "shell_attachment_source_invalid" } | { code: "shell_attachment_download_failed" } | { code: "shell_filename_invalid" } | { code: "shell_download_save_failed" } | { code: "shell_image_source_invalid" } | { code: "shell_image_download_failed" } | { code: "shell_image_format_unsupported" } | { code: "shell_image_too_large"; params: {
+export type ShellProblem = { code: "shell_command_failed" } | { code: "shell_keychain_unavailable" } | { code: "shell_saved_connection_invalid" } | { code: "shell_pairing_save_failed" } | { code: "shell_daemon_address_invalid" } | { code: "shell_pairing_link_required" } | { code: "shell_local_pairing_required" } | { code: "shell_pairing_code_invalid" } | { code: "shell_pairing_code_unavailable" } | { code: "shell_local_daemon_changed" } | { code: "shell_local_daemon_unverified" } | { code: "shell_local_daemon_config_invalid" } | { code: "shell_local_daemon_port_required" } | { code: "shell_local_daemon_missing" } | { code: "shell_local_daemon_start_failed" } | { code: "shell_local_autostart_failed" } | { code: "shell_daemon_unreachable" } | { code: "shell_daemon_response_invalid" } | { code: "shell_daemon_certificate_untrusted" } | { code: "shell_connection_changed" } | { code: "shell_daemon_request_denied" } | { code: "shell_daemon_request_cancelled" } | { code: "shell_browser_url_invalid" } | { code: "shell_browser_link_authenticated" } | { code: "shell_browser_open_failed" } | { code: "shell_attachment_source_invalid" } | { code: "shell_attachment_download_failed" } | { code: "shell_filename_invalid" } | { code: "shell_download_save_failed" } | { code: "shell_image_source_invalid" } | { code: "shell_image_download_failed" } | { code: "shell_image_format_unsupported" } | { code: "shell_image_too_large"; params: {
 	max_mib: number,
 } } | { code: "shell_update_check_failed" } | { code: "shell_update_unavailable" } | { code: "shell_update_install_failed" } | { code: "shell_mcp_callback_failed" } | { code: "shell_mcp_callback_limit" } | { code: "shell_notification_failed" } | { code: "shell_application_menu_failed" };
 
