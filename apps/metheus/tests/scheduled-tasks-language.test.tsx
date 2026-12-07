@@ -15,7 +15,7 @@ function ChooseJapanese() {
   return <button onClick={() => setPreference("ja")}>日本語</button>;
 }
 
-async function withPanel(tasks: ScheduledTask[], run: (browser: Window) => Promise<void>) {
+async function withPanel(tasks: ScheduledTask[] | undefined, run: (browser: Window) => Promise<void>) {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
   const element = browser.document.createElement("div");
   browser.document.body.append(element);
@@ -29,8 +29,8 @@ async function withPanel(tasks: ScheduledTask[], run: (browser: Window) => Promi
   };
   const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)]));
   Object.assign(globalThis, globals);
-  const query = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
-  query.setQueryData(scheduledTasksKey(baseUrl, botId), tasks);
+  const query = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, enabled: tasks !== undefined } } });
+  if (tasks) query.setQueryData(scheduledTasksKey(baseUrl, botId), tasks);
   const root = createRoot(element as unknown as HTMLElement);
   try {
     await act(async () => root.render(
@@ -63,6 +63,15 @@ test("the open Scheduled Tasks panel updates its text and accessible names when 
   });
 });
 
+test("the pending panel exposes a localized loading status", async () => {
+  await withPanel(undefined, async browser => {
+    await act(async () => browser.document.querySelector("button")!.click());
+
+    expect(browser.document.querySelector("aside [role=status]")?.textContent).toContain("スケジュールタスクを読み込み中…");
+    expect(Boolean(browser.document.querySelector('aside [aria-label="Loading"]:not([aria-hidden="true"])'))).toBe(false);
+  });
+});
+
 const task: ScheduledTask = {
   id: "fixture-task", name: "Review reports", instructions: "Read the reports", nextOccurrence: null, running: false,
 };
@@ -89,25 +98,15 @@ test.each(recurrenceExamples)("recurrence $english follows the Display Language"
 
 const occurrence = "2025-01-15T02:30:00.000Z";
 
-test("the next occurrence follows the Display Language in the task's time zone", async () => {
-  const timeZone = "America/New_York";
+test.each([
+  { timeZone: "America/New_York", expected: "2025/01/14 21:30:00" },
+  { timeZone: "Etc/Unrecognized", expected: "2025/01/15 2:30:00 UTC" },
+])("the next occurrence for $timeZone uses the Display Language", async ({ timeZone, expected }) => {
   await withPanel([{ ...task, nextOccurrence: Date.parse(occurrence) / 1000, timeZone }], async browser => {
     const time = browser.document.querySelector("time")!;
     await act(async () => browser.document.querySelector("button")!.click());
 
-    expect(time.textContent).toContain("2025/01/14 21:30:00");
-    expect(time.textContent).toContain(timeZone);
-    expect(time.getAttribute("datetime")).toBe(occurrence);
-  });
-});
-
-test("an unrecognized task time zone falls back to UTC in the Display Language", async () => {
-  const timeZone = "Etc/Unrecognized";
-  await withPanel([{ ...task, nextOccurrence: Date.parse(occurrence) / 1000, timeZone }], async browser => {
-    const time = browser.document.querySelector("time")!;
-    await act(async () => browser.document.querySelector("button")!.click());
-
-    expect(time.textContent).toContain("2025/01/15 2:30:00 UTC");
+    expect(time.textContent).toContain(expected);
     expect(time.textContent).toContain(timeZone);
     expect(time.getAttribute("datetime")).toBe(occurrence);
   });

@@ -45,7 +45,7 @@ export function ScheduledTasks({ baseUrl, botId, close }: {
     </div>
     <div className="min-h-0 flex-1 overflow-auto p-3 sm:p-4">
       {plans.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-        <Spinner /> {translate(locale, "scheduledTasks.loading")}
+        <Spinner aria-hidden /> {translate(locale, "scheduledTasks.loading")}
       </p>}
       {(plans.isError || update.isError) && <Alert variant="destructive" className="mb-3">
         <CircleAlertIcon />
@@ -58,6 +58,7 @@ export function ScheduledTasks({ baseUrl, botId, close }: {
       {!!plans.data?.length && <ul className="flex flex-col gap-3">
         {plans.data.map(plan => {
           const ongoing = Boolean(plan.recurrence || plan.trigger);
+          const removeAction = ongoing ? "delete" : "cancel";
           return <li key={plan.id} className="flex flex-col items-start gap-1 rounded-md border p-3">
             <h3 className="w-full wrap-break-word text-sm font-medium">{plan.name}</h3>
             <TriggerDetails plan={plan} locale={locale} />
@@ -72,11 +73,11 @@ export function ScheduledTasks({ baseUrl, botId, close }: {
                 onCheckedChange={enabled => update.mutate({ id: plan.id, enabled })} />
             </div>}
             <Button size="sm" variant="outline" className="mt-2"
-              aria-label={translate(locale, ongoing ? "scheduledTasks.deleteTask" : "scheduledTasks.cancelTask", { name: plan.name })}
+              aria-label={translate(locale, `scheduledTasks.${removeAction}Task`, { name: plan.name })}
               disabled={update.isPending} onClick={() => update.mutate({ id: plan.id })}>
               {update.isPending && update.variables.id === plan.id && update.variables.enabled === undefined &&
-                <Spinner data-icon="inline-start" />}
-              {translate(locale, ongoing ? "scheduledTasks.delete" : "scheduledTasks.cancel")}
+                <Spinner data-icon="inline-start" aria-label={translate(locale, "scheduledTasks.updating")} />}
+              {translate(locale, `scheduledTasks.${removeAction}`)}
             </Button>
           </li>;
         })}
@@ -129,7 +130,7 @@ function WebhookDetails({ baseUrl, botId, taskId, locale }: { baseUrl: string; b
   return <div className="flex w-full flex-col items-start gap-2">
     <Button size="xs" variant="outline" onClick={() => void toggleSetup()}
       disabled={setup === "loading"} aria-expanded={visible} aria-controls={detailsId}>
-      {setup === "loading" && <Spinner data-icon="inline-start" />}
+      {setup === "loading" && <Spinner data-icon="inline-start" aria-label={translate(locale, "scheduledTasks.loadingWebhookSetup")} />}
       {translate(locale, visible ? "scheduledTasks.hideWebhookSetup" : "scheduledTasks.showWebhookSetup")}
     </Button>
     {setup === "error" && <Alert variant="destructive">
