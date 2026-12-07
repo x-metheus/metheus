@@ -58,7 +58,9 @@ export function AddService({ local, baseUrl, pairingError, pairingPending, shell
         </div>
         <h1 className="text-3xl font-semibold tracking-tight">Connect to an Agent Daemon</h1>
       </header>
-      {pairingError && !addressError && !codeError && <ProblemDisplay problem={pairingError} actions={{ reload: restart, pairAgain }} />}
+      {pairingError && !addressError && !codeError && <ProblemDisplay problem={pairingError}
+        actions={{ reload: restart, pairAgain, ...(serviceUrl && code ? { retry: () => void pairService({ serviceUrl, code }) } : {}) }}
+        busy={pending} />}
       {shellProblems}
       {restartError && <ProblemDisplay problem={restartError} actions={{ retry: restart }} />}
       <Card>

@@ -233,12 +233,17 @@ test("a rejected Bot Question answer shows the localized problem on that questio
     expect(conversationMarkup(feed)).not.toContain("Operator diagnostic only");
     expect(conversationMarkup(feed)).not.toContain("Could not send this Card Response");
 
-    fetcher.mockResolvedValueOnce(Response.json({ code: "invalid_card_response", message: "Operator diagnostic only" }, { status: 422 }));
+    fetcher.mockResolvedValueOnce(Response.json({ code: "request_invalid", message: "Operator diagnostic only" }, { status: 422 }));
     await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request));
     const rejected = conversationMarkup(feed);
-    expect(rejected).toContain("Could not send this Card Response");
+    expect(rejected).toContain("The Agent Daemon could not read this request.");
     expect(rejected).toContain(">Try again</button>");
     expect(rejected).not.toContain("Operator diagnostic only");
+
+    fetcher.mockResolvedValueOnce(Response.json({ code: "storage_writer_unavailable", message: "Operator diagnostic only" }, { status: 503 }));
+    await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request));
+    expect(conversationMarkup(feed)).toContain("The Agent Daemon could not confirm the change.");
+    expect(feed.cardSubmission?.request.requestId).toBeDefined();
   } finally {
     fetcher.mockRestore();
     globalThis.__METHEUS_SHELL__ = originalShell;
@@ -824,6 +829,33 @@ test("a message send retries the same requestId and restores the draft after rej
       expect(JSON.parse(bodies[0]!)).toEqual({ text: draft, requestId: expect.stringMatching(/^[a-f\d-]{36}$/) });
       expect(bodies[1]).toBe(bodies[0]);
     });
+  } finally {
+    fetcher.mockRestore();
+    globalThis.__METHEUS_SHELL__ = originalShell;
+  }
+});
+
+test("Conversation Sync reports a terminal storage problem from the live stream", async () => {
+  const originalShell = globalThis.__METHEUS_SHELL__;
+  const baseUrl = "https://storage-problem.example";
+  globalThis.__METHEUS_SHELL__ = {
+    protocol, service: { baseUrl: () => baseUrl, deviceToken: () => "fixture-pairing" },
+  } as Shell;
+  const problem = { code: "storage_failed", message: "English operator diagnostic" };
+  const fetcher = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ service, protocolVersion: protocol.version }))
+    .mockResolvedValueOnce(new Response(`event: caught_up\ndata: null\n\nevent: error\ndata: ${JSON.stringify(problem)}\n\n`, {
+      headers: { "content-type": "text/event-stream" },
+    }));
+  const controller = new AbortController();
+  const received: unknown[] = [];
+  try {
+    await syncConversations(
+      (signal, receive) => followConversationSync(baseUrl, signal, receive),
+      AbortSignal.any([controller.signal, AbortSignal.timeout(1000)]),
+      { onProblem: reported => { received.push(reported); if (reported) controller.abort(); } },
+    );
+    expect(received).toEqual([undefined, problem]);
   } finally {
     fetcher.mockRestore();
     globalThis.__METHEUS_SHELL__ = originalShell;

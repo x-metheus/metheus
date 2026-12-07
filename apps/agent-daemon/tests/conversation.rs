@@ -49,6 +49,8 @@ mod provider_capture;
 mod provider_settings;
 #[path = "conversation/recovery.rs"]
 mod recovery;
+#[path = "conversation/request_problems.rs"]
+mod request_problems;
 #[path = "conversation/scheduled_tasks.rs"]
 mod scheduled_tasks;
 #[path = "conversation/source_recall.rs"]
@@ -1982,7 +1984,7 @@ async fn settings_preserve_existing_conversations_and_roll_back_storage_failure(
         StatusCode::INTERNAL_SERVER_ERROR,
     )
     .await;
-    assert_eq!(failed["code"], "settings_storage_failed");
+    assert_eq!(failed["code"], "storage_failed");
     assert_eq!(settings(&client, &daemon).await, saved);
     let probe = daemon.create(&client).await;
     let mut reply = ReplyStream::new(

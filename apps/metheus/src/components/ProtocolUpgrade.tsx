@@ -11,7 +11,7 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
   mismatch: ProtocolMismatch;
   local: boolean;
   checking: boolean;
-  localError: ShellNotice | undefined;
+  localError: ProblemNotice | undefined;
   retry: () => Promise<string | void>;
   actions: ReactNode;
   pairingError?: ProblemNotice | string | undefined;

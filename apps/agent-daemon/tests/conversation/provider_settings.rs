@@ -980,7 +980,7 @@ async fn validates_edits_against_the_exact_connection_and_preserves_committed_se
     });
     assert_eq!(
         settings_json(response.unwrap(), StatusCode::INTERNAL_SERVER_ERROR).await["code"],
-        "settings_storage_failed"
+        "storage_failed"
     );
     assert_eq!(status(&client, &daemon, SETTINGS_TOKEN).await, updated);
     let mut reply = ReplyStream::new(
@@ -998,9 +998,10 @@ async fn validates_edits_against_the_exact_connection_and_preserves_committed_se
     .await;
     daemon.stop().await;
     let logs = std::fs::read_to_string(log_directory.join("agent-daemon.log")).unwrap();
-    assert!(logs.lines().any(
-        |line| line.contains("settings_storage_failed") && line.contains("ConstraintViolation")
-    ));
+    assert!(
+        logs.lines()
+            .any(|line| line.contains("storage_failed") && line.contains("ConstraintViolation"))
+    );
     super::assert_secret_free(logs.as_bytes());
     assert!(!logs.contains("fixture storage failure"));
 }

@@ -5,7 +5,7 @@ use std::time::Duration;
 use std::vec::IntoIter;
 
 use axum::Extension;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive};
 use axum::response::{IntoResponse, Sse};
@@ -15,6 +15,7 @@ use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
 use super::pairing::PairedDevice;
+use super::request::RequestPath;
 use super::{ApiError, BOT_NOT_FOUND, Daemon, Problem, event, store_error};
 use crate::store::{ConversationEvent, LiveEvent, LiveReply, ReplyFragment, Store};
 
@@ -24,7 +25,7 @@ const BURST_FLUSH_DELAY: Duration = Duration::from_millis(100);
 
 pub(super) async fn read(
     State(daemon): State<Daemon>,
-    Path(bot): Path<Uuid>,
+    RequestPath(bot): RequestPath<Uuid>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
     let after = event_cursor(&headers)?;
@@ -35,57 +36,52 @@ pub(super) async fn read(
     let deletions = *changes.borrow();
     let subscription = store.subscribe_replies(bot).ok_or(BOT_NOT_FOUND)?;
     let page = Vec::<ConversationEvent>::new().into_iter();
-    let durable = stream::unfold(
+    let durable = stream::try_unfold(
         (store, changes, deletions, after, page),
         move |(store, mut changes, mut deletions, mut after, mut page)| async move {
             loop {
                 let current_deletions = *changes.borrow();
                 if current_deletions != deletions {
                     deletions = current_deletions;
-                    if !store.bot_exists(bot).await.map_err(store_error).ok()? {
-                        return None;
+                    if !store.bot_exists(bot).await.map_err(store_error)? {
+                        return Ok::<_, ApiError>(None);
                     }
                 }
                 if let Some(event) = page.next() {
                     after = event.id;
-                    return Some((event.sse(), (store, changes, deletions, after, page)));
+                    return Ok(Some((
+                        event.sse(),
+                        (store, changes, deletions, after, page),
+                    )));
                 }
-                match store.events_after(bot, after).await {
-                    Ok(events) if events.is_empty() => {
-                        changes.changed().await.ok()?;
-                    }
-                    Ok(events) => page = events.into_iter(),
-                    Err(error) => {
-                        store_error(error);
-                        return None;
-                    }
+                let events = store.events_after(bot, after).await.map_err(store_error)?;
+                if !events.is_empty() {
+                    page = events.into_iter();
+                } else if changes.changed().await.is_err() {
+                    return Ok(None);
                 }
             }
         },
     );
     let events = stream::unfold(
-        (
+        Some((
             Box::pin(durable),
             subscription.provisional.into_iter(),
             subscription.replies,
             None,
-        ),
-        |(mut durable, mut provisional, mut replies, flush_at)| async move {
+        )),
+        |state| async move {
+            let (mut durable, mut provisional, mut replies, flush_at) = state?;
             let next = async {
                 if let Some(fragment) = provisional.next() {
-                    return Some(
-                        Event::default()
-                            .event("fragment_snapshot")
-                            .json_data(fragment)
-                            .expect("serialize provisional reply"),
-                    );
+                    return Some(Ok(event("fragment_snapshot", fragment)));
                 }
                 // Poll live fragments independently of the durable stream's SQLite read.
                 tokio::select! {
                     event = durable.next() => event,
                     reply = replies.recv() => match reply {
-                        Ok(LiveReply::Fragment(fragment)) => Some(fragment.sse()),
-                        Ok(LiveReply::Unsaved(problem)) => Some(event("error", problem)),
+                        Ok(LiveReply::Fragment(fragment)) => Some(Ok(fragment.sse())),
+                        Ok(LiveReply::Unsaved(problem)) => Some(Ok(event("error", problem))),
                         // A gap in the fragments requires a fresh snapshot on reconnect.
                         Err(broadcast::error::RecvError::Lagged(_) | broadcast::error::RecvError::Closed) => None,
                     },
@@ -96,12 +92,14 @@ pub(super) async fn read(
                 None => Ok(next.await),
             };
             let (event, flush_at) = match next {
-                Ok(event) => (event?, Some(Instant::now() + BURST_FLUSH_DELAY)),
+                Ok(Some(Err(error))) => return Some((Ok(event("error", error.1)), None)),
+                Ok(Some(Ok(event))) => (event, Some(Instant::now() + BURST_FLUSH_DELAY)),
+                Ok(None) => return None,
                 Err(_) => (Event::DEFAULT_KEEP_ALIVE, None),
             };
             Some((
                 Ok::<_, Infallible>(event),
-                (durable, provisional, replies, flush_at),
+                Some((durable, provisional, replies, flush_at)),
             ))
         },
     );
@@ -136,9 +134,12 @@ async fn conversation_sync(store: Store, paired: bool) -> anyhow::Result<impl In
         flush_at: Some(Instant::now() + BURST_FLUSH_DELAY),
     };
     let marker = stream::once(async { Ok(Event::default().event("caught_up").data("null")) });
-    let events = stream::unfold(live, |mut live| async move {
-        let event = live.next().await?;
-        Some((Ok::<_, Infallible>(event), live))
+    let events = stream::unfold(Some(live), |state| async move {
+        let mut live = state?;
+        Some(match live.next().await? {
+            Ok(event) => (Ok::<_, Infallible>(event), Some(live)),
+            Err(error) => (Ok(event("error", error.1)), None),
+        })
     });
     Ok(Sse::new(marker.chain(events)).keep_alive(KeepAlive::default()))
 }
@@ -153,7 +154,7 @@ struct LiveEvents {
 }
 
 impl LiveEvents {
-    async fn next(&mut self) -> Option<Event> {
+    async fn next(&mut self) -> Option<Result<Event, ApiError>> {
         loop {
             let deletions = *self.changes.borrow();
             if deletions != self.deletions {
@@ -163,7 +164,7 @@ impl LiveEvents {
             if let Some(entry) = self.page.next() {
                 self.after = Some(entry.sequence());
                 self.flush_at = Some(Instant::now() + BURST_FLUSH_DELAY);
-                return Some(match entry {
+                return Some(Ok(match entry {
                     LiveEvent::Notification(notification) => {
                         let mut data = serde_json::json!({
                             "sequence": notification.sequence.to_string(),
@@ -187,15 +188,13 @@ impl LiveEvents {
                     LiveEvent::CredentialRequest(event) => {
                         Event::default().event(event.name).data(event.data)
                     }
-                });
+                }));
             }
             if let Some(after) = self.after {
-                let page = self
-                    .store
-                    .live_events_after(after)
-                    .await
-                    .map_err(store_error)
-                    .ok()?;
+                let page = match self.store.live_events_after(after).await {
+                    Ok(page) => page,
+                    Err(error) => return Some(Err(store_error(error))),
+                };
                 if !page.is_empty() {
                     self.page = page.into_iter();
                     continue;
@@ -203,7 +202,7 @@ impl LiveEvents {
             }
             if let WakeUp::Flush = wait_for_events(&mut self.changes, self.flush_at).await? {
                 self.flush_at = None;
-                return Some(Event::DEFAULT_KEEP_ALIVE);
+                return Some(Ok(Event::DEFAULT_KEEP_ALIVE));
             }
         }
     }

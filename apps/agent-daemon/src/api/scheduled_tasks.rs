@@ -1,6 +1,6 @@
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{delete, get};
 use serde::Deserialize;
@@ -8,7 +8,9 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::{
-    ApiError, BOT_NOT_FOUND, ConversationCommand, Daemon, Problem, UNAVAILABLE, store_error,
+    ApiError, BOT_NOT_FOUND, ConversationCommand, Daemon, Problem,
+    request::{RequestJson, RequestPath},
+    store_error, writer_unavailable,
 };
 use crate::store::scheduled_tasks::Plan;
 
@@ -23,7 +25,7 @@ pub(super) fn routes() -> Router<Daemon> {
 
 async fn list(
     State(daemon): State<Daemon>,
-    Path(bot): Path<Uuid>,
+    RequestPath(bot): RequestPath<Uuid>,
 ) -> Result<Json<Vec<Plan>>, ApiError> {
     if !daemon.store.bot_exists(bot).await.map_err(store_error)? {
         return Err(BOT_NOT_FOUND);
@@ -38,14 +40,14 @@ async fn list(
 
 async fn remove(
     State(daemon): State<Daemon>,
-    Path((bot, id)): Path<(Uuid, Uuid)>,
+    RequestPath((bot, id)): RequestPath<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
     let (reply, result) = oneshot::channel();
     daemon
         .conversations
         .send(ConversationCommand::DeleteScheduled { bot, id, reply })
-        .map_err(|_| UNAVAILABLE)?;
-    status(result.await.map_err(|_| UNAVAILABLE)??)
+        .map_err(writer_unavailable)?;
+    status(result.await.map_err(writer_unavailable)??)
 }
 
 #[derive(Deserialize)]
@@ -56,8 +58,8 @@ struct Toggle {
 
 async fn toggle(
     State(daemon): State<Daemon>,
-    Path((bot, id)): Path<(Uuid, Uuid)>,
-    Json(Toggle { enabled }): Json<Toggle>,
+    RequestPath((bot, id)): RequestPath<(Uuid, Uuid)>,
+    RequestJson(Toggle { enabled }): RequestJson<Toggle>,
 ) -> Result<StatusCode, ApiError> {
     let (reply, result) = oneshot::channel();
     daemon
@@ -68,8 +70,8 @@ async fn toggle(
             enabled,
             reply,
         })
-        .map_err(|_| UNAVAILABLE)?;
-    status(result.await.map_err(|_| UNAVAILABLE)??)
+        .map_err(writer_unavailable)?;
+    status(result.await.map_err(writer_unavailable)??)
 }
 
 fn status(found: bool) -> Result<StatusCode, ApiError> {

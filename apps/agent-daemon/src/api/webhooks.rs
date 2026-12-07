@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use axum::extract::{DefaultBodyLimit, FromRequest, Path, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -14,7 +14,10 @@ use serde_json::Value;
 use tokio::sync::{Semaphore, oneshot};
 use uuid::Uuid;
 
-use super::{ApiError, ConversationCommand, Daemon, Problem, UNAVAILABLE, store_error};
+use super::{
+    ApiError, ConversationCommand, Daemon, Problem, request::RequestPath, store_error,
+    writer_unavailable,
+};
 use crate::store::scheduled_tasks::events::{Event, EventData};
 
 const MAX_PAYLOAD_BYTES: usize = 16 * 1024;
@@ -98,7 +101,7 @@ struct Setup {
 
 async fn setup(
     State(daemon): State<Daemon>,
-    Path((bot, task)): Path<(Uuid, Uuid)>,
+    RequestPath((bot, task)): RequestPath<(Uuid, Uuid)>,
 ) -> Result<Json<Setup>, ApiError> {
     let target = daemon
         .store
@@ -114,7 +117,7 @@ async fn setup(
 
 async fn receive(
     State(daemon): State<Daemon>,
-    Path((bot, task)): Path<(Uuid, Uuid)>,
+    RequestPath((bot, task)): RequestPath<(Uuid, Uuid)>,
     request: Request,
 ) -> Result<Response, ApiError> {
     let Some(tag) = bearer_tag(request.headers()) else {
@@ -138,6 +141,7 @@ async fn receive(
     let Some(registration) = target.registration else {
         return Ok(StatusCode::NO_CONTENT.into_response());
     };
+    // Ingress keeps its public webhook rejection code and extracts after authorization.
     let Json(payload) =
         tokio::time::timeout(BODY_TIMEOUT, Json::<Value>::from_request(request, &daemon))
             .await
@@ -163,15 +167,15 @@ async fn receive(
             },
             reply,
         })
-        .map_err(|_| UNAVAILABLE)?;
+        .map_err(writer_unavailable)?;
     // A disconnected sender must not release the slot while its event is still in flight.
     let status = tokio::spawn(async move {
         let _permit = permit;
         admission.await
     })
     .await
-    .map_err(|_| UNAVAILABLE)?
-    .map_err(|_| UNAVAILABLE)??;
+    .map_err(writer_unavailable)?
+    .map_err(writer_unavailable)??;
     if status == StatusCode::TOO_MANY_REQUESTS {
         return Ok((
             status,

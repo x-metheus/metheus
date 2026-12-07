@@ -20,7 +20,7 @@ use super::recovery::Journal;
 use super::staged_reply::{self, StagedReply};
 use super::subagent_retry::{CommittedReport, Work};
 use super::work_control::authored_evidence;
-use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
+use crate::api::{ApiError, ConversationCommand, writer_unavailable};
 use crate::file_changes::{self, InitialSnapshot};
 use crate::host_tools::WorkspaceRoot;
 use crate::logging::agent_wait;
@@ -447,8 +447,8 @@ pub(super) fn admit(
             history,
             reply,
         })
-        .map_err(|_| UNAVAILABLE)?;
-    agent_wait("start_scheduled", || result.recv()).map_err(|_| UNAVAILABLE)?
+        .map_err(writer_unavailable)?;
+    agent_wait("start_scheduled", || result.recv()).map_err(writer_unavailable)?
 }
 
 pub(super) fn admit_event(
@@ -463,8 +463,8 @@ pub(super) fn admit_event(
             history,
             reply,
         })
-        .map_err(|_| UNAVAILABLE)?;
-    agent_wait("start_scheduled_event", || result.recv()).map_err(|_| UNAVAILABLE)?
+        .map_err(writer_unavailable)?;
+    agent_wait("start_scheduled_event", || result.recv()).map_err(writer_unavailable)?
 }
 
 pub(super) fn check(world: &mut World, id: Uuid, bot: Uuid, task: Task, definition: Definition) {
@@ -529,8 +529,8 @@ pub(super) fn complete(
             history,
             reply,
         })
-        .map_err(|_| UNAVAILABLE)?;
-    agent_wait("complete_precheck", || result.recv()).map_err(|_| UNAVAILABLE)?
+        .map_err(writer_unavailable)?;
+    agent_wait("complete_precheck", || result.recv()).map_err(writer_unavailable)?
 }
 
 fn brief(instructions: String, finding: Option<Finding>) -> String {
@@ -658,8 +658,8 @@ impl Writer {
         let (reply, result) = sync::sync_channel(1);
         self.0
             .send(ConversationCommand::StopScheduledRun { bot, run, reply })
-            .map_err(|_| UNAVAILABLE)?;
-        agent_wait("stop_scheduled_run", || result.recv()).map_err(|_| UNAVAILABLE)?
+            .map_err(writer_unavailable)?;
+        agent_wait("stop_scheduled_run", || result.recv()).map_err(writer_unavailable)?
     }
 
     pub(super) fn finish(
@@ -670,8 +670,8 @@ impl Writer {
         let (reply, result) = sync::sync_channel(1);
         self.0
             .send(ConversationCommand::FinishScheduled { id, report, reply })
-            .map_err(|_| UNAVAILABLE)?;
-        agent_wait("finish_scheduled", || result.recv()).map_err(|_| UNAVAILABLE)?
+            .map_err(writer_unavailable)?;
+        agent_wait("finish_scheduled", || result.recv()).map_err(writer_unavailable)?
     }
 }
 

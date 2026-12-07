@@ -1,7 +1,8 @@
 import { clearProtocolMismatch, nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, ProtocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
+import type { ProblemBody } from "./generated/problems.ts";
 import { desktopTimelineCache } from "./indexedTimelineCache.ts";
 import { getShell, type PairingRequest } from "./shell.ts";
-import { decodeShellProblem, type ProblemNotice } from "./problems.ts";
+import { decodeProblem, decodeShellProblem, type ProblemNotice } from "./problems.ts";
 import { serviceFetch } from "./serviceFetch.ts";
 
 interface ConnectionState {
@@ -42,7 +43,10 @@ function removeDaemonCache(serviceUrl: string): Promise<void> {
   });
 }
 
-export async function pairService({ serviceUrl, code, localInstanceId }: PairingRequest): Promise<void> {
+export async function pairService(
+  { serviceUrl, code, localInstanceId }: PairingRequest,
+  onProblem?: (problem: ProblemBody) => void,
+): Promise<void> {
   const current = connectionState();
   if (current.pending) return;
   publish(current.paired ? { paired: true, pending: true, serviceUrl: current.serviceUrl } : { paired: false, pending: true, serviceUrl });
@@ -80,7 +84,9 @@ export async function pairService({ serviceUrl, code, localInstanceId }: Pairing
     });
     if (response.status === 401) throw new Error("This pairing code is invalid or has expired. Ask the Service Host for a new code.");
     const body: { token?: unknown } = await response.json();
-    if (!response.ok || typeof body.token !== "string" || body.token.length === 0) throw new Error("The Service could not pair this device. Ask the Service Host for a new code.");
+    if (!response.ok || typeof body.token !== "string" || body.token.length === 0) {
+      throw decodeProblem(body) ?? new Error("The Service could not pair this device. Ask the Service Host for a new code.");
+    }
     await service.store(address.origin, body.token).catch((error: unknown) => {
       if (decodeShellProblem(error)) throw error;
       const reason = error instanceof Error ? ` ${error.message}` : typeof error === "string" ? ` ${error}` : "";
@@ -97,7 +103,13 @@ export async function pairService({ serviceUrl, code, localInstanceId }: Pairing
       publish({ ...result, serviceUrl: mismatch.baseUrl });
       return;
     }
-    const problem = decodeShellProblem(error) ?? (nativeMismatch ? { fallback: "pairingProtocolMismatch" as const } : undefined);
+    const coded = decodeProblem(error);
+    if (coded && onProblem && !decodeShellProblem(error)) {
+      onProblem(coded);
+      publish(result);
+      return;
+    }
+    const problem = coded ?? (nativeMismatch ? { fallback: "pairingProtocolMismatch" as const } : undefined);
     if (problem) {
       publish({ ...result, problem });
       return;

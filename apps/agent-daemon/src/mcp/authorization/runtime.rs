@@ -354,6 +354,6 @@ pub(super) fn network(config: &McpOAuthApp, endpoint: &Url) -> Result<Network, E
 }
 
 fn storage_failure(error: &anyhow::Error, message: &'static str) -> AuthorizationStatus {
-    crate::logging::failure("settings_storage_failed", message, error);
-    AuthorizationStatus::failed(Problem::SettingsStorageFailed, message)
+    crate::logging::failure("storage_failed", message, error);
+    AuthorizationStatus::failed(Problem::StorageFailed, message)
 }

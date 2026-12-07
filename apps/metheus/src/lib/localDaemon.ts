@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { clearProtocolMismatch, nativeProtocolMismatch, protocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
 import { pairService } from "./pairing.ts";
-import { shellNotice, type ShellNotice } from "./problems.ts";
+import { decodeProblem, shellNotice, type ProblemNotice } from "./problems.ts";
 import type { LocalAgentDaemon } from "./shell.ts";
 
 export interface LocalDaemonController {
@@ -10,7 +10,7 @@ export interface LocalDaemonController {
   attached: boolean;
   checking: boolean;
   pairing: boolean;
-  error: ShellNotice | undefined;
+  error: ProblemNotice | undefined;
   check: (initialize?: boolean, retry?: true) => Promise<void>;
   pairLocal: () => Promise<void>;
   setAutostart: (enabled: boolean) => Promise<void>;
@@ -23,7 +23,7 @@ export function useLocalDaemon(
   const [autostart, setAutostartState] = useState(daemon.autostart);
   const [ready, setReady] = useState(false);
   const [attached, setAttached] = useState(false);
-  const [error, setError] = useState<ShellNotice>();
+  const [error, setError] = useState<ProblemNotice>();
   const [checking, setChecking] = useState(paired && daemon.paired);
   const [pairing, setPairing] = useState(false);
 
@@ -63,10 +63,10 @@ export function useLocalDaemon(
     setPairing(true);
     setError(undefined);
     try {
-      await pairService(await daemon.pairingCode());
+      await pairService(await daemon.pairingCode(), setError);
     } catch (cause) {
       if (!nativeProtocolMismatch(cause, daemon.baseUrl)) {
-        setError(shellNotice(cause, { code: "shell_pairing_code_unavailable" }));
+        setError(decodeProblem(cause) ?? shellNotice(cause, { code: "shell_pairing_code_unavailable" }));
       }
     } finally {
       setPairing(false);

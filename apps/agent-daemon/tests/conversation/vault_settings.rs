@@ -111,8 +111,8 @@ async fn paired_settings_rotate_and_clear_vault_fields_across_daemon_restart() {
     let mut spoofed = login.clone();
     spoofed["fields"][1]["secret"] = json!(false);
     assert_eq!(
-        api.create(spoofed, StatusCode::UNPROCESSABLE_ENTITY).await,
-        json!({"code": "invalid_vault_input", "message": "Expected a valid Vault Credential Settings object."})
+        api.create(spoofed, StatusCode::UNPROCESSABLE_ENTITY).await["code"],
+        "request_invalid"
     );
 
     let saved_token = api.create(api_token, StatusCode::CREATED).await;

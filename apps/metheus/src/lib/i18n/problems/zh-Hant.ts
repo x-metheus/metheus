@@ -5,8 +5,6 @@ export const zhHantProblems = problemMessages({
   bot_not_found: "找不到這個 Bot。",
   provider_unconfigured: "請先設定模型供應商並選擇模型。",
   provider_switch_confirmation_required: "切換供應商或模型可能會中斷這個 Agent Daemon 上正在工作的 Bot。請先確認再切換。",
-  settings_storage_failed: "Agent Daemon 無法讀取或儲存這些設定。",
-  settings_request_invalid: "Agent Daemon 無法讀取這次的設定請求。",
   provider_configuration_not_found: "此模型供應商設定已無法使用。請重新載入供應商清單。",
   provider_configuration_changed: "此模型供應商設定已變更。請重新載入後再編輯。",
   provider_revision_invalid: "請重新載入模型供應商設定後再儲存。",
@@ -218,6 +216,13 @@ export const zhHantProblems = problemMessages({
   mcp_authorization_identity_missing: "MCP 服務未提供足夠的資訊來驗證你的帳號。請向 MCP 服務確認後再連線。",
   mcp_authorization_identity_changed: "MCP 服務傳回了不同的帳號或工作區。請使用原本的帳號或工作區重新連線。",
   mcp_authorized_endpoint_unavailable: "Agent Daemon 無法從已授權的 MCP 載入工具。請在 MCP 服務恢復後再試。",
+  // request and storage (#173)
+  request_invalid: "Agent Daemon 無法讀取這次的請求。",
+  request_json_content_type_required: "請以 JSON 格式傳送這個請求。",
+  request_body_too_large: "請求太大。請減少傳送的內容後再試一次。",
+  request_pairing_secret_failed: "Agent Daemon 無法建立配對所需的憑證。",
+  storage_failed: "Agent Daemon 無法讀取或儲存資料。",
+  storage_writer_unavailable: "Agent Daemon 無法確認這次變更。請重新載入以確認變更是否已儲存。",
 });
 
 export const zhHantProblemControls = {
@@ -232,6 +237,7 @@ export const zhHantProblemControls = {
   updateProviders: "無法更新模型供應商設定。",
   discoverModels: "無法載入供應商的模型。",
   customProvidersUnavailable: "請更新 Agent Daemon 以使用自訂供應商。",
+  requestFailed: "無法完成這次 Agent Daemon 請求。",
   pairingProtocolMismatch: "這個 Agent Daemon 使用不同的通訊協定版本。請先更新 Metheus 或 Agent Daemon，再進行配對。",
   retryTurn: "無法確認是否已重試。請先查看對話，再試一次。",
 

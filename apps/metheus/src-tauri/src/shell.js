@@ -1,12 +1,15 @@
 function installNativeShell(initial) {
   if (typeof window.__TAURI_INTERNALS__?.invoke !== "function") return;
   const problem = (code, message, field) => ({ code, message, ...(field ? { field } : {}) });
+  const isRequestOrStorageProblem = value => typeof value?.code === "string"
+    && /^(request|storage)_/.test(value.code) && typeof value.message === "string";
   async function invoke(command, args) {
     try {
       return await window.__TAURI_INTERNALS__.invoke(command, args);
     } catch (error) {
       if (error?.code === "protocol_version_mismatch"
-        || (typeof error?.code === "string" && error.code.startsWith("shell_") && typeof error.message === "string")) throw error;
+        || (typeof error?.code === "string" && error.code.startsWith("shell_") && typeof error.message === "string")
+        || isRequestOrStorageProblem(error)) throw error;
       // Tauri can reject before reaching the command, for example when decoding IPC arguments.
       throw problem("shell_command_failed", `Native command failed: ${command}`);
     }
@@ -112,13 +115,14 @@ function installNativeShell(initial) {
           cache: "no-store",
         });
       } catch { throw downloadFailed(); }
-      if (response.status === 409) {
+      if (!response.ok) {
         const problem = await response.json().catch(() => null);
-        if (problem?.code === "protocol_version_mismatch" && Number.isInteger(problem.protocolVersion)) {
+        if (response.status === 409 && problem?.code === "protocol_version_mismatch" && Number.isInteger(problem.protocolVersion)) {
           throw { code: problem.code, protocolVersion: problem.protocolVersion, baseUrl: url.origin };
         }
+        if (isRequestOrStorageProblem(problem)) throw problem;
+        throw downloadFailed();
       }
-      if (!response.ok) throw downloadFailed();
       let bytes;
       try { bytes = Array.from(new Uint8Array(await response.arrayBuffer())); } catch { throw downloadFailed(); }
       return invoke("save_attachment", { filename, bytes });

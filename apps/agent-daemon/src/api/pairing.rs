@@ -5,7 +5,7 @@ use std::{collections::HashMap, sync::Arc, time::SystemTime};
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Path, Request, State},
+    extract::{Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -19,7 +19,11 @@ use subtle::ConstantTimeEq;
 use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
 
-use super::{ApiError, Daemon, DaemonProblem, Problem, store_error};
+use super::{
+    ApiError, Daemon, DaemonProblem, Problem,
+    request::{RequestJson, RequestPath},
+    store_error,
+};
 use crate::store::{Device, Store};
 use crate::{random_secret, token_digest as hash};
 
@@ -217,7 +221,7 @@ struct Issued {
 
 async fn issue(
     State(daemon): State<Daemon>,
-    Json(input): Json<Name>,
+    RequestJson(input): RequestJson<Name>,
 ) -> Result<Json<Issued>, ApiError> {
     let name = input.name.trim();
     if name.is_empty() {
@@ -277,7 +281,7 @@ struct Paired {
 
 async fn exchange(
     State(daemon): State<Daemon>,
-    Json(input): Json<Exchange>,
+    RequestJson(input): RequestJson<Exchange>,
 ) -> Result<Json<Paired>, ApiError> {
     let token = secret::<32>()?;
     let device = daemon
@@ -312,7 +316,7 @@ async fn devices(State(daemon): State<Daemon>) -> Result<Json<Devices>, ApiError
 
 async fn revoke(
     State(daemon): State<Daemon>,
-    Path(device): Path<Uuid>,
+    RequestPath(device): RequestPath<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     // Once requested, revocation closes live subscriptions even if the operator disconnects.
     let revoked = tokio::spawn(async move {
@@ -348,7 +352,14 @@ fn now() -> u64 {
 }
 
 fn secret<const BYTES: usize>() -> Result<String, ApiError> {
-    random_secret::<BYTES>().map_err(|_| super::UNAVAILABLE)
+    random_secret::<BYTES>().map_err(|error| {
+        tracing::error!(code = "request_pairing_secret_failed", %error, "Could not generate a pairing secret");
+        ApiError::coded(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            DaemonProblem::RequestPairingSecretFailed,
+            "could not generate a secure secret for pairing",
+        )
+    })
 }
 
 pub(super) async fn cors(request: Request, next: Next) -> Response {

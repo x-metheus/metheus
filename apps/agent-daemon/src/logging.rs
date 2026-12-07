@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use metheus_daemon_instance::DaemonHomeError;
 
+use crate::store::InvalidTimelineItem;
 use crate::store::schema::{BackupOperation, OpenError};
 
 pub(super) fn init(directory: Option<std::io::Result<PathBuf>>) {
@@ -100,7 +101,49 @@ pub(super) fn startup_failure(error: &anyhow::Error) {
 
 pub(crate) fn failure(error_code: &str, message: &str, error: &anyhow::Error) {
     let (sqlite_code, io_kind) = cause_codes(error);
-    tracing::error!(error_code, ?sqlite_code, ?io_kind, "{message}");
+    // Raw database diagnostics can include submitted values. Log typed causes and static context.
+    let sqlite_reason = error.chain().find_map(|cause| {
+        use rusqlite::Error;
+        match cause.downcast_ref::<Error>()? {
+            Error::FromSqlConversionFailure(..) | Error::InvalidColumnType(..) => {
+                Some("unexpected stored value type")
+            }
+            Error::ToSqlConversionFailure(..) => Some("could not encode a stored value"),
+            Error::IntegralValueOutOfRange(..) => Some("stored integer out of range"),
+            Error::Utf8Error(..) => Some("stored text is not UTF-8"),
+            Error::QueryReturnedNoRows => Some("expected row missing"),
+            _ => None,
+        }
+    });
+    let json_kind = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<serde_json::Error>())
+        .map(serde_json::Error::classify);
+    let worker_cause = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<tokio::task::JoinError>())
+        .map(|error| {
+            if error.is_panic() {
+                "panicked"
+            } else {
+                "cancelled"
+            }
+        });
+    let invalid_timeline_position = error
+        .downcast_ref::<InvalidTimelineItem>()
+        .map(|error| error.position);
+    let context = error.downcast_ref::<&'static str>();
+    tracing::error!(
+        error_code,
+        ?sqlite_code,
+        ?sqlite_reason,
+        ?io_kind,
+        ?json_kind,
+        ?worker_cause,
+        ?invalid_timeline_position,
+        ?context,
+        "{message}"
+    );
 }
 
 fn cause_codes(error: &anyhow::Error) -> (Option<rusqlite::ErrorCode>, Option<std::io::ErrorKind>) {

@@ -451,7 +451,7 @@ async fn credential_requests_save_once_and_reuse_only_the_reviewed_entry() {
     let rejected = chat.resolve(&select["id"], &token, widened).await;
     assert_eq!(
         settings_json(rejected, StatusCode::UNPROCESSABLE_ENTITY).await,
-        json!({"code": "invalid_credential_resolution", "message": "Expected a valid credential request decision."})
+        json!({"code": "request_invalid", "message": "expected a valid JSON request body"})
     );
     assert_eq!(
         chat.resolve(&select["id"], &token, selection)

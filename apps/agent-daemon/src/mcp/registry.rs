@@ -200,7 +200,6 @@ struct ToolInfo {
 
 #[derive(Debug)]
 pub(crate) enum SettingsError {
-    Invalid(&'static str),
     InvalidField {
         problem: Problem,
         field: &'static str,

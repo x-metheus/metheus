@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BotIcon, CircleAlertIcon, ClockIcon, EllipsisIcon, MessageSquareIcon, PencilIcon, PlusIcon, RefreshCwIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
+import { BotIcon, CircleAlertIcon, ClockIcon, EllipsisIcon, MessageSquareIcon, PencilIcon, PlusIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { agentDaemon, DaemonError, followConversationSync, type AgentBot, type BotUpdate, type CredentialRecovery, type DeviceNotification } from "../lib/agentDaemon.ts";
+import { agentDaemon, DaemonError, followConversationSync, requestProblem, type AgentBot, type BotUpdate, type CredentialRecovery, type DeviceNotification } from "../lib/agentDaemon.ts";
 import { conversationFeed, receiveCredentialRequest, type ConversationFeed } from "../lib/conversationSession.ts";
 import { syncConversations } from "../lib/conversationSync.ts";
 import type { CredentialRequest } from "../lib/credentialRequests.ts";
@@ -200,6 +200,7 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError, shellProblems }: 
   });
   const [target, setTarget] = useState<{ bot: string; messageId: string }>();
   const [missingBot, setMissingBot] = useState<ProblemBody>();
+  const [syncProblem, setSyncProblem] = useState<ProblemBody>();
   const settings = useSettingsDialog();
   const settingsButton = useRef<HTMLButtonElement>(null);
   const sidebarButton = useRef<HTMLButtonElement>(null);
@@ -242,6 +243,7 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError, shellProblems }: 
       controller.signal,
       {
         notify: notification => showNotification(notification),
+        onProblem: setSyncProblem,
         recoveries: {
           loadPending: signal => agentDaemon.pendingCredentialRecoveries(baseUrl, signal),
           attention: pending => {
@@ -343,21 +345,22 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError, shellProblems }: 
       {shellProblems}
       {notificationProblem && <ProblemDisplay problem={notificationProblem} />}
       {missingBot && <ProblemDisplay problem={missingBot} />}
+      {syncProblem && <ProblemDisplay problem={syncProblem} />}
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1">
         {bot && feed ? <AgentConversationView key={bot.id} bot={bot} feed={feed} cache={cache} onMissing={forget} onScheduledTasksChanged={refreshTasks}
           onBotChanged={updateBotProfile} target={target?.bot === bot.id ? target : undefined} onTargetReached={targetReached} /> :
           <div className="grid h-full place-items-center overflow-auto p-4">
             {bots.isPending ? <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> {translate(locale, "conversation.nav.loadingBots")}</p> :
+              bots.isError ? <ProblemDisplay problem={requestProblem(bots.error)}
+                actions={{ retry: () => void bots.refetch() }} busy={bots.isFetching} /> :
               <Empty>
                 <EmptyHeader>
-                  <EmptyMedia variant="icon">{bots.isError ? <CircleAlertIcon /> : <BotIcon />}</EmptyMedia>
-                  <EmptyTitle>{bots.isError ? "Could not load Bots" : translate(locale, "conversation.nav.firstBot")}</EmptyTitle>
-                  <EmptyDescription>{bots.isError ? "Check the connection to the Agent Daemon." : translate(locale, "conversation.nav.firstBotHint")}</EmptyDescription>
+                  <EmptyMedia variant="icon"><BotIcon /></EmptyMedia>
+                  <EmptyTitle>{translate(locale, "conversation.nav.firstBot")}</EmptyTitle>
+                  <EmptyDescription>{translate(locale, "conversation.nav.firstBotHint")}</EmptyDescription>
                 </EmptyHeader>
-                <EmptyContent>{bots.isError ? <Button variant="outline" onClick={() => void bots.refetch()} disabled={bots.isFetching}>
-                  {bots.isFetching ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />} {translate(locale, "conversation.nav.tryAgain")}
-                </Button> : <Button onClick={create}><PlusIcon data-icon="inline-start" /> {translate(locale, "conversation.nav.newBot")}</Button>}</EmptyContent>
+                <EmptyContent><Button onClick={create}><PlusIcon data-icon="inline-start" /> {translate(locale, "conversation.nav.newBot")}</Button></EmptyContent>
               </Empty>}
           </div>}
         </div>
@@ -370,7 +373,10 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError, shellProblems }: 
     <SettingsDialog baseUrl={baseUrl} local={local} settings={settings} returnFocus={() =>
       settingsButton.current?.getClientRects().length ? settingsButton.current : sidebarButton.current
     } />
-    {action && <BotDialog action={action} close={() => setAction(undefined)} submit={async (name, update) => {
+    {action && <BotDialog action={action} close={() => setAction(undefined)} reload={() => {
+      setAction(undefined);
+      void bots.refetch();
+    }} submit={async (name, update) => {
       if (action.kind === "delete") {
         await agentDaemon.remove(action.bot.id);
         forget(action.bot.id);
@@ -452,7 +458,7 @@ function AgentBotNav({ bots, selected, select, create, settingsButton, settingsO
   </Sidebar>;
 }
 
-function BotDialog({ action, close, submit }: { action: BotAction; close: () => void; submit: (name: string, update: BotUpdate) => Promise<void> }) {
+function BotDialog({ action, close, reload, submit }: { action: BotAction; close: () => void; reload: () => void; submit: (name: string, update: BotUpdate) => Promise<void> }) {
   const { locale } = useDisplayLanguage();
   const [name, setName] = useState(action.kind === "create" ? "" : action.bot.name);
   const originalAllowance = action.kind === "create" ? true : (action.bot.allowAutonomousTaskCreation ?? true);
@@ -485,7 +491,7 @@ function BotDialog({ action, close, submit }: { action: BotAction; close: () => 
   }
 
   const closeOnDismiss = (open: boolean) => { if (!open && !busy) close(); };
-  const notice = error && <ProblemDisplay problem={error} />;
+  const notice = error && <ProblemDisplay problem={error} actions={{ reload }} />;
   if (deleting) return <AlertDialog open onOpenChange={closeOnDismiss}>
     <AlertDialogContent initialFocus={cancelRef}>
       <AlertDialogHeader>

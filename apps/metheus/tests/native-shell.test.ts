@@ -72,6 +72,12 @@ test("HTTPS pairing stays in the native shell", async () => {
   expect(shell.service.deviceToken()).toBeUndefined();
 });
 
+test("native pairing forwards a coded failure from the Agent Daemon", async () => {
+  const problem = { code: "request_pairing_secret_failed", message: "English operator diagnostic" };
+  const { shell } = install({}, undefined, { pair_remote_connection: problem });
+  await expect(shell.service.pair!("https://service.example", "fixture-code")).rejects.toEqual(problem);
+});
+
 test("checking a saved local pairing does not request initialization", async () => {
   const { shell, calls } = install({ localDaemon: { baseUrl: "http://127.0.0.1:8765", autostart: true, paired: true } });
   expect(await shell.agentDaemon.ensure(false)).toEqual({ attached: true });
@@ -297,6 +303,17 @@ test("native shell rejects failed or unpaired attachment downloads before writin
   const { shell, calls } = install({ connection: { baseUrl: "https://service.example", token: "private-token" } }, (async (_input: string | URL | Request, _options?: RequestInit) => new Response("revoked", { status: 401 })) as typeof fetch);
   await expect(shell.attachments.save(attachment, "report.txt")).rejects.toMatchObject({ code: "shell_attachment_download_failed", message: expect.any(String) });
   expect(calls.some(call => call.command === "save_attachment")).toBe(false);
+});
+
+test("native attachment downloads pass through the daemon storage problem", async () => {
+  const attachment = "/bots/ab193370-7814-45b9-9f33-6af3cf97818b/attachments/e30e61e5-aaea-4840-a622-ebe5167d4df5";
+  const problem = { code: "storage_failed", message: "English operator diagnostic" };
+  const { shell, calls } = install(
+    { connection: { baseUrl: "https://service.example", token: "private-token" } },
+    async () => Response.json(problem, { status: 500 }),
+  );
+  await expect(shell.attachments.save(attachment, "report.txt")).rejects.toMatchObject(problem);
+  expect(calls).toEqual([]);
 });
 
 test.each(["HTTP request", "native attachment bridge"])("a protocol-5 mismatch from the %s opens the upgrade screen", async path => {

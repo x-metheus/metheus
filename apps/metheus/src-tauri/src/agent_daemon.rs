@@ -16,6 +16,7 @@ use metheus_daemon_instance::{
     Config, DaemonHome, DaemonHomeError, Health, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, SERVICE,
 };
 use metheus_protocol::ShellProblem::*;
+use metheus_protocol::{ProblemBody, ProblemKind};
 use reqwest::{Client, ClientBuilder, RequestBuilder, Response};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -595,7 +596,8 @@ async fn exchange_remote_code(
         #[serde(default)]
         native_credential_enrolled: bool,
     }
-    let paired: Paired = read_json(response).await.map_err(|error| match error {
+    let paired: Paired = read_pairing_json(response).await.map_err(|error| match error {
+        JsonResponseError::Daemon(problem) => ShellError::Problem(problem),
         JsonResponseError::Refused => ShellError::new(
             ShellPairingCodeRejected,
             "The remote Agent Daemon refused to pair this device",
@@ -795,7 +797,8 @@ async fn request_json<T: DeserializeOwned>(
             )
             .detail(error.without_url())
         })?;
-    read_json(response).await.map_err(|error| match error {
+    read_pairing_json(response).await.map_err(|error| match error {
+        JsonResponseError::Daemon(problem) => ShellError::Problem(problem),
         JsonResponseError::Refused => refused,
         JsonResponseError::TimedOut => ShellError::new(
             ShellDaemonUnreachable,
@@ -809,15 +812,32 @@ async fn request_json<T: DeserializeOwned>(
 }
 
 enum JsonResponseError {
+    Daemon(ProblemBody),
     Refused,
     TimedOut,
     Invalid,
 }
 
-async fn read_json<T: DeserializeOwned>(mut response: Response) -> Result<T, JsonResponseError> {
+async fn read_pairing_json<T: DeserializeOwned>(response: Response) -> Result<T, JsonResponseError> {
+    if response.status().is_success() {
+        return read_json_body(response).await;
+    }
+    match read_json_body::<ProblemBody>(response).await {
+        Ok(problem) if matches!(problem.problem, ProblemKind::Daemon(_)) => {
+            Err(JsonResponseError::Daemon(problem))
+        }
+        _ => Err(JsonResponseError::Refused),
+    }
+}
+
+async fn read_json<T: DeserializeOwned>(response: Response) -> Result<T, JsonResponseError> {
     if !response.status().is_success() {
         return Err(JsonResponseError::Refused);
     }
+    read_json_body(response).await
+}
+
+async fn read_json_body<T: DeserializeOwned>(mut response: Response) -> Result<T, JsonResponseError> {
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|error| {
         if error.is_timeout() {

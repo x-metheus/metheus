@@ -22,7 +22,7 @@ use super::reply_images;
 use super::scheduled_tasks::{self, FINDINGS_PROMPT, ScheduledRun, discard_report};
 use super::staged_reply::{self, CARD_TOOLS, StagedReply};
 use super::tool_progress::owning_bot;
-use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
+use crate::api::{ApiError, ConversationCommand, writer_unavailable};
 use crate::desktop_tools::DESKTOP_SHELL;
 use crate::logging::agent_wait;
 use crate::store::scheduled_tasks::{INVALID_FINDINGS, Published, Report as ScheduledReport};
@@ -575,8 +575,8 @@ impl Writer {
                 source,
                 reply,
             })
-            .map_err(|_| UNAVAILABLE)?;
-        agent_wait("finish_subagent", || result.recv()).map_err(|_| UNAVAILABLE)?
+            .map_err(writer_unavailable)?;
+        agent_wait("finish_subagent", || result.recv()).map_err(writer_unavailable)?
     }
 }
 

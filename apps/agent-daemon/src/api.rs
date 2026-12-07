@@ -5,6 +5,7 @@ mod events;
 mod mcp;
 mod pairing;
 mod providers;
+mod request;
 mod scheduled_tasks;
 #[cfg(test)]
 mod tests;
@@ -15,11 +16,11 @@ mod webhooks;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::convert::Infallible;
+use std::fmt::Display;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
-use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::middleware;
 use axum::response::sse::Event;
@@ -61,6 +62,7 @@ use crate::store::{
 };
 
 use pairing::{Access, PairedDevice, Pairing};
+use request::{RequestJson, RequestPath, RequestQuery};
 
 #[derive(Clone)]
 struct Daemon {
@@ -132,26 +134,14 @@ async fn recall_status(State(daemon): State<Daemon>) -> Json<Availability> {
 }
 
 async fn read_settings(State(daemon): State<Daemon>) -> Result<Json<SettingsStatus>, ApiError> {
-    daemon
-        .store
-        .settings()
-        .await
-        .map(Json)
-        .map_err(|error| settings_storage_error(&error))
+    daemon.store.settings().await.map(Json).map_err(store_error)
 }
 
 async fn write_settings(
     State(daemon): State<Daemon>,
-    confirmation: Result<Query<SwitchConfirmation>, axum::extract::rejection::QueryRejection>,
-    input: Result<Json<SettingsUpdate>, JsonRejection>,
+    RequestQuery(confirmation): RequestQuery<SwitchConfirmation>,
+    RequestJson(input): RequestJson<SettingsUpdate>,
 ) -> Result<Json<SettingsStatus>, ApiError> {
-    let confirmation = providers::switch_confirmation(confirmation)?;
-    let Json(input) = input.map_err(|error| {
-        settings_request_invalid(
-            error.status(),
-            "expected a Settings JSON object with provider, model, and optional apiKey",
-        )
-    })?;
     let (reply, result) = oneshot::channel();
     daemon
         .conversations
@@ -160,11 +150,11 @@ async fn write_settings(
             confirmation,
             reply,
         })
-        .map_err(|_| SETTINGS_STORAGE_FAILED)?;
+        .map_err(writer_unavailable)?;
     match result
         .await
-        .map_err(|_| SETTINGS_STORAGE_FAILED)?
-        .map_err(|error| settings_storage_error(&error))?
+        .map_err(writer_unavailable)?
+        .map_err(store_error)?
     {
         Update::Saved(status) => Ok(Json(status)),
         Update::ConfirmationRequired => Err(SWITCH_CONFIRMATION_REQUIRED),
@@ -204,7 +194,7 @@ async fn list_bots(State(daemon): State<Daemon>) -> Result<Json<Vec<Bot>>, ApiEr
 
 async fn create_bot(
     State(daemon): State<Daemon>,
-    Json(input): Json<BotName>,
+    RequestJson(input): RequestJson<BotName>,
 ) -> Result<(StatusCode, Json<Bot>), ApiError> {
     let bot = daemon
         .store
@@ -223,8 +213,8 @@ struct EditBot {
 
 async fn update_bot(
     State(daemon): State<Daemon>,
-    Path(bot): Path<Uuid>,
-    Json(input): Json<EditBot>,
+    RequestPath(bot): RequestPath<Uuid>,
+    RequestJson(input): RequestJson<EditBot>,
 ) -> Result<Json<Bot>, ApiError> {
     let name = input
         .name
@@ -247,7 +237,7 @@ async fn update_bot(
 
 async fn read_bot(
     State(daemon): State<Daemon>,
-    Path(bot): Path<Uuid>,
+    RequestPath(bot): RequestPath<Uuid>,
 ) -> Result<Json<ConversationSnapshot>, ApiError> {
     daemon
         .store
@@ -266,8 +256,8 @@ struct TimelineQuery {
 
 async fn read_timeline(
     State(daemon): State<Daemon>,
-    Path(bot): Path<Uuid>,
-    Query(TimelineQuery { before, limit }): Query<TimelineQuery>,
+    RequestPath(bot): RequestPath<Uuid>,
+    RequestQuery(TimelineQuery { before, limit }): RequestQuery<TimelineQuery>,
 ) -> Result<Json<ConversationTimelinePage>, ApiError> {
     daemon
         .store
@@ -280,14 +270,14 @@ async fn read_timeline(
 
 async fn delete_bot(
     State(daemon): State<Daemon>,
-    Path(bot): Path<Uuid>,
+    RequestPath(bot): RequestPath<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     let (reply, result) = oneshot::channel();
     daemon
         .conversations
         .send(ConversationCommand::DeleteBot { bot, reply })
-        .map_err(|_| UNAVAILABLE)?;
-    if result.await.map_err(|_| UNAVAILABLE)?? {
+        .map_err(writer_unavailable)?;
+    if result.await.map_err(writer_unavailable)?? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(BOT_NOT_FOUND)
@@ -296,7 +286,7 @@ async fn delete_bot(
 
 async fn read_attachment(
     State(daemon): State<Daemon>,
-    Path((bot, id)): Path<(Uuid, Uuid)>,
+    RequestPath((bot, id)): RequestPath<(Uuid, Uuid)>,
 ) -> Result<impl IntoResponse, ApiError> {
     let attachment = daemon
         .store
@@ -360,19 +350,10 @@ impl SendMessage {
 
 async fn send_message(
     State(daemon): State<Daemon>,
-    Path(bot): Path<Uuid>,
+    RequestPath(bot): RequestPath<Uuid>,
     device: Option<Extension<PairedDevice>>,
-    input: Result<Json<SendMessage>, JsonRejection>,
+    RequestJson(input): RequestJson<SendMessage>,
 ) -> Result<Response, ApiError> {
-    let Json(input) = input.map_err(|error| {
-        ApiError(
-            error.status(),
-            Problem::new(
-                "invalid_message",
-                "expected message JSON with valid attachment entries and an optional UUID requestId",
-            ),
-        )
-    })?;
     if let Err(rejection) = input.validate() {
         if let Some(request_id) = input.request_id
             && let Some(receipt) = daemon
@@ -430,19 +411,10 @@ fn message_receipt_response(receipt: Message) -> Response {
 
 async fn respond_to_card(
     State(daemon): State<Daemon>,
-    Path(bot): Path<Uuid>,
+    RequestPath(bot): RequestPath<Uuid>,
     device: Option<Extension<PairedDevice>>,
-    input: Result<Json<CardSubmission>, JsonRejection>,
+    RequestJson(input): RequestJson<CardSubmission>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let Json(input) = input.map_err(|error| {
-        ApiError(
-            error.status(),
-            Problem::new(
-                "invalid_card_response",
-                "expected a request ID, card link, and answers or a single selection",
-            ),
-        )
-    })?;
     let receipt = admit_message(&daemon, bot, device, MessageInput::Card(input), None)
         .await?
         .ok_or(UNAVAILABLE)?;
@@ -467,13 +439,13 @@ async fn admit_message(
             stream,
             accepted,
         })
-        .map_err(|_| UNAVAILABLE)?;
-    admission.await.map_err(|_| UNAVAILABLE)?
+        .map_err(writer_unavailable)?;
+    admission.await.map_err(writer_unavailable)?
 }
 
 async fn retry_work(
     State(daemon): State<Daemon>,
-    Path((bot, message_id)): Path<(Uuid, i64)>,
+    RequestPath((bot, message_id)): RequestPath<(Uuid, i64)>,
 ) -> Result<StatusCode, ApiError> {
     let (reply, result) = oneshot::channel();
     daemon
@@ -482,13 +454,13 @@ async fn retry_work(
             source: UserMessageSource { bot, message_id },
             reply,
         })
-        .map_err(|_| UNAVAILABLE)?;
-    result.await.map_err(|_| UNAVAILABLE)?
+        .map_err(writer_unavailable)?;
+    result.await.map_err(writer_unavailable)?
 }
 
 async fn retry_tool(
     State(daemon): State<Daemon>,
-    Path((bot, call)): Path<(Uuid, Uuid)>,
+    RequestPath((bot, call)): RequestPath<(Uuid, Uuid)>,
     device: Option<Extension<PairedDevice>>,
 ) -> Result<StatusCode, ApiError> {
     let caller = device.map(|Extension(PairedDevice(id))| id);
@@ -501,8 +473,8 @@ async fn retry_tool(
             caller,
             reply,
         })
-        .map_err(|_| UNAVAILABLE)?;
-    result.await.map_err(|_| UNAVAILABLE)?
+        .map_err(writer_unavailable)?;
+    result.await.map_err(writer_unavailable)?
 }
 
 pub(crate) enum ConversationCommand {
@@ -957,8 +929,12 @@ pub(crate) async fn run_conversations(
                 let _ = reply.send(message);
             }
             ConversationCommand::DeleteBot { bot, reply } => {
-                if turns.send(AgentCommand::DeleteBot { bot, reply }).is_ok() {
-                    wake.wake();
+                match turns.send(AgentCommand::DeleteBot { bot, reply }) {
+                    Ok(()) => wake.wake(),
+                    Err(mpsc::error::SendError(AgentCommand::DeleteBot { reply, .. })) => {
+                        let _ = reply.send(Err(UNAVAILABLE));
+                    }
+                    Err(_) => unreachable!("only a DeleteBot command was sent"),
                 }
             }
             ConversationCommand::DeleteBotData { bot, committed } => {
@@ -1378,36 +1354,20 @@ const SWITCH_CONFIRMATION_REQUIRED: ApiError = ApiError::coded(
     DaemonProblem::ProviderSwitchConfirmationRequired,
     "Switching the active provider or model can interrupt work on this Agent Daemon.",
 );
-const SETTINGS_STORAGE_FAILED: ApiError = ApiError::coded(
-    StatusCode::INTERNAL_SERVER_ERROR,
-    DaemonProblem::SettingsStorageFailed,
-    "daemon Settings could not be stored or read",
-);
-
-fn settings_request_invalid(status: StatusCode, message: &'static str) -> ApiError {
-    // Extraction diagnostics may include submitted values.
-    ApiError::coded(status, DaemonProblem::SettingsRequestInvalid, message)
-}
-
-fn settings_storage_error(error: &anyhow::Error) -> ApiError {
-    crate::logging::failure(
-        "settings_storage_failed",
-        "Settings storage operation failed",
-        error,
-    );
-    SETTINGS_STORAGE_FAILED
-}
-
-fn store_error(_: anyhow::Error) -> ApiError {
-    tracing::error!(
-        code = "storage_failed",
-        "Conversation storage operation failed"
-    );
-    ApiError(
+fn store_error(error: anyhow::Error) -> ApiError {
+    crate::logging::failure("storage_failed", "Storage operation failed", &error);
+    ApiError::coded(
         StatusCode::INTERNAL_SERVER_ERROR,
-        Problem::new(
-            "storage_failed",
-            "the Conversation could not be stored or read",
-        ),
+        DaemonProblem::StorageFailed,
+        "the Agent Daemon could not read or save data",
+    )
+}
+
+pub(crate) fn writer_unavailable(error: impl Display) -> ApiError {
+    tracing::error!(code = "storage_writer_unavailable", %error, "Conversation writer unavailable");
+    ApiError::coded(
+        StatusCode::SERVICE_UNAVAILABLE,
+        DaemonProblem::StorageWriterUnavailable,
+        "the Conversation writer could not accept or acknowledge the operation",
     )
 }
