@@ -67,8 +67,6 @@ export type Problem =
 { code: "vault_host_invalid" } |
 /**  This Vault Credential needs at least one host binding. */
 { code: "vault_hosts_required" } |
-/**  The credential write request could not be decoded. */
-{ code: "vault_request_invalid" } |
 /**  The requested Vault Credential no longer exists. */
 { code: "vault_credential_not_found" } |
 /**  The saved Vault Credential changed since it was loaded. */
@@ -83,18 +81,12 @@ export type Problem =
 { code: "vault_field_name_invalid" } |
 /**  A credential field name occurs more than once. */
 { code: "vault_field_name_duplicate" } |
-/**  A required template field has no value. */
+/**  A required credential field has no value. */
 { code: "vault_field_required" } |
 /**  The credential's model-visible metadata exceeds the supported size. */
 { code: "vault_metadata_too_large" } |
-/**  The host binding preview request could not be decoded. */
-{ code: "credential_request_bindings_invalid" } |
-/**  The Credential Request decision could not be decoded. */
-{ code: "credential_request_decision_invalid" } |
 /**  The Credential Request is no longer pending. */
 { code: "credential_request_stale" } |
-/**  A requested credential field has no value. */
-{ code: "credential_request_field_required" } |
 /**  The submission contains fields the Bot did not request. */
 { code: "credential_request_fields_unexpected" } |
 /**  The Credential Request's saved name is too long. */
@@ -110,8 +102,6 @@ export type Problem =
 { code: "credential_request_selection_hosts_invalid" } |
 /**  The originating work can no longer accept a one-time credential. */
 { code: "credential_request_one_time_unavailable" } |
-/**  The Bot Permission settings request could not be decoded. */
-{ code: "permission_request_invalid" } |
 /**  The selected Bot Permission mode is missing or unrecognized. */
 { code: "permission_mode_invalid" } |
 /**  A Bot Approval Rule list is missing or contains an invalid rule. */

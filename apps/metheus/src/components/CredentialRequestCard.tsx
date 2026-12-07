@@ -135,7 +135,7 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
         const inputs = Array.from(form.querySelectorAll<HTMLInputElement>("[data-credential-field]"));
         const missing = inputs.find(input => !input.value);
         if (missing) {
-          setError({ code: "credential_request_field_required", field: `fields.${missing.name}` });
+          setError({ code: "vault_field_required", field: `fields.${missing.name}` });
           missing.focus();
           return;
         }

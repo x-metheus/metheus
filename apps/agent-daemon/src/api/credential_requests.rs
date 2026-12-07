@@ -8,7 +8,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::{
-    ApiError, BOT_NOT_FOUND, Daemon, DaemonProblem, pairing::PairedDevice, store_error,
+    ApiError, BOT_NOT_FOUND, Daemon, DaemonProblem, Problem, pairing::PairedDevice, store_error,
     vault::vault_error,
 };
 use crate::credential_requests::{CAPTURE_NAME_LIMIT, CaptureError, Event, Resolution};
@@ -64,11 +64,12 @@ async fn host_bindings(
     input: Result<Json<Vec<String>>, JsonRejection>,
 ) -> Result<Json<Vec<String>>, ApiError> {
     let Json(hosts) = input.map_err(|error| {
-        ApiError::field(
+        ApiError(
             error.status(),
-            DaemonProblem::CredentialRequestBindingsInvalid,
-            "Expected a list of host bindings.",
-            "allowedHosts",
+            Problem::new(
+                "invalid_credential_bindings",
+                "Expected a list of host bindings.",
+            ),
         )
     })?;
     Ok(Json(normalize_allowed_hosts(hosts)?))
@@ -82,10 +83,12 @@ async fn resolve(
 ) -> Result<StatusCode, ApiError> {
     // A deserialization error can quote submitted secret values.
     let Json(resolution) = input.map_err(|error| {
-        ApiError::coded(
+        ApiError(
             error.status(),
-            DaemonProblem::CredentialRequestDecisionInvalid,
-            "Expected a valid Credential Request decision.",
+            Problem::new(
+                "invalid_credential_resolution",
+                "Expected a valid credential request decision.",
+            ),
         )
     })?;
     if daemon
@@ -118,7 +121,7 @@ impl From<CaptureError> for ApiError {
             CaptureError::FieldRequired { name } => {
                 return Self::field(
                     StatusCode::BAD_REQUEST,
-                    DaemonProblem::CredentialRequestFieldRequired,
+                    DaemonProblem::VaultFieldRequired,
                     message,
                     &format!("fields.{name}"),
                 );

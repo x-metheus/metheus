@@ -36,10 +36,12 @@ pub(super) async fn write(
     input: Result<Json<PermissionInput>, JsonRejection>,
 ) -> Result<Json<Settings>, ApiError> {
     let Json(input) = input.map_err(|_| {
-        ApiError::coded(
+        ApiError(
             StatusCode::BAD_REQUEST,
-            DaemonProblem::PermissionRequestInvalid,
-            "Expected a valid Bot Permissions settings object.",
+            Problem::new(
+                "invalid_bot_permissions",
+                "Provide a mode and nonempty rules in each list.",
+            ),
         )
     })?;
     let mode: Mode = serde_json::from_value(input.mode).map_err(|_| {

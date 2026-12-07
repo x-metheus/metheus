@@ -78,8 +78,6 @@ pub enum Problem {
     VaultHostInvalid,
     /// This Vault Credential needs at least one host binding.
     VaultHostsRequired,
-    /// The credential write request could not be decoded.
-    VaultRequestInvalid,
     /// The requested Vault Credential no longer exists.
     VaultCredentialNotFound,
     /// The saved Vault Credential changed since it was loaded.
@@ -94,18 +92,12 @@ pub enum Problem {
     VaultFieldNameInvalid,
     /// A credential field name occurs more than once.
     VaultFieldNameDuplicate,
-    /// A required template field has no value.
+    /// A required credential field has no value.
     VaultFieldRequired,
     /// The credential's model-visible metadata exceeds the supported size.
     VaultMetadataTooLarge,
-    /// The host binding preview request could not be decoded.
-    CredentialRequestBindingsInvalid,
-    /// The Credential Request decision could not be decoded.
-    CredentialRequestDecisionInvalid,
     /// The Credential Request is no longer pending.
     CredentialRequestStale,
-    /// A requested credential field has no value.
-    CredentialRequestFieldRequired,
     /// The submission contains fields the Bot did not request.
     CredentialRequestFieldsUnexpected,
     /// The Credential Request's saved name is too long.
@@ -121,8 +113,6 @@ pub enum Problem {
     CredentialRequestSelectionHostsInvalid,
     /// The originating work can no longer accept a one-time credential.
     CredentialRequestOneTimeUnavailable,
-    /// The Bot Permission settings request could not be decoded.
-    PermissionRequestInvalid,
     /// The selected Bot Permission mode is missing or unrecognized.
     PermissionModeInvalid,
     /// A Bot Approval Rule list is missing or contains an invalid rule.

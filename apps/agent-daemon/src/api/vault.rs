@@ -7,7 +7,7 @@ use axum::{Json, Router};
 
 use crate::store::vault::{Credential, Input, WriteError};
 
-use super::{ApiError, Daemon, DaemonProblem, settings_storage_error};
+use super::{ApiError, Daemon, DaemonProblem, Problem, settings_storage_error};
 
 pub(super) fn routes() -> Router<Daemon> {
     Router::new()
@@ -84,10 +84,12 @@ async fn remove(
 }
 
 fn invalid_input(error: JsonRejection) -> ApiError {
-    ApiError::coded(
+    ApiError(
         error.status(),
-        DaemonProblem::VaultRequestInvalid,
-        "Expected a valid Vault Credential Settings object.",
+        Problem::new(
+            "invalid_vault_input",
+            "Expected a valid Vault Credential Settings object.",
+        ),
     )
 }
 

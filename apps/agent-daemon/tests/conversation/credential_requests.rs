@@ -388,7 +388,7 @@ async fn credential_requests_save_once_and_reuse_only_the_reviewed_entry() {
         .remove("password");
     let rejected = chat.resolve(id, &token, missing).await;
     let problem = settings_json(rejected, StatusCode::BAD_REQUEST).await;
-    assert_eq!(problem["code"], "credential_request_field_required");
+    assert_eq!(problem["code"], "vault_field_required");
     assert_eq!(problem["field"], "fields.password");
     assert!(problem.get("output").is_none());
     assert_eq!(chat.vault().await, json!([]));
@@ -448,9 +448,10 @@ async fn credential_requests_save_once_and_reuse_only_the_reviewed_entry() {
     );
     let mut widened = selection.clone();
     widened["allowedHosts"] = json!(["unrelated.example"]);
+    let rejected = chat.resolve(&select["id"], &token, widened).await;
     assert_eq!(
-        chat.resolve(&select["id"], &token, widened).await.status(),
-        StatusCode::UNPROCESSABLE_ENTITY
+        settings_json(rejected, StatusCode::UNPROCESSABLE_ENTITY).await,
+        json!({"code": "invalid_credential_resolution", "message": "Expected a valid credential request decision."})
     );
     assert_eq!(
         chat.resolve(&select["id"], &token, selection)
