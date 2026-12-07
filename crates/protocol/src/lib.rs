@@ -12,26 +12,46 @@ use specta::Type;
 pub enum Problem {
     /// The requested Bot does not exist.
     BotNotFound,
+    /// Work needs an active provider and model.
     ProviderUnconfigured,
+    /// Switching providers or models needs confirmation because work is active.
     ProviderSwitchConfirmationRequired,
+    /// The Agent Daemon could not read or save settings.
     SettingsStorageFailed,
+    /// The settings request could not be decoded.
     SettingsRequestInvalid,
+    /// The requested Provider Configuration is no longer available.
     ProviderConfigurationNotFound,
+    /// The saved Provider Configuration changed since the editor loaded it.
     ProviderConfigurationChanged,
+    /// The configuration revision was missing or invalid.
     ProviderRevisionInvalid,
+    /// The provider name is empty or contains control characters.
     ProviderNameInvalid,
+    /// The provider URL is invalid or includes unsupported components.
     ProviderBaseUrlInvalid,
+    /// The supplied provider API key is malformed.
     ProviderApiKeyInvalid,
+    /// The provider requires an API key and no key is available.
     ProviderApiKeyRequired,
+    /// The request supplied an API key while selecting anonymous access.
     ProviderApiKeyMustBeOmitted,
+    /// The provider rejected a supplied API key.
     ProviderApiKeyRejected,
+    /// The selected model ID is malformed.
     ProviderModelInvalid,
+    /// The provider's model list omitted the selected model ID.
     ProviderModelNotListed,
+    /// The Agent Daemon could not load the provider's model list.
     ProviderDiscoveryFailed,
+    /// The model list exceeded the supported response size.
     ProviderModelListTooLarge {
+        /// Maximum size of the model list in mebibytes.
         max_mib: u32,
     },
+    /// The supplied Web Search API key is malformed.
     WebSearchApiKeyInvalid,
+    /// The selected default Web Search provider has no saved API key.
     WebSearchDefaultProviderUnconfigured,
 }
 

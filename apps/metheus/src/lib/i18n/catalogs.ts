@@ -21,10 +21,13 @@ export type PlainMessageKey = { [Key in MessageKey]: MessageArgs<Key> extends []
 export function translate<Key extends MessageKey>(locale: Locale, key: Key, ...args: MessageArgs<Key>): string {
   const message = catalogs[locale][key];
   const values: Readonly<Record<string, string>> | undefined = args[0];
-  return values ? fillPlaceholders(message, values) : message;
+  return values ? fillPlaceholders(locale, message, values) : message;
 }
 
-export function fillPlaceholders(message: string, values: Readonly<Record<string, string | number>>): string {
-  return message.replace(placeholderPattern, (placeholder, name: string) =>
-    Object.hasOwn(values, name) ? String(values[name]) : placeholder);
+export function fillPlaceholders(locale: Locale, message: string, values: Readonly<Record<string, string | number>>): string {
+  return message.replace(placeholderPattern, (placeholder, name: string) => {
+    if (!Object.hasOwn(values, name)) return placeholder;
+    const value = values[name];
+    return typeof value === "number" ? value.toLocaleString(locale) : value ?? placeholder;
+  });
 }

@@ -76,7 +76,7 @@ test.each([
   const save = spyOn(agentDaemon, "saveSettings").mockRejectedValue(daemonError({ code, field, message: diagnostic }));
   try {
     await withDesktop(async browser => {
-      await click(browser, '[aria-label="Edit OpenAI"]');
+      await click(browser, '[aria-label="「OpenAI」を編集"]');
       await click(browser, 'button[type="submit"]');
       expectFieldError(browser, id, message);
     }, "ja");
@@ -150,6 +150,25 @@ test("renders Bot not found from the selected catalog and opens Provider setting
     await act(async () => settings.click());
     expect(browser.location.hash).toBe("#/settings/providers");
   }, "zh-Hant", notices);
+});
+
+test("asks for confirmation in the Display Language before switching providers", async () => {
+  const code = "provider_switch_confirmation_required";
+  const save = spyOn(agentDaemon, "saveSettings").mockRejectedValueOnce(daemonError({ code, message: diagnostic }, 409));
+  try {
+    await withDesktop(async browser => {
+      await click(browser, '[aria-label="「OpenAI」を編集"]');
+      await click(browser, 'button[type="submit"]');
+      const alert = browser.document.querySelector('[role="alertdialog"]')!;
+      const description = browser.document.getElementById(alert.getAttribute("aria-describedby")!)!;
+      expect(description.textContent).toContain("この Agent Daemon で作業中の Bot が中断される場合があります。");
+      expect(description.textContent).not.toContain(diagnostic);
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(save.mock.calls[0]?.[1]).toBe(false);
+    }, "ja");
+  } finally {
+    save.mockRestore();
+  }
 });
 
 test("renders the model-list limit and keeps external details collapsed", async () => {

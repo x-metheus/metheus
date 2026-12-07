@@ -209,9 +209,7 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
         session.attach(Array.from(event.currentTarget.files ?? []));
         event.currentTarget.value = "";
       }} />
-      {session.error && (typeof session.error === "string"
-        ? <Alert variant="destructive"><CircleAlertIcon /><AlertDescription>{session.error}</AlertDescription></Alert>
-        : <ProblemDisplay problem={session.error} />)}
+      {session.error && <ProblemDisplay problem={session.error} />}
       <InputGroup className="overflow-hidden">
         {attachments.length > 0 && <InputGroupAddon align="block-start" className="min-w-0">
           <AttachmentGroup role="group" className="w-full" aria-label={translate(locale, "conversation.draftAttachments")}>

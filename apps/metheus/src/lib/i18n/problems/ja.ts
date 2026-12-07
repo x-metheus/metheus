@@ -4,7 +4,7 @@ import { problemMessages } from "./types.ts";
 export const jaProblems = problemMessages({
   bot_not_found: "この Bot は見つかりませんでした。",
   provider_unconfigured: "続行するには、プロバイダーを設定してモデルを選択してください。",
-  provider_switch_confirmation_required: "この Agent Daemon で Bot が作業中です。続行するには切り替えを確認してください。",
+  provider_switch_confirmation_required: "プロバイダーやモデルを切り替えると、この Agent Daemon で作業中の Bot が中断される場合があります。続行するには切り替えを確認してください。",
   settings_storage_failed: "Agent Daemon は設定を読み込み、または保存できませんでした。",
   settings_request_invalid: "Agent Daemon は設定のリクエストを読み取れませんでした。",
   provider_configuration_not_found: "このプロバイダー設定は利用できなくなりました。プロバイダーの一覧を再読み込みしてください。",

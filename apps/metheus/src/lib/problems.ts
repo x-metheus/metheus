@@ -7,7 +7,7 @@ import type { DesktopProblem, DisplayProblem } from "./i18n/problems/types.ts";
 import { zhHansProblemControls, zhHansProblems } from "./i18n/problems/zh-Hans.ts";
 import { zhHantProblemControls, zhHantProblems } from "./i18n/problems/zh-Hant.ts";
 
-const messages = { en: enProblems, "zh-Hans": zhHansProblems, "zh-Hant": zhHantProblems, ja: jaProblems };
+export const problemCatalogs = { en: enProblems, "zh-Hans": zhHansProblems, "zh-Hant": zhHantProblems, ja: jaProblems };
 export const problemControls = {
   en: enProblemControls, "zh-Hans": zhHansProblemControls, "zh-Hant": zhHantProblemControls, ja: jaProblemControls,
 } satisfies Record<Locale, typeof enProblemControls>;
@@ -41,9 +41,9 @@ export function renderProblem(locale: Locale, problem: ProblemNotice) {
   if ("fallback" in problem) {
     return { text: problemControls[locale][problem.fallback], action: "retry" as const, output: undefined };
   }
-  const template = messages[locale][problem.code];
+  const template = problemCatalogs[locale][problem.code];
   const text = "params" in problem
-    ? fillPlaceholders(template, problem.params as Readonly<Record<string, string | number>>)
+    ? fillPlaceholders(locale, template, problem.params)
     : template;
   return { text, action: nextAction[problem.code], output: problem.output };
 }

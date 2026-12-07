@@ -1,15 +1,14 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CircleAlertIcon } from "@/components/icons";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { agentDaemon, type BotPermissionSettings } from "../../lib/agentDaemon.ts";
+import { agentDaemon, DaemonError, type BotPermissionSettings } from "../../lib/agentDaemon.ts";
 import { translate } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
+import { ProblemDisplay } from "../ProblemDisplay.tsx";
 
 type Draft = {
   mode: BotPermissionSettings["mode"];
@@ -49,7 +48,11 @@ export function BotPermissions({ baseUrl }: { baseUrl: string }) {
     {permissions.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
       <Spinner /> {translate(locale, "settings.bot.loading")}
     </p>}
-    {error && <Alert variant="destructive" role="alert"><CircleAlertIcon /><AlertDescription>{error.message}</AlertDescription></Alert>}
+    {error && <ProblemDisplay problem={(error instanceof DaemonError && error.problem) || error.message}
+      actions={{ retry: () => {
+        if (save.error && save.variables) save.mutate(save.variables);
+        else void permissions.refetch();
+      } }} busy={save.isPending || permissions.isFetching} />}
     {current && <form aria-label={translate(locale, "settings.bot.title")} className="flex flex-col items-start gap-4" onSubmit={event => {
       event.preventDefault();
       if (!draft || save.isPending) return;

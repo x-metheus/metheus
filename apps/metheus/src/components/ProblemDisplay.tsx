@@ -6,16 +6,24 @@ import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { problemControls, renderProblem, type NextAction, type ProblemNotice } from "../lib/problems.ts";
 
 type Props = {
-  problem: ProblemNotice;
+  problem: ProblemNotice | string;
   actions?: Partial<Record<NextAction, () => void>>;
   variant?: "banner" | "field" | "inline";
   id?: string;
   busy?: boolean;
+  className?: string;
 };
 
 const settingsLinks = { openProviders: "#/settings/providers", openCredentialVault: "#/settings/credential-vault" };
 
-export function ProblemDisplay({ problem, actions, variant = "banner", id, busy }: Props) {
+export function ProblemDisplay({ problem, ...props }: Props) {
+  if (typeof problem === "string") {
+    return <Alert variant="destructive" className={props.className}><CircleAlertIcon /><AlertDescription>{problem}</AlertDescription></Alert>;
+  }
+  return <LocalizedProblemDisplay {...props} problem={problem} />;
+}
+
+function LocalizedProblemDisplay({ problem, actions, variant = "banner", id, busy, className }: Omit<Props, "problem"> & { problem: ProblemNotice }) {
   const { locale } = useDisplayLanguage();
   const { text, action, output } = renderProblem(locale, problem);
   const labels = problemControls[locale];
@@ -32,5 +40,5 @@ export function ProblemDisplay({ problem, actions, variant = "banner", id, busy 
   </div>;
   if (variant === "field") return <FieldError>{content}</FieldError>;
   if (variant === "inline") return content;
-  return <Alert variant="destructive"><CircleAlertIcon /><AlertDescription>{content}</AlertDescription></Alert>;
+  return <Alert variant="destructive" className={className}><CircleAlertIcon /><AlertDescription>{content}</AlertDescription></Alert>;
 }

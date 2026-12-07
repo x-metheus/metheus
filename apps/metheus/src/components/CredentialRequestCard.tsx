@@ -111,9 +111,7 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
     }}>
       <CardContent>
         <FieldGroup className="gap-4">
-          {error && (typeof error === "string"
-            ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>
-            : <ProblemDisplay problem={error} />)}
+          {error && <ProblemDisplay problem={error} />}
           {(choices.length > 0 || selection) && <Field>
             <FieldLabel htmlFor={`${id}-selection`}>Credential to supply</FieldLabel>
             <Select value={selection?.handle ?? "new"} disabled={!enabled}

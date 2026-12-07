@@ -453,9 +453,7 @@ function BotDialog({ action, close, submit }: { action: BotAction; close: () => 
   }
 
   const closeOnDismiss = (open: boolean) => { if (!open && !busy) close(); };
-  const notice = error && (typeof error === "string"
-    ? <Alert variant="destructive"><CircleAlertIcon /><AlertDescription>{error}</AlertDescription></Alert>
-    : <ProblemDisplay problem={error} />);
+  const notice = error && <ProblemDisplay problem={error} />;
   if (deleting) return <AlertDialog open onOpenChange={closeOnDismiss}>
     <AlertDialogContent initialFocus={cancelRef}>
       <AlertDialogHeader>

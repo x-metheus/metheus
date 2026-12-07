@@ -3,9 +3,48 @@
 /**  Stable problem codes returned by the Agent Daemon and their display parameters. */
 export type Problem =
 /**  The requested Bot does not exist. */
-{ code: "bot_not_found" } | { code: "provider_unconfigured" } | { code: "provider_switch_confirmation_required" } | { code: "settings_storage_failed" } | { code: "settings_request_invalid" } | { code: "provider_configuration_not_found" } | { code: "provider_configuration_changed" } | { code: "provider_revision_invalid" } | { code: "provider_name_invalid" } | { code: "provider_base_url_invalid" } | { code: "provider_api_key_invalid" } | { code: "provider_api_key_required" } | { code: "provider_api_key_must_be_omitted" } | { code: "provider_api_key_rejected" } | { code: "provider_model_invalid" } | { code: "provider_model_not_listed" } | { code: "provider_discovery_failed" } | { code: "provider_model_list_too_large"; params: {
+{ code: "bot_not_found" } |
+/**  Work needs an active provider and model. */
+{ code: "provider_unconfigured" } |
+/**  Switching providers or models needs confirmation because work is active. */
+{ code: "provider_switch_confirmation_required" } |
+/**  The Agent Daemon could not read or save settings. */
+{ code: "settings_storage_failed" } |
+/**  The settings request could not be decoded. */
+{ code: "settings_request_invalid" } |
+/**  The requested Provider Configuration is no longer available. */
+{ code: "provider_configuration_not_found" } |
+/**  The saved Provider Configuration changed since the editor loaded it. */
+{ code: "provider_configuration_changed" } |
+/**  The configuration revision was missing or invalid. */
+{ code: "provider_revision_invalid" } |
+/**  The provider name is empty or contains control characters. */
+{ code: "provider_name_invalid" } |
+/**  The provider URL is invalid or includes unsupported components. */
+{ code: "provider_base_url_invalid" } |
+/**  The supplied provider API key is malformed. */
+{ code: "provider_api_key_invalid" } |
+/**  The provider requires an API key and no key is available. */
+{ code: "provider_api_key_required" } |
+/**  The request supplied an API key while selecting anonymous access. */
+{ code: "provider_api_key_must_be_omitted" } |
+/**  The provider rejected a supplied API key. */
+{ code: "provider_api_key_rejected" } |
+/**  The selected model ID is malformed. */
+{ code: "provider_model_invalid" } |
+/**  The provider's model list omitted the selected model ID. */
+{ code: "provider_model_not_listed" } |
+/**  The Agent Daemon could not load the provider's model list. */
+{ code: "provider_discovery_failed" } |
+/**  The model list exceeded the supported response size. */
+{ code: "provider_model_list_too_large"; params: {
+	/**  Maximum size of the model list in mebibytes. */
 	max_mib: number,
-} } | { code: "web_search_api_key_invalid" } | { code: "web_search_default_provider_unconfigured" };
+} } |
+/**  The supplied Web Search API key is malformed. */
+{ code: "web_search_api_key_invalid" } |
+/**  The selected default Web Search provider has no saved API key. */
+{ code: "web_search_default_provider_unconfigured" };
 
 /**  The wire body for a coded problem returned by the Agent Daemon. */
 export type ProblemBody = {

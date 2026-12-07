@@ -3,7 +3,7 @@ import { problemMessages } from "./types.ts";
 export const enProblems = problemMessages({
   bot_not_found: "This Bot could not be found.",
   provider_unconfigured: "Set up a provider and choose a model to continue.",
-  provider_switch_confirmation_required: "Bots are working on this Agent Daemon. Confirm the switch to continue.",
+  provider_switch_confirmation_required: "Switching providers or models can interrupt Bots working on this Agent Daemon. Confirm the switch to continue.",
   settings_storage_failed: "The Agent Daemon could not read or save these settings.",
   settings_request_invalid: "The Agent Daemon could not read the settings request.",
   provider_configuration_not_found: "This Provider Configuration is no longer available. Reload the provider list.",

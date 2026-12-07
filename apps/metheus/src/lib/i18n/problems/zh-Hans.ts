@@ -4,7 +4,7 @@ import { problemMessages } from "./types.ts";
 export const zhHansProblems = problemMessages({
   bot_not_found: "找不到这个 Bot。",
   provider_unconfigured: "请先配置模型服务商并选择模型。",
-  provider_switch_confirmation_required: "此 Agent Daemon 上的 Bot 正在工作。请确认后再切换。",
+  provider_switch_confirmation_required: "切换服务商或模型可能会中断此 Agent Daemon 上正在工作的 Bot。请确认后再切换。",
   settings_storage_failed: "Agent Daemon 无法读取或保存这些设置。",
   settings_request_invalid: "Agent Daemon 无法读取这次设置请求。",
   provider_configuration_not_found: "此模型服务商配置已不可用。请重新加载服务商列表。",

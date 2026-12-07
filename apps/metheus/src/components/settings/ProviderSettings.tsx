@@ -64,7 +64,7 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
   const [editor, setEditor] = useState<ProviderEditor>();
   const [feedback, setFeedback] = useState<Feedback>();
   const [busy, setBusy] = useState(false);
-  const [pendingSwitch, setPendingSwitch] = useState<{ action: ProviderUpdate; messageKey: ProviderSuccess }>();
+  const [pendingSwitch, setPendingSwitch] = useState<{ action: ProviderUpdate; messageKey: ProviderSuccess; problem: ProblemNotice | undefined }>();
 
   const active = settings?.active;
   const configurations = providers.data?.configurations ?? [];
@@ -114,7 +114,7 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
       setFeedback({ status: "success", messageKey });
     } catch (error) {
       if (!confirmed && error instanceof DaemonError && error.code === "provider_switch_confirmation_required") {
-        setPendingSwitch({ action, messageKey });
+        setPendingSwitch({ action, messageKey, problem: error.problem });
       } else {
         setFeedback({
           status: "error",
@@ -131,7 +131,10 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
     <AlertDialogContent>
       <AlertDialogHeader>
         <AlertDialogTitle>{translate(locale, "settings.provider.switchTitle")}</AlertDialogTitle>
-        <AlertDialogDescription>{translate(locale, "settings.provider.switchWarning")}</AlertDialogDescription>
+        <AlertDialogDescription render={<div />}>
+          {pendingSwitch.problem ? <ProblemDisplay problem={pendingSwitch.problem} variant="inline" />
+            : translate(locale, "settings.provider.switchWarning")}
+        </AlertDialogDescription>
       </AlertDialogHeader>
       <AlertDialogFooter>
         <AlertDialogCancel>{translate(locale, "settings.common.cancel")}</AlertDialogCancel>
@@ -242,7 +245,7 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
               void queryClient.invalidateQueries({ queryKey: providersKey });
             }, "settings.provider.daemonSettingsSaved")} /> : writable ? <ProviderForm
             configuration={editor.configuration} disabled={disabled} saving={busy} close={closeEditor}
-            problem={inlineError} clearError={clearError}
+            problem={inlineError} clearError={clearError} reloadProviders={reloadProviders}
             save={(connection, name, model) => void update(async confirmed => {
               const saved = await agentDaemon.saveProviderConfiguration({ ...connection, name, model }, editor.configuration, confirmed);
               await applyConfigurations(saved);
@@ -325,23 +328,27 @@ function ModelForm({ modelId, keyStored, disabled, saving, close, save, problem,
   </form>;
 }
 
-function ProviderForm({ configuration, disabled, saving, close, save, problem, clearError }: EditorFeedback & {
+function ProviderForm({ configuration, disabled, saving, close, save, problem, clearError, reloadProviders }: EditorFeedback & {
   configuration: ProviderConfiguration | undefined;
   disabled: boolean;
   saving: boolean;
   close: () => void;
   save: (connection: ProviderConnection, name: string, model: string) => void;
+  reloadProviders: () => void;
 }) {
   const { locale } = useDisplayLanguage();
   const [name, setName] = useState(configuration?.name ?? "");
   const [connection, setConnection] = useState<ProviderConnectionDraft>({ baseUrl: configuration?.baseUrl ?? "", apiKey: "" });
   const [model, setModel] = useState<string | null>(configuration?.model ?? null);
+  const [baseUrlEdited, setBaseUrlEdited] = useState(false);
   const { apiKey, omitStoredKey } = connection;
   const { baseUrl, authentication, keyStored, ready, result, models, error, loading } = useProviderModelDiscovery(connection, configuration);
   const modelSelected = model !== null && models.includes(model);
   const canSave = !disabled && ready && Boolean(name.trim()) && modelSelected;
+  const invalidUrl: ProblemNotice | undefined = baseUrlEdited && connection.baseUrl.trim() && !baseUrl
+    ? { code: "provider_base_url_invalid", field: "baseUrl" } : undefined;
   const nameField = fieldFeedback(problem, "name", "custom-name");
-  const baseUrlField = fieldFeedback(problem ?? error, "baseUrl", "custom-base-url", "custom-base-url-help");
+  const baseUrlField = fieldFeedback(problem ?? invalidUrl ?? error, "baseUrl", "custom-base-url", "custom-base-url-help");
   const keyField = fieldFeedback(problem ?? error, "apiKey", "custom-key", "custom-key-help");
   const modelField = fieldFeedback(problem, "model", "custom-model");
   const discoveryNotice = !problem && error && !baseUrlField.error && !keyField.error ? error : undefined;
@@ -375,7 +382,8 @@ function ProviderForm({ configuration, disabled, saving, close, save, problem, c
       <Field data-disabled={disabled} data-invalid={baseUrlField.input["aria-invalid"]}>
         <FieldLabel htmlFor="custom-base-url">{translate(locale, "settings.provider.baseUrl")}</FieldLabel>
         <Input id="custom-base-url" value={connection.baseUrl} required disabled={disabled} {...baseUrlField.input}
-          placeholder="https://example.com/v1" onChange={event => changeConnection({ baseUrl: event.target.value, apiKey: "" })} />
+          placeholder="https://example.com/v1" onBlur={() => setBaseUrlEdited(true)}
+          onChange={event => changeConnection({ baseUrl: event.target.value, apiKey: "" })} />
         <FieldDescription id="custom-base-url-help">{translate(locale, "settings.provider.baseUrlHelp")}</FieldDescription>
         {baseUrlField.error && <ProblemDisplay problem={baseUrlField.error} id={baseUrlField.id} variant="field" />}
       </Field>
@@ -415,7 +423,8 @@ function ProviderForm({ configuration, disabled, saving, close, save, problem, c
           <RefreshCwIcon data-icon="inline-start" /> {translate(locale, "settings.provider.refreshModels")}
         </Button>
       </Field>
-      {discoveryNotice && <ProblemDisplay problem={discoveryNotice} actions={{ retry: refreshModels }} busy={disabled || loading} />}
+      {discoveryNotice && <ProblemDisplay problem={discoveryNotice}
+        actions={{ retry: refreshModels, reload: reloadProviders }} busy={disabled || loading} />}
       <DialogFooter>
         <Button variant="outline" disabled={saving} onClick={close}>{translate(locale, "settings.common.cancel")}</Button>
         <Button type="submit" disabled={!canSave}>

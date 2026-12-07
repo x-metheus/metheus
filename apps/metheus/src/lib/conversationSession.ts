@@ -409,7 +409,8 @@ export async function submitCardResponse(
     reconcileCardSubmission(feed, message);
   } catch (error) {
     if (feed.cardSubmission !== attempt) return;
-    if (error instanceof DaemonError && error.status < 500 && error.status !== 408) {
+    if (error instanceof DaemonError && (error.problem?.code === "provider_unconfigured" ||
+      (error.status < 500 && error.status !== 408))) {
       delete feed.cardSubmission;
       feed.failure = error.problem ?? error.message;
     } else {

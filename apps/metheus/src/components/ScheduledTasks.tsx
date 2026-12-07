@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { CircleAlertIcon, XIcon } from "@/components/icons";
+import { XIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -9,6 +9,7 @@ import { agentDaemon, DaemonError, type ScheduledTask, type ScheduleRecurrence, 
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { Locale } from "../lib/i18n/locale.ts";
+import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 export const scheduledTasksKey = (baseUrl: string, botId: string) => ["scheduled-tasks", baseUrl, botId];
 
@@ -31,11 +32,14 @@ export function ScheduledTasks({ baseUrl, botId, close }: {
         await agentDaemon.deleteScheduledTask(botId, id);
       } catch (cause) {
         // The task can disappear after the drawer renders its controls.
-        if (!(cause instanceof DaemonError && cause.status === 404)) throw cause;
+        if (!(cause instanceof DaemonError && cause.status === 404 && !cause.problem)) throw cause;
       }
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey }),
   });
+
+  const error = plans.error ?? update.error;
+  const problem = error instanceof DaemonError ? error.problem : undefined;
 
   return <aside id="scheduled-tasks" aria-labelledby="scheduled-tasks-title"
     className="flex w-72 max-w-[52%] shrink-0 flex-col border-l bg-background">
@@ -47,11 +51,8 @@ export function ScheduledTasks({ baseUrl, botId, close }: {
       {plans.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
         <Spinner aria-hidden /> {translate(locale, "scheduledTasks.loading")}
       </p>}
-      {(plans.isError || update.isError) && <Alert variant="destructive" className="mb-3">
-        <CircleAlertIcon />
-        <AlertDescription>{plans.isError ? "Could not load Scheduled Tasks." : "Could not update the Scheduled Task."}</AlertDescription>
-      </Alert>}
-      {plans.isError && <Button size="sm" variant="outline" onClick={() => void plans.refetch()}>
+      {error && <ProblemDisplay className="mb-3" problem={problem || (plans.isError ? "Could not load Scheduled Tasks." : "Could not update the Scheduled Task.")} />}
+      {plans.isError && !problem && <Button size="sm" variant="outline" onClick={() => void plans.refetch()}>
         {translate(locale, "scheduledTasks.tryAgain")}
       </Button>}
       {plans.data?.length === 0 && <p className="text-sm text-muted-foreground">{translate(locale, "scheduledTasks.empty")}</p>}
