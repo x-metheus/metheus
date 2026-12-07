@@ -222,8 +222,6 @@ export type Problem =
 { code: "tool_mcp_outcome_unknown" } |
 /**  The Subagent could not complete its work. */
 { code: "tool_subagent_failed" } |
-/**  The Subagent needs a Vault Credential. */
-{ code: "tool_subagent_credential_required" } |
 /**  A required Vault Credential or field is missing. */
 { code: "tool_vault_credential_missing" } |
 /**  This Vault Credential requires approval. */
@@ -238,8 +236,6 @@ export type Problem =
 { code: "tool_shell_credential_approval_required" } |
 /**  Open a Credential Request by asking the Bot in the Conversation. */
 { code: "tool_credential_request_needs_conversation" } |
-/**  Confirm the retry from a paired desktop while the original Target Device is connected. */
-{ code: "tool_retry_desktop_required" } |
 /**  This operation can no longer be retried here. */
 { code: "tool_retry_unavailable" } |
 /**  Bot permissions allow all operations. */

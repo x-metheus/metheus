@@ -85,7 +85,6 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   card_field_unknown: "reload",
   question_response_mismatch: "reload",
   // activity and approvals (#178)
-  tool_subagent_credential_required: "openCredentialVault",
   tool_vault_credential_missing: "openCredentialVault",
 };
 

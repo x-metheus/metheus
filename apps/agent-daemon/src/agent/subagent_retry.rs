@@ -337,7 +337,7 @@ fn on_credential_failure(
             failure.problem_code = result
                 .refusal()
                 .and_then(crate::activity_problems::credential_problem_code)
-                .unwrap_or(Problem::ToolSubagentCredentialRequired);
+                .unwrap_or(Problem::ToolVaultCredentialMissing);
             let finished = if let Some(run) = run {
                 let id = run.id;
                 let finished =

@@ -237,8 +237,6 @@ pub enum Problem {
     ToolMcpOutcomeUnknown,
     /// The Subagent could not complete its work.
     ToolSubagentFailed,
-    /// The Subagent needs a Vault Credential.
-    ToolSubagentCredentialRequired,
     /// A required Vault Credential or field is missing.
     ToolVaultCredentialMissing,
     /// This Vault Credential requires approval.
@@ -253,8 +251,6 @@ pub enum Problem {
     ToolShellCredentialApprovalRequired,
     /// Open a Credential Request by asking the Bot in the Conversation.
     ToolCredentialRequestNeedsConversation,
-    /// Confirm the retry from a paired desktop while the original Target Device is connected.
-    ToolRetryDesktopRequired,
     /// This operation can no longer be retried here.
     ToolRetryUnavailable,
     /// Bot permissions allow all operations.

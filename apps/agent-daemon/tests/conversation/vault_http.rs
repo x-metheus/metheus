@@ -1239,6 +1239,12 @@ async fn unattended_run_refuses_prompting_and_confirmed_retry_uses_current_setti
             if event["id"] == id && event["status"] == "failed" {
                 assert_eq!(event["credentialRecovery"], true);
                 assert_eq!(event["subagent"], true);
+                let code = if handle == missing {
+                    "tool_vault_credential_missing"
+                } else {
+                    "tool_vault_approval_required"
+                };
+                assert_eq!(event["problem"]["code"], code);
                 assert_eq!(event["retry"]["outcomeUnknown"], false);
                 break;
             }

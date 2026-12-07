@@ -1149,7 +1149,7 @@ pub(crate) async fn run_conversations(
                     Ok(ToolConfirmation::Unconfigured) => Err(UNCONFIGURED),
                     Ok(ToolConfirmation::DesktopRequired) => Err(ApiError::coded(
                         StatusCode::CONFLICT,
-                        DaemonProblem::ToolRetryDesktopRequired,
+                        DaemonProblem::TurnRetryDesktopRequired,
                         "A paired desktop must confirm this retry while the original target is connected. Approval happens on the original target.",
                     )),
                     Ok(ToolConfirmation::Unavailable) => Err(ApiError::coded(

@@ -364,7 +364,7 @@ export function ToolActivity({ tool, disabled, retry }: {
     : tool.subagent ? translate(locale, "conversation.activity.subagent", { name: tool.name }) : tool.name.replace(/^desktop_/, "");
   const label = `${name} (${tool.id.slice(0, 8)})`;
   const retryUsesVault = tool.credentialRecovery && (!tool.problem || tool.problem.code === "tool_vault_credential_missing"
-    || tool.problem.code === "tool_vault_approval_required" || tool.problem.code === "tool_subagent_credential_required");
+    || tool.problem.code === "tool_vault_approval_required");
   return <div id={`tool-${tool.id}`} tabIndex={-1} className="flex max-w-full flex-col gap-1">
     <div className="flex flex-wrap items-center gap-2">
       <TraceLine {...(status ? { status } : {})}>
