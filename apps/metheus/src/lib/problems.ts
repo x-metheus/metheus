@@ -73,6 +73,7 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   // Turn failures (#177)
   turn_context_retryable: "retry",
   turn_reply_incomplete: "openProviders",
+  turn_provider_authentication_failed: "openProviders",
 };
 
 export type ProblemFallback = Exclude<keyof typeof enProblemControls, NextAction | "details">;

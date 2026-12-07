@@ -142,6 +142,8 @@ async fn dense_tool_result_is_refused_without_replaying_a_completed_write() {
         .await
         .unwrap();
     assert_eq!(retry.status(), reqwest::StatusCode::CONFLICT);
+    let rejection: serde_json::Value = retry.json().await.unwrap();
+    assert_eq!(rejection["code"], "turn_retry_not_interrupted");
     daemon.stop().await;
 }
 

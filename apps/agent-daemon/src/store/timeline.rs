@@ -469,7 +469,7 @@ fn read_message(db: &Connection, id: i64, settled: bool, configured: bool) -> Re
 mod tests {
     use super::super::{Reply, ReplyOrigin, ReplyParts, Role, Store, settle_reply};
     use crate::approvals::{Event as Approval, Status};
-    use metheus_protocol::{Problem, ProblemBody};
+    use crate::store::work::TurnFailure;
     use rusqlite::params;
     use serde_json::json;
     use std::num::NonZeroUsize;
@@ -591,8 +591,7 @@ mod tests {
                     started: vec![source.message_id],
                     ..Default::default()
                 },
-                ProblemBody::new(Problem::TurnContextRetryable, "Interrupted".into()),
-                true,
+                TurnFailure::ContextRetryable,
             )
             .await?;
         let snapshot = serde_json::to_value(store.conversation_snapshot(bot).await?)?;

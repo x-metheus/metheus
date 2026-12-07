@@ -65,7 +65,12 @@ export const enProblems = problemMessages({
   turn_context_retryable: "The Conversation is too long for this model. Try again after earlier messages have been summarized, or choose a model that can handle more text.",
   turn_context_after_tools: "This model ran out of room after running tools. Retrying could repeat their actions. Check the tool results and continue with a shorter message or a model that can handle more text.",
   turn_reply_incomplete: "The Bot could not finish its reply. Check the provider and model settings, then try sending your message again.",
+  turn_provider_authentication_failed: "The provider rejected the credentials. Check the provider settings before continuing.",
+  turn_provider_rate_limited: "The provider is receiving too many requests. Wait a moment before sending another message.",
   turn_result_unsaved: "The Agent Daemon could not save the result. Check the Conversation before sending the message again.",
+  turn_retry_not_found: "This work is no longer available. Reopen the Conversation to see the latest activity.",
+  turn_retry_not_interrupted: "This work is no longer interrupted. Check its current status in the Conversation.",
+  turn_retry_desktop_required: "Confirm the retry in Conversation activity from a paired desktop. The original Target Device must be connected to approve the operation again.",
 });
 
 export const enProblemControls = {

@@ -22,7 +22,7 @@ mod startup_tests;
 
 pub(crate) use card_responses::{Rejection as CardRejection, Submission as CardSubmission};
 pub(crate) use devices::Device;
-pub(crate) use events::{ConversationEvent, ReplyFragment, TurnEvent};
+pub(crate) use events::{ConversationEvent, LiveReply, ReplyFragment, TurnEvent};
 pub(crate) use notifications::LiveEvent;
 pub(crate) use timeline::{ConversationSnapshot, ConversationTimelinePage};
 pub(crate) use tools::{
@@ -621,7 +621,7 @@ impl Store {
                         serde_json::to_string(&profile.bot)?,
                     )?;
                 }
-                work::settle(&transaction, bot, work, "completed", None)?;
+                work::settle(&transaction, bot, work, Ok(()))?;
                 transaction.commit()?;
                 Ok((event, id))
             })

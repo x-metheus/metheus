@@ -1517,7 +1517,48 @@ async fn an_incomplete_provider_reply_keeps_the_same_reason_live_and_in_history(
         .json()
         .await
         .unwrap();
-    assert_eq!(timeline_items(&older), [failed.clone()]);
+    assert_eq!(timeline_items(&older), std::slice::from_ref(failed));
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_failed_settlement_reaches_the_live_conversation_subscriber() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&path, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut subscriber = daemon.events(&client, id, 0).await;
+    let mut submission = ReplyStream::new(daemon.send(&client, id, "Say hello.").await);
+    let call = provider.next().await;
+    call.text("Hello.").await;
+    assert_eq!(subscriber.until("fragment").await["text"], "Hello.");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse_settlement BEFORE UPDATE ON conversation_work
+         WHEN NEW.status IN ('completed', 'failed')
+         BEGIN SELECT RAISE(ABORT, 'fixture refuses settlement'); END;",
+        )
+        .unwrap();
+    call.finish().await;
+    let error = submission.until("error").await;
+    assert_eq!(error["code"], "turn_result_unsaved");
+    assert_eq!(subscriber.until("error").await, error);
+    assert_eq!(
+        subscriber.cursor, None,
+        "an unsaved error has no durable cursor"
+    );
+    assert!(
+        daemon.snapshot(&client, id).await["provisional"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     daemon.stop().await;
 }
 
@@ -1875,7 +1916,7 @@ async fn settings_select_rotate_switch_and_restore_provider_credentials() {
             .assert_request(path, model, REJECTED_API_KEY);
         assert_eq!(
             rejected.expect("error").await["code"],
-            "turn_reply_incomplete"
+            "turn_provider_authentication_failed"
         );
         assert!(rejected.next().await.is_none());
     }

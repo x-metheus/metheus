@@ -466,7 +466,8 @@ export const agentDaemon = {
 
 type DurableConversationFrame = { id: string; event: string; data: unknown };
 type ReplyFragmentFrame = { id?: never; event: "fragment" | "fragment_snapshot"; data: ReplyFragment };
-export type ConversationFrame = DurableConversationFrame | ReplyFragmentFrame;
+type TransientTurnErrorFrame = { id?: never; event: "error"; data: unknown };
+export type ConversationFrame = DurableConversationFrame | ReplyFragmentFrame | TransientTurnErrorFrame;
 export interface CredentialRecovery { bot: string; botName: string; toolId: string }
 export type DeviceNotification = { sequence: string; botName: string } & (
   | { kind: "credential_request_required"; bot: string; requestId: string }
@@ -493,7 +494,7 @@ export async function followConversation(
   await readConversationEvents(response, {
     durable: { cursor, receive: received },
     connected,
-    fragment: received,
+    liveReply: received,
   });
 }
 
@@ -513,10 +514,10 @@ export async function followConversationSync(
 
 async function readConversationEvents(
   response: Response,
-  { durable, connected, fragment, caughtUp, notification, credentialRequest }: {
+  { durable, connected, liveReply, caughtUp, notification, credentialRequest }: {
     durable?: { cursor: string; receive: (frame: DurableConversationFrame) => void };
     connected?: () => void;
-    fragment?: (frame: ReplyFragmentFrame) => void;
+    liveReply?: (frame: ReplyFragmentFrame | TransientTurnErrorFrame) => void;
     caughtUp?: () => void;
     notification?: (data: DeviceNotification) => void;
     credentialRequest?: (data: CredentialRequest) => void;
@@ -556,8 +557,8 @@ async function readConversationEvents(
           credentialRequest?.(JSON.parse(data));
           continue;
         }
-        if ((event === "fragment" || event === "fragment_snapshot") && !id) {
-          fragment?.({ event, data: JSON.parse(data) });
+        if ((event === "fragment" || event === "fragment_snapshot" || event === "error") && !id) {
+          liveReply?.({ event, data: JSON.parse(data) });
           continue;
         }
         if (!durable || !id || !event || !/^\d+$/.test(id) || BigInt(id) <= BigInt(cursor)) continue;

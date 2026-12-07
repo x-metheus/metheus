@@ -66,7 +66,12 @@ export const jaProblems = problemMessages({
   turn_context_retryable: "会話がこのモデルで処理できる長さを超えています。以前のメッセージの要約が完了してから再試行するか、より長い文章を処理できるモデルを選んでください。",
   turn_context_after_tools: "ツールを実行した後、会話がこのモデルで処理できる長さを超えました。再試行すると、ツールの操作が繰り返される可能性があります。実行結果を確認し、短いメッセージを送るか、より長い文章を処理できるモデルで続けてください。",
   turn_reply_incomplete: "Bot は返信を完了できませんでした。プロバイダーとモデルの設定を確認してから、メッセージを送り直してください。",
+  turn_provider_authentication_failed: "プロバイダーが認証情報を拒否しました。続行する前にプロバイダーの設定を確認してください。",
+  turn_provider_rate_limited: "プロバイダーへのリクエストが多すぎます。しばらく待ってからメッセージを送信してください。",
   turn_result_unsaved: "Agent Daemon は結果を保存できませんでした。メッセージを送り直す前に、会話を確認してください。",
+  turn_retry_not_found: "この作業は利用できなくなりました。会話を開き直して、最新のアクティビティを確認してください。",
+  turn_retry_not_interrupted: "この作業は中断状態ではなくなりました。会話で現在の状態を確認してください。",
+  turn_retry_desktop_required: "ペアリング済みのデスクトップで、会話のアクティビティから再試行を確定してください。操作を再承認するには、元の対象デバイスが接続されている必要があります。",
 });
 
 export const jaProblemControls = {

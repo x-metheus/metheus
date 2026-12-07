@@ -51,8 +51,18 @@ export type Problem =
 { code: "turn_context_after_tools" } |
 /**  A Turn ended without a complete reply. */
 { code: "turn_reply_incomplete" } |
+/**  The provider rejected the Turn's credentials. */
+{ code: "turn_provider_authentication_failed" } |
+/**  The provider is limiting the rate of model requests. */
+{ code: "turn_provider_rate_limited" } |
 /**  The Agent Daemon could not save the Turn's result. */
-{ code: "turn_result_unsaved" };
+{ code: "turn_result_unsaved" } |
+/**  The work to retry could not be found. */
+{ code: "turn_retry_not_found" } |
+/**  The work is no longer interrupted. */
+{ code: "turn_retry_not_interrupted" } |
+/**  Retrying requires approval through Conversation activity on a paired desktop. */
+{ code: "turn_retry_desktop_required" };
 
 /**  The wire body for a coded problem returned by the Agent Daemon or the desktop shell. */
 export type ProblemBody = {

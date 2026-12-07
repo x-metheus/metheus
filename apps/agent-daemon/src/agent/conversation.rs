@@ -24,7 +24,7 @@ use crate::logging::agent_wait;
 use crate::store::{
     Admission, History, Reply, ReplyFragment, RestoredConversation, SubagentRetry, ToolRetry,
     scheduled_tasks::{Plan, Run, Stage, events::Event as TriggerEvent},
-    work::Settlement,
+    work::{Settlement, TurnFailure},
 };
 
 #[cfg(test)]
@@ -255,6 +255,7 @@ pub(super) fn add(
     .add_observer(on_turn)
     .add_observer(on_model_request)
     .add_observer(on_tool_request)
+    .add_observer(on_model_call_settled)
     .add_observer(on_settled)
     .add_systems(PreUpdate, deliver)
     .add_systems(
@@ -862,6 +863,36 @@ fn on_tool_request(
     }
 }
 
+#[derive(Component)]
+struct ProviderTurnFailure(TurnFailure);
+
+fn on_model_call_settled(
+    added: On<Add<Settled>>,
+    calls: Query<(&ForAgent, &CallOf, &Outcome), With<ModelRequest>>,
+    roots: Query<(), With<BotAgent>>,
+    mut commands: Commands,
+) {
+    let Ok((&ForAgent(agent), &CallOf(turn), outcome)) = calls.get(added.entity) else {
+        return;
+    };
+    if roots.get(agent).is_err() {
+        return;
+    }
+    let status = outcome.0.as_ref().err().and_then(|error| error.http_status);
+    let mut turn = commands.entity(turn);
+    match status {
+        Some(401 | 403) => {
+            turn.try_insert(ProviderTurnFailure(TurnFailure::ProviderAuthentication));
+        }
+        Some(429) => {
+            turn.try_insert(ProviderTurnFailure(TurnFailure::ProviderRateLimit));
+        }
+        _ => {
+            turn.try_remove::<ProviderTurnFailure>();
+        }
+    }
+}
+
 type ReplySettlement = Or<(With<Turn>, (With<Incoming>, With<UserMessageSource>))>;
 
 fn on_settled(
@@ -1005,7 +1036,18 @@ fn finish_turns(world: &mut World) {
                 }
                 _ => None,
             };
-            let incomplete_context = settled.get::<IncompleteContext>().copied();
+            let answer = answer.ok_or_else(|| {
+                if let Some(context) = settled.get::<IncompleteContext>() {
+                    return if context.retryable {
+                        TurnFailure::ContextRetryable
+                    } else {
+                        TurnFailure::ContextAfterTools
+                    };
+                }
+                settled
+                    .get::<ProviderTurnFailure>()
+                    .map_or(TurnFailure::IncompleteReply, |failure| failure.0)
+            });
             let duties = settled.take::<DutyTurn>().and_then(|turn| turn.replacement);
             let turn = settled.take::<ReplyTurn>();
             let mut streams = settled
@@ -1017,7 +1059,7 @@ fn finish_turns(world: &mut World) {
             let reports = settled
                 .take::<DeliveredReports>()
                 .map_or_else(Vec::new, |reports| reports.0);
-            if answer.is_some()
+            if answer.is_ok()
                 || !streams.is_empty()
                 || !started.is_empty()
                 || undelivered.is_some()
@@ -1027,7 +1069,6 @@ fn finish_turns(world: &mut World) {
                     bot,
                     turn_id: turn.map_or_else(Uuid::new_v4, |turn| turn.id),
                     answer,
-                    incomplete_context,
                     reply,
                     duties,
                     work: Settlement {

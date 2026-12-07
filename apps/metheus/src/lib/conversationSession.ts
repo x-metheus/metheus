@@ -168,6 +168,13 @@ export function applyConversationFrame(
   feed: ConversationFeed, frame: ConversationFrame, recordItem?: (item: ConversationItem) => void,
 ): boolean {
   if (frame.id === undefined) {
+    if (frame.event === "error") {
+      const problem = decodeProblemRecord(frame.data);
+      if (problem?.code !== "turn_result_unsaved") return false;
+      settleProvisionalReply(feed, frame.data);
+      feed.error = problem;
+      return true;
+    }
     const { turnId, text } = frame.data;
     if (feed.settledTurns.has(turnId)) return false;
     const previous = frame.event === "fragment" ? feed.provisional.get(turnId) ?? "" : "";
@@ -214,6 +221,10 @@ export function applyConversationFrame(
     default:
       return false;
   }
+}
+
+function decodeProblemRecord(data: unknown): ProblemBody | undefined {
+  return decodeProblem(data && typeof data === "object" ? data as Record<string, unknown> : undefined);
 }
 
 function timelineItemId(item: ConversationItem): number | string {
@@ -277,7 +288,8 @@ export function reconcileConversationSnapshot(
   feed.approvals.clear();
   feed.provisional = new Map(snapshot.provisional.map(({ turnId, text }) => [turnId, text]));
   feed.settledTurns.clear();
-  feed.error = "";
+  // A result that could not be saved has no timeline item to restore on reconnect.
+  if (typeof feed.error === "string" || feed.error.code !== "turn_result_unsaved") feed.error = "";
 
   feed.bot = snapshot.bot;
   feed.cursor = snapshot.cursor;
