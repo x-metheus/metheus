@@ -97,7 +97,7 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
                 <TraceTitle>{`${translate(locale, approvalLabel[approval.status])} · ${approval.tool}`}</TraceTitle>
                 <TraceDescription>{approval.target}</TraceDescription>
               </TraceLine>
-              <p className="wrap-break-word pl-6 text-sm whitespace-pre-wrap text-muted-foreground"><ApprovalDetails approval={approval} /></p>
+              <div className="pl-6 text-sm text-muted-foreground"><ApprovalDetails approval={approval} /></div>
             </Trace>}
         </MessageScrollerItem>;
       }
@@ -303,15 +303,20 @@ function ApprovalDetails({ approval }: { approval: BotApproval }) {
   const { locale } = useDisplayLanguage();
   const detail = approval.credentialDetail;
   return <>
-    {detail?.method && detail.targetHost ? `${detail.method} ${detail.targetHost}` : approval.operation}
-    {detail && <>
-      {"\n"}{detail.plaintextCommandAccess && detail.credentialLabels.length === detail.fieldNames.length
-        ? detail.fieldNames.map((field, index) => `METHEUS_CREDENTIAL_FILE_${index + 1}: ${JSON.stringify(detail.credentialLabels[index])} / ${JSON.stringify(field)}`).join("\n")
-        : <>{translate(locale, "conversation.activity.credentials", { labels: detail.credentialLabels.join(", ") })}{"\n"}
-          {translate(locale, "conversation.activity.fields", { fields: detail.fieldNames.join(", ") })}</>}
-      {detail.plaintextCommandAccess && <>{"\n"}{translate(locale, "conversation.activity.plaintextWarning")}</>}
-    </>}
-    {"\n"}{approval.reason}
+    <ItemDescription className="line-clamp-none wrap-break-word whitespace-pre-wrap">
+      {detail?.method && detail.targetHost ? `${detail.method} ${detail.targetHost}` : approval.operation}
+      {detail && <>
+        {"\n"}{detail.plaintextCommandAccess && detail.credentialLabels.length === detail.fieldNames.length
+          ? detail.fieldNames.map((field, index) => `METHEUS_CREDENTIAL_FILE_${index + 1}: ${JSON.stringify(detail.credentialLabels[index])} / ${JSON.stringify(field)}`).join("\n")
+          : <>{translate(locale, "conversation.activity.credentials", { labels: detail.credentialLabels.join(", ") })}{"\n"}
+            {translate(locale, "conversation.activity.fields", { fields: detail.fieldNames.join(", ") })}</>}
+        {detail.plaintextCommandAccess && <>{"\n"}{translate(locale, "conversation.activity.plaintextWarning")}</>}
+      </>}
+    </ItemDescription>
+    {approval.resolution && <ProblemDisplay problem={approval.resolution} variant="inline" />}
+    {typeof approval.reason === "string"
+      ? <p className="wrap-break-word whitespace-pre-wrap">{approval.reason}</p>
+      : <ProblemDisplay problem={approval.reason} variant="inline" />}
   </>;
 }
 
@@ -331,9 +336,10 @@ export function ApprovalPrompt({ approval, disabled, respond }: {
   return <Item variant="outline" size="sm" aria-label={translate(locale, "conversation.activity.approvalRequestedFor", { tool: approval.tool })}>
     <ItemContent className="min-w-0 basis-52">
       <ItemTitle>{translate(locale, "conversation.activity.botRequestsTool", { bot: approval.botName, tool: approval.tool })}</ItemTitle>
-      <ItemDescription className="line-clamp-none wrap-break-word whitespace-pre-wrap">
-        {approval.target}{"\n"}<ApprovalDetails approval={approval} />
-      </ItemDescription>
+      <div className="text-muted-foreground">
+        <ItemDescription className="line-clamp-none wrap-break-word">{approval.target}</ItemDescription>
+        <ApprovalDetails approval={approval} />
+      </div>
     </ItemContent>
     <ItemActions>
       <Button size="sm" variant="outline" disabled={disabled || sending} onClick={() => void decide("deny")}>{translate(locale, "conversation.activity.deny")}</Button>
@@ -342,7 +348,7 @@ export function ApprovalPrompt({ approval, disabled, respond }: {
   </Item>;
 }
 
-function ToolActivity({ tool, disabled, retry }: {
+export function ToolActivity({ tool, disabled, retry }: {
   tool: ToolProgress;
   disabled: boolean;
   retry: () => Promise<void>;
@@ -354,8 +360,11 @@ function ToolActivity({ tool, disabled, retry }: {
   const status = mapToolStatusToTrace(tool.status);
   const activityIcon = tool.subagent ? BotIcon : WrenchIcon;
   const Icon = tool.status === "completed" ? CheckIcon : status === "error" ? CircleAlertIcon : activityIcon;
-  const name = tool.subagent ? translate(locale, "conversation.activity.subagent", { name: tool.name }) : tool.name.replace(/^desktop_/, "");
+  const name = tool.kind === "precheck" ? translate(locale, "conversation.activity.precheck", { name: tool.name })
+    : tool.subagent ? translate(locale, "conversation.activity.subagent", { name: tool.name }) : tool.name.replace(/^desktop_/, "");
   const label = `${name} (${tool.id.slice(0, 8)})`;
+  const retryUsesVault = tool.credentialRecovery && (!tool.problem || tool.problem.code === "tool_vault_credential_missing"
+    || tool.problem.code === "tool_vault_approval_required");
   return <div id={`tool-${tool.id}`} tabIndex={-1} className="flex max-w-full flex-col gap-1">
     <div className="flex flex-wrap items-center gap-2">
       <TraceLine {...(status ? { status } : {})}>
@@ -363,7 +372,7 @@ function ToolActivity({ tool, disabled, retry }: {
         <TraceTitle title={name}>{tool.retryOf ? translate(locale, "conversation.activity.retryOf", { name }) : name}</TraceTitle>
         <TraceDescription>{translate(locale, toolLabel[tool.status])}{tool.device ? ` · ${tool.device}` : ""}{tool.retry ? ` · ${tool.id.slice(0, 8)}` : ""}</TraceDescription>
       </TraceLine>
-      {tool.credentialRecovery && tool.retry && <a href="#/settings/credential-vault"
+      {!tool.problem && tool.credentialRecovery && tool.retry && <a href="#/settings/credential-vault"
         className={buttonVariants({ variant: "outline", size: "xs" })}>{translate(locale, "conversation.activity.openCredentialVault")}</a>}
       {tool.retry && <AlertDialog open={open} onOpenChange={setOpen}>
         <AlertDialogTrigger render={<Button size="xs" variant="outline" disabled={disabled || sending} />}
@@ -372,7 +381,7 @@ function ToolActivity({ tool, disabled, retry }: {
           <AlertDialogHeader>
             <AlertDialogTitle>{translate(locale, "conversation.activity.retryPrompt", { label })}</AlertDialogTitle>
             <AlertDialogDescription>
-              {translate(locale, tool.credentialRecovery ? "conversation.activity.retryCredentialHint"
+              {translate(locale, retryUsesVault ? "conversation.activity.retryCredentialHint"
                 : tool.subagent ? "conversation.activity.retrySubagentHint" : "conversation.activity.retryToolHint")}
               {tool.retry.outcomeUnknown && <> {translate(locale, "conversation.activity.retryUnknownOutcome")}</>}
               {tool.retry.desktop && <> {translate(locale, "conversation.activity.retryDesktopHint", {
@@ -391,6 +400,8 @@ function ToolActivity({ tool, disabled, retry }: {
         </AlertDialogContent>
       </AlertDialog>}
     </div>
-    {tool.reason && <p className="wrap-break-word pl-6 text-sm text-muted-foreground">{tool.reason}</p>}
+    {tool.problem ? <div className="wrap-break-word pl-6 text-sm text-muted-foreground">
+      <ProblemDisplay problem={tool.problem} variant="inline" />
+    </div> : tool.reason && <p className="wrap-break-word pl-6 text-sm text-muted-foreground">{tool.reason}</p>}
   </div>;
 }

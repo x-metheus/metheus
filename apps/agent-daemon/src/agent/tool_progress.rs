@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, mpsc as sync};
 
+use metheus_protocol::Problem;
 use rig_basics::subagents::{MESSAGE, TASK, WAIT};
 use rig_core::completion::{CompletionResponse, FinishReason};
 use rig_core::effect::{Answered, Disposition, EffectId};
@@ -15,6 +16,7 @@ use uuid::Uuid;
 
 use super::conversation::{BotAgent, ConversationTools, TurnDelivery, UserMessageSource};
 use super::execution_permissions::ExecutionScopes;
+use crate::activity_problems;
 use crate::api::ConversationCommand;
 use crate::desktop_tools::{DesktopApproval, Target, is_desktop_tool};
 use crate::host_tools::WorkspaceRoot;
@@ -108,6 +110,8 @@ fn running(request: &ToolRequest) -> ToolProgress {
         status: ToolStatus::Running,
         device: None,
         reason: None,
+        problem: None,
+        kind: None,
         retry: None,
         retry_of: None,
         subagent: false,
@@ -292,7 +296,10 @@ pub(super) fn dispatch(world: &mut World, retry: ToolRetry, root: Option<Entity>
         });
     if !allowed {
         event.status = ToolStatus::Failed;
-        event.reason = Some("This Bot no longer has access to the tool.".to_owned());
+        event.problem = Some(activity_problems::problem(
+            Problem::ToolPermissionDenied,
+            "This Bot no longer has access to the tool.",
+        ));
         let _ = world
             .resource::<Progress>()
             .outgoing
@@ -451,20 +458,19 @@ pub(super) fn settled(
             event.status = ToolStatus::Cancelled;
             if event.name == super::credential_requests::NAME {
                 event.status = ToolStatus::Interrupted;
-                event.reason = Some(
-                    "Credential capture ended. Confirm Retry in Conversation activity to open a new request."
-                        .to_owned(),
-                );
+                event.problem = Some(activity_problems::problem(
+                    Problem::ToolCredentialCaptureInterrupted,
+                    "Credential capture ended. Confirm Retry in Conversation activity to open a new request.",
+                ));
                 event.retry = offer;
             } else if desktop_approval.is_some_and(|approval| approval.cancel())
                 && let Some(offer) = offer.filter(|offer| offer.outcome_unknown)
             {
                 event.status = ToolStatus::Interrupted;
-                event.reason = Some(
-                    "The desktop call was interrupted after approval. The result is unknown. \
-                     Confirm Retry in Conversation activity and approve again on the original target."
-                        .to_owned(),
-                );
+                event.problem = Some(activity_problems::problem(
+                    Problem::ToolDesktopOutcomeUnknown,
+                    "The desktop call was interrupted after approval. The result is unknown.",
+                ));
                 event.retry = Some(offer);
             }
         } else {
@@ -481,31 +487,57 @@ pub(super) fn settled(
                             .as_text()
                             .and_then(|text| rig_harness::rig_tools::split_status(text).1)
                             .filter(|status| *status != "[exit code 0]")
-                            .map(|status| (status.to_owned(), true))
+                            .map(|status| {
+                                let exit_code = status
+                                    .strip_prefix("[exit code ")
+                                    .and_then(|code| code.strip_suffix(']'))
+                                    .and_then(|code| code.parse().ok());
+                                let code = exit_code.map_or(Problem::ToolFailed, |exit_code| {
+                                    Problem::ToolCommandFailed { exit_code }
+                                });
+                                (
+                                    activity_problems::problem(
+                                        code,
+                                        "The command did not complete successfully.",
+                                    ),
+                                    true,
+                                )
+                            })
                     } else {
                         None
                     }
                 }
                 Ok(Answered::ToolResult { result }) => {
-                    let reason = result
-                        .output()
-                        .as_text()
-                        .unwrap_or("The tool returned an error.");
-                    let dispatched =
-                        !result.is_refused() && !result.is_error_kind(ToolErrorKind::InvalidArgs);
-                    Some((reason.chars().take(300).collect(), dispatched))
+                    let error = result.error().or_else(|| result.refusal());
+                    let kind = error.map_or(ToolErrorKind::Other, |error| error.kind());
+                    let dispatched = !result.is_refused() && kind != ToolErrorKind::InvalidArgs;
+                    let problem = error
+                        .and_then(|error| {
+                            crate::mcp::activity_problem(error)
+                                .or_else(|| activity_problems::credential_problem(error))
+                        })
+                        .unwrap_or_else(|| activity_problems::tool_error(kind));
+                    Some((problem, dispatched))
                 }
                 Err(report) => {
-                    let reason = match report.kind {
-                        ErrorKind::Tool(kind) => kind.as_str(),
-                        other => other.code(),
+                    let kind = match report.kind {
+                        ErrorKind::Tool(kind) => kind,
+                        ErrorKind::Denied => ToolErrorKind::PermissionDenied,
+                        ErrorKind::Timeout => ToolErrorKind::Timeout,
+                        _ => ToolErrorKind::Other,
                     };
                     Some((
-                        format!("The tool failed ({reason})."),
+                        activity_problems::tool_error(kind),
                         report.kind != ErrorKind::Denied,
                     ))
                 }
-                _ => Some(("The tool returned an unexpected result.".to_owned(), true)),
+                _ => Some((
+                    activity_problems::problem(
+                        Problem::ToolFailed,
+                        "The tool returned an unexpected result.",
+                    ),
+                    true,
+                )),
             };
             let desktop_error = |kind| {
                 event.device.is_some()
@@ -513,13 +545,13 @@ pub(super) fn settled(
             };
             let interrupted_before_approval = desktop_error(ToolErrorKind::Cancelled);
             let interrupted = interrupted_before_approval || desktop_error(ToolErrorKind::Network);
-            if let Some((reason, dispatched)) = failure {
+            if let Some((problem, dispatched)) = failure {
                 event.status = if interrupted {
                     ToolStatus::Interrupted
                 } else {
                     ToolStatus::Failed
                 };
-                event.reason = Some(reason);
+                event.problem = Some(problem);
                 event.retry = offer.map(|mut offer| {
                     offer.outcome_unknown &= dispatched
                         && record.disposition == Disposition::Ran

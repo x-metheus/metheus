@@ -468,6 +468,7 @@ fn read_message(db: &Connection, id: i64, settled: bool, configured: bool) -> Re
 #[cfg(test)]
 mod tests {
     use super::super::{Reply, ReplyOrigin, ReplyParts, Role, Store, settle_reply};
+    use crate::approvals::Reason as ApprovalReason;
     use crate::approvals::{Event as Approval, Status};
     use crate::store::work::TurnFailure;
     use rusqlite::params;
@@ -552,7 +553,8 @@ mod tests {
                         tool: "write".into(),
                         operation: "draft.txt".into(),
                         status: Status::Pending,
-                        reason: "Ask before writing".into(),
+                        reason: ApprovalReason::Legacy("Ask before writing".to_owned()),
+                        resolution: None,
                         credential_detail: None,
                     },
                 )?;

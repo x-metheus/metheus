@@ -1,5 +1,7 @@
 use chrono::{Duration, Utc};
 use metheus_daemon_instance::{DaemonHome, LockedDaemonHome};
+use metheus_protocol::Problem;
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -7,6 +9,7 @@ use super::super::{History, Store, ToolConfirmation};
 use super::{ActionRun, Plan, Report, Run, Stage};
 use crate::agent::execution_permissions::PermissionMode;
 use crate::desktop_tools::Desktops;
+use crate::precheck::Failure;
 use crate::random_secret;
 
 const INITIAL: &str = "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd";
@@ -81,7 +84,14 @@ impl Fixture {
     async fn start_precheck_retry(&self, plan: &Plan) -> Run {
         let failed = self.start(plan).await;
         self.store
-            .complete_precheck(failed.id, Err("The check failed."), History::Live)
+            .complete_precheck(
+                failed.id,
+                Err(Failure::new(
+                    Problem::PrecheckReadFailed,
+                    "The check failed.",
+                )),
+                History::Live,
+            )
             .await
             .unwrap()
             .unwrap();
@@ -471,7 +481,14 @@ async fn stopping_disabling_or_deleting_precheck_discards_late_observations() {
         assert!(
             fixture
                 .store
-                .complete_precheck(run.id, Err("The check failed."), History::Restore)
+                .complete_precheck(
+                    run.id,
+                    Err(Failure::new(
+                        Problem::PrecheckReadFailed,
+                        "The check failed."
+                    )),
+                    History::Restore
+                )
                 .await
                 .unwrap()
                 .is_none(),
@@ -610,7 +627,14 @@ async fn a_detached_precheck_retry_posts_an_interruption_notice_on_restart() {
     let failed = fixture.start(&plan).await;
     fixture
         .store
-        .complete_precheck(failed.id, Err("The check failed."), History::Live)
+        .complete_precheck(
+            failed.id,
+            Err(Failure::new(
+                Problem::PrecheckReadFailed,
+                "The check failed.",
+            )),
+            History::Live,
+        )
         .await
         .unwrap()
         .unwrap();
@@ -619,9 +643,34 @@ async fn a_detached_precheck_retry_posts_an_interruption_notice_on_restart() {
         panic!("expected confirmed Precheck retry");
     };
 
+    // Represent an unfinished retry saved by an older Agent Daemon before restarting.
+    Connection::open(fixture.home.database()).unwrap().execute(
+        "UPDATE conversation_timeline SET data = json_set(json_remove(data, '$.kind'), '$.name', 'Precheck for Release check') WHERE item_id = ?1",
+        [retry.id.to_string()],
+    ).unwrap();
     fixture.restart();
     assert!(fixture.store.recover_scheduled().await.unwrap().is_empty());
     assert!(!fixture.store.precheck_is_active(retry.id).unwrap());
+    let snapshot = fixture
+        .store
+        .conversation_snapshot(fixture.bot)
+        .await
+        .unwrap()
+        .unwrap();
+    let snapshot = serde_json::to_value(snapshot).unwrap();
+    let retry_id = retry.id.to_string();
+    let attempt = snapshot["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["tool"]["id"] == retry_id)
+        .expect("the interrupted retry stays in Conversation activity");
+    assert_eq!(attempt["tool"]["kind"], "precheck");
+    assert_eq!(attempt["tool"]["name"], "Release check");
+    assert_eq!(
+        attempt["tool"]["problem"]["code"],
+        "precheck_interrupted_by_restart"
+    );
     assert_eq!(
         fixture.messages().await.last().unwrap(),
         "Scheduled task **Release check** was interrupted when the Agent Daemon restarted."
@@ -667,7 +716,7 @@ async fn retry_removed_task(definition: Value, inputs: &[(&str, &str)]) -> Stage
             Some(path.clone()),
         )
         .await;
-    let reason = *observation.as_ref().unwrap_err();
+    let reason = observation.as_ref().unwrap_err().message;
     let completed = fixture
         .store
         .complete_precheck(failed.id, observation, History::Restore)
@@ -795,7 +844,10 @@ async fn a_script_with_custom_rules_uses_existing_manual_approval_without_a_mode
     );
     assert_eq!(
         worker.await.unwrap(),
-        Err("The Precheck read was denied or its approval expired.")
+        Err(Failure::new(
+            Problem::PrecheckReadDenied,
+            "The Precheck read was denied or its approval expired."
+        ))
     );
 }
 

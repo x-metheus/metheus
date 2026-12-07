@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use metheus_credential_redaction::Scrubber;
+use metheus_protocol::Problem;
 use rig_core::tool::{Tool, ToolContext, ToolExecutionError, args_schema};
 use rig_harness::prelude::{CallPlace, Processes, ShellOutput, ToolDef, World};
 use rig_harness::rig_tools::{LineFilter, Shell, ShellArgs};
@@ -17,6 +18,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::CredentialFiles;
+use crate::activity_problems::{self, EPHEMERAL_UNAVAILABLE, MISSING_CREDENTIAL};
 use crate::agent::host_approval::resolve;
 use crate::approvals::{self, CredentialDetail};
 use crate::credential_attachments::{Attachment, references};
@@ -25,7 +27,7 @@ use crate::store::Store;
 use crate::store::vault::{References, ResolvedCredential, SavedRevisions, VaultStore};
 
 const FILE_ENV_PREFIX: &str = "METHEUS_CREDENTIAL_FILE_";
-pub(crate) const UNATTENDED: &str = "shell_credentials_unattended";
+pub(crate) use crate::activity_problems::SHELL_CREDENTIALS_UNATTENDED as UNATTENDED;
 const DESCRIPTION: &str = " Attach Vault or one-time credential fields by handle and field name. After manual approval, read their files at the paths in METHEUS_CREDENTIAL_FILE_1, METHEUS_CREDENTIAL_FILE_2, and so on. Omit credentials for ordinary shell use. Scheduled Tasks cannot attach credentials.";
 
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -263,7 +265,8 @@ impl CredentialShell {
             tool: Shell::NAME.into(),
             operation,
             status: approvals::Status::Pending,
-            reason: "This command can read the attached plaintext. It can copy the secret or return it to the Bot beyond the file's lifetime.".into(),
+            reason: activity_problems::problem(Problem::ApprovalPlaintextCredentialAccess, "This command can read the attached plaintext. It can copy the secret or return it to the Bot beyond the file's lifetime.").into(),
+            resolution: None,
             credential_detail: Some(CredentialDetail {
                 credential_labels,
                 field_names,
@@ -318,10 +321,10 @@ fn resolution_error(error: ResolutionError) -> ToolExecutionError {
     match error {
         ResolutionError::EphemeralUnavailable => ToolExecutionError::refused(
             "This one-time credential is unavailable in the current work. Make a fresh Credential Request.",
-        ),
+        ).with_code(EPHEMERAL_UNAVAILABLE),
         ResolutionError::SavedMissing => ToolExecutionError::refused(
             "A saved Vault Credential or field is unavailable. Check Desktop Settings and confirm Retry.",
-        ),
+        ).with_code(MISSING_CREDENTIAL),
         ResolutionError::Vault => approval_unavailable(),
     }
 }

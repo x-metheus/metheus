@@ -146,6 +146,7 @@ export const ja = {
   "conversation.activity.deny": "拒否",
   "conversation.activity.approveOnce": "今回のみ承認",
   "conversation.activity.subagent": "サブエージェント「{name}」",
+  "conversation.activity.precheck": "「{name}」の事前チェック",
   "conversation.activity.retryOf": "{name} の再試行",
   "conversation.activity.openCredentialVault": "認証情報保管庫の設定を開く",
   "conversation.activity.retryPrompt": "{label} を再試行しますか？",

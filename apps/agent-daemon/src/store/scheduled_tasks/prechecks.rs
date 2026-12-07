@@ -318,10 +318,11 @@ fn complete(
     }
     let plan =
         find(&tx, bot, input.task.id)?.filter(|plan| plan.active_run == Some(*run.as_bytes()));
-    let published = if let Err(reason) = observation {
+    let published = if let Err(failure) = observation {
         if let Some(attempt) = run_inputs::load(&tx, run)? {
             input.trigger = attempt.trigger;
         }
+        let reason = failure.message;
         settle_reply(
             &tx,
             bot,
@@ -332,7 +333,7 @@ fn complete(
             ReplyOrigin::BackgroundFailure,
             None,
         )?;
-        tools::offer_precheck(&tx, bot, run, input, reason)?;
+        tools::offer_precheck(&tx, bot, run, input, failure.into())?;
         true
     } else {
         tools::finish_precheck_attempt(&tx, bot, run, ToolStatus::Completed)?;

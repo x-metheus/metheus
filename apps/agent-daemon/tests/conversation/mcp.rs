@@ -17,10 +17,9 @@ mod registration;
 
 const CREDENTIAL: &str = "fixture-mcp-bearer-4e162951";
 const REFRESHED: &str = "fixture-mcp-rotated-bearer";
-const REQUEST_AUTHORIZED: &str =
-    r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized"}"#;
-const REQUEST_OUT_OF_SCOPE: &str =
-    r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"out_of_scope"}"#;
+const SESSION_PREFIX: &str = "fixture-mcp-session-";
+const REQUEST_AUTHORIZED: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized"}"#;
+const REQUEST_OUT_OF_SCOPE: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"out_of_scope"}"#;
 const SCHEMA: &str =
     r#"{"type":"object","properties":{"item":{"type":"string"}},"required":["item"]}"#;
 
@@ -105,7 +104,7 @@ async fn mcp_request(
                 "capabilities":{"tools":{}, "resources":{"subscribe":true}},
                 "serverInfo":{"name":state.name,"version":"1"}});
             return (
-                [("mcp-session-id", session.to_string())],
+                [("mcp-session-id", format!("{SESSION_PREFIX}{session}"))],
                 Json(json!({"jsonrpc":"2.0", "id":body["id"], "result":result})),
             )
                 .into_response();
@@ -140,7 +139,27 @@ async fn mcp_request(
                     })))
                     .unwrap();
             }
-            json!({"content":[{"type":"text", "text":format!("fixture done {credential}")}]})
+            match body["params"]["arguments"]["item"].as_str() {
+                Some("display error") => {
+                    let session = headers["mcp-session-id"].to_str().unwrap();
+                    assert!(session.starts_with(SESSION_PREFIX));
+                    let message = format!(
+                        "Inventory unavailable for {credential} in {session}. {}",
+                        "棚".repeat(2000)
+                    );
+                    return Json(json!({
+                        "jsonrpc": "2.0", "id": body["id"],
+                        "error": {"code": -32603, "message": message}
+                    }))
+                    .into_response();
+                }
+                Some("model error") => {
+                    json!({"isError":true,"content":[{"type":"text", "text":"Private model instructions"}]})
+                }
+                _ => {
+                    json!({"content":[{"type":"text", "text":format!("fixture done {credential}")}]})
+                }
+            }
         }
         method => panic!("unexpected MCP method {method}"),
     };
@@ -367,6 +386,49 @@ async fn mcp_settings_two_bots_restore_and_replace_connection() {
 }
 
 #[tokio::test]
+async fn mcp_tool_problems_persist_only_scrubbed_display_detail() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let server = Mcp::start("find_item").await;
+    let (daemon, _) = start(dir.path(), &provider, &server).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let registered = app(&daemon, Method::POST, "", Some(server.draft())).await;
+    let mut reply = send(&daemon, id, SETTINGS_TOKEN).await;
+    let mut call = provider.next().await;
+    for (index, item) in ["display error", "model error"].into_iter().enumerate() {
+        tool(
+            call,
+            index + 1,
+            "mcp_call",
+            args(&registered, "find_item", item),
+        )
+        .await;
+        review(&mut provider, REQUEST_AUTHORIZED).await;
+        call = provider.next().await;
+    }
+    chat_reply(call, &mut reply, "Inventory was unavailable.").await;
+    let snapshot = daemon.snapshot(&client, id).await;
+    let problems: Vec<_> = timeline_items(&snapshot)
+        .iter()
+        .filter(|item| item["kind"] == "tool" && item["tool"]["status"] == "failed")
+        .map(|item| &item["tool"]["problem"])
+        .collect();
+    assert_eq!(problems.len(), 2, "{snapshot}");
+    assert_eq!(problems[0]["code"], "tool_mcp_failed");
+    let output = problems[0]["output"].as_str().expect("display detail");
+    assert!(output.starts_with("Inventory unavailable for [redacted] in [redacted]."));
+    assert!(output.len() <= 1024);
+    assert!(!snapshot.to_string().contains(CREDENTIAL));
+    assert!(!snapshot.to_string().contains(SESSION_PREFIX));
+    assert_eq!(problems[1]["code"], "tool_mcp_failed");
+    assert!(problems[1].get("output").is_none());
+    assert!(!snapshot.to_string().contains("Private model instructions"));
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn mcp_automatic_review_uses_the_scope_of_the_current_request() {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
@@ -393,7 +455,7 @@ async fn mcp_automatic_review_uses_the_scope_of_the_current_request() {
     assert_eq!(reviewed["proposed_call"]["arguments"]["item"], "bolts");
     let allowed = approval(&mut events).await;
     assert_eq!(allowed["status"], "allowed");
-    assert!(allowed["reason"].as_str().unwrap().contains("current request"));
+    assert_eq!(allowed["reason"]["code"], "approval_request_authorized");
 
     let next = provider.next().await;
     assert!(latest_result(&next).contains("fixture done"));
@@ -459,10 +521,7 @@ async fn mcp_automatic_review_uses_the_scope_of_the_current_request() {
     );
     let pending = approval(&mut events).await;
     assert_eq!(pending["status"], "pending", "{pending}");
-    assert_eq!(
-        pending["reason"],
-        "This operation goes beyond the current request."
-    );
+    assert_eq!(pending["reason"]["code"], "approval_request_out_of_scope");
     assert_eq!(server.calls(), 1);
     daemon.stop().await;
 }
@@ -613,10 +672,7 @@ async fn assert_card_action_cannot_authorize_mcp(fixture: &str) {
     assert_eq!(reviewed["quoted_untrusted_bot_text"], context);
     let pending = approval(&mut events).await;
     assert_eq!(pending["status"], "pending");
-    assert_eq!(
-        pending["reason"],
-        "This operation goes beyond the current request."
-    );
+    assert_eq!(pending["reason"]["code"], "approval_request_out_of_scope");
     assert_eq!(server.calls(), 0);
     daemon.stop().await;
 }
@@ -858,10 +914,7 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
             assert_eq!(prompt["status"], "allowed", "{prompt}");
         } else {
             assert_eq!(prompt["status"], "pending", "{prompt}");
-            assert_eq!(
-                prompt["reason"],
-                "This operation goes beyond the current request."
-            );
+            assert_eq!(prompt["reason"]["code"], "approval_request_out_of_scope");
             assert_eq!(server.calls(), 0);
             let denied = client
                 .post(format!(
@@ -917,7 +970,7 @@ async fn mcp_permissions_approval_binding_and_unknown_retry() {
     assert_eq!(reviewed["saved_rules"]["always_ask"], rules["alwaysAsk"]);
     let pending = approval(&mut events).await;
     assert_eq!(pending["status"], "pending");
-    assert!(pending["reason"].as_str().unwrap().contains("Both"));
+    assert_eq!(pending["reason"]["code"], "approval_rules_conflict");
     assert_eq!(pending["tool"], "change_item");
     assert!(pending["target"].as_str().unwrap().contains("Warehouse A"));
     assert!(
@@ -951,12 +1004,7 @@ async fn mcp_permissions_approval_binding_and_unknown_retry() {
     .await;
     review(&mut provider, "invalid reviewer answer").await;
     let pending = approval(&mut events).await;
-    assert!(
-        pending["reason"]
-            .as_str()
-            .unwrap()
-            .contains("could not reach")
-    );
+    assert_eq!(pending["reason"]["code"], "approval_review_unavailable");
     draft["permission"] = json!("blocked");
     draft.as_object_mut().unwrap().remove("credential");
     app(&daemon, Method::PUT, &route, Some(draft.clone())).await;
@@ -991,12 +1039,7 @@ async fn mcp_permissions_approval_binding_and_unknown_retry() {
     review(&mut provider, REQUEST_OUT_OF_SCOPE).await;
     let pending = approval(&mut events).await;
     assert_eq!(pending["status"], "pending");
-    assert!(
-        pending["reason"]
-            .as_str()
-            .unwrap()
-            .contains("beyond the current request")
-    );
+    assert_eq!(pending["reason"]["code"], "approval_request_out_of_scope");
     let mut replaced = replacement.draft();
     replaced["permission"] = json!("requires_approval");
     app(&daemon, Method::PUT, &route, Some(replaced.clone())).await;
@@ -1065,7 +1108,7 @@ async fn mcp_permissions_approval_binding_and_unknown_retry() {
     );
     let blocked = tool_event(&mut events, "failed", Some(retry_id)).await;
     assert_eq!(blocked["retryOf"], retry_id);
-    assert!(blocked["reason"].as_str().unwrap().contains("Blocked"));
+    assert_eq!(blocked["problem"]["code"], "tool_mcp_blocked");
     assert_eq!(replacement.calls(), 1);
     let mut rotated = replacement.draft();
     rotated["credential"] = json!(REFRESHED);
@@ -1175,7 +1218,7 @@ async fn mcp_revocation_and_replacement_prevent_dispatch_of_saved_work() {
     .await;
     let pending = approval(&mut events).await;
     assert_eq!(pending["status"], "pending");
-    assert!(pending["reason"].as_str().unwrap().contains("Always ask"));
+    assert_eq!(pending["reason"]["code"], "approval_always_ask");
     assert_eq!(
         settings(&daemon, Method::DELETE, &route, None)
             .await

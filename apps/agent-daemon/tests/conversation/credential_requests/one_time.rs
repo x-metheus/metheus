@@ -225,9 +225,7 @@ async fn one_time_http_is_scoped_to_live_work() {
         let event = next_tool_event(&mut events).await;
         if event["name"] == HTTP
             && event["retry"].is_object()
-            && event["reason"]
-                .as_str()
-                .is_some_and(|reason| reason.contains("fresh Credential Request"))
+            && event["problem"]["code"] == "tool_ephemeral_credential_unavailable"
         {
             break event["id"].as_str().unwrap().to_owned();
         }
@@ -243,11 +241,9 @@ async fn one_time_http_is_scoped_to_live_work() {
         let event = next_tool_event(&mut events).await;
         if event["retryOf"] == retry && event["status"] != "running" {
             assert_eq!(event["status"], "failed");
-            assert!(
-                event["reason"]
-                    .as_str()
-                    .unwrap()
-                    .contains("fresh Credential Request")
+            assert_eq!(
+                event["problem"]["code"],
+                "tool_ephemeral_credential_unavailable"
             );
             break;
         }

@@ -222,7 +222,7 @@ async fn an_existing_bot_turn_uses_live_web_search_settings() {
     let pending = approval(&mut events).await;
     assert_eq!(pending["status"], "pending");
     assert_eq!(pending["tool"], "web_search");
-    assert_eq!(pending["reason"], "An Always ask rule matches.");
+    assert_eq!(pending["reason"]["code"], "approval_always_ask");
     let approval_id = pending["id"].as_str().unwrap();
     let response = client
         .post(format!("{}/bots/{bot}/approvals/{approval_id}", daemon.url))

@@ -133,7 +133,7 @@ impl Expression {
         Ok(())
     }
 
-    pub(super) fn observe(&self, inputs: &[Value]) -> super::Observation {
+    pub(super) fn observe(&self, inputs: &[Value]) -> Result<String, &'static str> {
         observation(self.evaluate(inputs)?)
     }
 
@@ -189,7 +189,7 @@ fn valid_pointer(pointer: &str) -> bool {
                 .all(|part| part.starts_with(['0', '1'])))
 }
 
-pub(super) fn baseline(value: &str) -> super::Observation {
+pub(super) fn baseline(value: &str) -> Result<String, &'static str> {
     if value.len() > MAX_OBSERVATION_BYTES {
         return Err("The Precheck expectedJson exceeds the 8 KiB limit.");
     }
@@ -198,7 +198,7 @@ pub(super) fn baseline(value: &str) -> super::Observation {
     observation(value)
 }
 
-fn observation(mut value: Value) -> super::Observation {
+fn observation(mut value: Value) -> Result<String, &'static str> {
     value.sort_all_objects();
     let mut buffer = [0; MAX_OBSERVATION_BYTES];
     let mut output = Cursor::new(buffer.as_mut_slice());

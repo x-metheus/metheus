@@ -14,7 +14,7 @@ pub(super) const ARGUMENT: &str = "credentials";
 pub(super) const UNAVAILABLE: &str = "The Agent Daemon could not access the Credential Vault.";
 const STALE: &str = "An attached credential changed. Review the Credential Vault in Desktop Settings, then confirm Retry in Conversation activity for fresh approval.";
 const MAX_PAYLOAD_BYTES: usize = 512 * 1024;
-pub(crate) const UNATTENDED_CODE: &str = "desktop_credential_approval_required";
+pub(super) use crate::activity_problems::DESKTOP_CREDENTIAL_APPROVAL_REQUIRED as UNATTENDED_CODE;
 const UNATTENDED: &str = "Credentialed desktop shell commands require approval on the Target Device. Review the Credential Vault in Desktop Settings, then confirm Retry in Conversation activity. Use interactive Chat for a command that needs a desktop credential attachment.";
 
 pub(super) fn nonempty(value: &Value) -> bool {

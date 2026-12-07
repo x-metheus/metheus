@@ -176,7 +176,143 @@ export type Problem =
 /**  An option was selected more than once for the same answer. */
 { code: "question_option_duplicate" } |
 /**  The selected option was not offered for this Bot Question. */
-{ code: "question_option_unavailable" };
+{ code: "question_option_unavailable" } |
+/**  The tool received invalid input. */
+{ code: "tool_invalid_arguments" } |
+/**  The tool took too long to respond. */
+{ code: "tool_timed_out" } |
+/**  The tool call was cancelled. */
+{ code: "tool_cancelled" } |
+/**  The tool or the requested resource is unavailable. */
+{ code: "tool_not_found" } |
+/**  The tool did not have permission to continue. */
+{ code: "tool_permission_denied" } |
+/**  The tool made too many requests. */
+{ code: "tool_rate_limited" } |
+/**  The service used by the tool could not complete the request. */
+{ code: "tool_provider_failed" } |
+/**  The tool could not reach its service. */
+{ code: "tool_network_failed" } |
+/**  The tool could not complete the operation. */
+{ code: "tool_failed" } |
+/**  The command reported a nonzero exit status. */
+{ code: "tool_command_failed"; params: {
+	/**  The exit status reported by the command. */
+	exit_code: number,
+} } |
+/**  The Credential Request ended. */
+{ code: "tool_credential_capture_interrupted" } |
+/**  The desktop tool was interrupted after approval. */
+{ code: "tool_desktop_outcome_unknown" } |
+/**  The Agent Daemon restarted before the tool finished. */
+{ code: "tool_interrupted_by_restart" } |
+/**  The MCP server could not complete the tool call. */
+{ code: "tool_mcp_failed" } |
+/**  Check the MCP Connection in Settings before trying again. */
+{ code: "tool_mcp_connection_unavailable" } |
+/**  The MCP Connection changed. */
+{ code: "tool_mcp_connection_changed" } |
+/**  Choose an available MCP Connection for this operation. */
+{ code: "tool_mcp_selection_required" } |
+/**  This app is blocked in Settings. */
+{ code: "tool_mcp_blocked" } |
+/**  The same operation is still running or its outcome is unknown. */
+{ code: "tool_mcp_retry_required" } |
+/**  The MCP server’s response was lost. */
+{ code: "tool_mcp_outcome_unknown" } |
+/**  The Subagent could not complete its work. */
+{ code: "tool_subagent_failed" } |
+/**  A required Vault Credential or field is missing. */
+{ code: "tool_vault_credential_missing" } |
+/**  This Vault Credential requires approval. */
+{ code: "tool_vault_approval_required" } |
+/**  The operation ended without approval. */
+{ code: "tool_approval_denied" } |
+/**  This Scheduled Task allows read-only operations. */
+{ code: "tool_read_only" } |
+/**  This Ephemeral Secret is no longer available. */
+{ code: "tool_ephemeral_credential_unavailable" } |
+/**  This command needs interactive approval to use credentials. */
+{ code: "tool_shell_credential_approval_required" } |
+/**  Open a Credential Request by asking the Bot in the Conversation. */
+{ code: "tool_credential_request_needs_conversation" } |
+/**  This operation can no longer be retried here. */
+{ code: "tool_retry_unavailable" } |
+/**  Bot permissions allow all operations. */
+{ code: "approval_run_all" } |
+/**  Two Bot Approval Rules apply and give different instructions. */
+{ code: "approval_rules_conflict" } |
+/**  Automatic review could not determine which Bot Approval Rules apply. */
+{ code: "approval_rules_uncertain" } |
+/**  A Bot Approval Rule requires approval for this operation. */
+{ code: "approval_always_ask" } |
+/**  A Bot Approval Rule allows this operation without approval. */
+{ code: "approval_allow_without_asking" } |
+/**  The current request authorizes this operation. */
+{ code: "approval_request_authorized" } |
+/**  This operation goes beyond the current request. */
+{ code: "approval_request_out_of_scope" } |
+/**  Automatic review could not confirm that the current request authorizes this operation. */
+{ code: "approval_request_unverified" } |
+/**  No Bot Approval Rule matched this read. */
+{ code: "approval_read_without_matching_rule" } |
+/**  No Bot Approval Rule matched this operation, so approval is required. */
+{ code: "approval_operation_without_matching_rule" } |
+/**  Automatic review could not reach a decision. */
+{ code: "approval_review_unavailable" } |
+/**  The MCP Connection requires approval. */
+{ code: "approval_mcp_permission_required"; params: {
+	/**  Display name of the MCP Connection. */
+	connection: string,
+} } |
+/**  Registering a Custom MCP requires confirmation. */
+{ code: "approval_mcp_registration_required"; params: {
+	/**  Name of the Custom MCP to register. */
+	name: string,
+} } |
+/**  A Vault Credential requires approval for this request. */
+{ code: "approval_credential_required" } |
+/**  Using a credential in response to a Card Response requires separate approval. */
+{ code: "approval_card_credential_required" } |
+/**  This command can read and copy the attached credential in plaintext. */
+{ code: "approval_plaintext_credential_access" } |
+/**  The current Bot Approval Rules require approval for this Precheck. */
+{ code: "approval_precheck_rules" } |
+/**  Bot permissions changed. */
+{ code: "approval_settings_changed" } |
+/**  The operation changed while approval was pending. */
+{ code: "approval_scope_changed" } |
+/**  The Agent Daemon restarted. */
+{ code: "approval_interrupted_by_restart" } |
+/**  The operation ended before it could be approved. */
+{ code: "approval_operation_ended" } |
+/**  Approved in Conversation. */
+{ code: "approval_approved_in_chat" } |
+/**  Denied in Conversation. */
+{ code: "approval_denied_in_chat" } |
+/**  This approval is no longer pending. */
+{ code: "approval_stale" } |
+/**  The Precheck configuration is invalid. */
+{ code: "precheck_definition_invalid" } |
+/**  The Precheck could not access the workspace. */
+{ code: "precheck_workspace_unavailable" } |
+/**  The Precheck did not have approval to read its input. */
+{ code: "precheck_read_denied" } |
+/**  The Precheck could not finish reading its input. */
+{ code: "precheck_read_failed" } |
+/**  The Precheck could not read its input. */
+{ code: "precheck_input_unreadable" } |
+/**  A Precheck input exceeded the permitted size. */
+{ code: "precheck_input_too_large"; params: {
+	/**  Maximum input size in kibibytes. */
+	limit_kib: number,
+} } |
+/**  The Precheck could not produce a result. */
+{ code: "precheck_observation_failed" } |
+/**  The Precheck timed out while reading its input. */
+{ code: "precheck_timed_out" } |
+/**  The Agent Daemon restarted before the Precheck finished. */
+{ code: "precheck_interrupted_by_restart" };
 
 /**  The wire body for a coded problem returned by the Agent Daemon or the desktop shell. */
 export type ProblemBody = {

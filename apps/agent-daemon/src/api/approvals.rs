@@ -97,12 +97,10 @@ pub(super) async fn respond(
     {
         Ok(StatusCode::ACCEPTED)
     } else {
-        Err(ApiError(
+        Err(ApiError::coded(
             StatusCode::CONFLICT,
-            Problem::new(
-                "approval_stale",
-                "This approval is no longer pending in this Conversation.",
-            ),
+            DaemonProblem::ApprovalStale,
+            "This approval is no longer pending in this Conversation.",
         ))
     }
 }

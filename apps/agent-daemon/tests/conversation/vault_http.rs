@@ -910,10 +910,7 @@ async fn interactive_http_requires_fresh_approval_for_the_entire_credential_set(
     chat_reply(call, &mut reply, "The request was denied.").await;
     let attempt = loop {
         let event = next_tool_event(&mut activity).await;
-        if event["reason"]
-            .as_str()
-            .is_some_and(|reason| reason.contains("vault_approval_denied_or_stale"))
-        {
+        if event["problem"]["code"] == "tool_approval_denied" {
             assert_eq!(event["retry"]["outcomeUnknown"], false);
             break event;
         }
@@ -1188,10 +1185,7 @@ async fn unattended_run_refuses_prompting_and_confirmed_retry_uses_current_setti
     let mut refusals = 0;
     while refusals < 4 {
         let event = next_tool_event(&mut events).await;
-        if event["reason"]
-            .as_str()
-            .is_some_and(|reason| reason.contains("READ_ONLY_REFUSAL"))
-        {
+        if event["problem"]["code"] == "tool_read_only" {
             refusals += 1;
         }
     }
@@ -1235,16 +1229,22 @@ async fn unattended_run_refuses_prompting_and_confirmed_retry_uses_current_setti
             let event = next_tool_event(&mut events).await;
             if event["name"] == HTTP
                 && event["status"] == "failed"
-                && event["reason"].as_str().is_some_and(|reason| {
-                    reason.contains("vault_approval_required")
-                        || reason.contains("vault_credential_missing")
-                })
+                && matches!(
+                    event["problem"]["code"].as_str(),
+                    Some("tool_vault_approval_required" | "tool_vault_credential_missing")
+                )
             {
                 assert!(event.get("retry").is_none());
             }
             if event["id"] == id && event["status"] == "failed" {
                 assert_eq!(event["credentialRecovery"], true);
                 assert_eq!(event["subagent"], true);
+                let code = if handle == missing {
+                    "tool_vault_credential_missing"
+                } else {
+                    "tool_vault_approval_required"
+                };
+                assert_eq!(event["problem"]["code"], code);
                 assert_eq!(event["retry"]["outcomeUnknown"], false);
                 break;
             }

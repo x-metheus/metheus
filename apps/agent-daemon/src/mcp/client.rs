@@ -318,22 +318,32 @@ impl Session {
         &self,
         name: &str,
         arguments: Map<String, Value>,
-    ) -> Result<Value, Error> {
+    ) -> Result<Value, CallFailure> {
         let _activity = Activity(self);
         if self.is_closed() || !self.has_tools {
-            return Err(Error::Unavailable);
+            return Err(Error::Unavailable.into());
         }
         let request = CallToolRequest::new(
             CallToolRequestParams::new(name.to_owned()).with_arguments(arguments),
         );
         // Send one request. MCP follow-up input and task polling need their own product flows.
         let deadline = Instant::now() + self.request_timeout;
-        match self
-            .request(ClientRequest::CallToolRequest(request), deadline)
-            .await?
-        {
+        let result = request_with_error(
+            self.service.peer(),
+            ClientRequest::CallToolRequest(request),
+            deadline,
+            |error| match error {
+                ServiceError::McpError(error) => CallFailure {
+                    kind: Error::RemoteCallFailed,
+                    output: (!error.message.trim().is_empty()).then(|| error.message.into_owned()),
+                },
+                error => request_error(error).into(),
+            },
+        )
+        .await?;
+        match result {
             ServerResult::CustomResult(result) => Ok(result.0),
-            _ => Err(Error::ResponseLost),
+            _ => Err(Error::ResponseLost.into()),
         }
     }
 
@@ -377,13 +387,34 @@ async fn connect_client<H: ClientHandler>(
         .map_err(|error| initialization_error(&error))
 }
 
+#[derive(Debug)]
+pub(super) struct CallFailure {
+    pub(super) kind: Error,
+    pub(super) output: Option<String>,
+}
+
+impl From<Error> for CallFailure {
+    fn from(kind: Error) -> Self {
+        Self { kind, output: None }
+    }
+}
+
 async fn request_peer(
     peer: &rmcp::service::Peer<RoleClient>,
     request: ClientRequest,
     deadline: Instant,
 ) -> Result<ServerResult, Error> {
+    request_with_error(peer, request, deadline, request_error).await
+}
+
+async fn request_with_error<E: From<Error>>(
+    peer: &rmcp::service::Peer<RoleClient>,
+    request: ClientRequest,
+    deadline: Instant,
+    map_error: impl FnOnce(ServiceError) -> E,
+) -> Result<ServerResult, E> {
     if deadline <= Instant::now() {
-        return Err(Error::Unavailable);
+        return Err(Error::Unavailable.into());
     }
     let mut handle = timeout_at(
         deadline,
@@ -394,7 +425,7 @@ async fn request_peer(
     .map_err(|_| Error::Unavailable)?;
     // Give queueing and the response one deadline. The SDK retires the request on timeout.
     handle.options.timeout = Some(deadline.saturating_duration_since(Instant::now()));
-    handle.await_response().await.map_err(request_error)
+    handle.await_response().await.map_err(map_error)
 }
 
 fn request_error(error: ServiceError) -> Error {

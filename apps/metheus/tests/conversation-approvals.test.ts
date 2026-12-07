@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { createElement } from "react";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ApprovalPrompt } from "../src/components/AgentConversation.tsx";
+import { ApprovalPrompt, ToolActivity } from "../src/components/AgentConversation.tsx";
 import type { BotApproval, ConversationItem } from "../src/lib/agentDaemon.ts";
 import { applyConversationFrame, createConversationFeed, loadEarlierTimelinePage, reconcileConversationSnapshot, selectConversationTimeline } from "../src/lib/conversationSession.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
@@ -71,10 +72,67 @@ test("credential approval renders metadata as text and retains it when the decis
   expect(markup).toContain("&lt;Demo token&gt;, Demo login");
   expect(markup).toContain("password, token");
   expect(markup).toContain("Approve once");
+  expect(markup).toContain("A Vault Credential requires approval for this request.");
   expect(markup).not.toContain("<Demo token>");
   expect(markup).not.toContain("will read plaintext");
+
+  const coded = { ...pending, reason: { code: "approval_credential_required" as const, message: "English operator diagnostic" } };
+  const localized = renderToStaticMarkup(createElement(DisplayLanguageProvider, {
+    preferredLanguages: ["ja"], children: createElement(ApprovalPrompt, {
+      approval: coded, disabled: false, respond: async () => true,
+    }),
+  }));
+  expect(localized).toContain("このリクエストで保存済み認証情報を使うには承認が必要です。");
+  expect(localized).not.toContain("English operator diagnostic");
 
   const stale = { ...pending, status: "stale" as const };
   applyConversationFrame(feed, { id: "15", event: "item", data: { ...item, settled: true, approval: stale } });
   expect([...feed.approvals.values()]).toEqual([stale]);
+});
+
+test("Precheck activity uses the Display Language and quotes external tool detail", async () => {
+  const view = createElement(DisplayLanguageProvider, {
+    preferredLanguages: ["ja"], children: [
+      createElement(ToolActivity, {
+        key: "precheck",
+        tool: { id: "precheck", name: "Release feed", kind: "precheck", status: "failed",
+          problem: { code: "precheck_timed_out", message: "English Precheck diagnostic" } },
+        disabled: false, retry: async () => {},
+      }),
+      createElement(ToolActivity, {
+        key: "mcp",
+        tool: { id: "mcp", name: "Inventory", status: "failed",
+          problem: { code: "tool_mcp_failed", message: "English MCP diagnostic", output: "External detail [redacted]" } },
+        disabled: false, retry: async () => {},
+      }),
+      createElement(ToolActivity, {
+        key: "legacy",
+        tool: { id: "legacy", name: "Read", status: "failed", reason: "Saved failure reason" },
+        disabled: false, retry: async () => {},
+      }),
+    ],
+  });
+  const rendered = document.createElement("div");
+  const globals = { window: document.defaultView, IS_REACT_ACT_ENVIRONMENT: true };
+  const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)]));
+  Object.assign(globalThis, globals);
+  document.body.append(rendered);
+  const root = createRoot(rendered);
+  try {
+    await act(async () => root.render(view));
+    expect(rendered.textContent).toContain("「Release feed」の事前チェック");
+    expect(rendered.textContent).toContain("事前チェックが入力の読み取り中にタイムアウトしました。");
+    expect(rendered.textContent).toContain("MCP サーバーがツールの呼び出しを完了できませんでした。");
+    expect(rendered.textContent).toContain("Saved failure reason");
+    expect(rendered.textContent).not.toContain("English");
+    expect(rendered.textContent).not.toContain("External detail [redacted]");
+    const details = rendered.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    expect(details.textContent).toBe("詳細");
+    await act(async () => details.click());
+    expect(rendered.querySelector("q")?.textContent).toBe("External detail [redacted]");
+  } finally {
+    await act(async () => root.unmount());
+    rendered.remove();
+    Object.assign(globalThis, previous);
+  }
 });

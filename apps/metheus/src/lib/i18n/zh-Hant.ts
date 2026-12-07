@@ -146,6 +146,7 @@ export const zhHant = {
   "conversation.activity.deny": "拒絕",
   "conversation.activity.approveOnce": "核准一次",
   "conversation.activity.subagent": "子 Agent 「{name}」",
+  "conversation.activity.precheck": "「{name}」的預先檢查",
   "conversation.activity.retryOf": "重試 {name}",
   "conversation.activity.openCredentialVault": "開啟憑證庫設定",
   "conversation.activity.retryPrompt": "要重試 {label} 嗎？",

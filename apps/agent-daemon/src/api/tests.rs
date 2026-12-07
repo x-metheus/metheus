@@ -132,6 +132,8 @@ impl Fixture {
             status: ToolStatus::Running,
             device: device.map(str::to_owned),
             reason: None,
+            problem: None,
+            kind: None,
             retry: None,
             retry_of: None,
             subagent: false,
@@ -376,7 +378,7 @@ async fn cancelling_a_desktop_write_after_approval_keeps_the_unknown_outcome_off
                 outcome["retry"],
                 json!({"desktop": true, "outcomeUnknown": true})
             );
-            assert!(outcome["reason"].as_str().unwrap().contains("unknown"));
+            assert_eq!(outcome["problem"]["code"], "tool_desktop_outcome_unknown");
             let call = outcome["id"].as_str().unwrap().parse().unwrap();
             assert_eq!(
                 fixture.retry(call, caller).send().await.unwrap().status(),
