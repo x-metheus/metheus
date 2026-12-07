@@ -26,7 +26,8 @@ import {
   mcpCategoryLabel, type McpAppDraft,
 } from "../../lib/mcpApps.ts";
 import { problemField, problemFromError, shellNotice } from "../../lib/problems.ts";
-import { getShell } from "../../lib/shell.ts";
+import { resultOf } from "../../lib/daemonIpc.ts";
+import { commands } from "../../lib/generated/bindings.ts";
 import { ProblemDisplay } from "../ProblemDisplay.tsx";
 
 const permissionModes = ["automatic_review", "always_allow", "requires_approval", "blocked"] as const satisfies readonly McpPermission[];
@@ -273,7 +274,7 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
     if (!app?.official) return;
     setFeedback(undefined);
     try {
-      await getShell().browser.open(app.official.documentationUrl);
+      await resultOf(commands.openBrowser(app.official.documentationUrl));
     } catch (error) {
       setFeedback({ problem: shellNotice(error, { code: "shell_browser_open_failed" }), retry: () => void openSource() });
     }

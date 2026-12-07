@@ -25,14 +25,74 @@ export const commands = {
 	registerDaemonRequest: (handle: CancellationHandle, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("register_daemon_request", { handle }, options)),
 	/**  Cancel a registered request in its original connection scope. */
 	cancelDaemonRequest: (handle: CancellationHandle, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("cancel_daemon_request", { handle }, options)),
+	pairLocalConnection: (baseUrl: string, code: string, localInstanceId: string | null, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("pair_local_connection", { baseUrl, code, localInstanceId }, options)),
+	pairRemoteConnection: (baseUrl: string, code: string, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("pair_remote_connection", { baseUrl, code }, options)),
+	clearConnection: (revoked: boolean | null, scope: ConnectionScope | null, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("clear_connection", { revoked, scope }, options)),
+	openBrowser: (value: string, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("open_browser", { value }, options)),
+	certificateUntrusted: (origin: string, options?: InvokeOptions) => typedError<boolean, ShellError>(__TAURI_INVOKE("certificate_untrusted", { origin }, options)),
+	restartApp: (options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("restart_app", undefined, options)),
+	takePairingRequest: (options?: InvokeOptions) => typedError<PairingRequest | null, ShellError>(__TAURI_INVOKE("take_pairing_request", undefined, options)),
+	saveRemoteImage: (url: string, name: string, options?: InvokeOptions) => typedError<string, ShellError>(__TAURI_INVOKE("save_remote_image", { url, name }, options)),
+	checkUpdate: (options?: InvokeOptions) => typedError<string | null, ShellError>(__TAURI_INVOKE("check_update", undefined, options)),
+	installUpdate: (options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("install_update", undefined, options)),
+	ensureLocalDaemon: (initialize: boolean, retry: boolean | null, options?: InvokeOptions) => typedError<LocalReadiness | null, ShellError>(__TAURI_INVOKE("ensure_local_daemon", { initialize, retry }, options)),
+	setDaemonAutostart: (enabled: boolean, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_daemon_autostart", { enabled }, options)),
+	setDaemonLifecycleMode: (mode: LocalLifecycleMode, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_daemon_lifecycle_mode", { mode }, options)),
+	setDesktopToolsEnabled: (enabled: boolean, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_desktop_tools_enabled", { enabled }, options)),
+	localDaemonPairingCode: (options?: InvokeOptions) => typedError<PairingRequest, ShellError>(__TAURI_INVOKE("local_daemon_pairing_code", undefined, options)),
+	/**
+	 *  Bind the ephemeral loopback port before handing its redirect URI to the caller.
+	 *
+	 *  # Errors
+	 *  Returns an error when the listener cannot start or the pending attempt limit is reached.
+	 */
+	prepareMcpOauthCallback: (options?: InvokeOptions) => typedError<PreparedCallback, ShellError>(__TAURI_INVOKE("prepare_mcp_oauth_callback", undefined, options)),
+	/**
+	 *  Return the original query without its leading `?`, for daemon validation over pairing.
+	 *
+	 *  # Errors
+	 *  An unknown, cancelled, expired, or already claimed attempt returns a coded problem.
+	 */
+	receiveMcpOauthCallback: (id: string, options?: InvokeOptions) => typedError<string, ShellError>(__TAURI_INVOKE("receive_mcp_oauth_callback", { id }, options)),
+	/**  Stop the listener and discard any unread response for the attempt. */
+	cancelMcpOauthCallback: (id: string, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("cancel_mcp_oauth_callback", { id }, options)),
+	showDeviceNotification: (title: string, body: string, target: NotificationTarget | null, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("show_device_notification", { title, body, target }, options)),
+	/**  Set the translated native macOS menu labels. */
+	setApplicationMenuLabels: (labels: ApplicationMenuLabels, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_application_menu_labels", { labels }, options)),
 };
 
 /** Events */
 export const events = {
 	connectionChanged: makeEvent<ConnectionChanged, ConnectionChanged>("connection-changed"),
+	deviceNotificationOpened: makeEvent<DeviceNotificationOpened, DeviceNotificationOpened>("device-notification-opened"),
+	pairingRequestAvailable: makeEvent<PairingRequestAvailable, PairingRequestAvailable>("pairing-request-available"),
 };
 
 /* Types */
+export type ApplicationMenuLabels = {
+	application: string,
+	about: string,
+	services: string,
+	hide: string,
+	hideOthers: string,
+	quit: string,
+	file: string,
+	closeWindow: string,
+	edit: string,
+	undo: string,
+	redo: string,
+	cut: string,
+	copy: string,
+	paste: string,
+	selectAll: string,
+	view: string,
+	fullscreen: string,
+	window: string,
+	minimize: string,
+	zoom: string,
+	help: string,
+};
+
 /**  The allowed attachment route and the requested Downloads filename. */
 export type AttachmentDownload = {
 	path: string,
@@ -64,6 +124,8 @@ export type BootstrapState = {
 	protocol: DaemonProtocol,
 	problem: ShellError | null,
 	revokedOrigin: string | null,
+	preferredLanguages: string[],
+	macos: boolean,
 };
 
 /**  Identifies a request or stream to cancel within its original connection scope. */
@@ -92,6 +154,9 @@ export type DaemonProtocol = {
 	header: string,
 };
 
+/**  The Conversation target of an activated Device Notification. */
+export type DeviceNotificationOpened = NotificationTarget;
+
 export type JsonOutcome = { kind: "json"; body: unknown } | { kind: "empty" } | { kind: "problem"; problem: ProblemBody } | { kind: "protocol_mismatch"; protocolVersion: number };
 
 export type JsonRequest = {
@@ -113,6 +178,34 @@ export type LocalDaemonInfo = {
 	baseUrl: string,
 	autostart: boolean,
 	paired: boolean,
+};
+
+export type LocalLifecycleMode = "background" | "app-bound" | "manual";
+
+export type LocalReadiness = {
+	attached: boolean,
+	protocolVersion?: number | null,
+};
+
+export type NotificationTarget = {
+	bot: string,
+	requestId: string | null,
+	toolId: string | null,
+};
+
+export type PairingRequest = {
+	serviceUrl: string,
+	code: string,
+	localInstanceId?: string | null,
+};
+
+/**  Signals that the WebView can consume a queued deep-link pairing request. */
+export type PairingRequestAvailable = null;
+
+/**  A handle for IPC and the redirect URI that can be sent to the provider. */
+export type PreparedCallback = {
+	id: string,
+	redirectUri: string,
 };
 
 /**  Stable problem codes returned by the Agent Daemon and their display parameters. */

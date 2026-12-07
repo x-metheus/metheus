@@ -12,6 +12,8 @@ const snapshot: BootstrapState = {
   protocol: { version: 6, header: "x-metheus-protocol-version" },
   problem: null,
   revokedOrigin: null,
+  preferredLanguages: [],
+  macos: false,
 };
 
 const scope = { expectedOrigin: baseUrl, connectionGeneration: "12" };

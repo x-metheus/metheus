@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { agentDaemon, type VaultCredential } from "../src/lib/agentDaemon.ts";
 import { filterVaultCredentials, vaultCredentialUpdate } from "../src/lib/vaultCredentials.ts";
-import type { Shell } from "../src/lib/shell.ts";
+import { installNativeFixture } from "./helpers/native-daemon.ts";
 
 const saved: VaultCredential = {
   handle: "vault:login", revision: 1, kind: "login", name: "Work account", description: "Team documents",
@@ -45,11 +45,10 @@ test("the vault editor preserves omitted secrets, rotates only entered values, a
   const { update } = vaultCredentialUpdate(form, saved.kind, saved.fields, saved)!;
   const daemon = "https://daemon.example";
   let selectedDaemon = daemon;
-  const originalShell = globalThis.__METHEUS_SHELL__;
-  globalThis.__METHEUS_SHELL__ = {
+  const restoreNative = installNativeFixture({
     protocol: { version: 1, header: "x-metheus-protocol-version" },
-    service: { baseUrl: () => selectedDaemon, deviceToken: () => "fixture-pairing" },
-  } as Shell;
+    baseUrl: () => selectedDaemon,
+  });
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ ...saved, revision: 2 }));
   try {
     expect((await agentDaemon.saveVaultCredential(daemon, update, saved.handle)).revision).toBe(2);
@@ -71,7 +70,7 @@ test("the vault editor preserves omitted secrets, rotates only entered values, a
     });
   } finally {
     fetcher.mockRestore();
-    globalThis.__METHEUS_SHELL__ = originalShell;
+    restoreNative();
   }
 });
 

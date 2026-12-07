@@ -19,7 +19,10 @@ import { AppearanceProvider } from "../src/lib/appearance.tsx";
 import { createConversationFeed, reconcileConversationSnapshot } from "../src/lib/conversationSession.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import type { LocalDaemonController } from "../src/lib/localDaemon.ts";
-import type { LocalAgentDaemon, Shell } from "../src/lib/shell.ts";
+import type { LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
+import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
+import { initializeConnection } from "../src/lib/pairing.ts";
+import { installNativeFixture } from "./helpers/native-daemon.ts";
 
 const unexpectedDaemonCall = async () => { throw new Error("Unexpected Agent Daemon call"); };
 const local: LocalDaemonController = {
@@ -97,7 +100,7 @@ test("General applies a chosen language immediately and remembers it on the next
 test("the open Conversation and composer follow a language change", async () => {
   await withDesktop(async (browser, start) => {
     const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
-    await start(["en"], <AgentConversationView bot={bot} feed={createConversationFeed()} target={undefined}
+    await start(["en"], <AgentConversationView bot={bot} baseUrl="https://daemon.example" feed={createConversationFeed()} target={undefined}
       onMissing={() => {}} onScheduledTasksChanged={() => {}} />);
     const { document } = browser;
     const composer = document.querySelector('form[aria-label="Message composer"]')!;
@@ -114,11 +117,10 @@ test("the open Conversation and composer follow a language change", async () => 
 
 test("a rejected message identifies the composer field in the Display Language", async () => {
   const serviceUrl = "https://composer.example";
-  const originalShell = globalThis.__METHEUS_SHELL__;
-  globalThis.__METHEUS_SHELL__ = {
+  const restoreNative = installNativeFixture({
     protocol: { version: 6, header: "x-metheus-protocol-version" },
-    service: { baseUrl: () => serviceUrl, deviceToken: () => "fixture-pairing" },
-  } as Shell;
+    baseUrl: serviceUrl,
+  });
   const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
   const message = "message text must be nonempty";
   const fetcher = spyOn(globalThis, "fetch")
@@ -130,7 +132,7 @@ test("a rejected message identifies the composer field in the Display Language",
     await withDesktop(async (browser, start) => {
       const feed = createConversationFeed();
       feed.draft = "Check this file.";
-      await start(["ja"], <AgentConversationView bot={bot} feed={feed} target={undefined}
+      await start(["ja"], <AgentConversationView bot={bot} baseUrl="https://daemon.example" feed={feed} target={undefined}
         onMissing={() => {}} onScheduledTasksChanged={() => {}} />);
       const { document } = browser;
       const composer = document.querySelector('form[aria-label="メッセージ作成"]')!;
@@ -143,7 +145,7 @@ test("a rejected message identifies the composer field in the Display Language",
     });
   } finally {
     fetcher.mockRestore();
-    globalThis.__METHEUS_SHELL__ = originalShell;
+    restoreNative();
   }
 });
 
@@ -156,7 +158,7 @@ test("a stored Turn failure follows the Display Language of the open Conversatio
     reconcileConversationSnapshot(feed, { bot, cursor: "1", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [
       { kind: "message", position: "1", settled: true, message, work: { messageId: message.id, status: "failed", problem } },
     ] });
-    await start(["en"], <AgentConversationView bot={bot} feed={feed} target={undefined}
+    await start(["en"], <AgentConversationView bot={bot} baseUrl="https://daemon.example" feed={feed} target={undefined}
       onMissing={() => {}} onScheduledTasksChanged={() => {}} />);
     const timeline = browser.document.querySelector('[role="region"][aria-label="Conversation Timeline"]')!;
     const english = "The provider is receiving too many requests. Wait a moment before sending another message.";
@@ -194,7 +196,7 @@ test("Conversation translates attachment, activity, and card controls while pres
         { kind: "question", id: "question", questions: [{ id: "note", kind: "text", required: false, prompt: "Any notes?" }] },
       ] }, cardStates: [{ cardId: "question", outcome: "pending" }] },
     ] });
-    await start(["en"], <AgentConversationView bot={bot} feed={feed} target={undefined}
+    await start(["en"], <AgentConversationView bot={bot} baseUrl="https://daemon.example" feed={feed} target={undefined}
       onMissing={() => {}} onScheduledTasksChanged={() => {}} />);
     const { document } = browser;
     expect(document.querySelector('button[aria-label="View draft.txt"]')).not.toBeNull();
@@ -217,27 +219,16 @@ test("Conversation translates attachment, activity, and card controls while pres
 
 test("Conversation navigation follows the Display Language", async () => {
   const baseUrl = "https://daemon.example";
-  const daemon: LocalAgentDaemon = {
-    baseUrl, paired: false, autostart: false, ensure: unexpectedDaemonCall,
-    setAutostart: unexpectedDaemonCall, pairingCode: unexpectedDaemonCall, pair: unexpectedDaemonCall,
-  };
+  const daemon: LocalDaemonInfo = { baseUrl, paired: false, autostart: false };
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   client.setQueryData(["daemon-protocol", baseUrl], true);
   client.setQueryData(["agent-bots", baseUrl], []);
-  const originalShell = globalThis.__METHEUS_SHELL__;
-  const shell: Shell = {
-    protocol: { version: 5, header: "x-metheus-protocol-version" }, preferredLanguages: ["en"], agentDaemon: daemon,
-    setDesktopToolsEnabled: async () => {},
-    service: { baseUrl: () => baseUrl, paired: () => true, deviceToken: () => "fixture-pairing", status: () => ({ revoked: false }),
-      certificateUntrusted: unexpectedDaemonCall, pair: unexpectedDaemonCall, clear: unexpectedDaemonCall },
-    notifications: { onOpen: () => () => {}, show: unexpectedDaemonCall },
-    pairing: { onRequest: () => () => {} }, browser: { open: unexpectedDaemonCall },
-    attachments: { saveRemoteImage: unexpectedDaemonCall },
-    updates: { check: unexpectedDaemonCall, download: unexpectedDaemonCall, restart: unexpectedDaemonCall },
-  };
-  globalThis.__METHEUS_SHELL__ = shell;
+  const restoreNative = installNativeFixture({
+    baseUrl, protocol: { version: 5, header: "x-metheus-protocol-version" },
+  });
   const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Offline"));
   try {
+    initializeConnection(await daemonBootstrap());
     await withDesktop(async (browser, start) => {
       await start(["en"], <QueryClientProvider client={client}><TooltipProvider>
         <AgentDesktop daemon={daemon} paired baseUrl={baseUrl} />
@@ -258,7 +249,7 @@ test("Conversation navigation follows the Display Language", async () => {
     });
   } finally {
     fetcher.mockRestore();
-    globalThis.__METHEUS_SHELL__ = originalShell;
+    restoreNative();
     client.clear();
   }
 });
@@ -282,11 +273,10 @@ async function withSettingsResponses(
   run: Parameters<typeof withDesktop>[0],
   view: ReactNode,
 ) {
-  const previousShell = globalThis.__METHEUS_SHELL__;
-  globalThis.__METHEUS_SHELL__ = {
+  const restoreNative = installNativeFixture({
     protocol: { version: 1, header: "x-metheus-protocol-version" },
-    service: { baseUrl: () => baseUrl, deviceToken: () => "fixture-pairing" },
-  } as Shell;
+    baseUrl,
+  });
   const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (input, options) => {
     const { pathname } = new URL(String(input));
     const route = options?.method ? `${options.method} ${pathname}` : pathname;
@@ -300,7 +290,7 @@ async function withSettingsResponses(
   } finally {
     client.clear();
     fetcher.mockRestore();
-    globalThis.__METHEUS_SHELL__ = previousShell;
+    restoreNative();
   }
 }
 

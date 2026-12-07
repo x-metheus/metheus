@@ -20,7 +20,6 @@ import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { problemField } from "../lib/problems.ts";
-import { getShell } from "../lib/shell.ts";
 import type { CachedConversationTimeline } from "../lib/timelineCache.ts";
 import { AgentMessageAttachments, type MessageAttachmentContext } from "./AgentMessageAttachments.tsx";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
@@ -55,8 +54,9 @@ const approvalLabel = {
 } as const;
 const earlierScrollThreshold = 96;
 
-export function AgentConversationView({ bot, feed, cache, onMissing, onScheduledTasksChanged, onBotChanged, target, onTargetReached }: {
+export function AgentConversationView({ bot, baseUrl, feed, cache, onMissing, onScheduledTasksChanged, onBotChanged, target, onTargetReached }: {
   bot: AgentBot;
+  baseUrl: string;
   feed: ConversationFeed;
   cache?: CachedConversationTimeline | undefined;
   onMissing: (botId: string, problem?: DisplayProblem) => void;
@@ -110,7 +110,7 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
         const { request } = part;
         const id = `credential-request-${request.id}`;
         return <MessageScrollerItem key={id} messageId={id} id={id} tabIndex={-1}>
-          <CredentialRequestCard request={request} daemon={getShell().service.baseUrl()} disabled={connection !== "connected"} />
+          <CredentialRequestCard request={request} daemon={baseUrl} disabled={connection !== "connected"} />
         </MessageScrollerItem>;
       }
       case "response-work": {

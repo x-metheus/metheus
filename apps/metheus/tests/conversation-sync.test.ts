@@ -30,8 +30,10 @@ import type { CredentialRequest } from "../src/lib/credentialRequests.ts";
 import { clearProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { enProblemControls, enProblems } from "../src/lib/i18n/problems/en.ts";
-import { connectionState, disconnectService, pairService } from "../src/lib/pairing.ts";
-import type { Shell } from "../src/lib/shell.ts";
+import { connectionState, disconnectService, initializeConnection, pairService } from "../src/lib/pairing.ts";
+import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
+import type { LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
+import { installNativeFixture } from "./helpers/native-daemon.ts";
 import { TimelineCache, type CachedConversationTimeline } from "../src/lib/timelineCache.ts";
 import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
 
@@ -81,7 +83,7 @@ function inEnglish(content: ReactNode) {
 }
 
 function conversationMarkup(feed: ConversationFeed) {
-  return renderToStaticMarkup(inEnglish(createElement(AgentConversationView, {
+  return renderToStaticMarkup(inEnglish(createElement(AgentConversationView, { baseUrl: "https://daemon.example",
     bot, feed, onMissing: () => {}, onScheduledTasksChanged: () => {}, target: undefined,
   })));
 }
@@ -128,10 +130,9 @@ test("a live Turn write failure remains visible after reconnecting", async () =>
   reconcileConversationSnapshot(feed, {
     ...snapshot, provisional: [{ turnId: "unsaved", text: "Partial reply" }],
   });
-  const originalShell = globalThis.__METHEUS_SHELL__;
-  globalThis.__METHEUS_SHELL__ = {
-    protocol, service: { baseUrl: () => "https://daemon.example", deviceToken: () => "fixture-pairing" },
-  } as Shell;
+  const restoreNative = installNativeFixture({
+    protocol, baseUrl: "https://daemon.example",
+  });
   const event = { turnId: "unsaved", code: "turn_result_unsaved", message: "Operator diagnostic" };
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(
     `event: error\ndata: ${JSON.stringify(event)}\n\n`,
@@ -147,7 +148,7 @@ test("a live Turn write failure remains visible after reconnecting", async () =>
     expect(markup).not.toContain(event.message);
   } finally {
     fetcher.mockRestore();
-    globalThis.__METHEUS_SHELL__ = originalShell;
+    restoreNative();
   }
 });
 
@@ -211,10 +212,9 @@ test.each(["before", "after"])("a per-Bot Card Response item reconciles a submis
 test("a rejected Bot Question answer shows the localized problem on that question", async () => {
   const feed = createConversationFeed();
   reconcileConversationSnapshot(feed, messageSnapshot([question]));
-  const originalShell = globalThis.__METHEUS_SHELL__;
-  globalThis.__METHEUS_SHELL__ = {
-    protocol, service: { baseUrl: () => "https://daemon.example", deviceToken: () => "fixture-pairing" },
-  } as Shell;
+  const restoreNative = installNativeFixture({
+    protocol, baseUrl: "https://daemon.example",
+  });
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({
     code: "question_option_unavailable", field: "selection.optionId", message: "Operator diagnostic only",
   }, { status: 400 }));
@@ -222,7 +222,7 @@ test("a rejected Bot Question answer shows the localized problem on that questio
   try {
     await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request));
     browser.document.body.innerHTML = renderToStaticMarkup(createElement(DisplayLanguageProvider, {
-      preferredLanguages: ["ja"], children: createElement(AgentConversationView, {
+      preferredLanguages: ["ja"], children: createElement(AgentConversationView, { baseUrl: "https://daemon.example",
         bot, feed, onMissing: () => {}, onScheduledTasksChanged: () => {}, target: undefined,
       }),
     }));
@@ -249,7 +249,7 @@ test("a rejected Bot Question answer shows the localized problem on that questio
     expect(feed.cardSubmission?.request.requestId).toBeDefined();
   } finally {
     fetcher.mockRestore();
-    globalThis.__METHEUS_SHELL__ = originalShell;
+    restoreNative();
     await browser.happyDOM.close();
   }
 });
@@ -279,10 +279,9 @@ test("a certificate rejection leaves the Bot Question editable and displays the 
 test("tapping a Bot Question submits immediately and retrying a lost acknowledgment keeps the original choice", async () => {
   const feed = createConversationFeed();
   reconcileConversationSnapshot(feed, messageSnapshot([question]));
-  const originalShell = globalThis.__METHEUS_SHELL__;
-  globalThis.__METHEUS_SHELL__ = {
-    protocol, service: { baseUrl: () => "https://daemon.example", deviceToken: () => "fixture-pairing" },
-  } as Shell;
+  const restoreNative = installNativeFixture({
+    protocol, baseUrl: "https://daemon.example",
+  });
   const lost = Promise.withResolvers<Response>();
   const fetcher = spyOn(globalThis, "fetch");
   fetcher.mockReturnValueOnce(lost.promise);
@@ -334,7 +333,7 @@ test("tapping a Bot Question submits immediately and retrying a lost acknowledgm
     Object.assign(globalThis, previous);
     await browser.close();
     fetcher.mockRestore();
-    globalThis.__METHEUS_SHELL__ = originalShell;
+    restoreNative();
   }
 });
 
@@ -628,10 +627,9 @@ test("a fragment snapshot replaces stale provisional text before live fragments 
     ...messageSnapshot([user]),
     provisional: [{ turnId, text: "The quick" }],
   });
-  const originalShell = globalThis.__METHEUS_SHELL__;
-  globalThis.__METHEUS_SHELL__ = {
-    protocol, service: { baseUrl: () => "https://daemon.example", deviceToken: () => "fixture-pairing" },
-  } as Shell;
+  const restoreNative = installNativeFixture({
+    protocol, baseUrl: "https://daemon.example",
+  });
   const sse = (event: string, text: string) => `event: ${event}\ndata: ${JSON.stringify({ turnId, text })}\n\n`;
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(
     sse("fragment_snapshot", "The quick fox") + sse("fragment", " jumps"),
@@ -642,7 +640,7 @@ test("a fragment snapshot replaces stale provisional text before live fragments 
     expect(feed.provisional.get(turnId)).toBe("The quick fox jumps");
   } finally {
     fetcher.mockRestore();
-    globalThis.__METHEUS_SHELL__ = originalShell;
+    restoreNative();
   }
 });
 
@@ -843,10 +841,9 @@ test("live Timeline items extend cache coverage, expired items refetch, and a lo
 });
 
 test("a message send retries the same requestId and restores the draft after rejection", async () => {
-  const originalShell = globalThis.__METHEUS_SHELL__;
-  globalThis.__METHEUS_SHELL__ = {
-    protocol, service: { baseUrl: () => cacheKey.daemon, deviceToken: () => "fixture-pairing" },
-  } as Shell;
+  const restoreNative = installNativeFixture({
+    protocol, baseUrl: cacheKey.daemon,
+  });
   const fetcher = spyOn(globalThis, "fetch")
     .mockRejectedValue(new Error("Unexpected additional message send"))
     .mockRejectedValueOnce(new TypeError("Connection lost"))
@@ -871,7 +868,7 @@ test("a message send retries the same requestId and restores the draft after rej
     });
   } finally {
     fetcher.mockRestore();
-    globalThis.__METHEUS_SHELL__ = originalShell;
+    restoreNative();
   }
 });
 
@@ -888,11 +885,8 @@ test("Conversation Sync stops the original subscription when its connection chan
 });
 
 test("Conversation Sync reports a terminal storage problem from the live stream", async () => {
-  const originalShell = globalThis.__METHEUS_SHELL__;
   const baseUrl = "https://storage-problem.example";
-  globalThis.__METHEUS_SHELL__ = {
-    protocol, service: { baseUrl: () => baseUrl, deviceToken: () => "fixture-pairing" },
-  } as Shell;
+  const restoreNative = installNativeFixture({ protocol, baseUrl });
   const problem = { code: "storage_failed", message: "English operator diagnostic" };
   const fetcher = spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(Response.json({ service, protocolVersion: protocol.version }))
@@ -910,7 +904,7 @@ test("Conversation Sync reports a terminal storage problem from the live stream"
     expect(received).toEqual([undefined, problem]);
   } finally {
     fetcher.mockRestore();
-    globalThis.__METHEUS_SHELL__ = originalShell;
+    restoreNative();
   }
 });
 
@@ -970,9 +964,10 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
   Object.assign(environment, browserGlobals);
   environment.IS_REACT_ACT_ENVIRONMENT = true;
   const root = createRoot(container);
-  const originalShell = globalThis.__METHEUS_SHELL__;
   const opened: string[] = [];
-  globalThis.__METHEUS_SHELL__ = { browser: { open: async (url: string) => { opened.push(url); } } } as Shell;
+  const restoreNative = installNativeFixture({
+    handlers: { open_browser: ({ value }) => { opened.push(String(value)); } },
+  });
   try {
     const { summary, components, data } = vector.card;
     const surfaceId = `fixture-${vector.name.replaceAll(" ", "-")}`;
@@ -1261,7 +1256,7 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
     });
   } finally {
     await act(async () => root.unmount());
-    globalThis.__METHEUS_SHELL__ = originalShell;
+    restoreNative();
     environment.window = originalWindow;
     Object.assign(environment, originalGlobals);
     if (originalAct === undefined) delete environment.IS_REACT_ACT_ENVIRONMENT;
@@ -1323,24 +1318,20 @@ test("startup and reconnect request a live stream without a cursor", async () =>
   const liveAlert = alert("120", "approval_required");
   const summary = "Which build should I check?";
   const sse = (body: string) => new Response(body, { headers: { "content-type": "text/event-stream" } });
-  const originalShell = globalThis.__METHEUS_SHELL__;
-  let token: string | undefined = "fixture-pairing";
+  let paired = true;
   const pair = async (origin: string, code: string) => {
     expect(origin).toBe(otherUrl);
     expect(code).toBe("pairing-code");
     throw { code: "protocol_version_mismatch", baseUrl: origin, protocolVersion: 0 };
   };
-  globalThis.__METHEUS_SHELL__ = {
+  const restoreNative = installNativeFixture({
     protocol,
-    service: {
-      baseUrl: () => baseUrl,
-      paired: () => Boolean(token),
-      deviceToken: () => token,
-      status: () => ({ revoked: false }),
-      pair,
-      clear: async () => { token = undefined; },
+    baseUrl: () => paired ? baseUrl : null,
+    handlers: {
+      pair_remote_connection: args => pair(String(args.baseUrl), String(args.code)),
+      clear_connection: () => { paired = false; },
     },
-  } as unknown as Shell;
+  });
   const fetcher = spyOn(globalThis, "fetch");
   let streams = 0;
   fetcher.mockImplementation((async (url: string | URL | Request) => String(url) === `${baseUrl}/bots`
@@ -1352,6 +1343,7 @@ test("startup and reconnect request a live stream without a cursor", async () =>
   const notifications: DeviceNotification[] = [];
 
   try {
+    initializeConnection(await daemonBootstrap());
     await pairService({ serviceUrl: otherUrl, code: " pairing-code " });
     expect(connectionState()).toMatchObject({ paired: true, pending: false, serviceUrl: baseUrl });
     expect(connectionState().problem).toEqual({ code: "desktop_pairing_protocol_mismatch" });
@@ -1385,7 +1377,7 @@ test("startup and reconnect request a live stream without a cursor", async () =>
   } finally {
     await disconnectService();
     fetcher.mockRestore();
-    globalThis.__METHEUS_SHELL__ = originalShell;
+    restoreNative();
   }
 });
 
@@ -1395,9 +1387,8 @@ test.each([
   { name: "newer daemon on reconnect", local: false, reconnect: true, health: { protocolVersion: 7 }, version: 7, guidance: "Check for updates" },
 ])("$name blocks the desktop", async ({ local, reconnect, health, version, guidance }) => {
   const baseUrl = local ? "http://127.0.0.1:8765" : "https://daemon.example";
-  const daemon = { baseUrl: "http://127.0.0.1:8765", paired: local, autostart: true } as Shell["agentDaemon"];
-  const originalShell = globalThis.__METHEUS_SHELL__;
-  globalThis.__METHEUS_SHELL__ = { protocol, service: { baseUrl: () => baseUrl, deviceToken: () => "fixture-pairing" } } as Shell;
+  const daemon = { baseUrl: "http://127.0.0.1:8765", paired: local, autostart: true } satisfies LocalDaemonInfo;
+  const restoreNative = installNativeFixture({ protocol, baseUrl });
   const fetcher = spyOn(globalThis, "fetch");
   if (reconnect) {
     fetcher.mockResolvedValueOnce(Response.json({ service, protocolVersion: protocol.version }))
@@ -1427,18 +1418,17 @@ test.each([
     const mismatch = protocolMismatch(baseUrl);
     if (mismatch) clearProtocolMismatch(mismatch);
     fetcher.mockRestore();
-    globalThis.__METHEUS_SHELL__ = originalShell;
+    restoreNative();
   }
 });
 
 test("paired desktop catches up on other Bots and keeps terminal requests closed", async () => {
   const controller = new AbortController();
   const baseUrl = "https://daemon.example";
-  const originalShell = globalThis.__METHEUS_SHELL__;
-  globalThis.__METHEUS_SHELL__ = {
+  const restoreNative = installNativeFixture({
     protocol,
-    service: { baseUrl: () => baseUrl, deviceToken: () => "fixture-pairing" },
-  } as Shell;
+    baseUrl,
+  });
   const request = (id: string, bot: string): CredentialRequest => ({
     id, bot, status: "pending", kind: "custom", persistence: "vault",
     label: "Reports token", reason: "For reports", allowedHosts: [], fields: [],
@@ -1538,7 +1528,7 @@ test("paired desktop catches up on other Bots and keeps terminal requests closed
   } finally {
     controller.abort();
     fetcher.mockRestore();
-    globalThis.__METHEUS_SHELL__ = originalShell;
+    restoreNative();
   }
 });
 

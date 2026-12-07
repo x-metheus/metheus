@@ -5,6 +5,7 @@ import {
   DaemonError,
   followConversation,
   MessageSendUnconfirmed,
+  probePairedDaemonProtocol,
   type AgentBot,
   type AgentMessage,
   type AgentWork,
@@ -24,11 +25,10 @@ import {
 } from "./agentDaemon.ts";
 import { isInteractiveCard } from "./botCardGraph.ts";
 import { upsertCredentialRequest, type CredentialRequest } from "./credentialRequests.ts";
-import { probeDaemonProtocol, ProtocolMismatch } from "./daemonProtocol.ts";
+import { ProtocolMismatch } from "./daemonProtocol.ts";
 import type { ProblemBody } from "./generated/problems.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
 import { decodeProblem, problemFromError } from "./problems.ts";
-import { getShell } from "./shell.ts";
 import type { CachedConversationTimeline } from "./timelineCache.ts";
 
 export type ConversationConnection = "connecting" | "connected" | "offline";
@@ -478,7 +478,7 @@ export function appendDraftAttachments(
 
 function createDaemonConversationTransport(): ConversationTransport {
   return {
-    verifyConnection: signal => probeDaemonProtocol(getShell().service.baseUrl(), { signal }),
+    verifyConnection: probePairedDaemonProtocol,
     conversation: (botId, signal) => agentDaemon.conversation(botId, signal),
     timelinePage: agentDaemon.timelinePage,
     follow: followConversation,

@@ -527,6 +527,11 @@ export async function followConversation(
   });
 }
 
+export async function probePairedDaemonProtocol(signal: AbortSignal): Promise<true> {
+  const scope = await pairedScope();
+  return probeDaemonProtocol(scope.expectedOrigin, { signal, pairedScope: scope });
+}
+
 export async function followConversationSync(
   baseUrl: string,
   signal: AbortSignal,

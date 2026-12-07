@@ -1,12 +1,11 @@
-import { connectionChanged, daemonBootstrap, DaemonError, withDaemonCancellation } from "./daemonIpc.ts";
+import { connectionChanged, daemonBootstrap, DaemonError, desktopProtocolVersion, withDaemonCancellation } from "./daemonIpc.ts";
 import { commands, type ConnectionScope } from "./generated/bindings.ts";
 import { problemFromError } from "./problems.ts";
-import { getShell } from "./shell.ts";
 
 export const protocolMismatchCode = "protocol_version_mismatch";
 
 export class ProtocolMismatch extends Error {
-  constructor(readonly baseUrl: string, readonly daemonVersion: number, readonly appVersion = getShell().protocol.version) {
+  constructor(readonly baseUrl: string, readonly daemonVersion: number, readonly appVersion = desktopProtocolVersion()) {
     super("Metheus and the Agent Daemon use different protocol versions.");
   }
 }
@@ -23,7 +22,7 @@ export function subscribeProtocolMismatch(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-export function reportProtocolMismatch(baseUrl: string, daemonVersion: number, appVersion = getShell().protocol.version): ProtocolMismatch {
+export function reportProtocolMismatch(baseUrl: string, daemonVersion: number, appVersion = desktopProtocolVersion()): ProtocolMismatch {
   const previous = mismatches.get(baseUrl);
   if (previous?.daemonVersion === daemonVersion && previous.appVersion === appVersion) return previous;
   const mismatch = new ProtocolMismatch(baseUrl, daemonVersion, appVersion);

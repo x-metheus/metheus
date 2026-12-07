@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
+import { resultOf } from "./daemonIpc.ts";
+import { commands, type LocalDaemonInfo } from "./generated/bindings.ts";
 import { clearProtocolMismatch, nativeProtocolMismatch, protocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
 import { pairService } from "./pairing.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
 import { decodeProblem, shellNotice } from "./problems.ts";
-import type { LocalAgentDaemon } from "./shell.ts";
 
 export interface LocalDaemonController {
   autostart: boolean;
@@ -18,7 +19,7 @@ export interface LocalDaemonController {
 }
 
 export function useLocalDaemon(
-  daemon: LocalAgentDaemon,
+  daemon: LocalDaemonInfo,
   paired: boolean,
 ): LocalDaemonController {
   const [autostart, setAutostartState] = useState(daemon.autostart);
@@ -32,9 +33,9 @@ export function useLocalDaemon(
     const mismatch = protocolMismatch(daemon.baseUrl);
     setChecking(true);
     try {
-      const readiness = await daemon.ensure(initialize, retry);
+      const readiness = await resultOf(commands.ensureLocalDaemon(initialize, retry ?? null));
       setError(undefined);
-      const version = readiness?.protocolVersion;
+      const version = readiness?.protocolVersion ?? undefined;
       if (version !== undefined) reportProtocolMismatch(daemon.baseUrl, version);
       setReady(readiness !== null && version === undefined);
       setAttached(readiness?.attached === true && version === undefined);
@@ -56,15 +57,15 @@ export function useLocalDaemon(
   }, [check, daemon.paired, paired]);
 
   const setAutostart = useCallback(async (enabled: boolean) => {
-    await daemon.setAutostart(enabled);
+    await resultOf(commands.setDaemonAutostart(enabled));
     setAutostartState(enabled);
-  }, [daemon]);
+  }, []);
 
   const pairLocal = useCallback(async () => {
     setPairing(true);
     setError(undefined);
     try {
-      await pairService(await daemon.pairingCode(), setError);
+      await pairService(await resultOf(commands.localDaemonPairingCode()), setError);
     } catch (cause) {
       if (!nativeProtocolMismatch(cause, daemon.baseUrl)) {
         setError(decodeProblem(cause) ?? shellNotice(cause, { code: "shell_pairing_code_unavailable" }));

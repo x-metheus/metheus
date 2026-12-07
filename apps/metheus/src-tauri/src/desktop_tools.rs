@@ -48,6 +48,7 @@ pub(super) struct DesktopTools {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub(super) fn set_desktop_tools_enabled(
     state: tauri::State<'_, DesktopTools>,
     enabled: bool,

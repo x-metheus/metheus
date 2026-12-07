@@ -9,7 +9,7 @@ import type { McpApp } from "../src/lib/agentDaemon.ts";
 import { AppearanceProvider } from "../src/lib/appearance.tsx";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import type { LocalDaemonController } from "../src/lib/localDaemon.ts";
-import type { Shell } from "../src/lib/shell.ts";
+import { installNativeFixture } from "./helpers/native-daemon.ts";
 
 const custom: McpApp = {
   id: "custom-fixture", name: "Editorial MCP", description: "Brings together our team notes.",
@@ -53,14 +53,14 @@ async function withStore(responses: Response[], run: (browser: Window) => Promis
     requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
     cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
     IS_REACT_ACT_ENVIRONMENT: true,
-    __METHEUS_SHELL__: {
-      protocol: { version: 1, header: "x-metheus-protocol-version" },
-      service: { baseUrl: () => daemon, deviceToken: () => "fixture-pairing" },
-      browser: { open: async () => undefined },
-    } as unknown as Shell,
   };
   const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)]));
   Object.assign(globalThis, globals);
+  const restoreNative = installNativeFixture({
+    baseUrl: daemon,
+    protocol: { version: 1, header: "x-metheus-protocol-version" },
+    handlers: { open_browser: () => null },
+  });
   const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected Agent Daemon request"));
   for (const response of responses) fetcher.mockResolvedValueOnce(response);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
@@ -78,6 +78,7 @@ async function withStore(responses: Response[], run: (browser: Window) => Promis
     await act(async () => root.unmount());
     client.clear();
     fetcher.mockRestore();
+    restoreNative();
     Object.assign(globalThis, previous);
     await browser.close();
   }

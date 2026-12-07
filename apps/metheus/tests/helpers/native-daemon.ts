@@ -1,6 +1,8 @@
 import * as tauriCore from "@tauri-apps/api/core";
+import * as tauriEvent from "@tauri-apps/api/event";
+import * as tauriWebview from "@tauri-apps/api/webview";
 import { mock } from "bun:test";
-import type { BootstrapState, CancellationHandle, ConnectionScope, JsonRequest, JsonResponse, StreamFrame, StreamRequest } from "../../src/lib/generated/bindings.ts";
+import type { BootstrapState, CancellationHandle, ConnectionScope, DaemonProtocol, JsonRequest, JsonResponse, StreamFrame, StreamRequest } from "../../src/lib/generated/bindings.ts";
 import { decodeProblem } from "../../src/lib/problems.ts";
 
 const cancellations = new Map<string, AbortController>();
@@ -8,8 +10,48 @@ const pendingFrames = new Map<string, { sequence: number; received: () => void }
 const invalidResponse = { code: "shell_daemon_response_invalid", message: "Invalid daemon response" } as const;
 const unreachable = { code: "shell_daemon_unreachable", message: "Could not reach the daemon" } as const;
 
-type Invocation =
-  | ["bootstrap"]
+interface NativeFixture {
+  baseUrl?: string | (() => string | null);
+  protocol?: DaemonProtocol;
+  bootstrap?: Partial<BootstrapState>;
+  certificateUntrusted?: boolean;
+  handlers?: Record<string, (args: Record<string, unknown>) => unknown>;
+}
+
+let fixture: NativeFixture = {};
+const defaultProtocol = { version: 6, header: "x-metheus-protocol-version" };
+const defaultLocalDaemon = { baseUrl: "http://127.0.0.1:8765", autostart: false, paired: false };
+
+export function installNativeFixture(options: NativeFixture): () => void {
+  const previous = fixture;
+  fixture = options;
+  return () => { fixture = previous; };
+}
+
+function bootstrapFixture(): BootstrapState {
+  const origin = typeof fixture.baseUrl === "function" ? fixture.baseUrl() : fixture.baseUrl ?? null;
+  return {
+    paired: origin !== null, baseUrl: origin, connectionGeneration: "0",
+    localDaemon: defaultLocalDaemon, protocol: fixture.protocol ?? defaultProtocol,
+    problem: null, revokedOrigin: null, preferredLanguages: [], macos: false,
+    ...fixture.bootstrap,
+  };
+}
+
+const eventListeners = new Map<string, Set<tauriEvent.EventCallback<unknown>>>();
+
+async function listenFixture(event: string, handler: tauriEvent.EventCallback<unknown>): Promise<tauriEvent.UnlistenFn> {
+  const listeners = eventListeners.get(event) ?? new Set();
+  eventListeners.set(event, listeners);
+  listeners.add(handler);
+  return () => { listeners.delete(handler); };
+}
+
+export function emitNativeEvent(event: string, payload: unknown): void {
+  for (const receive of eventListeners.get(event) ?? []) receive({ event, id: 1, payload });
+}
+
+type DaemonInvocation =
   | ["register_daemon_request", { handle: CancellationHandle }]
   | ["cancel_daemon_request", { handle: CancellationHandle }]
   | ["acknowledge_daemon_stream", { handle: CancellationHandle; sequence: number }]
@@ -17,20 +59,29 @@ type Invocation =
   | ["probe_daemon_protocol", { scope: ConnectionScope; cancellationId: string | null }]
   | ["daemon_json_request", { scope: ConnectionScope; cancellationId: string | null; request: JsonRequest }];
 
-// Keep the existing HTTP fixtures usable by the component tests at the Tauri invoke boundary.
-async function invokeFixture(...invocation: Invocation) {
-  const [command, args] = invocation;
-  const shell = globalThis.__METHEUS_SHELL__;
-  if (command === "bootstrap") {
-    const service = shell?.service;
-    const paired = service?.paired?.() ?? Boolean(service?.deviceToken?.());
-    return {
-      paired, baseUrl: paired && service ? service.baseUrl() : null, connectionGeneration: "0",
-      localDaemon: { baseUrl: "http://127.0.0.1:8765", autostart: false, paired: false },
-      protocol: shell?.protocol ?? { version: 6, header: "x-metheus-protocol-version" },
-      problem: null, revokedOrigin: null,
-    } satisfies BootstrapState;
+async function invokeFixture(command: string, args?: Record<string, unknown>) {
+  const handler = fixture.handlers?.[command];
+  if (handler) return handler(args ?? {});
+  switch (command) {
+    case "bootstrap": return bootstrapFixture();
+    case "take_pairing_request":
+    case "set_desktop_tools_enabled":
+    case "show_device_notification": return null;
+    case "certificate_untrusted": return fixture.certificateUntrusted ?? false;
+    case "register_daemon_request":
+    case "cancel_daemon_request":
+    case "acknowledge_daemon_stream":
+    case "stream_daemon_events":
+    case "probe_daemon_protocol":
+    case "daemon_json_request":
+      return invokeDaemonFixture(...([command, args] as DaemonInvocation));
+    default: throw new Error(`Unexpected native command: ${command}`);
   }
+}
+
+// Drive existing HTTP fixtures from the native side of the invoke boundary.
+async function invokeDaemonFixture(...invocation: DaemonInvocation) {
+  const [command, args] = invocation;
   if (command === "register_daemon_request") {
     cancellations.set(args.handle.cancellationId, new AbortController());
     return null;
@@ -45,7 +96,7 @@ async function invokeFixture(...invocation: Invocation) {
     if (pending?.sequence === args.sequence) pending.received();
     return null;
   }
-  if (!shell) throw new Error(`Missing desktop fixture for ${command}`);
+  const { protocol } = bootstrapFixture();
   const stream = command === "stream_daemon_events" ? args : undefined;
   const scope = "scope" in args ? args.scope : args.handle;
   const cancellationId = "cancellationId" in args ? args.cancellationId : args.handle.cancellationId;
@@ -58,8 +109,8 @@ async function invokeFixture(...invocation: Invocation) {
     if (stream.request.lastEventId !== null) headers.set("last-event-id", stream.request.lastEventId);
   }
   if (request || stream) {
-    headers.set("authorization", `Bearer ${shell.service.deviceToken?.()}`);
-    if (shell.protocol) headers.set(shell.protocol.header, String(shell.protocol.version));
+    headers.set("authorization", "Bearer fixture-pairing");
+    headers.set(protocol.header, String(protocol.version));
     if (request?.body) headers.set("content-type", "application/json");
   }
   const options: RequestInit = { headers, redirect: "error", cache: "no-store" };
@@ -70,7 +121,7 @@ async function invokeFixture(...invocation: Invocation) {
   }
   try {
     const response = await globalThis.fetch(`${expectedOrigin}${request?.path ?? stream?.request.path ?? "/health"}`, options).catch(async () => {
-      if (await shell.service.certificateUntrusted?.(expectedOrigin)) {
+      if (fixture.certificateUntrusted) {
         throw { code: "shell_daemon_certificate_untrusted", message: "Certificate is untrusted" };
       }
       throw unreachable;
@@ -98,7 +149,7 @@ async function invokeFixture(...invocation: Invocation) {
       if (!response.ok || body === undefined) throw invalidResponse;
       if (record.service !== "metheus-agent-daemon") throw { ...invalidResponse, field: "baseUrl" };
       const protocolVersion = record.protocolVersion ?? 0;
-      if (protocolVersion !== shell.protocol.version) {
+      if (protocolVersion !== protocol.version) {
         throw { code: "protocol_version_mismatch", baseUrl: expectedOrigin, protocolVersion };
       }
       return connectionGeneration;
@@ -165,3 +216,8 @@ class FixtureChannel<T> {
 }
 
 mock.module("@tauri-apps/api/core", () => ({ ...tauriCore, Channel: FixtureChannel, invoke: invokeFixture }));
+mock.module("@tauri-apps/api/event", () => ({ ...tauriEvent, listen: listenFixture }));
+mock.module("@tauri-apps/api/webview", () => ({
+  ...tauriWebview,
+  getCurrentWebview: () => ({ listen: listenFixture }),
+}));

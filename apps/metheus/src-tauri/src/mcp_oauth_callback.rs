@@ -58,7 +58,7 @@ pub(super) struct McpOauthCallbacks {
 }
 
 /// A handle for IPC and the redirect URI that can be sent to the provider.
-#[derive(Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct PreparedCallback {
     id: Uuid,
@@ -70,6 +70,7 @@ pub(super) struct PreparedCallback {
 /// # Errors
 /// Returns an error when the listener cannot start or the pending attempt limit is reached.
 #[tauri::command]
+#[specta::specta]
 pub(super) async fn prepare_mcp_oauth_callback(
     callbacks: State<'_, McpOauthCallbacks>,
 ) -> Result<PreparedCallback, ShellError> {
@@ -151,6 +152,7 @@ pub(super) async fn prepare_mcp_oauth_callback(
 /// # Errors
 /// An unknown, cancelled, expired, or already claimed attempt returns a coded problem.
 #[tauri::command]
+#[specta::specta]
 pub(super) async fn receive_mcp_oauth_callback(
     id: Uuid,
     callbacks: State<'_, McpOauthCallbacks>,
@@ -185,6 +187,7 @@ pub(super) async fn receive_mcp_oauth_callback(
 
 /// Stop the listener and discard any unread response for the attempt.
 #[tauri::command]
+#[specta::specta]
 pub(super) fn cancel_mcp_oauth_callback(
     id: Uuid,
     callbacks: State<'_, McpOauthCallbacks>,

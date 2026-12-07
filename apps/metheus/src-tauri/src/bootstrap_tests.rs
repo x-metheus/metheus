@@ -1,11 +1,13 @@
-use std::{env, fs, path::Path};
+use std::{env, fs, path::Path, sync::Mutex};
 
 use serde_json::{json, Value};
 use specta_typescript::Typescript;
 use tauri::ipc::CallbackFn;
-use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets, INVOKE_KEY};
+use tauri::test::{
+    get_ipc_response, mock_builder, mock_context, noop_assets, MockRuntime, INVOKE_KEY,
+};
 use tauri::webview::InvokeRequest;
-use tauri::WebviewWindowBuilder;
+use tauri::{App, WebviewWindow, WebviewWindowBuilder};
 
 use crate::{connection_ipc, daemon_proxy::Proxy, decode_connection};
 
@@ -30,9 +32,11 @@ fn bootstrap_returns_only_public_connection_metadata() {
             "baseUrl": "https://daemon.example",
             "connectionGeneration": "0",
             "localDaemon": {"baseUrl": "http://127.0.0.1:8765", "autostart": true, "paired": false},
-            "protocol": {"version": crate::PROTOCOL_VERSION, "header": "x-metheus-protocol-version"},
+            "protocol": {"version": metheus_daemon_instance::PROTOCOL_VERSION, "header": "x-metheus-protocol-version"},
             "problem": null,
             "revokedOrigin": null,
+            "preferredLanguages": sys_locale::get_locales().collect::<Vec<_>>(),
+            "macos": cfg!(target_os = "macos"),
         })
     );
 }
@@ -130,6 +134,74 @@ fn cancellation_handles_preserve_the_origin_and_exact_generation() {
     assert_eq!(serde_json::to_value(handle).expect("encode handle"), wire);
 }
 
+#[test]
+fn the_main_webview_consumes_a_queued_pairing_link_once() {
+    let request = crate::pairing_request(
+        "metheus://pair?service=https%3A%2F%2Fdaemon.example&code=fixture-code",
+    )
+    .expect("valid pairing link");
+    let app = mock_builder()
+        .manage(crate::ShellState {
+            origin: None,
+            pairing_origin: Some(request.service_url.clone()),
+            keychain: Mutex::new(()),
+            pending_pairing: Mutex::new(Some(request)),
+            restart_link: Mutex::new(None),
+        })
+        .invoke_handler(tauri::generate_handler![crate::take_pairing_request])
+        .build(mock_context(noop_assets()))
+        .expect("build mock App");
+    let secondary = mock_webview(&app, "secondary");
+    let main = mock_webview(&app, "main");
+
+    assert_eq!(
+        invoke(&secondary, "take_pairing_request", Default::default())
+            .expect_err("secondary WebView cannot consume the pairing link")["code"],
+        "shell_command_failed"
+    );
+    assert_eq!(
+        invoke(&main, "take_pairing_request", Default::default()).expect("queued pairing request"),
+        json!({ "serviceUrl": "https://daemon.example", "code": "fixture-code" })
+    );
+    assert_eq!(
+        invoke(&main, "take_pairing_request", Default::default()).expect("queue has been drained"),
+        Value::Null
+    );
+}
+
+#[test]
+fn the_browser_opener_rejects_authenticated_browser_links() {
+    let app = mock_builder()
+        .invoke_handler(tauri::generate_handler![crate::open_browser])
+        .build(mock_context(noop_assets()))
+        .expect("build mock App");
+    let window = mock_webview(&app, "main");
+    let error = invoke(
+        &window,
+        "open_browser",
+        json!({ "value": "https://example.com/docs?access_token=fixture-token" }).into(),
+    )
+    .expect_err("the authenticated link should be rejected before opening a browser");
+    assert_eq!(error["code"], "shell_browser_link_authenticated");
+    assert_eq!(error["field"], "value");
+}
+
+#[test]
+fn webview_csp_only_allows_same_origin_and_tauri_ipc_connections() {
+    let config: Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+        .expect("valid Tauri configuration");
+    let csp = config["app"]["security"]["csp"]
+        .as_str()
+        .expect("static WebView CSP");
+    assert_eq!(
+        csp.split(';')
+            .map(str::trim)
+            .filter(|directive| directive.starts_with("connect-src"))
+            .collect::<Vec<_>>(),
+        ["connect-src 'self' ipc: http://ipc.localhost"],
+    );
+}
+
 const UPDATE_COMMAND: &str = "UPDATE_TAURI_BINDINGS=1 cargo test --locked -p metheus tauri_bindings_match_the_checked_in_typescript";
 
 #[test]
@@ -179,25 +251,36 @@ fn invoke_bootstrap_with_proxy(
         .invoke_handler(tauri::generate_handler![connection_ipc::bootstrap])
         .build(mock_context(noop_assets()))
         .expect("build mock App");
-    let window = WebviewWindowBuilder::new(&app, label, Default::default())
+    invoke(&mock_webview(&app, label), "bootstrap", Default::default())
+}
+
+fn mock_webview(app: &App<MockRuntime>, label: &str) -> WebviewWindow<MockRuntime> {
+    WebviewWindowBuilder::new(app, label, Default::default())
         .build()
-        .expect("create mock WebView");
+        .expect("create mock WebView")
+}
+
+fn invoke(
+    window: &WebviewWindow<MockRuntime>,
+    command: &str,
+    body: tauri::ipc::InvokeBody,
+) -> Result<Value, Value> {
     let url = if cfg!(windows) {
         "http://tauri.localhost"
     } else {
         "tauri://localhost"
     };
     get_ipc_response(
-        &window,
+        window,
         InvokeRequest {
-            cmd: "bootstrap".into(),
+            cmd: command.into(),
             callback: CallbackFn(0),
             error: CallbackFn(1),
             url: url.parse().expect("valid app origin"),
-            body: Default::default(),
+            body,
             headers: Default::default(),
             invoke_key: INVOKE_KEY.into(),
         },
     )
-    .map(|response| response.deserialize().expect("JSON bootstrap response"))
+    .map(|response| response.deserialize().expect("JSON IPC response"))
 }

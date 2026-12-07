@@ -13,7 +13,8 @@ import { problemFromError, shellNotice, type ShellNotice } from "../lib/problems
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
-import { getShell } from "../lib/shell.ts";
+import { resultOf } from "../lib/daemonIpc.ts";
+import { commands } from "../lib/generated/bindings.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { RemoteImageElement } from "./RemoteImageElement.tsx";
 
@@ -125,7 +126,7 @@ function RemoteImagePreview({ url, name }: RemoteImage) {
     setSaved(false);
     setSaving(true);
     try {
-      await getShell().attachments.saveRemoteImage(url, sanitizeFilename(name || "Image"));
+      await resultOf(commands.saveRemoteImage(url, sanitizeFilename(name || "Image")));
       setSaved(true);
     } catch (error) {
       setSaveError(shellNotice(error, { code: "shell_download_save_failed" }));

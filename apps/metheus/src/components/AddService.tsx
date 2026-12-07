@@ -12,7 +12,8 @@ import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import type { LocalDaemonController } from "../lib/localDaemon.ts";
 import { pairService } from "../lib/pairing.ts";
 import { shellNotice, type ShellNotice } from "../lib/problems.ts";
-import { getShell } from "../lib/shell.ts";
+import { resultOf } from "../lib/daemonIpc.ts";
+import { commands } from "../lib/generated/bindings.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 export function AddService({ local, baseUrl, pairingError, pairingPending, shellProblems }: {
@@ -40,7 +41,7 @@ export function AddService({ local, baseUrl, pairingError, pairingPending, shell
   }
 
   function restart() {
-    void getShell().updates.restart().catch(error => setRestartError(shellNotice(error)));
+    void resultOf(commands.restartApp()).catch(error => setRestartError(shellNotice(error)));
   }
 
   const retryPairing = serviceUrl.trim() && code.trim() ? () => void pairService({ serviceUrl, code }) : undefined;

@@ -19,7 +19,9 @@ import type { CredentialRequest } from "../lib/credentialRequests.ts";
 import {
   clearProtocolMismatch, probeDaemonProtocol, ProtocolMismatch, protocolMismatch, subscribeProtocolMismatch,
 } from "../lib/daemonProtocol.ts";
+import { resultOf } from "../lib/daemonIpc.ts";
 import { composeDeviceNotification } from "../lib/deviceNotifications.ts";
+import { commands, events, type LocalDaemonInfo } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
@@ -27,7 +29,7 @@ import { desktopTimelineCache } from "../lib/indexedTimelineCache.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
 import { connectionState, disconnectService } from "../lib/pairing.ts";
 import { problemField, problemFromError, shellNotice, type ShellNotice } from "../lib/problems.ts";
-import { getShell, type LocalAgentDaemon } from "../lib/shell.ts";
+import { subscribeNativeEvent } from "../lib/nativeEvents.ts";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
@@ -36,7 +38,7 @@ import { ScheduledTasks, scheduledTasksKey } from "./ScheduledTasks.tsx";
 import { SettingsDialog, useSettingsDialog } from "./settings/Settings.tsx";
 
 export function AgentDesktop({ daemon, paired, baseUrl, pairingError, pairingPending = false, menuProblem }: {
-  daemon: LocalAgentDaemon;
+  daemon: LocalDaemonInfo;
   paired: boolean;
   baseUrl: string;
   pairingError?: DisplayProblem | undefined;
@@ -70,7 +72,7 @@ export function AgentDesktop({ daemon, paired, baseUrl, pairingError, pairingPen
 
   useEffect(() => {
     let current = true;
-    void getShell().setDesktopToolsEnabled(workspaceAvailable).then(
+    void resultOf(commands.setDesktopToolsEnabled(workspaceAvailable)).then(
       () => { if (current) setToolsProblem(undefined); },
       error => { if (current) setToolsProblem(shellNotice(error)); },
     );
@@ -230,7 +232,8 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError, shellProblems }: 
   }, [baseUrl, queryClient]);
 
   const showNotification = useEffectEvent((notification: DeviceNotification) => {
-    void getShell().notifications.show(composeDeviceNotification(notification, locale)).then(
+    const { title, body, target } = composeDeviceNotification(notification, locale);
+    void resultOf(commands.showDeviceNotification(title, body, target)).then(
       () => setNotificationProblem(undefined),
       error => setNotificationProblem(shellNotice(error, { code: "shell_notification_failed" })),
     );
@@ -283,12 +286,12 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError, shellProblems }: 
     setCredentialFailures(current => current.filter(entry => `tool-${entry.toolId}` !== reached.messageId));
   }, []);
 
-  useEffect(() => getShell().notifications.onOpen(({ bot, requestId, toolId }) => {
+  useEffect(() => subscribeNativeEvent(events.deviceNotificationOpened, ({ bot, requestId, toolId }) => {
     if (requestId || toolId) {
       select(bot, requestId ? `credential-request-${requestId}` : `tool-${toolId}`);
       void queryClient.invalidateQueries({ queryKey: ["agent-bots", baseUrl] });
     }
-  }), [baseUrl, queryClient, select]);
+  }, error => setNotificationProblem(shellNotice(error, { code: "shell_notification_failed" }))), [baseUrl, queryClient, select]);
 
   const forget = useCallback((id: string, problem?: DisplayProblem) => {
     setMissingBot(problem);
@@ -347,7 +350,7 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError, shellProblems }: 
       {syncProblem && <ProblemDisplay problem={syncProblem} />}
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1">
-        {bot && feed ? <AgentConversationView key={bot.id} bot={bot} feed={feed} cache={cache} onMissing={forget} onScheduledTasksChanged={refreshTasks}
+        {bot && feed ? <AgentConversationView key={bot.id} bot={bot} baseUrl={baseUrl} feed={feed} cache={cache} onMissing={forget} onScheduledTasksChanged={refreshTasks}
           onBotChanged={updateBotProfile} target={target?.bot === bot.id ? target : undefined} onTargetReached={targetReached} /> :
           <div className="grid h-full place-items-center overflow-auto p-4">
             {bots.isPending ? <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> {translate(locale, "conversation.nav.loadingBots")}</p>

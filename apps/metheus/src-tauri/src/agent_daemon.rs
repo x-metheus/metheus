@@ -41,7 +41,7 @@ const DAEMON_BINARY: &str = if cfg!(windows) {
     "metheus-agent-daemon"
 };
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, specta::Type)]
 #[serde(rename_all = "kebab-case")]
 pub(super) enum LocalLifecycleMode {
     Background,
@@ -1086,7 +1086,7 @@ enum HealthProbe {
     TimedOut,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct LocalReadiness {
     attached: bool,
@@ -1095,6 +1095,7 @@ pub(super) struct LocalReadiness {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub(super) async fn ensure_local_daemon(
     app: tauri::AppHandle,
     state: tauri::State<'_, LocalDaemon>,
@@ -1159,6 +1160,7 @@ pub(super) async fn ensure_local_daemon(
 
 #[cfg(desktop)]
 #[tauri::command]
+#[specta::specta]
 pub(super) fn set_daemon_autostart(
     app: tauri::AppHandle,
     state: tauri::State<'_, LocalDaemon>,
@@ -1169,6 +1171,7 @@ pub(super) fn set_daemon_autostart(
 
 #[cfg(desktop)]
 #[tauri::command]
+#[specta::specta]
 pub(super) fn set_daemon_lifecycle_mode(
     webview: tauri::Webview,
     app: tauri::AppHandle,
@@ -1180,6 +1183,7 @@ pub(super) fn set_daemon_lifecycle_mode(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub(super) async fn local_daemon_pairing_code(
     app: tauri::AppHandle,
     state: tauri::State<'_, LocalDaemon>,

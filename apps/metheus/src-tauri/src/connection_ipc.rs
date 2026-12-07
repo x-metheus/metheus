@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{Runtime, State, Webview};
 
-use crate::{daemon_proxy, shell_error::ShellError, Connection};
+use crate::{
+    agent_daemon, application_menu, daemon_proxy, desktop_tools, mcp_oauth_callback, notifications,
+    shell_error::ShellError, Connection,
+};
 
 /// Monotonic within one App process. A decimal string on the wire preserves all 64 bits in JavaScript.
 #[derive(
@@ -84,6 +87,8 @@ pub(super) struct BootstrapState {
     protocol: DaemonProtocol,
     problem: Option<ShellError>,
     revoked_origin: Option<String>,
+    preferred_languages: Vec<String>,
+    macos: bool,
 }
 
 impl BootstrapState {
@@ -112,6 +117,8 @@ impl BootstrapState {
             },
             problem,
             revoked_origin,
+            preferred_languages: sys_locale::get_locales().collect(),
+            macos: cfg!(target_os = "macos"),
         }
     }
 }
@@ -151,8 +158,32 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
             daemon_proxy::probe_daemon_protocol::<tauri::Wry>,
             daemon_proxy::register_daemon_request::<tauri::Wry>,
             daemon_proxy::cancel_daemon_request::<tauri::Wry>,
+            crate::pair_local_connection,
+            crate::pair_remote_connection,
+            crate::clear_connection,
+            crate::open_browser::<tauri::Wry>,
+            crate::certificate_untrusted,
+            crate::restart_app,
+            crate::take_pairing_request::<tauri::Wry>,
+            crate::save_remote_image,
+            crate::check_update,
+            crate::install_update,
+            agent_daemon::ensure_local_daemon,
+            agent_daemon::set_daemon_autostart,
+            agent_daemon::set_daemon_lifecycle_mode,
+            desktop_tools::set_desktop_tools_enabled,
+            agent_daemon::local_daemon_pairing_code,
+            mcp_oauth_callback::prepare_mcp_oauth_callback,
+            mcp_oauth_callback::receive_mcp_oauth_callback,
+            mcp_oauth_callback::cancel_mcp_oauth_callback,
+            notifications::show_device_notification,
+            application_menu::set_application_menu_labels,
         ])
-        .events(tauri_specta::collect_events![ConnectionChanged])
+        .events(tauri_specta::collect_events![
+            ConnectionChanged,
+            crate::PairingRequestAvailable,
+            notifications::DeviceNotificationOpened,
+        ])
         .typ::<CancellationHandle>()
         .error_handling(tauri_specta::ErrorHandlingMode::Result)
         // Match the protocol problem snapshot's unified Serde representation.

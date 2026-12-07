@@ -1,13 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import { agentDaemon, DaemonError, isRetryableMessageSendError } from "../src/lib/agentDaemon.ts";
-import type { Shell } from "../src/lib/shell.ts";
+import { installNativeFixture } from "./helpers/native-daemon.ts";
 
 test("a failed send keeps one request ID through retries and reports the unconfirmed submission", async () => {
-  const previous = globalThis.__METHEUS_SHELL__;
-  globalThis.__METHEUS_SHELL__ = {
+  const restoreNative = installNativeFixture({
     protocol: { version: 6, header: "x-metheus-protocol-version" },
-    service: { baseUrl: () => "https://daemon.example", deviceToken: () => "fixture-pairing" },
-  } as Shell;
+    baseUrl: "https://daemon.example",
+  });
   const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (_input: string | URL | Request) => new Response(null, { status: 504 })) as typeof fetch);
   try {
     await expect(agentDaemon.send("my-bot", "Hello", [])).rejects.toMatchObject({
@@ -17,22 +16,21 @@ test("a failed send keeps one request ID through retries and reports the unconfi
     expect(requestIds).toEqual([expect.any(String), requestIds[0], requestIds[0]]);
   } finally {
     fetcher.mockRestore();
-    globalThis.__METHEUS_SHELL__ = previous;
+    restoreNative();
   }
 });
 
 test("an unsupported attachment has a code and its filename for the composer", async () => {
-  const previous = globalThis.__METHEUS_SHELL__;
-  globalThis.__METHEUS_SHELL__ = {
-    service: { baseUrl: () => "https://daemon.example", deviceToken: () => "fixture-pairing" },
-  } as Shell;
+  const restoreNative = installNativeFixture({
+    baseUrl: "https://daemon.example",
+  });
   const attachment = new File(["%PDF"], "report.pdf", { type: "application/pdf" });
   try {
     await expect(agentDaemon.send("my-bot", "Hello", [attachment])).rejects.toMatchObject({
       problem: { code: "desktop_attachment_format_unsupported", params: { name: "report.pdf" } },
     });
   } finally {
-    globalThis.__METHEUS_SHELL__ = previous;
+    restoreNative();
   }
 });
 

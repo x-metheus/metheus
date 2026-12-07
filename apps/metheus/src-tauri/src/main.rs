@@ -1,7 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent_daemon;
-#[cfg(target_os = "macos")]
 mod application_menu;
 mod attachments;
 mod connection_ipc;
@@ -17,12 +16,13 @@ use agent_daemon::LocalDaemon;
 #[cfg(target_os = "linux")]
 use gio::prelude::*;
 use metheus_credential_redaction::Scrubber;
-use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use metheus_protocol::ShellProblem::*;
 use serde::{Deserialize, Serialize};
 use shell_error::ShellError;
+use specta::Type;
 use std::sync::Mutex;
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{EventTarget, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri_specta::Event;
 use tauri_plugin_opener::OpenerExt;
 #[cfg(desktop)]
 use tauri_plugin_updater::UpdaterExt;
@@ -48,13 +48,9 @@ impl Connection {
     fn saved_local_instance(&self) -> Option<(uuid::Uuid, String)> {
         self.local_instance_id.map(|id| (id, self.base_url.clone()))
     }
-
-    fn webview_connection(&self) -> serde_json::Value {
-        serde_json::json!({"baseUrl": self.base_url, "token": self.token})
-    }
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 struct PairingRequest {
     service_url: String,
@@ -62,6 +58,10 @@ struct PairingRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     local_instance_id: Option<uuid::Uuid>,
 }
+
+/// Signals that the WebView can consume a queued deep-link pairing request.
+#[derive(Clone, Serialize, Type, Event)]
+struct PairingRequestAvailable;
 
 struct ShellState {
     origin: Option<String>,
@@ -167,6 +167,7 @@ fn decode_connection(secret: &str) -> Result<Connection, ShellError> {
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn pair_local_connection(
     webview: tauri::Webview,
     app: tauri::AppHandle,
@@ -184,6 +185,7 @@ async fn pair_local_connection(
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn pair_remote_connection(
     webview: tauri::Webview,
     app: tauri::AppHandle,
@@ -246,6 +248,7 @@ fn save_connection(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn clear_connection(
     webview: tauri::Webview,
     app: tauri::AppHandle,
@@ -285,7 +288,8 @@ fn clear_connection(
 }
 
 #[tauri::command]
-fn open_browser(app: tauri::AppHandle, value: String) -> Result<(), ShellError> {
+#[specta::specta]
+fn open_browser<R: tauri::Runtime>(app: tauri::AppHandle<R>, value: String) -> Result<(), ShellError> {
     let invalid = || ShellError::new(ShellBrowserUrlInvalid, "Invalid browser URL").field("value");
     let url = Url::parse(&value).map_err(|error| invalid().detail(error))?;
     if !matches!(url.scheme(), "https" | "http")
@@ -404,6 +408,7 @@ fn probe_certificate(url: &Url) -> Result<bool, ShellError> {
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn certificate_untrusted(
     state: tauri::State<'_, ShellState>,
     origin: String,
@@ -430,6 +435,7 @@ async fn certificate_untrusted(
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn save_remote_image(
     app: tauri::AppHandle,
     url: String,
@@ -468,6 +474,7 @@ async fn save_remote_image(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn restart_app(app: tauri::AppHandle) -> Result<(), ShellError> {
     app.exit(RESTART_EXIT_CODE);
     Ok(())
@@ -485,12 +492,14 @@ async fn available_update(
 
 #[cfg(desktop)]
 #[tauri::command]
+#[specta::specta]
 async fn check_update(app: tauri::AppHandle) -> Result<Option<String>, ShellError> {
     Ok(available_update(&app).await?.map(|update| update.version))
 }
 
 #[cfg(desktop)]
 #[tauri::command]
+#[specta::specta]
 async fn install_update(app: tauri::AppHandle) -> Result<(), ShellError> {
     let update = available_update(&app).await?.ok_or_else(|| {
         ShellError::new(ShellUpdateUnavailable, "No newer app release is available")
@@ -508,9 +517,12 @@ async fn install_update(app: tauri::AppHandle) -> Result<(), ShellError> {
 }
 
 #[tauri::command]
-fn take_pairing_request(
+#[specta::specta]
+fn take_pairing_request<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
     state: tauri::State<ShellState>,
 ) -> Result<Option<PairingRequest>, ShellError> {
+    daemon_proxy::require_main(&webview)?;
     let mut pending = state.pending_pairing.lock().map_err(|_| {
         ShellError::new(
             ShellCommandFailed,
@@ -531,7 +543,7 @@ fn receive_link(app: &tauri::AppHandle, link: &str) {
     }
     if let Ok(mut pending) = state.pending_pairing.lock() { *pending = Some(request); }
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.eval("window.dispatchEvent(new Event('metheus-pair')); ");
+        let _ = PairingRequestAvailable.emit_to(app, EventTarget::webview("main"));
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
@@ -626,11 +638,15 @@ fn main() {
         .skip(1)
         .any(|arg| arg == agent_daemon::DAEMON_ONLY_ARG);
     logging::install_panic_hook();
-    let mut context = tauri::generate_context!();
+    let context = tauri::generate_context!();
     #[cfg(windows)]
-    if let Some(directory) = std::env::var_os("METHEUS_SMOKE_DIR") {
-        context.config_mut().app.app_directories_override = Some(tauri::utils::config::AppDirectoriesOverride::Root(directory.into()));
-    }
+    let context = {
+        let mut context = context;
+        if let Some(directory) = std::env::var_os("METHEUS_SMOKE_DIR") {
+            context.config_mut().app.app_directories_override = Some(tauri::utils::config::AppDirectoriesOverride::Root(directory.into()));
+        }
+        context
+    };
     let log_directory = logging::directory(&context.config().identifier);
     let close_log_file = logging::init(log_directory.as_deref());
     #[cfg(desktop)]
@@ -665,13 +681,6 @@ fn main() {
     let saved_instance = connection
         .as_ref()
         .and_then(Connection::saved_local_instance);
-    let mut policy = context.config().app.security.csp.clone().expect("CSP configured").to_string();
-    // The legacy shell's startup CSP will be retired with its injection.
-    if let Some(origin) = &origin {
-        policy = policy.replace("connect-src 'self' ipc: http://ipc.localhost", &format!("connect-src 'self' ipc: http://ipc.localhost {origin}"));
-        policy = policy.replace("img-src 'self' data: blob:", &format!("img-src 'self' data: blob: {origin}"));
-    }
-    context.config_mut().app.security.csp = Some(tauri::utils::config::Csp::Policy(policy));
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder.enable_macos_default_menu(false);
@@ -694,7 +703,7 @@ fn main() {
             .plugin(tauri_plugin_updater::Builder::new().build())
             .plugin(autostart.build())
     };
-    let connection_bindings = connection_ipc::bindings();
+    let bindings = connection_ipc::bindings();
     let application = builder
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
@@ -703,43 +712,16 @@ fn main() {
         .manage(desktop_tools::DesktopTools::default())
         .manage(mcp_oauth_callback::McpOauthCallbacks::default())
         .manage(daemon_proxy::Proxy::new(connection.clone(), pairing_origin.clone()))
-        .manage(ShellState { origin, pairing_origin, keychain: Mutex::new(()), pending_pairing: Mutex::new(None), restart_link: Mutex::new(None) })
-        .invoke_handler(tauri::generate_handler![
-            connection_ipc::bootstrap,
-            daemon_proxy::daemon_json_request,
-            daemon_proxy::attachments::preview_daemon_attachment,
-            daemon_proxy::attachments::download_daemon_attachment,
-            daemon_proxy::sse::stream_daemon_events,
-            daemon_proxy::sse::acknowledge_daemon_stream,
-            daemon_proxy::probe_daemon_protocol,
-            daemon_proxy::register_daemon_request,
-            daemon_proxy::cancel_daemon_request,
-            pair_local_connection,
-            pair_remote_connection,
-            clear_connection,
-            open_browser,
-            certificate_untrusted,
-            restart_app,
-            take_pairing_request,
-            save_remote_image,
-            check_update,
-            install_update,
-            agent_daemon::ensure_local_daemon,
-            #[cfg(desktop)]
-            agent_daemon::set_daemon_autostart,
-            #[cfg(desktop)]
-            agent_daemon::set_daemon_lifecycle_mode,
-            desktop_tools::set_desktop_tools_enabled,
-            agent_daemon::local_daemon_pairing_code,
-            mcp_oauth_callback::prepare_mcp_oauth_callback,
-            mcp_oauth_callback::receive_mcp_oauth_callback,
-            mcp_oauth_callback::cancel_mcp_oauth_callback,
-            notifications::show_device_notification,
-            #[cfg(target_os = "macos")]
-            application_menu::set_application_menu_labels,
-        ])
+        .manage(ShellState {
+            origin,
+            pairing_origin,
+            keychain: Mutex::new(()),
+            pending_pairing: Mutex::new(incoming),
+            restart_link: Mutex::new(None),
+        })
+        .invoke_handler(bindings.invoke_handler())
         .setup(move |app| {
-            connection_bindings.mount_events(app);
+            bindings.mount_events(app);
             notifications::install(app.handle())?;
             app.manage(desktop_tools::credentials::CredentialFiles::start(
                 app.path().app_local_data_dir()?.join("credential-executions"),
@@ -765,23 +747,13 @@ fn main() {
             } else { None };
             app.manage(connection_ipc::BootstrapState::initial(
                 connection.as_ref(),
-                local.clone(),
-                error.clone(),
-                revoked.clone(),
+                local,
+                error,
+                revoked,
             ));
-            let webview_connection = connection.as_ref().map(Connection::webview_connection);
-            let initial = serde_json::json!({
-                "connection": webview_connection, "pairing": incoming, "error": error, "revoked": revoked,
-                "localDaemon": local, "protocolVersion": PROTOCOL_VERSION,
-                "protocolVersionHeader": PROTOCOL_VERSION_HEADER,
-                "preferredLanguages": sys_locale::get_locales().collect::<Vec<_>>(),
-                "macos": cfg!(target_os = "macos"),
-            });
-            let script = format!("({})({});", include_str!("shell.js"), initial);
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(app.package_info().name.as_str()).inner_size(1200.0, 800.0).min_inner_size(480.0, 480.0)
                 .disable_drag_drop_handler()
-                .initialization_script(script)
                 .on_navigation(|url| allows_app_navigation(url, cfg!(dev)))
                 .build()?;
             if let Some(connection) = connection {
@@ -850,7 +822,7 @@ fn saved_local_pairing_requires_a_daemon_identity() {
 }
 
 #[test]
-fn saved_native_credential_stays_out_of_webview_connection() {
+fn native_credential_round_trips_in_keychain_storage() {
     let legacy = decode_connection(r#"{"baseUrl":"https://daemon.example","token":"fixture-token"}"#).unwrap();
     assert!(legacy.native_credential.is_none());
     let paired = decode_connection(
@@ -859,7 +831,7 @@ fn saved_native_credential_stays_out_of_webview_connection() {
     let stored = serde_json::to_string(&paired).unwrap();
     let restored = decode_connection(&stored).unwrap();
     assert_eq!(restored.native_credential.as_deref(), Some("native-fixture"));
-    assert_eq!(restored.webview_connection(), legacy.webview_connection());
+    assert_eq!(restored.token, legacy.token);
 }
 
 #[test]

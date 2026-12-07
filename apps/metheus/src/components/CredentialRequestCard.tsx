@@ -13,7 +13,8 @@ import { agentDaemon, type VaultCredential } from "../lib/agentDaemon.ts";
 import { compatibleVaultCredentials, takeCredentialFields, type CredentialRequest, type CredentialResolution } from "../lib/credentialRequests.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { problemField, problemFromError, shellNotice } from "../lib/problems.ts";
-import { getShell } from "../lib/shell.ts";
+import { resultOf } from "../lib/daemonIpc.ts";
+import { commands } from "../lib/generated/bindings.ts";
 import { vaultKindLabels } from "../lib/vaultCredentials.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
@@ -115,7 +116,7 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
       {safeLink && <a href={safeLink.href} rel="noopener noreferrer nofollow" className="wrap-anywhere text-sm underline"
         onAuxClick={event => event.preventDefault()} onClick={event => {
           event.preventDefault();
-          void getShell().browser.open(safeLink.href).catch(error => setError(shellNotice(error, { code: "shell_browser_open_failed" })));
+          void resultOf(commands.openBrowser(safeLink.href)).catch(error => setError(shellNotice(error, { code: "shell_browser_open_failed" })));
         }}>{safeLink.host}</a>}
     </CardHeader>
     <form autoComplete="off" noValidate className="flex flex-col gap-4" onSubmit={event => {

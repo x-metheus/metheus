@@ -7,7 +7,8 @@ import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { problemFromError } from "../lib/problems.ts";
-import { getShell } from "../lib/shell.ts";
+import { resultOf } from "../lib/daemonIpc.ts";
+import { commands } from "../lib/generated/bindings.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, actions, pairingError, shellProblems }: {
@@ -40,17 +41,16 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
         if (version !== undefined) setStatus(version);
         return;
       }
-      const updates = getShell().updates;
       setStatus("connection.upgrade.checking");
-      const update = await updates.check();
-      if (!update.available) {
+      const version = await resultOf(commands.checkUpdate());
+      if (!version) {
         setStatus(undefined);
         setError({ code: "shell_update_unavailable" });
         return;
       }
       setStatus("connection.upgrade.installing");
-      await updates.download();
-      await updates.restart();
+      await resultOf(commands.installUpdate());
+      await resultOf(commands.restartApp());
     } catch (cause) {
       setStatus(undefined);
       setError(problemFromError(cause));
