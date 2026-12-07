@@ -86,19 +86,22 @@ function conversationMarkup(feed: ConversationFeed) {
   })));
 }
 
-test("a Turn failure renders the same explanation live, after reopening, and on an older page", async () => {
+test.each([
+  ["interrupted", { code: "turn_context_retryable", message: "Operator diagnostic" }, enProblemControls.retry],
+  ["failed", { code: "turn_provider_rate_limited", message: "Operator diagnostic" }, undefined],
+] as const)("a Turn with %s work renders the same explanation live, after reopening, and on an older page", async (status, problem, action) => {
   const feed = createConversationFeed();
-  const problem = { code: "turn_context_retryable", message: "Operator diagnostic" } as const;
-  const explanation = enProblems.turn_context_retryable;
+  const explanation = enProblems[problem.code];
   const browser = new Window();
   const failed: ConversationItem = {
-    kind: "message", position: "1", settled: false, message: user,
-    work: { messageId: user.id, status: "interrupted", problem },
+    kind: "message", position: "1", settled: status === "failed", message: user,
+    work: { messageId: user.id, status, problem },
   };
   const assertNotice = () => {
     browser.document.body.innerHTML = conversationMarkup(feed);
-    expect(browser.document.body.textContent).toContain(explanation);
-    expect([...browser.document.querySelectorAll("button")].some(button => button.textContent === enProblemControls.retry)).toBe(true);
+    const notice = [...browser.document.querySelectorAll('[role="alert"]')].find(alert => alert.textContent?.includes(explanation));
+    expect(notice).toBeDefined();
+    expect(notice?.querySelector("button")?.textContent).toBe(action);
     expect(browser.document.body.textContent).not.toContain(problem.message);
   };
 

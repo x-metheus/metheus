@@ -1,9 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { Window, type HTMLButtonElement } from "happy-dom";
-import { act, createElement } from "react";
+import { Window, type HTMLButtonElement, type HTMLInputElement } from "happy-dom";
+import { act, createElement, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
@@ -13,39 +12,38 @@ import { composeDeviceNotification } from "../src/lib/deviceNotifications.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { connectionState, pairService } from "../src/lib/pairing.ts";
 import type { Shell } from "../src/lib/shell.ts";
+import { install, nativeShellSource } from "./helpers/native-shell.ts";
 
-function install(initial: Record<string, unknown> = {}, fetcher: (input: string | URL | Request, options?: RequestInit) => Promise<Response> = globalThis.fetch, failures: Record<string, unknown> = {}) {
-  const calls: { command: string; args: unknown }[] = [];
-  const window = new EventTarget();
-  const context = vm.createContext({
-    window: Object.assign(window, {
-      fetch: fetcher,
-      __TAURI_INTERNALS__: { async invoke(command: string, args: unknown) {
-        calls.push({ command, args });
-        if (Object.hasOwn(failures, command)) throw failures[command];
-        if (command === "take_pairing_request") return null;
-        if (command === "save_attachment") return "/home/test/Downloads/1-report.txt";
-        if (command === "save_remote_image") return "/home/test/Downloads/chart.png";
-        if (command === "open_browser") return;
-        if (command === "certificate_untrusted") return true;
-        if (command === "show_device_notification") return;
-        if (command === "ensure_local_daemon") return { attached: true };
-        if (command === "set_desktop_tools_enabled") return;
-        if (command === "pair_remote_connection") return;
-        if (command === "store_connection") return;
-        throw new Error(`Unexpected native command: ${command}`);
-      } },
-    }),
-    // Native installation must not access the page DOM, even for startup errors.
-    queueMicrotask, URL, Uint8Array,
-  });
-  const source = readFileSync(new URL("../src-tauri/src/shell.js", import.meta.url), "utf8");
-  vm.runInContext(`(${source})(${JSON.stringify({
-    protocolVersion: 1, protocolVersionHeader: "x-metheus-protocol-version", preferredLanguages: [],
-    connection: null, localDaemon: { baseUrl: "http://127.0.0.1:8765", autostart: false, paired: false },
-    ...initial,
-  })})`, context);
-  return { shell: context.window.__METHEUS_SHELL__ as Shell, window: context.window, calls };
+async function withNativeDesktop(
+  shell: Shell,
+  props: Omit<ComponentProps<typeof AgentDesktop>, "daemon">,
+  run: (browser: Window) => Promise<void>,
+) {
+  const browser = new Window({ url: "http://127.0.0.1:7322" });
+  const globals = {
+    window: browser, document: browser.document, localStorage: browser.localStorage,
+    HTMLElement: browser.HTMLElement, Element: browser.Element, Node: browser.Node,
+    IS_REACT_ACT_ENVIRONMENT: true, __METHEUS_SHELL__: shell,
+  };
+  const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)]));
+  Object.assign(globalThis, globals);
+  const client = new QueryClient();
+  const root = createRoot(browser.document.body as unknown as HTMLElement);
+  try {
+    await act(async () => root.render(createElement(QueryClientProvider, { client },
+      createElement(DisplayLanguageProvider, { preferredLanguages: shell.preferredLanguages, children:
+        createElement(AgentDesktop, { ...props, daemon: shell.agentDaemon }),
+      }))));
+    await run(browser);
+  } finally {
+    try {
+      await act(async () => root.unmount());
+    } finally {
+      client.clear();
+      Object.assign(globalThis, previous);
+      await browser.close();
+    }
+  }
 }
 
 test("native startup exposes preferred OS languages in order without an IPC call", () => {
@@ -103,9 +101,8 @@ test("startup pairing survives a subscription replaced before the microtask runs
 });
 
 test("native adapter leaves the shell unavailable when Tauri IPC is missing", () => {
-  const source = readFileSync(new URL("../src-tauri/src/shell.js", import.meta.url), "utf8");
   const window = {};
-  vm.runInNewContext(`(${source})({})`, { window });
+  vm.runInNewContext(`(${nativeShellSource})({})`, { window });
   expect(window).toEqual({});
 });
 
@@ -155,17 +152,23 @@ test("native shell carries a startup keychain problem through storage and certif
   expect(await shell.service.certificateUntrusted("https://service.example")).toBe(true);
 });
 
-test("the pairing screen renders a startup keychain problem in the Display Language", () => {
-  const error = { code: "shell_keychain_unavailable" as const, message: "Keychain load failed", output: "Secret Service is locked" };
-  const { shell } = install({ error, preferredLanguages: ["ja"] });
-  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() },
-    createElement(DisplayLanguageProvider, { preferredLanguages: shell.preferredLanguages, children:
-      createElement(AgentDesktop, { daemon: shell.agentDaemon, paired: false, baseUrl: shell.service.baseUrl(), pairingError: shell.service.status().error }),
-    })));
-  expect(html).toContain("キーチェーンを開けませんでした");
-  expect(html).toContain("<blockquote");
-  expect(html).toContain(error.output);
-  expect(html).not.toContain(error.message);
+test("the pairing screen renders a startup keychain problem in the Display Language", async () => {
+  const error = { code: "shell_keychain_unavailable", message: "Keychain load failed", output: "Secret Service is locked" };
+  const worker = new Worker(new URL("./helpers/keychain-startup.ts", import.meta.url));
+  try {
+    const result = await new Promise((resolve, reject) => {
+      worker.onmessage = event => resolve(event.data);
+      worker.onerror = event => reject(event.error ?? new Error(event.message));
+      worker.postMessage(error);
+    });
+    expect(result).toEqual({
+      initial: { message: expect.stringContaining("キーチェーンを開けませんでした"), expanded: false, summary: "詳細" },
+      expanded: true, detail: expect.stringContaining(error.output),
+    });
+    expect(result).not.toHaveProperty("initial.message", expect.stringContaining(error.message));
+  } finally {
+    worker.terminate();
+  }
 });
 
 test("a blank manual pairing code is reported on the pairing code field", async () => {
@@ -190,7 +193,7 @@ test("a blank manual pairing code is reported on the pairing code field", async 
 
 test("the pairing form flags another service's address using the native response", async () => {
   const baseUrl = "https://other-service.example";
-  const { shell } = install({}, undefined, {
+  const { shell, calls } = install({}, undefined, {
     pair_remote_connection: {
       code: "shell_daemon_response_invalid", field: "baseUrl", message: "Native health diagnostic",
     },
@@ -203,12 +206,24 @@ test("the pairing form flags another service's address using the native response
     const { problem } = connectionState();
     expect(problem).toEqual({ code: "desktop_not_agent_daemon", field: "baseUrl" });
     expect(fetcher).not.toHaveBeenCalled();
-    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() },
-      createElement(DisplayLanguageProvider, { preferredLanguages: ["en"], children:
-        createElement(AgentDesktop, { daemon: shell.agentDaemon, paired: false, baseUrl, pairingError: problem }),
-      })));
-    expect(html).toContain('aria-describedby="daemon-address-error"');
-    expect(html).toContain("This address does not point to an Agent Daemon.");
+    await withNativeDesktop(shell, { paired: false, baseUrl, pairingError: problem }, async browser => {
+      const address = browser.document.querySelector('input[type="url"]')!;
+      const description = browser.document.getElementById(address.getAttribute("aria-describedby")!)!;
+      expect(description.textContent).toContain("This address does not point to an Agent Daemon.");
+      const input = browser.document.querySelector<HTMLInputElement>("#pairing-code")!;
+      await act(async () => {
+        const setValue = Object.getOwnPropertyDescriptor(browser.HTMLInputElement.prototype, "value")!.set!;
+        setValue.call(input, "fixture-code");
+        input.dispatchEvent(new browser.Event("input", { bubbles: true }));
+      });
+      const retry = [...browser.document.querySelectorAll("button")].find(button => button.textContent === "Try again");
+      expect(retry).toBeDefined();
+      await act(async () => retry!.click());
+      expect(calls.filter(call => call.command === "pair_remote_connection")).toEqual([
+        { command: "pair_remote_connection", args: { baseUrl, code: "fixture-code" } },
+        { command: "pair_remote_connection", args: { baseUrl, code: "fixture-code" } },
+      ]);
+    });
   } finally {
     fetcher.mockRestore();
     globalThis.__METHEUS_SHELL__ = previous;
@@ -255,46 +270,31 @@ test("a local launch failure renders system detail and a working retry in the ap
     local_daemon_pairing_code: { code: "protocol_version_mismatch", protocolVersion: 5, baseUrl },
   };
   const { shell, calls } = install({ protocolVersion: 6, preferredLanguages: ["ja"] }, undefined, failures);
-  const browser = new Window({ url: "http://127.0.0.1:7322" });
-  const globals = {
-    window: browser, document: browser.document, localStorage: browser.localStorage,
-    IS_REACT_ACT_ENVIRONMENT: true, __METHEUS_SHELL__: shell,
-  };
-  const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)]));
-  Object.assign(globalThis, globals);
-  const client = new QueryClient();
-  const root = createRoot(browser.document.body as unknown as HTMLElement);
   try {
-    await act(async () => root.render(createElement(QueryClientProvider, { client },
-      createElement(DisplayLanguageProvider, { preferredLanguages: shell.preferredLanguages, children:
-        createElement(AgentDesktop, { daemon: shell.agentDaemon, paired: false, baseUrl: shell.service.baseUrl() }),
-      }))));
-    const click = async (label: string) => {
-      const button = [...browser.document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === label);
-      expect(button).toBeDefined();
-      await act(async () => button!.click());
-    };
-    await click("ローカルの Agent Daemon を確認");
-    expect(browser.document.body.textContent).toContain("ローカルの Agent Daemon を起動できませんでした");
-    expect(browser.document.querySelector("details blockquote")?.textContent).toBe(problem.output);
-    expect(browser.document.body.textContent).not.toContain(problem.message);
-    delete failures.ensure_local_daemon;
-    await click("再試行");
-    expect(calls.filter(call => call.command === "ensure_local_daemon")).toEqual([
-      { command: "ensure_local_daemon", args: { initialize: true } },
-      { command: "ensure_local_daemon", args: { initialize: true, retry: true } },
-    ]);
-    expect(browser.document.querySelector("details blockquote")).toBeNull();
-    await click("ローカルの Agent Daemon とペアリング");
-    expect(browser.document.body.textContent).toContain("Agent Daemon を更新");
-    expect(browser.document.body.textContent).toContain("プロトコル 5");
+    await withNativeDesktop(shell, { paired: false, baseUrl: shell.service.baseUrl() }, async browser => {
+      const click = async (label: string) => {
+        const button = [...browser.document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === label);
+        expect(button).toBeDefined();
+        await act(async () => button!.click());
+      };
+      await click("ローカルの Agent Daemon を確認");
+      expect(browser.document.body.textContent).toContain("ローカルの Agent Daemon を起動できませんでした");
+      expect(browser.document.querySelector("details blockquote")?.textContent).toBe(problem.output);
+      expect(browser.document.body.textContent).not.toContain(problem.message);
+      delete failures.ensure_local_daemon;
+      await click("再試行");
+      expect(calls.filter(call => call.command === "ensure_local_daemon")).toEqual([
+        { command: "ensure_local_daemon", args: { initialize: true } },
+        { command: "ensure_local_daemon", args: { initialize: true, retry: true } },
+      ]);
+      expect(browser.document.querySelector("details blockquote")).toBeNull();
+      await click("ローカルの Agent Daemon とペアリング");
+      expect(browser.document.body.textContent).toContain("Agent Daemon を更新");
+      expect(browser.document.body.textContent).toContain("プロトコル 5");
+    });
   } finally {
-    await act(async () => root.unmount());
     const mismatch = protocolMismatch(baseUrl);
     if (mismatch) clearProtocolMismatch(mismatch);
-    client.clear();
-    Object.assign(globalThis, previous);
-    await browser.close();
   }
 });
 
@@ -413,28 +413,42 @@ test.each(["HTTP request", "native attachment bridge"])("a protocol-5 mismatch f
       protocolVersion: 5,
     }, { status: 409 });
   };
-  const { shell, calls } = install({ protocolVersion: 6, connection: { baseUrl, token: "fixture-pairing" } }, respondWithMismatch);
-  const originalShell = globalThis.__METHEUS_SHELL__;
-  globalThis.__METHEUS_SHELL__ = shell;
-  const fetcher = spyOn(globalThis, "fetch").mockImplementationOnce(respondWithMismatch as typeof fetch);
+  const { shell, calls } = install({
+    protocolVersion: 6, preferredLanguages: ["en"], connection: { baseUrl, token: "fixture-pairing" },
+  }, respondWithMismatch);
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL | Request, options?: RequestInit) => {
+    // Keep the startup probe from supplying the mismatch under test.
+    if (String(input) === `${baseUrl}/health`) {
+      const signal = options?.signal;
+      if (!signal) throw new Error("Expected the health request to be cancellable");
+      signal.throwIfAborted();
+      return new Promise<Response>((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    }
+    expect(path).toBe("HTTP request");
+    return respondWithMismatch(input, options);
+  }) as typeof fetch);
   try {
-    const request = path === "HTTP request" ? agentDaemon.bots() : agentDaemon.saveAttachment(
-      "ab193370-7814-45b9-9f33-6af3cf97818b", "e30e61e5-aaea-4840-a622-ebe5167d4df5", "report.txt",
-    );
-    await expect(request).rejects.toBeInstanceOf(ProtocolMismatch);
-    expect(calls).toEqual([]);
-    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() },
-      createElement(DisplayLanguageProvider, { preferredLanguages: ["en"], children:
-        createElement(AgentDesktop, { daemon: shell.agentDaemon, paired: true, baseUrl }),
-      })));
-    expect(html).toContain("On the computer running the Agent Daemon");
-    expect(html).toContain(">Protocol 5<");
-    expect(html).toContain(">Protocol 6<");
+    await withNativeDesktop(shell, { paired: true, baseUrl }, async browser => {
+      expect(browser.document.body.textContent).not.toContain("On the computer running the Agent Daemon");
+      await act(async () => {
+        const request = path === "HTTP request" ? agentDaemon.bots() : agentDaemon.saveAttachment(
+          "ab193370-7814-45b9-9f33-6af3cf97818b", "e30e61e5-aaea-4840-a622-ebe5167d4df5", "report.txt",
+        );
+        await expect(request).rejects.toBeInstanceOf(ProtocolMismatch);
+      });
+      expect(calls.some(call => call.command === "save_attachment")).toBe(false);
+      expect(browser.document.body.textContent).toContain("On the computer running the Agent Daemon");
+      const versions = Object.fromEntries([...browser.document.querySelectorAll("dt")].map(label => [
+        label.textContent, label.nextElementSibling?.textContent,
+      ]));
+      expect(versions).toEqual({ Metheus: "Protocol 6", "Agent Daemon": "Protocol 5" });
+    });
   } finally {
     const mismatch = protocolMismatch(baseUrl);
     if (mismatch) clearProtocolMismatch(mismatch);
     fetcher.mockRestore();
-    globalThis.__METHEUS_SHELL__ = originalShell;
   }
 });
 
