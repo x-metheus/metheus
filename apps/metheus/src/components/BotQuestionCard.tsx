@@ -7,8 +7,9 @@ import { Input } from "@/components/ui/input";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { BotQuestionPrompt, CardResponse, QuestionAnswer } from "../lib/agentDaemon.ts";
 import type { CardControls, ConversationQuestion } from "../lib/conversationSession.ts";
+import { translate } from "../lib/i18n/catalogs.ts";
+import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 
-export const answerNotice = "Answers are sent to the Bot and kept in the Conversation. Do not share passwords or one-time codes.";
 const maxAnswerLength = 1024;
 const optionLayout = "h-auto min-h-7 justify-start whitespace-normal wrap-anywhere text-left";
 type ChoiceQuestion = Extract<BotQuestionPrompt, { options: unknown }>;
@@ -16,6 +17,7 @@ type ChoiceQuestion = Extract<BotQuestionPrompt, { options: unknown }>;
 export function BotQuestionCard({ question: { card, messageId, outcome }, disabled, attempt, respond }: {
   question: ConversationQuestion;
 } & CardControls) {
+  const { locale } = useDisplayLanguage();
   if (typeof outcome !== "string") return <AnsweredQuestions response={outcome} />;
 
   const link = { messageId, cardId: card.id };
@@ -34,7 +36,7 @@ export function BotQuestionCard({ question: { card, messageId, outcome }, disabl
       return <Button key={option.id} type="button" variant="outline" size="sm" className={optionLayout}
         disabled={locked || (Boolean(retry) && !retryOption)}
         onClick={() => respond({ card: link, selection: { questionId: question.id, optionId: option.id } })}>
-        {retryOption ? `Retry ${option.label}` : option.label}
+        {retryOption ? translate(locale, "conversation.retryAction", { label: option.label }) : option.label}
       </Button>;
     })}
   </div>;
@@ -42,28 +44,29 @@ export function BotQuestionCard({ question: { card, messageId, outcome }, disabl
     data-skipped={skipped ? "" : undefined} className="w-fit max-w-full data-[skipped]:opacity-60">
     <CardHeader>
       <CardTitle id={promptId} className="wrap-anywhere">{question.prompt}</CardTitle>
-      {skipped && <Badge variant="secondary">Skipped</Badge>}
+      {skipped && <Badge variant="secondary">{translate(locale, "conversation.card.skipped")}</Badge>}
     </CardHeader>
     <CardContent className="flex min-w-0 flex-col gap-2">
       {question.options.length > 8
         ? <SearchableOptions question={question} disabled={locked}>{renderOptions}</SearchableOptions>
         : renderOptions(question.options)}
     </CardContent>
-    {!skipped && <CardFooter><CardDescription id={noticeId}>{answerNotice}</CardDescription></CardFooter>}
+    {!skipped && <CardFooter><CardDescription id={noticeId}>{translate(locale, "conversation.card.answerNotice")}</CardDescription></CardFooter>}
   </Card>;
 }
 
 function AnsweredQuestions({ response }: { response: CardResponse }) {
+  const { locale } = useDisplayLanguage();
   const { botAuthored } = response;
   if ("actionName" in botAuthored) return null;
   const rows = Array.isArray(botAuthored) ? botAuthored.map(context => {
     const entered = Object.hasOwn(response.enteredValues, context.questionId) ? response.enteredValues[context.questionId] : undefined;
     const values = [...context.optionLabels];
-    if (entered && "other" in entered) values.push(`Other — ${entered.other}`);
+    if (entered && "other" in entered) values.push(translate(locale, "conversation.question.otherAnswer", { answer: entered.other }));
     if (entered && "text" in entered) values.push(entered.text);
     return { id: context.questionId, prompt: context.prompt, values };
   }) : [{ id: "single", prompt: botAuthored.prompt, values: [botAuthored.optionLabel] }];
-  return <Card size="sm" role="group" aria-label="Answered Bot Question" className="w-fit max-w-full">
+  return <Card size="sm" role="group" aria-label={translate(locale, "conversation.question.answered")} className="w-fit max-w-full">
     <CardContent className="flex min-w-0 flex-col gap-3">
       {rows.map(({ id, prompt, values }) => <div key={id} className="flex min-w-0 flex-col items-start gap-1">
         <CardTitle className="wrap-anywhere">{prompt}</CardTitle>
@@ -93,6 +96,7 @@ function QuestionForm({ questions, disabled, skipped, noticeId, retry, respond }
   retry: QuestionAnswer[] | undefined;
   respond: (answers: QuestionAnswer[]) => Promise<void>;
 }) {
+  const { locale } = useDisplayLanguage();
   const [draft, setDraft] = useState(new Map<string, DraftAnswer>());
   const prompts = questions.map(question => {
     const value = (retry ? retry.find(answer => answer.questionId === question.id) : draft.get(question.id)) ?? {};
@@ -109,8 +113,8 @@ function QuestionForm({ questions, disabled, skipped, noticeId, retry, respond }
   const canSubmit = !disabled && prompts.every(prompt => prompt.valid);
 
   return <Card size="sm" className="w-full max-w-lg data-[skipped]:opacity-60" data-skipped={skipped ? "" : undefined}>
-    {skipped && <CardHeader><Badge variant="secondary">Skipped</Badge></CardHeader>}
-    <form aria-label="Bot Question" aria-describedby={skipped ? undefined : noticeId} className="flex flex-col gap-4"
+    {skipped && <CardHeader><Badge variant="secondary">{translate(locale, "conversation.card.skipped")}</Badge></CardHeader>}
+    <form aria-label={translate(locale, "conversation.question.title")} aria-describedby={skipped ? undefined : noticeId} className="flex flex-col gap-4"
       onSubmit={event => {
         event.preventDefault();
         if (canSubmit) void respond(retry ?? prompts.flatMap(({ answer }) => answer ? [answer] : []));
@@ -123,8 +127,8 @@ function QuestionForm({ questions, disabled, skipped, noticeId, retry, respond }
         </FieldGroup>
       </CardContent>
       {!skipped && <CardFooter className="flex-wrap justify-between gap-3">
-        <CardDescription id={noticeId} className="flex-1 basis-60">{answerNotice}</CardDescription>
-        <Button type="submit" size="sm" disabled={!canSubmit}>{retry ? "Retry answer" : "Submit"}</Button>
+        <CardDescription id={noticeId} className="flex-1 basis-60">{translate(locale, "conversation.card.answerNotice")}</CardDescription>
+        <Button type="submit" size="sm" disabled={!canSubmit}>{translate(locale, retry ? "conversation.question.retryAnswer" : "conversation.question.submit")}</Button>
       </CardFooter>}
     </form>
   </Card>;
@@ -136,12 +140,13 @@ function QuestionField({ question, value, disabled, onChange }: {
   disabled: boolean;
   onChange: (value: DraftAnswer) => void;
 }) {
+  const { locale } = useDisplayLanguage();
   const id = useId();
   const inputValue = question.kind === "text" ? value.text : value.other;
   const tooLong = isTooLong(trimAnswer(inputValue));
   const textInput = <Field data-invalid={tooLong || undefined} data-disabled={disabled || undefined}>
     <FieldLabel htmlFor={`${id}-answer`} className={question.kind === "text" ? "sr-only" : undefined}>
-      {question.kind === "text" ? question.prompt : "Other"}
+      {question.kind === "text" ? question.prompt : translate(locale, "conversation.question.other")}
     </FieldLabel>
     <Input id={`${id}-answer`} value={inputValue ?? ""} disabled={disabled}
       autoComplete="off" aria-invalid={tooLong || undefined}
@@ -157,11 +162,13 @@ function QuestionField({ question, value, disabled, onChange }: {
           ...(question.kind === "single" && trimAnswer(entered) && { optionIds: [] }),
         });
       }} />
-    {tooLong && <FieldDescription id={`${id}-limit`}>Use up to {maxAnswerLength} characters.</FieldDescription>}
+    {tooLong && <FieldDescription id={`${id}-limit`}>{translate(locale, "conversation.question.answerLimit", {
+      count: new Intl.NumberFormat(locale).format(maxAnswerLength),
+    })}</FieldDescription>}
   </Field>;
 
   return <FieldSet disabled={disabled} className="gap-2">
-    <FieldLegend id={id} className="wrap-anywhere">{question.prompt}{!question.required && " (optional)"}</FieldLegend>
+    <FieldLegend id={id} className="wrap-anywhere">{question.required ? question.prompt : translate(locale, "conversation.question.optional", { prompt: question.prompt })}</FieldLegend>
     {question.kind === "text" ? textInput : <>
       <SearchableOptions question={question} disabled={disabled}>{options =>
         <ToggleGroup variant="outline" size="sm" className="max-w-full flex-wrap" aria-labelledby={id}
@@ -182,15 +189,17 @@ function SearchableOptions({ question, disabled, children }: {
   disabled: boolean;
   children: (options: ChoiceQuestion["options"]) => ReactNode;
 }) {
+  const { locale } = useDisplayLanguage();
   const [filter, setFilter] = useState("");
   const search = filter.trim().toLowerCase();
   const options = question.options.filter(option => option.label.toLowerCase().includes(search));
   return <>
     {question.options.length > 8 && <Field>
-      <Input type="search" aria-label={`Search options for ${question.prompt}`} placeholder="Search options"
+      <Input type="search" aria-label={translate(locale, "conversation.question.searchFor", { prompt: question.prompt })}
+        placeholder={translate(locale, "conversation.question.searchOptions")}
         value={filter} disabled={disabled} onInput={event => setFilter(event.currentTarget.value)}
         onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }} />
     </Field>}
-    {options.length ? children(options) : <FieldDescription role="status">No matching options.</FieldDescription>}
+    {options.length ? children(options) : <FieldDescription role="status">{translate(locale, "conversation.question.noMatchingOptions")}</FieldDescription>}
   </>;
 }

@@ -16,12 +16,14 @@ import type { BotCardPart, BotCardValue, CardResponse } from "../lib/agentDaemon
 import { bindingResolver, initialFieldValue, isFormField, record, resolveButton, resolvePointer, validFormComponent, type BotCardButton, type BotCardFieldKind, type ResolveBinding } from "../lib/botCardActions.ts";
 import { buildCardGraph, forbiddenSegment, instanceKey, supportsBotCardCatalog, validPointer } from "../lib/botCardGraph.ts";
 import type { CardControls, ConversationCard } from "../lib/conversationSession.ts";
+import { translate } from "../lib/i18n/catalogs.ts";
+import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
+import type { Locale } from "../lib/i18n/locale.ts";
 import { parseHttpsImageUrl } from "../lib/remoteImageUrl.ts";
 import { getShell } from "../lib/shell.ts";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
 import { BotCardField, BotCardForm } from "./BotCardForm.tsx";
 import { BotCardIcon } from "./BotCardIcon.tsx";
-import { answerNotice } from "./BotQuestionCard.tsx";
 import { RemoteImageElement } from "./RemoteImageElement.tsx";
 
 const schema = Catalog.fromJson({ ...definition, functions: {} });
@@ -69,15 +71,24 @@ const imageFits = {
 };
 
 function BotCardImage({ src, alt, className }: { src: string; alt: string; className: string }) {
+  const { locale } = useDisplayLanguage();
   const [failed, setFailed] = useState(false);
+  const unavailable = translate(locale, "conversation.contentUnavailable");
   if (failed) return <span role="status" className="text-sm text-muted-foreground">Content unavailable</span>;
   return <RemoteImageElement src={src} alt={alt} className={className} loading="lazy"
     onError={() => setFailed(true)}
-    fallback={<span className="text-sm text-muted-foreground">{alt || "Content unavailable"}</span>} />;
+    fallback={<span className="text-sm text-muted-foreground">{alt || unavailable}</span>} />;
 }
 
 type ComparisonTable = { headers: string[]; rows: (string | number)[][] };
 type CardTab = { title: unknown; child: string };
+
+function CardTabTitle({ title, index }: { title: unknown; index: number }) {
+  const { locale } = useDisplayLanguage();
+  return typeof title === "string" || typeof title === "number" ? title : translate(locale, "conversation.card.tab", {
+    number: new Intl.NumberFormat(locale).format(index + 1),
+  });
+}
 
 type BotCardProps = ConversationCard<BotCardPart> & CardControls;
 type CardModel = NonNullable<ReturnType<typeof cardSurface>>;
@@ -86,6 +97,7 @@ const buttonVariants = { default: "outline", primary: "default", borderless: "li
 const buttonLayout = "h-auto min-h-7 whitespace-normal wrap-anywhere";
 
 function CardButton({ id, itemIndex, variant }: { id: string; itemIndex: number | undefined; variant: keyof typeof buttonVariants }) {
+  const { locale } = useDisplayLanguage();
   const controls = useContext(CardActions);
   const form = useContext(BotCardForm);
   const [linkError, setLinkError] = useState(false);
@@ -127,7 +139,7 @@ function CardButton({ id, itemIndex, variant }: { id: string; itemIndex: number 
         ...(values.size ? { values: Object.fromEntries(values) } : {}),
       } });
     }}>
-    {retry && !disabled ? `Retry ${button.label}` : button.label}
+    {retry && !disabled ? translate(locale, "conversation.retryAction", { label: button.label }) : button.label}
   </Button>;
 }
 
@@ -204,7 +216,7 @@ const catalog = schema.withEntries([
     return <Tabs defaultValue={0} className="min-w-0">
       <TabsList className="max-w-full justify-start overflow-x-auto">
         {tabs.map(({ title }, index) => <TabsTrigger key={index} value={index}>
-          {typeof title === "string" || typeof title === "number" ? title : `Tab ${index + 1}`}
+          <CardTabTitle title={title} index={index} />
         </TabsTrigger>)}
       </TabsList>
       {tabs.map(({ child }, index) => <TabsContent key={index} value={index} className="min-w-0">
@@ -346,6 +358,7 @@ function isActionResponse(outcome: BotCardProps["outcome"]): outcome is ActionRe
 }
 
 function storedFieldValue(
+  locale: Locale,
   value: ActionResponse["enteredValues"][string] | undefined,
   prefilled: BotCardValue | undefined,
   labels?: Record<string, string>,
@@ -355,27 +368,29 @@ function storedFieldValue(
   if (value && "value" in value) return Array.isArray(value.value) ? names(value.value) : String(value.value);
   const parts = [];
   if (Array.isArray(prefilled)) {
-    if (prefilled.length) parts.push(`Kept ${names(prefilled)}`);
+    if (prefilled.length) parts.push(translate(locale, "conversation.card.kept", { values: names(prefilled) }));
   } else if (prefilled !== undefined) {
     parts.push(String(prefilled));
   }
-  if (value?.added.length) parts.push(`Added ${names(value.added)}`);
-  if (value?.removed.length) parts.push(`Removed ${names(value.removed)}`);
+  if (value?.added.length) parts.push(translate(locale, "conversation.card.added", { values: names(value.added) }));
+  if (value?.removed.length) parts.push(translate(locale, "conversation.card.removed", { values: names(value.removed) }));
   return parts.join(", ");
 }
 
 function DegradedBotCard({ card, outcome }: ConversationCard<BotCardPart>) {
+  const { locale } = useDisplayLanguage();
   const answer = isActionResponse(outcome) ? outcome : undefined;
   const entered = answer?.enteredValues ?? {};
   const prefilled = answer?.botAuthored.prefilledValues ?? {};
   const fieldIds = new Set([...Object.keys(entered), ...Object.keys(prefilled)]);
   const skipped = outcome === "skipped";
-  const state = skipped ? "Skipped" : outcome === "pending" ? "Pending" : answer ? "Answered" : undefined;
+  const state = skipped ? "conversation.card.skipped" : outcome === "pending" ? "conversation.card.pending"
+    : answer ? "conversation.card.answered" : undefined;
   return <Card size="sm" role="group" aria-label={card.summary} data-skipped={skipped ? "" : undefined}
     className="w-full min-w-0 data-[skipped]:opacity-60">
     <CardHeader>
       <CardTitle className="wrap-anywhere">{card.summary}</CardTitle>
-      {state && <CardAction><Badge variant="secondary">{state}</Badge></CardAction>}
+      {state && <CardAction><Badge variant="secondary">{translate(locale, state)}</Badge></CardAction>}
     </CardHeader>
     {answer && <CardContent className="flex min-w-0 flex-col items-start gap-2">
       <Badge className="h-auto max-w-full whitespace-normal wrap-anywhere">{answer.botAuthored.label}</Badge>
@@ -387,7 +402,7 @@ function DegradedBotCard({ card, outcome }: ConversationCard<BotCardPart>) {
           const defaultValue = Object.hasOwn(prefilled, id) ? prefilled[id] : undefined;
           return <div key={id}>
             <dt className="text-muted-foreground">{field?.label ?? id}</dt>
-            <dd className="whitespace-pre-wrap">{storedFieldValue(value, defaultValue, field?.optionLabels) || "Empty"}</dd>
+            <dd className="whitespace-pre-wrap">{storedFieldValue(locale, value, defaultValue, field?.optionLabels) || translate(locale, "conversation.card.empty")}</dd>
           </div>;
         })}
       </dl>}
@@ -401,6 +416,7 @@ export function BotCard(props: BotCardProps) {
 }
 
 function CurrentBotCard(props: BotCardProps) {
+  const { locale } = useDisplayLanguage();
   const { card, outcome } = props;
   const model = useMemo(() => cardSurface(card), [card]);
   const descriptionId = useId();
@@ -421,7 +437,7 @@ function CurrentBotCard(props: BotCardProps) {
     model.surface.dataModel.set("", filled);
   }, [model, outcome, values]);
   const answer = isActionResponse(outcome) ? outcome.botAuthored : undefined;
-  if (answer) return <Card size="sm" role="group" aria-label="Answered Bot Card" className="w-fit max-w-full">
+  if (answer) return <Card size="sm" role="group" aria-label={translate(locale, "conversation.card.answeredCard")} className="w-fit max-w-full">
     <CardHeader><CardTitle className="wrap-anywhere">{card.summary}</CardTitle></CardHeader>
     <CardContent><Badge className="h-auto max-w-full whitespace-normal wrap-anywhere">{answer.label}</Badge></CardContent>
   </Card>;
@@ -432,7 +448,7 @@ function CurrentBotCard(props: BotCardProps) {
   const fieldKey = (id: string, index?: number) => instanceKey(id, model.fields.get(id)?.path === undefined ? index : undefined);
   return <section aria-label={card.summary} data-skipped={skipped ? "" : undefined}
     className="flex w-full max-w-full min-w-0 flex-col gap-2 data-[skipped]:opacity-60">
-    {skipped && <Badge variant="secondary">Skipped</Badge>}
+    {skipped && <Badge variant="secondary">{translate(locale, "conversation.card.skipped")}</Badge>}
     <CardActions.Provider value={{ ...props, model, noticeId }}>
       <BotCardForm.Provider value={{ data: model.data,
         value: (id, index) => skipped ? undefined : values.get(fieldKey(id, index)),
@@ -442,6 +458,6 @@ function CurrentBotCard(props: BotCardProps) {
         <A2uiSurface surface={model.surface} />
       </BotCardForm.Provider>
     </CardActions.Provider>
-    {noticeId && <CardDescription id={noticeId}>{answerNotice}</CardDescription>}
+    {noticeId && <CardDescription id={noticeId}>{translate(locale, "conversation.card.answerNotice")}</CardDescription>}
   </section>;
 }

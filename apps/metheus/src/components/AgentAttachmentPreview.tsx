@@ -8,6 +8,8 @@ import { DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHead
 import { Spinner } from "@/components/ui/spinner";
 import { isAttachmentImage, type AgentAttachment } from "../lib/agentAttachments.ts";
 import { agentDaemon, DaemonError } from "../lib/agentDaemon.ts";
+import { translate } from "../lib/i18n/catalogs.ts";
+import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { getShell } from "../lib/shell.ts";
 import { RemoteImageElement } from "./RemoteImageElement.tsx";
 
@@ -75,10 +77,12 @@ type ImageGallery = {
 };
 
 export function AgentAttachmentPreview({ source, gallery }: { source: PreviewSource; gallery?: ImageGallery | undefined }) {
+  const { locale } = useDisplayLanguage();
   const remote = "url" in source;
-  const name = remote ? source.name : source.attachment.name;
+  const name = remote ? source.name || translate(locale, "conversation.attachment.image") : source.attachment.name;
+  const numbers = new Intl.NumberFormat(locale);
   const Icon = !remote && source.attachment.mediaType === "text/plain" ? FileTextIcon : ImageIcon;
-  return <DialogContent className={cn(gallery ? "max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-[min(64rem,calc(100%-2rem))]" : "sm:max-w-xl")}>
+  return <DialogContent closeLabel={translate(locale, "conversation.close")} className={cn(gallery ? "max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-[min(64rem,calc(100%-2rem))]" : "sm:max-w-xl")}>
     <DialogHeader className="min-w-0 pr-8">
       <DialogTitle className="flex items-center gap-2 wrap-anywhere">
         <Icon className="size-4 shrink-0" aria-hidden="true" />
@@ -86,11 +90,15 @@ export function AgentAttachmentPreview({ source, gallery }: { source: PreviewSou
       </DialogTitle>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <DialogDescription aria-live={gallery ? "polite" : undefined}>
-          {gallery ? `Image ${gallery.index + 1} of ${gallery.count}` : "Preview of the submitted content."}
+          {gallery ? translate(locale, "conversation.attachment.galleryPosition", {
+            index: numbers.format(gallery.index + 1), count: numbers.format(gallery.count),
+          }) : translate(locale, "conversation.attachment.preview")}
         </DialogDescription>
         {gallery && gallery.count > 1 && <div className="flex gap-2">
-          <Button variant="outline" size="sm" aria-label="Previous image" onClick={() => gallery.move(-1)}>Previous</Button>
-          <Button variant="outline" size="sm" aria-label="Next image" onClick={() => gallery.move(1)}>Next</Button>
+          <Button variant="outline" size="sm" aria-label={translate(locale, "conversation.attachment.previousImage")}
+            onClick={() => gallery.move(-1)}>{translate(locale, "conversation.attachment.previous")}</Button>
+          <Button variant="outline" size="sm" aria-label={translate(locale, "conversation.attachment.nextImage")}
+            onClick={() => gallery.move(1)}>{translate(locale, "conversation.attachment.next")}</Button>
         </div>}
       </div>
     </DialogHeader>
@@ -100,6 +108,7 @@ export function AgentAttachmentPreview({ source, gallery }: { source: PreviewSou
 }
 
 function RemoteImagePreview({ url, name }: RemoteImage) {
+  const { locale } = useDisplayLanguage();
   const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -110,10 +119,10 @@ function RemoteImagePreview({ url, name }: RemoteImage) {
     setSaved(false);
     setSaving(true);
     try {
-      await getShell().attachments.saveRemoteImage(url, sanitizeFilename(name));
+      await getShell().attachments.saveRemoteImage(url, sanitizeFilename(name || "Image"));
       setSaved(true);
     } catch (error) {
-      setSaveError(typeof error === "string" ? error : `Could not save “${name}”.`);
+      setSaveError(typeof error === "string" ? error : `Could not save “${name || "Image"}”.`);
     }
     finally { setSaving(false); }
   }
@@ -121,16 +130,16 @@ function RemoteImagePreview({ url, name }: RemoteImage) {
   return <>
     <div className={galleryImageFrame}>
       {load === "error" ? <span role="status">Content unavailable</span> :
-        <RemoteImageElement src={url} alt={name}
+        <RemoteImageElement src={url} alt={name || translate(locale, "conversation.attachment.image")}
           className={cn("max-h-full max-w-full object-contain", load !== "loaded" && "invisible")}
           onLoad={() => setLoad("loaded")} onError={() => setLoad("error")} />}
     </div>
     {saveError && <Alert variant="destructive" role="alert"><CircleAlertIcon /><AlertDescription>{saveError}</AlertDescription></Alert>}
-    <p role="status" className={cn("text-sm text-muted-foreground", !saved && "sr-only")}>{saved ? "Image saved to Downloads." : ""}</p>
+    <p role="status" className={cn("text-sm text-muted-foreground", !saved && "sr-only")}>{saved ? translate(locale, "conversation.attachment.imageSaved") : ""}</p>
     <DialogFooter>
       <Button disabled={saving || load === "error"} onClick={() => void save()}>
         {saving ? <Spinner data-icon="inline-start" /> : <DownloadIcon data-icon="inline-start" />}
-        Save image
+        {translate(locale, "conversation.attachment.saveImage")}
       </Button>
     </DialogFooter>
   </>;
@@ -142,6 +151,7 @@ function AttachmentPreviewDetails({ botId, attachment, connected, gallery }: {
   connected: boolean;
   gallery: ImageGallery | undefined;
 }) {
+  const { locale } = useDisplayLanguage();
   const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
   const isText = attachment.mediaType === "text/plain";
@@ -164,22 +174,22 @@ function AttachmentPreviewDetails({ botId, attachment, connected, gallery }: {
   return <>
     <div className={gallery ? galleryImageFrame : undefined}>
       {!canPreview ? <p>Submitted content is unavailable.</p> :
-        !preview && !connected ? <p role="status">Connect to the Agent Daemon to preview submitted content.</p> :
-        !preview ? <p role="status" className="flex items-center gap-2"><Spinner /> Loading submitted content…</p> :
+        !preview && !connected ? <p role="status">{translate(locale, "conversation.attachment.connectToPreview")}</p> :
+        !preview ? <p role="status" className="flex items-center gap-2"><Spinner /> {translate(locale, "conversation.attachment.loadingPreview")}</p> :
         preview.kind === "text" ? <CodeBlock><CodeBlockContent wrap className="max-h-[45dvh]">{preview.value}</CodeBlockContent></CodeBlock> :
         preview.kind === "image" ? <img src={preview.value} alt={attachment.name} className={cn("max-w-full object-contain", gallery ? "max-h-full" : "max-h-[45dvh]")} /> :
         <Alert variant={preview.kind === "error" ? "destructive" : "default"}><CircleAlertIcon /><AlertDescription>{preview.value}</AlertDescription></Alert>}
     </div>
     {saveError && <Alert variant="destructive" role="alert"><CircleAlertIcon /><AlertDescription>{saveError}</AlertDescription></Alert>}
-    <DialogFooter showCloseButton={!gallery}>
+    <DialogFooter showCloseButton={!gallery} closeLabel={translate(locale, "conversation.close")}>
       {gallery?.reuse && attachment.available &&
         <DialogClose disabled={gallery.reuseDisabled} render={<Button variant="outline" />} onClick={gallery.reuse}>
-          Reuse in message
+          {translate(locale, "conversation.attachment.reuseInMessage")}
         </DialogClose>}
       {(gallery || canSave) &&
         <Button disabled={saving || !canSave} onClick={() => void save()}>
           {saving ? <Spinner data-icon="inline-start" /> : <DownloadIcon data-icon="inline-start" />}
-          {gallery ? "Save image" : "Save submitted content"}
+          {translate(locale, gallery ? "conversation.attachment.saveImage" : "conversation.attachment.saveSubmittedContent")}
         </Button>}
     </DialogFooter>
   </>;

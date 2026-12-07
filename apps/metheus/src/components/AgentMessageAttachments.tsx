@@ -6,6 +6,8 @@ import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, Att
 import { Dialog, DialogTrigger } from "@/components/ui/dialog";
 import { isAttachmentImage, type AgentAttachment } from "../lib/agentAttachments.ts";
 import type { AgentMessage } from "../lib/agentDaemon.ts";
+import { translate } from "../lib/i18n/catalogs.ts";
+import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { AgentAttachmentPreview, useAttachmentPreview, type AttachmentSource, type PreviewSource, type RemoteImage } from "./AgentAttachmentPreview.tsx";
 import { RemoteImageElement } from "./RemoteImageElement.tsx";
 
@@ -27,6 +29,7 @@ function sourceId(source: PreviewSource) {
 }
 
 export function AgentMessageAttachments(props: AgentMessageAttachmentsProps) {
+  const { locale } = useDisplayLanguage();
   const [open, setOpen] = useState(false);
   const [selection, setSelection] = useState<{ kind: "image" | "file"; id: string; index: number }>();
   const [imageLoads, setImageLoads] = useState<Partial<Record<string, "loaded" | "error">>>({});
@@ -51,15 +54,17 @@ export function AgentMessageAttachments(props: AgentMessageAttachmentsProps) {
 
   return <Dialog open={open} onOpenChange={setOpen}>
     {images.length > 0 && <AttachmentGroup className="w-fit max-w-full gap-2 *:data-[slot=attachment]:flex-auto" role="group"
-      aria-label={props.message?.role === "user" ? "Image attachments" : "Reply images"}>
+      aria-label={translate(locale, props.message?.role === "user" ? "conversation.attachment.images" : "conversation.attachment.replyImages")}>
       {images.slice(0, imageTileLimit).map((image, index) => {
         const remote = "url" in image;
         const id = sourceId(image);
-        const name = remote ? image.name : image.attachment.name;
+        const name = remote ? image.name || translate(locale, "conversation.attachment.image") : image.attachment.name;
         const available = remote ? imageLoads[image.url] !== "error" : image.attachment.available;
         const overflow = index === imageTileLimit - 1 && hiddenCount > 0;
-        const viewLabel = overflow ? `View ${name} and ${hiddenCount} more ${hiddenCount === 1 ? "image" : "images"}` : `View ${name}`;
-        const label = available ? viewLabel : `${viewLabel}, content unavailable`;
+        const viewLabel = overflow ? translate(locale,
+          new Intl.PluralRules(locale).select(hiddenCount) === "one" ? "conversation.attachment.viewMoreOne" : "conversation.attachment.viewMoreOther",
+          { name, count: new Intl.NumberFormat(locale).format(hiddenCount) }) : translate(locale, "conversation.attachment.view", { name });
+        const label = available ? viewLabel : translate(locale, "conversation.attachment.viewUnavailable", { view: viewLabel });
         return <Attachment key={`${id}:${index}`} orientation="vertical" className="h-28 w-36 overflow-hidden">
           {remote ? <AttachmentMedia variant="image" className="absolute inset-0 size-full rounded-none">
             {available && <RemoteImageElement src={image.url} alt="" loading="lazy"
@@ -71,8 +76,8 @@ export function AgentMessageAttachments(props: AgentMessageAttachmentsProps) {
             "absolute text-center",
             overflow ? "inset-0 flex flex-col items-center justify-center gap-1 bg-background/75 text-foreground" : "inset-x-0 bottom-1 px-1",
           )}>
-            {overflow && <span className="text-lg">+{hiddenCount + 1}</span>}
-            {!available && <span className="text-xs">Content unavailable</span>}
+            {overflow && <span className="text-lg">{new Intl.NumberFormat(locale, { signDisplay: "always" }).format(hiddenCount + 1)}</span>}
+            {!available && <span className="text-xs">{translate(locale, "conversation.contentUnavailable")}</span>}
           </span>}
           <DialogTrigger render={<AttachmentTrigger className="rounded-[inherit] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring" />}
             aria-label={label} title={label} onClick={() => setSelection({ kind: "image", id, index })} />
@@ -80,19 +85,23 @@ export function AgentMessageAttachments(props: AgentMessageAttachmentsProps) {
       })}
     </AttachmentGroup>}
     {props.message && files.length > 0 && <AttachmentGroup className="max-w-full">
-      {files.map(({ attachment }, index) => <Attachment key={`${attachment.id}:${index}`} size="sm">
-        <AttachmentMedia variant="icon">{isAttachmentImage(attachment.mediaType) ? <ImageIcon /> : <FileTextIcon />}</AttachmentMedia>
-        <AttachmentContent className="max-w-48">
-          <AttachmentTitle title={attachment.name}>{attachment.name}</AttachmentTitle>
-          {!attachment.available && <AttachmentDescription>Content unavailable</AttachmentDescription>}
-        </AttachmentContent>
-        <AttachmentActions>
-          <DialogTrigger render={<AttachmentAction />} aria-label={`View ${attachment.name}`} title={`View ${attachment.name}`}
-            onClick={() => setSelection({ kind: "file", id: attachment.id, index })}><FileIcon /></DialogTrigger>
-          {attachment.available && <AttachmentAction aria-label={`Reuse ${attachment.name}`} title={`Reuse ${attachment.name}`}
-            disabled={props.reuseDisabled} onClick={() => props.onReuse([attachment])}><PaperclipIcon /></AttachmentAction>}
-        </AttachmentActions>
-      </Attachment>)}
+      {files.map(({ attachment }, index) => {
+        const view = translate(locale, "conversation.attachment.view", { name: attachment.name });
+        const reuse = translate(locale, "conversation.attachment.reuse", { name: attachment.name });
+        return <Attachment key={`${attachment.id}:${index}`} size="sm">
+          <AttachmentMedia variant="icon">{isAttachmentImage(attachment.mediaType) ? <ImageIcon /> : <FileTextIcon />}</AttachmentMedia>
+          <AttachmentContent className="max-w-48">
+            <AttachmentTitle title={attachment.name}>{attachment.name}</AttachmentTitle>
+            {!attachment.available && <AttachmentDescription>{translate(locale, "conversation.contentUnavailable")}</AttachmentDescription>}
+          </AttachmentContent>
+          <AttachmentActions>
+            <DialogTrigger render={<AttachmentAction />} aria-label={view} title={view}
+              onClick={() => setSelection({ kind: "file", id: attachment.id, index })}><FileIcon /></DialogTrigger>
+            {attachment.available && <AttachmentAction aria-label={reuse} title={reuse}
+              disabled={props.reuseDisabled} onClick={() => props.onReuse([attachment])}><PaperclipIcon /></AttachmentAction>}
+          </AttachmentActions>
+        </Attachment>;
+      })}
     </AttachmentGroup>}
     {selected && <AgentAttachmentPreview source={selected} gallery={selection?.kind === "image" ? {
       index: selectedIndex,

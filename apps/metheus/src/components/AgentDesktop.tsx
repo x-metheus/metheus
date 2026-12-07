@@ -20,6 +20,7 @@ import {
   clearProtocolMismatch, probeDaemonProtocol, ProtocolMismatch, protocolMismatch, subscribeProtocolMismatch,
 } from "../lib/daemonProtocol.ts";
 import { composeDeviceNotification } from "../lib/deviceNotifications.ts";
+import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { desktopTimelineCache } from "../lib/indexedTimelineCache.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
@@ -156,6 +157,7 @@ function DisconnectService() {
 type BotAction = { kind: "create" } | { kind: "edit" | "delete"; bot: AgentBot };
 
 function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: string; local: LocalDaemonController; feeds: Map<string, ConversationFeed>; pairingError?: string | undefined }) {
+  const { locale } = useDisplayLanguage();
   const queryClient = useQueryClient();
   const bots = useQuery({
     queryKey: ["agent-bots", baseUrl],
@@ -202,7 +204,6 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: stri
       current?.map(bot => bot.id === profile.id ? profile : bot));
   }, [baseUrl, queryClient]);
 
-  const { locale } = useDisplayLanguage();
   const showNotification = useEffectEvent((notification: DeviceNotification) => {
     void getShell().notifications.show(composeDeviceNotification(notification, locale)).catch(() => {
       console.warn("Could not show a Device Notification.");
@@ -278,35 +279,36 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: stri
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={settings.show} create={create} />
     <SidebarInset className="min-w-0 overflow-hidden">
       <header className="flex min-h-16 shrink-0 items-center gap-3 border-b px-4 sm:px-6">
-        <SidebarTrigger ref={sidebarButton} />
+        <SidebarTrigger ref={sidebarButton} label={translate(locale, "conversation.nav.toggleSidebar")} />
         {bot ? <>
           <h1 className="min-w-0 flex-1 truncate text-base font-semibold" title={bot.name}>{bot.name}</h1>
           <Button ref={tasksButton} variant="ghost" size="icon" aria-label="Scheduled Tasks" title="Scheduled Tasks"
             aria-expanded={tasksOpen} aria-controls={tasksOpen ? "scheduled-tasks" : undefined}
             onClick={() => setTasksOpen(open => !open)}><ClockIcon /></Button>
           <DropdownMenu>
-            <DropdownMenuTrigger render={<Button variant="ghost" size="icon" aria-label="Bot actions" title="Bot actions" />}>
+            <DropdownMenuTrigger render={<Button variant="ghost" size="icon" aria-label={translate(locale, "conversation.nav.actions")}
+              title={translate(locale, "conversation.nav.actions")} />}>
               <EllipsisIcon />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuGroup>
-                <DropdownMenuItem onClick={() => setAction({ kind: "edit", bot })}><PencilIcon /> Edit Bot</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setAction({ kind: "edit", bot })}><PencilIcon /> {translate(locale, "conversation.nav.editBot")}</DropdownMenuItem>
               </DropdownMenuGroup>
               <DropdownMenuSeparator />
               <DropdownMenuGroup>
-                <DropdownMenuItem variant="destructive" onClick={() => setAction({ kind: "delete", bot })}><Trash2Icon /> Delete Bot</DropdownMenuItem>
+                <DropdownMenuItem variant="destructive" onClick={() => setAction({ kind: "delete", bot })}><Trash2Icon /> {translate(locale, "conversation.nav.deleteBot")}</DropdownMenuItem>
               </DropdownMenuGroup>
             </DropdownMenuContent>
           </DropdownMenu>
-        </> : <h1 className="text-base font-semibold">Bots</h1>}
+        </> : <h1 className="text-base font-semibold">{translate(locale, "conversation.nav.title")}</h1>}
       </header>
       {credentialFailure && <Alert className="mx-4 mt-4 w-auto sm:mx-6" role="status">
         <CircleAlertIcon />
-        <AlertTitle>{credentialFailure.botName} needs credential recovery</AlertTitle>
+        <AlertTitle>{translate(locale, "conversation.activity.credentialRecovery", { bot: credentialFailure.botName })}</AlertTitle>
         <AlertDescription>
           <Button type="button" variant="outline" size="sm" onClick={() => {
             select(credentialFailure.bot, `tool-${credentialFailure.toolId}`);
-          }}>View Conversation activity</Button>
+          }}>{translate(locale, "conversation.activity.view")}</Button>
         </AlertDescription>
       </Alert>}
       {pairingError && <Alert variant="destructive" role="alert"><AlertDescription>{pairingError}</AlertDescription></Alert>}
@@ -315,16 +317,16 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: stri
         {bot && feed ? <AgentConversationView key={bot.id} bot={bot} feed={feed} cache={cache} onMissing={forget} onScheduledTasksChanged={refreshTasks}
           onBotChanged={updateBotProfile} target={target?.bot === bot.id ? target : undefined} onTargetReached={targetReached} /> :
           <div className="grid h-full place-items-center overflow-auto p-4">
-            {bots.isPending ? <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> Loading Bots…</p> :
+            {bots.isPending ? <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> {translate(locale, "conversation.nav.loadingBots")}</p> :
               <Empty>
                 <EmptyHeader>
                   <EmptyMedia variant="icon">{bots.isError ? <CircleAlertIcon /> : <BotIcon />}</EmptyMedia>
-                  <EmptyTitle>{bots.isError ? "Could not load Bots" : "Create your first Bot"}</EmptyTitle>
-                  <EmptyDescription>{bots.isError ? "Check the connection to the Agent Daemon." : "Each Bot has an ongoing job and its own Conversation."}</EmptyDescription>
+                  <EmptyTitle>{bots.isError ? "Could not load Bots" : translate(locale, "conversation.nav.firstBot")}</EmptyTitle>
+                  <EmptyDescription>{bots.isError ? "Check the connection to the Agent Daemon." : translate(locale, "conversation.nav.firstBotHint")}</EmptyDescription>
                 </EmptyHeader>
                 <EmptyContent>{bots.isError ? <Button variant="outline" onClick={() => void bots.refetch()} disabled={bots.isFetching}>
-                  {bots.isFetching ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />} Try again
-                </Button> : <Button onClick={create}><PlusIcon data-icon="inline-start" /> New Bot</Button>}</EmptyContent>
+                  {bots.isFetching ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />} {translate(locale, "conversation.nav.tryAgain")}
+                </Button> : <Button onClick={create}><PlusIcon data-icon="inline-start" /> {translate(locale, "conversation.nav.newBot")}</Button>}</EmptyContent>
               </Empty>}
           </div>}
         </div>
@@ -360,13 +362,17 @@ function AgentBotNav({ bots, selected, select, create, settingsButton, settingsO
   credentialRequests: ReadonlyMap<string, CredentialRequest>;
   settingsButton: RefObject<HTMLButtonElement | null>; settingsOpen: boolean; showSettings: () => void; baseUrl: string;
 }) {
+  const { locale } = useDisplayLanguage();
   const { setOpenMobile } = useSidebar();
+  const newBot = translate(locale, "conversation.nav.newBot");
+  const title = translate(locale, "conversation.nav.title");
   function navigate(action: () => void) {
     setOpenMobile(false);
     action();
   }
   const host = new URL(baseUrl).host;
-  return <Sidebar collapsible="icon">
+  return <Sidebar collapsible="icon" mobileTitle={translate(locale, "conversation.nav.sidebar")}
+    mobileDescription={translate(locale, "conversation.nav.sidebarDescription")}>
     <SidebarHeader>
       <div className="flex min-w-0 items-center gap-2 p-2 group-data-[collapsible=icon]:p-0">
         <div className="grid size-8 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground">
@@ -378,20 +384,20 @@ function AgentBotNav({ bots, selected, select, create, settingsButton, settingsO
         </div>
       </div>
       <SidebarMenu>
-        <SidebarMenuItem><SidebarMenuButton tooltip="New Bot" aria-label="New Bot"
+        <SidebarMenuItem><SidebarMenuButton tooltip={newBot} aria-label={newBot}
           onClick={() => navigate(create)} render={<Button variant="outline" className="justify-start" />}>
-          <PlusIcon /><span>New Bot</span>
+          <PlusIcon /><span>{newBot}</span>
         </SidebarMenuButton></SidebarMenuItem>
       </SidebarMenu>
     </SidebarHeader>
     <SidebarContent>
       <SidebarGroup>
-        <SidebarGroupLabel>Bots</SidebarGroupLabel>
+        <SidebarGroupLabel>{title}</SidebarGroupLabel>
         <SidebarGroupContent>
-          <nav aria-label="Bots">
+          <nav aria-label={title}>
             <SidebarMenu>{bots.map(bot => {
               const request = credentialRequests.get(bot.id);
-              const label = request ? `${bot.name} · Credential requested` : bot.name;
+              const label = request ? translate(locale, "conversation.nav.credentialRequested", { bot: bot.name }) : bot.name;
               return <SidebarMenuItem key={bot.id}>
                 <SidebarMenuButton render={<button type="button" />} isActive={bot.id === selected} aria-current={bot.id === selected ? "page" : undefined}
                   aria-label={label} title={request ? label : undefined} tooltip={label}
@@ -416,6 +422,7 @@ function AgentBotNav({ bots, selected, select, create, settingsButton, settingsO
 }
 
 function BotDialog({ action, close, submit }: { action: BotAction; close: () => void; submit: (name: string, update: BotUpdate) => Promise<void> }) {
+  const { locale } = useDisplayLanguage();
   const [name, setName] = useState(action.kind === "create" ? "" : action.bot.name);
   const originalAllowance = action.kind === "create" ? true : (action.bot.allowAutonomousTaskCreation ?? true);
   const [allowAutonomousTaskCreation, setAllowAutonomousTaskCreation] = useState(originalAllowance);
@@ -442,36 +449,36 @@ function BotDialog({ action, close, submit }: { action: BotAction; close: () => 
   if (deleting) return <AlertDialog open onOpenChange={closeOnDismiss}>
     <AlertDialogContent initialFocus={cancelRef}>
       <AlertDialogHeader>
-        <AlertDialogTitle>Delete {action.bot.name}?</AlertDialogTitle>
-        <AlertDialogDescription>The daemon will permanently delete this Bot and its Conversation.</AlertDialogDescription>
+        <AlertDialogTitle>{translate(locale, "conversation.nav.deletePrompt", { name: action.bot.name })}</AlertDialogTitle>
+        <AlertDialogDescription>{translate(locale, "conversation.nav.deleteDescription")}</AlertDialogDescription>
       </AlertDialogHeader>
       {notice}
       <AlertDialogFooter>
-        <Button ref={cancelRef} variant="outline" onClick={close} disabled={busy}>Cancel</Button>
+        <Button ref={cancelRef} variant="outline" onClick={close} disabled={busy}>{translate(locale, "conversation.cancel")}</Button>
         <Button variant="destructive" disabled={busy} onClick={() => void save()}>
-          {busy ? <Spinner data-icon="inline-start" /> : <Trash2Icon data-icon="inline-start" />} Delete Bot permanently
+          {busy ? <Spinner data-icon="inline-start" /> : <Trash2Icon data-icon="inline-start" />} {translate(locale, "conversation.nav.deletePermanently")}
         </Button>
       </AlertDialogFooter>
     </AlertDialogContent>
   </AlertDialog>;
 
   return <Dialog open onOpenChange={closeOnDismiss}>
-    <DialogContent showCloseButton={!busy}>
+    <DialogContent showCloseButton={!busy} closeLabel={translate(locale, "conversation.close")}>
       <DialogHeader>
-        <DialogTitle>{action.kind === "create" ? "New Bot" : "Edit Bot"}</DialogTitle>
-        {action.kind === "create" && <DialogDescription>Choose a name for your assistant.</DialogDescription>}
+        <DialogTitle>{translate(locale, action.kind === "create" ? "conversation.nav.newBot" : "conversation.nav.editBot")}</DialogTitle>
+        {action.kind === "create" && <DialogDescription>{translate(locale, "conversation.nav.chooseBotName")}</DialogDescription>}
       </DialogHeader>
       <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); void save(); }}>
         {notice}
         <FieldGroup>
           <Field data-disabled={busy}>
-            <FieldLabel htmlFor="bot-name">Bot name</FieldLabel>
+            <FieldLabel htmlFor="bot-name">{translate(locale, "conversation.nav.botName")}</FieldLabel>
             <Input id="bot-name" value={name} onChange={event => setName(event.target.value)} required disabled={busy} />
           </Field>
           {action.kind === "edit" && <Field orientation="horizontal" data-disabled={busy}>
             <FieldContent>
-              <FieldLabel htmlFor="bot-autonomous-tasks">Allow autonomous task creation</FieldLabel>
-              <FieldDescription id="bot-autonomous-tasks-description">Let this Bot create read-only Scheduled Tasks from its saved duties. Existing tasks follow their own switches.</FieldDescription>
+              <FieldLabel htmlFor="bot-autonomous-tasks">{translate(locale, "conversation.nav.allowAutonomousTaskCreation")}</FieldLabel>
+              <FieldDescription id="bot-autonomous-tasks-description">{translate(locale, "conversation.nav.allowAutonomousTaskCreationHint")}</FieldDescription>
             </FieldContent>
             <Switch id="bot-autonomous-tasks" aria-describedby="bot-autonomous-tasks-description"
               checked={allowAutonomousTaskCreation} onCheckedChange={setAllowAutonomousTaskCreation} disabled={busy}
@@ -479,9 +486,9 @@ function BotDialog({ action, close, submit }: { action: BotAction; close: () => 
           </Field>}
         </FieldGroup>
         <DialogFooter>
-          <Button variant="outline" onClick={close} disabled={busy}>Cancel</Button>
+          <Button variant="outline" onClick={close} disabled={busy}>{translate(locale, "conversation.cancel")}</Button>
           <Button type="submit" disabled={busy || !name.trim()}>
-            {busy && <Spinner data-icon="inline-start" />}{action.kind === "create" ? "Create Bot" : "Save changes"}
+            {busy && <Spinner data-icon="inline-start" />}{translate(locale, action.kind === "create" ? "conversation.nav.createBot" : "conversation.nav.saveChanges")}
           </Button>
         </DialogFooter>
       </form>

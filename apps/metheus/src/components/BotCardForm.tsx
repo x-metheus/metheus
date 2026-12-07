@@ -1,12 +1,15 @@
 import { createContext, useContext, useId, useState } from "react";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Field, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
+import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { BotCardValue } from "../lib/agentDaemon.ts";
-import { datetimeType, displayedDate, initialFieldValue, type BotCardFieldKind } from "../lib/botCardActions.ts";
+import { datetimeType, displayedDate, initialFieldValue, wallClockTimestamp, type BotCardFieldKind } from "../lib/botCardActions.ts";
+import { translate } from "../lib/i18n/catalogs.ts";
+import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
+import type { Locale } from "../lib/i18n/locale.ts";
 
 type FormState = {
   data: Record<string, unknown>;
@@ -25,7 +28,19 @@ type FieldProps = {
   errorId: string | undefined;
 };
 
+function formatDateField(locale: Locale, value: string, type: ReturnType<typeof datetimeType>) {
+  if (!value) return;
+  const timestamp = wallClockTimestamp(value, type);
+  if (!Number.isFinite(timestamp)) return;
+  return new Intl.DateTimeFormat(locale, {
+    ...(type !== "time" && { dateStyle: "long" }),
+    ...(type !== "date" && { timeStyle: "short" }),
+    timeZone: "UTC",
+  }).format(timestamp);
+}
+
 export function BotCardField({ id, itemIndex, kind, props, properties, errorId }: FieldProps) {
+  const { locale } = useDisplayLanguage();
   const form = useContext(BotCardForm);
   const inputId = useId();
   if (!form) return null;
@@ -41,7 +56,7 @@ export function BotCardField({ id, itemIndex, kind, props, properties, errorId }
     case "TextField": {
       const input = { ...common, value: text, placeholder: typeof props.placeholder === "string" ? props.placeholder : undefined };
       return <Field>
-        <FieldLabel htmlFor={inputId}>{label ?? "Text"}</FieldLabel>
+        <FieldLabel htmlFor={inputId}>{label ?? translate(locale, "conversation.card.text")}</FieldLabel>
         {props.variant === "longText" ? <Textarea {...input} onInput={event => change(event.currentTarget.value)} />
           : <Input {...input} inputMode={props.variant === "number" ? "decimal" : undefined} onInput={event => change(event.currentTarget.value)} />}
       </Field>;
@@ -49,19 +64,20 @@ export function BotCardField({ id, itemIndex, kind, props, properties, errorId }
     case "CheckBox":
       return <Field orientation="horizontal">
         <Checkbox {...common} checked={value === true} onCheckedChange={change} />
-        <FieldLabel htmlFor={inputId}>{label ?? "Check box"}</FieldLabel>
+        <FieldLabel htmlFor={inputId}>{label ?? translate(locale, "conversation.card.checkBox")}</FieldLabel>
       </Field>;
     case "ChoicePicker":
-      return <CardChoices id={inputId} label={label ?? "Choices"} disabled={disabled} validation={validation}
+      return <CardChoices id={inputId} label={label ?? translate(locale, "conversation.card.choices")} disabled={disabled} validation={validation}
         props={props} selected={Array.isArray(value) ? value : []} change={change} />;
     case "Slider": {
       const min = typeof props.min === "number" ? props.min : 0;
       const max = props.max as number;
       // Base UI uses a step for pointer and keyboard interaction, including continuous sliders.
       const step = (max - min) / (typeof props.steps === "number" ? props.steps : 1000);
+      const thumbLabel = label ?? translate(locale, "conversation.card.value");
       return <Field>
-        <FieldLabel>{label ?? "Value"}{typeof value === "number" ? ` (${value})` : ""}</FieldLabel>
-        <Slider {...validation} thumbLabel={label ?? "Value"} disabled={disabled} min={min} max={max} step={step}
+        <FieldLabel>{thumbLabel}{typeof value === "number" ? ` (${value})` : ""}</FieldLabel>
+        <Slider {...validation} thumbLabel={thumbLabel} locale={locale} disabled={disabled} min={min} max={max} step={step}
           value={[typeof value === "number" ? value : min]} onValueChange={next => {
             if (Array.isArray(next) && next[0] !== undefined) change(next[0]);
           }} />
@@ -71,10 +87,16 @@ export function BotCardField({ id, itemIndex, kind, props, properties, errorId }
       const type = datetimeType(props);
       const min = typeof props.min === "string" ? displayedDate(props.min, type) : undefined;
       const max = typeof props.max === "string" ? displayedDate(props.max, type) : undefined;
+      const date = displayedDate(text, type);
+      const formatted = formatDateField(locale, text, type);
+      const dateId = `${inputId}-formatted`;
+      const labelKey = type === "time" ? "conversation.card.time" : type === "date" ? "conversation.card.date" : "conversation.card.dateTime";
       return <Field>
-        <FieldLabel htmlFor={inputId}>{label ?? (type === "time" ? "Time" : type === "date" ? "Date" : "Date and time")}</FieldLabel>
+        <FieldLabel htmlFor={inputId}>{label ?? translate(locale, labelKey)}</FieldLabel>
         <Input {...common} type={type} min={min} max={max} step={type === "date" ? undefined : "any"}
-          value={displayedDate(text, type)} onInput={event => change(event.currentTarget.value)} />
+          lang={locale} aria-describedby={formatted ? [dateId, errorId].filter(Boolean).join(" ") : errorId}
+          value={date} onInput={event => change(event.currentTarget.value)} />
+        {formatted && <FieldDescription id={dateId}><time dateTime={date}>{formatted}</time></FieldDescription>}
       </Field>;
     }
   }
@@ -89,6 +111,7 @@ function CardChoices({ id, label, disabled, validation, props, selected, change 
   selected: string[];
   change: (value: string[]) => void;
 }) {
+  const { locale } = useDisplayLanguage();
   const [query, setQuery] = useState("");
   const multiple = props.variant === "multipleSelection";
   const options = (props.options as { label: unknown; value: string }[]).map(option => ({
@@ -99,7 +122,7 @@ function CardChoices({ id, label, disabled, validation, props, selected, change 
   };
   return <FieldSet disabled={disabled} {...validation}>
     <FieldLegend id={id} variant="label">{label}</FieldLegend>
-    {props.filterable === true && <Input type="search" aria-label={`Filter ${label}`} value={query}
+    {props.filterable === true && <Input type="search" aria-label={translate(locale, "conversation.card.filter", { label })} value={query}
       onInput={event => setQuery(event.currentTarget.value)} />}
     {props.displayStyle === "chips" ? <ToggleGroup aria-labelledby={id} className="flex-wrap" variant="outline"
       multiple={multiple} value={selected} onValueChange={change} disabled={disabled}>
