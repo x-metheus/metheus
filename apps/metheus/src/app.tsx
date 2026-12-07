@@ -1,12 +1,14 @@
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { ProblemDisplay } from "./components/ProblemDisplay.tsx";
 import { AgentDesktop } from "./components/AgentDesktop.tsx";
-import { queueNotificationTarget, setUiConnectionGeneration } from "./lib/appUiStore.ts";
+import { OnboardingShell } from "./components/OnboardingShell.tsx";
+import { queueNotificationTarget, setOnboardingConnectionTab, setUiConnectionGeneration } from "./lib/appUiStore.ts";
 import { applicationMenuLabels } from "./lib/applicationMenu.ts";
 import { daemonBootstrap, resultOf } from "./lib/daemonIpc.ts";
 import { commands, events, type BootstrapState, type PairingDecision, type PendingPairingInfo } from "./lib/generated/bindings.ts";
@@ -38,6 +40,8 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   const [notificationOpenProblem, setNotificationOpenProblem] = useState<ShellNotice>();
   const [pairingRequestProblem, setPairingRequestProblem] = useState<ShellNotice>();
   const [link, setLink] = useState<PendingPairingInfo>();
+  const [linksChecked, setLinksChecked] = useState(false);
+  const [openingLink, setOpeningLink] = useState(false);
   const cancel = useRef<HTMLButtonElement>(null);
   const activeLink = link?.connectionGeneration === connection.connectionGeneration ? link : undefined;
   useLayoutEffect(() => setUiConnectionGeneration(connection.connectionGeneration), [connection.connectionGeneration]);
@@ -49,12 +53,17 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   useEffect(() => subscribePairingRequests(request => {
     setPairingRequestProblem(undefined);
     setLink(request);
-  }, error => setPairingRequestProblem(shellNotice(error))), []);
+  }, error => {
+    setPairingRequestProblem(shellNotice(error));
+    setLinksChecked(true);
+  }, () => setLinksChecked(true)), []);
   useEffect(() => {
-    if (!activeLink || activeLink.requiresConfirmation || connection.pending) return;
+    if (!activeLink || activeLink.requiresConfirmation || connection.pending || openingLink) return;
+    if (!connection.paired) setOnboardingConnectionTab("remote");
     setLink(undefined);
-    void resolvePairingLink(activeLink, "pair");
-  }, [activeLink, connection.pending]);
+    setOpeningLink(true);
+    void resolvePairingLink(activeLink, "pair").finally(() => setOpeningLink(false));
+  }, [activeLink, connection.paired, connection.pending, openingLink]);
 
   async function decide(request: PendingPairingInfo, decision: PairingDecision) {
     try { await resolvePairingLink(request, decision); }
@@ -74,14 +83,22 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
     );
     return () => { current = false; };
   }, [bootstrap.macos, locale]);
+  const checkingLinks = !linksChecked;
+  const pairingFromLink = openingLink || activeLink !== undefined;
   return (
     <AppearanceProvider>
       <TooltipProvider>
-        <ConnectionWorkspace key={JSON.stringify([connection.paired ? connection.serviceUrl : null, connection.connectionGeneration])}
-          daemon={connection.localDaemon} paired={connection.paired} baseUrl={connection.serviceUrl}
-          connectionGeneration={connection.connectionGeneration} cacheReset={connection.cacheReset}
-          pairingError={connection.problem ?? pairingRequestProblem}
-          pairingPending={connection.pending} menuProblem={menuProblem} notificationOpenProblem={notificationOpenProblem} />
+        {!connection.paired && (checkingLinks || pairingFromLink)
+          ? <OnboardingShell step={1} title={translate(locale, "connection.title")}>
+            <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Spinner aria-hidden="true" /> {translate(locale, pairingFromLink ? "connection.pairingFromLink" : "connection.checkingLinks")}
+            </p>
+          </OnboardingShell>
+          : <ConnectionWorkspace key={JSON.stringify([connection.paired ? connection.serviceUrl : null, connection.connectionGeneration])}
+            daemon={connection.localDaemon} paired={connection.paired} baseUrl={connection.serviceUrl}
+            connectionGeneration={connection.connectionGeneration} cacheReset={connection.cacheReset}
+            pairingError={connection.problem ?? pairingRequestProblem}
+            pairingPending={connection.pending} menuProblem={menuProblem} notificationOpenProblem={notificationOpenProblem} />}
         {activeLink?.requiresConfirmation && <AlertDialog open onOpenChange={open => {
           if (!open && !connection.pending) void decide(activeLink, "cancel");
         }}>

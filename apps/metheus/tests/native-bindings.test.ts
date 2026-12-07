@@ -5,6 +5,7 @@ import { act, createElement, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
+import { setOnboardingConnectionTab } from "../src/lib/appUiStore.ts";
 import { agentDaemon, type DeviceNotification } from "../src/lib/agentDaemon.ts";
 import { clearProtocolMismatch, ProtocolMismatch, protocolMismatch, reportProtocolMismatch } from "../src/lib/daemonProtocol.ts";
 import { composeDeviceNotification } from "../src/lib/deviceNotifications.ts";
@@ -18,12 +19,17 @@ import { emitNativeEvent, installNativeFixture } from "./helpers/native-daemon.t
 
 const localDaemon: LocalDaemonInfo = { baseUrl: "http://127.0.0.1:8765", mode: "manual", managed: false, paired: false };
 let restoreNative: (() => void) | undefined;
-afterEach(() => { restoreNative?.(); restoreNative = undefined; });
+afterEach(() => {
+  restoreNative?.();
+  restoreNative = undefined;
+  setOnboardingConnectionTab("local");
+});
 
 function recordNative(options: Parameters<typeof installNativeFixture>[0] = {}, failures: Record<string, unknown> = {}) {
   const calls: { command: string; args: unknown }[] = [];
   const replies = {
     pair_remote_connection: null,
+    set_local_daemon_mode: null,
     ensure_local_daemon: { attached: true, managed: false },
     local_daemon_pairing_code: null,
     set_desktop_tools_enabled: null,
@@ -60,6 +66,9 @@ async function withNativeDesktop(
   const globals = {
     window: browser, document: browser.document, localStorage: browser.localStorage,
     HTMLElement: browser.HTMLElement, Element: browser.Element, Node: browser.Node,
+    requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
+    cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
+    MutationObserver: browser.MutationObserver,
     IS_REACT_ACT_ENVIRONMENT: true,
   };
   const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)]));
@@ -83,7 +92,7 @@ async function withNativeDesktop(
   }
 }
 
-async function exerciseConnectionSwap(mode: "re-pair" | "switch" | "notification"): Promise<unknown> {
+async function exerciseConnectionSwap(mode: "re-pair" | "switch" | "notification" | "onboarding-link" | "onboarding-local" | "onboarding-live-link"): Promise<unknown> {
   const worker = new Worker(new URL("./helpers/connection-hotswap.ts", import.meta.url));
   try {
     return await new Promise((resolve, reject) => {
@@ -95,6 +104,48 @@ async function exerciseConnectionSwap(mode: "re-pair" | "switch" | "notification
     worker.terminate();
   }
 }
+
+test("a startup pairing link takes precedence and shows a TLS failure in Remote setup", async () => {
+  expect(await exerciseConnectionSwap("onboarding-link")).toEqual({
+    progress: "Pairing from link…",
+    pairingControlsVisible: false,
+    selected: "Remote",
+    error: expect.stringContaining("does not trust the Agent Daemon’s TLS certificate"),
+    address: "https://candidate.example",
+    decisions: [{ id: "startup-link", decision: "pair" }],
+    localCalls: [],
+  });
+});
+
+test("a live pairing link takes over while local setup is waiting for a pairing code", async () => {
+  expect(await exerciseConnectionSwap("onboarding-live-link")).toEqual({
+    localCommands: ["set_local_daemon_mode", "ensure_local_daemon", "local_daemon_pairing_code"],
+    decisions: [{ id: "live-link", decision: "pair" }],
+    error: expect.stringContaining("The pairing code is incorrect or has expired."),
+  });
+});
+
+test("local setup retries the same mode after a partial save and pairs in the same window", async () => {
+  const modeWrite = { command: "set_local_daemon_mode", args: { mode: "app-bound", connectionGeneration: "0" } };
+  expect(await exerciseConnectionSwap("onboarding-local")).toEqual({
+    warning: expect.stringContaining("Exiting Metheus stops local Scheduled Tasks and interrupts active work."),
+    beforeSubmit: [],
+    modeError: expect.stringContaining("Could not update whether the local Agent Daemon starts when you sign in."),
+    selected: "true",
+    beforeRetry: [modeWrite],
+    progress: "Starting and pairing the local Agent Daemon…",
+    workspace: "Replacement Bot",
+    sameWindow: true,
+    stepOneVisible: false,
+    localCalls: [modeWrite, modeWrite,
+      { command: "ensure_local_daemon", args: { initialize: true, retry: null, connectionGeneration: "0" } },
+      { command: "local_daemon_pairing_code", args: { connectionGeneration: "0" } },
+      { command: "pair_local_connection", args: {
+        baseUrl: "http://127.0.0.1:8765", code: "local-fixture", localInstanceId: "local-instance", connectionGeneration: "0",
+      } },
+    ],
+  });
+});
 
 test("same-origin re-pairing renders fresh queries and replaces Conversation Sync", async () => {
   expect(await exerciseConnectionSwap("re-pair")).toEqual({
@@ -244,6 +295,34 @@ test("the pairing screen renders a startup keychain problem in the Display Langu
   }
 });
 
+test("switching to Remote shows only HTTPS pairing and makes no Local IPC calls", async () => {
+  const calls = recordNative();
+  const bootstrap = await bootstrapConnection();
+  await withNativeDesktop(bootstrap, { paired: false, baseUrl: bootstrap.localDaemon.baseUrl }, async browser => {
+    const document = browser.document;
+    expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain("Local");
+    expect(document.body.textContent).toContain("Step 1 of 2");
+    expect(document.querySelector('input[type="url"]')).toBeNull();
+    const remote = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(tab => tab.textContent?.trim() === "Remote");
+    await act(async () => remote!.click());
+    const address = document.querySelector<HTMLInputElement>('input[type="url"]')!;
+    expect(address.value).toBe("");
+    expect(document.body.textContent).toContain("metheus://pair");
+    expect(document.body.textContent).not.toContain("Run with app");
+    await act(async () => {
+      const setValue = Object.getOwnPropertyDescriptor(browser.HTMLInputElement.prototype, "value")!.set!;
+      setValue.call(address, "http://127.0.0.1:8765");
+      address.dispatchEvent(new browser.Event("input", { bubbles: true }));
+      const code = document.querySelector<HTMLInputElement>("#pairing-code")!;
+      setValue.call(code, "fixture-code");
+      code.dispatchEvent(new browser.Event("input", { bubbles: true }));
+    });
+    await act(async () => document.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+    expect(connectionState().problem).toMatchObject({ code: "desktop_remote_daemon_address_invalid", field: "baseUrl" });
+    expect(calls.map(call => call.command)).toEqual(["set_desktop_tools_enabled"]);
+  });
+});
+
 test("a blank manual pairing code is reported on the pairing code field", async () => {
   const calls = recordNative();
   const bootstrap = await bootstrapConnection();
@@ -251,6 +330,7 @@ test("a blank manual pairing code is reported on the pairing code field", async 
   const { problem } = connectionState();
   expect(problem).toMatchObject({ code: "shell_pairing_code_invalid", field: "code" });
   expect(calls).toEqual([]);
+  setOnboardingConnectionTab("remote");
   const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() },
     createElement(DisplayLanguageProvider, { preferredLanguages: ["ja"], children:
       createElement(AgentDesktop, { daemon: bootstrap.localDaemon, paired: false, baseUrl: "https://daemon.example", pairingError: problem }),
@@ -273,6 +353,7 @@ test("the pairing form flags another service's address using the native response
     const { problem } = connectionState();
     expect(problem).toEqual({ code: "desktop_not_agent_daemon", field: "baseUrl" });
     expect(fetcher).not.toHaveBeenCalled();
+    setOnboardingConnectionTab("remote");
     await withNativeDesktop(bootstrap, { paired: false, baseUrl, pairingError: problem }, async browser => {
       const address = browser.document.querySelector('input[type="url"]')!;
       const description = browser.document.getElementById(address.getAttribute("aria-describedby")!)!;
@@ -329,7 +410,7 @@ test("a connection that responds as another service shows the wrong-address expl
   }
 });
 
-test("a local launch failure renders system detail and a working retry in the app", async () => {
+test("local setup saves the default mode on submit and retries launch failures", async () => {
   const problem = { code: "shell_local_daemon_start_failed", message: "OS launch failed", output: "Permission denied" };
   const baseUrl = "http://127.0.0.1:8765";
   const failures: Record<string, unknown> = {
@@ -345,18 +426,23 @@ test("a local launch failure renders system detail and a working retry in the ap
         expect(button).toBeDefined();
         await act(async () => button!.click());
       };
-      await click("ローカルの Agent Daemon を確認");
+      expect(calls.map(call => call.command)).toEqual(["set_desktop_tools_enabled"]);
+      expect(browser.document.querySelector('button[aria-pressed="true"]')?.textContent).toContain("バックグラウンドサービス");
+      await click("ローカルの Agent Daemon を起動してペアリング");
+      expect(calls.slice(1)).toEqual([
+        { command: "set_local_daemon_mode", args: { mode: "background", connectionGeneration: "0" } },
+        { command: "ensure_local_daemon", args: { initialize: true, retry: null, connectionGeneration: "0" } },
+      ]);
       expect(browser.document.body.textContent).toContain("ローカルの Agent Daemon を起動できませんでした");
       expect(browser.document.querySelector("details blockquote")?.textContent).toBe(problem.output);
       expect(browser.document.body.textContent).not.toContain(problem.message);
       delete failures.ensure_local_daemon;
-      await click("再試行");
+      await click("ローカルの Agent Daemon を起動してペアリング");
       expect(calls.filter(call => call.command === "ensure_local_daemon")).toEqual([
         { command: "ensure_local_daemon", args: { initialize: true, retry: null, connectionGeneration: "0" } },
         { command: "ensure_local_daemon", args: { initialize: true, retry: true, connectionGeneration: "0" } },
       ]);
       expect(browser.document.querySelector("details blockquote")).toBeNull();
-      await click("ローカルの Agent Daemon とペアリング");
       expect(browser.document.body.textContent).toContain("Agent Daemon を更新");
       expect(browser.document.body.textContent).toContain("プロトコル 5");
     });

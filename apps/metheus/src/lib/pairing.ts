@@ -73,16 +73,23 @@ export function isCurrentConnection(scope: ConnectionScope): boolean {
     state.connectionGeneration === scope.connectionGeneration;
 }
 
-export function subscribePairingRequests(receive: (request: PendingPairingInfo) => void, onError: (error: unknown) => void): () => void {
+export function subscribePairingRequests(
+  receive: (request: PendingPairingInfo) => void,
+  onError: (error: unknown) => void,
+  onChecked?: () => void,
+): () => void {
   let active = true;
   let latest = 0;
   let seen: string | undefined;
   const refresh = () => {
     const sequence = ++latest;
     void resultOf(commands.pendingPairingRequest()).then(request => {
-      if (!active || sequence !== latest || !request || request.id === seen) return;
-      seen = request.id;
-      receive(request);
+      if (!active || sequence !== latest) return;
+      if (request && request.id !== seen) {
+        seen = request.id;
+        receive(request);
+      }
+      onChecked?.();
     }, error => { if (active && sequence === latest) onError(error); });
   };
   const stop = subscribeNativeEvent(events.pairingRequestAvailable, refresh, onError, refresh);
@@ -126,7 +133,7 @@ async function pair(
     const problem: DisplayProblem = mismatch ? { code: "desktop_pairing_protocol_mismatch" }
       : nativeProblem?.code === "shell_daemon_response_invalid" && nativeProblem.field === "baseUrl"
         ? { code: "desktop_not_agent_daemon", field: "baseUrl" } : problemFromError(error);
-    if (onProblem && !problem.code.startsWith("shell_")) onProblem(problem);
+    if (onProblem && (!problem.code.startsWith("shell_") || problem.field !== undefined)) onProblem(problem);
     else result.problem = problem;
     publish(result);
   } finally {
@@ -138,13 +145,15 @@ export async function pairService(
   { serviceUrl, code, localInstanceId }: PairingRequest,
   onProblem?: (problem: DisplayProblem) => void,
   expectedGeneration = connectionState().connectionGeneration,
+  httpsOnly = false,
 ): Promise<void> {
   if (connectionState().connectionGeneration !== expectedGeneration) return;
   await pair(serviceUrl, async ({ connectionGeneration }) => {
     const address = URL.parse(serviceUrl.trim());
-    if (!address || !/^https?:$/.test(address.protocol) || address.username || address.password || address.pathname !== "/"
-      || address.href !== `${address.origin}/`) {
-      throw new ProblemError({ code: "shell_daemon_address_invalid", field: "baseUrl" });
+    const protocol = address?.protocol;
+    if (!address || (protocol !== "https:" && (httpsOnly || protocol !== "http:"))
+      || address.username || address.password || address.pathname !== "/" || address.href !== `${address.origin}/`) {
+      throw new ProblemError({ code: httpsOnly ? "desktop_remote_daemon_address_invalid" : "shell_daemon_address_invalid", field: "baseUrl" });
     }
     const pairingCode = code.trim();
     if (!pairingCode || new TextEncoder().encode(pairingCode).length > 256 || /\p{Cc}/u.test(pairingCode)) {
@@ -154,6 +163,10 @@ export async function pairService(
       ? commands.pairLocalConnection(address.origin, pairingCode, localInstanceId ?? null, connectionGeneration)
       : commands.pairRemoteConnection(address.origin, pairingCode, connectionGeneration));
   }, onProblem);
+}
+
+export function pairRemoteService(request: PairingRequest, connectionGeneration: BootstrapState["connectionGeneration"]) {
+  return pairService(request, undefined, connectionGeneration, true);
 }
 
 export async function resolvePairingLink(request: PendingPairingInfo, decision: PairingDecision): Promise<void> {

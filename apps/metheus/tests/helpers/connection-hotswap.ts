@@ -33,7 +33,16 @@ self.onmessage = async ({ data: mode }) => {
   const streams = new Map<string, () => void>();
   const decisions: unknown[] = [];
   const candidate = "https://candidate.example";
+  const pairingReady = Promise.withResolvers<null>();
+  const localReady = Promise.withResolvers<{ attached: true; managed: true }>();
+  const localCodeReady = Promise.withResolvers<void>();
+  const localCalls: { command: string; args: unknown }[] = [];
+  const liveLink = mode === "onboarding-live-link";
   let pending: PendingPairingInfo | undefined;
+  if (liveLink || mode === "onboarding-link" || mode === "onboarding-local") current = { ...current, paired: false, baseUrl: null };
+  if (mode === "onboarding-link") {
+    pending = { id: "startup-link", serviceUrl: candidate, connectionGeneration: "0", requiresConfirmation: false };
+  }
   mockWindows("main");
   mockIPC((command, payload) => {
     const args = payload as Record<string, unknown>;
@@ -45,10 +54,34 @@ self.onmessage = async ({ data: mode }) => {
         if (args.id !== pending?.id) throw new Error("Stale pending id");
         pending = undefined;
         if (args.decision === "cancel") return null;
+        if ((mode === "onboarding-link" || liveLink) && args.decision === "pair") return pairingReady.promise;
         if (args.decision !== "confirm_switch") throw new Error("Expected explicit confirmation");
         current = { ...current, baseUrl: candidate, connectionGeneration: "1" };
         return current;
       }
+      case "set_local_daemon_mode": {
+        localCalls.push({ command, args });
+        if (liveLink) return null;
+        if (mode !== "onboarding-local" || args.mode !== "app-bound") throw new Error("Unexpected mode write");
+        current = { ...current, localDaemon: { ...current.localDaemon, mode: "app-bound" } };
+        if (localCalls.length === 1) throw { code: "shell_local_login_autostart_failed", message: "Native autostart diagnostic" };
+        return null;
+      }
+      case "ensure_local_daemon":
+        if (args.connectionGeneration === "0") localCalls.push({ command, args });
+        if (liveLink) return { attached: false, managed: true };
+        if (mode !== "onboarding-local") throw new Error("Unexpected daemon check");
+        return localReady.promise;
+      case "local_daemon_pairing_code": {
+        localCalls.push({ command, args });
+        const code = { serviceUrl: current.localDaemon.baseUrl, code: "local-fixture", localInstanceId: "local-instance" };
+        return liveLink ? localCodeReady.promise.then(() => code) : code;
+      }
+      case "pair_local_connection":
+        localCalls.push({ command, args });
+        current = { ...current, paired: true, baseUrl: current.localDaemon.baseUrl, connectionGeneration: "1",
+          localDaemon: { ...current.localDaemon, paired: true, managed: true } };
+        return current;
       case "set_desktop_tools_enabled":
       case "register_daemon_request": return null;
       case "probe_daemon_protocol": return mode === "notification" ? protocolReady.promise : current.connectionGeneration;
@@ -84,6 +117,52 @@ self.onmessage = async ({ data: mode }) => {
       await act(async () => Bun.sleep(10));
     }
     return root.querySelector("nav")?.textContent;
+  }
+  const start = () => [...root.querySelectorAll("button")].find(button => button.textContent?.trim() === "Start and pair local daemon");
+  if (liveLink) {
+    await act(async () => start()?.click());
+    await act(async () => {
+      pending = { id: "live-link", serviceUrl: candidate, connectionGeneration: "0", requiresConfirmation: false };
+      await emit("pairing-request-available");
+    });
+    await act(async () => pairingReady.reject({ code: "pairing_code_rejected", field: "code", message: "Native diagnostic" }));
+    await act(async () => localCodeReady.resolve());
+    postMessage({ localCommands: localCalls.map(call => call.command), decisions,
+      error: root.querySelector('#pairing-code-error')?.textContent,
+    });
+    return;
+  }
+  if (mode === "onboarding-local") {
+    const appBound = [...root.querySelectorAll("button")].find(button => button.textContent?.startsWith("Run with app"));
+    const warning = appBound?.textContent;
+    await act(async () => appBound?.click());
+    const beforeSubmit = localCalls.slice();
+    await act(async () => start()?.click());
+    const modeError = root.querySelector('[role="alert"]')?.textContent;
+    const selected = appBound?.getAttribute("aria-pressed");
+    const beforeRetry = localCalls.slice();
+    await act(async () => start()?.click());
+    const progress = root.querySelector('[role="status"]:not([aria-hidden="true"])')?.textContent?.trim();
+    await act(async () => localReady.resolve({ attached: true, managed: true }));
+    const workspace = await waitForWorkspace("1");
+    postMessage({ warning, beforeSubmit, modeError, selected, beforeRetry, progress, workspace, localCalls,
+      sameWindow: browser.document.getElementById("root") === root,
+      stepOneVisible: Boolean(root.querySelector('[role="tab"]')),
+    });
+    return;
+  }
+  if (mode === "onboarding-link") {
+    const progress = root.querySelector('[role="status"]')?.textContent?.trim();
+    const pairingControlsVisible = Boolean(root.querySelector('[role="tab"]'));
+    await act(async () => pairingReady.reject({
+      code: "shell_daemon_certificate_untrusted", message: "Native TLS diagnostic",
+    }));
+    postMessage({ progress, pairingControlsVisible, decisions, localCalls,
+      selected: root.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim(),
+      error: root.querySelector('[role="alert"]')?.textContent,
+      address: root.querySelector('input[type="url"]')?.getAttribute("value"),
+    });
+    return;
   }
   if (mode === "notification") {
     const workspaceBeforeClick = Boolean(root.querySelector("nav"));

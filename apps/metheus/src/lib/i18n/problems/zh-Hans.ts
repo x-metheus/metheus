@@ -230,6 +230,7 @@ export const zhHansProblems = problemMessages({
   storage_writer_unavailable: "Agent Daemon 无法确认这次更改。请重新加载以查看更改是否已保存。",
 
   // desktop-local (#182)
+  desktop_remote_daemon_address_invalid: "请输入 Agent Daemon 的 HTTPS 地址，不要包含路径或凭据。",
   desktop_not_agent_daemon: "此地址不是 Agent Daemon 的地址。请使用 Agent Daemon 提供的地址。",
   desktop_pairing_protocol_mismatch: "此 Agent Daemon 使用不同的协议版本。请更新 Metheus 或 Agent Daemon 后再配对。",
   desktop_connection_changed: "Agent Daemon 连接已更改。请重新打开此界面后重试。",
