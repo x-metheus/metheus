@@ -567,6 +567,10 @@ export function useConversationSession(
         } catch (error) {
           if (signal.aborted) return;
           if (error instanceof ProtocolMismatch || (error instanceof DaemonError && error.status === 401)) return;
+          if (error instanceof DaemonError && error.code === "desktop_connection_changed") {
+            setConnection("offline");
+            return;
+          }
           if (error instanceof DaemonError && error.code === "bot_not_found") {
             onMissing(botId, error.problem);
             return;

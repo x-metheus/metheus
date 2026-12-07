@@ -621,7 +621,7 @@ fn main() {
         connection.local_instance_id.map(|id| (id, connection.base_url.clone()))
     });
     let mut policy = context.config().app.security.csp.clone().expect("CSP configured").to_string();
-    // The paired origin is still used by the legacy SSE and attachment transports.
+    // The paired origin is still used by the legacy attachment transport.
     if let Some(origin) = &origin {
         policy = policy.replace("connect-src 'self' ipc: http://ipc.localhost", &format!("connect-src 'self' ipc: http://ipc.localhost {origin}"));
         policy = policy.replace("img-src 'self' data: blob:", &format!("img-src 'self' data: blob: {origin}"));
@@ -655,6 +655,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             connection_ipc::bootstrap,
             daemon_proxy::daemon_json_request,
+            daemon_proxy::sse::stream_daemon_events,
+            daemon_proxy::sse::acknowledge_daemon_stream,
             daemon_proxy::probe_daemon_protocol,
             daemon_proxy::register_daemon_request,
             daemon_proxy::cancel_daemon_request,

@@ -1,5 +1,5 @@
 import { connectionChanged, daemonBootstrap, withDaemonCancellation } from "./daemonIpc.ts";
-import { commands } from "./generated/bindings.ts";
+import { commands, type ConnectionScope } from "./generated/bindings.ts";
 import { problemFromError } from "./problems.ts";
 import { DaemonError } from "./serviceFetch.ts";
 import { getShell } from "./shell.ts";
@@ -51,21 +51,25 @@ export function isProtocolVersion(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-export async function probeDaemonProtocol(baseUrl: string, { signal, trackMismatch = true }: { signal?: AbortSignal | undefined; trackMismatch?: boolean } = {}): Promise<true> {
+export async function probeDaemonProtocol(baseUrl: string, {
+  signal, trackMismatch = true, pairedScope,
+}: { signal?: AbortSignal | undefined; trackMismatch?: boolean; pairedScope?: ConnectionScope } = {}): Promise<true> {
   signal?.throwIfAborted();
-  const { connectionGeneration, protocol } = await daemonBootstrap();
-  const scope = { expectedOrigin: baseUrl, connectionGeneration };
-  const checkGeneration = async () => {
-    const current = await daemonBootstrap();
+  const snapshot = await daemonBootstrap();
+  const { protocol } = snapshot;
+  const scope = pairedScope ?? { expectedOrigin: baseUrl, connectionGeneration: snapshot.connectionGeneration };
+  const checkGeneration = (current: typeof snapshot) => {
     signal?.throwIfAborted();
-    if (current.connectionGeneration !== connectionGeneration) throw connectionChanged();
+    if (current.connectionGeneration !== scope.connectionGeneration ||
+      (pairedScope && (!current.paired || current.baseUrl !== scope.expectedOrigin))) throw connectionChanged();
   };
+  checkGeneration(snapshot);
   try {
     const generation = await withDaemonCancellation(scope, signal, cancellationId => commands.probeDaemonProtocol(scope, cancellationId));
-    if (generation !== connectionGeneration) throw connectionChanged();
+    if (generation !== scope.connectionGeneration) throw connectionChanged();
   } catch (cause) {
     signal?.throwIfAborted();
-    await checkGeneration();
+    checkGeneration(await daemonBootstrap());
     const mismatch = nativeProtocolMismatch(cause, baseUrl, trackMismatch, protocol.version);
     if (mismatch) throw mismatch;
     const problem = problemFromError(cause);
@@ -74,6 +78,6 @@ export async function probeDaemonProtocol(baseUrl: string, { signal, trackMismat
     }
     throw new DaemonError(undefined, problem, { cause });
   }
-  await checkGeneration();
+  checkGeneration(await daemonBootstrap());
   return true;
 }

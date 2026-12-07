@@ -1,15 +1,16 @@
+import { Channel } from "@tauri-apps/api/core";
 import { maxMessageBytes, prepareAttachment, type AgentAttachment, type DraftAttachment } from "./agentAttachments.ts";
 import type { CredentialRequest, CredentialResolution } from "./credentialRequests.ts";
-import { connectionChanged, daemonBootstrap, withDaemonCancellation } from "./daemonIpc.ts";
+import { connectionChanged, daemonBootstrap, resultOf, withDaemonCancellation, withDaemonRequest } from "./daemonIpc.ts";
 import {
   isProtocolVersion, nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, protocolMismatchCode,
   reportProtocolMismatch,
 } from "./daemonProtocol.ts";
-import { commands, type ConnectionScope } from "./generated/bindings.ts";
+import { commands, type ConnectionScope, type JsonResponse, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
 import type { ProblemBody } from "./generated/problems.ts";
 import { decodeProblem, problemFromError, ProblemError } from "./problems.ts";
 import { deviceRevoked } from "./pairing.ts";
-import { DaemonError, invalidDaemonResponse, readDaemonBody, readDaemonJson, serviceFetch } from "./serviceFetch.ts";
+import { DaemonError, invalidDaemonResponse, readDaemonJson, serviceFetch } from "./serviceFetch.ts";
 import { getShell } from "./shell.ts";
 
 export interface AgentBot { id: string; name: string; duties: string | null; allowAutonomousTaskCreation: boolean }
@@ -267,11 +268,10 @@ export function isRetryableMessageSendError(error: unknown): boolean {
 
 const messageSendRetryDelays = [250, 500];
 
-// SSE and attachment previews still use the legacy WebView transport.
-async function legacyRequest(path: string, options: RequestInit = {}, daemon?: string): Promise<Response> {
+// Attachment previews still use the legacy WebView transport.
+async function legacyRequest(path: string, options: RequestInit = {}): Promise<Response> {
   const { service, protocol } = getShell();
   const baseUrl = service.baseUrl();
-  if (daemon !== undefined && baseUrl !== daemon) throw new DaemonError(undefined, { code: "desktop_connection_changed" });
   const mismatch = protocolMismatch(baseUrl);
   if (mismatch) throw mismatch;
   const token = service.deviceToken();
@@ -283,7 +283,7 @@ async function legacyRequest(path: string, options: RequestInit = {}, daemon?: s
   if (options.body) headers.set("Content-Type", "application/json");
   const response = await serviceFetch(`${baseUrl}${path}`, { ...options, headers, redirect: "error", cache: "no-store" });
   if (response.ok) return response;
-  if (response.status === 401 && (daemon === undefined || (service.baseUrl() === baseUrl && service.deviceToken() === token))) {
+  if (response.status === 401) {
     deviceRevoked();
   }
   const json = await readDaemonJson<unknown>(response, options.signal);
@@ -328,6 +328,10 @@ async function request(path: string, options: JsonRequestOptions = {}, daemon?: 
     if (cause instanceof DaemonError) throw cause;
     throw new DaemonError(undefined, problemFromError(cause), { cause });
   });
+  return checkedResponse(scope, response, signal);
+}
+
+async function checkedResponse(scope: ConnectionScope, response: JsonResponse, signal?: AbortSignal) {
   if (response.connectionGeneration !== scope.connectionGeneration) throw connectionChanged();
   const { protocol } = await checkActiveScope(scope);
   signal?.throwIfAborted();
@@ -531,14 +535,22 @@ export async function followConversation(
   connected: () => void,
   received: (frame: ConversationFrame) => void,
 ): Promise<void> {
-  const baseUrl = getShell().service.baseUrl();
-  const response = await legacyRequest(`${botPath(botId)}/events`, {
-    headers: { "Last-Event-ID": cursor }, signal,
-  }, baseUrl);
-  await readConversationEvents(response, signal, {
-    durable: { cursor, receive: received },
-    connected,
-    liveReply: received,
+  const scope = await pairedScope();
+  await followDaemonEvents(scope, { path: `${botPath(botId)}/events`, lastEventId: cursor }, signal, payload => {
+    if (payload.kind === "connected") {
+      connected();
+      return;
+    }
+    const { id, event, data } = payload;
+    if (id) {
+      if (!/^\d+$/.test(id) || BigInt(id) <= BigInt(cursor)) return;
+      received({ id, event, data: readEventData(data) });
+      cursor = id;
+    } else if (event === "fragment" || event === "fragment_snapshot") {
+      received({ event, data: readEventData<ReplyFragment>(data) });
+    } else if (event === "error") {
+      received({ event, data: readStreamError(data) });
+    }
   });
 }
 
@@ -547,82 +559,66 @@ export async function followConversationSync(
   signal: AbortSignal,
   received: (frame: ConversationSyncFrame) => void,
 ): Promise<void> {
-  await probeDaemonProtocol(baseUrl, { signal });
-  const response = await legacyRequest("/conversations/events", { signal }, baseUrl);
-  await readConversationEvents(response, signal, {
-    caughtUp: () => received({ event: "caught_up" }),
-    credentialRequest: data => received({ event: "credential_request", data }),
-    notification: data => received({ event: "device_notification", data }),
+  const scope = await pairedScope(baseUrl);
+  await probeDaemonProtocol(baseUrl, { signal, pairedScope: scope });
+  await followDaemonEvents(scope, { path: "/conversations/events", lastEventId: null }, signal, payload => {
+    if (payload.kind !== "event" || payload.id) return;
+    const { event, data } = payload;
+    if (event === "caught_up") received({ event });
+    else if (event === "device_notification") received({ event, data: readEventData<DeviceNotification>(data) });
+    else if (event === "credential_request") received({ event, data: readEventData<CredentialRequest>(data) });
+    else if (event === "error") readStreamError(data);
   });
 }
 
-async function readConversationEvents(
-  response: Response,
+function readEventData<T>(data: string): T {
+  try { return JSON.parse(data); }
+  catch (cause) { throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" }, { cause }); }
+}
+
+function readStreamError(data: string): unknown {
+  const payload = readEventData<unknown>(data);
+  const problem = decodeProblem(payload);
+  if (problem?.code === "storage_failed") throw new DaemonError(500, problem);
+  return payload;
+}
+
+async function followDaemonEvents(
+  scope: ConnectionScope,
+  request: StreamRequest,
   signal: AbortSignal,
-  { durable, connected, liveReply, caughtUp, notification, credentialRequest }: {
-    durable?: { cursor: string; receive: (frame: DurableConversationFrame) => void };
-    connected?: () => void;
-    liveReply?: (frame: ReplyFragmentFrame | TransientTurnErrorFrame) => void;
-    caughtUp?: () => void;
-    notification?: (data: DeviceNotification) => void;
-    credentialRequest?: (data: CredentialRequest) => void;
-  },
+  received: (payload: StreamFrame["payload"]) => void,
 ): Promise<void> {
-  if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
-    throw invalidDaemonResponse(response);
-  }
-  connected?.();
-  const reader = response.body.getReader();
-  const readFrame = (data: string) => {
-    try { return JSON.parse(data); }
-    catch (cause) { throw invalidDaemonResponse(response, cause); }
-  };
-  const decoder = new TextDecoder();
-  let cursor = durable?.cursor ?? "0";
-  let pending = "";
+  const mismatch = protocolMismatch(scope.expectedOrigin);
+  if (mismatch) throw mismatch;
+  const stop = new AbortController();
+  const streamSignal = AbortSignal.any([signal, stop.signal]);
+  let channel: Channel<StreamFrame> | undefined;
+  let response: JsonResponse;
   try {
-    while (true) {
-      const chunk = await readDaemonBody(() => reader.read(), signal);
-      if (chunk.done) return;
-      pending += decoder.decode(chunk.value, { stream: true });
-      // Axum terminates each field and frame with LF, including keepalive comments.
-      for (let boundary = pending.indexOf("\n\n"); boundary >= 0; boundary = pending.indexOf("\n\n")) {
-        const frame = pending.slice(0, boundary);
-        pending = pending.slice(boundary + 2);
-        if (frame.startsWith(":")) continue;
-        const fields = frame.split("\n");
-        const id = fields.find(line => line.startsWith("id: "))?.slice(4);
-        const event = fields.find(line => line.startsWith("event: "))?.slice(7);
-        if (event === "caught_up" && !id) {
-          caughtUp?.();
-          continue;
-        }
-        const data = fields.filter(line => line.startsWith("data: ")).map(line => line.slice(6)).join("\n");
-        if (event === "device_notification" && !id) {
-          notification?.(readFrame(data));
-          continue;
-        }
-        if (event === "credential_request" && !id) {
-          credentialRequest?.(readFrame(data));
-          continue;
-        }
-        if (event === "error" && !id) {
-          const payload: unknown = readFrame(data);
-          const problem = decodeProblem(payload);
-          if (problem?.code === "storage_failed") throw new DaemonError(500, problem);
-          liveReply?.({ event, data: payload });
-          continue;
-        }
-        if ((event === "fragment" || event === "fragment_snapshot") && !id) {
-          liveReply?.({ event, data: readFrame(data) });
-          continue;
-        }
-        if (!durable || !id || !event || !/^\d+$/.test(id) || BigInt(id) <= BigInt(cursor)) continue;
-        durable.receive({ id, event, data: readFrame(data) });
-        cursor = id;
+    response = await withDaemonRequest(scope, streamSignal, handle => {
+      const frames = channel = new Channel<StreamFrame>();
+      async function receive(frame: StreamFrame) {
+        if (frame.connectionGeneration !== scope.connectionGeneration) throw connectionChanged();
+        await checkActiveScope(scope);
+        streamSignal.throwIfAborted();
+        received(frame.payload);
+        streamSignal.throwIfAborted();
+        await resultOf(commands.acknowledgeDaemonStream(handle, frame.sequence));
       }
-    }
+      frames.onmessage = frame => {
+        if (!streamSignal.aborted) void receive(frame).catch(cause => stop.abort(cause));
+      };
+      return commands.streamDaemonEvents(handle, request, frames);
+    });
+  } catch (cause) {
+    signal.throwIfAborted();
+    if (cause instanceof DaemonError) throw cause;
+    const problem = problemFromError(cause);
+    if (problem.code === "shell_connection_changed") throw connectionChanged();
+    throw new DaemonError(undefined, problem, { cause });
   } finally {
-    void reader.cancel().catch(() => undefined);
+    if (channel) channel.onmessage = () => {};
   }
+  await checkedResponse(scope, response, signal);
 }

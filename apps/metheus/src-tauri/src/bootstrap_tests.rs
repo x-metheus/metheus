@@ -7,7 +7,7 @@ use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets, INV
 use tauri::webview::InvokeRequest;
 use tauri::WebviewWindowBuilder;
 
-use crate::{connection_ipc, decode_connection};
+use crate::{connection_ipc, daemon_proxy::Proxy, decode_connection};
 
 #[test]
 fn bootstrap_returns_only_public_connection_metadata() {
@@ -51,6 +51,24 @@ fn bootstrap_rejects_other_webviews_with_a_coded_error() {
     );
     let error = invoke_bootstrap(state, "secondary").expect_err("secondary WebView access");
     assert_eq!(error["code"], "shell_command_failed");
+}
+
+#[test]
+fn bootstrap_rejects_a_retired_connection_before_a_queued_frame_can_be_consumed() {
+    let state = connection_ipc::BootstrapState::initial(
+        None,
+        connection_ipc::LocalDaemonInfo {
+            base_url: "http://127.0.0.1:8765".into(),
+            autostart: false,
+            paired: false,
+        },
+        None,
+        None,
+    );
+    let proxy = Proxy::new(None, None);
+    proxy.retire();
+    let error = invoke_bootstrap_with_proxy(state, "main", proxy).expect_err("retired connection");
+    assert_eq!(error["code"], "shell_connection_changed");
 }
 
 #[test]
@@ -147,8 +165,17 @@ fn tauri_bindings_match_the_checked_in_typescript() {
 }
 
 fn invoke_bootstrap(state: connection_ipc::BootstrapState, label: &str) -> Result<Value, Value> {
+    invoke_bootstrap_with_proxy(state, label, Proxy::new(None, None))
+}
+
+fn invoke_bootstrap_with_proxy(
+    state: connection_ipc::BootstrapState,
+    label: &str,
+    proxy: Proxy,
+) -> Result<Value, Value> {
     let app = mock_builder()
         .manage(state)
+        .manage(proxy)
         .invoke_handler(tauri::generate_handler![connection_ipc::bootstrap])
         .build(mock_context(noop_assets()))
         .expect("build mock App");
