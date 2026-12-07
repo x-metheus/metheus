@@ -552,7 +552,8 @@ mod tests {
                         tool: "write".into(),
                         operation: "draft.txt".into(),
                         status: Status::Pending,
-                        reason: "Ask before writing".into(),
+                        reason: crate::approvals::Reason::Legacy("Ask before writing".to_owned()),
+                        resolution: None,
                         credential_detail: None,
                     },
                 )?;

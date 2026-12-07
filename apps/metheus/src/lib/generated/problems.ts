@@ -176,7 +176,15 @@ export type Problem =
 /**  An option was selected more than once for the same answer. */
 { code: "question_option_duplicate" } |
 /**  The selected option was not offered for this Bot Question. */
-{ code: "question_option_unavailable" };
+{ code: "question_option_unavailable" } | { code: "tool_invalid_arguments" } | { code: "tool_timed_out" } | { code: "tool_cancelled" } | { code: "tool_not_found" } | { code: "tool_permission_denied" } | { code: "tool_rate_limited" } | { code: "tool_provider_failed" } | { code: "tool_network_failed" } | { code: "tool_failed" } | { code: "tool_command_failed"; params: {
+	exit_code: number,
+} } | { code: "tool_credential_capture_interrupted" } | { code: "tool_desktop_outcome_unknown" } | { code: "tool_interrupted_by_restart" } | { code: "tool_mcp_failed" } | { code: "tool_mcp_connection_unavailable" } | { code: "tool_mcp_connection_changed" } | { code: "tool_mcp_selection_required" } | { code: "tool_mcp_blocked" } | { code: "tool_mcp_retry_required" } | { code: "tool_mcp_outcome_unknown" } | { code: "tool_subagent_failed" } | { code: "tool_subagent_credential_required" } | { code: "tool_vault_credential_missing" } | { code: "tool_vault_approval_required" } | { code: "tool_approval_denied" } | { code: "tool_read_only" } | { code: "tool_ephemeral_credential_unavailable" } | { code: "tool_retry_desktop_required" } | { code: "tool_retry_unavailable" } | { code: "approval_run_all" } | { code: "approval_rules_conflict" } | { code: "approval_rules_uncertain" } | { code: "approval_always_ask" } | { code: "approval_allow_without_asking" } | { code: "approval_request_authorized" } | { code: "approval_request_out_of_scope" } | { code: "approval_request_unverified" } | { code: "approval_read_without_matching_rule" } | { code: "approval_operation_without_matching_rule" } | { code: "approval_review_unavailable" } | { code: "approval_mcp_permission_required"; params: {
+	connection: string,
+} } | { code: "approval_mcp_registration_required"; params: {
+	name: string,
+} } | { code: "approval_credential_required" } | { code: "approval_card_credential_required" } | { code: "approval_plaintext_credential_access" } | { code: "approval_precheck_rules" } | { code: "approval_settings_changed" } | { code: "approval_scope_changed" } | { code: "approval_interrupted_by_restart" } | { code: "approval_operation_ended" } | { code: "approval_approved_in_chat" } | { code: "approval_denied_in_chat" } | { code: "approval_stale" } | { code: "precheck_definition_invalid" } | { code: "precheck_workspace_unavailable" } | { code: "precheck_read_denied" } | { code: "precheck_read_failed" } | { code: "precheck_input_unreadable" } | { code: "precheck_input_too_large"; params: {
+	limit_kib: number,
+} } | { code: "precheck_observation_failed" } | { code: "precheck_timed_out" } | { code: "precheck_interrupted_by_restart" };
 
 /**  The wire body for a coded problem returned by the Agent Daemon or the desktop shell. */
 export type ProblemBody = {

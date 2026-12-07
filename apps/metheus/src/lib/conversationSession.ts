@@ -674,7 +674,7 @@ export function useConversationSession(
     try {
       await activeTransport.retryTool(botId, tool.id);
     } catch (error) {
-      feed.failure = error instanceof DaemonError ? error.problem ?? error.message : "Could not confirm retry. Check Conversation activity.";
+      feed.failure = (error instanceof DaemonError ? error.problem : undefined) ?? { fallback: "retryToolFailed" };
       notify();
     }
   }, [activeTransport, botId, connection, feed, notify]);
@@ -687,7 +687,7 @@ export function useConversationSession(
       await activeTransport.respondApproval(botId, id, decision);
       return true;
     } catch (error) {
-      feed.failure = error instanceof DaemonError ? error.problem ?? error.message : "Could not confirm the decision. Check Conversation activity.";
+      feed.failure = (error instanceof DaemonError ? error.problem : undefined) ?? { fallback: "respondApprovalFailed" };
       notify();
       return false;
     }

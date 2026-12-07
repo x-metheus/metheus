@@ -1,5 +1,6 @@
 //! Shell registration and the per-call credential delivery path.
 
+use metheus_protocol::Problem;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,6 +18,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::CredentialFiles;
+use crate::activity_problems::problem;
 use crate::agent::host_approval::resolve;
 use crate::approvals::{self, CredentialDetail};
 use crate::credential_attachments::{Attachment, references};
@@ -263,7 +265,8 @@ impl CredentialShell {
             tool: Shell::NAME.into(),
             operation,
             status: approvals::Status::Pending,
-            reason: "This command can read the attached plaintext. It can copy the secret or return it to the Bot beyond the file's lifetime.".into(),
+            reason: problem(Problem::ApprovalPlaintextCredentialAccess, "This command can read the attached plaintext. It can copy the secret or return it to the Bot beyond the file's lifetime.").into(),
+            resolution: None,
             credential_detail: Some(CredentialDetail {
                 credential_labels,
                 field_names,

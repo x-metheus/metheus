@@ -127,10 +127,10 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
         let item = events.expect("item").await;
         let tool = &item["tool"];
         if tool["id"] == wait_id {
-            assert_eq!(
-                *tool,
-                json!({"id": wait_id, "name": "wait", "status": "interrupted"})
-            );
+            assert_eq!(tool["name"], "wait");
+            assert_eq!(tool["status"], "interrupted");
+            assert_eq!(tool["problem"]["code"], "tool_interrupted_by_restart");
+            assert!(tool["problem"].get("output").is_none());
             break;
         }
     }

@@ -120,6 +120,8 @@ export interface ToolProgress {
   status: "running" | "completed" | "failed" | "cancelled" | "interrupted";
   device?: string;
   reason?: string;
+  problem?: ProblemBody;
+  kind?: "precheck";
   retry?: { desktop: boolean; outcomeUnknown: boolean };
   retryOf?: string;
   subagent?: true;
@@ -187,7 +189,8 @@ export interface BotApproval {
   tool: string;
   operation: string;
   status: "pending" | "allowed" | "denied" | "stale";
-  reason: string;
+  reason: ProblemBody | string;
+  resolution?: ProblemBody;
   credentialDetail?: CredentialApprovalDetail;
 }
 export type Provider = "openai" | "anthropic";

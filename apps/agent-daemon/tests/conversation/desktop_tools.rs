@@ -356,7 +356,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
             .send()
     };
     let offline = settings_json(confirm(&other).await.unwrap(), StatusCode::CONFLICT).await;
-    assert_eq!(offline["code"], "retry_desktop_required");
+    assert_eq!(offline["code"], "tool_retry_desktop_required");
     assert_eq!(
         confirm(&token).await.unwrap().status(),
         StatusCode::CONFLICT
@@ -542,7 +542,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
         StatusCode::UNAUTHORIZED
     );
     let revoked = settings_json(confirm_revoked(&other).await.unwrap(), StatusCode::CONFLICT).await;
-    assert_eq!(revoked["code"], "retry_desktop_required");
+    assert_eq!(revoked["code"], "tool_retry_desktop_required");
     assert_eq!(
         std::fs::read_to_string(mac_files.join("sample.txt")).unwrap(),
         "must stay on desktop"

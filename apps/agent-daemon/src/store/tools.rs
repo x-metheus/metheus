@@ -1,6 +1,7 @@
 //! Conversation tool progress and one-use retry confirmations.
 
 use anyhow::Result;
+use metheus_protocol::{Problem, ProblemBody};
 use rig_basics::subagents::SpawnSubagent;
 use rig_core::message::ToolFunction;
 use rig_ecs::model::Connection as RigConnection;
@@ -16,6 +17,7 @@ use super::{
     History, Reply, ReplyOrigin, RestoredConversation, Store, notifications, restore_conversation,
     settle_reply, timeline,
 };
+use crate::activity_problems::problem;
 use crate::agent::conversation::UserMessageSource;
 use crate::agent::execution_permissions::{ExecutionScope, PermissionMode};
 use crate::desktop_tools::{Desktops, Target, is_desktop_tool};
@@ -30,6 +32,10 @@ pub(crate) struct ToolProgress {
     pub(crate) device: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) problem: Option<ProblemBody>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) kind: Option<ActivityKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) retry: Option<ToolOffer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -38,6 +44,12 @@ pub(crate) struct ToolProgress {
     pub(crate) subagent: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) credential_recovery: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ActivityKind {
+    Precheck,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -137,7 +149,12 @@ impl SubagentFailure {
 
     fn apply(&self, event: &mut ToolProgress) {
         event.status = ToolStatus::Failed;
-        event.reason = Some(self.reason.clone());
+        let code = if self.credential_recovery {
+            Problem::ToolSubagentCredentialRequired
+        } else {
+            Problem::ToolSubagentFailed
+        };
+        event.problem = Some(ProblemBody::new(code, self.reason.clone().into()));
         event.credential_recovery = self.credential_recovery;
         event.retry = Some(ToolOffer {
             desktop: false,
@@ -183,34 +200,40 @@ pub(super) fn recover_interrupted(tx: &Transaction<'_>) -> Result<()> {
         let mut event: ToolProgress = serde_json::from_str(&data)?;
         event.status = ToolStatus::Interrupted;
         if let Some(input) = input {
-            let (reason, offer) = match serde_json::from_str::<RetryInput>(&input)? {
-                RetryInput::Tool(input) => (
-                    "The Agent Daemon restarted during this call.",
-                    input.offer(true),
-                ),
-                RetryInput::Subagent(input) => (
-                    "The Agent Daemon restarted during this Subagent retry.",
-                    ToolOffer {
-                        desktop: false,
-                        outcome_unknown: input
-                            .execution
-                            .is_none_or(|scope| scope.mode == PermissionMode::Normal),
-                    },
-                ),
-                RetryInput::Precheck(_) => (
-                    "The Agent Daemon restarted during this Precheck retry.",
+            event.retry = Some(match serde_json::from_str::<RetryInput>(&input)? {
+                RetryInput::Tool(input) => input.offer(true),
+                RetryInput::Subagent(input) => ToolOffer {
+                    desktop: false,
+                    outcome_unknown: input
+                        .execution
+                        .is_none_or(|scope| scope.mode == PermissionMode::Normal),
+                },
+                RetryInput::Precheck(_) => {
+                    event.problem = Some(precheck_interrupted());
                     ToolOffer {
                         desktop: false,
                         outcome_unknown: false,
-                    },
-                ),
-            };
-            event.reason = Some(reason.to_owned());
-            event.retry = Some(offer);
+                    }
+                }
+            });
         }
+        event.problem.get_or_insert_with(|| match event.kind {
+            Some(ActivityKind::Precheck) => precheck_interrupted(),
+            None => problem(
+                Problem::ToolInterruptedByRestart,
+                "The Agent Daemon restarted during this call.",
+            ),
+        });
         append_outcome(tx, bot, &event)?;
     }
     Ok(())
+}
+
+fn precheck_interrupted() -> ProblemBody {
+    problem(
+        Problem::PrecheckInterruptedByRestart,
+        "The Agent Daemon restarted during the Precheck.",
+    )
 }
 
 pub(super) fn append_running(
@@ -264,6 +287,8 @@ pub(super) fn offer_subagent(
         status: ToolStatus::Failed,
         device: None,
         reason: None,
+        problem: None,
+        kind: None,
         retry: None,
         retry_of: None,
         subagent: true,
@@ -280,23 +305,27 @@ pub(super) fn offer_precheck(
     bot: Uuid,
     run: Uuid,
     input: PrecheckInput,
-    reason: &str,
+    problem: ProblemBody,
 ) -> Result<()> {
     let mut event = running_attempt(tx, bot, run)?
         .map(|(_, event)| event)
         .unwrap_or_else(|| ToolProgress {
             id: run,
-            name: format!("Precheck for {}", input.task.name),
+            name: input.task.name.clone(),
             status: ToolStatus::Failed,
             device: None,
             reason: None,
+            problem: None,
+            kind: None,
             retry: None,
             retry_of: None,
             subagent: false,
             credential_recovery: false,
         });
     event.status = ToolStatus::Failed;
-    event.reason = Some(reason.to_owned());
+    event.kind = Some(ActivityKind::Precheck);
+    event.name.clone_from(&input.task.name);
+    event.problem = Some(problem);
     event.retry = Some(ToolOffer {
         desktop: false,
         outcome_unknown: false,
@@ -322,10 +351,12 @@ pub(super) fn rerun_precheck_attempt(
     if consumed != 0 {
         let event = ToolProgress {
             id: run,
-            name: format!("Precheck for {task_name}"),
+            name: task_name.to_owned(),
             status: ToolStatus::Running,
             device: None,
             reason: None,
+            problem: None,
+            kind: Some(ActivityKind::Precheck),
             retry: None,
             retry_of: Some(interrupted),
             subagent: false,
@@ -610,12 +641,18 @@ impl Store {
                     None
                 };
                 let offer: ToolProgress = serde_json::from_str(&offer)?;
+                let (name, kind) = match &input {
+                    RetryInput::Precheck(input) => (input.task.name.clone(), Some(ActivityKind::Precheck)),
+                    _ => (offer.name, offer.kind),
+                };
                 let event = ToolProgress {
                     id: Uuid::new_v4(),
-                    name: offer.name.clone(),
+                    name,
                     status: ToolStatus::Running,
                     device: offer.device.clone(),
                     reason: None,
+                    problem: None,
+                    kind,
                     retry: None,
                     retry_of: Some(call),
                     subagent: offer.subagent,
@@ -737,6 +774,8 @@ mod tests {
             status: ToolStatus::Running,
             device: None,
             reason: None,
+            problem: None,
+            kind: None,
             retry: None,
             retry_of: Some(Uuid::new_v4()),
             subagent: true,
@@ -819,6 +858,8 @@ mod tests {
             status: ToolStatus::Running,
             device: None,
             reason: None,
+            problem: None,
+            kind: None,
             retry: None,
             retry_of: None,
             subagent: false,

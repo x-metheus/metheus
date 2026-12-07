@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use bevy_tasks::AsyncComputeTaskPool;
+use metheus_protocol::Problem;
 use rig_harness::prelude::*;
 use rusqlite::params;
 use schemars::JsonSchema;
@@ -12,6 +13,7 @@ use uuid::Uuid;
 
 use super::tools::{Failure, INTERNAL, answer};
 use super::{Authentication, Registry, SaveInput, SettingsError};
+use crate::activity_problems::problem;
 use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageSource};
 use crate::approvals::{self, Event, Status};
 use crate::store::Role;
@@ -93,7 +95,9 @@ async fn confirm(
     }
     .validate()
     .map_err(|error| match error {
-        SettingsError::Invalid(message) => Failure(message),
+        SettingsError::Invalid(message) => {
+            Failure(message, metheus_protocol::Problem::ToolInvalidArguments)
+        }
         _ => INTERNAL,
     })?;
     let store = registry.store();
@@ -106,9 +110,14 @@ async fn confirm(
         tool: "adding a Custom MCP".into(),
         operation: configuration.endpoint.clone(),
         status: Status::Pending,
-        reason:
-            "Confirm this exact name and endpoint. Enter any required credentials in Connect Apps."
-                .into(),
+        reason: problem(
+            Problem::ApprovalMcpRegistrationRequired {
+                name: configuration.name.clone(),
+            },
+            "Confirm this exact name and endpoint. Enter any required credentials in Connect Apps.",
+        )
+        .into(),
+        resolution: None,
         credential_detail: None,
     };
     // Only a manual decision can authorize these exact, validated values.
@@ -128,6 +137,7 @@ async fn confirm(
     {
         return Err(Failure(
             "Custom MCP registration was denied or its confirmation expired.",
+            metheus_protocol::Problem::ToolPermissionDenied,
         ));
     }
     let app = registry

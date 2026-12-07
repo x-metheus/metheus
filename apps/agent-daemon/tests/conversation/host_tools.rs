@@ -205,11 +205,9 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
         let read = approval(&mut events).await;
         assert_eq!(read["status"], "allowed");
         assert_eq!(read["bot"], id);
-        assert!(
-            read["reason"]
-                .as_str()
-                .unwrap()
-                .contains("no matching rule")
+        assert_eq!(
+            read["reason"]["code"],
+            "approval_read_without_matching_rule"
         );
 
         if bot == &first {
@@ -276,12 +274,7 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
             assert_eq!(approval(&mut peer_events).await, resolved);
             assert_eq!(resolved["id"], pending["id"]);
             assert_eq!(resolved["status"], "allowed");
-            assert!(
-                resolved["reason"]
-                    .as_str()
-                    .unwrap()
-                    .contains("Approved in Chat")
-            );
+            assert_eq!(resolved["resolution"]["code"], "approval_approved_in_chat");
             let continued = provider.next().await;
             assert_eq!(
                 fs::read_to_string(work.join("verified.txt")).unwrap(),
@@ -334,12 +327,7 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
     assert_eq!(input["proposed_call"]["arguments"]["content"], "verified");
     let allowed = approval(&mut events).await;
     assert_eq!(allowed["status"], "allowed");
-    assert!(
-        allowed["reason"]
-            .as_str()
-            .unwrap()
-            .contains("Allow without asking")
-    );
+    assert_eq!(allowed["reason"]["code"], "approval_allow_without_asking");
     let mut next = provider.next().await;
     assert_eq!(
         fs::read_to_string(work.join("results.txt")).unwrap(),
@@ -350,22 +338,22 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
         (
             2,
             r#"{"always_ask":"match","allow_without_asking":"no_match"}"#,
-            "An Always ask rule",
+            "approval_always_ask",
         ),
         (
             3,
             r#"{"always_ask":"match","allow_without_asking":"match"}"#,
-            "Both kinds",
+            "approval_rules_conflict",
         ),
         (
             4,
             r#"{"always_ask":"uncertain","allow_without_asking":"no_match"}"#,
-            "uncertain",
+            "approval_rules_uncertain",
         ),
         (
             5,
             "the reviewer output was malformed",
-            "could not reach a decision",
+            "approval_review_unavailable",
         ),
     ] {
         if index == 2 {
@@ -391,10 +379,7 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
         }
         let pending = approval(&mut events).await;
         assert_eq!(pending["status"], "pending", "{pending}");
-        assert!(
-            pending["reason"].as_str().unwrap().contains(reason),
-            "{pending}"
-        );
+        assert_eq!(pending["reason"]["code"], reason, "{pending}");
         let call = pending["id"].as_str().unwrap();
         let deny = || {
             client
@@ -416,23 +401,13 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
             let stale = approval(&mut events).await;
             assert_eq!(stale["id"], pending["id"]);
             assert_eq!(stale["status"], "stale");
-            assert!(
-                stale["reason"]
-                    .as_str()
-                    .unwrap()
-                    .contains("permissions changed")
-            );
+            assert_eq!(stale["resolution"]["code"], "approval_settings_changed");
         } else {
             assert_eq!(deny().await.unwrap().status(), StatusCode::ACCEPTED);
             let denied = approval(&mut events).await;
             assert_eq!(denied["id"], pending["id"]);
             assert_eq!(denied["status"], "denied");
-            assert!(
-                denied["reason"]
-                    .as_str()
-                    .unwrap()
-                    .contains("Denied in Chat")
-            );
+            assert_eq!(denied["resolution"]["code"], "approval_denied_in_chat");
         }
         next = provider.next().await;
         assert!(latest_result(&next).contains("denied or its approval expired"));
@@ -444,9 +419,7 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
         .find(|item| {
             item["kind"] == "approval"
                 && item["approval"]["status"] == "denied"
-                && item["approval"]["reason"]
-                    .as_str()
-                    .is_some_and(|reason| reason.contains("Denied in Chat"))
+                && item["approval"]["resolution"]["code"] == "approval_denied_in_chat"
         })
         .expect("the approval decided in Chat is in the Timeline");
     assert_eq!(decision["settled"], true);
@@ -566,11 +539,9 @@ async fn pending_approval_expires_after_restart() {
     let stale = approval(&mut events).await;
     assert_eq!(stale["id"], pending["id"]);
     assert_eq!(stale["status"], "stale");
-    assert!(
-        stale["reason"]
-            .as_str()
-            .unwrap()
-            .contains("Daemon restarted")
+    assert_eq!(
+        stale["resolution"]["code"],
+        "approval_interrupted_by_restart"
     );
     let call = pending["id"].as_str().unwrap();
     let response = client
@@ -710,11 +681,7 @@ async fn tool_retry_replays_only_the_confirmed_call_after_daemon_restart() {
                 "edit",
                 json!({"path": "selected.txt", "edits": [{"old_text": "old", "new_text": "new"}]}),
             ),
-            (
-                "edit_other",
-                "edit",
-                json!({"path": "other.txt", "edits": [{"old_text": "old", "new_text": "new"}]}),
-            ),
+            ("read_other", "read", json!({"path": "other.txt"})),
         ])
         .await;
     let continued = provider.next().await;
@@ -754,12 +721,15 @@ async fn tool_retry_replays_only_the_confirmed_call_after_daemon_restart() {
     }
     let selected = failures
         .iter()
-        .find(|event| {
-            event["reason"]
-                .as_str()
-                .is_some_and(|reason| reason.contains("selected.txt"))
-        })
-        .expect("the replayed failure identifies the selected file");
+        .find(|event| event["name"] == "edit")
+        .expect("the selected edit failure was replayed");
+    assert!(
+        selected["problem"]["code"]
+            .as_str()
+            .unwrap()
+            .starts_with("tool_")
+    );
+    assert!(selected["problem"].get("output").is_none());
     assert_eq!(selected["retry"]["outcomeUnknown"], true);
     assert!(
         !selected.to_string().contains("old_text"),

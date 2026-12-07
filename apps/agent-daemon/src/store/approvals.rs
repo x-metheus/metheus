@@ -11,8 +11,8 @@ use uuid::Uuid;
 use super::{Store, card_responses, events, notifications};
 use crate::approvals::{Check, Decision, EVENT, Event, ReviewRequest, Settings, Source, Status};
 
-const SETTINGS_CHANGED: &str = "Bot permissions changed. Request this operation again.";
-const SCOPE_CHANGED: &str = "The operation scope changed. Request this operation again.";
+use crate::activity_problems::problem;
+use metheus_protocol::{Problem, ProblemBody};
 
 pub(super) struct Pending {
     revision: Option<i64>,
@@ -24,13 +24,19 @@ pub(super) fn stale_reason(
     db: &Connection,
     reviewed_revision: Option<i64>,
     check: &Check,
-) -> Result<Option<&'static str>> {
+) -> Result<Option<ProblemBody>> {
     if let Some(reviewed) = reviewed_revision
         && revision(db)? != reviewed
     {
-        Ok(Some(SETTINGS_CHANGED))
+        Ok(Some(problem(
+            Problem::ApprovalSettingsChanged,
+            "Bot permissions changed. Request this operation again.",
+        )))
     } else if !check(db)? {
-        Ok(Some(SCOPE_CHANGED))
+        Ok(Some(problem(
+            Problem::ApprovalScopeChanged,
+            "The operation scope changed. Request this operation again.",
+        )))
     } else {
         Ok(None)
     }
@@ -76,16 +82,19 @@ pub(super) fn expire_on_restart(tx: &Transaction<'_>) -> Result<()> {
         let mut event: Event = serde_json::from_str(&data?)?;
         mark_stale(
             &mut event,
-            "The Agent Daemon restarted. Request this operation again.",
+            problem(
+                Problem::ApprovalInterruptedByRestart,
+                "The Agent Daemon restarted. Request this operation again.",
+            ),
         );
         record(tx, &event)?;
     }
     Ok(())
 }
 
-fn mark_stale(event: &mut Event, reason: &str) {
+fn mark_stale(event: &mut Event, reason: ProblemBody) {
     event.status = Status::Stale;
-    event.reason.insert_str(0, &format!("{reason} "));
+    event.resolution = Some(reason);
 }
 
 fn record(db: &Connection, event: &Event) -> Result<()> {
@@ -210,12 +219,13 @@ impl Store {
             .run(move |db| {
                 let tx = db.connection.transaction()?;
                 let stale = stale_reason(&tx, Some(reviewed_revision), &check)?;
+                let allowed = stale.is_none();
                 if let Some(reason) = stale {
                     mark_stale(&mut event, reason);
                 }
                 record(&tx, &event)?;
                 tx.commit()?;
-                Ok(stale.is_none())
+                Ok(allowed)
             })
             .await?;
         self.events_changed();
@@ -237,6 +247,7 @@ impl Store {
                 }
                 let tx = db.connection.transaction()?;
                 let stale = stale_reason(&tx, reviewed_revision, &check)?;
+                let recorded = stale.is_none();
                 if let Some(reason) = stale {
                     mark_stale(&mut event, reason);
                 } else {
@@ -252,7 +263,7 @@ impl Store {
                 }
                 record(&tx, &event)?;
                 tx.commit()?;
-                if stale.is_none() {
+                if recorded {
                     db.pending_approvals.insert(
                         id,
                         Pending {
@@ -262,7 +273,7 @@ impl Store {
                         },
                     );
                 }
-                Ok(stale.is_none())
+                Ok(recorded)
             })
             .await?;
         self.events_changed();
@@ -300,11 +311,11 @@ impl Store {
                 mark_stale(&mut event, reason);
             } else {
                 let (status, reason) = match decision {
-                    Decision::Approve => (Status::Allowed, "Approved in Chat. "),
-                    Decision::Deny => (Status::Denied, "Denied in Chat. "),
+                    Decision::Approve => (Status::Allowed, problem(Problem::ApprovalApprovedInChat, "Approved in Chat.")),
+                    Decision::Deny => (Status::Denied, problem(Problem::ApprovalDeniedInChat, "Denied in Chat.")),
                 };
                 event.status = status;
-                event.reason.insert_str(0, reason);
+                event.resolution = Some(reason);
             }
             tx.execute("DELETE FROM pending_bot_approvals WHERE id = ?1", [id.as_bytes()])?;
             record(&tx, &event)?;
@@ -329,7 +340,10 @@ impl Store {
                 if let Some(mut event) = event {
                     mark_stale(
                         &mut event,
-                        "The operation ended before it could be approved.",
+                        problem(
+                            Problem::ApprovalOperationEnded,
+                            "The operation ended before it could be approved.",
+                        ),
                     );
                     tx.execute(
                         "DELETE FROM pending_bot_approvals WHERE id = ?1",

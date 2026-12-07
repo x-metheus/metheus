@@ -2,6 +2,7 @@
 
 mod script;
 
+use metheus_protocol::{Problem, ProblemBody};
 use std::fmt::Write;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -17,13 +18,41 @@ use tokio::sync::Semaphore;
 use tokio::task::AbortHandle;
 use uuid::Uuid;
 
+use crate::activity_problems::problem;
 use crate::agent::execution_permissions::ExecutionScope;
 use crate::approvals::{self, Event, Status};
 use crate::host_tools::READ;
 use crate::store::{Store, scheduled_tasks::prechecks};
 use crate::workspace_path;
 
-pub(crate) type Observation = Result<String, &'static str>;
+pub(crate) type Observation = Result<String, Failure>;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Failure {
+    code: Problem,
+    pub(crate) message: &'static str,
+}
+
+impl Failure {
+    pub(crate) const fn new(code: Problem, message: &'static str) -> Self {
+        Self { code, message }
+    }
+}
+
+impl From<Failure> for ProblemBody {
+    fn from(failure: Failure) -> Self {
+        problem(failure.code, failure.message)
+    }
+}
+
+const DENIED: Failure = Failure::new(
+    Problem::PrecheckReadDenied,
+    "The Precheck read was denied or its approval expired.",
+);
+const COULD_NOT_VERIFY: Failure = Failure::new(
+    Problem::PrecheckReadFailed,
+    "Could not verify permission for the Precheck read.",
+);
 
 const MAX_BYTES: u64 = 1024 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
@@ -168,7 +197,10 @@ impl Definition {
     fn observe_files(&self, workspace: &Path, cancelled: &AtomicBool) -> Observation {
         let read = |path: &str, limit| {
             if cancelled.load(Ordering::Relaxed) {
-                return Err("The Precheck stopped before completing its reads.");
+                return Err(Failure::new(
+                    Problem::PrecheckReadFailed,
+                    "The Precheck stopped before completing its reads.",
+                ));
             }
             read_file(workspace, path, limit)
         };
@@ -182,13 +214,21 @@ impl Definition {
                 Ok(hex)
             }
             Self::Script(script) => {
-                let expression = script::Expression::compile(&script.expression, &script.inputs)?;
+                let expression = script::Expression::compile(&script.expression, &script.inputs)
+                    .map_err(|message| Failure::new(Problem::PrecheckDefinitionInvalid, message))?;
                 let values: Vec<_> = script
                     .inputs
                     .iter()
-                    .map(|input| input.decode(read(&input.path, script::MAX_INPUT_BYTES)?))
+                    .map(|input| {
+                        let content = read(&input.path, script::MAX_INPUT_BYTES)?;
+                        input.decode(content).map_err(|message| {
+                            Failure::new(Problem::PrecheckInputUnreadable, message)
+                        })
+                    })
                     .collect::<Result<_, _>>()?;
-                expression.observe(&values)
+                expression
+                    .observe(&values)
+                    .map_err(|message| Failure::new(Problem::PrecheckObservationFailed, message))
             }
         }
     }
@@ -201,14 +241,23 @@ impl Definition {
         scope: ExecutionScope,
         workspace: Option<PathBuf>,
     ) -> Observation {
-        self.validate()?;
-        scope.mode.check_precheck(READ)?;
-        let workspace =
-            workspace.ok_or("No Agent Workspace is configured for Daemon-host reads.")?;
-        let (revision, settings, bot_name, _, _) = store
-            .approval_context(bot, None)
-            .await
-            .map_err(|_| "Could not load the Bot's current permissions for the Precheck.")?;
+        self.validate()
+            .map_err(|message| Failure::new(Problem::PrecheckDefinitionInvalid, message))?;
+        scope
+            .mode
+            .check_precheck(READ)
+            .map_err(|message| Failure::new(Problem::PrecheckReadDenied, message))?;
+        let workspace = workspace.ok_or(Failure::new(
+            Problem::PrecheckWorkspaceUnavailable,
+            "No Agent Workspace is configured for Daemon-host reads.",
+        ))?;
+        let (revision, settings, bot_name, _, _) =
+            store.approval_context(bot, None).await.map_err(|_| {
+                Failure::new(
+                    Problem::PrecheckReadFailed,
+                    "Could not load the Bot's current permissions for the Precheck.",
+                )
+            })?;
         let active: approvals::Check =
             Arc::new(move |db| Ok(prechecks::is_checking(db, scope.run, Some(bot))?));
         if !settings.permits_precheck_read() {
@@ -221,16 +270,19 @@ impl Definition {
                 tool: "Scheduled Task Precheck".to_owned(),
                 operation: self.operation(),
                 status: Status::Pending,
-                reason:
-                    "A model-free Precheck needs approval under the current Bot Approval Rules."
-                        .to_owned(),
+                reason: problem(
+                    Problem::ApprovalPrecheckRules,
+                    "A model-free Precheck needs approval under the current Bot Approval Rules.",
+                )
+                .into(),
+                resolution: None,
                 credential_detail: None,
             };
             if !approvals::ask(store, event, Some(revision), active.clone())
                 .await
-                .map_err(|_| "Could not verify permission for the Precheck read.")?
+                .map_err(|_| COULD_NOT_VERIFY)?
             {
-                return Err("The Precheck read was denied or its approval expired.");
+                return Err(DENIED);
             }
         }
         tokio::time::timeout(READ_TIMEOUT, async move {
@@ -238,14 +290,19 @@ impl Definition {
             if !store
                 .approval_is_current(Some(revision), active)
                 .await
-                .map_err(|_| "Could not verify permission for the Precheck read.")?
+                .map_err(|_| COULD_NOT_VERIFY)?
             {
-                return Err("The Precheck read was denied or its approval expired.");
+                return Err(DENIED);
             }
             observe_files(workspace, self, permit).await
         })
         .await
-        .map_err(|_| "The Agent Workspace file read timed out.")?
+        .map_err(|_| {
+            Failure::new(
+                Problem::PrecheckTimedOut,
+                "The Agent Workspace file read timed out.",
+            )
+        })?
     }
 }
 
@@ -271,8 +328,12 @@ async fn observe_files(
         queued: read.abort_handle(),
         cancelled,
     };
-    read.await
-        .map_err(|_| "The Agent Workspace file read could not complete.")?
+    read.await.map_err(|_| {
+        Failure::new(
+            Problem::PrecheckReadFailed,
+            "The Agent Workspace file read could not complete.",
+        )
+    })?
 }
 
 struct ReadGuard {
@@ -288,21 +349,32 @@ impl Drop for ReadGuard {
     }
 }
 
-fn read_file(workspace: &Path, path: &str, limit: u64) -> Result<Vec<u8>, &'static str> {
-    let directory = workspace_path::open_workspace(workspace)
-        .map_err(|_| "The configured Agent Workspace is unavailable or has moved.")?;
-    let file_error =
-        "The Precheck needs a readable regular file without symlinks in the Agent Workspace.";
-    let (file, _) = workspace_path::open_regular(directory, path).map_err(|_| file_error)?;
+fn read_file(workspace: &Path, path: &str, limit: u64) -> Result<Vec<u8>, Failure> {
+    let directory = workspace_path::open_workspace(workspace).map_err(|_| {
+        Failure::new(
+            Problem::PrecheckWorkspaceUnavailable,
+            "The configured Agent Workspace is unavailable or has moved.",
+        )
+    })?;
+    const FILE_ERROR: Failure = Failure::new(
+        Problem::PrecheckInputUnreadable,
+        "The Precheck needs a readable regular file without symlinks in the Agent Workspace.",
+    );
+    let (file, _) = workspace_path::open_regular(directory, path).map_err(|_| FILE_ERROR)?;
     let mut reader = file.take(limit + 1);
     let mut content = Vec::new();
-    reader.read_to_end(&mut content).map_err(|_| file_error)?;
+    reader.read_to_end(&mut content).map_err(|_| FILE_ERROR)?;
     if reader.limit() == 0 {
-        return Err(if limit == MAX_BYTES {
-            "The Precheck file exceeds the 1 MiB limit."
-        } else {
-            "A Precheck script input exceeds the 64 KiB limit."
-        });
+        return Err(Failure::new(
+            Problem::PrecheckInputTooLarge {
+                limit_kib: u32::try_from(limit / 1024).expect("precheck limit fits in u32"),
+            },
+            if limit == MAX_BYTES {
+                "The Precheck file exceeds the 1 MiB limit."
+            } else {
+                "A Precheck script input exceeds the 64 KiB limit."
+            },
+        ));
     }
     Ok(content)
 }
@@ -322,7 +394,9 @@ mod tests {
             path: path.to_owned(),
             expected_sha256: None,
         };
-        definition.validate()?;
+        definition
+            .validate()
+            .map_err(|message| super::Failure::new(metheus_protocol::Problem::PrecheckDefinitionInvalid, message))?;
         observe_files(workspace, definition, read_permit().await).await
     }
 
@@ -345,7 +419,9 @@ mod tests {
             .set_len(MAX_BYTES + 1)
             .unwrap();
         assert_eq!(
-            check(workspace, "data/version.txt").await,
+            check(workspace, "data/version.txt")
+                .await
+                .map_err(|error| error.message),
             Err("The Precheck file exceeds the 1 MiB limit.")
         );
     }
@@ -363,13 +439,17 @@ mod tests {
         let check: Definition = serde_json::from_value(definition.clone()).unwrap();
         check.validate().unwrap();
         assert_eq!(
-            check.observe_files(&workspace, &AtomicBool::new(true)),
+            check
+                .observe_files(&workspace, &AtomicBool::new(true))
+                .map_err(|error| error.message),
             Err("The Precheck stopped before completing its reads.")
         );
         let cancelled = AtomicBool::new(false);
         fs::write(&file, b"invalid JSON").unwrap();
         assert_eq!(
-            check.observe_files(&workspace, &cancelled),
+            check
+                .observe_files(&workspace, &cancelled)
+                .map_err(|error| error.message),
             Err("A Precheck input is not valid JSON.")
         );
         fs::OpenOptions::new()
@@ -379,7 +459,9 @@ mod tests {
             .set_len(script::MAX_INPUT_BYTES + 1)
             .unwrap();
         assert_eq!(
-            check.observe_files(&workspace, &cancelled),
+            check
+                .observe_files(&workspace, &cancelled)
+                .map_err(|error| error.message),
             Err("A Precheck script input exceeds the 64 KiB limit.")
         );
 

@@ -1,3 +1,4 @@
+mod activity_problems;
 mod agent;
 mod api;
 mod approvals;

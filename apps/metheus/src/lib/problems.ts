@@ -84,6 +84,9 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   card_closed: "reload",
   card_field_unknown: "reload",
   question_response_mismatch: "reload",
+  // activity and approvals (#178)
+  tool_subagent_credential_required: "openCredentialVault",
+  tool_vault_credential_missing: "openCredentialVault",
 };
 
 export type ProblemFallback = Exclude<keyof typeof enProblemControls, NextAction | "details">;

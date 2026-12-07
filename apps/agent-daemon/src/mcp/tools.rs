@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use bevy_tasks::AsyncComputeTaskPool;
+use metheus_protocol::{Problem, ProblemBody};
 use rig_core::message::ToolFunction;
 use rig_core::tool::{Scope, ToolErrorKind, ToolExecutionError, ToolResult};
 use rig_core::wire::Secret;
@@ -15,6 +16,7 @@ use serde_json::{Map, Value, json};
 use tokio::task::AbortHandle;
 use uuid::Uuid;
 
+use crate::activity_problems::problem;
 use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageSource};
 use crate::agent::execution_permissions::{
     ExecutionScope, ExecutionScopes, PermissionMode, READ_ONLY_REFUSAL,
@@ -107,7 +109,7 @@ impl Registry {
                     .map_err(|_| INTERNAL)?
             }
             Err(failure) => {
-                self.record_refusal(call.bot, &call.args.tool, call.binding, retry, failure)
+                self.record_refusal(call.bot, &call.args.tool, call.binding, retry, &failure)
                     .await?;
                 Err(failure)
             }
@@ -151,7 +153,10 @@ impl Registry {
         let is_read = self.check_execution(call.execution, &entry, tool)?;
         let permission = entry.configuration.permission;
         if permission == Permission::Blocked {
-            return Err(Failure("This app is Blocked in Connect Apps."));
+            return Err(Failure(
+                "This app is Blocked in Connect Apps.",
+                Problem::ToolMcpBlocked,
+            ));
         }
         let tool = tool.clone();
         let check: Check = {
@@ -211,6 +216,12 @@ impl Registry {
             }
             Permission::RequiresApproval => {
                 let (_, _, bot_name, _, _) = self.store().approval_context(call.bot, None).await?;
+                let reason = problem(
+                    Problem::ApprovalMcpPermissionRequired {
+                        connection: target.clone(),
+                    },
+                    "Connect Apps requires approval for this operation.",
+                );
                 let event = Event {
                     id: Uuid::new_v4(),
                     bot: call.bot,
@@ -219,7 +230,8 @@ impl Registry {
                     tool: tool.name.clone(),
                     operation,
                     status: approvals::Status::Pending,
-                    reason: "Connect Apps requires approval for this operation.".into(),
+                    reason: reason.into(),
+                    resolution: None,
                     credential_detail: None,
                 };
                 if !approvals::ask(self.store(), event, None, check.clone()).await? {
@@ -245,7 +257,7 @@ impl Registry {
     ) -> Result<bool, Failure> {
         let is_read = self.is_read(&entry.configuration.endpoint, tool);
         if !is_read && execution.is_some_and(|scope| scope.mode == PermissionMode::ReadOnly) {
-            return Err(Failure(READ_ONLY_REFUSAL));
+            return Err(Failure(READ_ONLY_REFUSAL, Problem::ToolReadOnly));
         }
         Ok(is_read)
     }
@@ -292,6 +304,8 @@ impl Registry {
                 status: ToolStatus::Running,
                 device: None,
                 reason: None,
+                problem: None,
+                kind: None,
                 retry: None,
                 retry_of: None,
                 subagent: false,
@@ -326,7 +340,7 @@ impl Registry {
         let (session, credential, mut event) = match prepared {
             Ok(prepared) => prepared,
             Err(failure) => {
-                self.record_refusal(call.bot, &call.args.tool, call.binding, retry, failure)
+                self.record_refusal(call.bot, &call.args.tool, call.binding, retry, &failure)
                     .await?;
                 return Err(failure);
             }
@@ -334,12 +348,12 @@ impl Registry {
         // The committed start binds this request even if its connection is replaced in flight.
         let mut result = session.call(&tool.name, call.args.arguments).await;
         if let Err(error) = result.as_ref()
-            && *error != HttpError::RemoteCallFailed
+            && error.kind != HttpError::RemoteCallFailed
         {
             self.mark_transport_failed(
                 binding,
                 &session,
-                *error,
+                error.kind,
                 entry.configuration.authentication == Authentication::OAuth,
             )
             .await;
@@ -362,6 +376,8 @@ impl Registry {
                 }
             }
             Err(error) => {
+                let output = error.output;
+                let error = error.kind;
                 let uncertain = matches!(error, HttpError::ResponseLost) && !is_read;
                 let failure = if uncertain {
                     UNKNOWN
@@ -377,7 +393,9 @@ impl Registry {
                 } else {
                     ToolStatus::Failed
                 };
-                event.reason = Some(failure.0.to_owned());
+                let mut problem = failure.problem();
+                problem.output = output;
+                event.problem = Some(problem);
                 if uncertain || event.retry_of.is_some() {
                     event.retry = Some(crate::store::ToolOffer {
                         desktop: false,
@@ -397,16 +415,16 @@ impl Registry {
         tool: &str,
         binding: Option<Binding>,
         retry: Option<ToolProgress>,
-        failure: Failure,
+        failure: &Failure,
     ) -> Result<(), Failure> {
         let Some(mut event) = retry else {
             self.store()
-                .record_mcp_refusal(bot, tool.to_owned(), failure.0)
+                .record_mcp_refusal(bot, tool.to_owned(), failure.problem())
                 .await?;
             return Ok(());
         };
         event.status = ToolStatus::Failed;
-        event.reason = Some(failure.0.to_owned());
+        event.problem = Some(failure.problem());
         if let Some(binding) = binding
             && self.retry_entry(binding).await?.is_some()
         {
@@ -442,7 +460,7 @@ impl Registry {
         let Ok(args) = serde_json::from_value(Value::Object(input.function.arguments.clone()))
         else {
             let _ = self
-                .record_refusal(bot, CALL, Some(binding), Some(event), INTERNAL)
+                .record_refusal(bot, CALL, Some(binding), Some(event), &INTERNAL)
                 .await;
             return;
         };
@@ -469,11 +487,16 @@ fn http_failure(error: HttpError) -> Failure {
         HttpError::Authorization => AUTHORIZATION,
         HttpError::TokenRejected => Failure(
             "The MCP server rejected the access token. Check the connection before trying again.",
+            Problem::ToolMcpConnectionUnavailable,
         ),
-        HttpError::ScopeDenied => Failure("The MCP grant lacks permission for this operation."),
-        HttpError::RemoteCallFailed => {
-            Failure("The MCP server reported that the tool call failed.")
-        }
+        HttpError::ScopeDenied => Failure(
+            "The MCP grant lacks permission for this operation.",
+            Problem::ToolPermissionDenied,
+        ),
+        HttpError::RemoteCallFailed => Failure(
+            "The MCP server reported that the tool call failed.",
+            Problem::ToolMcpFailed,
+        ),
         HttpError::Unavailable | HttpError::ResponseLost => UNAVAILABLE,
     }
 }
@@ -481,7 +504,7 @@ fn http_failure(error: HttpError) -> Failure {
 fn select_tool<'a>(entry: &'a Entry, name: &str) -> Result<&'a Definition, Failure> {
     match entry.metadata.status {
         Status::Connected => entry.metadata.tools.iter().find(|tool| tool.name == name)
-            .ok_or(Failure("The tool is unavailable on the selected MCP app. Discover its current tools first.")),
+            .ok_or(Failure("The tool is unavailable on the selected MCP app. Discover its current tools first.", Problem::ToolNotFound)),
         _ if entry.official_app().is_some() => Err(RECONNECT),
         Status::AuthorizationRequired => Err(AUTHORIZATION),
         _ => Err(UNAVAILABLE),
@@ -500,33 +523,58 @@ fn redact(value: &mut Value, key: &str) {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Failure(pub(super) &'static str);
+#[derive(Debug)]
+pub(super) struct Failure(pub(super) &'static str, pub(super) Problem);
 
-const AUTHORIZATION: Failure =
-    Failure("The selected MCP app requires authorization in Connect Apps.");
+impl Failure {
+    fn problem(&self) -> ProblemBody {
+        problem(self.1.clone(), self.0)
+    }
+}
+
+const AUTHORIZATION: Failure = Failure(
+    "The selected MCP app requires authorization in Connect Apps.",
+    Problem::ToolMcpConnectionUnavailable,
+);
 const CHANGED: Failure = Failure(
     "The MCP connection or permissions changed. Select its current configuration before starting new work.",
+    Problem::ToolMcpConnectionChanged,
 );
-const DENIED: Failure = Failure("The MCP operation was denied or its approval expired.");
-pub(super) const INTERNAL: Failure = Failure("The Daemon could not complete the MCP operation.");
-const MISSING: Failure =
-    Failure("The selected MCP app is unavailable. Choose an entry from Connect Apps.");
+const DENIED: Failure = Failure(
+    "The MCP operation was denied or its approval expired.",
+    Problem::ToolApprovalDenied,
+);
+pub(super) const INTERNAL: Failure = Failure(
+    "The Daemon could not complete the MCP operation.",
+    Problem::ToolFailed,
+);
+const MISSING: Failure = Failure(
+    "The selected MCP app is unavailable. Choose an entry from Connect Apps.",
+    Problem::ToolMcpSelectionRequired,
+);
 const AMBIGUOUS: Failure = Failure(
     "More than one MCP connection matches. Ask the user which account or workspace to use in this Conversation before calling a tool.",
+    Problem::ToolMcpSelectionRequired,
 );
 const NO_ACCOUNT: Failure = Failure(
     "No MCP connection matches the named account or workspace. Ask the user to clarify or reconnect it in Connect Apps before proceeding.",
+    Problem::ToolMcpSelectionRequired,
 );
 const RECONNECT: Failure = Failure(
     "The selected MCP connection is unavailable. Ask the user to reconnect the intended account or workspace in Connect Apps.",
+    Problem::ToolMcpConnectionUnavailable,
 );
 const RETRY_REQUIRED: Failure = Failure(
     "An identical MCP operation is already running or has an unknown outcome. An unknown outcome requires explicit retry from Conversation activity.",
+    Problem::ToolMcpRetryRequired,
 );
-const UNAVAILABLE: Failure = Failure("The MCP server could not complete the request.");
+const UNAVAILABLE: Failure = Failure(
+    "The MCP server could not complete the request.",
+    Problem::ToolMcpFailed,
+);
 const UNKNOWN: Failure = Failure(
     "The MCP response was lost. The outcome is unknown. Wait for the user to explicitly retry from Conversation activity.",
+    Problem::ToolMcpOutcomeUnknown,
 );
 
 impl From<anyhow::Error> for Failure {
@@ -548,7 +596,12 @@ impl From<SelectionError> for Failure {
 }
 
 fn app_id(id: &str) -> Result<Uuid, Failure> {
-    Uuid::parse_str(id).map_err(|_| Failure("Choose an MCP app by ID from mcp_list."))
+    Uuid::parse_str(id).map_err(|_| {
+        Failure(
+            "Choose an MCP app by ID from mcp_list.",
+            Problem::ToolMcpSelectionRequired,
+        )
+    })
 }
 
 struct Authorized {

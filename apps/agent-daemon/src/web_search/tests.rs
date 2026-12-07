@@ -243,8 +243,8 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
         serde_json::from_str(&automatic.data).expect("decode automatic review decision");
     assert_eq!(decision["status"], "allowed");
     assert_eq!(
-        decision["reason"],
-        "The reviewer found no matching rule for this read."
+        decision["reason"]["code"],
+        "approval_read_without_matching_rule"
     );
 
     let permissions = serde_json::from_value(json!({
@@ -301,7 +301,7 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
             assert_eq!(approval["tool"], "web_search");
             assert!(approval["target"].as_str().unwrap().contains("tavily"));
             assert_eq!(approval["operation"], "solar eclipse");
-            assert_eq!(approval["reason"], "An Always ask rule matches.");
+            assert_eq!(approval["reason"]["code"], "approval_always_ask");
             assert!(
                 matches!(
                     sent_request.try_recv(),

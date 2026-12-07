@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Result, ensure};
+use metheus_protocol::{Problem, ProblemBody};
 use rig_core::completion::CompletionRequest;
 use rig_core::effect::{Answered, EffectId, EffectKind};
 use rig_core::message::StopReason;
@@ -19,6 +20,7 @@ use tokio::sync::oneshot;
 use tokio::time::timeout;
 use uuid::Uuid;
 
+use crate::activity_problems::problem;
 use crate::agent::autonomous_tasks;
 use crate::agent::conversation::UserMessageSource;
 use crate::cards::CardResponse;
@@ -85,9 +87,24 @@ pub(crate) struct Event {
     pub(crate) tool: String,
     pub(crate) operation: String,
     pub(crate) status: Status,
-    pub(crate) reason: String,
+    pub(crate) reason: Reason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) resolution: Option<ProblemBody>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) credential_detail: Option<CredentialDetail>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+pub(crate) enum Reason {
+    Coded(ProblemBody),
+    Legacy(String),
+}
+
+impl From<ProblemBody> for Reason {
+    fn from(body: ProblemBody) -> Self {
+        Self::Coded(body)
+    }
 }
 
 /// Metadata shown before a tool can use a credential.
@@ -208,7 +225,13 @@ pub(crate) async fn authorize(
     let verified_read = matches!(&proposal.arguments, ReviewArguments::PublicWeb(_))
         || (daemon_host && proposal.tool == crate::host_tools::READ);
     let (manual, reason) = if daemon_host && settings.mode == Mode::RunAll {
-        (false, "Bot permissions are set to Run all.")
+        (
+            false,
+            problem(
+                Problem::ApprovalRunAll,
+                "Bot permissions are set to Run all.",
+            ),
+        )
     } else {
         let matches = match (model, request) {
             (Some(model), Some(request)) => review(store, &model, &request, &settings, &proposal)
@@ -221,7 +244,13 @@ pub(crate) async fn authorize(
                 always_ask: RuleMatch::Match,
                 allow_without_asking: RuleMatch::Match,
                 ..
-            }) => (true, "Both kinds of Bot Approval Rule match."),
+            }) => (
+                true,
+                problem(
+                    Problem::ApprovalRulesConflict,
+                    "Both kinds of Bot Approval Rule match.",
+                ),
+            ),
             Some(
                 Matches {
                     always_ask: RuleMatch::Uncertain,
@@ -231,38 +260,81 @@ pub(crate) async fn authorize(
                     allow_without_asking: RuleMatch::Uncertain,
                     ..
                 },
-            ) => (true, "The reviewer was uncertain which rules apply."),
+            ) => (
+                true,
+                problem(
+                    Problem::ApprovalRulesUncertain,
+                    "The reviewer was uncertain which rules apply.",
+                ),
+            ),
             Some(Matches {
                 always_ask: RuleMatch::Match,
                 ..
-            }) => (true, "An Always ask rule matches."),
+            }) => (
+                true,
+                problem(Problem::ApprovalAlwaysAsk, "An Always ask rule matches."),
+            ),
             Some(Matches {
                 allow_without_asking: RuleMatch::Match,
                 ..
-            }) => (false, "An Allow without asking rule matches."),
+            }) => (
+                false,
+                problem(
+                    Problem::ApprovalAllowWithoutAsking,
+                    "An Allow without asking rule matches.",
+                ),
+            ),
             Some(Matches {
                 request_authorization: Some(RequestAuthorization::Authorized),
                 ..
-            }) => (false, "The current request authorizes this operation."),
+            }) => (
+                false,
+                problem(
+                    Problem::ApprovalRequestAuthorized,
+                    "The current request authorizes this operation.",
+                ),
+            ),
             Some(Matches {
                 request_authorization: Some(RequestAuthorization::OutOfScope),
                 ..
-            }) => (true, "This operation goes beyond the current request."),
+            }) => (
+                true,
+                problem(
+                    Problem::ApprovalRequestOutOfScope,
+                    "This operation goes beyond the current request.",
+                ),
+            ),
             Some(Matches {
                 request_authorization: Some(RequestAuthorization::Uncertain),
                 ..
             }) => (
                 true,
-                "The reviewer could not verify that the current request authorizes this operation.",
+                problem(
+                    Problem::ApprovalRequestUnverified,
+                    "The reviewer could not verify that the current request authorizes this operation.",
+                ),
             ),
-            Some(_) if verified_read => {
-                (false, "The reviewer found no matching rule for this read.")
-            }
+            Some(_) if verified_read => (
+                false,
+                problem(
+                    Problem::ApprovalReadWithoutMatchingRule,
+                    "The reviewer found no matching rule for this read.",
+                ),
+            ),
             Some(_) => (
                 true,
-                "The reviewer found no matching rule for this operation.",
+                problem(
+                    Problem::ApprovalOperationWithoutMatchingRule,
+                    "The reviewer found no matching rule for this operation.",
+                ),
             ),
-            None => (true, "Automatic review could not reach a decision."),
+            None => (
+                true,
+                problem(
+                    Problem::ApprovalReviewUnavailable,
+                    "Automatic review could not reach a decision.",
+                ),
+            ),
         }
     };
     let event = Event {
@@ -277,7 +349,8 @@ pub(crate) async fn authorize(
         } else {
             Status::Allowed
         },
-        reason: reason.to_owned(),
+        reason: reason.into(),
+        resolution: None,
         credential_detail: None,
     };
     if manual {

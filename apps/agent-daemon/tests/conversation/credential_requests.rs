@@ -912,12 +912,7 @@ async fn credential_requests_refuse_unattended_read_only_runs_and_notify_the_pai
             && tool["status"] == "failed"
         {
             assert!(tool["retry"].is_object());
-            assert!(
-                tool["reason"]
-                    .as_str()
-                    .unwrap()
-                    .contains("Desktop Settings")
-            );
+            assert_eq!(tool["problem"]["code"], "tool_subagent_credential_required");
             break tool.take();
         }
     };

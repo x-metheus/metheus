@@ -413,6 +413,22 @@ async fn an_interrupted_precheck_action_reruns_with_the_original_finding() {
     .await
     .expect("the unchanged Precheck ends the Run");
     assert!(provider.calls.try_recv().is_err());
+
+    std::fs::remove_file(&release).unwrap();
+    assert_eq!(
+        webhook(&daemon).await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+    let failed = loop {
+        let event = super::host_tools::next_tool_event(&mut events).await;
+        if event["status"] == "failed" {
+            break event;
+        }
+    };
+    assert_eq!(failed["kind"], "precheck");
+    assert_eq!(failed["name"], "Releases");
+    assert_eq!(failed["problem"]["code"], "precheck_input_unreadable");
+    assert!(failed["retry"].is_object());
     assert_eq!(
         transcript(&daemon.read(&client, id).await)
             .iter()

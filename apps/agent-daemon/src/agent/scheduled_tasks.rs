@@ -497,9 +497,10 @@ pub(super) fn completed_checks(world: &mut World) -> Vec<(Uuid, Uuid, Observatio
             let observed = match check.result.try_recv() {
                 Ok(observed) => observed,
                 Err(oneshot::error::TryRecvError::Empty) => return None,
-                Err(oneshot::error::TryRecvError::Closed) => {
-                    Err("The Agent Daemon could not complete the Precheck.")
-                }
+                Err(oneshot::error::TryRecvError::Closed) => Err(crate::precheck::Failure::new(
+                    metheus_protocol::Problem::PrecheckReadFailed,
+                    "The Agent Daemon could not complete the Precheck.",
+                )),
             };
             Some((entity, (check.bot, check.run.id, observed)))
         })

@@ -200,7 +200,7 @@ impl Store {
         &self,
         bot: Uuid,
         name: String,
-        reason: &'static str,
+        problem: metheus_protocol::ProblemBody,
     ) -> Result<()> {
         self.run(move |db| {
             let event = ToolProgress {
@@ -208,7 +208,9 @@ impl Store {
                 name,
                 status: super::ToolStatus::Failed,
                 device: None,
-                reason: Some(reason.to_owned()),
+                reason: None,
+                problem: Some(problem),
+                kind: None,
                 retry: None,
                 retry_of: None,
                 subagent: false,

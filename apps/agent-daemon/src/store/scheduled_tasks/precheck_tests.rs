@@ -81,7 +81,14 @@ impl Fixture {
     async fn start_precheck_retry(&self, plan: &Plan) -> Run {
         let failed = self.start(plan).await;
         self.store
-            .complete_precheck(failed.id, Err("The check failed."), History::Live)
+            .complete_precheck(
+                failed.id,
+                Err(crate::precheck::Failure::new(
+                    metheus_protocol::Problem::PrecheckReadFailed,
+                    "The check failed.",
+                )),
+                History::Live,
+            )
             .await
             .unwrap()
             .unwrap();
@@ -471,7 +478,14 @@ async fn stopping_disabling_or_deleting_precheck_discards_late_observations() {
         assert!(
             fixture
                 .store
-                .complete_precheck(run.id, Err("The check failed."), History::Restore)
+                .complete_precheck(
+                    run.id,
+                    Err(crate::precheck::Failure::new(
+                        metheus_protocol::Problem::PrecheckReadFailed,
+                        "The check failed."
+                    )),
+                    History::Restore
+                )
                 .await
                 .unwrap()
                 .is_none(),
@@ -610,7 +624,14 @@ async fn a_detached_precheck_retry_posts_an_interruption_notice_on_restart() {
     let failed = fixture.start(&plan).await;
     fixture
         .store
-        .complete_precheck(failed.id, Err("The check failed."), History::Live)
+        .complete_precheck(
+            failed.id,
+            Err(crate::precheck::Failure::new(
+                metheus_protocol::Problem::PrecheckReadFailed,
+                "The check failed.",
+            )),
+            History::Live,
+        )
         .await
         .unwrap()
         .unwrap();
@@ -667,7 +688,7 @@ async fn retry_removed_task(definition: Value, inputs: &[(&str, &str)]) -> Stage
             Some(path.clone()),
         )
         .await;
-    let reason = *observation.as_ref().unwrap_err();
+    let reason = observation.as_ref().unwrap_err().message;
     let completed = fixture
         .store
         .complete_precheck(failed.id, observation, History::Restore)
@@ -795,7 +816,10 @@ async fn a_script_with_custom_rules_uses_existing_manual_approval_without_a_mode
     );
     assert_eq!(
         worker.await.unwrap(),
-        Err("The Precheck read was denied or its approval expired.")
+        Err(crate::precheck::Failure::new(
+            metheus_protocol::Problem::PrecheckReadDenied,
+            "The Precheck read was denied or its approval expired."
+        ))
     );
 }
 

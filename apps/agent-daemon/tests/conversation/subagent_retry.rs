@@ -151,6 +151,8 @@ async fn ordinary_subagent_retry_uses_delivered_corrections_and_selects_one_fail
     let crates = offer(&mut events).await;
     assert_eq!(receipt["name"], "Receipt");
     assert_eq!(crates["name"], "Crates");
+    assert_eq!(receipt["problem"]["code"], "tool_subagent_failed");
+    assert!(receipt["problem"].get("output").is_none());
     assert_eq!(receipt["retry"]["outcomeUnknown"], true);
     assert_eq!(crates["retry"]["outcomeUnknown"], false);
     assert!(!receipt.to_string().contains(CORRECTION));
