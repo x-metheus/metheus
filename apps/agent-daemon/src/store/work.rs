@@ -34,30 +34,35 @@ pub(crate) enum TurnFailure {
 }
 
 impl TurnFailure {
+    pub(crate) fn from_provider_status(status: Option<u16>) -> Option<Self> {
+        match status {
+            Some(401 | 403) => Some(Self::ProviderAuthentication),
+            Some(429) => Some(Self::ProviderRateLimit),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn code(self) -> Problem {
+        match self {
+            Self::ContextRetryable => Problem::TurnContextRetryable,
+            Self::ContextAfterTools => Problem::TurnContextAfterTools,
+            Self::ProviderAuthentication => Problem::TurnProviderAuthenticationFailed,
+            Self::ProviderRateLimit => Problem::TurnProviderRateLimited,
+            Self::IncompleteReply => Problem::TurnReplyIncomplete,
+        }
+    }
+
     fn problem(self) -> ProblemBody {
-        let (problem, message) = match self {
-            Self::ContextRetryable => (
-                Problem::TurnContextRetryable,
-                crate::agent::memory::INCOMPLETE_CONTEXT,
-            ),
-            Self::ContextAfterTools => (
-                Problem::TurnContextAfterTools,
-                "The Turn exceeded the model context after tool execution",
-            ),
-            Self::ProviderAuthentication => (
-                Problem::TurnProviderAuthenticationFailed,
-                "The model provider rejected authentication",
-            ),
-            Self::ProviderRateLimit => (
-                Problem::TurnProviderRateLimited,
-                "The model provider rate-limited the request",
-            ),
-            Self::IncompleteReply => (
-                Problem::TurnReplyIncomplete,
-                "Rig did not complete a reply; check the model and provider configuration",
-            ),
+        let message = match self {
+            Self::ContextRetryable => crate::agent::memory::INCOMPLETE_CONTEXT,
+            Self::ContextAfterTools => "The Turn exceeded the model context after tool execution",
+            Self::ProviderAuthentication => "The model provider rejected authentication",
+            Self::ProviderRateLimit => "The model provider rate-limited the request",
+            Self::IncompleteReply => {
+                "Rig did not complete a reply; check the model and provider configuration"
+            }
         };
-        ProblemBody::new(problem, Cow::Borrowed(message))
+        ProblemBody::new(self.code(), Cow::Borrowed(message))
     }
 
     const fn work_status(self) -> &'static str {

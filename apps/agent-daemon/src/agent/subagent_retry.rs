@@ -26,6 +26,7 @@ use crate::api::{ApiError, ConversationCommand, writer_unavailable};
 use crate::desktop_tools::DESKTOP_SHELL;
 use crate::logging::agent_wait;
 use crate::store::scheduled_tasks::{INVALID_FINDINGS, Published, Report as ScheduledReport};
+use crate::store::work::TurnFailure;
 use crate::store::{Reply, ReplyParts, SubagentFailure, SubagentInput, ToolProgress, ToolStatus};
 
 #[derive(Resource)]
@@ -45,7 +46,7 @@ pub(super) struct Work {
     reported_turn: Option<u64>,
     awaiting_follow_up: bool,
     outcome_unknown: bool,
-    model_failure: Option<(u64, String)>,
+    model_failure: Option<(u64, String, Problem)>,
     recovery_settled: bool,
     attempt: Option<ToolProgress>,
 }
@@ -105,15 +106,17 @@ impl Work {
         &self,
         conversation: &Conversation,
         parts: &ReplyParts,
+        scheduled_action: bool,
     ) -> Option<SubagentFailure> {
         let (_, turn) = conversation.turns().next_back()?;
         let end = turn.end?;
+        let model_failure = self
+            .model_failure
+            .as_ref()
+            .filter(|(index, ..)| *index == turn.index);
         let reason = match end {
-            TurnEnd::Failed { why } => self
-                .model_failure
-                .as_ref()
-                .filter(|(index, _)| *index == turn.index)
-                .map(|(_, reason)| reason.clone())
+            TurnEnd::Failed { why } => model_failure
+                .map(|(_, reason, _)| reason.clone())
                 .unwrap_or_else(|| match why.as_str() {
                     "the model ended the turn without a message" => {
                         "The model ended the turn without a message.".to_owned()
@@ -132,7 +135,14 @@ impl Work {
             }
             _ => return None,
         };
-        Some(self.failed(reason))
+        let failure = self.failed(reason);
+        Some(if scheduled_action {
+            failure.with_problem(
+                model_failure.map_or(Problem::TurnReplyIncomplete, |(_, _, code)| code.clone()),
+            )
+        } else {
+            failure
+        })
     }
 
     pub(super) fn failed(&self, reason: String) -> SubagentFailure {
@@ -347,7 +357,11 @@ fn on_credential_failure(
             } else if let (Some(attempt), Some(bot)) =
                 (work.attempt.take(), owning_bot(agent, &owners))
             {
-                let text = format!("Failed: {}", failure.reason);
+                let reply = if attempt.is_scheduled_action(work.execution) {
+                    String::new()
+                } else {
+                    format!("Failed: {}", failure.reason)
+                };
                 commands.trigger(StopTurn::plugin(
                     agent,
                     "scheduled_tasks",
@@ -356,7 +370,7 @@ fn on_credential_failure(
                 writer.finish(
                     bot,
                     Some(attempt),
-                    text.into(),
+                    reply.into(),
                     Some(failure),
                     work.execution,
                     None,
@@ -383,18 +397,28 @@ fn on_model_failure(
     let Ok((&ForAgent(agent), &CallOf(turn), outcome)) = calls.get(settled.entity) else {
         return;
     };
-    if let (Err(error), Ok(turn), Ok(mut work)) = (&outcome.0, turns.get(turn), work.get_mut(agent))
-    {
-        work.model_failure = Some((turn.index, model_failure(error)));
+    if let (Ok(turn), Ok(mut work)) = (turns.get(turn), work.get_mut(agent)) {
+        work.model_failure = outcome.0.as_ref().err().map(|error| {
+            let (reason, code) = model_failure(error);
+            (turn.index, reason, code)
+        });
     }
 }
 
-fn model_failure(error: &ErrorReport) -> String {
+fn model_failure(error: &ErrorReport) -> (String, Problem) {
     if error.kind == ErrorKind::Denied && error.message == BUDGET_EXHAUSTED {
-        return BUDGET_EXHAUSTED.to_owned();
+        return (
+            BUDGET_EXHAUSTED.to_owned(),
+            Problem::ScheduledActionBudgetExceeded,
+        );
     }
     if let Some(status) = error.http_status {
-        return format!("The model provider returned HTTP {status}.");
+        let failure =
+            TurnFailure::from_provider_status(Some(status)).unwrap_or(TurnFailure::IncompleteReply);
+        return (
+            format!("The model provider returned HTTP {status}."),
+            failure.code(),
+        );
     }
     // Provider diagnostics may contain raw response bodies or credentials.
     let reason = match error.kind {
@@ -407,7 +431,7 @@ fn model_failure(error: &ErrorReport) -> String {
         ErrorKind::HandlerUnavailable => "The model connection was unavailable",
         _ => "Rig could not complete the model request",
     };
-    format!("{reason}.")
+    (format!("{reason}."), Problem::TurnReplyIncomplete)
 }
 
 fn on_spawn_settled(
@@ -432,7 +456,11 @@ fn on_spawn_settled(
         return;
     };
     let reason = "Rig could not start the Subagent.".to_owned();
-    let text = format!("Failed: {reason}");
+    let text = if attempt.0.is_scheduled_action(scope.copied()) {
+        String::new()
+    } else {
+        format!("Failed: {reason}")
+    };
     let failure = SubagentFailure::new(spawn.clone(), reason, false, scope.copied());
     if writer
         .finish(
@@ -492,20 +520,35 @@ fn on_report(
     work.awaiting_follow_up = true;
     let sender = sender.to_owned();
     let execution = work.execution;
+    let scheduled_retry = work
+        .attempt
+        .as_ref()
+        .is_some_and(|event| event.is_scheduled_action(execution));
     let findings_retry =
         work.attempt.is_some() && execution.is_some_and(ExecutionScope::reports_new_findings);
     let reply = staged_reply::report(conversation, staged, &incoming);
-    let failure = work.failure(conversation, &reply.parts).or_else(|| {
-        (findings_retry
-            && matches!(turn.end, Some(TurnEnd::Answered { .. }))
-            && ScheduledReport::parse_findings(&reply).is_none())
-        .then(|| work.failed(INVALID_FINDINGS.to_owned()))
-    });
-    let reply = if let Some(failure) = &failure {
-        *incoming.text_mut() = format!("Failed: {}", failure.reason);
-        incoming.text().to_owned().into()
-    } else {
-        reply
+    let failure = work
+        .failure(conversation, &reply.parts, scheduled_retry)
+        .or_else(|| {
+            (findings_retry
+                && matches!(turn.end, Some(TurnEnd::Answered { .. }))
+                && ScheduledReport::parse_findings(&reply).is_none())
+            .then(|| {
+                let failure = work.failed(INVALID_FINDINGS.to_owned());
+                if scheduled_retry {
+                    failure.with_problem(Problem::ScheduledActionInvalidFindings)
+                } else {
+                    failure
+                }
+            })
+        });
+    let reply = match &failure {
+        Some(_) if scheduled_retry => String::new().into(),
+        Some(failure) => {
+            *incoming.text_mut() = format!("Failed: {}", failure.reason);
+            incoming.text().to_owned().into()
+        }
+        None => reply,
     };
     let mut attempt = work.attempt.take();
     if let Some(event) = &mut attempt
@@ -544,7 +587,7 @@ fn on_report(
                 .entity(added.entity)
                 .insert(CommittedReport(published.message));
         }
-        Ok(None) if findings_retry => {
+        Ok(None) if scheduled_retry || findings_retry => {
             discard_report(&mut commands, recipient, added.entity, sender)
         }
         Ok(None) => {}

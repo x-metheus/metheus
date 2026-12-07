@@ -410,6 +410,14 @@ pub enum Problem {
     StorageFailed,
     /// The writer could not accept or acknowledge an operation.
     StorageWriterUnavailable,
+
+    // Scheduled Tasks (#179)
+    /// The Action returned a report that did not follow the task's findings format.
+    ScheduledActionInvalidFindings,
+    /// The Action reached its autonomous model budget.
+    ScheduledActionBudgetExceeded,
+    /// The Agent Daemon restarted and the Run could not rerun.
+    ScheduledRunInterrupted,
 }
 
 /// Stable problem codes returned by the desktop shell.

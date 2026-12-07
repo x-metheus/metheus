@@ -122,7 +122,7 @@ export interface ToolProgress {
   device?: string;
   reason?: string;
   problem?: ProblemBody;
-  kind?: "precheck";
+  kind?: "precheck" | "scheduled_task" | "subagent";
   retry?: { desktop: boolean; outcomeUnknown: boolean };
   retryOf?: string;
   subagent?: true;

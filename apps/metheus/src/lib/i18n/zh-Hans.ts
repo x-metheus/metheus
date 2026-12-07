@@ -178,6 +178,7 @@ export const zhHans = {
   "conversation.activity.approveOnce": "仅批准这一次",
   "conversation.activity.subagent": "子 Agent “{name}”",
   "conversation.activity.precheck": "“{name}”的预检查",
+  "conversation.activity.scheduledTask": "定时任务“{name}”",
   "conversation.activity.retryOf": "重试 {name}",
   "conversation.activity.openCredentialVault": "打开凭据库设置",
   "conversation.activity.retryPrompt": "重试 {label}？",

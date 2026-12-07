@@ -94,14 +94,14 @@ async fn overlapping_webhooks_run_once_with_both_payloads_in_arrival_order() {
     reply(active, "Build 1 finished.").await;
     assert_eq!(
         scheduled_result(&mut events).await["text"],
-        "Scheduled task **Build results**\n\nBuild 1 finished."
+        "Build 1 finished."
     );
     let pending = provider.next().await;
     assert_eq!(brief_data(&pending), json!([first, second]));
     reply(pending, "Reported builds 3 and 2 together.").await;
     assert_eq!(
         scheduled_result(&mut events).await["text"],
-        "Scheduled task **Build results**\n\nReported builds 3 and 2 together."
+        "Reported builds 3 and 2 together."
     );
     assert_eq!(plans(&daemon, &client, id).await[0]["running"], false);
     assert!(
@@ -150,7 +150,7 @@ async fn a_webhook_above_the_pending_byte_limit_gets_a_retryable_error() {
     reply(pending, "Reported all four accepted deliveries.").await;
     assert_eq!(
         scheduled_result(&mut events).await["text"],
-        "Scheduled task **Build results**\n\nReported all four accepted deliveries."
+        "Reported all four accepted deliveries."
     );
     daemon.stop().await;
 }
@@ -205,7 +205,7 @@ async fn stopping_a_webhook_run_preserves_pending_payloads() {
     reply(pending, "Reported build 2.").await;
     assert_eq!(
         scheduled_result(&mut events).await["text"],
-        "Scheduled task **Build results**\n\nReported build 2."
+        "Reported build 2."
     );
     let history = daemon.read(&client, id).await;
     assert!(
@@ -257,7 +257,7 @@ async fn disabling_or_deleting_a_webhook_task_clears_pending_payloads() {
         json!({"kind":"webhook","payload":{"build":3}})
     );
     reply(fresh, "Reported build 3 after re-enabling.").await;
-    let report = "Scheduled task **Build results**\n\nReported build 3 after re-enabling.";
+    let report = "Reported build 3 after re-enabling.";
     assert_eq!(scheduled_result(&mut events).await["text"], report);
     assert_eq!(plans(&daemon, &client, id).await[0]["running"], false);
     assert!(
@@ -345,12 +345,23 @@ async fn a_second_webhook_interruption_reports_once_and_runs_pending_payloads() 
     let pending = provider.next().await;
     assert_eq!(brief_data(&pending), json!([{"build":2}]));
     assert!(!run_brief(&pending).contains("rerun after an Agent Daemon restart"));
+    let snapshot = daemon.snapshot(&client, id).await;
+    let interruptions: Vec<_> = snapshot["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| &item["tool"])
+        .filter(|tool| tool["kind"] == "scheduled_task" && tool["status"] == "interrupted")
+        .collect();
+    let [interruption] = interruptions.as_slice() else {
+        panic!("expected one interrupted Run in Conversation activity, got {interruptions:?}");
+    };
+    assert_eq!(interruption["name"], "Build results");
+    assert_eq!(interruption["problem"]["code"], "scheduled_run_interrupted");
+    assert!(interruption["retry"].is_null());
     let mut events = daemon.events(&client, id, 0).await;
-    let interruption =
-        "Scheduled task **Build results** was interrupted when the Agent Daemon restarted.";
-    assert_eq!(scheduled_result(&mut events).await["text"], interruption);
     reply(pending, "Reported build 2 after restart.").await;
-    let report = "Scheduled task **Build results**\n\nReported build 2 after restart.";
+    let report = "Reported build 2 after restart.";
     assert_eq!(scheduled_result(&mut events).await["text"], report);
     assert_eq!(plans(&daemon, &client, id).await[0]["running"], false);
     assert!(
@@ -362,7 +373,6 @@ async fn a_second_webhook_interruption_reports_once_and_runs_pending_payloads() 
         [
             ("user", "Report build results when I send a webhook."),
             ("assistant", "The build webhook is ready."),
-            ("assistant", interruption),
             ("assistant", report),
         ]
     );

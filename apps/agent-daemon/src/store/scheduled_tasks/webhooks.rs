@@ -279,21 +279,14 @@ mod tests {
         assert_eq!(runs.len(), 1);
         let run = runs.pop().unwrap();
         let history = store.conversation(bot).await.unwrap().unwrap().messages;
-        assert_eq!(history.len(), 1);
-        assert_eq!(
-            history[0].text,
-            "Scheduled task **Releases** was interrupted when the Agent Daemon restarted."
-        );
-        assert!(
-            !store
-                .conversation_snapshot(bot)
-                .await
-                .unwrap()
-                .unwrap()
-                .tools()
-                .next()
-                .is_some()
-        );
+        assert!(history.is_empty());
+        let snapshot = store.conversation_snapshot(bot).await.unwrap().unwrap();
+        let tool = snapshot
+            .tools()
+            .next()
+            .expect("interrupted Run in activity");
+        assert_eq!(tool.name, "Releases");
+        assert!(matches!(tool.status, crate::store::ToolStatus::Interrupted));
         let (_, payloads) = run.task.instructions.rsplit_once('\n').unwrap();
         let payloads: serde_json::Value = serde_json::from_str(payloads).unwrap();
         assert_eq!(payloads, json!(vec!["é".repeat(8191); 4]));

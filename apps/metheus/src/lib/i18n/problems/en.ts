@@ -239,6 +239,11 @@ export const enProblems = problemMessages({
   desktop_message_send_unconfirmed: "Could not confirm that the message was sent. Check the Conversation before sending it again.",
   desktop_card_response_unconfirmed: "Could not confirm the answer. Retry the same answer or check the Conversation.",
   desktop_mcp_bearer_token_required: "Enter a Bearer token for this endpoint and account.",
+
+  // Scheduled Tasks (#179)
+  scheduled_action_invalid_findings: "The Bot returned an invalid findings report. Check the Scheduled Task’s instructions.",
+  scheduled_action_budget_exceeded: "The Scheduled Task reached its autonomous model budget.",
+  scheduled_run_interrupted: "The Agent Daemon restarted before the Run finished. The Run could not be repeated automatically.",
 });
 
 export const enProblemControls = {

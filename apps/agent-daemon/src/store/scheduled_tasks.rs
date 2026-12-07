@@ -16,6 +16,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, LocalResult, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use events::{Event, EventData, EventTrigger, Registration};
+use metheus_protocol::Problem;
 use recurrence::Recurrence;
 use rig_basics::subagents::SpawnSubagent;
 use rig_ecs::model::Connection as RigConnection;
@@ -410,10 +411,10 @@ fn restart(
                 changed(tx, plan.bot)?;
                 continue;
             }
+            tools::interrupt_scheduled_run(tx, plan.bot, Some(id), &plan.name)?;
             prechecks::clear(tx, id)?;
-        }
-        if plan.running {
-            interruption_notice(tx, plan.bot, &plan.name)?;
+        } else if plan.running {
+            tools::interrupt_scheduled_run(tx, plan.bot, None, &plan.name)?;
         }
         if plan.is_ongoing() {
             tx.execute(
@@ -430,18 +431,6 @@ fn restart(
         changed(tx, plan.bot)?;
     }
     Ok(reruns)
-}
-
-fn interruption_notice(tx: &Transaction<'_>, bot: Uuid, name: &str) -> Result<()> {
-    settle_reply(
-        tx,
-        bot,
-        &format!("Scheduled task **{name}** was interrupted when the Agent Daemon restarted.")
-            .into(),
-        ReplyOrigin::InterruptedScheduledTask,
-        None,
-    )?;
-    Ok(())
 }
 
 impl Store {
@@ -1149,8 +1138,8 @@ fn publish(
         }
         report => report,
     };
-    let (reply, failure) = match report {
-        Report::Completed(reply) => (reply, None),
+    let reply = match report {
+        Report::Completed(reply) => reply,
         Report::Findings(findings, reply) => {
             let scope = if task.autonomous {
                 FindingScope::Autonomous { bot, task: task.id }
@@ -1160,42 +1149,28 @@ fn publish(
             let Some(reply) = findings_reply(tx, scope, findings, reply)? else {
                 return Ok(None);
             };
-            (reply, None)
+            reply
         }
-        Report::Failed(failure) => (format!("Failed: {}", failure.reason).into(), Some(*failure)),
+        Report::Failed(failure) => {
+            tools::settle_action_failure(tx, bot, None, *failure)?;
+            return Ok(None);
+        }
         Report::InvalidFindings(scope) => {
             let failure = SubagentFailure::new(
                 SpawnSubagent::task(task.name.clone(), task.instructions.clone()),
                 INVALID_FINDINGS.to_owned(),
                 scope.mode == PermissionMode::Normal,
                 Some(scope),
-            );
-            (format!("Failed: {INVALID_FINDINGS}").into(), Some(failure))
+            )
+            .with_problem(Problem::ScheduledActionInvalidFindings);
+            tools::settle_action_failure(tx, bot, None, failure)?;
+            return Ok(None);
         }
     };
-    let name = &task.name;
-    let (origin, failure) = match failure {
-        Some(failure) if failure.credential_recovery => (
-            ReplyOrigin::CredentialFailure(tools::offer_subagent(tx, bot, failure)?),
-            None,
-        ),
-        Some(failure) => (ReplyOrigin::BackgroundFailure, Some(failure)),
-        None => (ReplyOrigin::ScheduledTask, None),
-    };
-    let Some((_, message)) = settle_reply(
-        tx,
-        bot,
-        &reply,
-        origin,
-        Some(format_args!("Scheduled task **{name}**")),
-    )?
-    else {
-        return Ok(None);
-    };
-    if let Some(failure) = failure {
-        tools::offer_subagent(tx, bot, failure)?;
-    }
-    Ok(Some(Published::for_background_reply(message, name, reply)))
+    Ok(
+        settle_reply(tx, bot, &reply, ReplyOrigin::ScheduledTask, None)?
+            .map(|(_, message)| Published::for_background_reply(message, &task.name, reply)),
+    )
 }
 
 fn release_plan(
@@ -1517,7 +1492,7 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            assert!(result.published.is_some());
+            assert_eq!(result.published.is_some(), !answer.is_empty());
         }
         assert_eq!(
             store
@@ -1529,11 +1504,7 @@ mod tests {
                 .iter()
                 .map(|message| message.text.as_str())
                 .collect::<Vec<_>>(),
-            [
-                "Scheduled task **Stable releases**\n\nStill at version 1.",
-                "Scheduled task **Stable releases**\n\nStill at version 1.",
-                "Scheduled task **Stable releases**\n\n",
-            ]
+            ["Still at version 1.", "Still at version 1."]
         );
     }
 
@@ -1703,10 +1674,8 @@ mod tests {
             .finish_scheduled(run.id, Report::Failed(Box::new(failure)))
             .await
             .unwrap()
-            .unwrap()
-            .published
             .unwrap();
-        assert_eq!(outcome.text, "Failed: The model request timed out.");
+        assert!(outcome.published.is_none());
         let snapshot = store.conversation_snapshot(bot).await.unwrap().unwrap();
         let tool = snapshot.tools().next().expect("failed Action activity");
         assert!(matches!(tool.status, crate::store::ToolStatus::Failed));

@@ -313,7 +313,7 @@ async fn editing_disabling_and_retrying_preserve_permissions_and_findings() {
         .await
         .unwrap()
         .unwrap();
-    assert!(report.published.unwrap().text.starts_with("Failed:"));
+    assert!(report.published.is_none());
     assert!(store.delete_scheduled(bot, task).await.unwrap().is_some());
     let snapshot = store.conversation_snapshot(bot).await.unwrap().unwrap();
     let offer = snapshot.tools().next().expect("failed Action activity").id;

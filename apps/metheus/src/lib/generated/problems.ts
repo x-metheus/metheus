@@ -391,7 +391,13 @@ export type Problem =
 /**  The Agent Daemon could not read or save data. */
 { code: "storage_failed" } |
 /**  The writer could not accept or acknowledge an operation. */
-{ code: "storage_writer_unavailable" };
+{ code: "storage_writer_unavailable" } |
+/**  The Action returned a report that did not follow the task's findings format. */
+{ code: "scheduled_action_invalid_findings" } |
+/**  The Action reached its autonomous model budget. */
+{ code: "scheduled_action_budget_exceeded" } |
+/**  The Agent Daemon restarted and the Run could not rerun. */
+{ code: "scheduled_run_interrupted" };
 
 /**  The wire body for a coded problem returned by the Agent Daemon or the desktop shell. */
 export type ProblemBody = {

@@ -50,6 +50,16 @@ pub(crate) struct ToolProgress {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ActivityKind {
     Precheck,
+    ScheduledTask,
+    Subagent,
+}
+
+impl ToolProgress {
+    pub(crate) fn is_scheduled_action(&self, execution: Option<ExecutionScope>) -> bool {
+        matches!(self.kind, Some(ActivityKind::ScheduledTask))
+            // Older Action offers used the Subagent shape with only the saved execution scope.
+            || self.kind.is_none() && execution.is_some()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -149,6 +159,11 @@ impl SubagentFailure {
         }
     }
 
+    pub(crate) fn with_problem(mut self, code: Problem) -> Self {
+        self.problem_code = code;
+        self
+    }
+
     fn apply(&self, event: &mut ToolProgress) {
         event.status = ToolStatus::Failed;
         event.problem = Some(ProblemBody::new(
@@ -220,14 +235,53 @@ pub(super) fn recover_interrupted(tx: &Transaction<'_>) -> Result<()> {
         }
         event.problem.get_or_insert_with(|| match event.kind {
             Some(ActivityKind::Precheck) => precheck_interrupted(),
-            None => activity_problems::problem(
-                Problem::ToolInterruptedByRestart,
-                "The Agent Daemon restarted during this call.",
-            ),
+            Some(ActivityKind::ScheduledTask | ActivityKind::Subagent) | None => {
+                activity_problems::problem(
+                    Problem::ToolInterruptedByRestart,
+                    "The Agent Daemon restarted during this call.",
+                )
+            }
         });
         append_outcome(tx, bot, &event)?;
     }
     Ok(())
+}
+
+pub(super) fn interrupt_scheduled_run(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    run: Option<Uuid>,
+    name: &str,
+) -> Result<()> {
+    // Retry attempts already have their own Precheck activity settled during store recovery.
+    if let Some(run) = run
+        && prechecks::is_checking(tx, run, Some(bot))?
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversation_timeline
+             WHERE bot_id = ?1 AND kind = 'tool' AND item_id = ?2 AND settled = 1)",
+            params![bot.as_bytes(), run.to_string()],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        return Ok(());
+    }
+    let event = ToolProgress {
+        id: Uuid::new_v4(),
+        name: name.to_owned(),
+        status: ToolStatus::Interrupted,
+        device: None,
+        reason: None,
+        problem: Some(activity_problems::problem(
+            Problem::ScheduledRunInterrupted,
+            "The Agent Daemon restarted before the Run could finish, and the Run could not rerun.",
+        )),
+        kind: Some(ActivityKind::ScheduledTask),
+        retry: None,
+        retry_of: None,
+        subagent: false,
+        credential_recovery: false,
+    };
+    append_outcome(tx, bot, &event)
 }
 
 fn precheck_interrupted() -> ProblemBody {
@@ -281,8 +335,36 @@ pub(super) fn offer_subagent(
     tx: &Transaction<'_>,
     bot: Uuid,
     failure: SubagentFailure,
-) -> Result<Uuid> {
-    let mut event = ToolProgress {
+) -> Result<()> {
+    let mut event = subagent_failure_activity(&failure);
+    // Subagents can inherit a Run's permissions without being the Action that owns it.
+    if failure.input.execution.is_some() {
+        event.kind = Some(ActivityKind::Subagent);
+    }
+    record_subagent_failure(tx, bot, event, failure)
+}
+
+/// Settle an initial or confirmed Action attempt in the caller's transaction.
+pub(super) fn settle_action_failure(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    attempt: Option<ToolProgress>,
+    failure: SubagentFailure,
+) -> Result<()> {
+    let mut event = attempt.unwrap_or_else(|| subagent_failure_activity(&failure));
+    event.kind = Some(ActivityKind::ScheduledTask);
+    let id = event.id;
+    let credential_recovery = failure.credential_recovery;
+    record_subagent_failure(tx, bot, event, failure)?;
+    if credential_recovery {
+        notifications::append_credential_failure(tx, bot, id)
+    } else {
+        notifications::append(tx, bot, notifications::Kind::ActionableFailure)
+    }
+}
+
+fn subagent_failure_activity(failure: &SubagentFailure) -> ToolProgress {
+    ToolProgress {
         id: Uuid::new_v4(),
         name: failure.input.spawn.title.clone(),
         status: ToolStatus::Failed,
@@ -294,11 +376,18 @@ pub(super) fn offer_subagent(
         retry_of: None,
         subagent: true,
         credential_recovery: false,
-    };
+    }
+}
+
+fn record_subagent_failure(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    mut event: ToolProgress,
+    failure: SubagentFailure,
+) -> Result<()> {
     failure.apply(&mut event);
     let position = append_progress(tx, bot, &event)?;
-    save_input(tx, position, &RetryInput::Subagent(failure.input))?;
-    Ok(event.id)
+    save_input(tx, position, &RetryInput::Subagent(failure.input))
 }
 
 pub(super) fn offer_precheck(
@@ -467,6 +556,12 @@ impl Store {
                     let Some((position, _)) = running_attempt(&tx, bot, event.id)? else {
                         return Ok(None);
                     };
+                    let scheduled_action = event.is_scheduled_action(execution);
+                    if scheduled_action && let Some(failure) = failure {
+                        settle_action_failure(&tx, bot, Some(event), failure)?;
+                        tx.commit()?;
+                        return Ok(None);
+                    }
                     let origin = match &failure {
                         Some(failure) if failure.credential_recovery => {
                             ReplyOrigin::CredentialFailure(event.id)
@@ -514,7 +609,7 @@ impl Store {
                             bot,
                             &answer,
                             origin,
-                            Some(format_args!("Retry of Subagent **{}**", event.name)),
+                            (!scheduled_action).then_some(format_args!("Retry of Subagent **{}**", event.name)),
                         )?.map(|(_, message)| Published::for_background_reply(message, &event.name, answer))
                     } else {
                         None

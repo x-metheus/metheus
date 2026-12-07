@@ -361,9 +361,10 @@ export function ToolActivity({ tool, disabled, retry }: {
   const [sending, setSending] = useState(false);
   const cancel = useRef<HTMLButtonElement>(null);
   const status = mapToolStatusToTrace(tool.status);
-  const activityIcon = tool.subagent ? BotIcon : WrenchIcon;
+  const activityIcon = tool.subagent || tool.kind === "scheduled_task" ? BotIcon : WrenchIcon;
   const Icon = tool.status === "completed" ? CheckIcon : status === "error" ? CircleAlertIcon : activityIcon;
   const name = tool.kind === "precheck" ? translate(locale, "conversation.activity.precheck", { name: tool.name })
+    : tool.kind === "scheduled_task" ? translate(locale, "conversation.activity.scheduledTask", { name: tool.name })
     : tool.subagent ? translate(locale, "conversation.activity.subagent", { name: tool.name }) : tool.name.replace(/^desktop_/, "");
   const label = `${name} (${tool.id.slice(0, 8)})`;
   const retryUsesVault = tool.credentialRecovery && (!tool.problem || tool.problem.code === "tool_vault_credential_missing"

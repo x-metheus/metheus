@@ -240,6 +240,11 @@ export const zhHansProblems = problemMessages({
   desktop_message_send_unconfirmed: "无法确认消息是否已发送。请先查看对话，再决定是否重发。",
   desktop_card_response_unconfirmed: "无法确认回答是否已发送。请重试同一个回答，或查看对话。",
   desktop_mcp_bearer_token_required: "请输入此端点和账户的 Bearer 令牌。",
+
+  // Scheduled Tasks (#179)
+  scheduled_action_invalid_findings: "Bot 返回的发现报告格式有误。请检查定时任务的指令。",
+  scheduled_action_budget_exceeded: "此定时任务已达到自主运行的模型用量上限。",
+  scheduled_run_interrupted: "运行尚未完成，Agent Daemon 已重启。此次运行无法自动重新执行。",
 });
 
 export const zhHansProblemControls = {

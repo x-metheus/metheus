@@ -770,7 +770,6 @@ enum ReplyOrigin {
     SubagentRetry,
     BackgroundFailure,
     CredentialFailure(Uuid),
-    InterruptedScheduledTask,
 }
 
 fn settle_reply(
@@ -832,7 +831,7 @@ fn settle_reply(
     let event = events::append(tx, bot, "committed", data)?;
     timeline::publish_item(tx, bot, position, true)?;
     match origin {
-        ReplyOrigin::Chat(_) | ReplyOrigin::InterruptedScheduledTask => {}
+        ReplyOrigin::Chat(_) => {}
         ReplyOrigin::ScheduledTask
         | ReplyOrigin::SubagentRetry
         | ReplyOrigin::DelegatedReport(_) => {

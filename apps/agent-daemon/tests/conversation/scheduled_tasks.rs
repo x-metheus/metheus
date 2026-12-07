@@ -394,7 +394,7 @@ async fn an_interrupted_precheck_action_reruns_with_the_original_finding() {
     .await;
     assert_eq!(
         scheduled_result(&mut events).await["text"],
-        "Scheduled task **Releases**\n\nVersion 2.0 is out."
+        "Version 2.0 is out."
     );
 
     std::fs::write(&release, r#"{"version":"2.0"}"#).unwrap();
@@ -569,10 +569,7 @@ async fn scheduled_task_restores_at_deadline_and_publishes_one_final_report_duri
     reply(continuation, FINAL).await;
 
     let result = scheduled_result(&mut events).await;
-    assert_eq!(
-        result["text"],
-        format!("Scheduled task **Parcel check**\n\n{FINAL}")
-    );
+    assert_eq!(result["text"], FINAL);
     assert!(plans(&daemon, &client, id).await.is_empty());
     let mut reopened = daemon.events(&client, id, checkpoint).await;
     assert_eq!(scheduled_result(&mut reopened).await, result);
@@ -636,7 +633,7 @@ async fn a_run_admitted_after_a_switch_uses_the_new_model_even_during_older_chat
     reply(run, "Parcel delivered.").await;
     assert_eq!(
         scheduled_result(&mut events).await["text"],
-        "Scheduled task **Parcel check**\n\nParcel delivered."
+        "Parcel delivered."
     );
     chat.finish().await;
     assert_eq!(held.expect("error").await["code"], "turn_reply_incomplete");
@@ -781,6 +778,7 @@ async fn scheduled_tasks_validate_zone_edit_and_cancel_in_chat_and_protocol() {
     )
     .await;
     assert!(!run.frames.is_closed());
+    let history = daemon.read(&client, id).await;
     let other_bot = daemon.create(&client).await;
     let task = output["plan"]["id"].as_str().unwrap();
     let cancel =
@@ -797,16 +795,17 @@ async fn scheduled_tasks_validate_zone_edit_and_cancel_in_chat_and_protocol() {
         .await
         .expect("Rig drops the cancelled provider call");
     assert!(plans(&daemon, &client, id).await.is_empty());
-    assert!(
-        transcript(&daemon.read(&client, id).await)
-            .iter()
-            .all(|(_, text)| !text.contains("Scheduled task **"))
+    assert_eq!(
+        transcript(&daemon.read(&client, id).await),
+        transcript(&history)
     );
     daemon.stop().await;
 }
 
 #[tokio::test]
-async fn a_failed_scheduled_run_publishes_its_reason_and_leaves_the_list() {
+async fn a_failed_action_and_confirmed_retry_settle_without_messages() {
+    use super::host_tools::pair;
+    use super::subagent_retry::{confirm, offer};
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
@@ -819,31 +818,84 @@ async fn a_failed_scheduled_run_publishes_its_reason_and_leaves_the_list() {
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let request = "Schedule the parcel check in three seconds in Etc/UTC.";
+    let token = pair(&daemon, &client, "Scheduled Action desktop").await;
+    let mut alerts = ReplyStream::new(
+        client
+            .get(format!("{}/conversations/events", daemon.url))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap(),
+    );
+    assert_eq!(alerts.expect("caught_up").await, Value::Null);
+    let (mut stream, call, _) = chat_tool(
+        &daemon,
+        &client,
+        id,
+        &mut provider,
+        request,
+        create(request, 3),
+    )
+    .await;
+    chat_reply(call, &mut stream, "Scheduled.").await;
     let mut events = daemon.events(&client, id, 0).await;
-    for reason in ["without a message", "model provider rejected the request"] {
-        let (mut stream, call, _) = chat_tool(
-            &daemon,
-            &client,
-            id,
-            &mut provider,
-            request,
-            create(request, 3),
+    provider.next().await.finish().await;
+    let failed = offer(&mut events).await;
+    assert_eq!(failed["kind"], "scheduled_task");
+    assert_eq!(failed["name"], "Parcel check");
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["problem"]["code"], "turn_reply_incomplete");
+    let notice = alerts.expect("device_notification").await;
+    assert_eq!(notice["kind"], "actionable_failure");
+    assert_eq!(notice["bot"], id);
+    assert!(plans(&daemon, &client, id).await.is_empty());
+    let snapshot = daemon.snapshot(&client, id).await;
+    assert!(
+        snapshot["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["tool"] == failed)
+    );
+    assert_eq!(
+        transcript(&daemon.read(&client, id).await),
+        [("user", request), ("assistant", "Scheduled.")]
+    );
+
+    assert_eq!(
+        confirm(&daemon, &client, id, &failed).await,
+        StatusCode::ACCEPTED
+    );
+    let attempt = provider.next().await;
+    let provider_detail = "private provider response body";
+    attempt
+        .frame(
+            json!({"error": {"message": provider_detail, "type": "invalid_request_error"}})
+                .to_string(),
         )
         .await;
-        chat_reply(call, &mut stream, "Scheduled.").await;
-        let run = provider.next().await;
-        if reason == "without a message" {
-            run.finish().await;
-        } else {
-            run.frame(json!({"error": {"message": "private provider response body", "type": "invalid_request_error"}}).to_string()).await;
-            drop(run);
-        }
-        let result = scheduled_result(&mut events).await;
-        let text = result["text"].as_str().unwrap();
-        assert!(text.contains("Failed: ") && text.contains(reason), "{text}");
-        assert!(!text.contains("private provider response body"));
-        assert!(plans(&daemon, &client, id).await.is_empty());
-    }
+    drop(attempt);
+    let retry = offer(&mut events).await;
+    assert_eq!(retry["retryOf"], failed["id"]);
+    assert_eq!(retry["kind"], "scheduled_task");
+    assert_eq!(retry["status"], "failed");
+    assert_eq!(retry["problem"]["code"], "turn_reply_incomplete");
+    assert!(!retry.to_string().contains(provider_detail));
+    let notice = alerts.expect("device_notification").await;
+    assert_eq!(notice["kind"], "actionable_failure");
+    assert_eq!(notice["bot"], id);
+    let snapshot = daemon.snapshot(&client, id).await;
+    assert!(
+        snapshot["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["tool"] == retry)
+    );
+    assert_eq!(
+        transcript(&daemon.read(&client, id).await),
+        [("user", request), ("assistant", "Scheduled.")]
+    );
     daemon.stop().await;
 }
 
@@ -871,12 +923,7 @@ async fn scheduled_subagent_retry_survives_one_time_plan_removal_and_daemon_rest
     chat_reply(call, &mut stream, "Scheduled.").await;
     provider.next().await.finish().await;
     let mut events = daemon.events(&client, id, 0).await;
-    assert!(
-        scheduled_result(&mut events).await["text"]
-            .as_str()
-            .unwrap()
-            .contains("Failed:")
-    );
+    assert_eq!(offer(&mut events).await["status"], "failed");
     assert!(plans(&daemon, &client, id).await.is_empty());
 
     // A new plan with the same name may exist by the time the original work is retried.
@@ -912,11 +959,7 @@ async fn scheduled_subagent_retry_survives_one_time_plan_removal_and_daemon_rest
     let mut events = daemon.events(&client, id, 0).await;
     loop {
         let result = scheduled_result(&mut events).await;
-        if result["text"]
-            .as_str()
-            .unwrap()
-            .contains("The parcel arrived.")
-        {
+        if result["text"] == "The parcel arrived." {
             break;
         }
     }
@@ -994,7 +1037,7 @@ async fn an_interrupted_one_time_task_reruns_and_is_removed_after_completion() {
     reply(rerun, "The parcel arrived after restart.").await;
     assert_eq!(
         scheduled_result(&mut events).await["text"],
-        "Scheduled task **Parcel check**\n\nThe parcel arrived after restart."
+        "The parcel arrived after restart."
     );
     assert!(plans(&daemon, &client, id).await.is_empty());
     assert!(provider.calls.try_recv().is_err());
@@ -1317,7 +1360,9 @@ async fn recurring_scheduled_task_edits_future_runs_and_toggles_from_chat_and_dr
     assert_eq!(
         transcript(&history)
             .iter()
-            .filter(|(_, text)| text.contains("Scheduled task **Parcel check**"))
+            .filter(
+                |(role, text)| *role == "assistant" && *text == "Original parcel lookup finished."
+            )
             .count(),
         1
     );
@@ -1534,7 +1579,8 @@ async fn chat_controls_target_one_scheduled_run_and_leave_the_next_occurrence_en
     assert_eq!(
         replies
             .iter()
-            .filter(|(_, text)| text.contains("Scheduled task **Alder check**"))
+            .filter(|(role, text)| *role == "assistant"
+                && matches!(*text, CORRECTED | "Alder ran again on schedule."))
             .count(),
         2
     );
@@ -1663,14 +1709,14 @@ async fn recurring_scheduled_task_restores_pending_overlap_and_skips_downtime() 
     reply(scheduled, "Parcel found after restart.").await;
     assert_eq!(
         scheduled_result(&mut events).await["text"],
-        "Scheduled task **Parcel check**\n\nParcel found after restart."
+        "Parcel found after restart."
     );
     let pending = provider.next().await;
     assert_eq!(brief_data(&pending), time_trigger(first + 4 * STEP));
     reply(pending, "Handled the live overlap.").await;
     assert_eq!(
         scheduled_result(&mut events).await["text"],
-        "Scheduled task **Parcel check**\n\nHandled the live overlap."
+        "Handled the live overlap."
     );
     let plan = &plans(&daemon, &client, id).await[0];
     assert_eq!(occurrence(plan), first + 5 * STEP);
@@ -1741,17 +1787,14 @@ async fn scheduled_findings_publish_images_only_with_new_finding_text() {
     let result = scheduled_result(&mut events).await;
     assert_eq!(
         result["text"].as_str().unwrap().trim(),
-        "Scheduled task **Charts**\n\nChart one is ready."
+        "Chart one is ready."
     );
     assert_eq!(result["attachments"][0]["name"], "chart.png");
 
     assert_eq!(trigger().await.unwrap().status(), StatusCode::ACCEPTED);
     reply(stage_chart(&mut provider).await, "Malformed findings").await;
-    let failed = scheduled_result(&mut events).await;
-    assert!(failed["text"].as_str().unwrap().contains("invalid findings report"));
-    assert!(failed["attachments"].is_null());
-    let mut replay = daemon.events(&client, id, 0).await;
-    let retry = offer(&mut replay).await;
+    let retry = offer(&mut events).await;
+    assert_eq!(retry["problem"]["code"], "scheduled_action_invalid_findings");
     assert_eq!(
         confirm(&daemon, &client, id, &retry).await,
         StatusCode::ACCEPTED
@@ -1769,7 +1812,7 @@ async fn scheduled_findings_publish_images_only_with_new_finding_text() {
     .expect("the image-only retry completes successfully");
     let snapshot = daemon.read(&client, id).await;
     let last = snapshot["messages"].as_array().unwrap().last().unwrap();
-    assert_eq!(last["id"], failed["id"]);
+    assert_eq!(last["id"], result["id"]);
 
     assert_eq!(trigger().await.unwrap().status(), StatusCode::ACCEPTED);
     let cancelled = stage_chart(&mut provider).await;

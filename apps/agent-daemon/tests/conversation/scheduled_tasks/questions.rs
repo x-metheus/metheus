@@ -120,10 +120,7 @@ async fn read_only_run_publishes_a_question_without_new_findings() {
     .await;
 
     let result = scheduled_result(&mut items).await;
-    assert_eq!(
-        result["text"].as_str().unwrap().trim(),
-        "Scheduled task **Build check**"
-    );
+    assert_eq!(result["text"], "");
     assert_eq!(result["cards"][0]["questions"][0]["prompt"], prompt);
     let live_item = timeout(DEADLINE, async {
         loop {
@@ -188,10 +185,7 @@ async fn findings_only_run_publishes_a_question_with_empty_text() {
     .await;
 
     let result = scheduled_result(&mut events).await;
-    assert_eq!(
-        result["text"].as_str().unwrap().trim(),
-        "Scheduled task **Build check**"
-    );
+    assert_eq!(result["text"], "");
     assert_eq!(
         result["cards"][0]["questions"][0]["prompt"],
         "Where are the build logs?"
@@ -232,10 +226,7 @@ async fn findings_only_action_retry_publishes_a_question_with_empty_text() {
 
     task.ask_about_logs().await.finish().await;
     let result = scheduled_result(&mut events).await;
-    assert_eq!(
-        result["text"].as_str().unwrap().trim(),
-        "Retry of Subagent **Build check**"
-    );
+    assert_eq!(result["text"], "");
     assert_eq!(
         result["cards"][0]["questions"][0]["prompt"],
         "Where are the build logs?"
@@ -281,16 +272,18 @@ async fn non_empty_malformed_findings_fail_even_with_a_question() {
     let mut events = task.events().await;
     task.trigger().await;
     reply(task.ask_about_logs().await, "Malformed findings").await;
-    let result = scheduled_result(&mut events).await;
-    assert!(
-        result["text"]
-            .as_str()
-            .unwrap()
-            .contains("invalid findings report")
-    );
-    assert!(result["cards"].is_null());
     let failed = offer(&mut events).await;
+    assert_eq!(
+        failed["problem"]["code"],
+        "scheduled_action_invalid_findings"
+    );
     assert_eq!(failed["retry"]["outcomeUnknown"], false);
+    let messages = task.daemon.read(&task.client, &task.bot).await;
+    assert_eq!(
+        messages["messages"].as_array().unwrap().len(),
+        2,
+        "{messages}"
+    );
     task.daemon.stop().await;
 }
 
@@ -402,10 +395,7 @@ mod cards {
             .await;
 
         let result = scheduled_result(&mut events).await;
-        assert_eq!(
-            result["text"].as_str().unwrap().trim(),
-            "Scheduled task **Build check**"
-        );
+        assert_eq!(result["text"], "");
         assert_eq!(result["cards"][0]["summary"], "Build health");
         assert_eq!(result["cards"][1]["summary"], "Build duration");
         let notification = alerts.expect("device_notification").await;
@@ -496,10 +486,7 @@ mod cards {
             .finish()
             .await;
         let result = scheduled_result(&mut events).await;
-        assert_eq!(
-            result["text"].as_str().unwrap().trim(),
-            "Retry of Subagent **Build check**"
-        );
+        assert_eq!(result["text"], "");
         assert_eq!(result["cards"][0]["summary"], "Build health");
         let snapshot = task.daemon.snapshot(&task.client, &task.bot).await;
         assert!(snapshot["items"].as_array().unwrap().iter().any(|item| {
@@ -548,16 +535,18 @@ mod cards {
             "Malformed findings",
         )
         .await;
-        let result = scheduled_result(&mut events).await;
-        assert!(
-            result["text"]
-                .as_str()
-                .unwrap()
-                .contains("invalid findings report")
-        );
-        assert!(result["cards"].is_null());
         let failed = offer(&mut events).await;
+        assert_eq!(
+            failed["problem"]["code"],
+            "scheduled_action_invalid_findings"
+        );
         assert_eq!(failed["retry"]["outcomeUnknown"], false);
+        let messages = task.daemon.read(&task.client, &task.bot).await;
+        assert_eq!(
+            messages["messages"].as_array().unwrap().len(),
+            2,
+            "{messages}"
+        );
         task.daemon.stop().await;
     }
 }
