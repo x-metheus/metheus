@@ -10,7 +10,7 @@ import { isAttachmentImage, type AgentAttachment } from "../lib/agentAttachments
 import { agentDaemon, DaemonError } from "../lib/agentDaemon.ts";
 import { ProtocolMismatch } from "../lib/daemonProtocol.ts";
 import { decodeProblem, problemFromError, shellNotice, type ShellNotice } from "../lib/problems.ts";
-import { invalidDaemonResponse } from "../lib/serviceFetch.ts";
+import { invalidDaemonResponse, readDaemonBody } from "../lib/serviceFetch.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
@@ -51,9 +51,9 @@ export function useAttachmentPreview(botId: string, { id, mediaType }: AgentAtta
         const responseType = response.headers.get("content-type")?.split(";", 1)[0];
         if (responseType !== mediaType) throw invalidDaemonResponse(response);
         if (isText) {
-          show({ kind: "text", value: await response.text().catch((cause: unknown) => { throw invalidDaemonResponse(response, cause); }) });
+          show({ kind: "text", value: await readDaemonBody(() => response.text(), signal) });
         } else {
-          const blob = await response.blob().catch((cause: unknown) => { throw invalidDaemonResponse(response, cause); });
+          const blob = await readDaemonBody(() => response.blob(), signal);
           if (signal.aborted) return;
           url = URL.createObjectURL(blob);
           show({ kind: "image", value: url });

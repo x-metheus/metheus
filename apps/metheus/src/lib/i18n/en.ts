@@ -94,7 +94,7 @@ export const en = {
   "connection.upgrade.daemonTitle": "Update the Agent Daemon",
   "connection.upgrade.appHint": "Install the latest Metheus update to connect to this Agent Daemon.",
   "connection.upgrade.localHint": "Stop the running Agent Daemon so Metheus can start the bundled version.",
-  "connection.upgrade.remoteHint": "On the host computer, install a compatible version of the Agent Daemon and restart it.",
+  "connection.upgrade.remoteHint": "On the computer running the Agent Daemon, install a compatible version of the Agent Daemon and restart it.",
   "connection.upgrade.protocol": "Protocol {version}",
   "connection.upgrade.stillIncompatible": "The Agent Daemon still uses protocol {version}.",
   "connection.upgrade.checking": "Checking for a Metheus update…",

@@ -434,6 +434,7 @@ export async function submitCardResponse(
     if (error instanceof ProtocolMismatch || daemonError?.status === 401) {
       delete feed.cardSubmission;
     } else if (error instanceof DaemonError && (error.code === "provider_unconfigured" ||
+      error.code === "shell_daemon_certificate_untrusted" || error.code === "desktop_connection_changed" ||
       (error.status !== undefined && error.status >= 400 && error.status < 500 && error.status !== 408))) {
       delete feed.cardSubmission;
       feed.cardResponseFeedback = { input, problem: error.problem };
@@ -510,6 +511,7 @@ export function useConversationSession(
 ) {
   const [connection, setConnection] = useState<ConversationConnection>("connecting");
   const [reloadCount, setReloadCount] = useState(0);
+  const [connectionProblem, setConnectionProblem] = useState<DisplayProblem>();
   const [defaultTransport] = useState(() => transport ?? createDaemonConversationTransport());
   const activeTransport = transport ?? defaultTransport;
 
@@ -547,6 +549,7 @@ export function useConversationSession(
             signal,
             () => {
               if (signal.aborted) return;
+              setConnectionProblem(undefined);
               setConnection("connected");
               onScheduledTasksChanged?.(botId);
             },
@@ -566,10 +569,7 @@ export function useConversationSession(
             onMissing(botId, error.problem);
             return;
           }
-          if (error instanceof DaemonError && error.problem) {
-            feed.error = error.problem;
-            notify();
-          }
+          setConnectionProblem(problemFromError(error));
         }
         if (signal.aborted) return;
         setConnection("offline");
@@ -711,6 +711,7 @@ export function useConversationSession(
     waitingForUser: [...feed.approvals.values()].some(approval => approval.status === "pending") ||
       [...feed.credentialRequests.values()].some(request => request.status === "pending" && feed.placements.has(request.id)),
     connection,
+    connectionProblem,
     submitting: feed.submitting,
     cardSubmission: feed.cardSubmission,
     cardResponseFeedback: feed.cardResponseFeedback,

@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { agentDaemon, type McpApp } from "../src/lib/agentDaemon.ts";
-import { changeMcpConnection, filterMcpApps, mcpAppUpdate, type McpAppDraft } from "../src/lib/mcpApps.ts";
+import { authorizeMcpApp, changeMcpConnection, filterMcpApps, mcpAppUpdate, type McpAppDraft } from "../src/lib/mcpApps.ts";
+import { ProblemError, renderProblem } from "../src/lib/problems.ts";
 import type { Shell } from "../src/lib/shell.ts";
 
 const draft: McpAppDraft = {
@@ -47,6 +48,28 @@ test("the editor sends only a bearer token entered for the current endpoint and 
   expect(mcpAppUpdate(changeMcpConnection(entered, { account: "Design" }))).not.toHaveProperty("credential");
   expect(mcpAppUpdate(changeMcpConnection(entered, { authentication: "none" }))).not.toHaveProperty("credential");
   expect(mcpAppUpdate({ ...draft, account: " " }).account).toBeNull();
+});
+
+test.each(["denied", "failed"] as const)("a %s authorization explains how to start again", async status => {
+  const daemon = "https://daemon.example";
+  const previous = globalThis.__METHEUS_SHELL__;
+  globalThis.__METHEUS_SHELL__ = {
+    protocol: { version: 6, header: "x-metheus-protocol-version" },
+    service: { baseUrl: () => daemon, deviceToken: () => "fixture-pairing" },
+    browser: { open: async () => {} },
+  } as unknown as Shell;
+  const fetcher = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ id: "attempt", authorizationUrl: "https://provider.example/authorize" }))
+    .mockResolvedValueOnce(Response.json({ status, message: "Operator diagnostic" }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+  try {
+    const failure = await authorizeMcpApp(daemon, official, undefined, new AbortController().signal).catch((cause: unknown) => cause);
+    if (!(failure instanceof ProblemError)) throw new Error("Expected a coded authorization failure");
+    expect(renderProblem("en", failure.problem).text).toBe("MCP authorization did not complete. Start authorization again from the MCP App Store.");
+  } finally {
+    fetcher.mockRestore();
+    globalThis.__METHEUS_SHELL__ = previous;
+  }
 });
 
 test("MCP Settings CRUD uses the selected daemon and its device pairing", async () => {

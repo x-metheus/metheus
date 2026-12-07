@@ -263,6 +263,16 @@ test("a Card Response rejected for missing provider settings keeps the answer ed
   expect(conversationMarkup(feed)).not.toContain(problem.message);
 });
 
+test("a certificate rejection leaves the Bot Question editable and displays the TLS remedy", async () => {
+  const feed = createConversationFeed();
+  reconcileConversationSnapshot(feed, messageSnapshot([question]));
+  await submitCardResponse(feed, selection, async () => {
+    throw new DaemonError(undefined, { code: "shell_daemon_certificate_untrusted" });
+  });
+  expect(feed.cardSubmission).toBeUndefined();
+  expect(conversationMarkup(feed)).toContain("This device does not trust the Agent Daemon’s TLS certificate.");
+});
+
 test("tapping a Bot Question submits immediately and retrying a lost acknowledgment keeps the original choice", async () => {
   const feed = createConversationFeed();
   reconcileConversationSnapshot(feed, messageSnapshot([question]));
@@ -502,7 +512,7 @@ test("messages from another device and duties update from the per-Bot snapshot c
   expect(feed.cursor).toBe("23");
 });
 
-type SessionOptions = Partial<Pick<ConversationTransport, "timelinePage" | "send">> & {
+type SessionOptions = Partial<Pick<ConversationTransport, "timelinePage" | "send" | "follow">> & {
   cache?: CachedConversationTimeline;
   target?: { messageId: string };
   onBotChanged?: (bot: AgentBot) => void;
@@ -539,7 +549,7 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
   }
 
   try {
-    await run(async (snapshot, { cache, target, onBotChanged, timelinePage = unexpected, send = unexpected } = {}) => {
+    await run(async (snapshot, { cache, target, onBotChanged, timelinePage = unexpected, send = unexpected, follow } = {}) => {
       let deliver!: (frame: ConversationFrame) => void;
       const transport: ConversationTransport = {
         conversation: async () => snapshot,
@@ -549,6 +559,7 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
         follow: async (_botId, cursor, signal, connected, received) => {
           expect(cursor).toBe(snapshot.cursor);
           deliver = received;
+          if (follow) return follow(_botId, cursor, signal, connected, received);
           connected();
           await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
         },
@@ -578,6 +589,32 @@ test("the Conversation publishes a live Bot rename to the workspace", async () =
     await receive({ id: "22", event: "bot", data: renamed });
     expect(session().bot?.name).toBe(renamed.name);
     expect(profiles.at(-1)).toEqual(renamed);
+  });
+});
+
+test("an unreadable event stream keeps its problem visible until the Conversation reconnects", async () => {
+  const first = Promise.withResolvers<void>();
+  const reconnected = Promise.withResolvers<void>();
+  let firstAttempt = true;
+  await withConversationSession(async open => {
+    const { session } = await open(messageSnapshot([]), {
+      follow: async (_botId, _cursor, signal, connected) => {
+        connected();
+        if (firstAttempt) {
+          firstAttempt = false;
+          await first.promise;
+          return;
+        }
+        reconnected.resolve();
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      },
+    });
+    await act(async () => first.reject(new DaemonError(200, { code: "shell_daemon_response_invalid" })));
+    expect(session().connection).toBe("offline");
+    expect(session().connectionProblem).toEqual({ code: "shell_daemon_response_invalid" });
+    await act(async () => reconnected.promise);
+    expect(session().connection).toBe("connected");
+    expect(session().connectionProblem).toBeUndefined();
   });
 });
 
@@ -1342,7 +1379,7 @@ test("startup and reconnect request a live stream without a cursor", async () =>
 });
 
 test.each([
-  { name: "protocol-5 remote on first stream connection", local: false, reconnect: false, health: { protocolVersion: 5 }, version: 5, guidance: "On the host computer" },
+  { name: "protocol-5 remote on first stream connection", local: false, reconnect: false, health: { protocolVersion: 5 }, version: 5, guidance: "On the computer running the Agent Daemon" },
   { name: "version-0 local on first stream connection", local: true, reconnect: false, health: {}, version: 0, guidance: "Stop the running Agent Daemon" },
   { name: "newer daemon on reconnect", local: false, reconnect: true, health: { protocolVersion: 7 }, version: 7, guidance: "Check for updates" },
 ])("$name blocks the desktop", async ({ local, reconnect, health, version, guidance }) => {

@@ -7,7 +7,7 @@ import {
 import type { ProblemBody } from "./generated/problems.ts";
 import { decodeProblem, ProblemError } from "./problems.ts";
 import { deviceRevoked } from "./pairing.ts";
-import { DaemonError, invalidDaemonResponse, readDaemonJson, serviceFetch } from "./serviceFetch.ts";
+import { DaemonError, invalidDaemonResponse, readDaemonBody, readDaemonJson, serviceFetch } from "./serviceFetch.ts";
 import { getShell } from "./shell.ts";
 
 export interface AgentBot { id: string; name: string; duties: string | null; allowAutonomousTaskCreation: boolean }
@@ -536,10 +536,7 @@ async function readConversationEvents(
   let pending = "";
   try {
     while (true) {
-      const chunk = await reader.read().catch((cause: unknown) => {
-        if (signal.aborted) throw cause;
-        throw new DaemonError(undefined, { code: "shell_daemon_unreachable" }, { cause });
-      });
+      const chunk = await readDaemonBody(() => reader.read(), signal);
       if (chunk.done) return;
       pending += decoder.decode(chunk.value, { stream: true });
       // Axum terminates each field and frame with LF, including keepalive comments.

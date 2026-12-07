@@ -1,20 +1,28 @@
 import { expect, spyOn, test } from "bun:test";
 import botNotFound from "../../../crates/protocol/tests/fixtures/bot-not-found.json";
 import { agentDaemon, DaemonError } from "../src/lib/agentDaemon.ts";
-import { probeDaemonProtocol } from "../src/lib/daemonProtocol.ts";
 import type { Shell } from "../src/lib/shell.ts";
 
-test("a health response from another service reports the wrong Agent Daemon address", async () => {
-  const fetcher = spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ service: "another-service" }));
+test("a response stream that drops after headers reports a transport failure", async () => {
+  const previous = globalThis.__METHEUS_SHELL__;
+  globalThis.__METHEUS_SHELL__ = {
+    protocol: { version: 6, header: "x-metheus-protocol-version" },
+    service: { baseUrl: () => "https://daemon.example", deviceToken: () => "fixture-pairing" },
+  } as Shell;
+  let sent = false;
+  const body = new ReadableStream<Uint8Array>({ pull(controller) {
+    if (sent) controller.error(new TypeError("Connection dropped"));
+    else controller.enqueue(new TextEncoder().encode("["));
+    sent = true;
+  } });
+  const fetcher = spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(body));
   try {
-    await expect(probeDaemonProtocol("https://daemon.example")).rejects.toMatchObject({
-      problem: { code: "desktop_not_agent_daemon" },
-    });
+    await expect(agentDaemon.bots()).rejects.toMatchObject({ problem: { code: "shell_daemon_unreachable" } });
   } finally {
     fetcher.mockRestore();
+    globalThis.__METHEUS_SHELL__ = previous;
   }
 });
-
 test.each([
   { name: "transport failure", certificateUntrusted: false, code: "shell_daemon_unreachable" },
   { name: "untrusted certificate", certificateUntrusted: true, code: "shell_daemon_certificate_untrusted" },
@@ -37,6 +45,7 @@ test.each([
   { name: "unreadable success body", response: () => new Response("<html>Proxy maintenance</html>") },
   { name: "unreadable error body", response: () => new Response("<html>Bad gateway</html>", { status: 502 }) },
   { name: "desktop-only code in a wire problem", response: () => Response.json({ code: "desktop_not_agent_daemon", message: "Forged notice" }, { status: 400 }) },
+  { name: "wire problem with missing display parameters", response: () => Response.json({ code: "provider_model_list_too_large", message: "Missing limit" }, { status: 502 }) },
 ])("$name is reported as an unreadable daemon response", async ({ response }) => {
   const originalShell = globalThis.__METHEUS_SHELL__;
   globalThis.__METHEUS_SHELL__ = {

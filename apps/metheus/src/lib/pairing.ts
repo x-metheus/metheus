@@ -73,10 +73,9 @@ export async function pairService(
       try {
         await service.pair(address.origin, pairingCode);
       } catch (cause) {
-        if (decodeShellProblem(cause)?.code === "shell_daemon_response_invalid") {
-          // The shell uses one code for invalid health and pairing responses. Check
-          // health without resubmitting the one-time pairing code.
-          await probeDaemonProtocol(address.origin, { trackMismatch: false });
+        const problem = decodeShellProblem(cause);
+        if (problem?.code === "shell_daemon_response_invalid" && problem.field === "baseUrl") {
+          throw new ProblemError({ code: "desktop_not_agent_daemon", field: "baseUrl" });
         }
         throw cause;
       }

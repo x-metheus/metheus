@@ -144,7 +144,10 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
 
   return <section aria-label={translate(locale, "conversation.withBot", { name })} className="flex h-full min-h-0 flex-col">
     {connection === "offline" && <div className="mx-auto w-full max-w-3xl px-4 pt-3 sm:px-8">
-      <Alert role="status"><CircleAlertIcon /><AlertDescription>{translate(locale, "conversation.reconnecting")}</AlertDescription></Alert>
+      <div className="flex flex-col gap-2">
+        {session.connectionProblem && <ProblemDisplay problem={session.connectionProblem} />}
+        <Alert role="status"><CircleAlertIcon /><AlertDescription>{translate(locale, "conversation.reconnecting")}</AlertDescription></Alert>
+      </div>
     </div>}
     <MessageScrollerProvider autoScroll defaultScrollPosition="end">
       <MessageScroller className="flex-1">

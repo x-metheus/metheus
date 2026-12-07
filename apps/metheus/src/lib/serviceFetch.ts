@@ -32,11 +32,20 @@ export function invalidDaemonResponse(response: Response, cause?: unknown): Daem
   return new DaemonError(response.status, { code: "shell_daemon_response_invalid" }, { cause });
 }
 
-export async function readDaemonJson<T>(response: Response, signal?: AbortSignal | null): Promise<T> {
+export async function readDaemonBody<T>(read: () => Promise<T>, signal?: AbortSignal | null): Promise<T> {
   try {
-    return await response.json();
+    return await read();
   } catch (cause) {
     if (signal?.aborted) throw cause;
+    throw new DaemonError(undefined, { code: "shell_daemon_unreachable" }, { cause });
+  }
+}
+
+export async function readDaemonJson<T>(response: Response, signal?: AbortSignal | null): Promise<T> {
+  const body = await readDaemonBody(() => response.text(), signal);
+  try {
+    return JSON.parse(body);
+  } catch (cause) {
     throw invalidDaemonResponse(response, cause);
   }
 }

@@ -1,5 +1,5 @@
 import type { ProblemBody, ShellProblem } from "./generated/problems.ts";
-import { fillPlaceholders } from "./i18n/catalogs.ts";
+import { fillPlaceholders, placeholderPattern } from "./i18n/catalogs.ts";
 import type { Locale } from "./i18n/locale.ts";
 import { enProblemControls, enProblems } from "./i18n/problems/en.ts";
 import { jaProblemControls, jaProblems } from "./i18n/problems/ja.ts";
@@ -17,7 +17,12 @@ export function decodeProblem(body: unknown): ProblemBody | undefined {
   const { code, message, field, output } = body as Record<string, unknown>;
   if (typeof code !== "string" || code.startsWith("desktop_") || !Object.hasOwn(enProblems, code) || typeof message !== "string") return;
   if ((field !== undefined && typeof field !== "string") || (output !== undefined && typeof output !== "string")) return;
-  // The protocol version was matched before decoding. The code identifies its wire params.
+  const template = enProblems[code as keyof typeof enProblems];
+  for (const [, name] of template.matchAll(placeholderPattern)) {
+    if (!body.params || typeof body.params !== "object" || !Object.hasOwn(body.params, name!)) return;
+    const value = (body.params as Record<string, unknown>)[name!];
+    if (typeof value !== "string" && (typeof value !== "number" || !Number.isFinite(value))) return;
+  }
   return body as ProblemBody;
 }
 

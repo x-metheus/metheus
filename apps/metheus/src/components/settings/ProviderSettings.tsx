@@ -22,7 +22,7 @@ import {
   agentDaemon, DaemonError, type Provider, type ProviderConfiguration, type ProviderConfigurations, type ProviderConnection,
 } from "../../lib/agentDaemon.ts";
 import type { DisplayProblem } from "../../lib/i18n/problems/types.ts";
-import { problemFromError } from "../../lib/problems.ts";
+import { problemField, problemFromError } from "../../lib/problems.ts";
 import { ProblemDisplay } from "../ProblemDisplay.tsx";
 
 const builtInProviders = { openai: "OpenAI", anthropic: "Anthropic" } satisfies Record<Provider, string>;
@@ -34,16 +34,8 @@ type ProviderUpdate = (confirmed: boolean) => Promise<void>;
 type ProviderEditor = { kind: "built-in"; provider: Provider } | { kind: "custom"; configuration?: ProviderConfiguration };
 
 function fieldFeedback(problem: DisplayProblem | undefined, field: string, inputId: string, descriptionId?: string) {
-  const error = problem?.field === field ? problem : undefined;
-  const id = `${inputId}-error`;
-  return {
-    error,
-    id,
-    input: {
-      "aria-invalid": error ? true : undefined,
-      "aria-describedby": [descriptionId, error && id].filter(Boolean).join(" ") || undefined,
-    },
-  };
+  const { error, id, control: input } = problemField(problem, field, inputId, descriptionId);
+  return { error, id, input };
 }
 
 export function ProviderSettings({ baseUrl }: { baseUrl: string }) {

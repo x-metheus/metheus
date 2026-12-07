@@ -239,6 +239,7 @@ export const zhHansProblems = problemMessages({
   desktop_message_too_large: "消息和附件超过 {max_mib} MiB。请移除或缩小附件后重试。",
   desktop_message_send_unconfirmed: "无法确认消息是否已发送。请先查看对话，再决定是否重发。",
   desktop_card_response_unconfirmed: "无法确认回答是否已发送。请重试同一个回答，或查看对话。",
+  desktop_mcp_authorization_incomplete: "MCP 授权未完成。请在 MCP 应用商店中重新开始授权。",
 });
 
 export const zhHansProblemControls = {

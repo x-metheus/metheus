@@ -551,18 +551,27 @@ async fn exchange_remote_code(
         .send()
         .await
         .map_err(remote_pairing_request_error)?;
-    let health: Health = read_json(response).await.map_err(|_| {
+    let invalid_health = || {
         ShellError::new(
             ShellDaemonResponseInvalid,
             "Could not read the Agent Daemon health response",
         )
+    };
+    let health: serde_json::Value = read_json(response).await.map_err(|error| match error {
+        JsonResponseError::TimedOut => ShellError::new(
+            ShellDaemonUnreachable,
+            "The remote Agent Daemon health response timed out",
+        ),
+        JsonResponseError::Refused | JsonResponseError::Invalid => invalid_health(),
     })?;
-    if health.service != SERVICE {
+    if health.get("service").and_then(serde_json::Value::as_str) != Some(SERVICE) {
         return Err(ShellError::new(
             ShellDaemonResponseInvalid,
             "This address did not respond as an Agent Daemon",
-        ));
+        )
+        .field("baseUrl"));
     }
+    let health: Health = serde_json::from_value(health).map_err(|_| invalid_health())?;
     check_pairing_protocol(&health, &base_url)?;
 
     // The pairing API only receives the verifier, even when the pairing code came from the WebView.

@@ -239,6 +239,7 @@ export const zhHantProblems = problemMessages({
   desktop_message_too_large: "訊息與附件超過 {max_mib} MiB。請移除或縮小附件後再試一次。",
   desktop_message_send_unconfirmed: "無法確認訊息是否已送出。再次傳送前請先查看對話。",
   desktop_card_response_unconfirmed: "無法確認回答是否已送出。請重送相同的回答，或查看對話。",
+  desktop_mcp_authorization_incomplete: "MCP 授權未完成。請在 MCP 應用程式商店重新開始授權。",
 });
 
 export const zhHantProblemControls = {

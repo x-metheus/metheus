@@ -15,7 +15,8 @@ type DesktopLocalProblem =
   | { code: "desktop_attachment_text_invalid"; params: { name: string } }
   | { code: "desktop_message_too_large"; params: { max_mib: number } }
   | { code: "desktop_message_send_unconfirmed" }
-  | { code: "desktop_card_response_unconfirmed" };
+  | { code: "desktop_card_response_unconfirmed" }
+  | { code: "desktop_mcp_authorization_incomplete" };
 
 export type DesktopProblem = ProblemKind | DesktopLocalProblem;
 export type DisplayProblem = DesktopProblem & { field?: string; output?: string };

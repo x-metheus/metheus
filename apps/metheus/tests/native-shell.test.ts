@@ -186,6 +186,33 @@ test("a blank manual pairing code is reported on the pairing code field", async 
   }
 });
 
+test("the pairing form flags another service's address using the native response", async () => {
+  const baseUrl = "https://other-service.example";
+  const { shell } = install({}, undefined, {
+    pair_remote_connection: {
+      code: "shell_daemon_response_invalid", field: "baseUrl", message: "Native health diagnostic",
+    },
+  });
+  const previous = globalThis.__METHEUS_SHELL__;
+  globalThis.__METHEUS_SHELL__ = shell;
+  const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Cross-origin fetch blocked"));
+  try {
+    await pairService({ serviceUrl: baseUrl, code: "fixture-code" });
+    const { problem } = connectionState();
+    expect(problem).toEqual({ code: "desktop_not_agent_daemon", field: "baseUrl" });
+    expect(fetcher).not.toHaveBeenCalled();
+    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() },
+      createElement(DisplayLanguageProvider, { preferredLanguages: ["en"], children:
+        createElement(AgentDesktop, { daemon: shell.agentDaemon, paired: false, baseUrl, pairingError: problem }),
+      })));
+    expect(html).toContain('aria-describedby="daemon-address-error"');
+    expect(html).toContain("This address does not point to an Agent Daemon.");
+  } finally {
+    fetcher.mockRestore();
+    globalThis.__METHEUS_SHELL__ = previous;
+  }
+});
+
 test("a connection that responds as another service shows the wrong-address explanation", async () => {
   const baseUrl = "https://other-service.example";
   const { shell } = install({ protocolVersion: 6, connection: { baseUrl, token: "fixture-pairing" } });
@@ -393,7 +420,7 @@ test.each(["HTTP request", "native attachment bridge"])("a protocol-5 mismatch f
       createElement(DisplayLanguageProvider, { preferredLanguages: ["en"], children:
         createElement(AgentDesktop, { daemon: shell.agentDaemon, paired: true, baseUrl }),
       })));
-    expect(html).toContain("On the host computer");
+    expect(html).toContain("On the computer running the Agent Daemon");
     expect(html).toContain(">Protocol 5<");
     expect(html).toContain(">Protocol 6<");
   } finally {
