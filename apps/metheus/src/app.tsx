@@ -6,6 +6,7 @@ import { AgentDesktop } from "./components/AgentDesktop.tsx";
 import { connectionState, pairService, subscribeConnection } from "./lib/pairing.ts";
 import { getShell } from "./lib/shell.ts";
 import { AppearanceProvider } from "./lib/appearance.tsx";
+import { DisplayLanguageProvider } from "./lib/i18n/displayLanguage.tsx";
 import "./index.css";
 
 const queryClient = new QueryClient({
@@ -32,7 +33,9 @@ export function startApp(): void {
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
       <QueryClientProvider client={queryClient}>
-        <Root />
+        <DisplayLanguageProvider preferredLanguages={getShell().preferredLanguages}>
+          <Root />
+        </DisplayLanguageProvider>
       </QueryClientProvider>
     </StrictMode>,
   );

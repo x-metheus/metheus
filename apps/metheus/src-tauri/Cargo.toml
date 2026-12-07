@@ -16,6 +16,7 @@ tauri-plugin-notification = "=2.8.1"
 tauri-plugin-opener = "=2.7.2"
 serde.workspace = true
 serde_json.workspace = true
+sys-locale = "0.3.2"
 url.workspace = true
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }

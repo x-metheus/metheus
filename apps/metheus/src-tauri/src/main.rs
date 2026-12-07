@@ -552,6 +552,7 @@ fn main() {
                 "connection": webview_connection, "pairing": incoming, "error": error, "revoked": revoked,
                 "localDaemon": local, "protocolVersion": PROTOCOL_VERSION,
                 "protocolVersionHeader": PROTOCOL_VERSION_HEADER,
+                "preferredLanguages": sys_locale::get_locales().collect::<Vec<_>>(),
             });
             let script = format!("({})({});", include_str!("shell.js"), initial);
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))

@@ -7,6 +7,9 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Sidebar, SidebarContent, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
+import { translate } from "../../lib/i18n/catalogs.ts";
+import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
+import { en } from "../../lib/i18n/en.ts";
 import type { LocalDaemonController } from "../../lib/localDaemon.ts";
 import { BotPermissions } from "./BotPermissions.tsx";
 import { ConnectApps } from "./ConnectApps.tsx";
@@ -26,10 +29,11 @@ type SettingsSection = {
 type SettingsMatch = { section: SettingsSection; item: SettingsItem };
 
 const general: SettingsSection = {
-  id: "general", title: "General", Icon: SettingsIcon, View: GeneralSettings,
+  id: "general", title: en["general.title"], Icon: SettingsIcon, View: GeneralSettings,
   items: [
-    { id: "autostart", title: "Start the local daemon on launch", keywords: "startup autostart" },
-    { id: "appearance-label", title: "Appearance", keywords: "theme system light dark" },
+    { id: "autostart", title: en["general.autostart"], keywords: "startup autostart" },
+    { id: "appearance-label", title: en["general.appearance"], keywords: "theme system light dark" },
+    { id: "display-language-label", title: en["general.language"], keywords: "display language locale" },
   ],
 };
 const sections: readonly SettingsSection[] = [
@@ -113,6 +117,8 @@ export function SettingsDialog({ baseUrl, local, settings, returnFocus }: Settin
   returnFocus: () => HTMLElement | null;
 }) {
   const { open, section, close, select } = settings;
+  const { locale } = useDisplayLanguage();
+  const sectionTitle = (entry: SettingsSection) => entry === general ? translate(locale, "general.title") : entry.title;
   const searchInput = useRef<HTMLInputElement>(null);
   const searchTrigger = useRef<HTMLButtonElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -246,9 +252,9 @@ export function SettingsDialog({ baseUrl, local, settings, returnFocus }: Settin
           </nav> : <nav aria-label="Settings sections">
             <SidebarMenu>{sections.map(next => <SidebarMenuItem key={next.id}>
               <SidebarMenuButton type="button" isActive={next === section} aria-current={next === section ? "true" : undefined}
-                title={next.title} className={cn(!searchExpanded && "max-[900px]:justify-center max-[900px]:px-0!")}
+                title={sectionTitle(next)} className={cn(!searchExpanded && "max-[900px]:justify-center max-[900px]:px-0!")}
                 onClick={() => choose(next)}>
-                <next.Icon /><span className={cn(!searchExpanded && "max-[900px]:sr-only")}>{next.title}</span>
+                <next.Icon /><span className={cn(!searchExpanded && "max-[900px]:sr-only")}>{sectionTitle(next)}</span>
               </SidebarMenuButton>
             </SidebarMenuItem>)}</SidebarMenu>
           </nav>}
@@ -258,7 +264,7 @@ export function SettingsDialog({ baseUrl, local, settings, returnFocus }: Settin
         <div className="flex h-14 items-center justify-end px-3">
           <DialogClose render={<Button variant="ghost" size="icon-sm" />} aria-label="Close Settings"><XIcon /></DialogClose>
         </div>
-        <div ref={content} key={section.id} role="region" aria-label={section.title} tabIndex={-1}
+        <div ref={content} key={section.id} role="region" aria-label={sectionTitle(section)} tabIndex={-1}
           className="min-h-0 min-w-0 overflow-y-auto overscroll-contain outline-none">
           <div className="mx-auto max-w-3xl px-4 pt-2 pb-6 sm:px-6 min-[900px]:px-8">
             <View baseUrl={baseUrl} local={local} />
