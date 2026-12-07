@@ -954,7 +954,7 @@ impl Store {
                 let (bot, task, precheck_failure) =
                     if let Some((bot, input)) = prechecks::action_owner(&tx, run)? {
                         let failed = input.failed();
-                        (bot, input.task, failed)
+                        (bot, input.check.task, failed)
                     } else if let Some(plan) = &plan {
                         (plan.bot, plan.task(), false)
                     } else {

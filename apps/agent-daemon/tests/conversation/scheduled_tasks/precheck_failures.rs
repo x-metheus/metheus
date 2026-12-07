@@ -2,14 +2,15 @@ use std::path::PathBuf;
 
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
+use tokio::net::TcpListener;
 use tokio::time::{Duration, sleep, timeout};
 
 use super::{assert_rerun_brief, brief_data, chat_tool, plans, reply, run_brief, scheduled_result};
 use crate::host_tools;
 use crate::subagent_retry::{confirm, offer};
 use crate::{
-    DEADLINE, Daemon, Provider, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply, http_client,
-    transcript,
+    BOOTSTRAP_KEY, DEADLINE, Daemon, MODEL, Provider, ReplyStream, SETTINGS_TOKEN, bot_id,
+    chat_reply, http_client, transcript,
 };
 
 const REQUEST: &str = "Use a webhook to check release.json and report on releases.";
@@ -168,11 +169,23 @@ async fn restart_delivers_the_original_precheck_failure_after_the_input_recovers
         "every_action",
     )
     .await;
+    daemon.stop().await;
+    // Keep the provider connection pending so no model handles the Action before restart.
+    let stalled = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut command = Daemon::command(&db, &provider);
+    command
+        .env(
+            "OPENAI_BASE_URL",
+            format!("http://{}/v1", stalled.local_addr().unwrap()),
+        )
+        .env("METHEUS_AGENT_MODEL", MODEL)
+        .env("OPENAI_API_KEY", BOOTSTRAP_KEY);
+    let daemon = Daemon::launch(command).await;
     let mut events = daemon.events(&client, &check.bot, 0).await;
     check.trigger(&daemon, &client).await;
     let failed = precheck_failure(&mut events).await;
-    // Restart after the failure is committed without waiting for a model response.
     daemon.stop().await;
+    drop(stalled);
     std::fs::write(&check.source, r#"{"version":"2.0"}"#).unwrap();
 
     let mut provider = Provider::start().await;

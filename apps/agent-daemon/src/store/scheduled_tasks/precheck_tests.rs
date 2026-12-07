@@ -7,9 +7,10 @@ use uuid::Uuid;
 
 use super::super::{History, Store, ToolConfirmation};
 use super::{ActionRun, Plan, Report, Run, Stage};
+use crate::activity_problems;
 use crate::agent::execution_permissions::PermissionMode;
 use crate::desktop_tools::Desktops;
-use crate::precheck::{Failure, Finding};
+use crate::precheck::Finding;
 use crate::random_secret;
 
 const INITIAL: &str = "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd";
@@ -86,7 +87,7 @@ impl Fixture {
         self.store
             .complete_precheck(
                 failed.id,
-                Err(Failure::new(
+                Err(activity_problems::problem(
                     Problem::PrecheckReadFailed,
                     "The check failed.",
                 )),
@@ -487,7 +488,7 @@ async fn stopping_disabling_or_deleting_precheck_discards_late_observations() {
                 .store
                 .complete_precheck(
                     run.id,
-                    Err(Failure::new(
+                    Err(activity_problems::problem(
                         Problem::PrecheckReadFailed,
                         "The check failed."
                     )),
@@ -677,16 +678,14 @@ async fn a_detached_retry_failure_recovers_before_action_dispatch() {
     let mut fixture = Fixture::new().await;
     let plan = fixture.plan(once(), file_check()).await;
     let retry = fixture.start_precheck_retry(&plan).await;
+    let mut failure = activity_problems::problem(
+        Problem::PrecheckInputTooLarge { limit_kib: 1024 },
+        "The Precheck file exceeds the 1 MiB limit.",
+    );
+    failure.output = Some("Input detail: [REDACTED]".to_owned());
     fixture
         .store
-        .complete_precheck(
-            retry.id,
-            Err(Failure::new(
-                Problem::PrecheckInputTooLarge { limit_kib: 1024 },
-                "The Precheck file exceeds the 1 MiB limit.",
-            )),
-            History::Live,
-        )
+        .complete_precheck(retry.id, Err(failure.clone()), History::Live)
         .await
         .unwrap()
         .unwrap();
@@ -709,10 +708,7 @@ async fn a_detached_retry_failure_recovers_before_action_dispatch() {
     let Some(Finding::Failure { problem }) = action.finding else {
         panic!("expected a failure finding");
     };
-    assert_eq!(
-        problem.problem,
-        metheus_protocol::ProblemKind::Daemon(Problem::PrecheckInputTooLarge { limit_kib: 1024 })
-    );
+    assert_eq!(problem, failure);
     assert!(matches!(
         fixture.confirm(retry.id).await,
         ToolConfirmation::Unavailable
@@ -891,7 +887,7 @@ async fn a_script_with_custom_rules_uses_existing_manual_approval_without_a_mode
     );
     assert_eq!(
         worker.await.unwrap(),
-        Err(Failure::new(
+        Err(activity_problems::problem(
             Problem::PrecheckReadDenied,
             "The Precheck read was denied or its approval expired."
         ))
