@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BotIcon, CircleAlertIcon, ClockIcon, EllipsisIcon, MessageSquareIcon, PencilIcon, PlusIcon, RefreshCwIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -12,13 +12,15 @@ import { Input } from "@/components/ui/input";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { agentDaemon, followConversationSync, type AgentBot, type BotUpdate, type CredentialRecovery } from "../lib/agentDaemon.ts";
+import { agentDaemon, followConversationSync, type AgentBot, type BotUpdate, type CredentialRecovery, type DeviceNotification } from "../lib/agentDaemon.ts";
 import { conversationFeed, receiveCredentialRequest, type ConversationFeed } from "../lib/conversationSession.ts";
 import { syncConversations } from "../lib/conversationSync.ts";
 import type { CredentialRequest } from "../lib/credentialRequests.ts";
 import {
   clearProtocolMismatch, probeDaemonProtocol, ProtocolMismatch, protocolMismatch, subscribeProtocolMismatch,
 } from "../lib/daemonProtocol.ts";
+import { composeDeviceNotification } from "../lib/deviceNotifications.ts";
+import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { desktopTimelineCache } from "../lib/indexedTimelineCache.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
 import { connectionState, disconnectService } from "../lib/pairing.ts";
@@ -200,17 +202,19 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: stri
       current?.map(bot => bot.id === profile.id ? profile : bot));
   }, [baseUrl, queryClient]);
 
+  const { locale } = useDisplayLanguage();
+  const showNotification = useEffectEvent((notification: DeviceNotification) => {
+    void getShell().notifications.show(composeDeviceNotification(notification, locale)).catch(() => {
+      console.warn("Could not show a Device Notification.");
+    });
+  });
   useEffect(() => {
     const controller = new AbortController();
     void syncConversations(
       (signal, receive) => followConversationSync(baseUrl, signal, receive),
       controller.signal,
       {
-        notify: notification => {
-          void getShell().notifications.show(notification).catch(() => {
-            console.warn("Could not show a Device Notification.");
-          });
-        },
+        notify: notification => showNotification(notification),
         recoveries: {
           loadPending: signal => agentDaemon.pendingCredentialRecoveries(baseUrl, signal),
           attention: pending => {

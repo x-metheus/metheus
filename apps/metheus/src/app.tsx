@@ -3,10 +3,11 @@ import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/reac
 import { StrictMode, useEffect, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentDesktop } from "./components/AgentDesktop.tsx";
+import { applicationMenuLabels } from "./lib/applicationMenu.ts";
 import { connectionState, pairService, subscribeConnection } from "./lib/pairing.ts";
 import { getShell } from "./lib/shell.ts";
 import { AppearanceProvider } from "./lib/appearance.tsx";
-import { DisplayLanguageProvider } from "./lib/i18n/displayLanguage.tsx";
+import { DisplayLanguageProvider, useDisplayLanguage } from "./lib/i18n/displayLanguage.tsx";
 import "./index.css";
 
 const queryClient = new QueryClient({
@@ -18,8 +19,16 @@ const queryClient = new QueryClient({
 function Root() {
   const connection = useSyncExternalStore(subscribeConnection, connectionState);
   const queryClient = useQueryClient();
+  const { locale } = useDisplayLanguage();
   useEffect(() => { if (!connection.paired) queryClient.clear(); }, [connection.paired, queryClient]);
   useEffect(() => getShell().pairing.onRequest(request => { void pairService(request); }), []);
+  useEffect(() => {
+    const menu = getShell().applicationMenu;
+    if (!menu) return;
+    void menu.setLabels(applicationMenuLabels(locale)).catch(() => {
+      console.warn("Could not update the application menu labels.");
+    });
+  }, [locale]);
   return (
     <AppearanceProvider>
       <TooltipProvider>

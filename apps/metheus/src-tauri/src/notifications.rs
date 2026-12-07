@@ -3,16 +3,6 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 use uuid::Uuid;
 
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Kind {
-    BackgroundResult,
-    ActionableFailure,
-    ApprovalRequired,
-    DesktopApprovalRequired,
-    CredentialRequestRequired,
-}
-
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Target {
@@ -46,27 +36,11 @@ pub(super) fn install(app: &AppHandle) -> tauri_plugin_notification::Result<()> 
 #[tauri::command]
 pub(super) fn show_device_notification(
     app: AppHandle,
-    bot_name: String,
-    kind: Kind,
+    title: String,
+    body: String,
     target: Option<Target>,
-    summary: Option<String>,
 ) -> Result<(), String> {
-    let body = match kind {
-        Kind::BackgroundResult => summary
-            .as_deref()
-            .unwrap_or("A background result is ready in Chat."),
-        Kind::ActionableFailure => "An operation failed. Open Chat for details.",
-        Kind::ApprovalRequired => "An operation is waiting for approval in Chat.",
-        Kind::DesktopApprovalRequired => {
-            "An operation is waiting for approval on its target desktop."
-        }
-        Kind::CredentialRequestRequired => "A Credential Request is waiting in Chat.",
-    };
-    let notification = app
-        .notification()
-        .builder()
-        .title(format!("{bot_name} · Metheus"))
-        .body(body);
+    let notification = app.notification().builder().title(title).body(body);
     let notification = if let Some(target) = target {
         notification.extra("conversation", target)
     } else {

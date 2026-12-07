@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent_daemon;
+#[cfg(target_os = "macos")]
+mod application_menu;
 mod attachments;
 mod desktop_tools;
 mod logging;
@@ -480,6 +482,8 @@ fn main() {
     if let Some(origin) = &origin { policy = policy.replace("img-src 'self' data: blob:", &format!("img-src 'self' data: blob: {origin}")); }
     context.config_mut().app.security.csp = Some(tauri::utils::config::Csp::Policy(policy));
     let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.enable_macos_default_menu(false);
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
         if arguments.len() == 1 {
@@ -521,6 +525,8 @@ fn main() {
             mcp_oauth_callback::receive_mcp_oauth_callback,
             mcp_oauth_callback::cancel_mcp_oauth_callback,
             notifications::show_device_notification,
+            #[cfg(target_os = "macos")]
+            application_menu::set_application_menu_labels,
         ])
         .setup(move |app| {
             notifications::install(app.handle())?;
@@ -553,6 +559,7 @@ fn main() {
                 "localDaemon": local, "protocolVersion": PROTOCOL_VERSION,
                 "protocolVersionHeader": PROTOCOL_VERSION_HEADER,
                 "preferredLanguages": sys_locale::get_locales().collect::<Vec<_>>(),
+                "macos": cfg!(target_os = "macos"),
             });
             let script = format!("({})({});", include_str!("shell.js"), initial);
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
