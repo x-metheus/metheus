@@ -2,7 +2,6 @@
 
 mod script;
 
-use metheus_protocol::{Problem, ProblemBody};
 use std::fmt::Write;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -10,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use metheus_protocol::Problem;
 use ring::digest::{SHA256, digest};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ use tokio::sync::Semaphore;
 use tokio::task::AbortHandle;
 use uuid::Uuid;
 
-use crate::activity_problems::problem;
+use crate::activity_problems::{self, Diagnostic};
 use crate::agent::execution_permissions::ExecutionScope;
 use crate::approvals::{self, Event, Status};
 use crate::host_tools::READ;
@@ -27,23 +27,7 @@ use crate::workspace_path;
 
 pub(crate) type Observation = Result<String, Failure>;
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Failure {
-    code: Problem,
-    pub(crate) message: &'static str,
-}
-
-impl Failure {
-    pub(crate) const fn new(code: Problem, message: &'static str) -> Self {
-        Self { code, message }
-    }
-}
-
-impl From<Failure> for ProblemBody {
-    fn from(failure: Failure) -> Self {
-        problem(failure.code, failure.message)
-    }
-}
+pub(crate) type Failure = Diagnostic;
 
 const DENIED: Failure = Failure::new(
     Problem::PrecheckReadDenied,
@@ -270,7 +254,7 @@ impl Definition {
                 tool: "Scheduled Task Precheck".to_owned(),
                 operation: self.operation(),
                 status: Status::Pending,
-                reason: problem(
+                reason: activity_problems::problem(
                     Problem::ApprovalPrecheckRules,
                     "A model-free Precheck needs approval under the current Bot Approval Rules.",
                 )
@@ -387,7 +371,9 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{Definition, MAX_BYTES, Observation, observe_files, read_permit, script};
+    use metheus_protocol::Problem;
+
+    use super::{Definition, Failure, MAX_BYTES, Observation, observe_files, read_permit, script};
 
     async fn check(workspace: PathBuf, path: &str) -> Observation {
         let definition = Definition::FileSha256 {
@@ -396,7 +382,7 @@ mod tests {
         };
         definition
             .validate()
-            .map_err(|message| super::Failure::new(metheus_protocol::Problem::PrecheckDefinitionInvalid, message))?;
+            .map_err(|message| Failure::new(Problem::PrecheckDefinitionInvalid, message))?;
         observe_files(workspace, definition, read_permit().await).await
     }
 

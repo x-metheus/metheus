@@ -192,75 +192,145 @@ pub enum Problem {
     QuestionOptionUnavailable,
 
     // activity and approvals (#178)
+    /// The tool received invalid input.
     ToolInvalidArguments,
+    /// The tool took too long to respond.
     ToolTimedOut,
+    /// The tool call was cancelled.
     ToolCancelled,
+    /// The tool or the requested resource is unavailable.
     ToolNotFound,
+    /// The tool did not have permission to continue.
     ToolPermissionDenied,
+    /// The tool made too many requests.
     ToolRateLimited,
+    /// The service used by the tool could not complete the request.
     ToolProviderFailed,
+    /// The tool could not reach its service.
     ToolNetworkFailed,
+    /// The tool could not complete the operation.
     ToolFailed,
+    /// The command reported a nonzero exit status.
     ToolCommandFailed {
+        /// The exit status reported by the command.
         exit_code: i32,
     },
+    /// The Credential Request ended.
     ToolCredentialCaptureInterrupted,
+    /// The desktop tool was interrupted after approval.
     ToolDesktopOutcomeUnknown,
+    /// The Agent Daemon restarted before the tool finished.
     ToolInterruptedByRestart,
+    /// The MCP server could not complete the tool call.
     ToolMcpFailed,
+    /// Check the MCP Connection in Settings before trying again.
     ToolMcpConnectionUnavailable,
+    /// The MCP Connection changed.
     ToolMcpConnectionChanged,
+    /// Choose an available MCP Connection for this operation.
     ToolMcpSelectionRequired,
+    /// This app is blocked in Settings.
     ToolMcpBlocked,
+    /// The same operation is still running or its outcome is unknown.
     ToolMcpRetryRequired,
+    /// The MCP server’s response was lost.
     ToolMcpOutcomeUnknown,
+    /// The Subagent could not complete its work.
     ToolSubagentFailed,
+    /// The Subagent needs a Vault Credential.
     ToolSubagentCredentialRequired,
+    /// A required Vault Credential or field is missing.
     ToolVaultCredentialMissing,
+    /// This Vault Credential requires approval.
     ToolVaultApprovalRequired,
+    /// The operation ended without approval.
     ToolApprovalDenied,
+    /// This Scheduled Task allows read-only operations.
     ToolReadOnly,
+    /// This Ephemeral Secret is no longer available.
     ToolEphemeralCredentialUnavailable,
+    /// This command needs interactive approval to use credentials.
+    ToolShellCredentialApprovalRequired,
+    /// Open a Credential Request by asking the Bot in the Conversation.
+    ToolCredentialRequestNeedsConversation,
+    /// Confirm the retry from a paired desktop while the original Target Device is connected.
     ToolRetryDesktopRequired,
+    /// This operation can no longer be retried here.
     ToolRetryUnavailable,
+    /// Bot permissions allow all operations.
     ApprovalRunAll,
+    /// Two Bot Approval Rules apply and give different instructions.
     ApprovalRulesConflict,
+    /// Automatic review could not determine which Bot Approval Rules apply.
     ApprovalRulesUncertain,
+    /// A Bot Approval Rule requires approval for this operation.
     ApprovalAlwaysAsk,
+    /// A Bot Approval Rule allows this operation without approval.
     ApprovalAllowWithoutAsking,
+    /// The current request authorizes this operation.
     ApprovalRequestAuthorized,
+    /// This operation goes beyond the current request.
     ApprovalRequestOutOfScope,
+    /// Automatic review could not confirm that the current request authorizes this operation.
     ApprovalRequestUnverified,
+    /// No Bot Approval Rule matched this read.
     ApprovalReadWithoutMatchingRule,
+    /// No Bot Approval Rule matched this operation, so approval is required.
     ApprovalOperationWithoutMatchingRule,
+    /// Automatic review could not reach a decision.
     ApprovalReviewUnavailable,
+    /// The MCP Connection requires approval.
     ApprovalMcpPermissionRequired {
+        /// Display name of the MCP Connection.
         connection: String,
     },
+    /// Registering a Custom MCP requires confirmation.
     ApprovalMcpRegistrationRequired {
+        /// Name of the Custom MCP to register.
         name: String,
     },
+    /// A Vault Credential requires approval for this request.
     ApprovalCredentialRequired,
+    /// Using a credential in response to a Card Response requires separate approval.
     ApprovalCardCredentialRequired,
+    /// This command can read and copy the attached credential in plaintext.
     ApprovalPlaintextCredentialAccess,
+    /// The current Bot Approval Rules require approval for this Precheck.
     ApprovalPrecheckRules,
+    /// Bot permissions changed.
     ApprovalSettingsChanged,
+    /// The operation changed while approval was pending.
     ApprovalScopeChanged,
+    /// The Agent Daemon restarted.
     ApprovalInterruptedByRestart,
+    /// The operation ended before it could be approved.
     ApprovalOperationEnded,
+    /// Approved in Conversation.
     ApprovalApprovedInChat,
+    /// Denied in Conversation.
     ApprovalDeniedInChat,
+    /// This approval is no longer pending.
     ApprovalStale,
+    /// The Precheck configuration is invalid.
     PrecheckDefinitionInvalid,
+    /// The Precheck could not access the workspace.
     PrecheckWorkspaceUnavailable,
+    /// The Precheck did not have approval to read its input.
     PrecheckReadDenied,
+    /// The Precheck could not finish reading its input.
     PrecheckReadFailed,
+    /// The Precheck could not read its input.
     PrecheckInputUnreadable,
+    /// A Precheck input exceeded the permitted size.
     PrecheckInputTooLarge {
+        /// Maximum input size in kibibytes.
         limit_kib: u32,
     },
+    /// The Precheck could not produce a result.
     PrecheckObservationFailed,
+    /// The Precheck timed out while reading its input.
     PrecheckTimedOut,
+    /// The Agent Daemon restarted before the Precheck finished.
     PrecheckInterruptedByRestart,
 }
 

@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::tools::{Failure, INTERNAL, answer};
 use super::{Authentication, Registry, SaveInput, SettingsError};
-use crate::activity_problems::problem;
+use crate::activity_problems;
 use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageSource};
 use crate::approvals::{self, Event, Status};
 use crate::store::Role;
@@ -95,9 +95,7 @@ async fn confirm(
     }
     .validate()
     .map_err(|error| match error {
-        SettingsError::Invalid(message) => {
-            Failure(message, metheus_protocol::Problem::ToolInvalidArguments)
-        }
+        SettingsError::Invalid(message) => Failure::new(message, Problem::ToolInvalidArguments),
         _ => INTERNAL,
     })?;
     let store = registry.store();
@@ -110,7 +108,7 @@ async fn confirm(
         tool: "adding a Custom MCP".into(),
         operation: configuration.endpoint.clone(),
         status: Status::Pending,
-        reason: problem(
+        reason: activity_problems::problem(
             Problem::ApprovalMcpRegistrationRequired {
                 name: configuration.name.clone(),
             },
@@ -135,9 +133,9 @@ async fn confirm(
     )
     .await?
     {
-        return Err(Failure(
+        return Err(Failure::new(
             "Custom MCP registration was denied or its confirmation expired.",
-            metheus_protocol::Problem::ToolPermissionDenied,
+            Problem::ToolApprovalDenied,
         ));
     }
     let app = registry

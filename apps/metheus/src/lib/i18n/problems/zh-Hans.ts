@@ -154,6 +154,8 @@ export const zhHansProblems = problemMessages({
   tool_approval_denied: "操作未获批准。如仍需执行，请重新请求。",
   tool_read_only: "此定时任务只允许读取操作。",
   tool_ephemeral_credential_unavailable: "此临时密钥已不可用。请发起新的凭据请求。",
+  tool_shell_credential_approval_required: "此命令需要交互式批准才能使用凭据。请在对话中请求执行。",
+  tool_credential_request_needs_conversation: "请在对话中让 Bot 发起凭据请求。",
   tool_retry_desktop_required: "请在原目标设备保持连接时，通过已配对的桌面端确认重试。",
   tool_retry_unavailable: "无法在此处重试此操作。请查看对话动态。",
   approval_run_all: "Bot 权限允许执行所有操作。",

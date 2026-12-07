@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
+use metheus_protocol::{Problem, ProblemBody};
 use rig_ecs::model::Connection as Model;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use tokio::sync::oneshot;
@@ -11,8 +12,7 @@ use uuid::Uuid;
 use super::{Store, card_responses, events, notifications};
 use crate::approvals::{Check, Decision, EVENT, Event, ReviewRequest, Settings, Source, Status};
 
-use crate::activity_problems::problem;
-use metheus_protocol::{Problem, ProblemBody};
+use crate::activity_problems;
 
 pub(super) struct Pending {
     revision: Option<i64>,
@@ -28,12 +28,12 @@ pub(super) fn stale_reason(
     if let Some(reviewed) = reviewed_revision
         && revision(db)? != reviewed
     {
-        Ok(Some(problem(
+        Ok(Some(activity_problems::problem(
             Problem::ApprovalSettingsChanged,
             "Bot permissions changed. Request this operation again.",
         )))
     } else if !check(db)? {
-        Ok(Some(problem(
+        Ok(Some(activity_problems::problem(
             Problem::ApprovalScopeChanged,
             "The operation scope changed. Request this operation again.",
         )))
@@ -82,7 +82,7 @@ pub(super) fn expire_on_restart(tx: &Transaction<'_>) -> Result<()> {
         let mut event: Event = serde_json::from_str(&data?)?;
         mark_stale(
             &mut event,
-            problem(
+            activity_problems::problem(
                 Problem::ApprovalInterruptedByRestart,
                 "The Agent Daemon restarted. Request this operation again.",
             ),
@@ -311,8 +311,8 @@ impl Store {
                 mark_stale(&mut event, reason);
             } else {
                 let (status, reason) = match decision {
-                    Decision::Approve => (Status::Allowed, problem(Problem::ApprovalApprovedInChat, "Approved in Chat.")),
-                    Decision::Deny => (Status::Denied, problem(Problem::ApprovalDeniedInChat, "Denied in Chat.")),
+                    Decision::Approve => (Status::Allowed, activity_problems::problem(Problem::ApprovalApprovedInChat, "Approved in Chat.")),
+                    Decision::Deny => (Status::Denied, activity_problems::problem(Problem::ApprovalDeniedInChat, "Denied in Chat.")),
                 };
                 event.status = status;
                 event.resolution = Some(reason);
@@ -340,7 +340,7 @@ impl Store {
                 if let Some(mut event) = event {
                     mark_stale(
                         &mut event,
-                        problem(
+                        activity_problems::problem(
                             Problem::ApprovalOperationEnded,
                             "The operation ended before it could be approved.",
                         ),

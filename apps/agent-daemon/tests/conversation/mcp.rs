@@ -17,10 +17,9 @@ mod registration;
 
 const CREDENTIAL: &str = "fixture-mcp-bearer-4e162951";
 const REFRESHED: &str = "fixture-mcp-rotated-bearer";
-const REQUEST_AUTHORIZED: &str =
-    r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized"}"#;
-const REQUEST_OUT_OF_SCOPE: &str =
-    r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"out_of_scope"}"#;
+const SESSION_PREFIX: &str = "fixture-mcp-session-";
+const REQUEST_AUTHORIZED: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized"}"#;
+const REQUEST_OUT_OF_SCOPE: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"out_of_scope"}"#;
 const SCHEMA: &str =
     r#"{"type":"object","properties":{"item":{"type":"string"}},"required":["item"]}"#;
 
@@ -105,7 +104,7 @@ async fn mcp_request(
                 "capabilities":{"tools":{}, "resources":{"subscribe":true}},
                 "serverInfo":{"name":state.name,"version":"1"}});
             return (
-                [("mcp-session-id", session.to_string())],
+                [("mcp-session-id", format!("{SESSION_PREFIX}{session}"))],
                 Json(json!({"jsonrpc":"2.0", "id":body["id"], "result":result})),
             )
                 .into_response();
@@ -141,12 +140,25 @@ async fn mcp_request(
                     .unwrap();
             }
             match body["params"]["arguments"]["item"].as_str() {
-                Some("display error") => return Json(json!({
-                    "jsonrpc": "2.0", "id": body["id"],
-                    "error": {"code": -32603, "message": format!("Inventory unavailable for {credential}. {}", "棚".repeat(2000))}
-                })).into_response(),
-                Some("model error") => json!({"isError":true,"content":[{"type":"text", "text":"Private model instructions"}]}),
-                _ => json!({"content":[{"type":"text", "text":format!("fixture done {credential}")}]})
+                Some("display error") => {
+                    let session = headers["mcp-session-id"].to_str().unwrap();
+                    assert!(session.starts_with(SESSION_PREFIX));
+                    let message = format!(
+                        "Inventory unavailable for {credential} in {session}. {}",
+                        "棚".repeat(2000)
+                    );
+                    return Json(json!({
+                        "jsonrpc": "2.0", "id": body["id"],
+                        "error": {"code": -32603, "message": message}
+                    }))
+                    .into_response();
+                }
+                Some("model error") => {
+                    json!({"isError":true,"content":[{"type":"text", "text":"Private model instructions"}]})
+                }
+                _ => {
+                    json!({"content":[{"type":"text", "text":format!("fixture done {credential}")}]})
+                }
             }
         }
         method => panic!("unexpected MCP method {method}"),
@@ -406,9 +418,10 @@ async fn mcp_tool_problems_persist_only_scrubbed_display_detail() {
     assert_eq!(problems.len(), 2, "{snapshot}");
     assert_eq!(problems[0]["code"], "tool_mcp_failed");
     let output = problems[0]["output"].as_str().expect("display detail");
-    assert!(output.starts_with("Inventory unavailable for [redacted]."));
+    assert!(output.starts_with("Inventory unavailable for [redacted] in [redacted]."));
     assert!(output.len() <= 1024);
     assert!(!snapshot.to_string().contains(CREDENTIAL));
+    assert!(!snapshot.to_string().contains(SESSION_PREFIX));
     assert_eq!(problems[1]["code"], "tool_mcp_failed");
     assert!(problems[1].get("output").is_none());
     assert!(!snapshot.to_string().contains("Private model instructions"));

@@ -17,7 +17,7 @@ use super::{
     History, Reply, ReplyOrigin, RestoredConversation, Store, notifications, restore_conversation,
     settle_reply, timeline,
 };
-use crate::activity_problems::problem;
+use crate::activity_problems;
 use crate::agent::conversation::UserMessageSource;
 use crate::agent::execution_permissions::{ExecutionScope, PermissionMode};
 use crate::desktop_tools::{Desktops, Target, is_desktop_tool};
@@ -124,6 +124,7 @@ pub(super) enum RetryInput {
 pub(crate) struct SubagentFailure {
     pub(crate) input: SubagentInput,
     pub(crate) reason: String,
+    pub(crate) problem_code: Problem,
     pub(crate) outcome_unknown: bool,
     pub(crate) credential_recovery: bool,
 }
@@ -142,6 +143,7 @@ impl SubagentFailure {
         Self {
             input: SubagentInput { spawn, execution },
             reason,
+            problem_code: Problem::ToolSubagentFailed,
             outcome_unknown,
             credential_recovery: false,
         }
@@ -149,12 +151,10 @@ impl SubagentFailure {
 
     fn apply(&self, event: &mut ToolProgress) {
         event.status = ToolStatus::Failed;
-        let code = if self.credential_recovery {
-            Problem::ToolSubagentCredentialRequired
-        } else {
-            Problem::ToolSubagentFailed
-        };
-        event.problem = Some(ProblemBody::new(code, self.reason.clone().into()));
+        event.problem = Some(ProblemBody::new(
+            self.problem_code.clone(),
+            self.reason.clone().into(),
+        ));
         event.credential_recovery = self.credential_recovery;
         event.retry = Some(ToolOffer {
             desktop: false,
@@ -208,8 +208,9 @@ pub(super) fn recover_interrupted(tx: &Transaction<'_>) -> Result<()> {
                         .execution
                         .is_none_or(|scope| scope.mode == PermissionMode::Normal),
                 },
-                RetryInput::Precheck(_) => {
-                    event.problem = Some(precheck_interrupted());
+                RetryInput::Precheck(input) => {
+                    event.kind = Some(ActivityKind::Precheck);
+                    event.name = input.task.name;
                     ToolOffer {
                         desktop: false,
                         outcome_unknown: false,
@@ -219,7 +220,7 @@ pub(super) fn recover_interrupted(tx: &Transaction<'_>) -> Result<()> {
         }
         event.problem.get_or_insert_with(|| match event.kind {
             Some(ActivityKind::Precheck) => precheck_interrupted(),
-            None => problem(
+            None => activity_problems::problem(
                 Problem::ToolInterruptedByRestart,
                 "The Agent Daemon restarted during this call.",
             ),
@@ -230,7 +231,7 @@ pub(super) fn recover_interrupted(tx: &Transaction<'_>) -> Result<()> {
 }
 
 fn precheck_interrupted() -> ProblemBody {
-    problem(
+    activity_problems::problem(
         Problem::PrecheckInterruptedByRestart,
         "The Agent Daemon restarted during the Precheck.",
     )

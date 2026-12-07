@@ -681,8 +681,16 @@ async fn tool_retry_replays_only_the_confirmed_call_after_daemon_restart() {
                 "edit",
                 json!({"path": "selected.txt", "edits": [{"old_text": "old", "new_text": "new"}]}),
             ),
-            ("read_other", "read", json!({"path": "other.txt"})),
         ])
+        .await;
+    provider
+        .next()
+        .await
+        .tools(&[(
+            "edit_other",
+            "edit",
+            json!({"path": "other.txt", "edits": [{"old_text": "old", "new_text": "new"}]}),
+        )])
         .await;
     let continued = provider.next().await;
     chat_reply(
@@ -696,6 +704,10 @@ async fn tool_retry_replays_only_the_confirmed_call_after_daemon_restart() {
         "original write"
     );
     let before_restart = daemon.snapshot(&client, id).await;
+    let selected_call = &timeline_items(&before_restart)
+        .iter()
+        .find(|item| item["tool"]["name"] == "edit")
+        .expect("the selected edit ran before the other edit")["tool"]["id"];
     daemon.stop().await;
 
     for name in ["selected.txt", "other.txt"] {
@@ -721,7 +733,7 @@ async fn tool_retry_replays_only_the_confirmed_call_after_daemon_restart() {
     }
     let selected = failures
         .iter()
-        .find(|event| event["name"] == "edit")
+        .find(|event| &event["id"] == selected_call)
         .expect("the selected edit failure was replayed");
     assert!(
         selected["problem"]["code"]

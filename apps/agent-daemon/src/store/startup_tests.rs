@@ -6,6 +6,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::{Store, ToolProgress, ToolStatus};
+use crate::approvals::Reason as ApprovalReason;
 use crate::{approvals, credential_requests};
 
 #[tokio::test]
@@ -28,7 +29,7 @@ async fn startup_recovery_rolls_back_on_publication_failure_and_retries() {
                     tool: "write_file".to_owned(),
                     operation: "Write release notes".to_owned(),
                     status: approvals::Status::Pending,
-                    reason: crate::approvals::Reason::Legacy("Approval required.".to_owned()),
+                    reason: ApprovalReason::Legacy("Approval required.".to_owned()),
                     resolution: None,
                     credential_detail: None,
                 },
@@ -156,9 +157,15 @@ async fn startup_recovery_rolls_back_on_publication_failure_and_retries() {
     }
     assert_eq!(payloads[1]["approval"], payloads[0]);
     assert_eq!(payloads[0]["reason"], "Approval required.");
-    assert_eq!(payloads[0]["resolution"]["code"], "approval_interrupted_by_restart");
+    assert_eq!(
+        payloads[0]["resolution"]["code"],
+        "approval_interrupted_by_restart"
+    );
     assert_eq!(payloads[3]["credentialRequest"], payloads[2]);
     assert_eq!(payloads[4]["tool"]["id"], json!(tool));
     assert_eq!(payloads[4]["tool"]["status"], "interrupted");
-    assert_eq!(payloads[4]["tool"]["problem"]["code"], "tool_interrupted_by_restart");
+    assert_eq!(
+        payloads[4]["tool"]["problem"]["code"],
+        "tool_interrupted_by_restart"
+    );
 }

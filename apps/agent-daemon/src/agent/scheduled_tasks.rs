@@ -3,6 +3,7 @@ use std::time::SystemTime;
 
 use bevy_tasks::AsyncComputeTaskPool;
 use chrono::{DateTime, Utc};
+use metheus_protocol::Problem;
 use rig_basics::subagents::{Awaiting, Report, SpawnSubagent, SpawnedAgent};
 use rig_core::tool::ToolOutput;
 use rig_harness::prelude::*;
@@ -498,7 +499,7 @@ pub(super) fn completed_checks(world: &mut World) -> Vec<(Uuid, Uuid, Observatio
                 Ok(observed) => observed,
                 Err(oneshot::error::TryRecvError::Empty) => return None,
                 Err(oneshot::error::TryRecvError::Closed) => Err(crate::precheck::Failure::new(
-                    metheus_protocol::Problem::PrecheckReadFailed,
+                    Problem::PrecheckReadFailed,
                     "The Agent Daemon could not complete the Precheck.",
                 )),
             };

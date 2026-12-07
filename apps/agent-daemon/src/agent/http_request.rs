@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use bevy_tasks::AsyncComputeTaskPool;
 use metheus_credential_redaction::Scrubber;
-use metheus_protocol::{Problem, ProblemBody};
+use metheus_protocol::Problem;
 use reqwest::header::{
     ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_TYPE, HeaderName, HeaderValue, LOCATION,
 };
@@ -34,7 +34,10 @@ use super::execution_permissions::{ExecutionScopes, PermissionMode, READ_ONLY_RE
 use super::host_approval::RetryBot;
 use super::recovery::Journal;
 use super::tool_progress::owning_bot;
-use crate::activity_problems::problem;
+use crate::activity_problems::{
+    self, APPROVAL_DENIED, APPROVAL_REQUIRED, EPHEMERAL_UNAVAILABLE, MISSING_CREDENTIAL,
+    READ_ONLY_CODE,
+};
 use crate::approvals::{self, CredentialDetail};
 use crate::ephemeral_credentials::{CredentialScope, ResolutionError, resolve_credentials};
 use crate::store::Store;
@@ -44,24 +47,6 @@ pub(super) const LIST: &str = "vault_list";
 pub(super) const REQUEST: &str = "http_request";
 const MAX_REDIRECTS: usize = 5;
 const CALL_TIMEOUT: Duration = Duration::from_secs(45);
-const MISSING_CREDENTIAL: &str = "vault_credential_missing";
-const APPROVAL_REQUIRED: &str = "vault_approval_required";
-const APPROVAL_DENIED: &str = "vault_approval_denied_or_stale";
-const EPHEMERAL_UNAVAILABLE: &str = "ephemeral_credential_unavailable";
-const READ_ONLY_CODE: &str = "READ_ONLY_REFUSAL";
-
-pub(super) fn activity_problem(error: &ToolExecutionError) -> Option<ProblemBody> {
-    let code = match error.code()? {
-        MISSING_CREDENTIAL => Problem::ToolVaultCredentialMissing,
-        APPROVAL_REQUIRED => Problem::ToolVaultApprovalRequired,
-        APPROVAL_DENIED => Problem::ToolApprovalDenied,
-        EPHEMERAL_UNAVAILABLE => Problem::ToolEphemeralCredentialUnavailable,
-        READ_ONLY_CODE => Problem::ToolReadOnly,
-        _ => return None,
-    };
-    Some(ProblemBody::new(code, error.message().to_owned().into()))
-}
-
 pub(super) fn scheduled_credential_failure(result: &ToolResult) -> Option<&str> {
     let refusal = result.refusal()?;
     matches!(refusal.code(), Some(MISSING_CREDENTIAL | APPROVAL_REQUIRED))
@@ -343,12 +328,12 @@ async fn execute(
             operation: method.to_string(),
             status: approvals::Status::Pending,
             reason: if card_response {
-                problem(
+                activity_problems::problem(
                     Problem::ApprovalCardCredentialRequired,
                     "Credential use requested from a Card Response requires separate approval.",
                 )
             } else {
-                problem(
+                activity_problems::problem(
                     Problem::ApprovalCredentialRequired,
                     "A Vault Credential requires approval for this request.",
                 )

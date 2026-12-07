@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::conversation::{BotAgent, ConversationTools, TurnDelivery, UserMessageSource};
 use super::execution_permissions::ExecutionScopes;
-use crate::activity_problems::{problem, tool_error};
+use crate::activity_problems;
 use crate::api::ConversationCommand;
 use crate::desktop_tools::{DesktopApproval, Target, is_desktop_tool};
 use crate::host_tools::WorkspaceRoot;
@@ -296,7 +296,7 @@ pub(super) fn dispatch(world: &mut World, retry: ToolRetry, root: Option<Entity>
         });
     if !allowed {
         event.status = ToolStatus::Failed;
-        event.problem = Some(problem(
+        event.problem = Some(activity_problems::problem(
             Problem::ToolPermissionDenied,
             "This Bot no longer has access to the tool.",
         ));
@@ -458,7 +458,7 @@ pub(super) fn settled(
             event.status = ToolStatus::Cancelled;
             if event.name == super::credential_requests::NAME {
                 event.status = ToolStatus::Interrupted;
-                event.problem = Some(problem(
+                event.problem = Some(activity_problems::problem(
                     Problem::ToolCredentialCaptureInterrupted,
                     "Credential capture ended. Confirm Retry in Conversation activity to open a new request.",
                 ));
@@ -467,7 +467,7 @@ pub(super) fn settled(
                 && let Some(offer) = offer.filter(|offer| offer.outcome_unknown)
             {
                 event.status = ToolStatus::Interrupted;
-                event.problem = Some(problem(
+                event.problem = Some(activity_problems::problem(
                     Problem::ToolDesktopOutcomeUnknown,
                     "The desktop call was interrupted after approval. The result is unknown.",
                 ));
@@ -496,7 +496,10 @@ pub(super) fn settled(
                                     Problem::ToolCommandFailed { exit_code }
                                 });
                                 (
-                                    problem(code, "The command did not complete successfully."),
+                                    activity_problems::problem(
+                                        code,
+                                        "The command did not complete successfully.",
+                                    ),
                                     true,
                                 )
                             })
@@ -509,9 +512,11 @@ pub(super) fn settled(
                     let kind = error.map_or(ToolErrorKind::Other, |error| error.kind());
                     let dispatched = !result.is_refused() && kind != ToolErrorKind::InvalidArgs;
                     let problem = error
-                        .filter(|_| event.name == super::http_request::REQUEST)
-                        .and_then(super::http_request::activity_problem)
-                        .unwrap_or_else(|| tool_error(kind));
+                        .and_then(|error| {
+                            crate::mcp::activity_problem(error)
+                                .or_else(|| activity_problems::credential_problem(error))
+                        })
+                        .unwrap_or_else(|| activity_problems::tool_error(kind));
                     Some((problem, dispatched))
                 }
                 Err(report) => {
@@ -521,10 +526,13 @@ pub(super) fn settled(
                         ErrorKind::Timeout => ToolErrorKind::Timeout,
                         _ => ToolErrorKind::Other,
                     };
-                    Some((tool_error(kind), report.kind != ErrorKind::Denied))
+                    Some((
+                        activity_problems::tool_error(kind),
+                        report.kind != ErrorKind::Denied,
+                    ))
                 }
                 _ => Some((
-                    problem(
+                    activity_problems::problem(
                         Problem::ToolFailed,
                         "The tool returned an unexpected result.",
                     ),

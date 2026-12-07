@@ -154,6 +154,8 @@ export const zhHantProblems = problemMessages({
   tool_approval_denied: "操作未獲核准。如仍需執行，請重新提出請求。",
   tool_read_only: "此排程任務只允許讀取操作。",
   tool_ephemeral_credential_unavailable: "此臨時密鑰已無法使用。請發出新的憑證請求。",
+  tool_shell_credential_approval_required: "此指令需要互動式核准才能使用憑證。請在對話中要求執行。",
+  tool_credential_request_needs_conversation: "請在對話中要求 Bot 發出憑證請求。",
   tool_retry_desktop_required: "請在原目標裝置維持連線時，從已配對的桌面端確認重試。",
   tool_retry_unavailable: "無法在這裡重試此操作。請查看對話活動。",
   approval_run_all: "Bot 權限允許執行所有操作。",

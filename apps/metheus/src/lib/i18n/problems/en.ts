@@ -153,6 +153,8 @@ export const enProblems = problemMessages({
   tool_approval_denied: "The operation ended without approval. Request it again if you still want it to run.",
   tool_read_only: "This Scheduled Task allows read-only operations.",
   tool_ephemeral_credential_unavailable: "This Ephemeral Secret is no longer available. Start a new Credential Request.",
+  tool_shell_credential_approval_required: "This command needs interactive approval to use credentials. Request it in the Conversation.",
+  tool_credential_request_needs_conversation: "Open a Credential Request by asking the Bot in the Conversation.",
   tool_retry_desktop_required: "Confirm the retry from a paired desktop while the original Target Device is connected.",
   tool_retry_unavailable: "This operation can no longer be retried here. Check Conversation activity.",
   approval_run_all: "Bot permissions allow all operations.",

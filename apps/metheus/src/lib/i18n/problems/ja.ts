@@ -154,6 +154,8 @@ export const jaProblems = problemMessages({
   tool_approval_denied: "操作は承認されませんでした。引き続き必要な場合は、もう一度リクエストしてください。",
   tool_read_only: "このスケジュールタスクでは読み取り操作のみ許可されています。",
   tool_ephemeral_credential_unavailable: "この一時シークレットは利用できなくなりました。新しい認証情報リクエストを開始してください。",
+  tool_shell_credential_approval_required: "このコマンドで認証情報を使うには、その場での承認が必要です。会話で実行をリクエストしてください。",
+  tool_credential_request_needs_conversation: "会話で Bot に認証情報リクエストを開始するよう依頼してください。",
   tool_retry_desktop_required: "元の対象デバイスが接続されている間に、ペアリング済みのデスクトップから再試行を確認してください。",
   tool_retry_unavailable: "ここからこの操作を再試行できません。会話のアクティビティを確認してください。",
   approval_run_all: "Bot の権限設定ですべての操作が許可されています。",

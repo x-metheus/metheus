@@ -266,6 +266,7 @@ impl ConversationEvent {
 
 #[cfg(test)]
 mod tests {
+    use crate::approvals::Reason as ApprovalReason;
     use std::sync::Arc;
 
     use axum::body::BodyDataStream;
@@ -415,7 +416,7 @@ mod tests {
                         tool: "write".into(),
                         operation: "Change a file".into(),
                         status: Status::Pending,
-                        reason: crate::approvals::Reason::Legacy("Requires approval".to_owned()),
+                        reason: ApprovalReason::Legacy("Requires approval".to_owned()),
                         resolution: None,
                         credential_detail: None,
                     },

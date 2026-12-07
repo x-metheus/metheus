@@ -304,14 +304,14 @@ function ApprovalDetails({ approval }: { approval: BotApproval }) {
   const detail = approval.credentialDetail;
   return <>
     <ItemDescription className="line-clamp-none wrap-break-word whitespace-pre-wrap">
-    {detail?.method && detail.targetHost ? `${detail.method} ${detail.targetHost}` : approval.operation}
-    {detail && <>
-      {"\n"}{detail.plaintextCommandAccess && detail.credentialLabels.length === detail.fieldNames.length
-        ? detail.fieldNames.map((field, index) => `METHEUS_CREDENTIAL_FILE_${index + 1}: ${JSON.stringify(detail.credentialLabels[index])} / ${JSON.stringify(field)}`).join("\n")
-        : <>{translate(locale, "conversation.activity.credentials", { labels: detail.credentialLabels.join(", ") })}{"\n"}
-          {translate(locale, "conversation.activity.fields", { fields: detail.fieldNames.join(", ") })}</>}
-      {detail.plaintextCommandAccess && <>{"\n"}{translate(locale, "conversation.activity.plaintextWarning")}</>}
-    </>}
+      {detail?.method && detail.targetHost ? `${detail.method} ${detail.targetHost}` : approval.operation}
+      {detail && <>
+        {"\n"}{detail.plaintextCommandAccess && detail.credentialLabels.length === detail.fieldNames.length
+          ? detail.fieldNames.map((field, index) => `METHEUS_CREDENTIAL_FILE_${index + 1}: ${JSON.stringify(detail.credentialLabels[index])} / ${JSON.stringify(field)}`).join("\n")
+          : <>{translate(locale, "conversation.activity.credentials", { labels: detail.credentialLabels.join(", ") })}{"\n"}
+            {translate(locale, "conversation.activity.fields", { fields: detail.fieldNames.join(", ") })}</>}
+        {detail.plaintextCommandAccess && <>{"\n"}{translate(locale, "conversation.activity.plaintextWarning")}</>}
+      </>}
     </ItemDescription>
     {approval.resolution && <ProblemDisplay problem={approval.resolution} variant="inline" />}
     {typeof approval.reason === "string"
@@ -363,6 +363,8 @@ export function ToolActivity({ tool, disabled, retry }: {
   const name = tool.kind === "precheck" ? translate(locale, "conversation.activity.precheck", { name: tool.name })
     : tool.subagent ? translate(locale, "conversation.activity.subagent", { name: tool.name }) : tool.name.replace(/^desktop_/, "");
   const label = `${name} (${tool.id.slice(0, 8)})`;
+  const retryUsesVault = tool.credentialRecovery && (!tool.problem || tool.problem.code === "tool_vault_credential_missing"
+    || tool.problem.code === "tool_vault_approval_required" || tool.problem.code === "tool_subagent_credential_required");
   return <div id={`tool-${tool.id}`} tabIndex={-1} className="flex max-w-full flex-col gap-1">
     <div className="flex flex-wrap items-center gap-2">
       <TraceLine {...(status ? { status } : {})}>
@@ -379,7 +381,7 @@ export function ToolActivity({ tool, disabled, retry }: {
           <AlertDialogHeader>
             <AlertDialogTitle>{translate(locale, "conversation.activity.retryPrompt", { label })}</AlertDialogTitle>
             <AlertDialogDescription>
-              {translate(locale, tool.credentialRecovery ? "conversation.activity.retryCredentialHint"
+              {translate(locale, retryUsesVault ? "conversation.activity.retryCredentialHint"
                 : tool.subagent ? "conversation.activity.retrySubagentHint" : "conversation.activity.retryToolHint")}
               {tool.retry.outcomeUnknown && <> {translate(locale, "conversation.activity.retryUnknownOutcome")}</>}
               {tool.retry.desktop && <> {translate(locale, "conversation.activity.retryDesktopHint", {

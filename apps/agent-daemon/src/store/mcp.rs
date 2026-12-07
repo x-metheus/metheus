@@ -1,6 +1,7 @@
 //! Instance-wide MCP configuration, capability metadata and dispatch bindings.
 
 use anyhow::Result;
+use metheus_protocol::ProblemBody;
 use rig_core::wire::Secret;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Map, Value};
@@ -200,7 +201,7 @@ impl Store {
         &self,
         bot: Uuid,
         name: String,
-        problem: metheus_protocol::ProblemBody,
+        problem: ProblemBody,
     ) -> Result<()> {
         self.run(move |db| {
             let event = ToolProgress {

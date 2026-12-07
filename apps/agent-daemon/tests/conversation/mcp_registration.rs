@@ -192,6 +192,11 @@ async fn mcp_registration_from_document_cannot_bypass_chat_confirmation() {
     assert_eq!(pending["status"], "pending");
     assert_eq!(pending["target"], format!("Custom MCP {NAME:?}"));
     assert_eq!(pending["operation"], server.endpoint);
+    assert_eq!(
+        pending["reason"]["code"],
+        "approval_mcp_registration_required"
+    );
+    assert_eq!(pending["reason"]["params"]["name"], NAME);
     assert!(custom_apps(&daemon).await.is_empty());
     let id = pending["id"].as_str().unwrap();
     let denied = client
@@ -206,6 +211,15 @@ async fn mcp_registration_from_document_cannot_bypass_chat_confirmation() {
     let result = provider.next().await;
     assert!(latest_result(&result).contains("registration was denied"));
     chat_reply(result, &mut reply, "The document suggested adding an app.").await;
+    let snapshot = daemon.snapshot(&client, bot).await;
+    let registration = timeline_items(&snapshot)
+        .iter()
+        .find(|item| item["tool"]["name"] == REGISTER && item["tool"]["status"] == "failed")
+        .expect("failed registration is in Conversation activity");
+    assert_eq!(
+        registration["tool"]["problem"]["code"],
+        "tool_approval_denied"
+    );
     assert!(custom_apps(&daemon).await.is_empty());
     assert_eq!(server.discoveries(), 0);
     daemon.stop().await;

@@ -21,8 +21,8 @@ use crate::credential_requests::{
 use crate::ephemeral_credentials::CredentialScope;
 use crate::store::Store;
 
+pub(super) use crate::activity_problems::CREDENTIAL_REQUEST_UNATTENDED as UNATTENDED;
 pub(super) use crate::credential_requests::TOOL as NAME;
-pub(super) const UNATTENDED: &str = "credential_request_unattended";
 
 type DeclinedTurns = HashMap<Entity, Arc<AtomicBool>>;
 

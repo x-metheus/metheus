@@ -20,7 +20,7 @@ use tokio::sync::oneshot;
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use crate::activity_problems::problem;
+use crate::activity_problems;
 use crate::agent::autonomous_tasks;
 use crate::agent::conversation::UserMessageSource;
 use crate::cards::CardResponse;
@@ -227,7 +227,7 @@ pub(crate) async fn authorize(
     let (manual, reason) = if daemon_host && settings.mode == Mode::RunAll {
         (
             false,
-            problem(
+            activity_problems::problem(
                 Problem::ApprovalRunAll,
                 "Bot permissions are set to Run all.",
             ),
@@ -246,7 +246,7 @@ pub(crate) async fn authorize(
                 ..
             }) => (
                 true,
-                problem(
+                activity_problems::problem(
                     Problem::ApprovalRulesConflict,
                     "Both kinds of Bot Approval Rule match.",
                 ),
@@ -262,7 +262,7 @@ pub(crate) async fn authorize(
                 },
             ) => (
                 true,
-                problem(
+                activity_problems::problem(
                     Problem::ApprovalRulesUncertain,
                     "The reviewer was uncertain which rules apply.",
                 ),
@@ -272,14 +272,17 @@ pub(crate) async fn authorize(
                 ..
             }) => (
                 true,
-                problem(Problem::ApprovalAlwaysAsk, "An Always ask rule matches."),
+                activity_problems::problem(
+                    Problem::ApprovalAlwaysAsk,
+                    "An Always ask rule matches.",
+                ),
             ),
             Some(Matches {
                 allow_without_asking: RuleMatch::Match,
                 ..
             }) => (
                 false,
-                problem(
+                activity_problems::problem(
                     Problem::ApprovalAllowWithoutAsking,
                     "An Allow without asking rule matches.",
                 ),
@@ -289,7 +292,7 @@ pub(crate) async fn authorize(
                 ..
             }) => (
                 false,
-                problem(
+                activity_problems::problem(
                     Problem::ApprovalRequestAuthorized,
                     "The current request authorizes this operation.",
                 ),
@@ -299,7 +302,7 @@ pub(crate) async fn authorize(
                 ..
             }) => (
                 true,
-                problem(
+                activity_problems::problem(
                     Problem::ApprovalRequestOutOfScope,
                     "This operation goes beyond the current request.",
                 ),
@@ -309,28 +312,28 @@ pub(crate) async fn authorize(
                 ..
             }) => (
                 true,
-                problem(
+                activity_problems::problem(
                     Problem::ApprovalRequestUnverified,
                     "The reviewer could not verify that the current request authorizes this operation.",
                 ),
             ),
             Some(_) if verified_read => (
                 false,
-                problem(
+                activity_problems::problem(
                     Problem::ApprovalReadWithoutMatchingRule,
                     "The reviewer found no matching rule for this read.",
                 ),
             ),
             Some(_) => (
                 true,
-                problem(
+                activity_problems::problem(
                     Problem::ApprovalOperationWithoutMatchingRule,
                     "The reviewer found no matching rule for this operation.",
                 ),
             ),
             None => (
                 true,
-                problem(
+                activity_problems::problem(
                     Problem::ApprovalReviewUnavailable,
                     "Automatic review could not reach a decision.",
                 ),

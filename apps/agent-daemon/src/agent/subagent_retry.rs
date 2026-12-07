@@ -2,6 +2,7 @@
 
 use std::sync::mpsc as sync;
 
+use metheus_protocol::Problem;
 use rig_basics::subagents::{
     Environment, MESSAGE, Report, Role, SpawnSubagent, SpawnedAgent, TASK, WAIT,
 };
@@ -333,6 +334,10 @@ fn on_credential_failure(
             };
             let mut failure = work.failed(reason);
             failure.credential_recovery = true;
+            failure.problem_code = result
+                .refusal()
+                .and_then(crate::activity_problems::credential_problem)
+                .map_or(Problem::ToolSubagentCredentialRequired, |body| body.problem);
             let finished = if let Some(run) = run {
                 let id = run.id;
                 let finished =
