@@ -840,6 +840,7 @@ mod tests {
             request: None,
             autonomous: false,
             reporting_mode: Default::default(),
+            precheck_failure: false,
         };
         assert!(
             registry

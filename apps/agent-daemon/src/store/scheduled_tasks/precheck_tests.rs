@@ -7,9 +7,10 @@ use uuid::Uuid;
 
 use super::super::{History, Store, ToolConfirmation};
 use super::{ActionRun, Plan, Report, Run, Stage};
+use crate::activity_problems;
 use crate::agent::execution_permissions::PermissionMode;
 use crate::desktop_tools::Desktops;
-use crate::precheck::Failure;
+use crate::precheck::Finding;
 use crate::random_secret;
 
 const INITIAL: &str = "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd";
@@ -86,7 +87,7 @@ impl Fixture {
         self.store
             .complete_precheck(
                 failed.id,
-                Err(Failure::new(
+                Err(activity_problems::problem(
                     Problem::PrecheckReadFailed,
                     "The check failed.",
                 )),
@@ -95,10 +96,19 @@ impl Fixture {
             .await
             .unwrap()
             .unwrap();
+        self.settle_precheck_report(failed.id).await;
         let ToolConfirmation::Precheck(retry) = self.confirm(failed.id).await else {
             panic!("expected confirmed Precheck retry");
         };
         retry
+    }
+
+    async fn settle_precheck_report(&self, run: Uuid) {
+        self.store
+            .finish_scheduled(run, Report::Completed("The release check failed.".into()))
+            .await
+            .unwrap()
+            .expect("settle the failure report");
     }
 
     async fn messages(&self) -> Vec<String> {
@@ -225,7 +235,6 @@ async fn script_tracks_selected_fields_and_passes_structured_changes_to_action()
             .await
             .unwrap()
             .unwrap();
-        assert!(!completed.published);
         if version == "1.0" {
             assert!(completed.action.is_none());
             assert!(fixture.messages().await.is_empty());
@@ -275,7 +284,6 @@ async fn time_trigger_admits_a_precheck_without_a_provider() {
         .unwrap()
         .unwrap();
     assert!(unchanged.action.is_none());
-    assert!(!unchanged.published);
     assert!(fixture.plans().await.is_empty());
     assert!(fixture.messages().await.is_empty());
 }
@@ -480,7 +488,7 @@ async fn stopping_disabling_or_deleting_precheck_discards_late_observations() {
                 .store
                 .complete_precheck(
                     run.id,
-                    Err(Failure::new(
+                    Err(activity_problems::problem(
                         Problem::PrecheckReadFailed,
                         "The check failed."
                     )),
@@ -630,24 +638,8 @@ async fn an_interrupted_precheck_rerun_offers_no_retry() {
 async fn a_detached_precheck_retry_settles_as_interrupted_on_restart() {
     let mut fixture = Fixture::new().await;
     let plan = fixture.plan(once(), file_check()).await;
-    let failed = fixture.start(&plan).await;
-    fixture
-        .store
-        .complete_precheck(
-            failed.id,
-            Err(Failure::new(
-                Problem::PrecheckReadFailed,
-                "The check failed.",
-            )),
-            History::Live,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let retry = fixture.start_precheck_retry(&plan).await;
     assert!(fixture.plans().await.is_empty());
-    let ToolConfirmation::Precheck(retry) = fixture.confirm(failed.id).await else {
-        panic!("expected confirmed Precheck retry");
-    };
 
     // Represent an unfinished retry saved by an older Agent Daemon before restarting.
     Connection::open(fixture.home.database()).unwrap().execute(
@@ -679,6 +671,53 @@ async fn a_detached_precheck_retry_settles_as_interrupted_on_restart() {
         "precheck_interrupted_by_restart"
     );
     assert_eq!(fixture.messages().await, messages);
+}
+
+#[tokio::test]
+async fn a_detached_retry_failure_recovers_before_action_dispatch() {
+    let mut fixture = Fixture::new().await;
+    let plan = fixture.plan(once(), file_check()).await;
+    let retry = fixture.start_precheck_retry(&plan).await;
+    let mut failure = activity_problems::problem(
+        Problem::PrecheckInputTooLarge { limit_kib: 1024 },
+        "The Precheck file exceeds the 1 MiB limit.",
+    );
+    failure.output = Some("Input detail: [REDACTED]".to_owned());
+    fixture
+        .store
+        .complete_precheck(retry.id, Err(failure.clone()), History::Live)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(fixture.plans().await.is_empty());
+    assert!(matches!(
+        fixture.confirm(retry.id).await,
+        ToolConfirmation::Unavailable
+    ));
+    fixture.restart();
+    let [rerun]: [Run; 1] = fixture
+        .store
+        .recover_scheduled()
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap_or_else(|_| panic!("expected one automatic rerun"));
+    let Stage::Action(action) = rerun.stage else {
+        panic!("expected to recover the saved failure without another Precheck");
+    };
+    let Some(Finding::Failure { problem }) = action.finding else {
+        panic!("expected a failure finding");
+    };
+    assert_eq!(problem, failure);
+    assert!(matches!(
+        fixture.confirm(retry.id).await,
+        ToolConfirmation::Unavailable
+    ));
+    fixture.settle_precheck_report(rerun.id).await;
+    assert!(matches!(
+        fixture.confirm(retry.id).await,
+        ToolConfirmation::Precheck(_)
+    ));
 }
 
 #[tokio::test]
@@ -720,17 +759,17 @@ async fn retry_removed_task(definition: Value, inputs: &[(&str, &str)]) -> Stage
             Some(path.clone()),
         )
         .await;
-    let reason = observation.as_ref().unwrap_err().message;
+    assert!(observation.is_err());
     let completed = fixture
         .store
         .complete_precheck(failed.id, observation, History::Restore)
         .await
         .unwrap()
         .unwrap();
-    assert!(completed.action.is_none());
-    assert!(completed.published);
+    assert!(completed.action.is_some());
+    assert!(fixture.messages().await.is_empty());
+    fixture.settle_precheck_report(failed.id).await;
     assert!(fixture.plans().await.is_empty());
-    assert!(fixture.messages().await[0].contains(&format!("Precheck failed: {reason}")));
     let snapshot = fixture
         .store
         .conversation_snapshot(fixture.bot)
@@ -848,7 +887,7 @@ async fn a_script_with_custom_rules_uses_existing_manual_approval_without_a_mode
     );
     assert_eq!(
         worker.await.unwrap(),
-        Err(Failure::new(
+        Err(activity_problems::problem(
             Problem::PrecheckReadDenied,
             "The Precheck read was denied or its approval expired."
         ))

@@ -1,6 +1,7 @@
 //! Durable Precheck configuration, snapshots, and stage transitions.
 
 use anyhow::Result;
+use metheus_protocol::ProblemBody;
 use rig_ecs::model::Connection as RigConnection;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -8,8 +9,8 @@ use uuid::Uuid;
 
 use super::run_inputs::{self, Attempt, TriggerInput};
 use super::{Release, Run, Stage, Task, action_stage, activate_run, changed, find, release_plan};
-use crate::precheck::{Definition, Observation};
-use crate::store::{Database, History, ReplyOrigin, Store, ToolStatus, settle_reply, tools};
+use crate::precheck::{Definition, Finding, Observation};
+use crate::store::{Database, History, Store, ToolStatus, tools};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct PrecheckInput {
@@ -17,21 +18,48 @@ pub(crate) struct PrecheckInput {
     pub(crate) definition: Definition,
     revision: Uuid,
     previous: Option<String>,
-    // The plan's observation can change when its Precheck is edited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trigger: Option<TriggerInput>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(super) struct RunInput {
+    #[serde(flatten)]
+    pub(super) check: PrecheckInput,
+    // The plan's baseline can change when its Precheck is edited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     observed: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    trigger: Option<TriggerInput>,
+    failure: Option<FailureFinding>,
+}
+
+impl From<PrecheckInput> for RunInput {
+    fn from(check: PrecheckInput) -> Self {
+        Self {
+            check,
+            observed: None,
+            failure: None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct FailureFinding {
+    problem: ProblemBody,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    rerun: bool,
 }
 
 pub(crate) struct Completion {
     pub(crate) action: Option<Run>,
     pub(crate) release: Release,
-    pub(crate) published: bool,
 }
 
-pub(super) fn interrupt_detached(tx: &Transaction<'_>) -> Result<()> {
-    for row in tx
+pub(super) fn recover_detached(
+    tx: &Transaction<'_>,
+    model: Option<RigConnection>,
+) -> Result<Vec<Run>> {
+    let interrupted = tx
         .prepare(
             "SELECT r.bot_id, r.input, r.id FROM scheduled_precheck_runs r
              LEFT JOIN scheduled_tasks t ON r.task_id = t.id WHERE t.id IS NULL",
@@ -40,16 +68,33 @@ pub(super) fn interrupt_detached(tx: &Transaction<'_>) -> Result<()> {
             let (bot, input) = read_input(row)?;
             Ok((bot, input, Uuid::from_bytes(row.get(2)?)))
         })?
-    {
-        let (bot, input, run) = row?;
-        tools::interrupt_scheduled_run(tx, bot, Some(run), &input.task.name)?;
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut reruns = Vec::new();
+    for (bot, mut input, run) in interrupted {
+        if let Some(failure) = input.failure.as_mut().filter(|failure| !failure.rerun) {
+            // A confirmed Precheck retry can fail after its one-time plan was removed.
+            failure.rerun = true;
+            clear(tx, run)?;
+            let mut task = input.check.task.clone();
+            task.instructions = Attempt {
+                trigger: None,
+                rerun: true,
+            }
+            .brief(task.instructions, true);
+            let id = Uuid::new_v4();
+            let stage = resume(tx, id, bot, input, &task, model.clone())?;
+            reruns.push(Run {
+                id,
+                bot,
+                task,
+                stage,
+            });
+        } else {
+            tools::interrupt_scheduled_run(tx, bot, Some(run), &input.check.task.name)?;
+            clear(tx, run)?;
+        }
     }
-    tx.execute(
-        "DELETE FROM scheduled_precheck_runs
-         WHERE NOT EXISTS (SELECT 1 FROM scheduled_tasks t WHERE t.id = task_id)",
-        [],
-    )?;
-    Ok(())
+    Ok(reruns)
 }
 
 pub(super) fn from_column<T: serde::de::DeserializeOwned>(
@@ -103,16 +148,16 @@ pub(super) fn admit(
                 definition,
                 revision: Uuid::from_bytes(row.get(0)?),
                 previous: row.get(1)?,
-                observed: None,
                 trigger: None,
             })
         },
     )?;
+    let input = RunInput::from(input);
     insert(db, run, bot, &input)?;
-    Ok(Stage::Precheck(input.definition))
+    Ok(Stage::Precheck(input.check.definition))
 }
 
-pub(super) fn interrupted(db: &Connection, run: Uuid) -> Result<Option<PrecheckInput>> {
+pub(super) fn interrupted(db: &Connection, run: Uuid) -> Result<Option<RunInput>> {
     Ok(db
         .query_row(
             "SELECT input FROM scheduled_precheck_runs WHERE id = ?1",
@@ -126,22 +171,35 @@ pub(super) fn resume(
     db: &Connection,
     run: Uuid,
     bot: Uuid,
-    mut input: PrecheckInput,
+    mut input: RunInput,
     task: &Task,
     model: Option<RigConnection>,
 ) -> Result<Stage> {
-    input.task = task.clone();
+    input.check.task = task.clone();
     insert(db, run, bot, &input)?;
-    if let Some(current) = input.observed {
-        let finding = input.definition.finding(input.previous, current)?;
-        action_stage(db, bot, History::Restore, model, Some(finding))
+    let finding = if let Some(failure) = input.failure {
+        Finding::Failure {
+            problem: failure.problem,
+        }
+    } else if let Some(current) = input.observed {
+        input
+            .check
+            .definition
+            .finding(input.check.previous, current)?
     } else {
-        Ok(Stage::Precheck(input.definition))
+        return Ok(Stage::Precheck(input.check.definition));
+    };
+    action_stage(db, bot, History::Restore, model, Some(finding))
+}
+
+impl RunInput {
+    pub(super) fn failed(&self) -> bool {
+        self.failure.is_some()
     }
 }
 
-fn insert(db: &Connection, run: Uuid, bot: Uuid, input: &PrecheckInput) -> Result<()> {
-    let stage = if input.observed.is_some() {
+fn insert(db: &Connection, run: Uuid, bot: Uuid, input: &RunInput) -> Result<()> {
+    let stage = if input.observed.is_some() || input.failed() {
         "action"
     } else {
         "precheck"
@@ -151,7 +209,7 @@ fn insert(db: &Connection, run: Uuid, bot: Uuid, input: &PrecheckInput) -> Resul
         params![
             run.as_bytes(),
             bot.as_bytes(),
-            input.task.id.as_bytes(),
+            input.check.task.id.as_bytes(),
             serde_json::to_string(input)?,
             stage,
         ],
@@ -168,11 +226,11 @@ pub(crate) fn is_checking(db: &Connection, run: Uuid, bot: Option<Uuid>) -> rusq
     )
 }
 
-pub(super) fn action_owner(db: &Connection, run: Uuid) -> Result<Option<(Uuid, PrecheckInput)>> {
+pub(super) fn action_owner(db: &Connection, run: Uuid) -> Result<Option<(Uuid, RunInput)>> {
     load(db, run, "action")
 }
 
-fn load(db: &Connection, run: Uuid, stage: &str) -> Result<Option<(Uuid, PrecheckInput)>> {
+fn load(db: &Connection, run: Uuid, stage: &str) -> Result<Option<(Uuid, RunInput)>> {
     Ok(db
         .query_row(
             "SELECT bot_id, input FROM scheduled_precheck_runs WHERE id = ?1 AND stage = ?2",
@@ -182,7 +240,7 @@ fn load(db: &Connection, run: Uuid, stage: &str) -> Result<Option<(Uuid, Prechec
         .optional()?)
 }
 
-fn read_input(row: &Row<'_>) -> rusqlite::Result<(Uuid, PrecheckInput)> {
+fn read_input(row: &Row<'_>) -> rusqlite::Result<(Uuid, RunInput)> {
     Ok((Uuid::from_bytes(row.get(0)?), from_column(row, 1)?))
 }
 
@@ -236,12 +294,13 @@ pub(crate) fn retry(
     {
         return Ok(None);
     }
+    let input = RunInput::from(input);
     insert(db, id, bot, &input)?;
     Ok(Some(Run {
         id,
         bot,
-        task: input.task,
-        stage: Stage::Precheck(input.definition),
+        task: input.check.task,
+        stage: Stage::Precheck(input.check.definition),
     }))
 }
 
@@ -288,57 +347,54 @@ fn complete(
     let Some((bot, mut input)) = load(&tx, run, "precheck")? else {
         return Ok(None);
     };
-    if let Ok(current) = &observation
-        && Some(current.as_str()) != input.previous.as_deref()
-    {
-        // A retry keeps its original baseline. It cannot overwrite a newer observation or an edited check.
-        tx.execute(
-            "UPDATE scheduled_prechecks SET observed = ?4 WHERE task_id = ?1 AND revision = ?2 AND observed IS ?3",
-            params![input.task.id.as_bytes(), input.revision.as_bytes(), input.previous, current],
-        )?;
-        input.observed = Some(current.clone());
+    let check = &mut input.check;
+    let finding = match observation {
+        Ok(current) if Some(current.as_str()) != check.previous.as_deref() => {
+            // A retry keeps its original baseline. It cannot overwrite a newer observation or an edited check.
+            tx.execute(
+                "UPDATE scheduled_prechecks SET observed = ?4 WHERE task_id = ?1 AND revision = ?2 AND observed IS ?3",
+                params![check.task.id.as_bytes(), check.revision.as_bytes(), check.previous, current],
+            )?;
+            let finding = check
+                .definition
+                .finding(check.previous.clone(), current.clone())?;
+            input.observed = Some(current);
+            tools::finish_precheck_attempt(&tx, bot, run, ToolStatus::Completed)?;
+            Some(finding)
+        }
+        Err(problem) => {
+            if let Some(attempt) = run_inputs::load(&tx, run)? {
+                check.trigger = attempt.trigger;
+            }
+            tools::offer_precheck(&tx, bot, run, check.clone(), problem.clone())?;
+            input.failure = Some(FailureFinding {
+                problem: problem.clone(),
+                rerun: false,
+            });
+            Some(Finding::Failure { problem })
+        }
+        Ok(_) => None,
+    };
+    if let Some(finding) = finding {
         tx.execute(
             "UPDATE scheduled_precheck_runs SET stage = 'action', input = ?2 WHERE id = ?1",
             params![run.as_bytes(), serde_json::to_string(&input)?],
         )?;
-        tools::finish_precheck_attempt(&tx, bot, run, ToolStatus::Completed)?;
-        let finding = input.definition.finding(input.previous, current.clone())?;
         let stage = action_stage(&tx, bot, history, db.settings.connection(), Some(finding))?;
         tx.commit()?;
         return Ok(Some(Completion {
             action: Some(Run {
                 id: run,
                 bot,
-                task: input.task,
+                task: input.check.task,
                 stage,
             }),
             release: Release::default(),
-            published: false,
         }));
     }
-    let plan =
-        find(&tx, bot, input.task.id)?.filter(|plan| plan.active_run == Some(*run.as_bytes()));
-    let published = if let Err(failure) = observation {
-        if let Some(attempt) = run_inputs::load(&tx, run)? {
-            input.trigger = attempt.trigger;
-        }
-        let reason = failure.message;
-        settle_reply(
-            &tx,
-            bot,
-            &format!(
-                "Scheduled task **{}**\n\nPrecheck failed: {reason} Use Retry in Conversation activity to run this check again.",
-                input.task.name,
-            ).into(),
-            ReplyOrigin::BackgroundFailure,
-            None,
-        )?;
-        tools::offer_precheck(&tx, bot, run, input, failure.into())?;
-        true
-    } else {
-        tools::finish_precheck_attempt(&tx, bot, run, ToolStatus::Completed)?;
-        false
-    };
+    let plan = find(&tx, bot, input.check.task.id)?
+        .filter(|plan| plan.active_run == Some(*run.as_bytes()));
+    tools::finish_precheck_attempt(&tx, bot, run, ToolStatus::Completed)?;
     clear(&tx, run)?;
     let release = plan
         .map(|plan| release_plan(&tx, plan, db.settings.connection()))
@@ -349,6 +405,5 @@ fn complete(
     Ok(Some(Completion {
         action: None,
         release,
-        published,
     }))
 }

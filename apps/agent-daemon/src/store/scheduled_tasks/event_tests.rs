@@ -245,7 +245,6 @@ async fn overlap_is_pending_during_both_stages_and_reports_use_the_plan_policy()
         .unwrap();
     assert!(unchanged.action.is_none());
     assert!(unchanged.release.run.is_none());
-    assert!(!unchanged.published);
     assert_eq!(
         store
             .conversation(fixture.bot)

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use metheus_protocol::Problem;
+use metheus_protocol::{Problem, ProblemBody};
 use ring::digest::{SHA256, digest};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -25,9 +25,10 @@ use crate::host_tools::READ;
 use crate::store::{Store, scheduled_tasks::prechecks};
 use crate::workspace_path;
 
-pub(crate) type Observation = Result<String, Failure>;
+/// A model-free observation or a coded problem with display-safe detail.
+pub(crate) type Observation = Result<String, ProblemBody>;
 
-pub(crate) type Failure = Diagnostic;
+type Failure = Diagnostic;
 
 const DENIED: Failure = Failure::new(
     Problem::PrecheckReadDenied,
@@ -83,6 +84,9 @@ pub(crate) struct Script {
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum Finding {
+    Failure {
+        problem: ProblemBody,
+    },
     FileSha256 {
         path: String,
         previous_sha256: Option<String>,
@@ -178,7 +182,7 @@ impl Definition {
         }
     }
 
-    fn observe_files(&self, workspace: &Path, cancelled: &AtomicBool) -> Observation {
+    fn observe_files(&self, workspace: &Path, cancelled: &AtomicBool) -> Result<String, Failure> {
         let read = |path: &str, limit| {
             if cancelled.load(Ordering::Relaxed) {
                 return Err(Failure::new(
@@ -266,7 +270,7 @@ impl Definition {
                 .await
                 .map_err(|_| COULD_NOT_VERIFY)?
             {
-                return Err(DENIED);
+                return Err(DENIED.into());
             }
         }
         tokio::time::timeout(READ_TIMEOUT, async move {
@@ -287,6 +291,7 @@ impl Definition {
                 "The Agent Workspace file read timed out.",
             )
         })?
+        .map_err(ProblemBody::from)
     }
 }
 
@@ -301,7 +306,7 @@ async fn observe_files(
     workspace: PathBuf,
     definition: Definition,
     permit: tokio::sync::SemaphorePermit<'static>,
-) -> Observation {
+) -> Result<String, Failure> {
     let cancelled = Arc::new(AtomicBool::new(false));
     let worker_cancelled = cancelled.clone();
     let read = tokio::task::spawn_blocking(move || {
@@ -373,9 +378,9 @@ mod tests {
 
     use metheus_protocol::Problem;
 
-    use super::{Definition, Failure, MAX_BYTES, Observation, observe_files, read_permit, script};
+    use super::{Definition, Failure, MAX_BYTES, observe_files, read_permit, script};
 
-    async fn check(workspace: PathBuf, path: &str) -> Observation {
+    async fn check(workspace: PathBuf, path: &str) -> Result<String, Failure> {
         let definition = Definition::FileSha256 {
             path: path.to_owned(),
             expected_sha256: None,

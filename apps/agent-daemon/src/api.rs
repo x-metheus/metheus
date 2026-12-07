@@ -862,9 +862,6 @@ pub(crate) async fn run_conversations(
                         let Some(completed) = completed else {
                             return Ok(None);
                         };
-                        if completed.published {
-                            recall.history_changed();
-                        }
                         dispatch_release(&turns, &wake, &watches, &mut live, completed.release)?;
                         Ok(completed.action)
                     });
