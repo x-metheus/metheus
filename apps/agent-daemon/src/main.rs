@@ -19,6 +19,7 @@ mod precheck;
 mod recall;
 mod recall_assets;
 mod settings;
+mod shutdown;
 mod store;
 mod user_memory;
 mod web_search;
@@ -39,7 +40,8 @@ use ring::{
 };
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::timeout_at;
 
 use crate::store::{Store, schema};
 
@@ -186,7 +188,7 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
     desktop_tools::install(&mut app, desktops.clone());
     let mut router = api::router(
         store.clone(),
-        conversations,
+        conversations.clone(),
         settings_token,
         instance.id,
         recall.clone(),
@@ -200,13 +202,21 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
         Err(env::VarError::NotPresent) => {}
         _ => anyhow::bail!("{DESKTOP_INGRESS_ENV} must contain 64 hexadecimal digits"),
     }
-    let _managed_session = managed_session::ManagedSession::publish(&home, instance.id)?;
+    let managed_token = managed_session::shutdown_token()?;
+    let shutdown = store.shutdown().clone();
+    let _managed_session = if let Some(token) = managed_token {
+        router = shutdown.mount(router, token_digest(&token));
+        app.insert_resource(shutdown.clone());
+        managed_session::ManagedSession::publish(&home, instance.id, &token)?
+    } else {
+        None
+    };
     let wake = app.world().resource::<Wake>().clone();
     let subscriptions = runtime.spawn(mcp::resources::watch(mcp, turns.clone(), wake.clone()));
     let conversation_loop = runtime.spawn(api::run_conversations(
-        store,
+        store.clone(),
         turns,
-        wake,
+        wake.clone(),
         commands,
         recall,
         desktops,
@@ -216,20 +226,62 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
         },
     ));
     tracing::info!(port = address.port(), "Agent Daemon ready");
+    let (close_http, http_closed) = oneshot::channel();
     let http = runtime.spawn(async move {
-        if axum::serve(listener, router).await.is_err() {
+        let server = axum::serve(listener, router).with_graceful_shutdown(async {
+            let _ = http_closed.await;
+        });
+        if server.await.is_err() {
             tracing::error!(
                 error_code = "http_serve_failed",
                 "Agent Daemon HTTP server failed"
             );
         }
     });
+    let http_abort = http.abort_handle();
+    let writer_abort = conversation_loop.abort_handle();
+    let drain = runtime.spawn({
+        let shutdown = shutdown.clone();
+        let writer_abort = writer_abort.clone();
+        let subscriptions_abort = subscriptions.abort_handle();
+        async move {
+            let deadline = shutdown.deadline().await;
+            if timeout_at(deadline, async {
+                shutdown.wait_for_streams().await;
+                shutdown.request_work_cancellation();
+                subscriptions_abort.abort();
+                wake.wake();
+                shutdown.wait_for_work_and_writes().await;
+                let _ = conversations.send(api::ConversationCommand::Drain);
+                let _ = conversation_loop.await;
+                store.drain().await;
+                let _ = close_http.send(());
+                let _ = http.await;
+            })
+            .await
+            .is_err()
+            {
+                tracing::warn!("Agent Daemon shutdown deadline reached");
+                shutdown.request_work_cancellation();
+                subscriptions_abort.abort();
+                shutdown.close_storage();
+                writer_abort.abort();
+            }
+            shutdown.allow_exit();
+            wake.wake();
+        }
+    });
     println!("LISTENING http://{address}");
     let exit = app.run();
-    http.abort();
+    drain.abort();
+    http_abort.abort();
     subscriptions.abort();
-    conversation_loop.abort();
+    writer_abort.abort();
     tracing::info!(?exit, "Agent Daemon exit");
+    if shutdown.requested() {
+        // Tokio otherwise waits indefinitely for a blocking task after the drain deadline.
+        runtime.shutdown_background();
+    }
     Ok(exit)
 }
 

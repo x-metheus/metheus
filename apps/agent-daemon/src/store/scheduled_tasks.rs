@@ -38,6 +38,7 @@ use crate::agent::conversation::UserMessageSource;
 use crate::agent::execution_permissions::{ExecutionScope, PermissionMode};
 use crate::mcp::resources::Authorization as ResourceAuthorization;
 use crate::precheck::{Definition, Finding};
+use crate::shutdown::Shutdown;
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -150,6 +151,7 @@ pub(crate) struct Trigger {
 }
 
 pub(crate) enum EventAdmission {
+    ShuttingDown,
     Rejected,
     Pending,
     Started(Run),
@@ -782,8 +784,12 @@ impl Store {
         deadline: DateTime<Utc>,
         history: History,
     ) -> Result<Trigger> {
+        let shutdown = self.shutdown().clone();
         let trigger = self
             .run(move |db| {
+                if shutdown.requested() {
+                    return Ok(Trigger::default());
+                }
                 let tx = db.connection.transaction()?;
                 let Some(plan) =
                     find(&tx, bot, id)?.filter(|plan| plan.next_occurrence == Some(deadline))
@@ -828,7 +834,9 @@ impl Store {
     ) -> Result<Option<Run>> {
         match self.admit_scheduled_event(event, history).await? {
             EventAdmission::Started(run) => Ok(Some(run)),
-            EventAdmission::Pending | EventAdmission::Rejected => Ok(None),
+            EventAdmission::Pending | EventAdmission::Rejected | EventAdmission::ShuttingDown => {
+                Ok(None)
+            }
         }
     }
 
@@ -837,8 +845,12 @@ impl Store {
         event: Event,
         history: History,
     ) -> Result<EventAdmission> {
+        let shutdown = self.shutdown().clone();
         let admission = self
             .run(move |db| {
+                if shutdown.requested() {
+                    return Ok(EventAdmission::ShuttingDown);
+                }
                 let tx = db.connection.transaction()?;
                 let Registration { bot, task, .. } = event.registration;
                 let Some(plan) = find(&tx, bot, task)?.filter(|plan| {
@@ -887,6 +899,7 @@ impl Store {
     }
 
     pub(crate) async fn stop_scheduled_run(&self, bot: Uuid, run: Uuid) -> Result<Option<Release>> {
+        let shutdown = self.shutdown().clone();
         let stopped = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
@@ -918,7 +931,7 @@ impl Store {
                 }
                 prechecks::cancel(&tx, bot, run)?;
                 let release = plan
-                    .map(|plan| release_plan(&tx, plan, db.settings.connection()))
+                    .map(|plan| release_plan(&tx, plan, db.settings.connection(), &shutdown))
                     .transpose()?
                     .unwrap_or_default();
                 changed(&tx, bot)?;
@@ -937,6 +950,7 @@ impl Store {
         run: Uuid,
         report: Report,
     ) -> Result<Option<Finished>> {
+        let shutdown = self.shutdown().clone();
         let committed = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
@@ -966,7 +980,7 @@ impl Store {
                 let published = publish(&tx, bot, &task, task_id, scope, report)?;
                 prechecks::clear(&tx, run)?;
                 let release = plan
-                    .map(|plan| release_plan(&tx, plan, db.settings.connection()))
+                    .map(|plan| release_plan(&tx, plan, db.settings.connection(), &shutdown))
                     .transpose()?
                     .unwrap_or_default();
                 changed(&tx, bot)?;
@@ -1183,10 +1197,20 @@ fn release_plan(
     tx: &Transaction<'_>,
     mut plan: Plan,
     model: Option<RigConnection>,
+    shutdown: &Shutdown,
 ) -> Result<Release> {
     if !plan.is_ongoing() {
         tx.execute(
             "DELETE FROM scheduled_tasks WHERE id = ?1",
+            [plan.id.as_bytes()],
+        )?;
+        return Ok(Release::default());
+    }
+    if shutdown.requested() {
+        // Preserve pending occurrences for startup recovery while committing this settlement.
+        tx.execute(
+            "UPDATE scheduled_tasks SET running = 0, active_run = NULL, active_run_input = NULL
+             WHERE id = ?1",
             [plan.id.as_bytes()],
         )?;
         return Ok(Release::default());

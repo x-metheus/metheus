@@ -7,7 +7,9 @@ use std::time::Duration;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
-use tokio::time::timeout;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::time::{Instant, timeout, timeout_at};
 
 const DEADLINE: Duration = Duration::from_secs(10);
 const METHEUS_APP_ID: i32 = 0x4D54_4853;
@@ -686,6 +688,335 @@ async fn standalone_daemon_leaves_managed_session_files_alone() {
         standalone.kill().unwrap();
         assert_eq!(fs::read(&path).unwrap(), original);
     }
+}
+
+#[tokio::test]
+async fn shutdown_requires_a_managed_launch_and_its_unforwarded_boot_token() {
+    let profile = tempfile::tempdir().unwrap();
+    configured_home(profile.path());
+    let path = profile.path().join("managed-session");
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(DEADLINE)
+        .build()
+        .unwrap();
+    let (mut standalone, endpoint) = listening(daemon(profile.path())).await;
+    assert_eq!(
+        client
+            .post(format!("{endpoint}/internal/shutdown"))
+            .header("X-Metheus-Shutdown-Token", "managed-token")
+            .header("Forwarded", "for=192.0.2.1")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    standalone.kill().unwrap();
+
+    let (mut managed, endpoint) =
+        listening(managed_daemon(profile.path(), &path, "managed-token")).await;
+    let shutdown = || client.post(format!("{endpoint}/internal/shutdown"));
+    assert_eq!(
+        shutdown().send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        shutdown()
+            .header("X-Metheus-Shutdown-Token", "old-boot-token")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    for name in ["Forwarded", "X-Forwarded-For", "X-Forwarded-Custom"] {
+        assert_eq!(
+            shutdown()
+                .header("X-Metheus-Shutdown-Token", "managed-token")
+                .header(name, "for=192.0.2.1")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN,
+            "forwarding header {name}"
+        );
+    }
+    assert!(managed.0.try_wait().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn managed_shutdown_closes_streams_and_drains_an_admitted_write() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = configured_home(profile.path());
+    let path = profile.path().join("managed-session");
+    let (mut child, endpoint) =
+        listening(managed_daemon(profile.path(), &path, "managed-token")).await;
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(DEADLINE)
+        .build()
+        .unwrap();
+    let settings_token = fs::read_to_string(home.join("settings-token")).unwrap();
+    let bot: Value = client
+        .post(format!("{endpoint}/bots"))
+        .bearer_auth(&settings_token)
+        .json(&json!({"name": "Before shutdown"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let bot_id = bot["id"].as_str().unwrap();
+    let mut events = client
+        .get(format!("{endpoint}/conversations/events"))
+        .bearer_auth(&settings_token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let first = events.chunk().await.unwrap().unwrap();
+    assert!(str::from_utf8(&first).unwrap().contains("event: caught_up"));
+
+    let body = r#"{"name":"Committed during shutdown"}"#;
+    let mut write = begin_json_write(
+        &endpoint,
+        &format!("PATCH /bots/{bot_id}"),
+        &settings_token,
+        body,
+    )
+    .await;
+
+    let shutdown = || {
+        client
+            .post(format!("{endpoint}/internal/shutdown"))
+            .header("X-Metheus-Shutdown-Token", "managed-token")
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    assert_eq!(
+        shutdown().send().await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        client
+            .post(format!("{endpoint}/bots"))
+            .bearer_auth(&settings_token)
+            .json(&json!({"name": "Too late"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        shutdown().send().await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+    timeout_at(deadline, async {
+        while events
+            .chunk()
+            .await
+            .expect("the SSE body ends cleanly")
+            .is_some()
+        {}
+    })
+    .await
+    .expect("SSE closes before the admitted write is released");
+    assert!(child.0.try_wait().unwrap().is_none());
+    assert!(path.is_file());
+
+    write.write_all(body.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    timeout_at(deadline, write.read_to_string(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+    assert!(wait_for_exit(&mut child, deadline).await.success());
+    assert!(!path.exists());
+
+    let (_restarted, endpoint) = listening(daemon(profile.path())).await;
+    let bots: Value = client
+        .get(format!("{endpoint}/bots"))
+        .bearer_auth(&settings_token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(bots.as_array().unwrap().len(), 1);
+    assert_eq!(bots[0]["name"], "Committed during shutdown");
+}
+
+#[tokio::test]
+async fn managed_shutdown_rejects_a_webhook_trigger_submitted_during_the_drain() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = configured_home(profile.path());
+    let path = profile.path().join("managed-session");
+    let (mut child, endpoint) =
+        listening(managed_daemon(profile.path(), &path, "managed-token")).await;
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(DEADLINE)
+        .build()
+        .unwrap();
+    let settings_token = fs::read_to_string(home.join("settings-token")).unwrap();
+    let bot = uuid::Uuid::new_v4();
+    let task = uuid::Uuid::new_v4();
+    let db = rusqlite::Connection::open(home.join("metheus.sqlite3")).unwrap();
+    db.execute(
+        "INSERT INTO bots (id, name) VALUES (?1, 'Webhook Bot')",
+        [bot.as_bytes()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO scheduled_tasks (id, bot_id, name, instructions, time_zone, deadline, event_trigger, event_revision)
+         VALUES (?1, ?2, 'Webhook', 'Report a finding', 'UTC', 0, '{\"kind\":\"webhook\"}', ?3)",
+        [task.as_bytes(), bot.as_bytes(), uuid::Uuid::new_v4().as_bytes()],
+    ).unwrap();
+    db.execute(
+        "INSERT INTO scheduled_task_webhooks (task_id, scope) VALUES (?1, ?2)",
+        [task.as_bytes(), uuid::Uuid::new_v4().as_bytes()],
+    )
+    .unwrap();
+    drop(db);
+    let webhook: Value = client
+        .get(format!(
+            "{endpoint}/bots/{bot}/scheduled-tasks/{task}/webhook"
+        ))
+        .bearer_auth(&settings_token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let body = "{}";
+    let target = format!("POST {}", webhook["path"].as_str().unwrap());
+    let mut write =
+        begin_json_write(&endpoint, &target, webhook["token"].as_str().unwrap(), body).await;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    assert_eq!(
+        client
+            .post(format!("{endpoint}/internal/shutdown"))
+            .header("X-Metheus-Shutdown-Token", "managed-token")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::ACCEPTED
+    );
+    write.write_all(body.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    timeout_at(deadline, write.read_to_string(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        response.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+        "{response}"
+    );
+    assert!(wait_for_exit(&mut child, deadline).await.success());
+}
+
+#[tokio::test]
+async fn managed_shutdown_exits_at_the_deadline_with_a_blocked_sqlite_write() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = configured_home(profile.path());
+    let path = profile.path().join("managed-session");
+    let (mut child, endpoint) =
+        listening(managed_daemon(profile.path(), &path, "managed-token")).await;
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(DEADLINE)
+        .build()
+        .unwrap();
+    let settings_token = fs::read_to_string(home.join("settings-token")).unwrap();
+    let body = r#"{"name":"Blocked write"}"#;
+    let mut write = begin_json_write(&endpoint, "POST /bots", &settings_token, body).await;
+    let mut db = rusqlite::Connection::open(home.join("metheus.sqlite3")).unwrap();
+    let lock = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+
+    let started = Instant::now();
+    let shutdown = || {
+        client
+            .post(format!("{endpoint}/internal/shutdown"))
+            .header("X-Metheus-Shutdown-Token", "managed-token")
+    };
+    assert_eq!(
+        shutdown().send().await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+    // Start SQLite's own busy timeout after the shutdown budget starts.
+    tokio::time::sleep_until(started + Duration::from_secs(1)).await;
+    write.write_all(body.as_bytes()).await.unwrap();
+    assert_eq!(
+        shutdown().send().await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+    // Allow for process reaping and the interval before Bevy's next frame.
+    let exit = wait_for_exit(&mut child, started + Duration::from_millis(5500)).await;
+    assert!(exit.success(), "daemon exited with {exit}");
+    assert!(started.elapsed() >= Duration::from_secs(5));
+    assert!(!path.exists());
+    drop(lock);
+
+    let (_restarted, endpoint) = listening(daemon(profile.path())).await;
+    let bots: Value = client
+        .get(format!("{endpoint}/bots"))
+        .bearer_auth(&settings_token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(bots, json!([]));
+}
+
+async fn begin_json_write(endpoint: &str, target: &str, token: &str, body: &str) -> TcpStream {
+    let authority = endpoint.strip_prefix("http://").unwrap();
+    let mut write = TcpStream::connect(authority).await.unwrap();
+    write.write_all(format!(
+        "{target} HTTP/1.1\r\nHost: {authority}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
+        body.len(),
+    ).as_bytes()).await.unwrap();
+    // Hyper sends 100 Continue when the admitted handler begins reading the body.
+    let mut admitted = [0; b"HTTP/1.1 100 Continue\r\n\r\n".len()];
+    timeout(DEADLINE, write.read_exact(&mut admitted))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&admitted, b"HTTP/1.1 100 Continue\r\n\r\n");
+    write
+}
+
+async fn wait_for_exit(daemon: &mut ChildGuard, deadline: Instant) -> std::process::ExitStatus {
+    timeout_at(deadline, async {
+        loop {
+            if let Some(status) = daemon.0.try_wait().unwrap() {
+                return status;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("daemon exit deadline")
 }
 
 #[tokio::test]

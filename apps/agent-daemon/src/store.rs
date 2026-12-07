@@ -26,8 +26,8 @@ pub(crate) use events::{ConversationEvent, LiveReply, ReplyFragment, TurnEvent};
 pub(crate) use notifications::LiveEvent;
 pub(crate) use timeline::{ConversationSnapshot, ConversationTimelinePage, InvalidTimelineItem};
 pub(crate) use tools::{
-    SubagentFailure, SubagentInput, SubagentReport, SubagentRetry, ToolConfirmation, ToolDestination,
-    ToolInput, ToolOffer, ToolProgress, ToolRetry, ToolStatus,
+    SubagentFailure, SubagentInput, SubagentReport, SubagentRetry, ToolConfirmation,
+    ToolDestination, ToolInput, ToolOffer, ToolProgress, ToolRetry, ToolStatus,
 };
 
 use std::collections::HashMap;
@@ -51,6 +51,7 @@ use crate::settings::providers::{
     Status as ProviderStatus,
 };
 use crate::settings::{Settings, SettingsStatus, SettingsUpdate, Update};
+use crate::shutdown::Shutdown;
 use crate::user_memory::{self, CurrentMemory, MemoryWrite, Proposal};
 
 pub(crate) use observations::{HistoricalMessage, MemoryActivation, MemorySnapshot, Observation};
@@ -257,6 +258,7 @@ pub(crate) struct Store(
     CurrentMemory,
     watch::Sender<u64>,
     Arc<events::LiveReplies>,
+    Shutdown,
 );
 
 impl Store {
@@ -298,7 +300,22 @@ impl Store {
             user_memory,
             watch::Sender::new(0),
             Arc::new(live),
+            Shutdown::new(),
         ))
+    }
+
+    pub(crate) fn shutdown(&self) -> &Shutdown {
+        &self.4
+    }
+
+    pub(crate) async fn drain(&self) {
+        self.shutdown().close_storage();
+        let db = self.0.clone();
+        // A cancelled async caller can leave its blocking SQLite operation in progress.
+        let _ = tokio::task::spawn_blocking(move || {
+            drop(db.lock().expect("SQLite connection lock poisoned"));
+        })
+        .await;
     }
 
     #[cfg(test)]
@@ -689,9 +706,13 @@ impl Store {
         &self,
         operation: impl FnOnce(&mut Database) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        anyhow::ensure!(!self.shutdown().storage_closed(), "daemon_shutting_down");
         let db = self.0.clone();
+        let shutdown = self.shutdown().clone();
         tokio::task::spawn_blocking(move || {
-            operation(&mut db.lock().expect("SQLite connection lock poisoned"))
+            let mut db = db.lock().expect("SQLite connection lock poisoned");
+            anyhow::ensure!(!shutdown.storage_closed(), "daemon_shutting_down");
+            operation(&mut db)
         })
         .await?
     }

@@ -485,6 +485,7 @@ async fn retry_tool(
 }
 
 pub(crate) enum ConversationCommand {
+    Drain,
     ManageScheduled {
         bot: Uuid,
         args: Arguments,
@@ -723,12 +724,21 @@ pub(crate) async fn run_conversations(
     }
     wake.wake();
     let mut proposals = JoinSet::<Option<(Uuid, i64, Arguments)>>::new();
+    let shutdown = store.shutdown();
+    let mut stopping = false;
     // Keep SQLite admission and reply commits in order with their runtime handoff.
     loop {
         let command = tokio::select! {
             command = commands.recv() => command,
+            _ = shutdown.wait_for_work_cancellation(), if !stopping => {
+                stopping = true;
+                proposals.abort_all();
+                continue;
+            }
             proposal = proposals.join_next(), if !proposals.is_empty() => {
-                if let Some(Ok(Some((bot, revision, args)))) = proposal {
+                if let Some(Ok(Some((bot, revision, args)))) = proposal
+                    && !shutdown.requested()
+                {
                     match store.create_autonomous_task(bot, revision, args).await {
                         Ok(Some(change)) => { let _ = send_schedule_change(&turns, &wake, &watches, change, None); }
                         Ok(None) => {}
@@ -740,6 +750,10 @@ pub(crate) async fn run_conversations(
         };
         let Some(command) = command else { break };
         match command {
+            ConversationCommand::Drain => {
+                commands.close();
+                proposals.abort_all();
+            }
             ConversationCommand::ManageScheduled {
                 bot,
                 args,
@@ -848,6 +862,7 @@ pub(crate) async fn run_conversations(
                     }
                     Ok(EventAdmission::Pending) => Ok(StatusCode::ACCEPTED),
                     Ok(EventAdmission::Rejected) => Ok(StatusCode::NO_CONTENT),
+                    Ok(EventAdmission::ShuttingDown) => Err(SHUTTING_DOWN),
                     Err(error) if error.is::<WebhookPendingFull>() => {
                         Ok(StatusCode::TOO_MANY_REQUESTS)
                     }
@@ -1185,7 +1200,7 @@ pub(crate) async fn run_conversations(
                                     prompt,
                                 });
                                 recall.history_changed();
-                                if authored_turn {
+                                if authored_turn && !shutdown.requested() {
                                     match store.claim_autonomous_planning(bot).await {
                                         Ok(Some(planning)) => {
                                             let revision = planning.revision;
@@ -1315,6 +1330,11 @@ const ATTACHMENT_NOT_FOUND: ApiError = ApiError::coded(
     StatusCode::NOT_FOUND,
     DaemonProblem::AttachmentNotFound,
     "attachment is unavailable to this Conversation",
+);
+pub(crate) const SHUTTING_DOWN: ApiError = ApiError::coded(
+    StatusCode::SERVICE_UNAVAILABLE,
+    DaemonProblem::TurnRuntimeUnavailable,
+    "the Agent Daemon is shutting down",
 );
 const UNAVAILABLE: ApiError = ApiError::coded(
     StatusCode::SERVICE_UNAVAILABLE,
