@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use metheus_daemon_instance::DaemonHomeError;
 
+use crate::store::InvalidTimelineItem;
 use crate::store::schema::{BackupOperation, OpenError};
 
 pub(super) fn init(directory: Option<std::io::Result<PathBuf>>) {
@@ -128,6 +129,9 @@ pub(crate) fn failure(error_code: &str, message: &str, error: &anyhow::Error) {
                 "cancelled"
             }
         });
+    let invalid_timeline_position = error
+        .downcast_ref::<InvalidTimelineItem>()
+        .map(|error| error.position);
     let context = error.downcast_ref::<&'static str>();
     tracing::error!(
         error_code,
@@ -136,6 +140,7 @@ pub(crate) fn failure(error_code: &str, message: &str, error: &anyhow::Error) {
         ?io_kind,
         ?json_kind,
         ?worker_cause,
+        ?invalid_timeline_position,
         ?context,
         "{message}"
     );

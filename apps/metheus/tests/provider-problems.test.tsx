@@ -154,6 +154,7 @@ test("renders Bot not found from the selected catalog and opens Provider setting
 
 test.each([
   ["request_invalid", "Agent Daemon はこのリクエストを読み取れませんでした。", "再試行"],
+  ["request_json_content_type_required", "このリクエストを JSON 形式で送信してください。", undefined],
   ["request_body_too_large", "送信する内容を減らしてください。", undefined],
   ["request_pairing_secret_failed", "ペアリングに必要な認証情報を作成できませんでした。", "再試行"],
   ["storage_failed", "Agent Daemon はデータを読み込み、または保存できませんでした。", "再試行"],

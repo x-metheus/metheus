@@ -527,7 +527,14 @@ fn on_report(
     let Some(bot) = owning_bot(recipient, &owners) else {
         return;
     };
-    match writer.finish(bot, attempt, reply, failure, execution, source) {
+    match writer.finish(
+        bot,
+        attempt,
+        reply,
+        failure,
+        execution,
+        source,
+    ) {
         Ok(Some(published)) => {
             *incoming.text_mut() = published.text;
             if !ordinary {

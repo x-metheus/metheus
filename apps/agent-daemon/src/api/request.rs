@@ -1,5 +1,6 @@
 //! Coded rejections for the daemon's typed request extractors.
 
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, FromRequestParts, Json, Path, Query, Request};
 use axum::http::{StatusCode, request::Parts};
 use serde::de::DeserializeOwned;
@@ -22,13 +23,18 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for RequestJson<T> {
         Json::from_request(request, state)
             .await
             .map(|Json(value)| Self(value))
-            .map_err(|error| match error.status() {
-                StatusCode::PAYLOAD_TOO_LARGE => ApiError::coded(
+            .map_err(|error| match error {
+                JsonRejection::MissingJsonContentType(_) => ApiError::coded(
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    DaemonProblem::RequestJsonContentTypeRequired,
+                    "set Content-Type to application/json for this request",
+                ),
+                error if error.status() == StatusCode::PAYLOAD_TOO_LARGE => ApiError::coded(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     DaemonProblem::RequestBodyTooLarge,
                     "request body exceeds the size limit",
                 ),
-                status => invalid(status, "expected a valid JSON request body"),
+                error => invalid(error.status(), "expected a valid JSON request body"),
             })
     }
 }

@@ -24,7 +24,7 @@ pub(crate) use card_responses::{Rejection as CardRejection, Submission as CardSu
 pub(crate) use devices::Device;
 pub(crate) use events::{ConversationEvent, LiveReply, ReplyFragment, TurnEvent};
 pub(crate) use notifications::LiveEvent;
-pub(crate) use timeline::{ConversationSnapshot, ConversationTimelinePage};
+pub(crate) use timeline::{ConversationSnapshot, ConversationTimelinePage, InvalidTimelineItem};
 pub(crate) use tools::{
     SubagentFailure, SubagentInput, SubagentRetry, ToolConfirmation, ToolDestination, ToolInput,
     ToolOffer, ToolProgress, ToolRetry, ToolStatus,

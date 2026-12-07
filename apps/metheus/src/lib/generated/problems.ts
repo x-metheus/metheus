@@ -382,6 +382,8 @@ export type Problem =
 { code: "mcp_authorized_endpoint_unavailable" } |
 /**  The request body, path, or query could not be decoded. */
 { code: "request_invalid" } |
+/**  The request did not declare a JSON content type. */
+{ code: "request_json_content_type_required" } |
 /**  The request body exceeded the endpoint's size limit. */
 { code: "request_body_too_large" } |
 /**  The system could not generate a secret for pairing. */

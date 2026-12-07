@@ -167,8 +167,9 @@ async fn pairing_passes_a_coded_daemon_failure_to_the_desktop() {
             "code": "request_pairing_secret_failed",
             "message": "could not generate a secure secret for pairing",
         });
+        let client = local_client().unwrap();
         let (paired, ()) = tokio::join!(
-            exchange_remote_code(&local_client().unwrap(), origin, "fixture-code"),
+            exchange_remote_code(&client, origin, "fixture-code"),
             async {
                 report_health(&listener, SERVICE, Uuid::new_v4()).await;
                 let (stream, _) = listener.accept().await.unwrap();

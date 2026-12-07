@@ -5,7 +5,7 @@ import {
   reportProtocolMismatch,
 } from "./daemonProtocol.ts";
 import type { ProblemBody } from "./generated/problems.ts";
-import { decodeProblem } from "./problems.ts";
+import { decodeProblem, type ProblemNotice } from "./problems.ts";
 import { deviceRevoked } from "./pairing.ts";
 import { getShell } from "./shell.ts";
 
@@ -253,6 +253,10 @@ export class DaemonError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string, readonly problem?: ProblemBody) {
     super(message);
   }
+}
+
+export function requestProblem(error: unknown): ProblemNotice {
+  return error instanceof DaemonError && error.problem ? error.problem : { fallback: "requestFailed" };
 }
 
 export class MessageSendUnconfirmed extends Error {
@@ -560,7 +564,14 @@ async function readConversationEvents(
           credentialRequest?.(JSON.parse(data));
           continue;
         }
-        if ((event === "fragment" || event === "fragment_snapshot" || event === "error") && !id) {
+        if (event === "error" && !id) {
+          const payload: unknown = JSON.parse(data);
+          const problem = decodeProblem(payload);
+          if (problem?.code === "storage_failed") throw new DaemonError(500, problem.message, problem.code, problem);
+          liveReply?.({ event, data: payload });
+          continue;
+        }
+        if ((event === "fragment" || event === "fragment_snapshot") && !id) {
           liveReply?.({ event, data: JSON.parse(data) });
           continue;
         }

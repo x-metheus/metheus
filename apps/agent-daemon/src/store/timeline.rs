@@ -1,5 +1,6 @@
 //! Durable Conversation activity ordered by daemon-wide position.
 
+use std::fmt;
 use std::num::NonZeroUsize;
 
 use anyhow::Result;
@@ -391,6 +392,23 @@ fn load(
     }))
 }
 
+#[derive(Debug)]
+pub(crate) struct InvalidTimelineItem {
+    pub(crate) position: i64,
+}
+
+impl fmt::Display for InvalidTimelineItem {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "invalid Conversation Timeline item at position {}",
+            self.position
+        )
+    }
+}
+
+impl std::error::Error for InvalidTimelineItem {}
+
 fn read_item(db: &Connection, position: i64, configured: bool) -> Result<Item> {
     let (kind, message_id, data, settled): (String, Option<i64>, Option<String>, bool) = db
         .prepare_cached(
@@ -410,7 +428,7 @@ fn read_item(db: &Connection, position: i64, configured: bool) -> Result<Item> {
         ("tool", _, Some(data)) => Content::Tool {
             tool: serde_json::from_str(data)?,
         },
-        _ => anyhow::bail!("invalid Conversation Timeline item at position {position}"),
+        _ => return Err(InvalidTimelineItem { position }.into()),
     };
     Ok(Item {
         position,

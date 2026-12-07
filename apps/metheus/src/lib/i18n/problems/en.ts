@@ -217,6 +217,7 @@ export const enProblems = problemMessages({
   mcp_authorized_endpoint_unavailable: "The Agent Daemon could not load tools from the authorized MCP. Try again when the MCP service is available.",
   // request and storage (#173)
   request_invalid: "The Agent Daemon could not read this request.",
+  request_json_content_type_required: "Send this request as JSON.",
   request_body_too_large: "This request is too large. Reduce the amount you’re sending and try again.",
   request_pairing_secret_failed: "The Agent Daemon could not create the credential needed for pairing.",
   storage_failed: "The Agent Daemon could not read or save data.",

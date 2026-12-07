@@ -218,6 +218,7 @@ export const jaProblems = problemMessages({
   mcp_authorized_endpoint_unavailable: "Agent Daemon は認可済みの MCP からツールを読み込めませんでした。MCP サービスが利用可能になってから再試行してください。",
   // request and storage (#173)
   request_invalid: "Agent Daemon はこのリクエストを読み取れませんでした。",
+  request_json_content_type_required: "このリクエストを JSON 形式で送信してください。",
   request_body_too_large: "リクエストが大きすぎます。送信する内容を減らしてください。",
   request_pairing_secret_failed: "Agent Daemon はペアリングに必要な認証情報を作成できませんでした。",
   storage_failed: "Agent Daemon はデータを読み込み、または保存できませんでした。",

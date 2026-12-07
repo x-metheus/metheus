@@ -6,9 +6,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::request::{RequestJson, RequestPath};
-use super::{
-    ApiError, Daemon, DaemonProblem, pairing::PairedDevice, store_error,
-};
+use super::{ApiError, Daemon, DaemonProblem, pairing::PairedDevice, store_error};
 use crate::approvals::{Decision, Mode, Settings};
 
 pub(super) async fn read(State(daemon): State<Daemon>) -> Result<Json<Settings>, ApiError> {

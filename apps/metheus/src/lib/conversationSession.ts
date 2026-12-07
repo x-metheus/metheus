@@ -5,6 +5,7 @@ import {
   DaemonError,
   followConversation,
   MessageSendUnconfirmed,
+  requestProblem,
   type AgentBot,
   type AgentMessage,
   type AgentWork,
@@ -74,7 +75,7 @@ export interface ConversationFeed {
   placements: Map<number | string, ItemPlacement>;
   before?: string;
   timelineRequest?: TimelineRequest;
-  timelineError?: string | ProblemBody;
+  timelineError?: ProblemNotice;
   cardOutcomes: Map<number, CardState[]>;
   work: Map<number, AgentWork>;
   tools: Map<string, ToolProgress>;
@@ -326,7 +327,7 @@ export async function loadEarlierTimelinePage(
     else delete feed.before;
   } catch (error) {
     if (!request.controller.signal.aborted) {
-      feed.timelineError = (error instanceof DaemonError && error.problem) || "Could not load older Conversation items.";
+      feed.timelineError = requestProblem(error);
     }
   } finally {
     if (feed.timelineRequest === request) {
@@ -429,20 +430,24 @@ export async function submitCardResponse(
     reconcileCardSubmission(feed, message);
   } catch (error) {
     if (feed.cardSubmission !== attempt) return;
-    if (error instanceof ProtocolMismatch || (error instanceof DaemonError && error.status === 401)) {
+    const daemonError = error instanceof DaemonError ? error : undefined;
+    if (error instanceof ProtocolMismatch || daemonError?.status === 401) {
       delete feed.cardSubmission;
-    } else if (error instanceof DaemonError && (error.problem?.code === "provider_unconfigured" ||
-      (error.status < 500 && error.status !== 408))) {
+      return;
+    }
+    if (daemonError && (daemonError.problem?.code === "provider_unconfigured" ||
+      (daemonError.status < 500 && daemonError.status !== 408))) {
       delete feed.cardSubmission;
-      if (error.problem) {
-        const { message: _diagnostic, ...problem } = error.problem;
-        feed.cardResponseFeedback = { input, problem };
-      } else if (error.code === undefined || error.code === "invalid_card_response") {
+      if (!daemonError.problem && daemonError.code === undefined) {
         feed.cardResponseFeedback = { input, problem: { fallback: "cardResponseRejected" } };
       }
     } else {
       attempt.submitting = false;
-      feed.cardResponseFeedback = { input, problem: { fallback: "cardResponseUnconfirmed" } };
+      if (!daemonError?.problem) feed.cardResponseFeedback = { input, problem: { fallback: "cardResponseUnconfirmed" } };
+    }
+    if (daemonError?.problem) {
+      const { message: _diagnostic, ...problem } = daemonError.problem;
+      feed.cardResponseFeedback = { input, problem };
     }
   } finally {
     notifyConversationFeed(feed);
@@ -568,6 +573,10 @@ export function useConversationSession(
           if (error instanceof DaemonError && error.status === 404) {
             onMissing(botId, error.problem);
             return;
+          }
+          if (error instanceof DaemonError && error.problem) {
+            feed.error = error.problem;
+            notify();
           }
         }
         if (signal.aborted) return;

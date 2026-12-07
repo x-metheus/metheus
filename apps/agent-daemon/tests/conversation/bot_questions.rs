@@ -313,7 +313,7 @@ async fn a_bot_question_commits_once_and_answers_follow_admission_order() {
             "{invalid}"
         );
         let problem: Value = rejected.json().await.unwrap();
-        assert_eq!(problem["code"], "invalid_card_response", "{problem}");
+        assert_eq!(problem["code"], "request_invalid", "{problem}");
         assert!(!problem.to_string().contains("Forged label"), "{problem}");
 
         let plain = if answer_first {

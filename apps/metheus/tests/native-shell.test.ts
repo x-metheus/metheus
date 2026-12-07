@@ -72,6 +72,12 @@ test("HTTPS pairing stays in the native shell", async () => {
   expect(shell.service.deviceToken()).toBeUndefined();
 });
 
+test("native pairing forwards a coded failure from the Agent Daemon", async () => {
+  const problem = { code: "request_pairing_secret_failed", message: "English operator diagnostic" };
+  const { shell } = install({}, undefined, { pair_remote_connection: problem });
+  await expect(shell.service.pair!("https://service.example", "fixture-code")).rejects.toEqual(problem);
+});
+
 test("checking a saved local pairing does not request initialization", async () => {
   const { shell, calls } = install({ localDaemon: { baseUrl: "http://127.0.0.1:8765", autostart: true, paired: true } });
   expect(await shell.agentDaemon.ensure(false)).toEqual({ attached: true });

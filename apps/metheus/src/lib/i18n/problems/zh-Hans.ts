@@ -218,6 +218,7 @@ export const zhHansProblems = problemMessages({
   mcp_authorized_endpoint_unavailable: "Agent Daemon 无法从已授权的 MCP 加载工具。请在 MCP 服务可用后重试。",
   // request and storage (#173)
   request_invalid: "Agent Daemon 无法读取这次请求。",
+  request_json_content_type_required: "请使用 JSON 格式发送此请求。",
   request_body_too_large: "请求过大。请减少发送的内容后重试。",
   request_pairing_secret_failed: "Agent Daemon 无法创建配对所需的凭据。",
   storage_failed: "Agent Daemon 无法读取或保存数据。",

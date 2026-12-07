@@ -171,9 +171,7 @@ async fn permissions(
     RequestJson(input): RequestJson<Permissions>,
 ) -> Result<Json<AppDetail>, ApiError> {
     Ok(Json(
-        registry
-            .official_permissions(id, input.permission)
-            .await?,
+        registry.official_permissions(id, input.permission).await?,
     ))
 }
 

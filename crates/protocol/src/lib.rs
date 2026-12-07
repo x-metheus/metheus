@@ -400,6 +400,8 @@ pub enum Problem {
     // request and storage (#173)
     /// The request body, path, or query could not be decoded.
     RequestInvalid,
+    /// The request did not declare a JSON content type.
+    RequestJsonContentTypeRequired,
     /// The request body exceeded the endpoint's size limit.
     RequestBodyTooLarge,
     /// The system could not generate a secret for pairing.

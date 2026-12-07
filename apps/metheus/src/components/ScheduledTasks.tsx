@@ -4,7 +4,7 @@ import { XIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { agentDaemon, DaemonError, type ScheduledTask, type ScheduleRecurrence, type WebhookSetup } from "../lib/agentDaemon.ts";
+import { agentDaemon, DaemonError, requestProblem, type ScheduledTask, type ScheduleRecurrence, type WebhookSetup } from "../lib/agentDaemon.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { Locale } from "../lib/i18n/locale.ts";
@@ -39,8 +39,6 @@ export function ScheduledTasks({ baseUrl, botId, close }: {
   });
 
   const error = plans.error ?? update.error;
-  const problem = error instanceof DaemonError ? error.problem : undefined;
-
   return <aside id="scheduled-tasks" aria-labelledby="scheduled-tasks-title"
     className="flex w-72 max-w-[52%] shrink-0 flex-col border-l bg-background">
     <div className="flex items-center justify-between gap-2 border-b px-3 py-2 sm:px-4">
@@ -51,7 +49,7 @@ export function ScheduledTasks({ baseUrl, botId, close }: {
       {plans.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
         <Spinner aria-hidden /> {translate(locale, "scheduledTasks.loading")}
       </p>}
-      {error && <ProblemDisplay className="mb-3" problem={problem ?? { fallback: "requestFailed" }}
+      {error && <ProblemDisplay className="mb-3" problem={requestProblem(error)}
         actions={{
           ...(plans.isError ? { retry: () => void plans.refetch() } : {}),
           reload: () => { update.reset(); void plans.refetch(); },
@@ -129,7 +127,7 @@ function WebhookDetails({ baseUrl, botId, taskId, locale }: { baseUrl: string; b
       setSetup(await agentDaemon.webhookSetup(baseUrl, botId, taskId));
     } catch (error) {
       setSetup(null);
-      setProblem(error instanceof DaemonError && error.problem || { fallback: "requestFailed" });
+      setProblem(requestProblem(error));
     }
   }
   return <div className="flex w-full flex-col items-start gap-2">
