@@ -77,8 +77,8 @@ pub(crate) const DESKTOP_CREDENTIAL_APPROVAL_REQUIRED: &str =
     "desktop_credential_approval_required";
 pub(crate) const CREDENTIAL_REQUEST_UNATTENDED: &str = "credential_request_unattended";
 
-pub(crate) fn credential_problem(error: &ToolExecutionError) -> Option<ProblemBody> {
-    let code = match error.code()? {
+pub(crate) fn credential_problem_code(error: &ToolExecutionError) -> Option<Problem> {
+    Some(match error.code()? {
         MISSING_CREDENTIAL => Problem::ToolVaultCredentialMissing,
         APPROVAL_REQUIRED => Problem::ToolVaultApprovalRequired,
         APPROVAL_DENIED => Problem::ToolApprovalDenied,
@@ -89,6 +89,10 @@ pub(crate) fn credential_problem(error: &ToolExecutionError) -> Option<ProblemBo
         }
         CREDENTIAL_REQUEST_UNATTENDED => Problem::ToolCredentialRequestNeedsConversation,
         _ => return None,
-    };
+    })
+}
+
+pub(crate) fn credential_problem(error: &ToolExecutionError) -> Option<ProblemBody> {
+    let code = credential_problem_code(error)?;
     Some(ProblemBody::new(code, error.message().to_owned().into()))
 }

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { createElement } from "react";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ApprovalPrompt, ToolActivity } from "../src/components/AgentConversation.tsx";
 import type { BotApproval, ConversationItem } from "../src/lib/agentDaemon.ts";
@@ -89,8 +90,8 @@ test("credential approval renders metadata as text and retains it when the decis
   expect([...feed.approvals.values()]).toEqual([stale]);
 });
 
-test("Precheck activity uses the Display Language and quotes external tool detail", () => {
-  const markup = renderToStaticMarkup(createElement(DisplayLanguageProvider, {
+test("Precheck activity uses the Display Language and quotes external tool detail", async () => {
+  const view = createElement(DisplayLanguageProvider, {
     preferredLanguages: ["ja"], children: [
       createElement(ToolActivity, {
         key: "precheck",
@@ -110,14 +111,28 @@ test("Precheck activity uses the Display Language and quotes external tool detai
         disabled: false, retry: async () => {},
       }),
     ],
-  }));
+  });
   const rendered = document.createElement("div");
-  rendered.innerHTML = markup;
-  expect(rendered.textContent).toContain("「Release feed」の事前チェック");
-  expect(rendered.textContent).toContain("事前チェックが入力の読み取り中にタイムアウトしました。");
-  expect(rendered.textContent).toContain("MCP サーバーがツールの呼び出しを完了できませんでした。");
-  expect(rendered.textContent).toContain("Saved failure reason");
-  expect(rendered.textContent).not.toContain("English");
-  expect(rendered.querySelector("details")?.open).toBe(false);
-  expect(rendered.querySelector("details blockquote")?.textContent).toBe("External detail [redacted]");
+  const globals = { window: document.defaultView, IS_REACT_ACT_ENVIRONMENT: true };
+  const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)]));
+  Object.assign(globalThis, globals);
+  document.body.append(rendered);
+  const root = createRoot(rendered);
+  try {
+    await act(async () => root.render(view));
+    expect(rendered.textContent).toContain("「Release feed」の事前チェック");
+    expect(rendered.textContent).toContain("事前チェックが入力の読み取り中にタイムアウトしました。");
+    expect(rendered.textContent).toContain("MCP サーバーがツールの呼び出しを完了できませんでした。");
+    expect(rendered.textContent).toContain("Saved failure reason");
+    expect(rendered.textContent).not.toContain("English");
+    expect(rendered.textContent).not.toContain("External detail [redacted]");
+    const details = rendered.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    expect(details.textContent).toBe("詳細");
+    await act(async () => details.click());
+    expect(rendered.querySelector("q")?.textContent).toBe("External detail [redacted]");
+  } finally {
+    await act(async () => root.unmount());
+    rendered.remove();
+    Object.assign(globalThis, previous);
+  }
 });
