@@ -73,6 +73,7 @@ async function withStore(responses: Response[], run: (browser: Window) => Promis
       </DisplayLanguageProvider>,
     ));
     await run(browser);
+    return fetcher.mock.calls.map(([url, options]) => ({ url, method: options?.method ?? "GET" }));
   } finally {
     await act(async () => root.unmount());
     client.clear();
@@ -142,9 +143,10 @@ test("the MCP App Store renders denied authorization and can start a new attempt
   };
   const start = () => Response.json({ id: "attempt", authorizationUrl: "https://mcp.example/authorize" });
   const denied = Response.json({ status: "denied", problem: { code: "mcp_authorization_denied", message: diagnostic } });
-  await withStore([
+  const connected: McpApp = { ...app, status: "connected" };
+  const requests = await withStore([
     Response.json([app]), Response.json(app), start(), denied, new Response(null, { status: 204 }),
-    start(), Response.json({ status: "connected" }), Response.json([app]), Response.json(app),
+    start(), Response.json({ status: "connected" }), Response.json([connected]), Response.json(connected),
   ], async browser => {
     await waitForText(() => browser.document.body.textContent, app.name);
     await click(browser, `button[aria-label="Details for ${app.name}"]`);
@@ -154,6 +156,22 @@ test("the MCP App Store renders denied authorization and can start a new attempt
     await waitForText(() => browser.document.body.textContent, message);
     expect(browser.document.body.textContent).not.toContain(diagnostic);
     await click(browser, '[role="dialog"] button', "Try again");
+    await waitForText(() => browser.document.body.textContent, "1 connected");
     expect(browser.document.body.textContent).not.toContain(message);
+  });
+  expect(requests.filter(request => request.method === "POST" && request.url === `${daemon}/settings/mcp/${app.id}/authorization`)).toHaveLength(2);
+});
+
+test("Reload closes details for a Custom MCP removed while its dialog is open", async () => {
+  const missing = Response.json({ code: "mcp_app_not_found", message: diagnostic }, { status: 404 });
+  await withStore([Response.json([custom]), Response.json(custom), missing, Response.json([])], async browser => {
+    await waitForText(() => browser.document.body.textContent, custom.name);
+    await click(browser, `button[aria-label="Details for ${custom.name}"]`);
+    await waitForText(() => browser.document.body.textContent, custom.endpoint);
+    await click(browser, '[role="dialog"] button', "Refresh connection");
+    await waitForText(() => browser.document.body.textContent, "This MCP app is no longer available.");
+    await click(browser, '[role="dialog"] button', "Reload");
+    await waitForText(() => browser.document.body.textContent, "No apps configured for this Agent Daemon.");
+    expect(browser.document.querySelector('[role="dialog"]')).toBeNull();
   });
 });

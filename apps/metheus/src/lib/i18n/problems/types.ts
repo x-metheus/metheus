@@ -1,18 +1,8 @@
 import type { ProblemKind } from "../../generated/problems.ts";
 import type { PlaceholderNames } from "../catalogs.ts";
 
-export type McpLocalProblemCode =
-  | "mcp_read_apps_failed"
-  | "mcp_read_app_failed"
-  | "mcp_save_failed"
-  | "mcp_remove_failed"
-  | "mcp_authorization_request_failed"
-  | "mcp_browser_open_failed"
-  | "mcp_desktop_callback_unavailable"
-  | "mcp_desktop_callback_failed"
-  | "mcp_bearer_token_required";
-
-export type DesktopProblem = ProblemKind | { code: McpLocalProblemCode };
+// Desktop-local variants can join this union without changing the renderer.
+export type DesktopProblem = ProblemKind;
 export type DisplayProblem = DesktopProblem & { field?: string; output?: string };
 
 type ParamNames<Problem> = Problem extends { params: infer Params } ? keyof Params : never;

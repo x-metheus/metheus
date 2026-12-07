@@ -87,7 +87,6 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   // activity and approvals (#178)
   tool_vault_credential_missing: "openCredentialVault",
   // MCP (#174)
-  mcp_request_invalid: "retry",
   mcp_app_not_found: "reload",
   mcp_connection_not_found: "reload",
   mcp_authorization_attempt_not_found: "retry",
@@ -102,13 +101,6 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   mcp_authorization_target_changed: "reload",
   mcp_authorization_identity_changed: "retry",
   mcp_authorized_endpoint_unavailable: "retry",
-  mcp_read_apps_failed: "retry",
-  mcp_read_app_failed: "retry",
-  mcp_save_failed: "retry",
-  mcp_remove_failed: "retry",
-  mcp_authorization_request_failed: "retry",
-  mcp_browser_open_failed: "retry",
-  mcp_desktop_callback_failed: "retry",
 };
 
 export type ProblemFallback = Exclude<keyof typeof enProblemControls, NextAction | "details">;

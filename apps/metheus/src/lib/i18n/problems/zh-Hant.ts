@@ -190,7 +190,6 @@ export const zhHantProblems = problemMessages({
   precheck_timed_out: "預先檢查讀取輸入時逾時。",
   precheck_interrupted_by_restart: "預先檢查尚未完成，Agent Daemon 已重新啟動。",
   // MCP (#174)
-  mcp_request_invalid: "Agent Daemon 無法讀取這次的 MCP 請求。",
   mcp_app_not_found: "這個 MCP 應用程式已無法使用。請重新載入應用程式清單。",
   mcp_connection_not_found: "這個 MCP 連線已無法使用。請重新載入應用程式詳細資料。",
   mcp_authorization_attempt_not_found: "這次授權已無法繼續。請重新開始授權。",
@@ -201,10 +200,10 @@ export const zhHantProblems = problemMessages({
   mcp_custom_oauth_unsupported: "自訂 MCP 請選擇不驗證身分或使用 Bearer 權杖。若要使用 OAuth，請透過官方應用程式連線。",
   mcp_bearer_token_invalid: "請輸入不超過 {max_bytes} 位元組的 Bearer 權杖，只能使用可列印的 ASCII 字元，且不能有空格。",
   mcp_bearer_token_must_be_omitted: "若要在不驗證身分的情況下連線，請將 Bearer 權杖留白。",
-  mcp_permission_invalid: "請選擇可用的 MCP 工具權限。",
   mcp_official_settings_managed: "官方應用程式會自行管理網址與憑證。請在 MCP 應用程式商店管理它的連線。",
   mcp_paired_device_required: "請從已與這個 Agent Daemon 配對的桌面應用程式開始授權。",
   mcp_oauth_unconfigured: "請在 Agent Daemon 上設定 OAuth 後，再連線至這個應用程式。",
+  mcp_oauth_unsupported: "Metheus 目前不支援這個應用程式的授權。",
   mcp_oauth_configuration_invalid: "請檢查 Agent Daemon 上這個應用程式的 OAuth 設定。",
   mcp_connection_endpoint_changed: "這個連線使用舊網址。請中斷連線，再重新連線至該帳號。",
   mcp_callback_address_invalid: "Agent Daemon 無法使用接收授權回應的位址。請重新開始授權。",
@@ -219,15 +218,6 @@ export const zhHantProblems = problemMessages({
   mcp_authorization_identity_missing: "MCP 服務未提供足夠的資訊來驗證你的帳號。請向 MCP 服務確認後再連線。",
   mcp_authorization_identity_changed: "MCP 服務傳回了不同的帳號或工作區。請使用原本的帳號或工作區重新連線。",
   mcp_authorized_endpoint_unavailable: "Agent Daemon 無法從已授權的 MCP 載入工具。請在 MCP 服務恢復後再試。",
-  mcp_read_apps_failed: "無法從 Agent Daemon 載入應用程式清單。",
-  mcp_read_app_failed: "無法從 Agent Daemon 載入應用程式詳細資料。",
-  mcp_save_failed: "無法儲存 MCP 應用程式設定。",
-  mcp_remove_failed: "無法移除 MCP 應用程式或連線。",
-  mcp_authorization_request_failed: "無法連線至 Agent Daemon 以完成授權。",
-  mcp_browser_open_failed: "無法開啟瀏覽器。",
-  mcp_desktop_callback_unavailable: "此桌面應用程式無法接收授權回應。請使用最新版的 Metheus 桌面應用程式連線。",
-  mcp_desktop_callback_failed: "桌面應用程式無法接收授權回應。請重新開始授權。",
-  mcp_bearer_token_required: "編輯這個連線，為此端點與帳號提供 Bearer 權杖。",
 });
 
 export const zhHantProblemControls = {
@@ -261,4 +251,11 @@ export const zhHantProblemControls = {
   // activity and approvals (#178)
   retryToolFailed: "無法確認重試。請查看對話活動。",
   respondApprovalFailed: "無法確認核准決定。請查看對話活動。",
+  // MCP (#174)
+  mcpReadApps: "無法從 Agent Daemon 載入應用程式清單。",
+  mcpReadApp: "無法從 Agent Daemon 載入應用程式詳細資料。",
+  mcpSaveApp: "無法儲存 MCP 應用程式設定。",
+  mcpRemoveApp: "無法移除 MCP 應用程式或連線。",
+  mcpAuthorizeApp: "無法連線至 Agent Daemon 以完成授權。",
+  mcpBearerTokenRequired: "編輯這個連線，為此端點與帳號提供 Bearer 權杖。",
 } satisfies typeof enProblemControls;

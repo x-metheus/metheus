@@ -32,6 +32,28 @@ struct Service {
     oauth_issuer: Option<url::Url>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum AuthorizationUnavailable {
+    Unconfigured,
+    Unsupported,
+}
+
+impl AuthorizationUnavailable {
+    pub(crate) const fn problem(self) -> ProblemBody {
+        let (code, message) = match self {
+            Self::Unconfigured => (
+                Problem::McpOauthUnconfigured,
+                "Set up OAuth for this app on the Agent Daemon before connecting.",
+            ),
+            Self::Unsupported => (
+                Problem::McpOauthUnsupported,
+                "Metheus does not support OAuth for this official MCP app.",
+            ),
+        };
+        ProblemBody::new(code, std::borrow::Cow::Borrowed(message))
+    }
+}
+
 pub(super) struct CatalogEntry {
     pub(super) id: Uuid,
     service: Service,
@@ -94,18 +116,16 @@ impl CatalogEntry {
         }
     }
 
-    pub(super) fn info(&self, authorization_mode: Option<AuthorizationMode>) -> CatalogInfo {
+    pub(super) fn info(
+        &self,
+        authorization: Result<AuthorizationMode, AuthorizationUnavailable>,
+    ) -> CatalogInfo {
         CatalogInfo {
             service_id: self.service.id.clone(),
             category: self.service.category.clone(),
             documentation_url: self.documentation_url.clone(),
-            setup_problem: authorization_mode.is_none().then(|| {
-                ProblemBody::new(
-                    Problem::McpOauthUnconfigured,
-                    "Set up OAuth for this app on the Agent Daemon before connecting.".into(),
-                )
-            }),
-            authorization_mode,
+            setup_problem: authorization.err().map(AuthorizationUnavailable::problem),
+            authorization_mode: authorization.ok(),
         }
     }
 }

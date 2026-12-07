@@ -590,29 +590,36 @@ async fn loopback_grant_survives_restart_and_drives_a_conversation() {
         .assert_redacted(&response.bytes().await.unwrap());
 
     let catalog = settings.json(Method::GET, "", None).await;
-    let unconfigured = catalog
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|app| app["official"]["serviceId"] == "asana")
-        .unwrap();
-    let unconfigured_id = unconfigured["id"].as_str().unwrap();
-    let response = settings
-        .request(
-            Method::POST,
-            &format!("/{unconfigured_id}/authorization"),
-            Some(json!({})),
-        )
-        .await;
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(
-        response.json::<Value>().await.unwrap()["code"],
-        "mcp_oauth_unconfigured"
-    );
-    assert_eq!(
-        unconfigured["official"]["setupProblem"]["code"],
-        "mcp_oauth_unconfigured"
-    );
+    for (service_id, status, code) in [
+        (
+            "notion",
+            StatusCode::SERVICE_UNAVAILABLE,
+            "mcp_oauth_unconfigured",
+        ),
+        (
+            "asana",
+            StatusCode::NOT_IMPLEMENTED,
+            "mcp_oauth_unsupported",
+        ),
+    ] {
+        let app = catalog
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|app| app["official"]["serviceId"] == service_id)
+            .unwrap();
+        let id = app["id"].as_str().unwrap();
+        let response = settings
+            .request(
+                Method::POST,
+                &format!("/{id}/authorization"),
+                Some(json!({})),
+            )
+            .await;
+        assert_eq!(response.status(), status);
+        assert_eq!(response.json::<Value>().await.unwrap()["code"], code);
+        assert_eq!(app["official"]["setupProblem"]["code"], code);
+    }
 
     let attempt = settings.authorize(app, json!({})).await;
     settings.outcome(&attempt, "pending").await;

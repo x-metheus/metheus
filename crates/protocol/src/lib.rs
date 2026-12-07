@@ -330,8 +330,6 @@ pub enum Problem {
     PrecheckInterruptedByRestart,
 
     // MCP (#174)
-    /// The MCP settings request could not be decoded.
-    McpRequestInvalid,
     /// The requested MCP App Store entry does not exist.
     McpAppNotFound,
     /// The requested account connection does not exist.
@@ -367,14 +365,14 @@ pub enum Problem {
     },
     /// The request supplied a bearer token while using no authentication.
     McpBearerTokenMustBeOmitted,
-    /// The tool permission selection could not be decoded.
-    McpPermissionInvalid,
     /// The request tried to edit settings managed by an official app.
     McpOfficialSettingsManaged,
     /// Authorization requires a paired desktop.
     McpPairedDeviceRequired,
     /// The Agent Daemon host has no OAuth configuration for the official app.
     McpOauthUnconfigured,
+    /// Metheus cannot authorize this official app.
+    McpOauthUnsupported,
     /// The OAuth configuration on the Agent Daemon host is invalid.
     McpOauthConfigurationInvalid,
     /// This account connection is tied to an obsolete MCP endpoint.

@@ -313,8 +313,6 @@ export type Problem =
 { code: "precheck_timed_out" } |
 /**  The Agent Daemon restarted before the Precheck finished. */
 { code: "precheck_interrupted_by_restart" } |
-/**  The MCP settings request could not be decoded. */
-{ code: "mcp_request_invalid" } |
 /**  The requested MCP App Store entry does not exist. */
 { code: "mcp_app_not_found" } |
 /**  The requested account connection does not exist. */
@@ -350,14 +348,14 @@ export type Problem =
 } } |
 /**  The request supplied a bearer token while using no authentication. */
 { code: "mcp_bearer_token_must_be_omitted" } |
-/**  The tool permission selection could not be decoded. */
-{ code: "mcp_permission_invalid" } |
 /**  The request tried to edit settings managed by an official app. */
 { code: "mcp_official_settings_managed" } |
 /**  Authorization requires a paired desktop. */
 { code: "mcp_paired_device_required" } |
 /**  The Agent Daemon host has no OAuth configuration for the official app. */
 { code: "mcp_oauth_unconfigured" } |
+/**  Metheus cannot authorize this official app. */
+{ code: "mcp_oauth_unsupported" } |
 /**  The OAuth configuration on the Agent Daemon host is invalid. */
 { code: "mcp_oauth_configuration_invalid" } |
 /**  This account connection is tied to an obsolete MCP endpoint. */

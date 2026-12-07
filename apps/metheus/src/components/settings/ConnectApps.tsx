@@ -20,20 +20,19 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { agentDaemon, DaemonError, type McpApp, type McpAppUpdate, type McpPermission } from "../../lib/agentDaemon.ts";
 import { translate } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
-import type { DisplayProblem, McpLocalProblemCode } from "../../lib/i18n/problems/types.ts";
 import {
   authorizeMcpApp, changeMcpConnection, filterMcpApps, mcpAppDescription, mcpAppKindKey, mcpAppUpdate, mcpCategory,
   mcpCategoryLabel, type McpAppDraft,
 } from "../../lib/mcpApps.ts";
-import { decodeShellProblem, shellNotice } from "../../lib/problems.ts";
+import { decodeShellProblem, shellNotice, type ProblemFallback, type ProblemNotice } from "../../lib/problems.ts";
 import { getShell } from "../../lib/shell.ts";
 import { ProblemDisplay } from "../ProblemDisplay.tsx";
 
 const permissionModes = ["automatic_review", "always_allow", "requires_approval", "blocked"] as const satisfies readonly McpPermission[];
 const mcpListKey = (baseUrl: string) => ["mcp-apps", baseUrl];
 
-function mcpProblem(error: unknown, fallback: McpLocalProblemCode): DisplayProblem {
-  return error instanceof DaemonError && error.problem ? error.problem : { code: fallback };
+function mcpProblem(error: unknown, fallback: ProblemFallback): ProblemNotice {
+  return error instanceof DaemonError && error.problem ? error.problem : { fallback };
 }
 
 export function ConnectApps({ baseUrl }: { baseUrl: string }) {
@@ -67,7 +66,7 @@ export function ConnectApps({ baseUrl }: { baseUrl: string }) {
     {appsQuery.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
       <Spinner aria-hidden /> {translate(locale, "mcpStore.loadingApps")}
     </p>}
-    {appsQuery.isError && <ProblemDisplay problem={mcpProblem(appsQuery.error, "mcp_read_apps_failed")}
+    {appsQuery.isError && <ProblemDisplay problem={mcpProblem(appsQuery.error, "mcpReadApps")}
       actions={{ retry: () => void appsQuery.refetch() }} busy={appsQuery.isFetching} />}
     {appsQuery.data && <>
       <FieldGroup className="flex-row flex-wrap items-end justify-between gap-4">
@@ -140,7 +139,7 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
   const [editing, setEditing] = useState(id === undefined);
   const [removal, setRemoval] = useState<string>();
   const [pending, setPending] = useState<"save" | "remove" | "authorize">();
-  const [feedback, setFeedback] = useState<{ problem: DisplayProblem; retry?: () => void }>();
+  const [feedback, setFeedback] = useState<{ problem: ProblemNotice; retry?: () => void }>();
   const authorization = useRef<AbortController>(null);
   useEffect(() => () => authorization.current?.abort(), []);
   const detail = useQuery<McpApp>({
@@ -160,13 +159,17 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
     refetchOnReconnect: false,
   });
   const app = detail.data;
+  const detailProblem = detail.isError ? mcpProblem(detail.error, "mcpReadApp") : undefined;
   const retryAction = feedback?.retry ? { retry: feedback.retry } : {};
 
   function reload() {
     setFeedback(undefined);
     setRemoval(undefined);
-    void client.invalidateQueries({ queryKey: listKey });
-    if (id === undefined || feedback?.problem.code === "mcp_app_not_found" || detail.isError && !app) close();
+    const missingApp = [feedback?.problem, detailProblem].some(problem =>
+      problem && "code" in problem && problem.code === "mcp_app_not_found");
+    const closeDetails = id === undefined || missingApp;
+    void client.invalidateQueries({ queryKey: listKey, exact: closeDetails });
+    if (closeDetails) close();
     else setEditing(false);
   }
 
@@ -185,7 +188,7 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
       setId(saved.id);
       setEditing(false);
     } catch (error) {
-      setFeedback({ problem: mcpProblem(error, "mcp_save_failed") });
+      setFeedback({ problem: mcpProblem(error, "mcpSaveApp") });
     } finally {
       setPending(undefined);
     }
@@ -204,7 +207,7 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
       if (problem) setFeedback({ problem, retry });
       else await client.invalidateQueries({ queryKey: listKey });
     } catch (error) {
-      if (!attempt.signal.aborted) setFeedback({ problem: decodeShellProblem(error) ?? mcpProblem(error, "mcp_authorization_request_failed"), retry });
+      if (!attempt.signal.aborted) setFeedback({ problem: decodeShellProblem(error) ?? mcpProblem(error, "mcpAuthorizeApp"), retry });
     } finally {
       authorization.current = null;
       setPending(undefined);
@@ -228,7 +231,7 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
       client.removeQueries({ queryKey: [...listKey, id], exact: true });
       close();
     } catch (error) {
-      setFeedback({ problem: mcpProblem(error, "mcp_remove_failed"), retry: () => void remove(connection) });
+      setFeedback({ problem: mcpProblem(error, "mcpRemoveApp"), retry: () => void remove(connection) });
     } finally {
       setPending(undefined);
     }
@@ -296,8 +299,8 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
         {detail.isFetching && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
           <Spinner aria-hidden /> {translate(locale, app?.official ? "mcpStore.loadingDetails" : "mcpStore.loadingConnection")}
         </p>}
-        {detail.isError && <ProblemDisplay
-          problem={mcpProblem(detail.error, "mcp_read_app_failed")}
+        {detailProblem && <ProblemDisplay
+          problem={detailProblem}
           actions={{ retry: () => void detail.refetch(), reload }} busy={detail.isFetching} />}
         {app && <McpAppDetails app={app} openSource={openSource} />}
         {app?.official && <section aria-labelledby="mcp-connections" className="flex flex-col gap-2">
@@ -380,7 +383,7 @@ function McpAppDetails({ app, openSource }: { app: McpApp; openSource: () => Pro
       <ProblemDisplay problem={app.official.setupProblem} variant="inline" />
     </AlertDescription></Alert>}
     {!app.official && app.status === "authorization_required" && <Alert><CircleAlertIcon /><AlertDescription>
-      <ProblemDisplay problem={{ code: "mcp_bearer_token_required" }} variant="inline" />
+      <ProblemDisplay problem={{ fallback: "mcpBearerTokenRequired" }} variant="inline" />
     </AlertDescription></Alert>}
     <div className="flex flex-wrap items-center gap-2">
       <h3 className="font-medium">{translate(locale, "mcpStore.permissions")}</h3>
@@ -408,7 +411,7 @@ function McpTools({ tools }: { tools: McpApp["tools"] }) {
 function McpAppForm({ app, saving, problem, save, clearProblem, reload, cancel }: {
   app: McpApp | undefined;
   saving: boolean;
-  problem: DisplayProblem | undefined;
+  problem: ProblemNotice | undefined;
   save: (app: McpAppUpdate) => void;
   clearProblem: () => void;
   reload: () => void;
@@ -430,7 +433,7 @@ function McpAppForm({ app, saving, problem, save, clearProblem, reload, cancel }
   }
 
   function field(name: keyof McpAppDraft, helpId?: string) {
-    const invalid = problem?.field === name;
+    const invalid = problem && "field" in problem && problem.field === name;
     const id = `mcp-${name}-error`;
     return {
       invalid,
@@ -454,7 +457,7 @@ function McpAppForm({ app, saving, problem, save, clearProblem, reload, cancel }
     || draft.authentication === "bearer" && credential.invalid
   );
 
-  return <form onSubmit={event => {
+  return <form noValidate onSubmit={event => {
     event.preventDefault();
     if (canSave) save(update);
   }}>

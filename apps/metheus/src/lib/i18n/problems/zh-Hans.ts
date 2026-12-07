@@ -190,7 +190,6 @@ export const zhHansProblems = problemMessages({
   precheck_timed_out: "预检查读取输入时超时。",
   precheck_interrupted_by_restart: "预检查尚未完成，Agent Daemon 已重启。",
   // MCP (#174)
-  mcp_request_invalid: "Agent Daemon 无法读取这次 MCP 请求。",
   mcp_app_not_found: "此 MCP 应用已不可用。请重新加载应用列表。",
   mcp_connection_not_found: "此 MCP 连接已不可用。请重新加载应用详情。",
   mcp_authorization_attempt_not_found: "这次授权已不可用。请重新发起授权。",
@@ -201,10 +200,10 @@ export const zhHansProblems = problemMessages({
   mcp_custom_oauth_unsupported: "自定义 MCP 请选择无需身份验证或使用 Bearer 令牌。如需使用 OAuth，请通过官方应用连接。",
   mcp_bearer_token_invalid: "请输入不超过 {max_bytes} 字节的 Bearer 令牌，只能使用可打印的 ASCII 字符，且不能有空格。",
   mcp_bearer_token_must_be_omitted: "如需在不验证身份的情况下连接，请将 Bearer 令牌留空。",
-  mcp_permission_invalid: "请选择可用的 MCP 工具权限。",
   mcp_official_settings_managed: "官方应用自行管理其 URL 和凭据。请在 MCP 应用商店中管理它的连接。",
   mcp_paired_device_required: "请在已与此 Agent Daemon 配对的桌面应用中发起授权。",
   mcp_oauth_unconfigured: "请在 Agent Daemon 上配置 OAuth 后再连接此应用。",
+  mcp_oauth_unsupported: "Metheus 暂不支持对此应用进行授权。",
   mcp_oauth_configuration_invalid: "请检查 Agent Daemon 上此应用的 OAuth 配置。",
   mcp_connection_endpoint_changed: "此连接使用旧版 URL。请断开连接，再重新连接此账户。",
   mcp_callback_address_invalid: "Agent Daemon 无法使用接收授权响应的地址。请重新发起授权。",
@@ -219,15 +218,6 @@ export const zhHansProblems = problemMessages({
   mcp_authorization_identity_missing: "MCP 服务提供的信息不足以验证你的账户。请向 MCP 服务确认后再连接。",
   mcp_authorization_identity_changed: "MCP 服务返回了另一个账户或工作区。请使用原来的账户或工作区重新连接。",
   mcp_authorized_endpoint_unavailable: "Agent Daemon 无法从已授权的 MCP 加载工具。请在 MCP 服务可用后重试。",
-  mcp_read_apps_failed: "无法从 Agent Daemon 加载应用列表。",
-  mcp_read_app_failed: "无法从 Agent Daemon 加载应用详情。",
-  mcp_save_failed: "无法保存 MCP 应用设置。",
-  mcp_remove_failed: "无法移除 MCP 应用或连接。",
-  mcp_authorization_request_failed: "无法连接到 Agent Daemon 以完成授权。",
-  mcp_browser_open_failed: "无法打开浏览器。",
-  mcp_desktop_callback_unavailable: "此桌面应用无法接收授权响应。请使用最新版本的 Metheus 桌面应用连接。",
-  mcp_desktop_callback_failed: "桌面应用未能收到授权响应。请重新发起授权。",
-  mcp_bearer_token_required: "编辑此连接，为该端点和账户提供 Bearer 令牌。",
 });
 
 export const zhHansProblemControls = {
@@ -261,4 +251,11 @@ export const zhHansProblemControls = {
   // activity and approvals (#178)
   retryToolFailed: "无法确认重试。请查看对话动态。",
   respondApprovalFailed: "无法确认审批决定。请查看对话动态。",
+  // MCP (#174)
+  mcpReadApps: "无法从 Agent Daemon 加载应用列表。",
+  mcpReadApp: "无法从 Agent Daemon 加载应用详情。",
+  mcpSaveApp: "无法保存 MCP 应用设置。",
+  mcpRemoveApp: "无法移除 MCP 应用或连接。",
+  mcpAuthorizeApp: "无法连接到 Agent Daemon 以完成授权。",
+  mcpBearerTokenRequired: "编辑此连接，为该端点和账户提供 Bearer 令牌。",
 } satisfies typeof enProblemControls;

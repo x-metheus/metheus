@@ -1,4 +1,4 @@
-use axum::extract::rejection::{JsonRejection, PathRejection};
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Path, RawQuery};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Html;
@@ -7,10 +7,10 @@ use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{ApiError, Daemon, DaemonProblem, PairedDevice, settings_storage_error};
+use super::{ApiError, Daemon, DaemonProblem, PairedDevice, Problem, settings_storage_error};
 use crate::mcp::{
-    AppDetail, AuthorizationStart, AuthorizationStatus, Permission, Registry, SaveInput,
-    SettingsError,
+    AppDetail, AuthorizationStart, AuthorizationStatus, AuthorizationUnavailable, Permission,
+    Registry, SaveInput, SettingsError,
 };
 
 const CALLBACK_BODY_LIMIT: usize = 16 * 1024;
@@ -58,11 +58,11 @@ struct StartAuthorization {
 async fn start_authorization(
     Extension(registry): Extension<Registry>,
     device: Option<Extension<PairedDevice>>,
-    app: Result<Path<Uuid>, PathRejection>,
+    Path(app): Path<Uuid>,
     input: Result<Json<StartAuthorization>, JsonRejection>,
 ) -> Result<Json<AuthorizationStart>, ApiError> {
-    let app = path(app)?;
-    let input = json(input, "expected a valid MCP authorization request")?;
+    let Json(input) =
+        input.map_err(|_| SettingsError::Invalid("Invalid MCP authorization request."))?;
     Ok(Json(
         registry
             .start_authorization(app, input.connection, device_id(device), input.redirect_uri)
@@ -73,11 +73,11 @@ async fn start_authorization(
 async fn authorization_status(
     Extension(registry): Extension<Registry>,
     device: Option<Extension<PairedDevice>>,
-    attempt: Result<Path<Uuid>, PathRejection>,
+    Path(attempt): Path<Uuid>,
 ) -> Result<Json<AuthorizationStatus>, ApiError> {
     Ok(Json(
         registry
-            .authorization_status(path(attempt)?, device_id(device))
+            .authorization_status(attempt, device_id(device))
             .await?,
     ))
 }
@@ -85,10 +85,10 @@ async fn authorization_status(
 async fn cancel_authorization(
     Extension(registry): Extension<Registry>,
     device: Option<Extension<PairedDevice>>,
-    attempt: Result<Path<Uuid>, PathRejection>,
+    Path(attempt): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     registry
-        .cancel_authorization(path(attempt)?, device_id(device))
+        .cancel_authorization(attempt, device_id(device))
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -102,11 +102,11 @@ struct RelayCallback {
 async fn relay_callback(
     Extension(registry): Extension<Registry>,
     device: Option<Extension<PairedDevice>>,
-    attempt: Result<Path<Uuid>, PathRejection>,
+    Path(attempt): Path<Uuid>,
     input: Result<Json<RelayCallback>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
-    let attempt = path(attempt)?;
-    let input = json(input, "expected a valid MCP authorization response")?;
+    let Json(input) =
+        input.map_err(|_| SettingsError::Invalid("Invalid MCP authorization response."))?;
     let device = device_id(device).ok_or(SettingsError::PairedDeviceRequired)?;
     registry
         .relay_callback(attempt, device, input.query)
@@ -171,31 +171,21 @@ struct Permissions {
 
 async fn permissions(
     Extension(registry): Extension<Registry>,
-    id: Result<Path<Uuid>, PathRejection>,
+    Path(id): Path<Uuid>,
     input: Result<Json<Permissions>, JsonRejection>,
 ) -> Result<Json<AppDetail>, ApiError> {
-    let id = path(id)?;
-    let input = match input {
-        Err(error @ JsonRejection::JsonDataError(_)) => {
-            return Err(ApiError::field(
-                error.status(),
-                DaemonProblem::McpPermissionInvalid,
-                "expected a supported MCP tool permission",
-                "permission",
-            ));
-        }
-        input => json(input, "expected valid MCP tool permissions JSON")?,
-    };
+    let Json(input) = input.map_err(|_| SettingsError::Invalid("Invalid MCP tool permissions."))?;
     Ok(Json(
-        registry.official_permissions(id, input.permission).await?,
+        registry
+            .official_permissions(id, input.permission)
+            .await?,
     ))
 }
 
 async fn remove_connection(
     Extension(registry): Extension<Registry>,
-    ids: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    Path((app, connection)): Path<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
-    let (app, connection) = path(ids)?;
     registry.remove_official_connection(app, connection).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -206,52 +196,34 @@ async fn list(Extension(registry): Extension<Registry>) -> Result<Json<Vec<AppDe
 
 async fn detail(
     Extension(registry): Extension<Registry>,
-    id: Result<Path<Uuid>, PathRejection>,
+    Path(id): Path<Uuid>,
 ) -> Result<Json<AppDetail>, ApiError> {
-    Ok(Json(registry.detail(path(id)?).await?))
+    Ok(Json(registry.detail(id).await?))
 }
 
 async fn create(
     Extension(registry): Extension<Registry>,
     input: Result<Json<SaveInput>, JsonRejection>,
 ) -> Result<(StatusCode, Json<AppDetail>), ApiError> {
-    let input = json(input, "expected valid Custom MCP settings JSON")?;
+    let Json(input) = input.map_err(|_| SettingsError::Invalid("Invalid Custom MCP settings."))?;
     Ok((StatusCode::CREATED, Json(registry.save(None, input).await?)))
 }
 
 async fn update(
     Extension(registry): Extension<Registry>,
-    id: Result<Path<Uuid>, PathRejection>,
+    Path(id): Path<Uuid>,
     input: Result<Json<SaveInput>, JsonRejection>,
 ) -> Result<Json<AppDetail>, ApiError> {
-    let id = path(id)?;
-    let input = json(input, "expected valid Custom MCP settings JSON")?;
+    let Json(input) = input.map_err(|_| SettingsError::Invalid("Invalid Custom MCP settings."))?;
     Ok(Json(registry.save(Some(id), input).await?))
 }
 
 async fn remove(
     Extension(registry): Extension<Registry>,
-    id: Result<Path<Uuid>, PathRejection>,
+    Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    registry.delete(path(id)?).await?;
+    registry.delete(id).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-fn path<T>(input: Result<Path<T>, PathRejection>) -> Result<T, ApiError> {
-    input.map(|Path(value)| value).map_err(|error| {
-        ApiError::coded(
-            error.status(),
-            DaemonProblem::McpRequestInvalid,
-            "expected valid MCP route identifiers",
-        )
-    })
-}
-
-fn json<T>(input: Result<Json<T>, JsonRejection>, message: &'static str) -> Result<T, ApiError> {
-    // Extraction diagnostics can contain credentials or OAuth callback values.
-    input
-        .map(|Json(value)| value)
-        .map_err(|error| ApiError::coded(error.status(), DaemonProblem::McpRequestInvalid, message))
 }
 
 impl From<SettingsError> for ApiError {
@@ -260,12 +232,18 @@ impl From<SettingsError> for ApiError {
         use SettingsError as Error;
 
         let (status, problem, message) = match error {
-            Error::Invalid {
+            Error::InvalidField {
                 problem,
                 field,
                 message,
             } => {
                 return Self::field(StatusCode::BAD_REQUEST, problem, message, field);
+            }
+            Error::Invalid(message) => {
+                return Self(
+                    StatusCode::BAD_REQUEST,
+                    Problem::new("invalid_mcp_settings", message),
+                );
             }
             Error::Storage(error) => return settings_storage_error(&error),
             Error::AppNotFound => (
@@ -293,11 +271,13 @@ impl From<SettingsError> for ApiError {
                 Code::McpPairedDeviceRequired,
                 "A paired device is required for MCP authorization.",
             ),
-            Error::OauthUnconfigured => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Code::McpOauthUnconfigured,
-                "Set up OAuth for this app on the Agent Daemon before connecting.",
-            ),
+            Error::AuthorizationUnavailable(reason) => {
+                let status = match reason {
+                    AuthorizationUnavailable::Unconfigured => StatusCode::SERVICE_UNAVAILABLE,
+                    AuthorizationUnavailable::Unsupported => StatusCode::NOT_IMPLEMENTED,
+                };
+                return Self(status, Problem::Coded(reason.problem()));
+            }
             Error::OauthConfigurationInvalid(message) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Code::McpOauthConfigurationInvalid,

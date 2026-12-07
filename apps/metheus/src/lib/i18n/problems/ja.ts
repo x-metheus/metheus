@@ -190,7 +190,6 @@ export const jaProblems = problemMessages({
   precheck_timed_out: "事前チェックが入力の読み取り中にタイムアウトしました。",
   precheck_interrupted_by_restart: "事前チェックの完了前に Agent Daemon が再起動しました。",
   // MCP (#174)
-  mcp_request_invalid: "Agent Daemon は MCP リクエストを読み取れませんでした。",
   mcp_app_not_found: "この MCP アプリは利用できなくなりました。アプリ一覧を再読み込みしてください。",
   mcp_connection_not_found: "この MCP 接続は利用できなくなりました。アプリの詳細を再読み込みしてください。",
   mcp_authorization_attempt_not_found: "この認可を続けられません。認可をやり直してください。",
@@ -201,10 +200,10 @@ export const jaProblems = problemMessages({
   mcp_custom_oauth_unsupported: "カスタム MCP では認証なし、または Bearer トークンを選択してください。OAuth を使うには公式アプリから接続してください。",
   mcp_bearer_token_invalid: "Bearer トークンにはスペースを除く印字可能な ASCII 文字を使い、{max_bytes} バイト以内で入力してください。",
   mcp_bearer_token_must_be_omitted: "認証なしで接続するには、Bearer トークンを空欄にしてください。",
-  mcp_permission_invalid: "利用できる MCP ツール権限を選択してください。",
   mcp_official_settings_managed: "URL と認証情報は公式アプリが管理します。MCP アプリストアで接続を管理してください。",
   mcp_paired_device_required: "この Agent Daemon とペアリング済みのデスクトップアプリから認可を開始してください。",
   mcp_oauth_unconfigured: "このアプリに接続するには、Agent Daemon で OAuth を設定してください。",
+  mcp_oauth_unsupported: "Metheus ではこのアプリの認可を利用できません。",
   mcp_oauth_configuration_invalid: "Agent Daemon でこのアプリの OAuth 設定を確認してください。",
   mcp_connection_endpoint_changed: "この接続では古い URL が使われています。接続を解除してから、アカウントを接続し直してください。",
   mcp_callback_address_invalid: "Agent Daemon は認可応答の受信先を使用できませんでした。認可をやり直してください。",
@@ -219,15 +218,6 @@ export const jaProblems = problemMessages({
   mcp_authorization_identity_missing: "MCP サービスからアカウントの確認に必要な情報を取得できませんでした。MCP サービスに確認してから再接続してください。",
   mcp_authorization_identity_changed: "MCP サービスから別のアカウントまたはワークスペースが返されました。元のアカウントまたはワークスペースで再接続してください。",
   mcp_authorized_endpoint_unavailable: "Agent Daemon は認可済みの MCP からツールを読み込めませんでした。MCP サービスが利用可能になってから再試行してください。",
-  mcp_read_apps_failed: "Agent Daemon からアプリ一覧を読み込めませんでした。",
-  mcp_read_app_failed: "Agent Daemon からアプリの詳細を読み込めませんでした。",
-  mcp_save_failed: "MCP アプリの設定を保存できませんでした。",
-  mcp_remove_failed: "MCP アプリまたは接続を削除できませんでした。",
-  mcp_authorization_request_failed: "認可を完了するための Agent Daemon への接続ができませんでした。",
-  mcp_browser_open_failed: "ブラウザーを開けませんでした。",
-  mcp_desktop_callback_unavailable: "このデスクトップアプリは認可応答を受信できません。最新版の Metheus デスクトップアプリから接続してください。",
-  mcp_desktop_callback_failed: "デスクトップアプリは認可応答を受信できませんでした。認可をやり直してください。",
-  mcp_bearer_token_required: "この接続を編集し、このエンドポイントとアカウントの Bearer トークンを入力してください。",
 });
 
 export const jaProblemControls = {
@@ -261,4 +251,11 @@ export const jaProblemControls = {
   // activity and approvals (#178)
   retryToolFailed: "再試行を確認できませんでした。会話のアクティビティを確認してください。",
   respondApprovalFailed: "承認の判断を確認できませんでした。会話のアクティビティを確認してください。",
+  // MCP (#174)
+  mcpReadApps: "Agent Daemon からアプリ一覧を読み込めませんでした。",
+  mcpReadApp: "Agent Daemon からアプリの詳細を読み込めませんでした。",
+  mcpSaveApp: "MCP アプリの設定を保存できませんでした。",
+  mcpRemoveApp: "MCP アプリまたは接続を削除できませんでした。",
+  mcpAuthorizeApp: "認可を完了するための Agent Daemon への接続ができませんでした。",
+  mcpBearerTokenRequired: "この接続を編集し、このエンドポイントとアカウントの Bearer トークンを入力してください。",
 } satisfies typeof enProblemControls;

@@ -18,7 +18,7 @@ use crate::store::Store;
 
 use super::Definition;
 use super::authorization::{AuthorizationAttempts, OAuthSettings, Refreshes};
-use super::catalog::{CatalogEntry, CatalogInfo, Identity, Official};
+use super::catalog::{AuthorizationUnavailable, CatalogEntry, CatalogInfo, Identity, Official};
 use super::client::{Error as HttpError, Session, Sessions, endpoint};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
@@ -200,7 +200,8 @@ struct ToolInfo {
 
 #[derive(Debug)]
 pub(crate) enum SettingsError {
-    Invalid {
+    Invalid(&'static str),
+    InvalidField {
         problem: Problem,
         field: &'static str,
         message: &'static str,
@@ -210,7 +211,7 @@ pub(crate) enum SettingsError {
     AttemptNotFound,
     OfficialSettingsManaged,
     PairedDeviceRequired,
-    OauthUnconfigured,
+    AuthorizationUnavailable(AuthorizationUnavailable),
     OauthConfigurationInvalid(&'static str),
     ConnectionEndpointChanged,
     CallbackInvalid,
@@ -226,7 +227,7 @@ impl SettingsError {
         field: &'static str,
         message: &'static str,
     ) -> Self {
-        Self::Invalid {
+        Self::InvalidField {
             problem,
             field,
             message,
@@ -559,8 +560,10 @@ impl Registry {
         entries: Vec<Entry>,
     ) -> AppDetail {
         let mut detail = self.summary(app.default_entry());
-        let configured = self.oauth_settings().app(app).is_some();
-        detail.official = Some(app.info(configured.then(|| self.oauth_settings().mode())));
+        let oauth = self.oauth_settings();
+        let authorization = oauth.authorization_app(app).map(|_| oauth.mode());
+        let configured = authorization.is_ok();
+        detail.official = Some(app.info(authorization));
         if configured {
             detail.status = Status::NotConnected;
         }

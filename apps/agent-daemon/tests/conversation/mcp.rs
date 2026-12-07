@@ -299,19 +299,33 @@ async fn scheduled_task_discovery_rejects_an_unlisted_mcp_resource() {
 }
 
 #[tokio::test]
-async fn mcp_settings_report_invalid_endpoint_on_its_field() {
+async fn mcp_settings_report_invalid_values_on_their_fields() {
     let dir = tempfile::tempdir().unwrap();
     let provider = Provider::start().await;
     let server = Mcp::start("find_item").await;
     let (daemon, _) = start(dir.path(), &provider, &server).await;
-    let mut draft = server.draft();
-    draft["endpoint"] = json!("ftp://example.test/mcp");
-    let response = settings(&daemon, Method::POST, "", Some(draft)).await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let problem: Value = response.json().await.unwrap();
-    assert_eq!(problem["code"], "mcp_endpoint_invalid");
-    assert_eq!(problem["field"], "endpoint");
-    assert!(problem.get("output").is_none());
+    for (field, value, code) in [
+        (
+            "endpoint",
+            json!("ftp://example.test/mcp"),
+            "mcp_endpoint_invalid",
+        ),
+        (
+            "credential",
+            json!("sensitive fixture token"),
+            "mcp_bearer_token_invalid",
+        ),
+    ] {
+        let mut draft = server.draft();
+        draft[field] = value;
+        let response = settings(&daemon, Method::POST, "", Some(draft)).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let problem: Value = response.json().await.unwrap();
+        assert_eq!(problem["code"], code);
+        assert_eq!(problem["field"], field);
+        assert!(problem.get("output").is_none());
+        assert!(!problem.to_string().contains("sensitive fixture token"));
+    }
     daemon.stop().await;
 }
 
@@ -392,10 +406,7 @@ async fn mcp_settings_two_bots_restore_and_replace_connection() {
     let catalog = catalog.as_array().unwrap();
     let official = catalog.first().expect("official MCP catalog is available");
     assert!(catalog.iter().all(|entry| entry["official"].is_object()));
-    assert_eq!(
-        official["official"]["setupProblem"]["code"],
-        "mcp_oauth_unconfigured"
-    );
+    assert!(official["official"]["setupProblem"]["code"].is_string());
     assert_eq!(official["connectionCount"], 0);
     let route = format!("/{}", official["id"].as_str().unwrap());
     let permissions = json!({"permission":"blocked"});

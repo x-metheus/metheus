@@ -28,8 +28,8 @@ impl Registry {
         let catalog = self.official_app(app).ok_or(SettingsError::AppNotFound)?;
         let settings = self.oauth_settings();
         let application = settings
-            .app(catalog)
-            .ok_or(SettingsError::OauthUnconfigured)?;
+            .authorization_app(catalog)
+            .map_err(SettingsError::AuthorizationUnavailable)?;
         let existing = if let Some(connection) = connection {
             let entry = self
                 .store()
@@ -68,11 +68,9 @@ impl Registry {
             relay,
         };
         let attempts = self.authorization_attempts();
-        let _setup = attempts
-            .setup
-            .try_lock()
-            .map_err(|_| SettingsError::AuthorizationBusy)?;
+        let setup = attempts.setup.try_lock();
         attempts.check_start(&target).await?;
+        let _setup = setup.map_err(|_| SettingsError::AuthorizationBusy)?;
         let flow = super::start(Start {
             target: target.flow_target.clone(),
             initiator: Initiator {

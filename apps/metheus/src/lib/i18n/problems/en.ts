@@ -189,7 +189,6 @@ export const enProblems = problemMessages({
   precheck_timed_out: "The Precheck timed out while reading its input.",
   precheck_interrupted_by_restart: "The Agent Daemon restarted before the Precheck finished.",
   // MCP (#174)
-  mcp_request_invalid: "The Agent Daemon could not read the MCP request.",
   mcp_app_not_found: "This MCP app is no longer available. Reload the app list.",
   mcp_connection_not_found: "This MCP Connection is no longer available. Reload the app details.",
   mcp_authorization_attempt_not_found: "This authorization attempt is no longer available. Start a new one.",
@@ -200,10 +199,10 @@ export const enProblems = problemMessages({
   mcp_custom_oauth_unsupported: "Choose no authentication or a bearer token for a Custom MCP. For OAuth, connect through the official app.",
   mcp_bearer_token_invalid: "Enter a bearer token of up to {max_bytes} bytes using printable ASCII characters without spaces.",
   mcp_bearer_token_must_be_omitted: "Leave the bearer token blank to connect without authentication.",
-  mcp_permission_invalid: "Choose an available MCP Tool Permission.",
   mcp_official_settings_managed: "The official app manages its URL and credentials. Use its connection controls in the MCP App Store.",
   mcp_paired_device_required: "Start authorization from a desktop paired with this Agent Daemon.",
   mcp_oauth_unconfigured: "Set up OAuth on the Agent Daemon to connect this app.",
+  mcp_oauth_unsupported: "Authorization for this app is unavailable in Metheus.",
   mcp_oauth_configuration_invalid: "Check this app’s OAuth configuration on the Agent Daemon.",
   mcp_connection_endpoint_changed: "This connection uses an older URL. Disconnect it, then connect the account again.",
   mcp_callback_address_invalid: "The Agent Daemon could not use the address for the authorization response. Restart authorization.",
@@ -218,15 +217,6 @@ export const enProblems = problemMessages({
   mcp_authorization_identity_missing: "The MCP service did not provide enough information to verify your account. Check with the MCP service before reconnecting.",
   mcp_authorization_identity_changed: "The MCP service returned a different account or workspace. Reconnect with the original one.",
   mcp_authorized_endpoint_unavailable: "The Agent Daemon could not load tools from the authorized MCP. Try again when the MCP service is available.",
-  mcp_read_apps_failed: "Could not load apps from the Agent Daemon.",
-  mcp_read_app_failed: "Could not load app details from the Agent Daemon.",
-  mcp_save_failed: "Could not save the MCP app settings.",
-  mcp_remove_failed: "Could not remove the MCP app or connection.",
-  mcp_authorization_request_failed: "Could not reach the Agent Daemon to complete authorization.",
-  mcp_browser_open_failed: "Could not open your browser.",
-  mcp_desktop_callback_unavailable: "This desktop cannot receive the authorization response. Connect from the Metheus desktop app with an up-to-date version.",
-  mcp_desktop_callback_failed: "The desktop could not receive the authorization response. Start authorization again.",
-  mcp_bearer_token_required: "Edit this connection to supply a bearer token for this endpoint and account.",
 });
 
 export const enProblemControls = {
@@ -260,4 +250,11 @@ export const enProblemControls = {
   // activity and approvals (#178)
   retryToolFailed: "Could not confirm the retry. Check Conversation activity.",
   respondApprovalFailed: "Could not confirm the approval decision. Check Conversation activity.",
+  // MCP (#174)
+  mcpReadApps: "Could not load apps from the Agent Daemon.",
+  mcpReadApp: "Could not load app details from the Agent Daemon.",
+  mcpSaveApp: "Could not save the MCP app settings.",
+  mcpRemoveApp: "Could not remove the MCP app or connection.",
+  mcpAuthorizeApp: "Could not reach the Agent Daemon to complete authorization.",
+  mcpBearerTokenRequired: "Edit this connection to supply a bearer token for this endpoint and account.",
 };
