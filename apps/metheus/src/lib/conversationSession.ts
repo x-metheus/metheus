@@ -26,6 +26,7 @@ import { isInteractiveCard } from "./botCardGraph.ts";
 import { upsertCredentialRequest, type CredentialRequest } from "./credentialRequests.ts";
 import { probeDaemonProtocol, ProtocolMismatch } from "./daemonProtocol.ts";
 import type { ProblemBody } from "./generated/problems.ts";
+import { decodeProblem, type ProblemNotice } from "./problems.ts";
 import { getShell } from "./shell.ts";
 import type { CachedConversationTimeline } from "./timelineCache.ts";
 
@@ -75,10 +76,10 @@ export interface ConversationFeed {
   credentialRequests: Map<string, CredentialRequest>;
   provisional: Map<string, string>;
   settledTurns: Set<string>;
-  error: string;
+  error: string | ProblemBody;
   draft: string;
   attachments: DraftAttachment[];
-  failure: string | ProblemBody;
+  failure: string | ProblemNotice;
   submitting: boolean;
   cardSubmission?: { request: CardResponseRequest; submitting: boolean };
   version: number;
@@ -167,6 +168,13 @@ export function applyConversationFrame(
   feed: ConversationFeed, frame: ConversationFrame, recordItem?: (item: ConversationItem) => void,
 ): boolean {
   if (frame.id === undefined) {
+    if (frame.event === "error") {
+      const problem = decodeProblemRecord(frame.data);
+      if (problem?.code !== "turn_result_unsaved") return false;
+      settleProvisionalReply(feed, frame.data);
+      feed.error = problem;
+      return true;
+    }
     const { turnId, text } = frame.data;
     if (feed.settledTurns.has(turnId)) return false;
     const previous = frame.event === "fragment" ? feed.provisional.get(turnId) ?? "" : "";
@@ -199,19 +207,24 @@ export function applyConversationFrame(
     }
     case "settled":
       return settleProvisionalReply(feed, frame.data);
-    case "error":
+    case "error": {
       settleProvisionalReply(feed, frame.data);
-      feed.error =
-        frame.data &&
-        typeof frame.data === "object" &&
-        "message" in frame.data &&
-        typeof frame.data.message === "string"
-          ? frame.data.message
-          : "The Agent could not complete the reply.";
+      const body = frame.data && typeof frame.data === "object" ? frame.data as Record<string, unknown> : undefined;
+      // Events persisted by earlier daemons can still be replayed.
+      if ((body?.code === "turn_failed" || body?.code === "incomplete_context") && typeof body.message === "string") {
+        feed.error = body.message;
+      } else {
+        feed.error = decodeProblem(body) ?? "";
+      }
       return true;
+    }
     default:
       return false;
   }
+}
+
+function decodeProblemRecord(data: unknown): ProblemBody | undefined {
+  return decodeProblem(data && typeof data === "object" ? data as Record<string, unknown> : undefined);
 }
 
 function timelineItemId(item: ConversationItem): number | string {
@@ -275,7 +288,8 @@ export function reconcileConversationSnapshot(
   feed.approvals.clear();
   feed.provisional = new Map(snapshot.provisional.map(({ turnId, text }) => [turnId, text]));
   feed.settledTurns.clear();
-  feed.error = "";
+  // A result that could not be saved has no timeline item to restore on reconnect.
+  if (typeof feed.error === "string" || feed.error.code !== "turn_result_unsaved") feed.error = "";
 
   feed.bot = snapshot.bot;
   feed.cursor = snapshot.cursor;
@@ -628,8 +642,7 @@ export function useConversationSession(
     try {
       await activeTransport.retry(botId, messageId);
     } catch (error) {
-      feed.failure =
-        error instanceof DaemonError ? error.problem ?? error.message : "Could not confirm retry. Check the work status.";
+      feed.failure = (error instanceof DaemonError && error.problem) || { fallback: "retryTurn" };
       notify();
     }
   }, [activeTransport, botId, feed, notify]);

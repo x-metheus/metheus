@@ -257,7 +257,7 @@ async fn a_duties_change_requires_current_user_text_and_a_completed_reply() {
         message["role"] == "tool" && message["content"].to_string().contains("completed reply")
     }));
     drop(incomplete);
-    assert_eq!(reply.expect("error").await["code"], "turn_failed");
+    assert_eq!(reply.expect("error").await["code"], "turn_reply_incomplete");
     let after = daemon.read(&client, id).await;
     assert_eq!(after["bot"]["duties"], DUTIES);
     assert_eq!(after["messages"][4]["text"], new_instruction);

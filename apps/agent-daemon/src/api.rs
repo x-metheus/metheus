@@ -53,7 +53,7 @@ use crate::store::scheduled_tasks::{
     Arguments, Change, EventAdmission, Published, Release, Report as ScheduledReport, Run, Stage,
     WebhookPendingFull, events::Event as TriggerEvent,
 };
-use crate::store::work::{Report, Retry, Settlement};
+use crate::store::work::{Report, Retry, Settlement, TurnFailure};
 use crate::store::{
     Admission, Bot, BotUpdate, CardRejection, CardSubmission, ConversationSnapshot,
     ConversationTimelinePage, History, Message, MessageInput, Reply, Store, SubagentFailure,
@@ -630,8 +630,7 @@ pub(crate) enum ConversationCommand {
     Settled {
         bot: Uuid,
         turn_id: Uuid,
-        answer: Option<Reply>,
-        incomplete_context: Option<crate::agent::memory::IncompleteContext>,
+        answer: Result<Reply, TurnFailure>,
         reply: Option<MessageId>,
         duties: Option<duties::Update>,
         work: Settlement,
@@ -1000,23 +999,20 @@ pub(crate) async fn run_conversations(
                             wake.wake();
                             StatusCode::ACCEPTED
                         }),
-                    Ok(Retry::NotFound) => Err(ApiError(
+                    Ok(Retry::NotFound) => Err(ApiError::coded(
                         StatusCode::NOT_FOUND,
-                        Problem::new("work_not_found", "Conversation work not found"),
+                        DaemonProblem::TurnRetryNotFound,
+                        "Conversation work not found",
                     )),
-                    Ok(Retry::NotInterrupted) => Err(ApiError(
+                    Ok(Retry::NotInterrupted) => Err(ApiError::coded(
                         StatusCode::CONFLICT,
-                        Problem::new(
-                            "work_not_interrupted",
-                            "only interrupted work can be retried",
-                        ),
+                        DaemonProblem::TurnRetryNotInterrupted,
+                        "only interrupted work can be retried",
                     )),
-                    Ok(Retry::DesktopConfirmation) => Err(ApiError(
+                    Ok(Retry::DesktopConfirmation) => Err(ApiError::coded(
                         StatusCode::CONFLICT,
-                        Problem::new(
-                            "retry_desktop_required",
-                            "Confirm Retry in Conversation activity from a paired desktop. The original target must be connected and approve the operation again.",
-                        ),
+                        DaemonProblem::TurnRetryDesktopRequired,
+                        "Confirm Retry in Conversation activity from a paired desktop. The original target must be connected and approve the operation again.",
                     )),
                     Err(error) => Err(store_error(error)),
                 };
@@ -1214,14 +1210,13 @@ pub(crate) async fn run_conversations(
                 bot,
                 turn_id,
                 answer,
-                incomplete_context,
                 reply,
                 duties,
                 work,
                 streams,
             } => {
                 let terminal = match answer {
-                    Some(answer) => {
+                    Ok(answer) => {
                         let prompt = duties
                             .as_ref()
                             .map(|update| duties::system_prompt(Some(&update.duties)));
@@ -1258,44 +1253,14 @@ pub(crate) async fn run_conversations(
                                 }
                                 record.sse()
                             }
-                            Err(error) => event(
-                                "error",
-                                TurnEvent {
-                                    turn_id,
-                                    data: store_error(error).1,
-                                },
-                            ),
+                            Err(error) => unsaved_turn(turn_id, &error),
                         }
                     }
-                    None => {
-                        let (code, message) = if let Some(failure) = incomplete_context {
-                            let help = if failure.retryable {
-                                crate::agent::memory::INCOMPLETE_CONTEXT
-                            } else {
-                                "The current Turn exceeded the model context after tool execution. Check the completed tool results and continue with a shorter input or a larger model."
-                            };
-                            ("incomplete_context", help)
-                        } else {
-                            (
-                                "turn_failed",
-                                "Rig did not complete a text reply; check the model and provider configuration",
-                            )
-                        };
-                        tracing::warn!(code, "Agent Turn did not complete a reply");
-                        let problem = Problem::new(code, message);
-                        let retryable = incomplete_context.is_some_and(|failure| failure.retryable);
-                        match store
-                            .fail_work(bot, turn_id, work, problem, retryable)
-                            .await
-                        {
+                    Err(failure) => {
+                        tracing::warn!(%bot, %turn_id, ?failure, "Agent Turn did not complete a reply");
+                        match store.fail_work(bot, turn_id, work, failure).await {
                             Ok(record) => record.sse(),
-                            Err(error) => event(
-                                "error",
-                                TurnEvent {
-                                    turn_id,
-                                    data: store_error(error).1,
-                                },
-                            ),
+                            Err(error) => unsaved_turn(turn_id, &error),
                         }
                     }
                 };
@@ -1318,6 +1283,15 @@ fn track_scheduled_root(live: &mut HashSet<Uuid>, run: Option<&Run>) {
     {
         live.insert(*bot);
     }
+}
+
+fn unsaved_turn(turn_id: Uuid, error: &anyhow::Error) -> Event {
+    crate::logging::failure(
+        "turn_result_unsaved",
+        "Could not save the Turn result",
+        error,
+    );
+    event("error", TurnEvent::unsaved(turn_id))
 }
 
 fn event(name: &'static str, value: impl Serialize) -> Event {

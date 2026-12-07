@@ -44,7 +44,25 @@ export type Problem =
 /**  The supplied Web Search API key is malformed. */
 { code: "web_search_api_key_invalid" } |
 /**  The selected default Web Search provider has no saved API key. */
-{ code: "web_search_default_provider_unconfigured" };
+{ code: "web_search_default_provider_unconfigured" } |
+/**  The Turn exceeded the model context before any tool ran and can be retried. */
+{ code: "turn_context_retryable" } |
+/**  The Turn exceeded the model context after tool execution and should not be rerun. */
+{ code: "turn_context_after_tools" } |
+/**  A Turn ended without a complete reply. */
+{ code: "turn_reply_incomplete" } |
+/**  The provider rejected the Turn's credentials. */
+{ code: "turn_provider_authentication_failed" } |
+/**  The provider is limiting the rate of model requests. */
+{ code: "turn_provider_rate_limited" } |
+/**  The Agent Daemon could not save the Turn's result. */
+{ code: "turn_result_unsaved" } |
+/**  The work to retry could not be found. */
+{ code: "turn_retry_not_found" } |
+/**  The work is no longer interrupted. */
+{ code: "turn_retry_not_interrupted" } |
+/**  Retrying requires approval through Conversation activity on a paired desktop. */
+{ code: "turn_retry_desktop_required" };
 
 /**  The wire body for a coded problem returned by the Agent Daemon or the desktop shell. */
 export type ProblemBody = {

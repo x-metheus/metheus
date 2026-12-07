@@ -62,6 +62,16 @@ export const zhHansProblems = problemMessages({
   shell_mcp_callback_limit: "有太多 MCP 授权正在进行。请取消一项后重试。",
   shell_notification_failed: "无法显示设备通知。请检查 Metheus 的系统通知设置。",
   shell_application_menu_failed: "无法更新 Metheus 菜单。请重新打开 Metheus 以应用界面语言。",
+  // Turn failures (#177)
+  turn_context_retryable: "对话太长，超出了这个模型的处理上限。请在较早的消息生成摘要后重试，或选择能处理更多文本的模型。",
+  turn_context_after_tools: "运行工具后，对话超出了这个模型的处理上限。重试可能会重复执行工具操作。请查看工具结果，然后用较短的消息或能处理更多文本的模型继续。",
+  turn_reply_incomplete: "Bot 未能完成回复。请检查模型服务商和模型设置，然后重新发送消息。",
+  turn_provider_authentication_failed: "服务商拒绝了凭据。请检查模型服务商设置后再继续。",
+  turn_provider_rate_limited: "服务商收到的请求过多。请稍等片刻再发送消息。",
+  turn_result_unsaved: "Agent Daemon 无法保存结果。请先查看对话，再决定是否重新发送消息。",
+  turn_retry_not_found: "这项工作已不可用。请重新打开对话，查看最新活动。",
+  turn_retry_not_interrupted: "这项工作已不再处于中断状态。请在对话中查看当前状态。",
+  turn_retry_desktop_required: "请在已配对桌面的对话活动中确认重试。原目标设备必须保持连接，才能再次批准操作。",
 });
 
 export const zhHansProblemControls = {
@@ -77,4 +87,5 @@ export const zhHansProblemControls = {
   discoverModels: "无法加载服务商的模型。",
   customProvidersUnavailable: "请更新 Agent Daemon 以使用自定义服务商。",
   pairingProtocolMismatch: "此 Agent Daemon 使用不同的协议版本。请更新 Metheus 或 Agent Daemon 后再配对。",
+  retryTurn: "无法确认是否已重试。请先查看对话，再决定是否重试。",
 } satisfies typeof enProblemControls;

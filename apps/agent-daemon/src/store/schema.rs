@@ -24,13 +24,22 @@ struct Migration {
 }
 
 // Entry n advances the schema to version n + 1. Append new steps here.
-const MIGRATIONS: &[Migration] = &[Migration {
-    apply: |tx| {
-        tx.execute_batch(include_str!("schema/v1.sql"))?;
-        Ok(())
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        apply: |tx| {
+            tx.execute_batch(include_str!("schema/v1.sql"))?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
     },
-    disable_foreign_keys: false,
-}];
+    Migration {
+        apply: |tx| {
+            tx.execute_batch(include_str!("schema/v2.sql"))?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
+];
 
 #[derive(Debug)]
 pub(crate) enum OpenError {

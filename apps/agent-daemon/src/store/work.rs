@@ -1,8 +1,10 @@
 //! Durable work state for each authored input. Rig execution and credentials are process-local.
 
+use std::borrow::Cow;
+
 use anyhow::{Context, Result, ensure};
+use metheus_protocol::{Problem, ProblemBody};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
 use uuid::Uuid;
 
 use super::{Admission, ConversationEvent, Store, events, notifications, restore_conversation};
@@ -20,6 +22,50 @@ pub(crate) struct Settlement {
 pub(crate) struct Report {
     pub(crate) request: String,
     pub(crate) agent: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum TurnFailure {
+    ContextRetryable,
+    ContextAfterTools,
+    ProviderAuthentication,
+    ProviderRateLimit,
+    IncompleteReply,
+}
+
+impl TurnFailure {
+    fn problem(self) -> ProblemBody {
+        let (problem, message) = match self {
+            Self::ContextRetryable => (
+                Problem::TurnContextRetryable,
+                crate::agent::memory::INCOMPLETE_CONTEXT,
+            ),
+            Self::ContextAfterTools => (
+                Problem::TurnContextAfterTools,
+                "The Turn exceeded the model context after tool execution",
+            ),
+            Self::ProviderAuthentication => (
+                Problem::TurnProviderAuthenticationFailed,
+                "The model provider rejected authentication",
+            ),
+            Self::ProviderRateLimit => (
+                Problem::TurnProviderRateLimited,
+                "The model provider rate-limited the request",
+            ),
+            Self::IncompleteReply => (
+                Problem::TurnReplyIncomplete,
+                "Rig did not complete a reply; check the model and provider configuration",
+            ),
+        };
+        ProblemBody::new(problem, Cow::Borrowed(message))
+    }
+
+    const fn work_status(self) -> &'static str {
+        match self {
+            Self::ContextRetryable => "interrupted",
+            _ => "failed",
+        }
+    }
 }
 
 pub(crate) enum Retry {
@@ -109,7 +155,7 @@ impl Store {
                     reports: vec![report],
                     ..Settlement::default()
                 },
-                "failed",
+                Err(TurnFailure::IncompleteReply),
             )?;
             tx.commit()?;
             Ok(())
@@ -196,7 +242,7 @@ impl Store {
                     return Ok(Retry::DesktopConfirmation);
                 }
                 tx.execute(
-                    "UPDATE conversation_work SET status = 'queued' WHERE message_id = ?1",
+                    "UPDATE conversation_work SET status = 'queued', problem = NULL WHERE message_id = ?1",
                     [source.message_id],
                 )?;
                 status_event(&tx, source, "queued", db.settings.connection().is_some())?;
@@ -256,19 +302,17 @@ impl Store {
         bot: Uuid,
         turn_id: Uuid,
         work: Settlement,
-        problem: impl Serialize,
-        retryable: bool,
+        failure: TurnFailure,
     ) -> Result<ConversationEvent> {
-        let problem = serde_json::to_string(&super::TurnEvent {
-            turn_id,
-            data: problem,
-        })?;
         let event = self
             .run_turn_settlement(bot, turn_id, move |db| {
                 let tx = db.connection.transaction()?;
-                let event = events::append(&tx, bot, "error", problem)?;
-                let status = if retryable { "interrupted" } else { "failed" };
-                settle(&tx, bot, work, status)?;
+                let data = serde_json::to_string(&super::TurnEvent {
+                    turn_id,
+                    data: failure.problem(),
+                })?;
+                let event = events::append(&tx, bot, "error", data)?;
+                settle(&tx, bot, work, Err(failure))?;
                 notifications::append(&tx, bot, notifications::Kind::ActionableFailure)?;
                 tx.commit()?;
                 Ok(event)
@@ -283,8 +327,15 @@ pub(super) fn settle(
     db: &Connection,
     bot: Uuid,
     mut work: Settlement,
-    terminal: &str,
+    outcome: Result<(), TurnFailure>,
 ) -> Result<()> {
+    let (terminal, problem) = match outcome {
+        Ok(()) => ("completed", None),
+        Err(failure) => (
+            failure.work_status(),
+            Some(serde_json::to_string(&failure.problem())?),
+        ),
+    };
     let mut affected_reports = Vec::new();
     for report in work.reports {
         // Rig's Report answers the named request and older requests to that Agent.
@@ -306,11 +357,12 @@ pub(super) fn settle(
     for id in work.started {
         let state: Option<String> = db
             .query_row(
-                "UPDATE conversation_work SET status = CASE
-                 WHEN EXISTS (SELECT 1 FROM conversation_delegations WHERE message_id = ?1)
-                 THEN 'waiting' ELSE ?2 END
-             WHERE message_id = ?1 AND status IN ('running', 'waiting') RETURNING status",
-                params![id, terminal],
+                "UPDATE conversation_work SET (status, problem) = (
+                    SELECT CASE WHEN waiting THEN 'waiting' ELSE ?2 END,
+                           CASE WHEN waiting THEN NULL ELSE ?3 END
+                    FROM (SELECT EXISTS (SELECT 1 FROM conversation_delegations WHERE message_id = ?1) AS waiting)
+                 ) WHERE message_id = ?1 AND status IN ('running', 'waiting') RETURNING status",
+                params![id, terminal, problem],
                 |row| row.get(0),
             )
             .optional()?;
@@ -327,9 +379,14 @@ pub(super) fn settle(
         }
     }
     if let Some(id) = work.undelivered {
+        let status = if terminal == "interrupted" {
+            "interrupted"
+        } else {
+            "failed"
+        };
         let changed = db.execute(
-            "UPDATE conversation_work SET status = 'failed' WHERE message_id = ?1 AND status = 'queued'",
-            [id],
+            "UPDATE conversation_work SET status = ?2, problem = ?3 WHERE message_id = ?1 AND status = 'queued'",
+            params![id, status, problem],
         )?;
         if changed == 1 {
             status_event(
@@ -338,7 +395,7 @@ pub(super) fn settle(
                     bot,
                     message_id: id,
                 },
-                "failed",
+                status,
                 true,
             )?;
         }

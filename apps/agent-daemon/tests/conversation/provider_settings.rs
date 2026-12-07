@@ -1017,7 +1017,10 @@ async fn custom_inference_failures_log_only_safe_diagnostics() {
     command.arg("--file-logs");
     let daemon = Daemon::launch(command).await;
 
-    for service in ["auth-failure", "rate-limit"] {
+    for (service, code) in [
+        ("auth-failure", "turn_provider_authentication_failed"),
+        ("rate-limit", "turn_provider_rate_limited"),
+    ] {
         let create = request(&client, &daemon, Method::POST, "")
             .bearer_auth(SETTINGS_TOKEN)
             .json(
@@ -1053,7 +1056,7 @@ async fn custom_inference_failures_log_only_safe_diagnostics() {
                 .await,
         );
         let failure = reply.expect("error").await;
-        assert_eq!(failure["code"], "turn_failed");
+        assert_eq!(failure["code"], code);
         assert!(!failure.to_string().contains(INFERENCE_ERROR_BODY));
         assert!(reply.next().await.is_none());
     }

@@ -29,6 +29,7 @@ import {
 import type { CredentialRequest } from "../src/lib/credentialRequests.ts";
 import { clearProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
+import { enProblemControls, enProblems } from "../src/lib/i18n/problems/en.ts";
 import { connectionState, pairService } from "../src/lib/pairing.ts";
 import type { Shell } from "../src/lib/shell.ts";
 import { TimelineCache, type CachedConversationTimeline } from "../src/lib/timelineCache.ts";
@@ -84,6 +85,78 @@ function conversationMarkup(feed: ConversationFeed) {
     bot, feed, onMissing: () => {}, onScheduledTasksChanged: () => {}, target: undefined,
   })));
 }
+
+test("a Turn failure renders the same explanation live, after reopening, and on an older page", async () => {
+  const feed = createConversationFeed();
+  const problem = { code: "turn_context_retryable", message: "Operator diagnostic" } as const;
+  const explanation = enProblems.turn_context_retryable;
+  const browser = new Window();
+  const failed: ConversationItem = {
+    kind: "message", position: "1", settled: false, message: user,
+    work: { messageId: user.id, status: "interrupted", problem },
+  };
+  const assertNotice = () => {
+    browser.document.body.innerHTML = conversationMarkup(feed);
+    expect(browser.document.body.textContent).toContain(explanation);
+    expect([...browser.document.querySelectorAll("button")].some(button => button.textContent === enProblemControls.retry)).toBe(true);
+    expect(browser.document.body.textContent).not.toContain(problem.message);
+  };
+
+  applyConversationFrame(feed, { id: "19", event: "error", data: { ...problem, turnId: "first" } });
+  expect(conversationMarkup(feed)).toContain(explanation);
+  expect(conversationMarkup(feed)).not.toContain(problem.message);
+  applyConversationFrame(feed, itemFrame("20", failed));
+  assertNotice();
+
+  reconcileConversationSnapshot(feed, { ...messageSnapshot([]), items: [failed] });
+  assertNotice();
+
+  const latest = messageSnapshot([reply]);
+  latest.items[0]!.position = "2";
+  reconcileConversationSnapshot(feed, { ...latest, hasEarlier: true });
+  expect(conversationMarkup(feed)).not.toContain(explanation);
+  await loadEarlierTimelinePage(feed, async () => ({ items: [failed], hasEarlier: false }));
+  assertNotice();
+});
+
+test("a live Turn write failure remains visible after reconnecting", async () => {
+  const feed = createConversationFeed();
+  const snapshot = messageSnapshot([user]);
+  reconcileConversationSnapshot(feed, {
+    ...snapshot, provisional: [{ turnId: "unsaved", text: "Partial reply" }],
+  });
+  const originalShell = globalThis.__METHEUS_SHELL__;
+  globalThis.__METHEUS_SHELL__ = {
+    protocol, service: { baseUrl: () => "https://daemon.example", deviceToken: () => "fixture-pairing" },
+  } as Shell;
+  const event = { turnId: "unsaved", code: "turn_result_unsaved", message: "Operator diagnostic" };
+  const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(
+    `event: error\ndata: ${JSON.stringify(event)}\n\n`,
+    { headers: { "content-type": "text/event-stream" } },
+  ));
+  try {
+    await followConversation(bot.id, feed.cursor, new AbortController().signal, () => {}, frame => applyConversationFrame(feed, frame));
+    expect(feed.provisional.size).toBe(0);
+    expect(feed.cursor).toBe(snapshot.cursor);
+    reconcileConversationSnapshot(feed, snapshot);
+    const markup = conversationMarkup(feed);
+    expect(markup).toContain(enProblems.turn_result_unsaved);
+    expect(markup).not.toContain(event.message);
+  } finally {
+    fetcher.mockRestore();
+    globalThis.__METHEUS_SHELL__ = originalShell;
+  }
+});
+
+test("legacy failed work keeps its message and status text", () => {
+  const feed = createConversationFeed();
+  applyConversationFrame(feed, messageFrame("20", "1", user, { messageId: user.id, status: "failed" }));
+  expect(conversationMarkup(feed)).toContain(user.text);
+  expect(conversationMarkup(feed)).toContain("Work failed");
+
+  applyConversationFrame(feed, { id: "21", event: "error", data: { code: "turn_failed", message: "Saved legacy explanation", turnId: "old" } });
+  expect(conversationMarkup(feed)).toContain("Saved legacy explanation");
+});
 
 test("a committed Bot Question can be answered or skipped by the next user input", () => {
   const feed = createConversationFeed();
@@ -505,10 +578,12 @@ test.each(["committed", "error", "settled"])("%s clears only its Turn and drops 
       await receive(messageFrame("23", "2", reply));
       expect(session().timeline).toContainEqual({ kind: "message", message: reply });
     } else {
-      const message = event === "error" ? "Reply failed" : undefined;
-      await receive({ id: "22", event, data: { turnId, message } });
+      const problem = event === "error" ? { code: "turn_reply_incomplete", message: "Reply failed" } : undefined;
+      const data = { turnId, ...problem };
+      await receive({ id: "22", event, data });
       expect([...session().provisional.values()]).toEqual(["Second partial reply"]);
-      expect(session().error).toBe(message);
+      if (problem) expect(session().error).toMatchObject(problem);
+      else expect(session().error).toBeUndefined();
     }
     await receive({ event: "fragment_snapshot", data: { turnId, text: "Late snapshot" } });
     await receive({ event: "fragment", data: { turnId, text: "Late text" } });

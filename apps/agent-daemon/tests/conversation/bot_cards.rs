@@ -540,7 +540,10 @@ async fn bot_cards_from_a_failed_or_interrupted_reply_do_not_commit() {
     call.text("Unfinished").await;
     assert_eq!(stream.expect("fragment").await["text"], "Unfinished");
     drop(call);
-    assert_eq!(stream.expect("error").await["code"], "turn_failed");
+    assert_eq!(
+        stream.expect("error").await["code"],
+        "turn_reply_incomplete"
+    );
     assert!(stream.next().await.is_none());
 
     let _interrupted = ReplyStream::new(daemon.send(&client, id, "Try again.").await);

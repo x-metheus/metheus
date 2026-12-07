@@ -623,7 +623,7 @@ async fn a_run_admitted_after_a_switch_uses_the_new_model_even_during_older_chat
         "Scheduled task **Parcel check**\n\nParcel delivered."
     );
     chat.finish().await;
-    assert_eq!(held.expect("error").await["code"], "turn_failed");
+    assert_eq!(held.expect("error").await["code"], "turn_reply_incomplete");
     assert!(
         timeout(Duration::from_millis(250), provider.next())
             .await

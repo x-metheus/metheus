@@ -3,6 +3,7 @@
 use std::num::NonZeroUsize;
 
 use anyhow::Result;
+use metheus_protocol::ProblemBody;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, Serializer};
 use uuid::Uuid;
@@ -106,6 +107,8 @@ struct Work {
     status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problem: Option<ProblemBody>,
 }
 
 #[derive(Debug, Serialize)]
@@ -417,15 +420,16 @@ fn read_item(db: &Connection, position: i64, configured: bool) -> Result<Item> {
 }
 
 fn read_message(db: &Connection, id: i64, settled: bool, configured: bool) -> Result<Content> {
-    let (mut message, status): (_, Option<String>) = db.prepare_cached(&format!(
-        "SELECT {}, w.status FROM messages m LEFT JOIN conversation_work w ON w.message_id = m.id WHERE m.id = ?1",
+    let (mut message, status, problem): (_, Option<String>, _) = db.prepare_cached(&format!(
+        "SELECT {}, w.status, w.problem FROM messages m LEFT JOIN conversation_work w ON w.message_id = m.id WHERE m.id = ?1",
         Message::COLUMNS,
-    ))?.query_row([id], |row| Ok((Message::read(row)?, row.get(5)?)))?;
+    ))?.query_row([id], |row| Ok((Message::read(row)?, row.get(5)?, super::card_responses::read_json(row, 6)?)))?;
     Message::load_attachments(db, None, id, std::iter::once(&mut message))?;
     let work = status.map(|status| Work {
         message_id: id,
         reason: (status == "queued" && !configured).then_some("provider_unconfigured"),
         status,
+        problem,
     });
     let mut response = if settled
         && message
@@ -465,6 +469,7 @@ fn read_message(db: &Connection, id: i64, settled: bool, configured: bool) -> Re
 mod tests {
     use super::super::{Reply, ReplyOrigin, ReplyParts, Role, Store, settle_reply};
     use crate::approvals::{Event as Approval, Status};
+    use crate::store::work::TurnFailure;
     use rusqlite::params;
     use serde_json::json;
     use std::num::NonZeroUsize;
@@ -586,8 +591,7 @@ mod tests {
                     started: vec![source.message_id],
                     ..Default::default()
                 },
-                json!({"message": "Interrupted"}),
-                true,
+                TurnFailure::ContextRetryable,
             )
             .await?;
         let snapshot = serde_json::to_value(store.conversation_snapshot(bot).await?)?;

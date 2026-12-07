@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use anyhow::Result;
+use metheus_protocol::{Problem, ProblemBody};
 use rusqlite::{Connection, params};
 use serde::Serialize;
 use tokio::sync::{broadcast, watch};
@@ -24,19 +25,37 @@ pub(crate) struct ReplyFragment {
     pub(crate) text: String,
 }
 
-/// The running replies at subscription time and the fragments published after that point.
+/// The running replies at subscription time and subsequent live replies.
 #[derive(Debug)]
-pub(crate) struct FragmentSubscription {
+pub(crate) struct ReplySubscription {
     pub(crate) provisional: Vec<ReplyFragment>,
-    pub(crate) fragments: broadcast::Receiver<ReplyFragment>,
+    pub(crate) replies: broadcast::Receiver<LiveReply>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone)]
+pub(crate) enum LiveReply {
+    Fragment(ReplyFragment),
+    Unsaved(TurnEvent<ProblemBody>),
+}
+
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TurnEvent<T> {
     pub(crate) turn_id: Uuid,
     #[serde(flatten)]
     pub(crate) data: T,
+}
+
+impl TurnEvent<ProblemBody> {
+    pub(crate) fn unsaved(turn_id: Uuid) -> Self {
+        Self {
+            turn_id,
+            data: ProblemBody::new(
+                Problem::TurnResultUnsaved,
+                "the Agent Daemon could not store the Turn result".into(),
+            ),
+        }
+    }
 }
 
 // A slow subscriber can miss fragments while the durable reply remains available.
@@ -49,7 +68,7 @@ pub(super) struct LiveReplies {
 #[derive(Default)]
 struct BotReplies {
     provisional: Vec<ReplyFragment>,
-    fragments: Option<broadcast::Sender<ReplyFragment>>,
+    replies: Option<broadcast::Sender<LiveReply>>,
 }
 
 impl LiveReplies {
@@ -88,9 +107,11 @@ impl LiveReplies {
             .get_mut(&bot)
         {
             replies.provisional.retain(|reply| reply.turn_id != turn_id);
-            if result.is_err() {
-                // Without a durable terminal event, subscribers need a fresh snapshot.
-                replies.fragments = None;
+            // Report the failure to active subscribers before they reconnect for a new snapshot.
+            if result.is_err()
+                && let Some(sender) = replies.replies.take()
+            {
+                let _ = sender.send(LiveReply::Unsaved(TurnEvent::unsaved(turn_id)));
             }
         }
     }
@@ -144,13 +165,13 @@ impl Store {
     }
 
     /// Capture provisional text and subscribe to later fragments under the same lock.
-    pub(crate) fn subscribe_fragments(&self, bot: Uuid) -> Option<FragmentSubscription> {
+    pub(crate) fn subscribe_replies(&self, bot: Uuid) -> Option<ReplySubscription> {
         let mut bots = self.3.bots.lock().expect("live replies lock poisoned");
         let replies = bots.get_mut(&bot)?;
-        Some(FragmentSubscription {
+        Some(ReplySubscription {
             provisional: replies.provisional.clone(),
-            fragments: replies
-                .fragments
+            replies: replies
+                .replies
                 .get_or_insert_with(|| broadcast::Sender::new(FRAGMENT_BUFFER))
                 .subscribe(),
         })
@@ -171,8 +192,8 @@ impl Store {
         } else {
             replies.provisional.push(fragment.clone());
         }
-        if let Some(sender) = &replies.fragments {
-            let _ = sender.send(fragment);
+        if let Some(sender) = &replies.replies {
+            let _ = sender.send(LiveReply::Fragment(fragment));
         }
     }
 

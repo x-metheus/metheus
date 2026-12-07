@@ -15,8 +15,8 @@ use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
 use super::pairing::PairedDevice;
-use super::{ApiError, BOT_NOT_FOUND, Daemon, Problem, store_error};
-use crate::store::{ConversationEvent, LiveEvent, ReplyFragment, Store};
+use super::{ApiError, BOT_NOT_FOUND, Daemon, Problem, event, store_error};
+use crate::store::{ConversationEvent, LiveEvent, LiveReply, ReplyFragment, Store};
 
 // WebKitGTK can hold the tail of an SSE burst until the next network read.
 // Send a comment in a separate write after the burst, then resume the idle heartbeat.
@@ -33,7 +33,7 @@ pub(super) async fn read(
     let changes = store.watch_events();
     // The watch value advances on deletion. Ordinary event commits only wake the stream.
     let deletions = *changes.borrow();
-    let subscription = store.subscribe_fragments(bot).ok_or(BOT_NOT_FOUND)?;
+    let subscription = store.subscribe_replies(bot).ok_or(BOT_NOT_FOUND)?;
     let page = Vec::<ConversationEvent>::new().into_iter();
     let durable = stream::unfold(
         (store, changes, deletions, after, page),
@@ -67,10 +67,10 @@ pub(super) async fn read(
         (
             Box::pin(durable),
             subscription.provisional.into_iter(),
-            subscription.fragments,
+            subscription.replies,
             None,
         ),
-        |(mut durable, mut provisional, mut fragments, flush_at)| async move {
+        |(mut durable, mut provisional, mut replies, flush_at)| async move {
             let next = async {
                 if let Some(fragment) = provisional.next() {
                     return Some(
@@ -83,8 +83,9 @@ pub(super) async fn read(
                 // Poll live fragments independently of the durable stream's SQLite read.
                 tokio::select! {
                     event = durable.next() => event,
-                    fragment = fragments.recv() => match fragment {
-                        Ok(fragment) => Some(fragment.sse()),
+                    reply = replies.recv() => match reply {
+                        Ok(LiveReply::Fragment(fragment)) => Some(fragment.sse()),
+                        Ok(LiveReply::Unsaved(problem)) => Some(event("error", problem)),
                         // A gap in the fragments requires a fresh snapshot on reconnect.
                         Err(broadcast::error::RecvError::Lagged(_) | broadcast::error::RecvError::Closed) => None,
                     },
@@ -100,7 +101,7 @@ pub(super) async fn read(
             };
             Some((
                 Ok::<_, Infallible>(event),
-                (durable, provisional, fragments, flush_at),
+                (durable, provisional, replies, flush_at),
             ))
         },
     );

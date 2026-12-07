@@ -1330,7 +1330,7 @@ async fn committed_replies_match_all_history_views_and_empty_replies_are_dropped
     let fragment = empty.expect("fragment").await;
     assert_eq!(fragment["text"], " ");
     let error = empty.expect("error").await;
-    assert_eq!(error["code"], "turn_failed");
+    assert_eq!(error["code"], "turn_reply_incomplete");
     assert_eq!(turn_id(&error), turn_id(&fragment));
     assert!(empty.next().await.is_none());
 
@@ -1461,17 +1461,14 @@ async fn repeating_a_message_request_id_admits_one_message_and_one_work_record()
 }
 
 #[tokio::test]
-async fn an_incomplete_provider_reply_never_commits() {
+async fn an_incomplete_provider_reply_keeps_the_same_reason_live_and_in_history() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let daemon = Daemon::start(
-        &directory
-            .path()
-            .join("conversation/.metheus/metheus.sqlite3"),
-        &provider,
-    )
-    .await;
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Say hello.").await);
@@ -1480,12 +1477,22 @@ async fn an_incomplete_provider_reply_never_commits() {
     assert_eq!(stream.expect("fragment").await["text"], "Unfinished");
     drop(call);
 
-    assert_eq!(stream.expect("error").await["code"], "turn_failed");
+    let mut problem = stream.expect("error").await;
+    problem.as_object_mut().unwrap().remove("turnId");
+    assert_eq!(problem["code"], "turn_reply_incomplete");
+    assert!(problem.get("field").is_none());
+    assert!(problem.get("output").is_none());
     assert!(stream.next().await.is_none());
-    assert_eq!(
-        transcript(&daemon.read(&client, id).await),
-        [("user", "Say hello.")]
-    );
+
+    daemon.stop().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    let snapshot = daemon.snapshot(&client, id).await;
+    let [failed] = timeline_items(&snapshot) else {
+        panic!("expected only the failed Turn's user message");
+    };
+    assert_eq!(failed["message"]["text"], "Say hello.");
+    assert_eq!(failed["work"]["status"], "failed");
+    assert_eq!(failed["work"]["problem"], problem);
 
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Say goodbye.").await);
     let call = provider.next().await;
@@ -1493,6 +1500,122 @@ async fn an_incomplete_provider_reply_never_commits() {
     call.finish().await;
     assert_eq!(stream.expect("fragment").await["text"], "Goodbye.");
     assert_eq!(stream.expect("committed").await["text"], "Goodbye.");
+
+    let latest = daemon.snapshot(&client, id).await;
+    let before = timeline_position(&timeline_items(&latest)[1]);
+    let older: Value = client
+        .get(format!(
+            "{}/bots/{id}/timeline?before={before}&limit=1",
+            daemon.url
+        ))
+        .bearer_auth(SETTINGS_TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(timeline_items(&older), std::slice::from_ref(failed));
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_failed_settlement_reaches_the_live_conversation_subscriber() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&path, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut subscriber = daemon.events(&client, id, 0).await;
+    let mut submission = ReplyStream::new(daemon.send(&client, id, "Say hello.").await);
+    let call = provider.next().await;
+    call.text("Hello.").await;
+    assert_eq!(subscriber.until("fragment").await["text"], "Hello.");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse_settlement BEFORE UPDATE ON conversation_work
+         WHEN NEW.status IN ('completed', 'failed')
+         BEGIN SELECT RAISE(ABORT, 'fixture refuses settlement'); END;",
+        )
+        .unwrap();
+    call.finish().await;
+    let error = submission.until("error").await;
+    assert_eq!(error["code"], "turn_result_unsaved");
+    assert_eq!(subscriber.until("error").await, error);
+    assert_eq!(
+        subscriber.cursor, None,
+        "an unsaved error has no durable cursor"
+    );
+    assert!(
+        daemon.snapshot(&client, id).await["provisional"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn conversation_history_preserves_text_written_by_the_previous_schema() {
+    let provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    provision_settings(&path);
+    let bot = uuid::Uuid::new_v4();
+    let text = "An older message with its original wording.";
+    let problem = json!({"code": "turn_failed", "message": "Original failure explanation", "turnId": uuid::Uuid::new_v4()});
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(include_str!("../src/store/schema/v1.sql"))
+            .unwrap();
+        db.pragma_update(None, "application_id", 0x4D54_4853i32)
+            .unwrap();
+        db.pragma_update(None, "user_version", 1).unwrap();
+        db.execute(
+            "INSERT INTO bots (id, name) VALUES (?1, 'Lumen')",
+            [bot.as_bytes()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO messages (id, bot_id, role, text) VALUES (1, ?1, 0, ?2)",
+            rusqlite::params![bot.as_bytes(), text],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO conversation_work (message_id, status) VALUES (1, 'failed')",
+            [],
+        )
+        .unwrap();
+        db.execute("INSERT INTO conversation_timeline (bot_id, kind, message_id, settled) VALUES (?1, 'message', 1, 1)", [bot.as_bytes()]).unwrap();
+        db.execute(
+            "INSERT INTO conversation_events (bot_id, name, data) VALUES (?1, 'error', ?2)",
+            rusqlite::params![bot.as_bytes(), problem.to_string()],
+        )
+        .unwrap();
+    }
+    let client = http_client();
+    let daemon = Daemon::start(&path, &provider).await;
+    let id = bot.to_string();
+    let snapshot = daemon.snapshot(&client, &id).await;
+    let [item] = timeline_items(&snapshot) else {
+        panic!("expected the original timeline item")
+    };
+    assert_eq!(item["message"]["text"], text);
+    assert_eq!(item["work"], json!({"messageId": 1, "status": "failed"}));
+    assert_eq!(
+        daemon.events(&client, &id, 0).await.expect("error").await,
+        problem
+    );
+    daemon.stop().await;
 }
 
 const SETTINGS_TOKEN: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
@@ -1791,7 +1914,10 @@ async fn settings_select_rotate_switch_and_restore_provider_credentials() {
             .next()
             .await
             .assert_request(path, model, REJECTED_API_KEY);
-        assert_eq!(rejected.expect("error").await["code"], "turn_failed");
+        assert_eq!(
+            rejected.expect("error").await["code"],
+            "turn_provider_authentication_failed"
+        );
         assert!(rejected.next().await.is_none());
     }
     let history = daemon.read(&client, id).await;
