@@ -623,6 +623,63 @@ fn tauri_bindings_match_the_checked_in_typescript() {
     );
 }
 
+#[test]
+fn main_capability_matches_all_tauri_commands() {
+    let bindings = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/lib/generated/bindings.ts"),
+    )
+    .expect("read bindings.ts");
+    let mut expected: std::collections::BTreeSet<String> = bindings
+        .split("TAURI_INVOKE(\"")
+        .skip(1)
+        .map(|tail| {
+            let command = tail
+                .split('"')
+                .next()
+                .expect("command name inside TAURI_INVOKE");
+            format!("allow-{}", command.replace('_', "-"))
+        })
+        .collect();
+    expected.insert("core:event:allow-listen".into());
+    expected.insert("core:event:allow-unlisten".into());
+
+    let config: Value = serde_json::from_str(
+        &fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json"))
+            .expect("read tauri.conf.json"),
+    )
+    .expect("parse tauri.conf.json");
+    let capabilities = config["app"]["security"]["capabilities"]
+        .as_array()
+        .expect("capabilities array");
+    assert_eq!(capabilities.len(), 1);
+    assert_eq!(capabilities[0]["windows"], json!(["main"]));
+    let actual: std::collections::BTreeSet<String> = capabilities[0]["permissions"]
+        .as_array()
+        .expect("main capability permissions")
+        .iter()
+        .map(|value| value.as_str().expect("permission string").to_owned())
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn health_wire_shape_stays_frozen() {
+    let value = serde_json::to_value(metheus_daemon_instance::Health {
+        service: metheus_daemon_instance::SERVICE.into(),
+        instance_id: uuid::Uuid::nil(),
+        protocol_version: metheus_daemon_instance::PROTOCOL_VERSION,
+    })
+    .expect("serialize Health");
+    let mut keys: Vec<_> = value
+        .as_object()
+        .expect("Health object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["instanceId", "protocolVersion", "service"]);
+}
+
 fn invoke_bootstrap(state: connection_ipc::BootstrapState, label: &str) -> Result<Value, Value> {
     let app = mock_builder()
         .manage(ShellState::new(state, None))

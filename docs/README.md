@@ -17,9 +17,10 @@ These paths are starting points. Follow imports, contracts, and tests when a cha
 | Area | Starting points | Read together when relevant |
 | --- | --- | --- |
 | Bot identity, Conversations, events, attachments, and pairing | `apps/agent-daemon/src/api.rs`, `apps/agent-daemon/src/api/`, `apps/agent-daemon/src/store/` | Daemon [protocol tests](../apps/agent-daemon/tests/conversation.rs) and `apps/metheus/src/lib/agentDaemon.ts` |
+| Local daemon lifecycle, managed sessions, and graceful shutdown | `apps/agent-daemon/src/managed_session.rs`, `apps/agent-daemon/src/shutdown.rs`, `apps/metheus/src-tauri/src/agent_daemon.rs` | [ADR 0026](agents/adr/0026-local-daemon-lifecycle-modes.md) and `apps/agent-daemon/tests/instance.rs` |
 | Rig execution, work control, and memory | `apps/agent-daemon/src/agent/`, `apps/agent-daemon/src/user_memory.rs`, `apps/agent-daemon/src/recall.rs` | [Agent Daemon guide](../apps/agent-daemon/README.md) and Conversation scenarios in `apps/agent-daemon/tests/` |
 | MCP connections and tool execution | `apps/agent-daemon/src/mcp.rs`, `apps/agent-daemon/src/mcp/`, `apps/agent-daemon/src/api/mcp.rs`, `apps/agent-daemon/src/store/mcp.rs` | [MCP module layout](research/mcp-client-and-authorization.md#daemon-的-mcp-模块布局) and [support list](mcp-support.md) |
-| Desktop UI and native shell | `apps/metheus/src/`, `apps/metheus/src-tauri/` | [Frontend instructions](../apps/metheus/AGENTS.md) and the native and shell integration tests in the desktop project |
+| Desktop IPC proxy, onboarding, and UI state | `apps/metheus/src-tauri/src/connection_ipc.rs`, `apps/metheus/src-tauri/src/daemon_proxy/`, `apps/metheus/src/lib/generated/bindings.ts`, `apps/metheus/src/lib/appUiStore.ts`, `apps/metheus/src/lib/useAgentSettings.ts` | [ADR 0027](agents/adr/0027-proxy-daemon-traffic-through-tauri-ipc.md), [frontend instructions](../apps/metheus/AGENTS.md), and `apps/metheus/tests/native-bindings.test.ts` |
 | Runtime logging | `crates/logging/` | App and Agent Daemon log destinations in their respective `src/logging.rs` files |
 | Platform packaging and updates | `.github/workflows/app-release.yml`, `tools/release/` | Platform WebView release checks and release manifest tests |
 
