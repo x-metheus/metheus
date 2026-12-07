@@ -98,15 +98,6 @@ export const zhHantProblems = problemMessages({
   device_name_invalid: "請輸入不含控制字元的裝置名稱。",
   device_name_too_long: "請將裝置名稱縮短至 {max_bytes} 位元組以內。",
   bot_name_required: "請輸入 Bot 名稱。",
-  vault_load_failed: "無法從 Agent Daemon 載入已存憑證。",
-  vault_save_failed: "無法儲存憑證。請再試一次。",
-  vault_delete_failed: "無法刪除此已存憑證。",
-  credential_request_decision_unconfirmed: "無法確認你的回覆。請先查看對話，再試一次。",
-  credential_request_bindings_unavailable: "無法驗證主機繫結。請重新連線後再試一次。",
-  credential_request_link_unavailable: "無法開啟憑證請求中的連結。",
-  permission_load_failed: "無法載入 Bot 權限。",
-  permission_save_failed: "無法儲存 Bot 權限。",
-  bot_name_save_failed: "無法儲存 Bot。請再試一次。",
 });
 
 export const zhHantProblemControls = {
@@ -123,4 +114,15 @@ export const zhHantProblemControls = {
   customProvidersUnavailable: "請更新 Agent Daemon 以使用自訂供應商。",
   pairingProtocolMismatch: "這個 Agent Daemon 使用不同的通訊協定版本。請先更新 Metheus 或 Agent Daemon，再進行配對。",
   retryTurn: "無法確認是否已重試。請先查看對話，再試一次。",
+
+  // credentials and identity (#175)
+  readVaultCredentials: "無法從 Agent Daemon 載入已存憑證。",
+  saveVaultCredential: "無法確認儲存結果。請先查看憑證庫，再試一次。",
+  deleteVaultCredential: "無法確認這筆已存憑證已刪除。",
+  confirmCredentialDecision: "無法確認你的回覆。請先查看對話，再試一次。",
+  checkCredentialBindings: "無法驗證主機繫結。請重新連線後再試一次。",
+  openCredentialLink: "無法開啟憑證請求中的連結。",
+  readBotPermissions: "無法載入 Bot 權限。",
+  saveBotPermissions: "無法儲存 Bot 權限。",
+  saveBot: "無法確認儲存結果。請先查看 Bot 清單，再試一次。",
 } satisfies typeof enProblemControls;

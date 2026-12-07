@@ -97,15 +97,6 @@ export const enProblems = problemMessages({
   device_name_invalid: "Enter a device name without control characters.",
   device_name_too_long: "Shorten the device name to {max_bytes} bytes or fewer.",
   bot_name_required: "Enter a Bot name.",
-  vault_load_failed: "Could not load Vault Credentials from the Agent Daemon.",
-  vault_save_failed: "Could not save the Vault Credential. Try again.",
-  vault_delete_failed: "Could not delete the Vault Credential.",
-  credential_request_decision_unconfirmed: "Could not confirm your response. Check the Conversation before trying again.",
-  credential_request_bindings_unavailable: "Could not verify host bindings. Reconnect and try again.",
-  credential_request_link_unavailable: "Could not open the Credential Request link.",
-  permission_load_failed: "Could not load Bot Permissions.",
-  permission_save_failed: "Could not save Bot Permissions.",
-  bot_name_save_failed: "Could not save the Bot. Try again.",
 });
 
 export const enProblemControls = {
@@ -122,4 +113,15 @@ export const enProblemControls = {
   customProvidersUnavailable: "Update the Agent Daemon to use custom providers.",
   pairingProtocolMismatch: "This Agent Daemon uses a different protocol version. Update Metheus or the Agent Daemon before pairing.",
   retryTurn: "Could not confirm the retry. Check the Conversation before trying again.",
+
+  // credentials and identity (#175)
+  readVaultCredentials: "Could not load Vault Credentials from the Agent Daemon.",
+  saveVaultCredential: "Could not confirm the save. Check the Credential Vault before trying again.",
+  deleteVaultCredential: "Could not confirm deletion of the Vault Credential.",
+  confirmCredentialDecision: "Could not confirm your response. Check the Conversation before trying again.",
+  checkCredentialBindings: "Could not verify host bindings. Reconnect and try again.",
+  openCredentialLink: "Could not open the Credential Request link.",
+  readBotPermissions: "Could not load Bot Permissions.",
+  saveBotPermissions: "Could not save Bot Permissions.",
+  saveBot: "Could not confirm the save. Check the Bot list before trying again.",
 };

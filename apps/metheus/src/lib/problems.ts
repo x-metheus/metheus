@@ -78,18 +78,13 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   // credentials and identity (#175)
   vault_credential_not_found: "reload",
   vault_revision_conflict: "reload",
-  vault_load_failed: "retry",
-  vault_delete_failed: "retry",
   credential_request_selection_hosts_invalid: "openCredentialVault",
-  credential_request_bindings_unavailable: "retry",
-  permission_load_failed: "retry",
-  permission_save_failed: "retry",
 };
 
 export type ProblemFallback = Exclude<keyof typeof enProblemControls, NextAction | "details">;
-export type ProblemNotice = DisplayProblem | { fallback: ProblemFallback };
+export type ProblemNotice = DisplayProblem | { fallback: ProblemFallback; field?: string };
 
-export function problemField(problem: DisplayProblem | undefined, field: string, inputId: string, helpId?: string) {
+export function problemField(problem: ProblemNotice | undefined, field: string, inputId: string, helpId?: string) {
   const error = problem?.field === field ? problem : undefined;
   const id = `${inputId}-error`;
   return {

@@ -98,15 +98,6 @@ export const zhHansProblems = problemMessages({
   device_name_invalid: "请输入不含控制字符的设备名称。",
   device_name_too_long: "请将设备名称缩短至 {max_bytes} 字节以内。",
   bot_name_required: "请输入 Bot 名称。",
-  vault_load_failed: "无法从 Agent Daemon 加载已存凭据。",
-  vault_save_failed: "无法保存凭据，请重试。",
-  vault_delete_failed: "无法删除此已存凭据。",
-  credential_request_decision_unconfirmed: "无法确认你的回复。请先查看对话再重试。",
-  credential_request_bindings_unavailable: "无法验证主机绑定。请重新连接后重试。",
-  credential_request_link_unavailable: "无法打开凭据请求中的链接。",
-  permission_load_failed: "无法加载 Bot 权限。",
-  permission_save_failed: "无法保存 Bot 权限。",
-  bot_name_save_failed: "无法保存 Bot，请重试。",
 });
 
 export const zhHansProblemControls = {
@@ -123,4 +114,15 @@ export const zhHansProblemControls = {
   customProvidersUnavailable: "请更新 Agent Daemon 以使用自定义服务商。",
   pairingProtocolMismatch: "此 Agent Daemon 使用不同的协议版本。请更新 Metheus 或 Agent Daemon 后再配对。",
   retryTurn: "无法确认是否已重试。请先查看对话，再决定是否重试。",
+
+  // credentials and identity (#175)
+  readVaultCredentials: "无法从 Agent Daemon 加载已存凭据。",
+  saveVaultCredential: "无法确认保存结果。请先查看凭据库再重试。",
+  deleteVaultCredential: "无法确认已删除此已存凭据。",
+  confirmCredentialDecision: "无法确认你的回复。请先查看对话再重试。",
+  checkCredentialBindings: "无法验证主机绑定。请重新连接后重试。",
+  openCredentialLink: "无法打开凭据请求中的链接。",
+  readBotPermissions: "无法加载 Bot 权限。",
+  saveBotPermissions: "无法保存 Bot 权限。",
+  saveBot: "无法确认保存结果。请先查看 Bot 列表再重试。",
 } satisfies typeof enProblemControls;

@@ -98,15 +98,6 @@ export const jaProblems = problemMessages({
   device_name_invalid: "制御文字を含まないデバイス名を入力してください。",
   device_name_too_long: "デバイス名を {max_bytes} バイト以内に短くしてください。",
   bot_name_required: "Bot の名前を入力してください。",
-  vault_load_failed: "Agent Daemon から保存済み認証情報を読み込めませんでした。",
-  vault_save_failed: "認証情報を保存できませんでした。もう一度お試しください。",
-  vault_delete_failed: "保存済み認証情報を削除できませんでした。",
-  credential_request_decision_unconfirmed: "応答を確認できませんでした。再試行する前に会話を確認してください。",
-  credential_request_bindings_unavailable: "対象ホストを確認できませんでした。再接続してから、もう一度お試しください。",
-  credential_request_link_unavailable: "認証情報リクエストのリンクを開けませんでした。",
-  permission_load_failed: "Bot の権限を読み込めませんでした。",
-  permission_save_failed: "Bot の権限を保存できませんでした。",
-  bot_name_save_failed: "Bot を保存できませんでした。もう一度お試しください。",
 });
 
 export const jaProblemControls = {
@@ -123,4 +114,15 @@ export const jaProblemControls = {
   customProvidersUnavailable: "カスタムプロバイダーを使用するには、Agent Daemon を更新してください。",
   pairingProtocolMismatch: "この Agent Daemon は異なるプロトコルバージョンを使用しています。ペアリングする前に Metheus または Agent Daemon を更新してください。",
   retryTurn: "再試行できたか確認できませんでした。もう一度試す前に、会話を確認してください。",
+
+  // credentials and identity (#175)
+  readVaultCredentials: "Agent Daemon から保存済み認証情報を読み込めませんでした。",
+  saveVaultCredential: "保存できたか確認できませんでした。再試行する前に認証情報保管庫を確認してください。",
+  deleteVaultCredential: "保存済み認証情報が削除されたか確認できませんでした。",
+  confirmCredentialDecision: "応答を確認できませんでした。再試行する前に会話を確認してください。",
+  checkCredentialBindings: "対象ホストを確認できませんでした。再接続してから、もう一度お試しください。",
+  openCredentialLink: "認証情報リクエストのリンクを開けませんでした。",
+  readBotPermissions: "Bot の権限を読み込めませんでした。",
+  saveBotPermissions: "Bot の権限を保存できませんでした。",
+  saveBot: "保存できたか確認できませんでした。再試行する前に Bot の一覧を確認してください。",
 } satisfies typeof enProblemControls;

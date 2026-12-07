@@ -23,7 +23,6 @@ import { composeDeviceNotification } from "../lib/deviceNotifications.ts";
 import type { ProblemBody } from "../lib/generated/problems.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
-import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { desktopTimelineCache } from "../lib/indexedTimelineCache.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
 import { connectionState, disconnectService } from "../lib/pairing.ts";
@@ -459,7 +458,7 @@ function BotDialog({ action, close, submit }: { action: BotAction; close: () => 
   const originalAllowance = action.kind === "create" ? true : (action.bot.allowAutonomousTaskCreation ?? true);
   const [allowAutonomousTaskCreation, setAllowAutonomousTaskCreation] = useState(originalAllowance);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | DisplayProblem>();
+  const [error, setError] = useState<string | ProblemNotice>();
   const cancelRef = useRef<HTMLButtonElement>(null);
   const deleting = action.kind === "delete";
   const nameProblem = problemField(typeof error === "string" ? undefined : error, "name", "bot-name");
@@ -480,7 +479,7 @@ function BotDialog({ action, close, submit }: { action: BotAction; close: () => 
     catch (cause) {
       if (cause instanceof DaemonError && cause.problem) setError(cause.problem);
       else if (deleting) setError(cause instanceof Error ? cause.message : "The Agent Daemon request failed.");
-      else setError({ code: "bot_name_save_failed" });
+      else setError({ fallback: "saveBot" });
     }
     finally { setBusy(false); }
   }
