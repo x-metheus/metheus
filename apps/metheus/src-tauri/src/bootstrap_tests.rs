@@ -19,8 +19,9 @@ fn bootstrap_returns_only_public_connection_metadata() {
     .expect("valid saved connection");
     let local = connection_ipc::LocalDaemonInfo {
         base_url: "http://127.0.0.1:8765".into(),
-        autostart: true,
+        mode: Some(crate::agent_daemon::LocalLifecycleMode::Background),
         paired: false,
+        managed: false,
     };
     let state = connection_ipc::BootstrapState::initial(Some(&saved), local, None, None);
 
@@ -31,7 +32,7 @@ fn bootstrap_returns_only_public_connection_metadata() {
             "paired": true,
             "baseUrl": "https://daemon.example",
             "connectionGeneration": "0",
-            "localDaemon": {"baseUrl": "http://127.0.0.1:8765", "autostart": true, "paired": false},
+            "localDaemon": {"baseUrl": "http://127.0.0.1:8765", "mode": "background", "paired": false, "managed": false},
             "protocol": {"version": metheus_daemon_instance::PROTOCOL_VERSION, "header": "x-metheus-protocol-version"},
             "problem": null,
             "revokedOrigin": null,
@@ -47,8 +48,9 @@ fn bootstrap_rejects_other_webviews_with_a_coded_error() {
         None,
         connection_ipc::LocalDaemonInfo {
             base_url: "http://127.0.0.1:8765".into(),
-            autostart: true,
+            mode: Some(crate::agent_daemon::LocalLifecycleMode::Background),
             paired: false,
+            managed: false,
         },
         None,
         None,
@@ -81,8 +83,9 @@ fn bootstrap_keeps_the_coded_startup_problem() {
         None,
         connection_ipc::LocalDaemonInfo {
             base_url: "http://127.0.0.1:8765".into(),
-            autostart: true,
+            mode: Some(crate::agent_daemon::LocalLifecycleMode::Background),
             paired: false,
+            managed: false,
         },
         Some(problem),
         None,
@@ -97,8 +100,9 @@ fn the_connection_changed_event_uses_the_bootstrap_wire_shape() {
         None,
         connection_ipc::LocalDaemonInfo {
             base_url: "http://127.0.0.1:8765".into(),
-            autostart: true,
+            mode: Some(crate::agent_daemon::LocalLifecycleMode::Background),
             paired: false,
+            managed: false,
         },
         None,
         Some("https://daemon.example".into()),
@@ -248,6 +252,7 @@ async fn concurrent_pairing_commits_publish_only_the_persisted_generation() {
         ])
         .mount_events(&app);
     let shell = app.state::<ShellState>();
+    let registrar = TestLoginStartup::default();
     let (persisting, started) = oneshot::channel();
     let (finish, completing) = std::sync::mpsc::channel();
     let (winner, loser) = tokio::join!(
@@ -256,6 +261,7 @@ async fn concurrent_pairing_commits_publish_only_the_persisted_generation() {
             &shell,
             ConnectionGeneration::INITIAL,
             Ok(replacement.clone()),
+            &registrar,
             move |secret| {
                 assert_eq!(
                     decode_connection(&secret)
@@ -281,6 +287,7 @@ async fn concurrent_pairing_commits_publish_only_the_persisted_generation() {
                 &shell,
                 ConnectionGeneration::INITIAL,
                 Ok(replacement),
+                &registrar,
                 |_| panic!("stale generation reached the keychain"),
             );
             let mut attempt = std::pin::pin!(attempt);
@@ -313,11 +320,87 @@ async fn concurrent_pairing_commits_publish_only_the_persisted_generation() {
         .await;
 }
 
+#[derive(Default)]
+struct TestLoginStartup(std::cell::RefCell<Vec<crate::agent_daemon::LoginStartup>>);
+
+impl crate::agent_daemon::AutostartRegistrar for TestLoginStartup {
+    type Error = std::convert::Infallible;
+
+    fn update(&self, startup: crate::agent_daemon::LoginStartup) -> Result<(), Self::Error> {
+        self.0.borrow_mut().push(startup);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn switching_remote_disables_login_startup_while_leaving_the_local_daemon_running() {
+    use crate::agent_daemon::{LocalLifecycleMode, LoginStartup};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let local_address = listener.local_addr().unwrap();
+    let local = crate::Connection {
+        base_url: format!("http://{local_address}"),
+        token: "device-token".into(),
+        local_instance_id: Some(uuid::Uuid::new_v4()),
+        native_credential: None,
+    };
+    let remote =
+        decode_connection(r#"{"baseUrl":"https://daemon.example","token":"replacement"}"#).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let daemon = crate::LocalDaemon::for_desktop(
+        directory.path().into(),
+        None,
+        local.saved_local_instance(),
+    );
+    let registrar = TestLoginStartup::default();
+    daemon
+        .set_lifecycle_mode(LocalLifecycleMode::Background, &registrar)
+        .unwrap();
+    let mut context = mock_context(noop_assets());
+    context.config_mut().app.app_directories_override = Some(
+        tauri::utils::config::AppDirectoriesOverride::Root(directory.path().into()),
+    );
+    let state = ShellState::new(
+        connection_ipc::BootstrapState::initial(Some(&local), fixture_local(), None, None),
+        None,
+    );
+    let app = mock_builder()
+        .manage(crate::CurrentProxy::new(crate::Proxy::new(
+            Some(local),
+            connection_ipc::ConnectionGeneration::INITIAL,
+        )))
+        .manage(daemon)
+        .manage(crate::desktop_tools::DesktopTools::default())
+        .build(context)
+        .unwrap();
+    tauri_specta::Builder::<MockRuntime>::new()
+        .events(tauri_specta::collect_events![
+            connection_ipc::ConnectionChanged
+        ])
+        .mount_events(&app);
+    let mut state = state.commit.lock().await;
+    let boot =
+        crate::publish_connection(app.handle(), &mut state, Some(remote), None, &registrar).await;
+    assert_eq!(boot.base_url.as_deref(), Some("https://daemon.example"));
+    assert_eq!(
+        *registrar.0.borrow(),
+        [LoginStartup::Enabled, LoginStartup::Disabled]
+    );
+    assert!(std::net::TcpStream::connect(local_address).is_ok());
+    crate::publish_connection(app.handle(), &mut state, None, None, &registrar).await;
+    assert_eq!(
+        *registrar.0.borrow(),
+        [LoginStartup::Enabled, LoginStartup::Disabled]
+    );
+    assert!(std::net::TcpStream::connect(local_address).is_ok());
+}
+
 fn fixture_local() -> connection_ipc::LocalDaemonInfo {
     connection_ipc::LocalDaemonInfo {
         base_url: "http://127.0.0.1:8765".into(),
-        autostart: false,
+        mode: Some(crate::agent_daemon::LocalLifecycleMode::Manual),
         paired: false,
+        managed: false,
     }
 }
 

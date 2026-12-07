@@ -37,6 +37,7 @@ export const zhHansProblems = problemMessages({
   shell_local_daemon_port_required: "请为本地 Agent Daemon 配置固定的监听端口，然后重试。",
   shell_local_daemon_missing: "请安装 Agent Daemon，或输入正在运行的 Agent Daemon 的地址。",
   shell_local_daemon_start_failed: "无法启动本地 Agent Daemon。请检查配置后重试。",
+  shell_local_daemon_shutdown_failed: "无法停止本地 Agent Daemon。",
   shell_local_autostart_failed: "无法保存或读取本地 Agent Daemon 的启动设置。请确认 Metheus 有权访问其设置。",
   shell_local_login_autostart_failed: "无法更改本地 Agent Daemon 是否在你登录时启动。请重试。",
   shell_daemon_unreachable: "无法连接 Agent Daemon。请检查地址和网络连接。",

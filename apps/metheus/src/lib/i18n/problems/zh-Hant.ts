@@ -37,6 +37,7 @@ export const zhHantProblems = problemMessages({
   shell_local_daemon_port_required: "請為本機 Agent Daemon 設定固定的監聽連接埠，再試一次。",
   shell_local_daemon_missing: "請安裝 Agent Daemon，或輸入已在執行的 Agent Daemon 位址。",
   shell_local_daemon_start_failed: "無法啟動本機 Agent Daemon。請檢查設定後再試一次。",
+  shell_local_daemon_shutdown_failed: "無法停止本機 Agent Daemon。",
   shell_local_autostart_failed: "無法儲存或讀取本機 Agent Daemon 的啟動設定。請確認 Metheus 可以存取設定。",
   shell_local_login_autostart_failed: "無法變更本機 Agent Daemon 是否在你登入時啟動。請再試一次。",
   shell_daemon_unreachable: "無法連線至 Agent Daemon。請檢查位址與網路連線。",

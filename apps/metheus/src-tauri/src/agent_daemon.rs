@@ -13,7 +13,8 @@ use std::os::windows::process::CommandExt;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use metheus_daemon_instance::{
-    Config, DaemonHome, DaemonHomeError, Health, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, SERVICE,
+    Config, DaemonHome, DaemonHomeError, Health, MANAGED_SESSION_PATH_ENV,
+    MANAGED_SHUTDOWN_TOKEN_ENV, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, SERVICE,
 };
 use metheus_protocol::ShellProblem::*;
 use metheus_protocol::{ProblemBody, ProblemKind};
@@ -24,17 +25,20 @@ use tauri::Manager;
 #[cfg(desktop)]
 use tauri_plugin_autostart::ManagerExt as _;
 use uuid::Uuid;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::shell_error::ShellError;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const READINESS_TIMEOUT: Duration = Duration::from_secs(10);
+// The daemon has five seconds to drain after accepting the shutdown request.
+const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_RESPONSE_BYTES: usize = 16 * 1024;
 pub(super) const PROFILE_DIRECTORY: &str = "agent-daemon";
 pub(super) const DAEMON_ONLY_ARG: &str = "--start-daemon-only";
 const NO_AUTOSTART: &str = "disable-autostart";
 const LIFECYCLE_MODE_FILE: &str = "lifecycle-mode.json";
+const MANAGED_SESSION_FILE: &str = "managed-session.json";
 const DAEMON_BINARY: &str = if cfg!(windows) {
     "metheus-agent-daemon.exe"
 } else {
@@ -117,6 +121,12 @@ fn login_autostart_failed(detail: impl std::fmt::Display) -> ShellError {
     .detail(detail)
 }
 
+pub(super) fn disable_login_startup(registrar: &impl AutostartRegistrar) -> Result<(), ShellError> {
+    registrar
+        .update(LoginStartup::Disabled)
+        .map_err(login_autostart_failed)
+}
+
 fn unverified() -> ShellError {
     ShellError::new(
         ShellLocalDaemonUnverified,
@@ -128,6 +138,14 @@ fn launch_failed(detail: impl std::fmt::Display) -> ShellError {
     ShellError::new(
         ShellLocalDaemonStartFailed,
         "Could not start the local Agent Daemon",
+    )
+    .detail(detail)
+}
+
+fn shutdown_failed(detail: impl std::fmt::Display) -> ShellError {
+    ShellError::new(
+        ShellLocalDaemonShutdownFailed,
+        "Could not shut down the local Agent Daemon",
     )
     .detail(detail)
 }
@@ -162,6 +180,20 @@ pub(super) struct LocalDaemon {
 struct LocalChild {
     process: Child,
     readiness: Option<File>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ManagedSession {
+    instance_id: Uuid,
+    boot_id: Uuid,
+    token: String,
+}
+
+impl Drop for ManagedSession {
+    fn drop(&mut self) {
+        self.token.zeroize();
+    }
 }
 
 impl LocalDaemon {
@@ -230,8 +262,56 @@ impl LocalDaemon {
         local_origin(address(&Config::default()))
     }
 
-    pub(super) fn autostart(&self) -> Result<bool, ShellError> {
-        Ok(self.effective_lifecycle_mode()?.starts_with_app())
+    fn read_managed_session(&self) -> Option<ManagedSession> {
+        let path = self.profile_directory.join(MANAGED_SESSION_FILE);
+        if !fs::symlink_metadata(&path).ok()?.is_file() {
+            return None;
+        }
+        let reader = File::open(path).ok()?.take(1024);
+        serde_json::from_reader(BufReader::new(reader)).ok()
+    }
+
+    fn managed_session(&self, health: &Health) -> Option<ManagedSession> {
+        let boot_id = health.managed_boot_id?;
+        let session = self.read_managed_session()?;
+        let mut decoded = Zeroizing::new([0; 32]);
+        (session.instance_id == health.instance_id
+            && session.boot_id == boot_id
+            && matches!(
+                URL_SAFE_NO_PAD.decode_slice(&session.token, decoded.as_mut()),
+                Ok(32)
+            ))
+        .then_some(session)
+    }
+
+    pub(super) async fn info(&self) -> super::connection_ipc::LocalDaemonInfo {
+        let paired = self
+            .saved_instance
+            .lock()
+            .expect("saved daemon identity lock poisoned")
+            .is_some();
+        let mode = match self.effective_lifecycle_mode() {
+            Ok(EffectiveLifecycleMode::Configured(mode)) => Some(mode),
+            Ok(EffectiveLifecycleMode::Legacy) => None,
+            Err(error) => {
+                tracing::warn!(
+                    ?error,
+                    "Could not load the local Agent Daemon lifecycle mode"
+                );
+                None
+            }
+        };
+        let managed = paired
+            && self.profile_directory.join(MANAGED_SESSION_FILE).is_file()
+            && self.attached_instance().await.is_ok_and(|active| {
+                active.is_some_and(|(_, _, health)| self.managed_session(&health).is_some())
+            });
+        super::connection_ipc::LocalDaemonInfo {
+            base_url: self.origin(),
+            mode,
+            paired,
+            managed,
+        }
     }
 
     pub(super) fn effective_lifecycle_mode(&self) -> Result<EffectiveLifecycleMode, ShellError> {
@@ -293,20 +373,6 @@ impl LocalDaemon {
             LocalLifecycleMode::AppBound | LocalLifecycleMode::Manual => LoginStartup::Disabled,
         };
         registrar.update(startup).map_err(login_autostart_failed)
-    }
-
-    fn set_app_launch(
-        &self,
-        enabled: bool,
-        registrar: &impl AutostartRegistrar,
-    ) -> Result<(), ShellError> {
-        // The existing switch only asks whether the daemon starts when Metheus opens.
-        let mode = if enabled {
-            LocalLifecycleMode::AppBound
-        } else {
-            LocalLifecycleMode::Manual
-        };
-        self.set_lifecycle_mode(mode, registrar)
     }
 
     fn start_if_needed(
@@ -377,8 +443,20 @@ impl LocalDaemon {
         binary: PathBuf,
         capture_readiness: bool,
     ) -> Result<LocalChild, ShellError> {
+        fs::create_dir_all(&self.profile_directory).map_err(launch_failed)?;
+        let mut bytes = Zeroizing::new([0; 32]);
+        SystemRandom::new()
+            .fill(bytes.as_mut())
+            .map_err(|_| launch_failed("System random source is unavailable"))?;
+        let token = Zeroizing::new(URL_SAFE_NO_PAD.encode(bytes.as_ref()));
         let mut command = Self::command(binary);
-        command.arg("--file-logs");
+        command
+            .arg("--file-logs")
+            .env(MANAGED_SHUTDOWN_TOKEN_ENV, token.as_str())
+            .env(
+                MANAGED_SESSION_PATH_ENV,
+                self.profile_directory.join(MANAGED_SESSION_FILE),
+            );
         // The daemon can finish startup after the desktop exits, so stdout must outlive a pipe reader.
         let readiness = if capture_readiness {
             let output = tempfile::NamedTempFile::new().map_err(launch_failed)?;
@@ -546,9 +624,83 @@ impl LocalDaemon {
         }
         Ok(Some(LocalReadiness {
             attached,
+            managed: self.managed_session(&health).is_some(),
             protocol_version: (health.protocol_version != PROTOCOL_VERSION)
                 .then_some(health.protocol_version),
         }))
+    }
+
+    pub(super) async fn shutdown_on_exit(
+        &self,
+        code: i32,
+        update: &super::UpdateExit,
+    ) -> Result<(), ShellError> {
+        if update.suppresses_shutdown(code)
+            || self.effective_lifecycle_mode()?
+                != EffectiveLifecycleMode::Configured(LocalLifecycleMode::AppBound)
+        {
+            return Ok(());
+        }
+        let Some((client, origin, health)) = self.attached_instance().await? else {
+            return Ok(());
+        };
+        let Some(session) = self.managed_session(&health) else {
+            return Ok(());
+        };
+        if update.suppresses_shutdown(code) {
+            return Ok(());
+        }
+        let mut token =
+            reqwest::header::HeaderValue::from_str(&session.token).map_err(shutdown_failed)?;
+        token.set_sensitive(true);
+        let status = client
+            .post(format!("{origin}/internal/shutdown"))
+            .header("X-Metheus-Shutdown-Token", token)
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await
+            .map_err(|error| shutdown_failed(error.without_url()))?
+            .status();
+        if status != reqwest::StatusCode::ACCEPTED {
+            return Err(shutdown_failed(status));
+        }
+
+        // The daemon removes the session file at the end of its shutdown sequence.
+        tokio::time::timeout(SHUTDOWN_DRAIN_TIMEOUT, async {
+            while self
+                .read_managed_session()
+                .is_some_and(|active| active.boot_id == session.boot_id)
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .map_err(shutdown_failed)
+    }
+
+    async fn attached_instance(&self) -> Result<Option<(Client, String, Health)>, ShellError> {
+        let saved = self
+            .saved_instance
+            .lock()
+            .expect("saved daemon identity lock poisoned")
+            .clone();
+        let Some((id, origin)) = saved else {
+            return Ok(None);
+        };
+        let address = configured_address(self.home()?)?;
+        if origin != local_origin(address) {
+            return Ok(None);
+        }
+        let client = local_client()?;
+        match self
+            .live_instance(address, &client, REQUEST_TIMEOUT)
+            .await?
+        {
+            HealthProbe::Ready(health) if health.instance_id == id => {
+                Ok(Some((client, origin, health)))
+            }
+            _ => Ok(None),
+        }
     }
 
     pub(super) async fn start_at_login(&self) -> Result<(), ShellError> {
@@ -1118,6 +1270,7 @@ enum HealthProbe {
 #[serde(rename_all = "camelCase")]
 pub(super) struct LocalReadiness {
     attached: bool,
+    managed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     protocol_version: Option<u32>,
 }
@@ -1134,10 +1287,11 @@ pub(super) async fn ensure_local_daemon(
 ) -> Result<Option<LocalReadiness>, ShellError> {
     super::daemon_proxy::require_main(&webview)?;
     let shell = webview.state::<super::ShellState>();
-    let _commit = shell.commit.lock().await;
+    let mut commit = shell.commit.lock().await;
     app.state::<super::CurrentProxy>()
         .get()
         .require_generation(connection_generation)?;
+    commit.bootstrap.local_daemon.managed = false;
     let intent = if initialize {
         LaunchIntent::Pair
     } else {
@@ -1191,41 +1345,40 @@ pub(super) async fn ensure_local_daemon(
     *recovering = readiness
         .protocol_version
         .is_some_and(|version| version < PROTOCOL_VERSION);
+    commit.bootstrap.local_daemon.managed = readiness.attached && readiness.managed;
     Ok(Some(readiness))
 }
 
 #[cfg(desktop)]
 #[tauri::command]
 #[specta::specta]
-pub(super) async fn set_daemon_autostart(
-    webview: tauri::Webview,
-    app: tauri::AppHandle,
-    state: tauri::State<'_, LocalDaemon>,
-    enabled: bool,
-    connection_generation: super::ConnectionGeneration,
-) -> Result<(), ShellError> {
-    super::daemon_proxy::require_main(&webview)?;
-    let shell = app.state::<super::ShellState>();
-    let _commit = shell.commit.lock().await;
-    app.state::<super::CurrentProxy>()
-        .get()
-        .require_generation(connection_generation)?;
-    state.set_app_launch(enabled, &*app.autolaunch())
-}
-
-#[cfg(desktop)]
-#[tauri::command]
-#[specta::specta]
-pub(super) async fn set_daemon_lifecycle_mode(
+pub(super) async fn set_local_daemon_mode(
     webview: tauri::Webview,
     app: tauri::AppHandle,
     state: tauri::State<'_, LocalDaemon>,
     mode: LocalLifecycleMode,
+    connection_generation: super::ConnectionGeneration,
 ) -> Result<(), ShellError> {
-    crate::daemon_proxy::require_main(&webview)?;
+    super::daemon_proxy::require_main(&webview)?;
     let shell = app.state::<super::ShellState>();
-    let _commit = shell.commit.lock().await;
-    state.set_lifecycle_mode(mode, &*app.autolaunch())
+    let mut commit = shell.commit.lock().await;
+    let proxy = app.state::<super::CurrentProxy>().get();
+    proxy.require_generation(connection_generation)?;
+    if proxy
+        .connection
+        .as_ref()
+        .is_some_and(|connection| connection.local_instance_id.is_none())
+    {
+        return Err(super::pairing_link_required());
+    }
+    let result = state.set_lifecycle_mode(mode, &*app.autolaunch());
+    // The mode file may have been saved even if updating login startup failed.
+    if let Ok(EffectiveLifecycleMode::Configured(effective)) =
+        read_lifecycle_mode(&state.profile_directory)
+    {
+        commit.bootstrap.local_daemon.mode = Some(effective);
+    }
+    result
 }
 
 #[tauri::command]

@@ -85,7 +85,10 @@ fn a_legacy_disabled_launch_is_persisted_as_manual() {
     let legacy_marker = profile.path().join("disable-autostart");
     fs::write(&legacy_marker, []).unwrap();
 
-    assert!(!daemon.autostart().unwrap());
+    assert_eq!(
+        daemon.effective_lifecycle_mode().unwrap(),
+        EffectiveLifecycleMode::Configured(LocalLifecycleMode::Manual)
+    );
     assert!(!legacy_marker.exists());
     assert_eq!(
         fs::read_to_string(profile.path().join("lifecycle-mode.json"))
@@ -93,9 +96,12 @@ fn a_legacy_disabled_launch_is_persisted_as_manual() {
             .trim(),
         "\"manual\""
     );
-    assert!(!launcher(profile.path(), &profile.path().join(".metheus"))
-        .autostart()
-        .unwrap());
+    assert_eq!(
+        launcher(profile.path(), &profile.path().join(".metheus"))
+            .effective_lifecycle_mode()
+            .unwrap(),
+        EffectiveLifecycleMode::Configured(LocalLifecycleMode::Manual)
+    );
 }
 
 #[derive(Default)]
@@ -143,19 +149,6 @@ fn retrying_a_login_update_preserves_the_selected_mode() {
         .set_lifecycle_mode(LocalLifecycleMode::Background, &registrar)
         .unwrap();
     assert_eq!(*registrar.updates.borrow(), [LoginStartup::Enabled; 2]);
-}
-
-#[test]
-fn the_legacy_app_launch_switch_never_enables_login_startup() {
-    let profile = tempfile::tempdir().unwrap();
-    let daemon = launcher(profile.path(), &profile.path().join(".metheus"));
-    let registrar = TestRegistrar::default();
-
-    daemon.set_app_launch(false, &registrar).unwrap();
-    assert!(!daemon.autostart().unwrap());
-    daemon.set_app_launch(true, &registrar).unwrap();
-    assert!(daemon.autostart().unwrap());
-    assert_eq!(*registrar.updates.borrow(), [LoginStartup::Disabled; 2]);
 }
 
 #[test]
@@ -284,6 +277,130 @@ async fn write_health(stream: &mut tokio::net::TcpStream, body: &str) {
         body.len()
     );
     stream.write_all(response.as_bytes()).await.unwrap();
+}
+
+#[tokio::test]
+async fn reconnect_only_marks_the_active_managed_boot_as_managed() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = profile.path().join("home");
+    fs::create_dir(&home).unwrap();
+    let id = Uuid::new_v4();
+    fs::write(home.join("instance-id"), id.to_string()).unwrap();
+    let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    configure(&home, address.port());
+    let daemon = LocalDaemon::new(
+        profile.path().into(),
+        None,
+        DaemonHome::at(&home),
+        Some((id, local_origin(address))),
+    );
+    let boot = Uuid::new_v4();
+    fs::write(
+        profile.path().join("managed-session.json"),
+        serde_json::json!({"instanceId": id, "bootId": boot, "token": URL_SAFE_NO_PAD.encode([7; 32])}).to_string(),
+    ).unwrap();
+    for (reported_boot, managed) in [
+        (Some(boot), true),
+        (None, false),
+        (Some(Uuid::new_v4()), false),
+    ] {
+        let (ready, ()) = tokio::join!(daemon.readiness(address, LaunchIntent::Reconnect), async {
+            let mut stream = accept_health_request(&listener).await;
+            let body = serde_json::json!({"service": SERVICE, "instanceId": id, "protocolVersion": PROTOCOL_VERSION, "managedBootId": reported_boot});
+            write_health(&mut stream, &body.to_string()).await;
+        });
+        let ready = serde_json::to_value(ready.unwrap().unwrap()).unwrap();
+        assert_eq!(ready["attached"], true);
+        assert_eq!(ready["managed"], managed);
+    }
+}
+
+#[tokio::test]
+async fn app_bound_exit_waits_for_the_adopted_daemon_to_finish_shutdown() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = profile.path().join("home");
+    fs::create_dir(&home).unwrap();
+    let id = Uuid::new_v4();
+    fs::write(home.join("instance-id"), id.to_string()).unwrap();
+    let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    configure(&home, address.port());
+    let daemon = LocalDaemon::new(
+        profile.path().into(),
+        None,
+        DaemonHome::at(&home),
+        Some((id, local_origin(address))),
+    );
+    let registrar = TestRegistrar::default();
+    daemon
+        .set_lifecycle_mode(LocalLifecycleMode::Background, &registrar)
+        .unwrap();
+    let boot = Uuid::new_v4();
+    let token = URL_SAFE_NO_PAD.encode([9; 32]);
+    let session = profile.path().join("managed-session.json");
+    fs::write(
+        &session,
+        serde_json::json!({"instanceId": id, "bootId": boot, "token": token}).to_string(),
+    )
+    .unwrap();
+    daemon
+        .set_lifecycle_mode(LocalLifecycleMode::AppBound, &registrar)
+        .unwrap();
+
+    // Both the desktop's restart code and a Windows updater exit skip the daemon entirely.
+    daemon
+        .shutdown_on_exit(crate::RESTART_EXIT_CODE, &crate::UpdateExit::default())
+        .await
+        .unwrap();
+    let updater_exit = crate::UpdateExit(std::sync::atomic::AtomicBool::new(true));
+    daemon.shutdown_on_exit(0, &updater_exit).await.unwrap();
+
+    // A standalone restart of the same Daemon Home may leave a stale session file.
+    let normal_exit = crate::UpdateExit::default();
+    let (standalone_exit, ()) = tokio::join!(
+        daemon.shutdown_on_exit(0, &normal_exit),
+        report_health(&listener, SERVICE, id)
+    );
+    standalone_exit.unwrap();
+    assert!(session.exists());
+
+    tokio::time::timeout(REQUEST_TIMEOUT * 2, async {
+        let (result, ()) = tokio::join!(async {
+            daemon.shutdown_on_exit(0, &crate::UpdateExit::default()).await?;
+            assert!(!session.exists(), "the desktop exited before the daemon finished draining");
+            Ok::<_, ShellError>(())
+        }, async {
+            let mut stream = accept_health_request(&listener).await;
+            let body = serde_json::json!({"service": SERVICE, "instanceId": id, "protocolVersion": PROTOCOL_VERSION, "managedBootId": boot});
+            write_health(&mut stream, &body.to_string()).await;
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert_eq!(line.trim_end(), "POST /internal/shutdown HTTP/1.1");
+            let mut presented = None;
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" { break; }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("X-Metheus-Shutdown-Token") {
+                        presented = Some(value.trim().to_owned());
+                    }
+                }
+            }
+            assert_eq!(presented.as_deref(), Some(token.as_str()));
+            reader.into_inner().write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            tokio::time::sleep(Duration::from_millis(75)).await;
+            fs::remove_file(&session).unwrap();
+        });
+        result.unwrap();
+    }).await.unwrap();
 }
 
 #[tokio::test]
@@ -758,6 +875,16 @@ fn native_launcher_recovers_from_stale_local_daemons() {
                 .lock()
                 .expect("only one daemon may hold the Daemon Home lock");
             let listener = AsyncTcpListener::bind(address).await.unwrap();
+            let session_path =
+                PathBuf::from(std::env::var_os("METHEUS_MANAGED_SESSION_PATH").unwrap());
+            assert!(session_path.starts_with(&profile));
+            let token = std::env::var("METHEUS_MANAGED_SHUTDOWN_TOKEN").unwrap();
+            assert_eq!(URL_SAFE_NO_PAD.decode(token).unwrap().len(), 32);
+            fs::write(
+                session_path.with_extension(fixture.to_string_lossy().as_ref()),
+                std::env::var("METHEUS_MANAGED_SHUTDOWN_TOKEN").unwrap(),
+            )
+            .unwrap();
             // Keep the launcher readiness stream free of libtest's output.
             let mut readiness = File::options().write(true).open("/dev/fd/3").unwrap();
             writeln!(
@@ -832,6 +959,11 @@ fn native_launcher_recovers_from_stale_local_daemons() {
         let ready = owner.0.readiness(address, intent).await.unwrap().unwrap();
         assert!(ready.attached);
         assert_eq!(ready.protocol_version, None);
+        let owner_profile = profile.join("owner");
+        let original = fs::read_to_string(owner_profile.join("managed-session.legacy")).unwrap();
+        let replacement =
+            fs::read_to_string(owner_profile.join("managed-session.bundled")).unwrap();
+        assert_ne!(original, replacement);
         drop(owner);
 
         let standalone = paired_launcher("previous-app");
@@ -857,6 +989,7 @@ fn native_launcher_recovers_from_stale_local_daemons() {
 
         at_login.0.start_at_login().await.unwrap();
         assert!(at_login.0.child.lock().unwrap().is_some());
+        assert!(profile.join("login/managed-session.bundled").is_file());
     });
 }
 

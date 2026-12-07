@@ -481,6 +481,7 @@ pub enum ShellProblem {
     ShellLocalDaemonPortRequired,
     ShellLocalDaemonMissing,
     ShellLocalDaemonStartFailed,
+    ShellLocalDaemonShutdownFailed,
     ShellLocalAutostartFailed,
     ShellLocalLoginAutostartFailed,
     ShellDaemonUnreachable,

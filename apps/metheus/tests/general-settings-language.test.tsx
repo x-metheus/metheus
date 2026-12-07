@@ -18,7 +18,7 @@ import type { AgentSettings, BotCardPart, BotPermissionSettings, ProviderConfigu
 import { AppearanceProvider } from "../src/lib/appearance.tsx";
 import { createConversationFeed, reconcileConversationSnapshot } from "../src/lib/conversationSession.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
-import type { LocalDaemonController } from "../src/lib/localDaemon.ts";
+import { useLocalDaemon, type LocalDaemonController } from "../src/lib/localDaemon.ts";
 import type { LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
 import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
 import { initializeConnection } from "../src/lib/pairing.ts";
@@ -26,8 +26,8 @@ import { installNativeFixture } from "./helpers/native-daemon.ts";
 
 const unexpectedDaemonCall = async () => { throw new Error("Unexpected Agent Daemon call"); };
 const local: LocalDaemonController = {
-  autostart: false, ready: false, attached: false, checking: false, pairing: false, error: undefined,
-  check: unexpectedDaemonCall, pairLocal: unexpectedDaemonCall, setAutostart: unexpectedDaemonCall,
+  mode: "manual", canSetMode: true, managed: false, autostart: false, ready: false, attached: false, checking: false, pairing: false, error: undefined,
+  check: unexpectedDaemonCall, pairLocal: unexpectedDaemonCall, setMode: unexpectedDaemonCall, setAutostart: unexpectedDaemonCall,
 };
 
 async function withDesktop(
@@ -80,12 +80,12 @@ test("General applies a chosen language immediately and remembers it on the next
   await withDesktop(async (browser, start) => {
     await start(["fr-FR", "zh-HK"]);
     expect(browser.document.documentElement.lang).toBe("zh-Hant");
-    expect(browser.document.body.textContent).toContain("開啟 Metheus 時啟動本機 Agent Daemon");
+    expect(browser.document.body.textContent).toContain("本機 Agent Daemon 執行模式");
 
     await chooseLanguage(browser, "日本語");
     expect(browser.document.documentElement.lang).toBe("ja");
     expect(browser.document.body.textContent).toContain("表示言語");
-    expect(browser.document.body.textContent).toContain("Metheus の起動時にローカルの Agent Daemon を起動する");
+    expect(browser.document.body.textContent).toContain("ローカルの Agent Daemon の実行モード");
 
     await start(["zh-SG"]);
     expect(browser.document.documentElement.lang).toBe("ja");
@@ -95,6 +95,55 @@ test("General applies a chosen language immediately and remembers it on the next
     expect(browser.document.documentElement.lang).toBe("zh-Hans");
     expect(browser.document.body.textContent).toContain("界面语言");
   });
+});
+
+test("General switches local lifecycle modes, explains unmanaged attachment and retries a partial save", async () => {
+  const daemon: LocalDaemonInfo = { baseUrl, paired: true, mode: "app-bound", managed: false };
+  const bootstrap = { localDaemon: { ...daemon } };
+  const writes: unknown[] = [];
+  const restore = installNativeFixture({
+    baseUrl, bootstrap,
+    handlers: {
+      ensure_local_daemon: () => ({ attached: true, managed: false }),
+      set_local_daemon_mode: args => {
+        writes.push(args);
+        bootstrap.localDaemon.mode = args.mode as LocalDaemonInfo["mode"];
+        if (writes.length === 1) throw { code: "shell_local_login_autostart_failed", message: "raw failure" };
+        return null;
+      },
+    },
+  });
+  function LocalGeneral() {
+    const local = useLocalDaemon(daemon, true, "0");
+    return <GeneralSettings local={local} />;
+  }
+  try {
+    await withDesktop(async (browser, start) => {
+      await start(["en"]);
+      const getButton = (text: string) => [...browser.document.querySelectorAll("button")]
+        .find(button => button.textContent?.includes(text))!;
+      expect(getButton("Run with app").getAttribute("aria-pressed")).toBe("true");
+      expect(browser.document.body.textContent).toContain("stops local Scheduled Tasks and interrupts active work");
+      expect(browser.document.body.textContent).toContain("will stay running when you exit Metheus");
+      expect(getButton("Background service").textContent).toContain("after you sign in");
+
+      await act(async () => getButton("Background service").click());
+      expect(getButton("Background service").getAttribute("aria-pressed")).toBe("true");
+      expect(browser.document.querySelector('[role="alert"]')?.textContent).toContain("Could not update whether the local Agent Daemon starts when you sign in.");
+      expect(browser.document.body.textContent).not.toContain("raw failure");
+      await act(async () => getButton("Try again").click());
+      await act(async () => getButton("Manual").click());
+      expect(getButton("Manual").getAttribute("aria-pressed")).toBe("true");
+      expect(browser.document.querySelector('[role="alert"]')).toBeNull();
+      expect(writes).toEqual([
+        { mode: "background", connectionGeneration: "0" },
+        { mode: "background", connectionGeneration: "0" },
+        { mode: "manual", connectionGeneration: "0" },
+      ]);
+    }, <LocalGeneral />);
+  } finally {
+    restore();
+  }
 });
 
 test("the open Conversation and composer follow a language change", async () => {
@@ -219,7 +268,7 @@ test("Conversation translates attachment, activity, and card controls while pres
 
 test("Conversation navigation follows the Display Language", async () => {
   const baseUrl = "https://daemon.example";
-  const daemon: LocalDaemonInfo = { baseUrl, paired: false, autostart: false };
+  const daemon: LocalDaemonInfo = { baseUrl, paired: false, mode: "manual", managed: false };
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   client.setQueryData(["daemon-protocol", baseUrl], true);
   client.setQueryData(["agent-bots", baseUrl], []);

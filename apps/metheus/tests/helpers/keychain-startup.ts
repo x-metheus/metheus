@@ -18,7 +18,7 @@ self.onmessage = async ({ data: error }) => {
   mockIPC(command => {
     if (command === "bootstrap") return {
       paired: false, baseUrl: null, connectionGeneration: "0", revokedOrigin: null,
-      localDaemon: { baseUrl: "http://127.0.0.1:8765", autostart: false, paired: false },
+      localDaemon: { baseUrl: "http://127.0.0.1:8765", mode: "manual", managed: false, paired: false },
       preferredLanguages: ["ja"], macos: false,
       protocol: { version: 6, header: "x-metheus-protocol-version" }, problem: error,
     } satisfies BootstrapState;
