@@ -104,6 +104,13 @@ test("native shell keeps the WebView fetch implementation", () => {
   expect(install().window.fetch).toBe(globalThis.fetch);
 });
 
+test("IPC failures before a command runs expose a shell code without raw invocation text", async () => {
+  const { shell } = install({}, undefined, { open_browser: "IPC argument was invalid" });
+  await expect(shell.browser.open("https://example.com/docs")).rejects.toEqual({
+    code: "shell_command_failed", message: "Native command failed: open_browser",
+  });
+});
+
 test("native attachment saves authenticated bytes and returns the Downloads collision path without opening a browser", async () => {
   const requests: { url: string; options: RequestInit | undefined }[] = [];
   const fetcher = (async (input: string | URL | Request, options?: RequestInit) => {

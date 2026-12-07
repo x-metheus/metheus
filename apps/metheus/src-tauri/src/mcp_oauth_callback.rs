@@ -13,16 +13,18 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{header, Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
-use metheus_protocol::ShellProblem::{ShellMcpCallbackFailed, ShellMcpCallbackLimit};
+use metheus_protocol::ShellProblem::{
+    ShellCommandFailed, ShellMcpCallbackFailed, ShellMcpCallbackLimit,
+};
 use serde::Serialize;
-
-use crate::shell_error::ShellError;
 use tauri::State;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::time::{self, Instant};
 use url::form_urlencoded;
 use uuid::Uuid;
+
+use crate::shell_error::ShellError;
 
 const CALLBACK_PATH: &str = "/mcp/oauth/callback";
 const CALLBACK_LIFETIME: Duration = Duration::from_secs(10 * 60);
@@ -35,6 +37,13 @@ const COMPLETION_PAGE: &str = "<!doctype html><html lang=\"en\"><meta charset=\"
     <p>The browser response was received. You can close this tab and check the result in Metheus.</p></html>";
 
 type CallbackResult = Result<String, ShellError>;
+
+fn registry_unavailable() -> ShellError {
+    ShellError::new(
+        ShellCommandFailed,
+        "The MCP authorization callback registry is unavailable",
+    )
+}
 
 struct PendingCallback {
     result: Option<oneshot::Receiver<CallbackResult>>,
@@ -92,7 +101,7 @@ pub(super) async fn prepare_mcp_oauth_callback(
         let mut pending = callbacks
             .pending
             .lock()
-            .expect("callback registry poisoned");
+            .map_err(|_| registry_unavailable())?;
         if pending.len() >= MAX_PENDING_CALLBACKS {
             return Err(ShellError::new(
                 ShellMcpCallbackLimit,
@@ -126,7 +135,9 @@ pub(super) async fn prepare_mcp_oauth_callback(
             _ = cancelled => {},
             _ = time::sleep_until(deadline) => {
                 if let Some(pending) = pending.upgrade() {
-                    pending.lock().expect("callback registry poisoned").remove(&id);
+                    if let Ok(mut pending) = pending.lock() {
+                        pending.remove(&id);
+                    }
                 }
             }
         }
@@ -147,7 +158,7 @@ pub(super) async fn receive_mcp_oauth_callback(
     let received = callbacks
         .pending
         .lock()
-        .expect("callback registry poisoned")
+        .map_err(|_| registry_unavailable())?
         .get_mut(&id)
         .and_then(|callback| callback.result.take())
         .ok_or_else(|| {
@@ -160,7 +171,7 @@ pub(super) async fn receive_mcp_oauth_callback(
     let attempt = callbacks
         .pending
         .lock()
-        .expect("callback registry poisoned")
+        .map_err(|_| registry_unavailable())?
         .remove(&id);
     match result {
         Ok(Ok(query)) if attempt.is_some() => Ok(query),
@@ -181,7 +192,7 @@ pub(super) fn cancel_mcp_oauth_callback(
     callbacks
         .pending
         .lock()
-        .expect("callback registry poisoned")
+        .map_err(|_| registry_unavailable())?
         .remove(&id);
     Ok(())
 }

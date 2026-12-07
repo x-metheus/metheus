@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { BotIcon, LinkIcon, MonitorIcon, RefreshCwIcon, ServerIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -21,6 +21,7 @@ export function AddService({ local, baseUrl, pairingError, pairingPending, shell
 }) {
   const [serviceUrl, setServiceUrl] = useState(baseUrl);
   const [code, setCode] = useState("");
+  const codeInput = useRef<HTMLInputElement>(null);
   const [saving, setSaving] = useState(false);
   const [launchError, setLaunchError] = useState<ShellNotice>();
   const [restartError, setRestartError] = useState<ShellNotice>();
@@ -28,6 +29,11 @@ export function AddService({ local, baseUrl, pairingError, pairingPending, shell
   const field = pairingError && typeof pairingError !== "string" && "field" in pairingError ? pairingError.field : undefined;
   const addressError = field === "baseUrl" ? pairingError : undefined;
   const codeError = field === "code" ? pairingError : undefined;
+
+  function pairAgain() {
+    codeInput.current?.focus();
+    codeInput.current?.select();
+  }
 
   function restart() {
     void getShell().updates.restart().catch(error => setRestartError(shellNotice(error)));
@@ -52,7 +58,7 @@ export function AddService({ local, baseUrl, pairingError, pairingPending, shell
         </div>
         <h1 className="text-3xl font-semibold tracking-tight">Connect to an Agent Daemon</h1>
       </header>
-      {pairingError && !addressError && !codeError && <ProblemDisplay problem={pairingError} actions={{ reload: restart }} />}
+      {pairingError && !addressError && !codeError && <ProblemDisplay problem={pairingError} actions={{ reload: restart, pairAgain }} />}
       {shellProblems}
       {restartError && <ProblemDisplay problem={restartError} actions={{ retry: restart }} />}
       <Card>
@@ -94,9 +100,9 @@ export function AddService({ local, baseUrl, pairingError, pairingPending, shell
               </Field>
               <Field data-disabled={pending} data-invalid={!!codeError}>
                 <FieldLabel htmlFor="pairing-code">Pairing code</FieldLabel>
-                <Input id="pairing-code" autoComplete="off" value={code} onChange={event => setCode(event.target.value)} required disabled={pending}
+                <Input ref={codeInput} id="pairing-code" autoComplete="off" value={code} onChange={event => setCode(event.target.value)} required disabled={pending}
                   aria-invalid={!!codeError} aria-describedby={codeError ? "pairing-code-error" : undefined} />
-                {codeError && <ProblemDisplay problem={codeError} variant="field" id="pairing-code-error" />}
+                {codeError && <ProblemDisplay problem={codeError} variant="field" id="pairing-code-error" actions={{ pairAgain }} />}
               </Field>
               <Button type="submit" variant="outline" className="self-start" disabled={pending}>
                 {pairingPending && !local.pairing ? <Spinner data-icon="inline-start" /> : <LinkIcon data-icon="inline-start" />} Pair daemon

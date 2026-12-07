@@ -70,7 +70,7 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
           <dt>Agent Daemon</dt><dd>Protocol {mismatch.daemonVersion}</dd>
         </dl>
         {status && <p role="status" className="text-muted-foreground">{status}</p>}
-        {problem && <ProblemDisplay problem={problem} />}
+        {problem && <ProblemDisplay problem={problem} actions={{ retry: () => void recover() }} busy={busy || checking} />}
         {pairingError && <ProblemDisplay problem={pairingError} />}
         {shellProblems}
       </CardContent>

@@ -137,7 +137,7 @@ function RemoteImagePreview({ url, name }: RemoteImage) {
           className={cn("max-h-full max-w-full object-contain", load !== "loaded" && "invisible")}
           onLoad={() => setLoad("loaded")} onError={() => setLoad("error")} />}
     </div>
-    {saveError && <ProblemDisplay problem={saveError} />}
+    {saveError && <ProblemDisplay problem={saveError} actions={{ retry: () => void save() }} busy={saving || load === "error"} />}
     <p role="status" className={cn("text-sm text-muted-foreground", !saved && "sr-only")}>{saved ? translate(locale, "conversation.attachment.imageSaved") : ""}</p>
     <DialogFooter>
       <Button disabled={saving || load === "error"} onClick={() => void save()}>
@@ -185,7 +185,7 @@ function AttachmentPreviewDetails({ botId, attachment, connected, gallery }: {
         preview.kind === "image" ? <img src={preview.value} alt={attachment.name} className={cn("max-w-full object-contain", gallery ? "max-h-full" : "max-h-[45dvh]")} /> :
         <Alert variant={preview.kind === "error" ? "destructive" : "default"}><CircleAlertIcon /><AlertDescription>{preview.value}</AlertDescription></Alert>}
     </div>
-    {saveError && <ProblemDisplay problem={saveError} />}
+    {saveError && <ProblemDisplay problem={saveError} actions={{ retry: () => void save() }} busy={saving || !canSave} />}
     <DialogFooter showCloseButton={!gallery} closeLabel={translate(locale, "conversation.close")}>
       {gallery?.reuse && attachment.available &&
         <DialogClose disabled={gallery.reuseDisabled} render={<Button variant="outline" />} onClick={gallery.reuse}>

@@ -309,7 +309,8 @@ fn open_browser(app: tauri::AppHandle, value: String) -> Result<(), ShellError> 
         .map_err(|error| {
             let secrets = url
                 .query_pairs()
-                .map(|(_, value)| Zeroizing::new(value.into_owned()));
+                .map(|(_, value)| Zeroizing::new(value.into_owned()))
+                .chain(url.fragment().map(|fragment| Zeroizing::new(fragment.to_owned())));
             let scrubber = Scrubber::for_lines(secrets, [value, url.to_string()]);
             ShellError::new(ShellBrowserOpenFailed, "Could not open the system browser")
                 .redacted_detail(error, &scrubber)

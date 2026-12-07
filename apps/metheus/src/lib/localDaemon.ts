@@ -43,7 +43,8 @@ export function useLocalDaemon(
     } catch (cause) {
       setReady(false);
       setAttached(false);
-      if (!nativeProtocolMismatch(cause, daemon.baseUrl)) setError(shellNotice(cause, { code: "shell_local_daemon_start_failed" }));
+      setError(nativeProtocolMismatch(cause, daemon.baseUrl)
+        ? undefined : shellNotice(cause, { code: "shell_local_daemon_start_failed" }));
     } finally {
       setChecking(false);
     }
