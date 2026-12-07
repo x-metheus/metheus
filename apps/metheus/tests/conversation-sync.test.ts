@@ -875,6 +875,18 @@ test("a message send retries the same requestId and restores the draft after rej
   }
 });
 
+test("Conversation Sync stops the original subscription when its connection changes", async () => {
+  const controller = new AbortController();
+  const problems: unknown[] = [];
+  let attempts = 0;
+  await syncConversations(async () => {
+    if (++attempts === 1) throw new DaemonError(undefined, { code: "desktop_connection_changed" });
+    controller.abort();
+  }, controller.signal, { onProblem: problem => problems.push(problem), reconnectDelayMs: 0 });
+  expect(attempts).toBe(1);
+  expect(problems).toEqual([]);
+});
+
 test("Conversation Sync reports a terminal storage problem from the live stream", async () => {
   const originalShell = globalThis.__METHEUS_SHELL__;
   const baseUrl = "https://storage-problem.example";

@@ -1,9 +1,10 @@
 import * as tauriCore from "@tauri-apps/api/core";
 import { mock } from "bun:test";
-import type { BootstrapState, CancellationHandle, ConnectionScope, JsonRequest, JsonResponse } from "../../src/lib/generated/bindings.ts";
+import type { BootstrapState, CancellationHandle, ConnectionScope, JsonRequest, JsonResponse, StreamFrame, StreamRequest } from "../../src/lib/generated/bindings.ts";
 import { decodeProblem } from "../../src/lib/problems.ts";
 
 const cancellations = new Map<string, AbortController>();
+const pendingFrames = new Map<string, { sequence: number; received: () => void }>();
 const invalidResponse = { code: "shell_daemon_response_invalid", message: "Invalid daemon response" } as const;
 const unreachable = { code: "shell_daemon_unreachable", message: "Could not reach the daemon" } as const;
 
@@ -11,6 +12,8 @@ type Invocation =
   | ["bootstrap"]
   | ["register_daemon_request", { handle: CancellationHandle }]
   | ["cancel_daemon_request", { handle: CancellationHandle }]
+  | ["acknowledge_daemon_stream", { handle: CancellationHandle; sequence: number }]
+  | ["stream_daemon_events", { handle: CancellationHandle; request: StreamRequest; frames: FixtureChannel<StreamFrame> }]
   | ["probe_daemon_protocol", { scope: ConnectionScope; cancellationId: string | null }]
   | ["daemon_json_request", { scope: ConnectionScope; cancellationId: string | null; request: JsonRequest }];
 
@@ -37,16 +40,27 @@ async function invokeFixture(...invocation: Invocation) {
     cancellations.delete(args.handle.cancellationId);
     return null;
   }
+  if (command === "acknowledge_daemon_stream") {
+    const pending = pendingFrames.get(args.handle.cancellationId);
+    if (pending?.sequence === args.sequence) pending.received();
+    return null;
+  }
   if (!shell) throw new Error(`Missing desktop fixture for ${command}`);
-  const { scope, cancellationId } = args;
+  const stream = command === "stream_daemon_events" ? args : undefined;
+  const scope = "scope" in args ? args.scope : args.handle;
+  const cancellationId = "cancellationId" in args ? args.cancellationId : args.handle.cancellationId;
   const signal = cancellationId ? cancellations.get(cancellationId)?.signal : undefined;
   const { expectedOrigin, connectionGeneration } = scope;
   const request = command === "daemon_json_request" ? args.request : undefined;
   const headers = new Headers(request?.headers);
-  if (request) {
+  if (stream) {
+    headers.set("accept", "text/event-stream");
+    if (stream.request.lastEventId !== null) headers.set("last-event-id", stream.request.lastEventId);
+  }
+  if (request || stream) {
     headers.set("authorization", `Bearer ${shell.service.deviceToken?.()}`);
     if (shell.protocol) headers.set(shell.protocol.header, String(shell.protocol.version));
-    if (request.body) headers.set("content-type", "application/json");
+    if (request?.body) headers.set("content-type", "application/json");
   }
   const options: RequestInit = { headers, redirect: "error", cache: "no-store" };
   if (signal) options.signal = signal;
@@ -55,18 +69,23 @@ async function invokeFixture(...invocation: Invocation) {
     if (request.body !== null) options.body = request.body;
   }
   try {
-    const response = await globalThis.fetch(`${expectedOrigin}${request?.path ?? "/health"}`, options).catch(async () => {
+    const response = await globalThis.fetch(`${expectedOrigin}${request?.path ?? stream?.request.path ?? "/health"}`, options).catch(async () => {
       if (await shell.service.certificateUntrusted?.(expectedOrigin)) {
         throw { code: "shell_daemon_certificate_untrusted", message: "Certificate is untrusted" };
       }
       throw unreachable;
     });
     const { status } = response;
+    if (stream && response.ok) {
+      if (!signal) throw new Error("Missing cancellation for stream fixture");
+      await deliverFixtureEvents(response, stream.handle, stream.frames, signal);
+      return { connectionGeneration, status, outcome: { kind: "empty" } } satisfies JsonResponse;
+    }
     if (response.ok && (status === 204 || (request?.method === "POST" && request.path.endsWith("/messages")))) {
       void response.body?.cancel();
       return { connectionGeneration, status, outcome: { kind: "empty" } } satisfies JsonResponse;
     }
-    if (request && status === 401) {
+    if ((request || stream) && status === 401) {
       return { connectionGeneration, status, outcome: {
         kind: "problem", problem: { code: "device_pairing_required", message: "Pair this device again" },
       } } satisfies JsonResponse;
@@ -75,7 +94,7 @@ async function invokeFixture(...invocation: Invocation) {
     let body: unknown;
     try { body = JSON.parse(text); } catch { /* invalid fixture response */ }
     const record = typeof body === "object" && body !== null ? body as Record<string, unknown> : {};
-    if (!request) {
+    if (!request && !stream) {
       if (!response.ok || body === undefined) throw invalidResponse;
       if (record.service !== "metheus-agent-daemon") throw { ...invalidResponse, field: "baseUrl" };
       const protocolVersion = record.protocolVersion ?? 0;
@@ -96,4 +115,53 @@ async function invokeFixture(...invocation: Invocation) {
   }
 }
 
-mock.module("@tauri-apps/api/core", () => ({ ...tauriCore, invoke: invokeFixture }));
+async function deliverFixtureEvents(response: Response, handle: CancellationHandle, frames: FixtureChannel<StreamFrame>, signal: AbortSignal) {
+  if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) throw invalidResponse;
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const { cancellationId, connectionGeneration } = handle;
+  const stop = () => {
+    pendingFrames.get(cancellationId)?.received();
+    void reader.cancel().catch(() => {});
+  };
+  signal.addEventListener("abort", stop, { once: true });
+  let sequence = 0;
+  const deliver = async (payload: StreamFrame["payload"]) => {
+    signal.throwIfAborted();
+    const { promise, resolve } = Promise.withResolvers<void>();
+    pendingFrames.set(cancellationId, { sequence, received: resolve });
+    frames.onmessage({ connectionGeneration, sequence, payload });
+    await promise;
+    pendingFrames.delete(cancellationId);
+    signal.throwIfAborted();
+    sequence++;
+  };
+  try {
+    await deliver({ kind: "connected" });
+    let pending = "";
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) return;
+      pending += decoder.decode(chunk.value, { stream: true });
+      for (let end = pending.indexOf("\n\n"); end >= 0; end = pending.indexOf("\n\n")) {
+        const fields = pending.slice(0, end).split("\n");
+        pending = pending.slice(end + 2);
+        const event = fields.find(line => line.startsWith("event: "))?.slice(7);
+        if (!event) continue;
+        const id = fields.find(line => line.startsWith("id: "))?.slice(4) ?? null;
+        const data = fields.filter(line => line.startsWith("data: ")).map(line => line.slice(6)).join("\n");
+        await deliver({ kind: "event", id, event, data });
+      }
+    }
+  } finally {
+    signal.removeEventListener("abort", stop);
+    pendingFrames.delete(cancellationId);
+    void reader.cancel().catch(() => {});
+  }
+}
+
+class FixtureChannel<T> {
+  onmessage: (message: T) => void = () => {};
+}
+
+mock.module("@tauri-apps/api/core", () => ({ ...tauriCore, Channel: FixtureChannel, invoke: invokeFixture }));

@@ -1,10 +1,10 @@
-import { commands, type CancellationId, type ConnectionScope, type ShellError } from "./generated/bindings.ts";
-import { shellNotice } from "./problems.ts";
+import { commands, type CancellationHandle, type CancellationId, type ConnectionScope, type ShellError } from "./generated/bindings.ts";
+import { problemFromError, shellNotice } from "./problems.ts";
 import { DaemonError } from "./serviceFetch.ts";
 
 type NativeResult<T> = { status: "ok"; data: T } | { status: "error"; error: ShellError };
 
-async function resultOf<T>(call: Promise<NativeResult<T>>): Promise<T> {
+export async function resultOf<T>(call: Promise<NativeResult<T>>): Promise<T> {
   const result = await call.catch((cause: unknown) => {
     throw new DaemonError(undefined, shellNotice(cause), { cause });
   });
@@ -13,7 +13,10 @@ async function resultOf<T>(call: Promise<NativeResult<T>>): Promise<T> {
 }
 
 export function daemonBootstrap() {
-  return resultOf(commands.bootstrap());
+  return resultOf(commands.bootstrap()).catch((cause: unknown) => {
+    if (problemFromError(cause).code === "shell_connection_changed") throw connectionChanged();
+    throw cause;
+  });
 }
 
 export function connectionChanged(): DaemonError {
@@ -26,6 +29,14 @@ export async function withDaemonCancellation<T>(
   run: (cancellationId: CancellationId | null) => Promise<NativeResult<T>>,
 ): Promise<T> {
   if (!signal) return resultOf(run(null));
+  return withDaemonRequest(scope, signal, handle => run(handle.cancellationId));
+}
+
+export async function withDaemonRequest<T>(
+  scope: ConnectionScope,
+  signal: AbortSignal,
+  run: (handle: CancellationHandle) => Promise<NativeResult<T>>,
+): Promise<T> {
   signal.throwIfAborted();
   const handle = { ...scope, cancellationId: crypto.randomUUID() };
   await resultOf(commands.registerDaemonRequest(handle));
@@ -38,7 +49,7 @@ export async function withDaemonCancellation<T>(
   }
   signal.addEventListener("abort", cancel, { once: true });
   try {
-    const result = await resultOf(run(handle.cancellationId));
+    const result = await resultOf(run(handle));
     signal.throwIfAborted();
     return result;
   } catch (cause) {

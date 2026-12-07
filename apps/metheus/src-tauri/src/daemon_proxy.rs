@@ -1,4 +1,4 @@
-//! Restricted native transport for desktop Agent Daemon JSON and health requests.
+//! Restricted native transport for desktop Agent Daemon requests.
 
 use std::collections::{hash_map::Entry, BTreeMap, HashMap};
 use std::sync::{Mutex, MutexGuard};
@@ -7,12 +7,12 @@ use std::{future::Future, time::Duration};
 use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use metheus_protocol::{Problem, ProblemBody, ProblemKind, ShellProblem};
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
-use reqwest::{Client, Method, Response, StatusCode};
+use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use specta::Type;
 use tauri::{Manager, Runtime, State, Webview};
-use tokio::sync::OnceCell;
+use tokio::sync::{oneshot, OnceCell};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent_daemon::{daemon_request_error, https_client, probe_remote_protocol, LocalDaemon};
@@ -20,6 +20,8 @@ use crate::connection_ipc::{
     CancellationHandle, CancellationId, ConnectionGeneration, ConnectionScope,
 };
 use crate::{shell_error::ShellError, Connection};
+
+pub(super) mod sse;
 
 pub(super) struct Proxy {
     connection: Option<Connection>,
@@ -33,6 +35,7 @@ pub(super) struct Proxy {
 struct CancellableRequest {
     token: CancellationToken,
     started: bool,
+    pending_frame: Option<(u32, oneshot::Sender<()>)>,
 }
 
 struct ActiveCancellation<'a> {
@@ -63,6 +66,8 @@ impl Proxy {
 
     /// Stop in-flight requests when the legacy pairing flow commits a change and restarts.
     pub(super) fn retire(&self) {
+        // Serialize retirement with the final scope check and Channel send.
+        let _requests = self.requests.lock();
         self.retired.cancel();
     }
 
@@ -101,6 +106,7 @@ impl Proxy {
                 entry.insert(CancellableRequest {
                     token: self.retired.child_token(),
                     started: false,
+                    pending_frame: None,
                 });
                 Ok(())
             }
@@ -377,6 +383,17 @@ async fn json_outcome(
     message_submission: bool,
 ) -> Result<JsonOutcome, ShellError> {
     let status = response.status();
+    if let Some(outcome) = immediate_outcome(status, message_submission)? {
+        return Ok(outcome);
+    }
+    let bytes = response.bytes().await.map_err(daemon_request_error)?;
+    Ok(decode_json_outcome(status, &bytes))
+}
+
+fn immediate_outcome(
+    status: StatusCode,
+    message_submission: bool,
+) -> Result<Option<JsonOutcome>, ShellError> {
     if status.is_redirection() {
         return Err(ShellError::new(
             ShellProblem::ShellDaemonResponseInvalid,
@@ -385,23 +402,26 @@ async fn json_outcome(
     }
     if status.is_success() && (message_submission || status == StatusCode::NO_CONTENT) {
         // The per-Bot event feed carries replies. Drop the submission's SSE body at the headers.
-        return Ok(JsonOutcome::Empty);
+        return Ok(Some(JsonOutcome::Empty));
     }
     if status == StatusCode::UNAUTHORIZED {
-        return Ok(JsonOutcome::Problem {
+        return Ok(Some(JsonOutcome::Problem {
             problem: ProblemBody::new(
                 Problem::DevicePairingRequired,
                 "This device must pair with the Agent Daemon again".into(),
             ),
-        });
+        }));
     }
-    let bytes = response.bytes().await.map_err(daemon_request_error)?;
+    Ok(None)
+}
+
+fn decode_json_outcome(status: StatusCode, bytes: &[u8]) -> JsonOutcome {
     if status.is_success() {
         if bytes.is_empty() {
-            return Ok(JsonOutcome::Empty);
+            return JsonOutcome::Empty;
         }
-        if let Ok(body) = serde_json::from_slice(&bytes) {
-            return Ok(JsonOutcome::Json { body });
+        if let Ok(body) = serde_json::from_slice(bytes) {
+            return JsonOutcome::Json { body };
         }
     } else {
         if status == StatusCode::CONFLICT {
@@ -411,26 +431,26 @@ async fn json_outcome(
                 code: String,
                 protocol_version: u32,
             }
-            if let Ok(mismatch) = serde_json::from_slice::<Mismatch>(&bytes) {
+            if let Ok(mismatch) = serde_json::from_slice::<Mismatch>(bytes) {
                 if mismatch.code == "protocol_version_mismatch" {
-                    return Ok(JsonOutcome::ProtocolMismatch {
+                    return JsonOutcome::ProtocolMismatch {
                         protocol_version: mismatch.protocol_version,
-                    });
+                    };
                 }
             }
         }
-        if let Ok(problem) = serde_json::from_slice::<ProblemBody>(&bytes) {
+        if let Ok(problem) = serde_json::from_slice::<ProblemBody>(bytes) {
             if matches!(problem.problem, ProblemKind::Daemon(_)) {
-                return Ok(JsonOutcome::Problem { problem });
+                return JsonOutcome::Problem { problem };
             }
         }
     }
-    Ok(JsonOutcome::Problem {
+    JsonOutcome::Problem {
         problem: ProblemBody::shell(
             ShellProblem::ShellDaemonResponseInvalid,
             "The Agent Daemon sent an invalid JSON response".into(),
         ),
-    })
+    }
 }
 
 /// Send a permitted JSON request to the currently paired Agent Daemon.
@@ -460,20 +480,9 @@ async fn send_json_request<R: Runtime>(
     request: JsonRequest,
 ) -> Result<JsonResponse, ShellError> {
     let method = request.validate()?;
-    let client = match connection.local_instance_id {
-        Some(id) => {
-            webview
-                .state::<LocalDaemon>()
-                .verified_client(id, &connection.base_url)
-                .await?
-        }
-        None => proxy.https().await?.clone(),
-    };
     let message_submission = method == Method::POST && request.path.ends_with("/messages");
-    let mut outgoing = client
-        .request(method, format!("{}{}", connection.base_url, request.path))
-        .bearer_auth(&connection.token)
-        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION.to_string())
+    let mut outgoing = paired_request(webview, proxy, connection, method, &request.path)
+        .await?
         .header(ACCEPT, "application/json");
     if let Some(body) = request.body {
         outgoing = outgoing.header(CONTENT_TYPE, "application/json").body(body);
@@ -486,6 +495,28 @@ async fn send_json_request<R: Runtime>(
         status,
         outcome,
     })
+}
+
+async fn paired_request<R: Runtime>(
+    webview: &Webview<R>,
+    proxy: &Proxy,
+    connection: &Connection,
+    method: Method,
+    path: &str,
+) -> Result<RequestBuilder, ShellError> {
+    let client = match connection.local_instance_id {
+        Some(id) => {
+            webview
+                .state::<LocalDaemon>()
+                .verified_client(id, &connection.base_url)
+                .await?
+        }
+        None => proxy.https().await?.clone(),
+    };
+    Ok(client
+        .request(method, format!("{}{path}", connection.base_url))
+        .bearer_auth(&connection.token)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION.to_string()))
 }
 
 /// Verify the Agent Daemon's protocol using its unauthenticated health endpoint.

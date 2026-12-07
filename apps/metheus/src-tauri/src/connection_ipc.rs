@@ -127,6 +127,7 @@ pub(super) struct ConnectionChanged(pub(super) BootstrapState);
 pub(super) fn bootstrap<R: Runtime>(
     webview: Webview<R>,
     state: State<'_, BootstrapState>,
+    proxy: State<'_, daemon_proxy::Proxy>,
 ) -> Result<BootstrapState, ShellError> {
     if webview.label() != "main" {
         return Err(ShellError::new(
@@ -134,6 +135,7 @@ pub(super) fn bootstrap<R: Runtime>(
             "Connection bootstrap is restricted to the main WebView",
         ));
     }
+    proxy.require_current(None)?;
     Ok(state.inner().clone())
 }
 
@@ -142,6 +144,8 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
         .commands(tauri_specta::collect_commands![
             bootstrap::<tauri::Wry>,
             daemon_proxy::daemon_json_request::<tauri::Wry>,
+            daemon_proxy::sse::stream_daemon_events::<tauri::Wry>,
+            daemon_proxy::sse::acknowledge_daemon_stream::<tauri::Wry>,
             daemon_proxy::probe_daemon_protocol::<tauri::Wry>,
             daemon_proxy::register_daemon_request::<tauri::Wry>,
             daemon_proxy::cancel_daemon_request::<tauri::Wry>,
