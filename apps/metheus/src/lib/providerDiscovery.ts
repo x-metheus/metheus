@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import {
   agentDaemon,
-  DaemonError,
   type ProviderConfiguration,
   type ProviderConnection,
 } from "./agentDaemon.ts";
-import type { ProblemNotice } from "./problems.ts";
+import type { DisplayProblem } from "./i18n/problems/types.ts";
+import { problemFromError } from "./problems.ts";
 
 export const defaultDiscoveryDelayMs = 350;
 
@@ -17,7 +17,7 @@ export interface ProviderConnectionDraft {
 
 export type ModelDiscoveryOutcome =
   | { connection: ProviderConnectionDraft; models: string[] }
-  | { connection: ProviderConnectionDraft; error: ProblemNotice };
+  | { connection: ProviderConnectionDraft; error: DisplayProblem };
 
 export interface ResolvedProviderConnection {
   baseUrl: string | undefined;
@@ -92,7 +92,7 @@ export function useProviderModelDiscovery(
         if (!controller.signal.aborted) {
           setDiscovery({
             connection,
-            error: (error instanceof DaemonError && error.problem) || { fallback: "discoverModels" },
+            error: problemFromError(error),
           });
         }
       }
@@ -105,7 +105,7 @@ export function useProviderModelDiscovery(
 
   const result = discovery?.connection === connection ? discovery : undefined;
   const models = result && "models" in result ? result.models : [];
-  const error: ProblemNotice | undefined = resolved.apiKeyInvalid
+  const error: DisplayProblem | undefined = resolved.apiKeyInvalid
     ? { code: "provider_api_key_invalid", field: "apiKey" }
     : result && "error" in result ? result.error : undefined;
   const loading = ready && !result;

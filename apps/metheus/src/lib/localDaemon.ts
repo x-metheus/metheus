@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { clearProtocolMismatch, nativeProtocolMismatch, protocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
 import { pairService } from "./pairing.ts";
-import { decodeProblem, shellNotice, type ProblemNotice } from "./problems.ts";
+import type { DisplayProblem } from "./i18n/problems/types.ts";
+import { decodeProblem, shellNotice } from "./problems.ts";
 import type { LocalAgentDaemon } from "./shell.ts";
 
 export interface LocalDaemonController {
@@ -10,7 +11,7 @@ export interface LocalDaemonController {
   attached: boolean;
   checking: boolean;
   pairing: boolean;
-  error: ProblemNotice | undefined;
+  error: DisplayProblem | undefined;
   check: (initialize?: boolean, retry?: true) => Promise<void>;
   pairLocal: () => Promise<void>;
   setAutostart: (enabled: boolean) => Promise<void>;
@@ -23,7 +24,7 @@ export function useLocalDaemon(
   const [autostart, setAutostartState] = useState(daemon.autostart);
   const [ready, setReady] = useState(false);
   const [attached, setAttached] = useState(false);
-  const [error, setError] = useState<ProblemNotice>();
+  const [error, setError] = useState<DisplayProblem>();
   const [checking, setChecking] = useState(paired && daemon.paired);
   const [pairing, setPairing] = useState(false);
 

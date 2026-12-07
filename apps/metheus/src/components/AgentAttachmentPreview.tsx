@@ -9,14 +9,18 @@ import { Spinner } from "@/components/ui/spinner";
 import { isAttachmentImage, type AgentAttachment } from "../lib/agentAttachments.ts";
 import { agentDaemon, DaemonError } from "../lib/agentDaemon.ts";
 import { ProtocolMismatch } from "../lib/daemonProtocol.ts";
+import { decodeProblem, problemFromError, shellNotice, type ShellNotice } from "../lib/problems.ts";
+import { invalidDaemonResponse, readDaemonBody } from "../lib/serviceFetch.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
-import { decodeProblem, shellNotice, type ProblemNotice, type ShellNotice } from "../lib/problems.ts";
+import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { getShell } from "../lib/shell.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { RemoteImageElement } from "./RemoteImageElement.tsx";
 
-type Preview = { kind: "text" | "image" | "unavailable"; value: string } | { kind: "error"; problem: ProblemNotice };
+type Preview = { kind: "text" | "image"; value: string }
+  | { kind: "unavailable" }
+  | { kind: "error"; problem: DisplayProblem };
 
 export type RemoteImage = { url: string; name: string };
 export type AttachmentSource = { botId: string; attachment: AgentAttachment; connected: boolean };
@@ -45,22 +49,20 @@ export function useAttachmentPreview(botId: string, { id, mediaType }: AgentAtta
       try {
         const response = await agentDaemon.attachment(botId, id, signal);
         const responseType = response.headers.get("content-type")?.split(";", 1)[0];
-        if (responseType !== mediaType) throw new Error("Unexpected attachment format");
+        if (responseType !== mediaType) throw invalidDaemonResponse(response);
         if (isText) {
-          show({ kind: "text", value: await response.text() });
+          show({ kind: "text", value: await readDaemonBody(() => response.text(), signal) });
         } else {
-          const blob = await response.blob();
+          const blob = await readDaemonBody(() => response.blob(), signal);
           if (signal.aborted) return;
           url = URL.createObjectURL(blob);
           show({ kind: "image", value: url });
         }
       } catch (error) {
-        if (error instanceof DaemonError && error.problem) {
-          show({ kind: "error", problem: error.problem });
-        } else if (error instanceof DaemonError && (error.status === 404 || error.status === 410)) {
-          show({ kind: "unavailable", value: "Submitted content is unavailable." });
-        } else {
-          show({ kind: "error", problem: { fallback: "requestFailed" } });
+        if (error instanceof DaemonError && error.code === "shell_daemon_response_invalid" && (error.status === 404 || error.status === 410)) {
+          show({ kind: "unavailable" });
+        } else if (!(error instanceof ProtocolMismatch)) {
+          show({ kind: "error", problem: problemFromError(error) });
         }
       }
     }
@@ -134,7 +136,7 @@ function RemoteImagePreview({ url, name }: RemoteImage) {
 
   return <>
     <div className={galleryImageFrame}>
-      {load === "error" ? <span role="status">Content unavailable</span> :
+      {load === "error" ? <span role="status">{translate(locale, "conversation.contentUnavailable")}</span> :
         <RemoteImageElement src={url} alt={name || translate(locale, "conversation.attachment.image")}
           className={cn("max-h-full max-w-full object-contain", load !== "loaded" && "invisible")}
           onLoad={() => setLoad("loaded")} onError={() => setLoad("error")} />}
@@ -157,7 +159,7 @@ function AttachmentPreviewDetails({ botId, attachment, connected, gallery }: {
   gallery: ImageGallery | undefined;
 }) {
   const { locale } = useDisplayLanguage();
-  const [saveError, setSaveError] = useState<ProblemNotice>();
+  const [saveError, setSaveError] = useState<DisplayProblem>();
   const [saving, setSaving] = useState(false);
   const isText = attachment.mediaType === "text/plain";
   const canPreview = attachment.available && (isText || isAttachmentImage(attachment.mediaType));
@@ -182,13 +184,13 @@ function AttachmentPreviewDetails({ botId, attachment, connected, gallery }: {
 
   return <>
     <div className={gallery ? galleryImageFrame : undefined}>
-      {!canPreview ? <p>Submitted content is unavailable.</p> :
+      {!canPreview ? <p>{translate(locale, "conversation.contentUnavailable")}</p> :
         !preview && !connected ? <p role="status">{translate(locale, "conversation.attachment.connectToPreview")}</p> :
         !preview ? <p role="status" className="flex items-center gap-2"><Spinner /> {translate(locale, "conversation.attachment.loadingPreview")}</p> :
         preview.kind === "text" ? <CodeBlock><CodeBlockContent wrap className="max-h-[45dvh]">{preview.value}</CodeBlockContent></CodeBlock> :
         preview.kind === "image" ? <img src={preview.value} alt={attachment.name} className={cn("max-w-full object-contain", gallery ? "max-h-full" : "max-h-[45dvh]")} /> :
         preview.kind === "error" ? <ProblemDisplay problem={preview.problem} /> :
-        <Alert><CircleAlertIcon /><AlertDescription>{preview.value}</AlertDescription></Alert>}
+        <Alert><CircleAlertIcon /><AlertDescription>{translate(locale, "conversation.contentUnavailable")}</AlertDescription></Alert>}
     </div>
     {saveError && <ProblemDisplay problem={saveError} actions={{ retry: () => void save() }} busy={saving || !canSave} />}
     <DialogFooter showCloseButton={!gallery} closeLabel={translate(locale, "conversation.close")}>

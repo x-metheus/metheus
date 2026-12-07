@@ -223,6 +223,23 @@ export const zhHansProblems = problemMessages({
   request_pairing_secret_failed: "Agent Daemon 无法创建配对所需的凭据。",
   storage_failed: "Agent Daemon 无法读取或保存数据。",
   storage_writer_unavailable: "Agent Daemon 无法确认这次更改。请重新加载以查看更改是否已保存。",
+
+  // desktop-local (#182)
+  desktop_not_agent_daemon: "此地址不是 Agent Daemon 的地址。请使用 Agent Daemon 提供的地址。",
+  desktop_pairing_protocol_mismatch: "此 Agent Daemon 使用不同的协议版本。请更新 Metheus 或 Agent Daemon 后再配对。",
+  desktop_pairing_revoked: "此设备的配对已撤销。请从 Agent Daemon 获取新的配对码。",
+  desktop_connection_changed: "Agent Daemon 连接已更改。请重新打开此界面后重试。",
+  desktop_attachment_count_exceeded: "一条消息最多可包含 {max_count} 个附件。请先移除一个附件，再添加新的附件。",
+  desktop_attachment_filename_too_long: "文件名「{name}」太长。请缩短文件名，然后重新选择文件。",
+  desktop_attachment_format_unsupported: "「{name}」必须是 UTF-8 文本，或 PNG、JPEG、GIF 或 WebP 图片。",
+  desktop_attachment_empty: "「{name}」为空。请选择有内容的文件。",
+  desktop_attachment_too_large: "「{name}」超过 {max_kib} KiB。请缩小文件，或选择其他文件。",
+  desktop_attachment_unreadable: "无法打开「{name}」。请重新选择或移除此文件。",
+  desktop_attachment_text_invalid: "「{name}」必须包含非空的 UTF-8 纯文本。",
+  desktop_message_too_large: "消息和附件超过 {max_mib} MiB。请移除或缩小附件后重试。",
+  desktop_message_send_unconfirmed: "无法确认消息是否已发送。请先查看对话，再决定是否重发。",
+  desktop_card_response_unconfirmed: "无法确认回答是否已发送。请重试同一个回答，或查看对话。",
+  desktop_mcp_bearer_token_required: "请输入此端点和账户的 Bearer 令牌。",
 });
 
 export const zhHansProblemControls = {
@@ -232,36 +249,4 @@ export const zhHansProblemControls = {
   reload: "重新加载",
   pairAgain: "重新配对",
   details: "详细信息",
-  readSettings: "无法读取 Agent Daemon 设置。",
-  readProviders: "无法加载已保存的模型服务商配置。",
-  updateProviders: "无法更新模型服务商配置。",
-  discoverModels: "无法加载服务商的模型。",
-  customProvidersUnavailable: "请更新 Agent Daemon 以使用自定义服务商。",
-  requestFailed: "无法完成这次 Agent Daemon 请求。",
-  pairingProtocolMismatch: "此 Agent Daemon 使用不同的协议版本。请更新 Metheus 或 Agent Daemon 后再配对。",
-  retryTurn: "无法确认是否已重试。请先查看对话，再决定是否重试。",
-
-  // credentials and identity (#175)
-  readVaultCredentials: "无法从 Agent Daemon 加载已存凭据。",
-  saveVaultCredential: "无法确认保存结果。请先查看凭据库再重试。",
-  deleteVaultCredential: "无法确认已删除此已存凭据。",
-  confirmCredentialDecision: "无法确认你的回复。请先查看对话再重试。",
-  checkCredentialBindings: "无法验证主机绑定。请重新连接后重试。",
-  openCredentialLink: "无法打开凭据请求中的链接。",
-  readBotPermissions: "无法加载 Bot 权限。",
-  saveBotPermissions: "无法保存 Bot 权限。",
-  saveBot: "无法确认保存结果。请先查看 Bot 列表再重试。",
-  // Card Responses (#176)
-  cardResponseRejected: "无法发送这条卡片回复。请检查后再试。",
-  cardResponseUnconfirmed: "无法确认回复是否已送达。请重试发送相同的回复，或查看对话。",
-  // activity and approvals (#178)
-  retryToolFailed: "无法确认重试。请查看对话动态。",
-  respondApprovalFailed: "无法确认审批决定。请查看对话动态。",
-  // MCP (#174)
-  mcpReadApps: "无法从 Agent Daemon 加载应用列表。",
-  mcpReadApp: "无法从 Agent Daemon 加载应用详情。",
-  mcpSaveApp: "无法保存 MCP 应用设置。",
-  mcpRemoveApp: "无法移除 MCP 应用或连接。",
-  mcpAuthorizeApp: "无法连接到 Agent Daemon 以完成授权。",
-  mcpBearerTokenRequired: "编辑此连接，为该端点和账户提供 Bearer 令牌。",
 } satisfies typeof enProblemControls;

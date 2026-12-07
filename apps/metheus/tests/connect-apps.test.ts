@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { agentDaemon, type McpApp } from "../src/lib/agentDaemon.ts";
-import { changeMcpConnection, filterMcpApps, mcpAppUpdate, type McpAppDraft } from "../src/lib/mcpApps.ts";
+import { authorizeMcpApp, changeMcpConnection, filterMcpApps, mcpAppUpdate, type McpAppDraft } from "../src/lib/mcpApps.ts";
+import { renderProblem } from "../src/lib/problems.ts";
 import type { Shell } from "../src/lib/shell.ts";
 
 const draft: McpAppDraft = {
@@ -49,6 +50,28 @@ test("the editor sends only a bearer token entered for the current endpoint and 
   expect(mcpAppUpdate({ ...draft, account: " " }).account).toBeNull();
 });
 
+test("an expired authorization explains how to start again", async () => {
+  const daemon = "https://daemon.example";
+  const previous = globalThis.__METHEUS_SHELL__;
+  globalThis.__METHEUS_SHELL__ = {
+    protocol: { version: 6, header: "x-metheus-protocol-version" },
+    service: { baseUrl: () => daemon, deviceToken: () => "fixture-pairing" },
+    browser: { open: async () => {} },
+  } as unknown as Shell;
+  const fetcher = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ id: "attempt", authorizationUrl: "https://provider.example/authorize" }))
+    .mockResolvedValueOnce(Response.json({ status: "failed", problem: { code: "mcp_authorization_expired", message: "Operator diagnostic" } }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+  try {
+    const problem = await authorizeMcpApp(daemon, official, undefined, new AbortController().signal);
+    expect(problem?.code).toBe("mcp_authorization_expired");
+    expect(renderProblem("en", problem!).text).toBe("Authorization expired. Start again and finish in the browser before it expires.");
+  } finally {
+    fetcher.mockRestore();
+    globalThis.__METHEUS_SHELL__ = previous;
+  }
+});
+
 test("MCP Settings CRUD uses the selected daemon and its device pairing", async () => {
   const daemon = "https://daemon.example";
   const signal = new AbortController().signal;
@@ -80,7 +103,7 @@ test("MCP Settings CRUD uses the selected daemon and its device pairing", async 
     await agentDaemon.removeMcpConnection(daemon, official.id, "account/fixture");
 
     selectedDaemon = "https://another-daemon.example";
-    await expect(agentDaemon.removeMcpApp(daemon, app.id)).rejects.toThrow("The daemon connection changed");
+    await expect(agentDaemon.removeMcpApp(daemon, app.id)).rejects.toMatchObject({ problem: { code: "desktop_connection_changed" } });
 
     const settingsPath = `${daemon}/settings/mcp`;
     const appPath = `${settingsPath}/docs%2Ffixture`;

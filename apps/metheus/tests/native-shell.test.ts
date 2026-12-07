@@ -11,6 +11,7 @@ import { agentDaemon, type DeviceNotification } from "../src/lib/agentDaemon.ts"
 import { clearProtocolMismatch, ProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
 import { composeDeviceNotification } from "../src/lib/deviceNotifications.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
+import { connectionState, pairService } from "../src/lib/pairing.ts";
 import type { Shell } from "../src/lib/shell.ts";
 
 function install(initial: Record<string, unknown> = {}, fetcher: (input: string | URL | Request, options?: RequestInit) => Promise<Response> = globalThis.fetch, failures: Record<string, unknown> = {}) {
@@ -165,6 +166,85 @@ test("the pairing screen renders a startup keychain problem in the Display Langu
   expect(html).not.toContain(error.message);
 });
 
+test("a blank manual pairing code is reported on the pairing code field", async () => {
+  const { shell, calls } = install({ preferredLanguages: ["ja"] });
+  const previous = globalThis.__METHEUS_SHELL__;
+  globalThis.__METHEUS_SHELL__ = shell;
+  try {
+    await pairService({ serviceUrl: "https://daemon.example", code: " " });
+    const { problem } = connectionState();
+    expect(problem).toMatchObject({ code: "shell_pairing_code_invalid", field: "code" });
+    expect(calls).toEqual([]);
+    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() },
+      createElement(DisplayLanguageProvider, { preferredLanguages: ["ja"], children:
+        createElement(AgentDesktop, { daemon: shell.agentDaemon, paired: false, baseUrl: "https://daemon.example", pairingError: problem }),
+      })));
+    expect(html).toContain('aria-describedby="pairing-code-error"');
+    expect(html).toContain("Agent Daemon が発行した有効なペアリングコードを入力してください。");
+  } finally {
+    globalThis.__METHEUS_SHELL__ = previous;
+  }
+});
+
+test("the pairing form flags another service's address using the native response", async () => {
+  const baseUrl = "https://other-service.example";
+  const { shell } = install({}, undefined, {
+    pair_remote_connection: {
+      code: "shell_daemon_response_invalid", field: "baseUrl", message: "Native health diagnostic",
+    },
+  });
+  const previous = globalThis.__METHEUS_SHELL__;
+  globalThis.__METHEUS_SHELL__ = shell;
+  const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Cross-origin fetch blocked"));
+  try {
+    await pairService({ serviceUrl: baseUrl, code: "fixture-code" });
+    const { problem } = connectionState();
+    expect(problem).toEqual({ code: "desktop_not_agent_daemon", field: "baseUrl" });
+    expect(fetcher).not.toHaveBeenCalled();
+    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() },
+      createElement(DisplayLanguageProvider, { preferredLanguages: ["en"], children:
+        createElement(AgentDesktop, { daemon: shell.agentDaemon, paired: false, baseUrl, pairingError: problem }),
+      })));
+    expect(html).toContain('aria-describedby="daemon-address-error"');
+    expect(html).toContain("This address does not point to an Agent Daemon.");
+  } finally {
+    fetcher.mockRestore();
+    globalThis.__METHEUS_SHELL__ = previous;
+  }
+});
+
+test("a connection that responds as another service shows the wrong-address explanation", async () => {
+  const baseUrl = "https://other-service.example";
+  const { shell } = install({ protocolVersion: 6, connection: { baseUrl, token: "fixture-pairing" } });
+  const browser = new Window({ url: "http://127.0.0.1:7322" });
+  const globals = {
+    window: browser, document: browser.document, localStorage: browser.localStorage,
+    IS_REACT_ACT_ENVIRONMENT: true, __METHEUS_SHELL__: shell,
+  };
+  const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)]));
+  Object.assign(globalThis, globals);
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (_input: string | URL | Request) => Response.json({ service: "other-service" })) as typeof fetch);
+  const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } });
+  const root = createRoot(browser.document.body as unknown as HTMLElement);
+  try {
+    await act(async () => root.render(createElement(QueryClientProvider, { client },
+      createElement(DisplayLanguageProvider, { preferredLanguages: ["en"], children:
+        createElement(AgentDesktop, { daemon: shell.agentDaemon, paired: true, baseUrl }),
+      }))));
+    await act(async () => {
+      await client.getQueryCache().find({ queryKey: ["daemon-protocol", baseUrl] })?.promise?.catch(() => undefined);
+      await Bun.sleep(15);
+    });
+    expect(browser.document.querySelector('[role="alert"]')?.textContent).toContain("This address does not point to an Agent Daemon.");
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+    fetcher.mockRestore();
+    Object.assign(globalThis, previous);
+    await browser.close();
+  }
+});
+
 test("a local launch failure renders system detail and a working retry in the app", async () => {
   const problem = { code: "shell_local_daemon_start_failed", message: "OS launch failed", output: "Permission denied" };
   const baseUrl = "http://127.0.0.1:8765";
@@ -192,7 +272,7 @@ test("a local launch failure renders system detail and a working retry in the ap
       expect(button).toBeDefined();
       await act(async () => button!.click());
     };
-    await click("Check local daemon");
+    await click("ローカルの Agent Daemon を確認");
     expect(browser.document.body.textContent).toContain("ローカルの Agent Daemon を起動できませんでした");
     expect(browser.document.querySelector("details blockquote")?.textContent).toBe(problem.output);
     expect(browser.document.body.textContent).not.toContain(problem.message);
@@ -203,9 +283,9 @@ test("a local launch failure renders system detail and a working retry in the ap
       { command: "ensure_local_daemon", args: { initialize: true, retry: true } },
     ]);
     expect(browser.document.querySelector("details blockquote")).toBeNull();
-    await click("Pair local daemon");
-    expect(browser.document.body.textContent).toContain("Update the Agent Daemon");
-    expect(browser.document.body.textContent).toContain("Protocol 5");
+    await click("ローカルの Agent Daemon とペアリング");
+    expect(browser.document.body.textContent).toContain("Agent Daemon を更新");
+    expect(browser.document.body.textContent).toContain("プロトコル 5");
   } finally {
     await act(async () => root.unmount());
     const mismatch = protocolMismatch(baseUrl);
@@ -337,8 +417,10 @@ test.each(["HTTP request", "native attachment bridge"])("a protocol-5 mismatch f
     await expect(request).rejects.toBeInstanceOf(ProtocolMismatch);
     expect(calls).toEqual([]);
     const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() },
-      createElement(AgentDesktop, { daemon: shell.agentDaemon, paired: true, baseUrl })));
-    expect(html).toContain("on the host");
+      createElement(DisplayLanguageProvider, { preferredLanguages: ["en"], children:
+        createElement(AgentDesktop, { daemon: shell.agentDaemon, paired: true, baseUrl }),
+      })));
+    expect(html).toContain("On the computer running the Agent Daemon");
     expect(html).toContain(">Protocol 5<");
     expect(html).toContain(">Protocol 6<");
   } finally {

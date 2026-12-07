@@ -194,6 +194,26 @@ async fn pairing_passes_a_coded_daemon_failure_to_the_desktop() {
     .expect("the loopback fixture should finish without a timeout");
 }
 
+#[tokio::test]
+async fn remote_pairing_identifies_the_address_of_another_service() {
+    let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let base_url = local_origin(listener.local_addr().unwrap());
+    let client = local_client().unwrap();
+    let (paired, ()) = tokio::join!(
+        exchange_remote_code(&client, base_url, "fixture-code"),
+        async {
+            let mut stream = accept_health_request(&listener).await;
+            write_health(&mut stream, r#"{"service":"other-service"}"#).await;
+        },
+    );
+    let Err(error) = paired else {
+        panic!("remote pairing accepted the address of another service");
+    };
+    let body = serde_json::to_value(error).unwrap();
+    assert_eq!(body["code"], "shell_daemon_response_invalid");
+    assert_eq!(body["field"], "baseUrl");
+}
+
 #[test]
 fn readiness_retries_when_the_health_body_stalls() {
     const WAIT_FOR_STDIN: &str = "METHEUS_TEST_DAEMON_WAIT_FOR_STDIN";

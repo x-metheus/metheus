@@ -1,3 +1,5 @@
+import { ProblemError } from "./problems.ts";
+
 // Match the limits and formats of the Agent Daemon's attachment exchange.
 export const maxAttachments = 8;
 export const maxMessageBytes = 2 * 1024 * 1024;
@@ -19,8 +21,6 @@ export type AttachmentInput =
   | { type: "inline"; name: string; mediaType: string; content: string }
   | { type: "reference"; id: string };
 
-export class AttachmentSelectionError extends Error {}
-
 export function isAttachmentImage(mediaType: string): boolean {
   return imageTypes.includes(mediaType);
 }
@@ -40,18 +40,21 @@ function imageContent(file: File): Promise<string> {
 export async function prepareAttachment(attachment: DraftAttachment): Promise<AttachmentInput> {
   if (!(attachment instanceof File)) return { type: "reference", id: attachment.id };
   const { name, type, size } = attachment;
-  if (!name.trim() || new TextEncoder().encode(name).length > 255 || /[\\/\p{Cc}]/u.test(name)) {
-    throw new AttachmentSelectionError(`The filename “${name}” is not supported.`);
+  if (!name.trim() || /[\\/\p{Cc}]/u.test(name)) throw new ProblemError({ code: "shell_filename_invalid" });
+  if (new TextEncoder().encode(name).length > 255) {
+    throw new ProblemError({ code: "desktop_attachment_filename_too_long", params: { name } });
   }
   const isImage = isAttachmentImage(type);
   if (!isImage && !type.startsWith("text/") && !textExtensions.some(extension => name.toLowerCase().endsWith(extension))) {
-    throw new AttachmentSelectionError(`“${name}” must be UTF-8 text or a PNG, JPEG, GIF, or WebP image.`);
+    throw new ProblemError({ code: "desktop_attachment_format_unsupported", params: { name } });
   }
-  if (size === 0 || size > (isImage ? maxImageBytes : maxTextBytes)) {
-    throw new AttachmentSelectionError(`“${name}” must be nonempty and at most ${isImage ? "1 MiB" : "64 KiB"}.`);
+  if (size === 0) throw new ProblemError({ code: "desktop_attachment_empty", params: { name } });
+  const sizeLimit = isImage ? maxImageBytes : maxTextBytes;
+  if (size > sizeLimit) {
+    throw new ProblemError({ code: "desktop_attachment_too_large", params: { name, max_kib: sizeLimit / 1024 } });
   }
-  const inaccessible = () => {
-    throw new AttachmentSelectionError(`Could not open “${name}”. Select it again or remove it.`);
+  const inaccessible = (cause: unknown) => {
+    throw new ProblemError({ code: "desktop_attachment_unreadable", params: { name } }, undefined, { cause });
   };
   if (isImage) {
     const content = await imageContent(attachment).catch(inaccessible);
@@ -61,11 +64,9 @@ export async function prepareAttachment(attachment: DraftAttachment): Promise<At
   let content: string;
   try {
     content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    throw new AttachmentSelectionError(`“${name}” must contain valid UTF-8 text.`);
+  } catch (cause) {
+    throw new ProblemError({ code: "desktop_attachment_text_invalid", params: { name } }, undefined, { cause });
   }
-  if (!content.trim() || content.includes("\0")) {
-    throw new AttachmentSelectionError(`“${name}” must contain nonempty plain text.`);
-  }
+  if (!content.trim() || content.includes("\0")) throw new ProblemError({ code: "desktop_attachment_text_invalid", params: { name } });
   return { type: "inline", name, mediaType: "text/plain", content };
 }

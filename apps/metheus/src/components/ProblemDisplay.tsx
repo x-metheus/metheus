@@ -5,10 +5,11 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { FieldError } from "@/components/ui/field";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
-import { problemControls, renderProblem, type NextAction, type ProblemNotice } from "../lib/problems.ts";
+import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
+import { problemControls, renderProblem, type NextAction } from "../lib/problems.ts";
 
 type Props = {
-  problem: ProblemNotice | string;
+  problem: DisplayProblem | string;
   actions?: Partial<Record<NextAction, () => void>>;
   variant?: "banner" | "field" | "inline";
   id?: string;
@@ -25,7 +26,7 @@ export function ProblemDisplay({ problem, ...props }: Props) {
   return <LocalizedProblemDisplay {...props} problem={problem} />;
 }
 
-function LocalizedProblemDisplay({ problem, actions, variant = "banner", id, busy, className }: Omit<Props, "problem"> & { problem: ProblemNotice }) {
+function LocalizedProblemDisplay({ problem, actions, variant = "banner", id, busy, className }: Omit<Props, "problem"> & { problem: DisplayProblem }) {
   const { locale } = useDisplayLanguage();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const { text, action, output } = renderProblem(locale, problem);

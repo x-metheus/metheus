@@ -20,7 +20,7 @@ import {
   agentDaemon, DaemonError, type VaultCredential, type VaultCredentialKind, type VaultCredentialUpdate, type VaultField,
 } from "../../lib/agentDaemon.ts";
 import type { DisplayProblem } from "../../lib/i18n/problems/types.ts";
-import { problemField, type ProblemNotice } from "../../lib/problems.ts";
+import { problemField, problemFromError } from "../../lib/problems.ts";
 import { translate } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
 import { en } from "../../lib/i18n/en.ts";
@@ -69,7 +69,7 @@ export function CredentialVault({ baseUrl }: { baseUrl: string }) {
     </AlertDescription></Alert>
     {vault.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> {translate(locale, "settings.vault.loading")}</p>}
     {vault.isError && <ProblemDisplay
-      problem={vault.error instanceof DaemonError && vault.error.problem || { fallback: "readVaultCredentials" }}
+      problem={problemFromError(vault.error)}
       actions={{ retry: () => void vault.refetch() }} busy={vault.isFetching} />}
     {vault.data && <>
       {vault.data.length > 0 && <Field>
@@ -115,7 +115,7 @@ function VaultEditor({ baseUrl, credential, close, refresh }: {
 }) {
   const { locale } = useDisplayLanguage();
   const [pending, setPending] = useState<"save" | "delete">();
-  const [error, setError] = useState<ProblemNotice>();
+  const [error, setError] = useState<DisplayProblem>();
   const [deleting, setDeleting] = useState(false);
 
   async function save(update: VaultCredentialUpdate) {
@@ -127,7 +127,7 @@ function VaultEditor({ baseUrl, credential, close, refresh }: {
       close();
       await refresh();
     } catch (error) {
-      setError(error instanceof DaemonError && error.problem || { fallback: "saveVaultCredential" });
+      setError(problemFromError(error));
       if (error instanceof DaemonError && error.status === 409) void refresh();
     } finally {
       setPending(undefined);
@@ -143,7 +143,7 @@ function VaultEditor({ baseUrl, credential, close, refresh }: {
       close();
       await refresh();
     } catch (error) {
-      setError(error instanceof DaemonError && error.problem || { fallback: "deleteVaultCredential" });
+      setError(problemFromError(error));
     } finally {
       setPending(undefined);
     }
@@ -180,7 +180,7 @@ function VaultEditor({ baseUrl, credential, close, refresh }: {
             <AlertDialogDescription>{translate(locale, "settings.vault.deleteWarning")}</AlertDialogDescription>
           </AlertDialogHeader>
           {error && <ProblemDisplay problem={error}
-            actions={"fallback" in error ? { reload } : { reload, retry: () => void remove() }} busy={!!pending} />}
+            actions={{ reload, retry: () => void remove() }} busy={!!pending} />}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={!!pending}>{translate(locale, "settings.common.cancel")}</AlertDialogCancel>
             <AlertDialogAction variant="destructive" disabled={!!pending} onClick={() => void remove()}>
@@ -199,7 +199,7 @@ function VaultForm({ credential, disabled, saving, close, save, problem, reload 
   saving: boolean;
   close: () => void;
   save: (update: VaultCredentialUpdate) => void;
-  problem: ProblemNotice | undefined;
+  problem: DisplayProblem | undefined;
   reload: () => void;
 }) {
   const { locale } = useDisplayLanguage();
@@ -379,7 +379,7 @@ function VaultFieldInput({ field, label, required, disabled, retry, discardRepla
   disabled: boolean;
   retry: boolean;
   discardReplacement: (name: string) => void;
-  problem: ProblemNotice | undefined;
+  problem: DisplayProblem | undefined;
 }) {
   const { locale } = useDisplayLanguage();
   const id = useId();

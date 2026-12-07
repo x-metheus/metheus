@@ -1,12 +1,13 @@
-import { AttachmentSelectionError, maxMessageBytes, prepareAttachment, type AgentAttachment, type DraftAttachment } from "./agentAttachments.ts";
+import { maxMessageBytes, prepareAttachment, type AgentAttachment, type DraftAttachment } from "./agentAttachments.ts";
 import type { CredentialRequest, CredentialResolution } from "./credentialRequests.ts";
 import {
   isProtocolVersion, nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, protocolMismatchCode,
   reportProtocolMismatch,
 } from "./daemonProtocol.ts";
 import type { ProblemBody } from "./generated/problems.ts";
-import { decodeProblem, type ProblemNotice } from "./problems.ts";
+import { decodeProblem, ProblemError } from "./problems.ts";
 import { deviceRevoked } from "./pairing.ts";
+import { DaemonError, invalidDaemonResponse, readDaemonBody, readDaemonJson, serviceFetch } from "./serviceFetch.ts";
 import { getShell } from "./shell.ts";
 
 export interface AgentBot { id: string; name: string; duties: string | null; allowAutonomousTaskCreation: boolean }
@@ -249,25 +250,17 @@ export type VaultCredentialUpdate = Pick<VaultCredential,
   fields: { name: string; label: string; value: string | null }[];
 };
 
-export class DaemonError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: string, readonly problem?: ProblemBody) {
-    super(message);
-  }
-}
+export { DaemonError } from "./serviceFetch.ts";
 
-export function requestProblem(error: unknown): ProblemNotice {
-  return error instanceof DaemonError && error.problem ? error.problem : { fallback: "requestFailed" };
-}
-
-export class MessageSendUnconfirmed extends Error {
+export class MessageSendUnconfirmed extends ProblemError {
   constructor(cause: unknown) {
-    super("Could not confirm submission. Check the Conversation before sending it again.", { cause });
+    super({ code: "desktop_message_send_unconfirmed" }, undefined, { cause });
   }
 }
 
 export function isRetryableMessageSendError(error: unknown): boolean {
-  // Fetch rejects with a TypeError when it cannot obtain an HTTP response.
-  return error instanceof TypeError || (error instanceof DaemonError && [408, 502, 504].includes(error.status));
+  if (!(error instanceof DaemonError)) return false;
+  return error.status === undefined ? error.code === "shell_daemon_unreachable" : [408, 502, 504].includes(error.status);
 }
 
 const messageSendRetryDelays = [250, 500];
@@ -275,7 +268,7 @@ const messageSendRetryDelays = [250, 500];
 async function request(path: string, options: RequestInit = {}, daemon?: string): Promise<Response> {
   const { service, protocol } = getShell();
   const baseUrl = service.baseUrl();
-  if (daemon !== undefined && baseUrl !== daemon) throw new Error("The daemon connection changed. Reopen Settings.");
+  if (daemon !== undefined && baseUrl !== daemon) throw new DaemonError(undefined, { code: "desktop_connection_changed" });
   const mismatch = protocolMismatch(baseUrl);
   if (mismatch) throw mismatch;
   const token = service.deviceToken();
@@ -285,26 +278,24 @@ async function request(path: string, options: RequestInit = {}, daemon?: string)
     headers.set(protocol.header, String(protocol.version));
   }
   if (options.body) headers.set("Content-Type", "application/json");
-  const response = await fetch(`${baseUrl}${path}`, { ...options, headers, redirect: "error", cache: "no-store" });
+  const response = await serviceFetch(`${baseUrl}${path}`, { ...options, headers, redirect: "error", cache: "no-store" });
   if (response.ok) return response;
   if (response.status === 401 && (daemon === undefined || (service.baseUrl() === baseUrl && service.deviceToken() === token))) {
     deviceRevoked();
   }
-  const json: unknown = await response.json().catch(() => undefined);
+  const json = await readDaemonJson<unknown>(response, options.signal);
   const body = typeof json === "object" && json !== null ? json as Record<string, unknown> : undefined;
   if (response.status === 409 && body?.code === protocolMismatchCode && isProtocolVersion(body.protocolVersion)
     && !options.signal?.aborted && service.baseUrl() === baseUrl && service.deviceToken() === token) {
     throw reportProtocolMismatch(baseUrl, body.protocolVersion);
   }
   const problem = decodeProblem(body);
-  if (problem) throw new DaemonError(response.status, problem.message, problem.code, problem);
-  const message = typeof body?.message === "string" ? body.message : `Agent Daemon request failed (${response.status}).`;
-  const code = typeof body?.code === "string" ? body.code : undefined;
-  throw new DaemonError(response.status, message, code);
+  if (problem) throw new DaemonError(response.status, problem);
+  throw invalidDaemonResponse(response);
 }
 
 async function json<T>(path: string, options?: RequestInit, daemon?: string): Promise<T> {
-  return (await request(path, options, daemon)).json();
+  return readDaemonJson<T>(await request(path, options, daemon), options?.signal);
 }
 
 const botPath = (id: string) => `/bots/${encodeURIComponent(id)}`;
@@ -336,11 +327,11 @@ export const agentDaemon = {
     const attachments = selected.length ? await Promise.all(selected.map(prepareAttachment)) : undefined;
     const sameConnection = () => service.baseUrl() === origin && service.deviceToken() === token;
     if (!sameConnection()) {
-      throw new AttachmentSelectionError("The daemon connection changed. Reopen the Conversation before sending.");
+      throw new DaemonError(undefined, { code: "desktop_connection_changed" });
     }
     const body = JSON.stringify({ text, requestId, attachments });
     if (attachments && new TextEncoder().encode(body).length > maxMessageBytes) {
-      throw new AttachmentSelectionError("The message and attachments exceed 2 MiB. Remove an attachment and try again.");
+      throw new ProblemError({ code: "desktop_message_too_large", params: { max_mib: maxMessageBytes / (1024 * 1024) } });
     }
     const path = `${botPath(id)}/messages`;
     for (let attempt = 0; ; attempt++) {
@@ -498,7 +489,7 @@ export async function followConversation(
   const response = await request(`${botPath(botId)}/events`, {
     headers: { "Last-Event-ID": cursor }, signal,
   }, baseUrl);
-  await readConversationEvents(response, {
+  await readConversationEvents(response, signal, {
     durable: { cursor, receive: received },
     connected,
     liveReply: received,
@@ -512,7 +503,7 @@ export async function followConversationSync(
 ): Promise<void> {
   await probeDaemonProtocol(baseUrl, { signal });
   const response = await request("/conversations/events", { signal }, baseUrl);
-  await readConversationEvents(response, {
+  await readConversationEvents(response, signal, {
     caughtUp: () => received({ event: "caught_up" }),
     credentialRequest: data => received({ event: "credential_request", data }),
     notification: data => received({ event: "device_notification", data }),
@@ -521,6 +512,7 @@ export async function followConversationSync(
 
 async function readConversationEvents(
   response: Response,
+  signal: AbortSignal,
   { durable, connected, liveReply, caughtUp, notification, credentialRequest }: {
     durable?: { cursor: string; receive: (frame: DurableConversationFrame) => void };
     connected?: () => void;
@@ -531,16 +523,20 @@ async function readConversationEvents(
   },
 ): Promise<void> {
   if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
-    throw new Error("Expected a Conversation event stream.");
+    throw invalidDaemonResponse(response);
   }
   connected?.();
   const reader = response.body.getReader();
+  const readFrame = (data: string) => {
+    try { return JSON.parse(data); }
+    catch (cause) { throw invalidDaemonResponse(response, cause); }
+  };
   const decoder = new TextDecoder();
   let cursor = durable?.cursor ?? "0";
   let pending = "";
   try {
     while (true) {
-      const chunk = await reader.read();
+      const chunk = await readDaemonBody(() => reader.read(), signal);
       if (chunk.done) return;
       pending += decoder.decode(chunk.value, { stream: true });
       // Axum terminates each field and frame with LF, including keepalive comments.
@@ -557,26 +553,26 @@ async function readConversationEvents(
         }
         const data = fields.filter(line => line.startsWith("data: ")).map(line => line.slice(6)).join("\n");
         if (event === "device_notification" && !id) {
-          notification?.(JSON.parse(data));
+          notification?.(readFrame(data));
           continue;
         }
         if (event === "credential_request" && !id) {
-          credentialRequest?.(JSON.parse(data));
+          credentialRequest?.(readFrame(data));
           continue;
         }
         if (event === "error" && !id) {
-          const payload: unknown = JSON.parse(data);
+          const payload: unknown = readFrame(data);
           const problem = decodeProblem(payload);
-          if (problem?.code === "storage_failed") throw new DaemonError(500, problem.message, problem.code, problem);
+          if (problem?.code === "storage_failed") throw new DaemonError(500, problem);
           liveReply?.({ event, data: payload });
           continue;
         }
         if ((event === "fragment" || event === "fragment_snapshot") && !id) {
-          liveReply?.({ event, data: JSON.parse(data) });
+          liveReply?.({ event, data: readFrame(data) });
           continue;
         }
         if (!durable || !id || !event || !/^\d+$/.test(id) || BigInt(id) <= BigInt(cursor)) continue;
-        durable.receive({ id, event, data: JSON.parse(data) });
+        durable.receive({ id, event, data: readFrame(data) });
         cursor = id;
       }
     }

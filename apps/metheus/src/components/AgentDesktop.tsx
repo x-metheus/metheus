@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { agentDaemon, DaemonError, followConversationSync, requestProblem, type AgentBot, type BotUpdate, type CredentialRecovery, type DeviceNotification } from "../lib/agentDaemon.ts";
+import { agentDaemon, followConversationSync, type AgentBot, type BotUpdate, type CredentialRecovery, type DeviceNotification } from "../lib/agentDaemon.ts";
 import { conversationFeed, receiveCredentialRequest, type ConversationFeed } from "../lib/conversationSession.ts";
 import { syncConversations } from "../lib/conversationSync.ts";
 import type { CredentialRequest } from "../lib/credentialRequests.ts";
@@ -20,13 +20,13 @@ import {
   clearProtocolMismatch, probeDaemonProtocol, ProtocolMismatch, protocolMismatch, subscribeProtocolMismatch,
 } from "../lib/daemonProtocol.ts";
 import { composeDeviceNotification } from "../lib/deviceNotifications.ts";
-import type { ProblemBody } from "../lib/generated/problems.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
+import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { desktopTimelineCache } from "../lib/indexedTimelineCache.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
 import { connectionState, disconnectService } from "../lib/pairing.ts";
-import { problemField, shellNotice, type ProblemNotice, type ShellNotice } from "../lib/problems.ts";
+import { problemField, problemFromError, shellNotice, type ShellNotice } from "../lib/problems.ts";
 import { getShell, type LocalAgentDaemon } from "../lib/shell.ts";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
@@ -39,10 +39,11 @@ export function AgentDesktop({ daemon, paired, baseUrl, pairingError, pairingPen
   daemon: LocalAgentDaemon;
   paired: boolean;
   baseUrl: string;
-  pairingError?: ProblemNotice | string | undefined;
+  pairingError?: DisplayProblem | undefined;
   pairingPending?: boolean;
   menuProblem?: ShellNotice | undefined;
 }) {
+  const { locale } = useDisplayLanguage();
   const local = useLocalDaemon(daemon, paired);
   // Keep Conversation drafts across a blocked reconnect to the same daemon.
   const feeds = useMemo(() => new Map<string, ConversationFeed>(), [baseUrl, paired]);
@@ -95,7 +96,7 @@ export function AgentDesktop({ daemon, paired, baseUrl, pairingError, pairingPen
   </>;
   if (mismatch) return <ProtocolUpgrade key={mismatch.baseUrl} mismatch={mismatch} local={localMismatch}
     actions={paired ? <DisconnectService /> : <Button variant="outline" disabled={checking}
-      onClick={() => clearProtocolMismatch(mismatch)}>Choose another service</Button>} pairingError={pairingError}
+      onClick={() => clearProtocolMismatch(mismatch)}>{translate(locale, "connection.chooseAnother")}</Button>} pairingError={pairingError}
     shellProblems={shellProblems}
     checking={localMismatch && checking} localError={localMismatch ? local.error : undefined} retry={async () => {
       if (localMismatch) {
@@ -106,7 +107,7 @@ export function AgentDesktop({ daemon, paired, baseUrl, pairingError, pairingPen
           clearProtocolMismatch(mismatch);
         } catch (error) {
           if (!(error instanceof ProtocolMismatch)) throw error;
-          return `The Agent Daemon still uses protocol ${error.daemonVersion}.`;
+          return error.daemonVersion;
         }
       }
     }} />;
@@ -117,15 +118,12 @@ export function AgentDesktop({ daemon, paired, baseUrl, pairingError, pairingPen
         ? <div className="flex flex-col items-center gap-3">
           {daemon.paired ? <ProblemDisplay problem={local.error ?? { code: "shell_daemon_unreachable" }}
             actions={{ retry: () => void check(false, true) }} /> :
-            <p role="alert">Could not check the Agent Daemon connection.</p>}
+            <ProblemDisplay problem={problemFromError(compatibility.error)} actions={{ retry: () => void compatibility.refetch() }} />}
           {pairingError && <ProblemDisplay problem={pairingError} />}
           {shellProblems}
-          <div className="flex flex-wrap justify-center gap-2">
-            {!daemon.paired && <Button variant="outline" onClick={() => void compatibility.refetch()}>Try again</Button>}
-            <DisconnectService />
-          </div>
+          <DisconnectService />
         </div>
-        : <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> Checking the Agent Daemon…</p>}
+        : <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> {translate(locale, "connection.checking")}</p>}
     </main>;
   }
 
@@ -135,6 +133,7 @@ export function AgentDesktop({ daemon, paired, baseUrl, pairingError, pairingPen
 }
 
 function DisconnectService() {
+  const { locale } = useDisplayLanguage();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ShellNotice>();
@@ -152,18 +151,18 @@ function DisconnectService() {
   }
 
   return <>
-    <Button ref={button} variant="outline" onClick={() => { setError(undefined); setOpen(true); }}>Disconnect</Button>
+    <Button ref={button} variant="outline" onClick={() => { setError(undefined); setOpen(true); }}>{translate(locale, "connection.disconnect")}</Button>
     <AlertDialog open={open} onOpenChange={next => { if (!busy) setOpen(next); }}>
       <AlertDialogContent initialFocus={cancel} finalFocus={button}>
         <AlertDialogHeader>
-          <AlertDialogTitle>Disconnect from this Agent Daemon?</AlertDialogTitle>
-          <AlertDialogDescription>Metheus will restart. You’ll need a pairing code to reconnect.</AlertDialogDescription>
+          <AlertDialogTitle>{translate(locale, "connection.disconnectTitle")}</AlertDialogTitle>
+          <AlertDialogDescription>{translate(locale, "connection.disconnectHint")}</AlertDialogDescription>
         </AlertDialogHeader>
         {error && <ProblemDisplay problem={error} />}
         <AlertDialogFooter>
-          <Button ref={cancel} variant="outline" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>
+          <Button ref={cancel} variant="outline" disabled={busy} onClick={() => setOpen(false)}>{translate(locale, "conversation.cancel")}</Button>
           <Button variant="destructive" disabled={busy} onClick={() => void disconnect()}>
-            {busy && <Spinner data-icon="inline-start" />} Disconnect
+            {busy && <Spinner data-icon="inline-start" />} {translate(locale, "connection.disconnect")}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -177,7 +176,7 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError, shellProblems }: 
   baseUrl: string;
   local: LocalDaemonController;
   feeds: Map<string, ConversationFeed>;
-  pairingError?: ProblemNotice | string | undefined;
+  pairingError?: DisplayProblem | undefined;
   shellProblems: ReactNode;
 }) {
   const { locale } = useDisplayLanguage();
@@ -199,8 +198,8 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError, shellProblems }: 
     try { return localStorage.getItem(selectedKey) ?? ""; } catch { return ""; }
   });
   const [target, setTarget] = useState<{ bot: string; messageId: string }>();
-  const [missingBot, setMissingBot] = useState<ProblemBody>();
-  const [syncProblem, setSyncProblem] = useState<ProblemBody>();
+  const [missingBot, setMissingBot] = useState<DisplayProblem>();
+  const [syncProblem, setSyncProblem] = useState<DisplayProblem>();
   const settings = useSettingsDialog();
   const settingsButton = useRef<HTMLButtonElement>(null);
   const sidebarButton = useRef<HTMLButtonElement>(null);
@@ -291,7 +290,7 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError, shellProblems }: 
     }
   }), [baseUrl, queryClient, select]);
 
-  const forget = useCallback((id: string, problem?: ProblemBody) => {
+  const forget = useCallback((id: string, problem?: DisplayProblem) => {
     setMissingBot(problem);
     feeds.delete(id);
     void desktopTimelineCache.remove(baseUrl, id).catch(error => {
@@ -351,10 +350,9 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError, shellProblems }: 
         {bot && feed ? <AgentConversationView key={bot.id} bot={bot} feed={feed} cache={cache} onMissing={forget} onScheduledTasksChanged={refreshTasks}
           onBotChanged={updateBotProfile} target={target?.bot === bot.id ? target : undefined} onTargetReached={targetReached} /> :
           <div className="grid h-full place-items-center overflow-auto p-4">
-            {bots.isPending ? <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> {translate(locale, "conversation.nav.loadingBots")}</p> :
-              bots.isError ? <ProblemDisplay problem={requestProblem(bots.error)}
-                actions={{ retry: () => void bots.refetch() }} busy={bots.isFetching} /> :
-              <Empty>
+            {bots.isPending ? <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> {translate(locale, "conversation.nav.loadingBots")}</p>
+              : bots.isError ? <ProblemDisplay problem={problemFromError(bots.error)} actions={{ retry: () => void bots.refetch() }} busy={bots.isFetching} />
+              : <Empty>
                 <EmptyHeader>
                   <EmptyMedia variant="icon"><BotIcon /></EmptyMedia>
                   <EmptyTitle>{translate(locale, "conversation.nav.firstBot")}</EmptyTitle>
@@ -464,10 +462,10 @@ function BotDialog({ action, close, reload, submit }: { action: BotAction; close
   const originalAllowance = action.kind === "create" ? true : (action.bot.allowAutonomousTaskCreation ?? true);
   const [allowAutonomousTaskCreation, setAllowAutonomousTaskCreation] = useState(originalAllowance);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | ProblemNotice>();
+  const [error, setError] = useState<DisplayProblem>();
   const cancelRef = useRef<HTMLButtonElement>(null);
   const deleting = action.kind === "delete";
-  const nameProblem = problemField(typeof error === "string" ? undefined : error, "name", "bot-name");
+  const nameProblem = problemField(error, "name", "bot-name");
 
   async function save() {
     if (busy) return;
@@ -483,9 +481,7 @@ function BotDialog({ action, close, reload, submit }: { action: BotAction; close
     if (allowAutonomousTaskCreation !== originalAllowance) update.allowAutonomousTaskCreation = allowAutonomousTaskCreation;
     try { await submit(trimmed, update); }
     catch (cause) {
-      if (cause instanceof DaemonError && cause.problem) setError(cause.problem);
-      else if (deleting) setError(cause instanceof Error ? cause.message : "The Agent Daemon request failed.");
-      else setError({ fallback: "saveBot" });
+      setError(problemFromError(cause));
     }
     finally { setBusy(false); }
   }

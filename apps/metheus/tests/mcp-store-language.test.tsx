@@ -136,6 +136,29 @@ test("the MCP App Store explains an invalid URL beside the endpoint input", asyn
   }, "ja");
 });
 
+test("a missing Bearer token is explained beside the credential field", async () => {
+  const disconnected: McpApp = { ...custom, authentication: "bearer", status: "authorization_required" };
+  await withStore([Response.json([disconnected]), Response.json(disconnected)], async browser => {
+    await waitForText(() => browser.document.body.textContent, custom.name);
+    await click(browser, `button[aria-label="Details for ${custom.name}"]`);
+    await waitForText(() => browser.document.body.textContent, custom.endpoint);
+    await click(browser, '[role="dialog"] button', "Edit");
+    const field = browser.document.getElementById("mcp-credential")!;
+    const description = field.getAttribute("aria-describedby")?.split(" ")
+      .map(id => browser.document.getElementById(id)?.textContent).join(" ");
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(description).toContain("Enter a Bearer token for this endpoint and account.");
+  });
+});
+
+test("the MCP App Store renders unreadable list responses as coded problems", async () => {
+  await withStore([new Response("Proxy error", { status: 502 })], async browser => {
+    await waitForText(() => browser.document.body.textContent, "The address did not return a valid Agent Daemon response.");
+    expect(browser.document.querySelector('[role="alert"] button')?.textContent).toBe("Try again");
+    expect(browser.document.body.textContent).not.toContain("Proxy error");
+  });
+});
+
 test("the MCP App Store renders denied authorization and can start a new attempt", async () => {
   const app: McpApp = {
     ...official,

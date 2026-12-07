@@ -30,7 +30,7 @@ import type { CredentialRequest } from "../src/lib/credentialRequests.ts";
 import { clearProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { enProblemControls, enProblems } from "../src/lib/i18n/problems/en.ts";
-import { connectionState, pairService } from "../src/lib/pairing.ts";
+import { connectionState, disconnectService, pairService } from "../src/lib/pairing.ts";
 import type { Shell } from "../src/lib/shell.ts";
 import { TimelineCache, type CachedConversationTimeline } from "../src/lib/timelineCache.ts";
 import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
@@ -230,8 +230,8 @@ test("a rejected Bot Question answer shows the localized problem on that questio
 
     fetcher.mockResolvedValueOnce(Response.json({ code: "question_unknown_fixture", message: "Operator diagnostic only" }, { status: 400 }));
     await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request));
+    expect(conversationMarkup(feed)).toContain("The address did not return a valid Agent Daemon response.");
     expect(conversationMarkup(feed)).not.toContain("Operator diagnostic only");
-    expect(conversationMarkup(feed)).not.toContain("Could not send this Card Response");
 
     fetcher.mockResolvedValueOnce(Response.json({ code: "request_invalid", message: "Operator diagnostic only" }, { status: 422 }));
     await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request));
@@ -256,11 +256,21 @@ test("a Card Response rejected for missing provider settings keeps the answer ed
   reconcileConversationSnapshot(feed, messageSnapshot([question]));
   const problem = { code: "provider_unconfigured", message: "diagnostic" } as const;
   await submitCardResponse(feed, selection, async () => {
-    throw new DaemonError(503, problem.message, problem.code, problem);
+    throw new DaemonError(503, problem);
   });
   expect(feed.cardSubmission).toBeUndefined();
   expect(conversationMarkup(feed)).toContain("Open Provider settings");
   expect(conversationMarkup(feed)).not.toContain(problem.message);
+});
+
+test("a certificate rejection leaves the Bot Question editable and displays the TLS remedy", async () => {
+  const feed = createConversationFeed();
+  reconcileConversationSnapshot(feed, messageSnapshot([question]));
+  await submitCardResponse(feed, selection, async () => {
+    throw new DaemonError(undefined, { code: "shell_daemon_certificate_untrusted" });
+  });
+  expect(feed.cardSubmission).toBeUndefined();
+  expect(conversationMarkup(feed)).toContain("This device does not trust the Agent Daemon’s TLS certificate.");
 });
 
 test("tapping a Bot Question submits immediately and retrying a lost acknowledgment keeps the original choice", async () => {
@@ -502,7 +512,7 @@ test("messages from another device and duties update from the per-Bot snapshot c
   expect(feed.cursor).toBe("23");
 });
 
-type SessionOptions = Partial<Pick<ConversationTransport, "timelinePage" | "send">> & {
+type SessionOptions = Partial<Pick<ConversationTransport, "timelinePage" | "send" | "follow">> & {
   cache?: CachedConversationTimeline;
   target?: { messageId: string };
   onBotChanged?: (bot: AgentBot) => void;
@@ -539,7 +549,7 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
   }
 
   try {
-    await run(async (snapshot, { cache, target, onBotChanged, timelinePage = unexpected, send = unexpected } = {}) => {
+    await run(async (snapshot, { cache, target, onBotChanged, timelinePage = unexpected, send = unexpected, follow } = {}) => {
       let deliver!: (frame: ConversationFrame) => void;
       const transport: ConversationTransport = {
         conversation: async () => snapshot,
@@ -549,6 +559,7 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
         follow: async (_botId, cursor, signal, connected, received) => {
           expect(cursor).toBe(snapshot.cursor);
           deliver = received;
+          if (follow) return follow(_botId, cursor, signal, connected, received);
           connected();
           await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
         },
@@ -578,6 +589,32 @@ test("the Conversation publishes a live Bot rename to the workspace", async () =
     await receive({ id: "22", event: "bot", data: renamed });
     expect(session().bot?.name).toBe(renamed.name);
     expect(profiles.at(-1)).toEqual(renamed);
+  });
+});
+
+test("an unreadable event stream keeps its problem visible until the Conversation reconnects", async () => {
+  const first = Promise.withResolvers<void>();
+  const reconnected = Promise.withResolvers<void>();
+  let firstAttempt = true;
+  await withConversationSession(async open => {
+    const { session } = await open(messageSnapshot([]), {
+      follow: async (_botId, _cursor, signal, connected) => {
+        connected();
+        if (firstAttempt) {
+          firstAttempt = false;
+          await first.promise;
+          return;
+        }
+        reconnected.resolve();
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      },
+    });
+    await act(async () => first.reject(new DaemonError(200, { code: "shell_daemon_response_invalid" })));
+    expect(session().connection).toBe("offline");
+    expect(session().connectionProblem).toEqual({ code: "shell_daemon_response_invalid" });
+    await act(async () => reconnected.promise);
+    expect(session().connection).toBe("connected");
+    expect(session().connectionProblem).toBeUndefined();
   });
 });
 
@@ -818,7 +855,7 @@ test("a message send retries the same requestId and restores the draft after rej
       await act(async () => { session().setDraft(draft); });
       await act(async () => session().send());
       expect(session().draft).toBe(draft);
-      expect(session().error).toBe("The message was rejected.");
+      expect(session().error).toEqual({ code: "shell_daemon_response_invalid" });
       expect(session().composerDisabled).toBe(false);
       expect(fetcher).toHaveBeenCalledTimes(2);
       const bodies = fetcher.mock.calls.map(([url, options]) => {
@@ -998,7 +1035,7 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
         code: "card_text_too_long", field: "action.values.note", params: { limit: 1024 }, message: "Operator diagnostic only",
       } as const;
       await act(async () => buttons[1]!.click());
-      await act(async () => receipt.reject(new DaemonError(400, problem.message, problem.code, problem)));
+      await act(async () => receipt.reject(new DaemonError(400, problem)));
       await render();
       expect(rows[0]?.textContent).not.toContain("Use up to 1,024 characters.");
       expect(rows[1]?.textContent).toContain("Use up to 1,024 characters.");
@@ -1085,7 +1122,7 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
       expect(noteField()).toBeNull();
       await act(async () => confirm.click());
       const rejected = { code: "card_text_invalid", field: "action.values.note", message: "Operator diagnostic only" } as const;
-      await act(async () => receipt.reject(new DaemonError(400, rejected.message, rejected.code, rejected)));
+      await act(async () => receipt.reject(new DaemonError(400, rejected)));
       await render();
       expect(before!.querySelector('[data-slot="alert"]')?.textContent).toContain("Enter text in this field.");
       await act(async () => tab("Note tab").click());
@@ -1272,10 +1309,17 @@ test("startup and reconnect request a live stream without a cursor", async () =>
   const summary = "Which build should I check?";
   const sse = (body: string) => new Response(body, { headers: { "content-type": "text/event-stream" } });
   const originalShell = globalThis.__METHEUS_SHELL__;
+  let token: string | undefined;
   globalThis.__METHEUS_SHELL__ = {
     protocol,
-    service: { baseUrl: () => baseUrl, deviceToken: () => "fixture-pairing", status: () => ({ revoked: false }) },
-  } as Shell;
+    service: {
+      baseUrl: () => baseUrl,
+      deviceToken: () => token,
+      status: () => ({ revoked: false }),
+      store: async (_origin: string, pairedToken: string) => { token = pairedToken; },
+      clear: async () => { token = undefined; },
+    },
+  } as unknown as Shell;
   const fetcher = spyOn(globalThis, "fetch");
   let streams = 0;
   fetcher.mockImplementation((async (url: string | URL | Request) => String(url) === `${otherUrl}/health`
@@ -1288,6 +1332,12 @@ test("startup and reconnect request a live stream without a cursor", async () =>
   const notifications: DeviceNotification[] = [];
 
   try {
+    fetcher.mockResolvedValueOnce(Response.json({ service, protocolVersion: protocol.version }))
+      .mockResolvedValueOnce(Response.json({ token: "fixture-pairing" }));
+    await pairService({ serviceUrl: baseUrl, code: "fixture-code" });
+    expect(connectionState()).toMatchObject({ paired: true, pending: false, serviceUrl: baseUrl });
+    fetcher.mockClear();
+
     const shell = globalThis.__METHEUS_SHELL__;
     const pair = async (origin: string, code: string) => {
       expect(origin).toBe(otherUrl);
@@ -1297,14 +1347,14 @@ test("startup and reconnect request a live stream without a cursor", async () =>
     globalThis.__METHEUS_SHELL__ = { ...shell, service: { ...shell.service, pair } };
     await pairService({ serviceUrl: otherUrl, code: " pairing-code " });
     expect(connectionState()).toMatchObject({ paired: true, pending: false, serviceUrl: baseUrl });
-    expect(connectionState().problem).toEqual({ fallback: "pairingProtocolMismatch" });
+    expect(connectionState().problem).toEqual({ code: "desktop_pairing_protocol_mismatch" });
     expect(fetcher).not.toHaveBeenCalled();
     globalThis.__METHEUS_SHELL__ = shell;
 
     for (let attempt = 0; attempt < 2; attempt++) {
       await pairService({ serviceUrl: otherUrl, code: "pairing-code" });
       expect(connectionState()).toMatchObject({ paired: true, pending: false, serviceUrl: baseUrl });
-      expect(connectionState().message).toContain("different protocol versions");
+      expect(connectionState().problem).toEqual({ code: "desktop_pairing_protocol_mismatch" });
       expect(await agentDaemon.bots()).toEqual([bot]);
     }
     await syncConversations(
@@ -1336,13 +1386,14 @@ test("startup and reconnect request a live stream without a cursor", async () =>
       { sequence: "122", botName: "Another Bot", kind: "background_result", summary },
     ]);
   } finally {
+    await disconnectService();
     fetcher.mockRestore();
     globalThis.__METHEUS_SHELL__ = originalShell;
   }
 });
 
 test.each([
-  { name: "protocol-5 remote on first stream connection", local: false, reconnect: false, health: { protocolVersion: 5 }, version: 5, guidance: "on the host" },
+  { name: "protocol-5 remote on first stream connection", local: false, reconnect: false, health: { protocolVersion: 5 }, version: 5, guidance: "On the computer running the Agent Daemon" },
   { name: "version-0 local on first stream connection", local: true, reconnect: false, health: {}, version: 0, guidance: "Stop the running Agent Daemon" },
   { name: "newer daemon on reconnect", local: false, reconnect: true, health: { protocolVersion: 7 }, version: 7, guidance: "Check for updates" },
 ])("$name blocks the desktop", async ({ local, reconnect, health, version, guidance }) => {
@@ -1365,8 +1416,8 @@ test.each([
       AbortSignal.timeout(1000),
       { reconnectDelayMs: 0 },
     );
-    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() },
-      createElement(AgentDesktop, { daemon, paired: true, baseUrl })));
+    const html = renderToStaticMarkup(inEnglish(createElement(QueryClientProvider, { client: new QueryClient() },
+      createElement(AgentDesktop, { daemon, paired: true, baseUrl }))));
     expect(html).toContain(guidance);
     expect(html).toContain(`>Protocol ${version}<`);
     expect(html).toContain(`>Protocol ${protocol.version}<`);

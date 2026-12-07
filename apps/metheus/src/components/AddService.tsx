@@ -6,19 +6,23 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
+import { translate } from "../lib/i18n/catalogs.ts";
+import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
+import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import type { LocalDaemonController } from "../lib/localDaemon.ts";
 import { pairService } from "../lib/pairing.ts";
-import { shellNotice, type ProblemNotice, type ShellNotice } from "../lib/problems.ts";
+import { shellNotice, type ShellNotice } from "../lib/problems.ts";
 import { getShell } from "../lib/shell.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 export function AddService({ local, baseUrl, pairingError, pairingPending, shellProblems }: {
   local: LocalDaemonController;
   baseUrl: string;
-  pairingError?: ProblemNotice | string | undefined;
+  pairingError?: DisplayProblem | undefined;
   pairingPending: boolean;
   shellProblems: ReactNode;
 }) {
+  const { locale } = useDisplayLanguage();
   const [serviceUrl, setServiceUrl] = useState(baseUrl);
   const [code, setCode] = useState("");
   const codeInput = useRef<HTMLInputElement>(null);
@@ -26,7 +30,7 @@ export function AddService({ local, baseUrl, pairingError, pairingPending, shell
   const [launchError, setLaunchError] = useState<ShellNotice>();
   const [restartError, setRestartError] = useState<ShellNotice>();
   const pending = pairingPending || local.pairing;
-  const field = pairingError && typeof pairingError !== "string" && "field" in pairingError ? pairingError.field : undefined;
+  const field = pairingError?.field;
   const addressError = field === "baseUrl" ? pairingError : undefined;
   const codeError = field === "code" ? pairingError : undefined;
 
@@ -56,7 +60,7 @@ export function AddService({ local, baseUrl, pairingError, pairingPending, shell
           </div>
           Metheus
         </div>
-        <h1 className="text-3xl font-semibold tracking-tight">Connect to an Agent Daemon</h1>
+        <h1 className="text-3xl font-semibold tracking-tight">{translate(locale, "connection.title")}</h1>
       </header>
       {pairingError && !addressError && !codeError && <ProblemDisplay problem={pairingError}
         actions={{ reload: restart, pairAgain, ...(serviceUrl && code ? { retry: () => void pairService({ serviceUrl, code }) } : {}) }}
@@ -65,49 +69,49 @@ export function AddService({ local, baseUrl, pairingError, pairingPending, shell
       {restartError && <ProblemDisplay problem={restartError} actions={{ retry: restart }} />}
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2"><MonitorIcon className="size-4" aria-hidden="true" /> Local daemon</CardTitle>
-          <CardDescription role="status">{local.checking ? "Checking this computer…" : local.ready ? "Ready to pair" : "Local daemon unavailable"}</CardDescription>
+          <CardTitle className="flex items-center gap-2"><MonitorIcon className="size-4" aria-hidden="true" /> {translate(locale, "connection.localTitle")}</CardTitle>
+          <CardDescription role="status">{translate(locale, local.checking ? "connection.checkingLocal" : local.ready ? "connection.readyToPair" : "connection.localUnavailable")}</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           {local.error && <ProblemDisplay problem={local.error} busy={local.checking || local.pairing}
             actions={{ retry: () => void (local.ready ? local.pairLocal() : local.check(true, true)) }} />}
           {launchError && <ProblemDisplay problem={launchError} actions={{ retry: () => void changeAutostart(!local.autostart) }} busy={saving} />}
           <Field orientation="horizontal" data-disabled={saving}>
-            <FieldLabel htmlFor="pair-autostart" className="flex-1">Start the local daemon on launch</FieldLabel>
+            <FieldLabel htmlFor="pair-autostart" className="flex-1">{translate(locale, "connection.startOnLaunch")}</FieldLabel>
             <Switch id="pair-autostart" checked={local.autostart} onCheckedChange={enabled => void changeAutostart(enabled)} disabled={saving} />
           </Field>
           <div className="flex flex-wrap gap-2">
             {local.ready && <Button disabled={pending || local.checking} onClick={() => void local.pairLocal()}>
-              {local.pairing ? <Spinner data-icon="inline-start" /> : <LinkIcon data-icon="inline-start" />} Pair local daemon
+              {local.pairing ? <Spinner data-icon="inline-start" /> : <LinkIcon data-icon="inline-start" />} {translate(locale, "connection.pairLocal")}
             </Button>}
             <Button variant="outline" disabled={local.checking || pending} onClick={() => void local.check()}>
-              {local.checking ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />} {local.autostart ? "Start or check local daemon" : "Check local daemon"}
+              {local.checking ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />} {translate(locale, local.autostart ? "connection.startOrCheckLocal" : "connection.checkLocal")}
             </Button>
           </div>
         </CardContent>
       </Card>
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2"><ServerIcon className="size-4" aria-hidden="true" /> Pair with a code</CardTitle>
-          <CardDescription>Use the address and pairing code from your Agent Daemon. Remote daemons require HTTPS.</CardDescription>
+          <CardTitle className="flex items-center gap-2"><ServerIcon className="size-4" aria-hidden="true" /> {translate(locale, "connection.pairWithCode")}</CardTitle>
+          <CardDescription>{translate(locale, "connection.pairInstructions")}</CardDescription>
         </CardHeader>
         <CardContent>
-          <form onSubmit={event => { event.preventDefault(); void pairService({ serviceUrl, code }); }}>
+          <form noValidate onSubmit={event => { event.preventDefault(); void pairService({ serviceUrl, code }); }}>
             <FieldGroup>
               <Field data-disabled={pending} data-invalid={!!addressError}>
-                <FieldLabel htmlFor="daemon-address">Daemon address</FieldLabel>
+                <FieldLabel htmlFor="daemon-address">{translate(locale, "connection.address")}</FieldLabel>
                 <Input id="daemon-address" type="url" placeholder="https://daemon.example.com" value={serviceUrl} onChange={event => setServiceUrl(event.target.value)} required disabled={pending}
                   aria-invalid={!!addressError} aria-describedby={addressError ? "daemon-address-error" : undefined} />
                 {addressError && <ProblemDisplay problem={addressError} variant="field" id="daemon-address-error" />}
               </Field>
               <Field data-disabled={pending} data-invalid={!!codeError}>
-                <FieldLabel htmlFor="pairing-code">Pairing code</FieldLabel>
+                <FieldLabel htmlFor="pairing-code">{translate(locale, "connection.pairingCode")}</FieldLabel>
                 <Input ref={codeInput} id="pairing-code" autoComplete="off" value={code} onChange={event => setCode(event.target.value)} required disabled={pending}
                   aria-invalid={!!codeError} aria-describedby={codeError ? "pairing-code-error" : undefined} />
                 {codeError && <ProblemDisplay problem={codeError} variant="field" id="pairing-code-error" actions={{ pairAgain }} />}
               </Field>
               <Button type="submit" variant="outline" className="self-start" disabled={pending}>
-                {pairingPending && !local.pairing ? <Spinner data-icon="inline-start" /> : <LinkIcon data-icon="inline-start" />} Pair daemon
+                {pairingPending && !local.pairing ? <Spinner data-icon="inline-start" /> : <LinkIcon data-icon="inline-start" />} {translate(locale, "connection.pair")}
               </Button>
             </FieldGroup>
           </form>

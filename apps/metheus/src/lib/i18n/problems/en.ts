@@ -222,6 +222,23 @@ export const enProblems = problemMessages({
   request_pairing_secret_failed: "The Agent Daemon could not create the credential needed for pairing.",
   storage_failed: "The Agent Daemon could not read or save data.",
   storage_writer_unavailable: "The Agent Daemon could not confirm the change. Reload to check whether it was saved.",
+
+  // desktop-local (#182)
+  desktop_not_agent_daemon: "This address does not point to an Agent Daemon. Use the address provided by your Agent Daemon.",
+  desktop_pairing_protocol_mismatch: "This Agent Daemon uses a different protocol version. Update Metheus or the Agent Daemon before pairing.",
+  desktop_pairing_revoked: "This device’s pairing was revoked. Get a new pairing code from the Agent Daemon.",
+  desktop_connection_changed: "The Agent Daemon connection changed. Reopen this screen and try again.",
+  desktop_attachment_count_exceeded: "A message can include up to {max_count} attachments. Remove an attachment to add another.",
+  desktop_attachment_filename_too_long: "The file name “{name}” is too long. Shorten it and select the file again.",
+  desktop_attachment_format_unsupported: "“{name}” must be UTF-8 text or a PNG, JPEG, GIF, or WebP image.",
+  desktop_attachment_empty: "“{name}” is empty. Choose a file with content.",
+  desktop_attachment_too_large: "“{name}” exceeds {max_kib} KiB. Make the file smaller or choose another file.",
+  desktop_attachment_unreadable: "Could not open “{name}”. Select it again or remove it.",
+  desktop_attachment_text_invalid: "“{name}” must contain nonempty UTF-8 plain text.",
+  desktop_message_too_large: "The message and attachments exceed {max_mib} MiB. Remove or shrink an attachment and try again.",
+  desktop_message_send_unconfirmed: "Could not confirm that the message was sent. Check the Conversation before sending it again.",
+  desktop_card_response_unconfirmed: "Could not confirm the answer. Retry the same answer or check the Conversation.",
+  desktop_mcp_bearer_token_required: "Enter a Bearer token for this endpoint and account.",
 });
 
 export const enProblemControls = {
@@ -231,36 +248,4 @@ export const enProblemControls = {
   reload: "Reload",
   pairAgain: "Pair again",
   details: "Details",
-  readSettings: "Could not read Agent Daemon settings.",
-  readProviders: "Could not load saved Provider Configurations.",
-  updateProviders: "Could not update the Provider Configuration.",
-  discoverModels: "Could not load models from the provider.",
-  customProvidersUnavailable: "Update the Agent Daemon to use custom providers.",
-  requestFailed: "Could not complete the Agent Daemon request.",
-  pairingProtocolMismatch: "This Agent Daemon uses a different protocol version. Update Metheus or the Agent Daemon before pairing.",
-  retryTurn: "Could not confirm the retry. Check the Conversation before trying again.",
-
-  // credentials and identity (#175)
-  readVaultCredentials: "Could not load Vault Credentials from the Agent Daemon.",
-  saveVaultCredential: "Could not confirm the save. Check the Credential Vault before trying again.",
-  deleteVaultCredential: "Could not confirm deletion of the Vault Credential.",
-  confirmCredentialDecision: "Could not confirm your response. Check the Conversation before trying again.",
-  checkCredentialBindings: "Could not verify host bindings. Reconnect and try again.",
-  openCredentialLink: "Could not open the Credential Request link.",
-  readBotPermissions: "Could not load Bot Permissions.",
-  saveBotPermissions: "Could not save Bot Permissions.",
-  saveBot: "Could not confirm the save. Check the Bot list before trying again.",
-  // Card Responses (#176)
-  cardResponseRejected: "Could not send this Card Response. Review it and try again.",
-  cardResponseUnconfirmed: "Could not confirm the answer. Retry the same answer or check the Conversation.",
-  // activity and approvals (#178)
-  retryToolFailed: "Could not confirm the retry. Check Conversation activity.",
-  respondApprovalFailed: "Could not confirm the approval decision. Check Conversation activity.",
-  // MCP (#174)
-  mcpReadApps: "Could not load apps from the Agent Daemon.",
-  mcpReadApp: "Could not load app details from the Agent Daemon.",
-  mcpSaveApp: "Could not save the MCP app settings.",
-  mcpRemoveApp: "Could not remove the MCP app or connection.",
-  mcpAuthorizeApp: "Could not reach the Agent Daemon to complete authorization.",
-  mcpBearerTokenRequired: "Edit this connection to supply a bearer token for this endpoint and account.",
 };
