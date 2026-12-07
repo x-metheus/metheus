@@ -12,6 +12,7 @@ mod ephemeral_credentials;
 mod file_changes;
 mod host_tools;
 mod logging;
+mod managed_session;
 mod mcp;
 mod network;
 mod precheck;
@@ -199,6 +200,7 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
         Err(env::VarError::NotPresent) => {}
         _ => anyhow::bail!("{DESKTOP_INGRESS_ENV} must contain 64 hexadecimal digits"),
     }
+    let _managed_session = managed_session::ManagedSession::publish(&home, instance.id)?;
     let wake = app.world().resource::<Wake>().clone();
     let subscriptions = runtime.spawn(mcp::resources::watch(mcp, turns.clone(), wake.clone()));
     let conversation_loop = runtime.spawn(api::run_conversations(
