@@ -846,7 +846,7 @@ async fn a_failed_action_and_confirmed_retry_settle_without_messages() {
     assert_eq!(failed["kind"], "scheduled_task");
     assert_eq!(failed["name"], "Parcel check");
     assert_eq!(failed["status"], "failed");
-    assert_eq!(failed["problem"]["code"], "turn_reply_incomplete");
+    assert_eq!(failed["problem"]["code"], "scheduled_action_failed");
     let notice = alerts.expect("device_notification").await;
     assert_eq!(notice["kind"], "actionable_failure");
     assert_eq!(notice["bot"], id);
@@ -881,7 +881,7 @@ async fn a_failed_action_and_confirmed_retry_settle_without_messages() {
     assert_eq!(retry["retryOf"], failed["id"]);
     assert_eq!(retry["kind"], "scheduled_task");
     assert_eq!(retry["status"], "failed");
-    assert_eq!(retry["problem"]["code"], "turn_reply_incomplete");
+    assert_eq!(retry["problem"]["code"], "scheduled_action_failed");
     assert!(!retry.to_string().contains(provider_detail));
     let notice = alerts.expect("device_notification").await;
     assert_eq!(notice["kind"], "actionable_failure");
@@ -894,6 +894,122 @@ async fn a_failed_action_and_confirmed_retry_settle_without_messages() {
             .iter()
             .any(|item| item["tool"] == retry)
     );
+    assert_eq!(
+        transcript(&daemon.read(&client, id).await),
+        [("user", request), ("assistant", "Scheduled.")]
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_scheduled_action_distinguishes_transport_from_provider_authentication() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("transport/.metheus/metheus.sqlite3");
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let request = "Schedule a parcel check in three seconds in Etc/UTC.";
+    let (mut stream, call, _) = chat_tool(
+        &daemon,
+        &client,
+        id,
+        &mut provider,
+        request,
+        create(request, 3),
+    )
+    .await;
+    chat_reply(call, &mut stream, "Scheduled.").await;
+    drop(provider);
+
+    let mut events = daemon.events(&client, id, 0).await;
+    let failure = super::subagent_retry::offer(&mut events).await;
+    assert_eq!(failure["kind"], "scheduled_task");
+    assert_eq!(failure["problem"]["code"], "scheduled_action_failed");
+    assert_eq!(
+        failure["problem"]["message"],
+        "The model provider could not be reached."
+    );
+    assert!(failure["problem"].get("output").is_none());
+    daemon.stop().await;
+
+    let mut provider = Provider::start().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    put_settings(
+        &client,
+        &daemon,
+        json!({"provider": "openai", "model": MODEL, "apiKey": super::REJECTED_API_KEY}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        super::subagent_retry::confirm(&daemon, &client, id, &failure).await,
+        StatusCode::ACCEPTED
+    );
+    drop(provider.next().await);
+    let mut events = daemon.events(&client, id, 0).await;
+    assert_eq!(super::subagent_retry::offer(&mut events).await, failure);
+    let retry = super::subagent_retry::offer(&mut events).await;
+    assert_eq!(retry["retryOf"], failure["id"]);
+    assert_eq!(
+        retry["problem"]["code"],
+        "scheduled_action_provider_setup_required"
+    );
+    assert_eq!(
+        retry["problem"]["message"],
+        "The model provider returned HTTP 401."
+    );
+    assert!(retry["problem"].get("output").is_none());
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn an_action_that_cannot_spawn_leaves_a_coded_retry_offer() {
+    use super::subagent_retry::{confirm, offer};
+
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory
+        .path()
+        .join("spawn-failure/.metheus/metheus.sqlite3");
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let request = "Schedule a parcel check when I send a webhook.";
+    let args = json!({"action": "create", "name": "Parcel check", "evidence": request,
+        "instructions": "Look up the parcel status.", "trigger": {"kind": "webhook"}});
+    let (mut stream, call, saved) =
+        chat_tool(&daemon, &client, id, &mut provider, request, args).await;
+    chat_reply(call, &mut stream, "Scheduled.").await;
+    let webhook = webhooks::Webhook::from_plan(&daemon, &client, id, &saved["plan"]).await;
+    daemon.stop().await;
+
+    // Inject an invalid saved title to make Rig refuse both spawns before calling the model.
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("UPDATE scheduled_tasks SET name = ''", [])
+        .unwrap();
+    let daemon = Daemon::start(&db, &provider).await;
+    let mut events = daemon.events(&client, id, 0).await;
+    webhook
+        .accept(&daemon, &client, &json!({"parcel": 1}))
+        .await;
+    let failed = offer(&mut events).await;
+    assert_eq!(failed["kind"], "scheduled_task");
+    assert_eq!(failed["problem"]["code"], "scheduled_action_failed");
+    assert_eq!(
+        failed["problem"]["message"],
+        "The Agent Daemon could not start the Scheduled Action."
+    );
+    assert_eq!(
+        confirm(&daemon, &client, id, &failed).await,
+        StatusCode::ACCEPTED
+    );
+    let retry = offer(&mut events).await;
+    assert_eq!(retry["retryOf"], failed["id"]);
+    assert_eq!(retry["problem"], failed["problem"]);
     assert_eq!(
         transcript(&daemon.read(&client, id).await),
         [("user", request), ("assistant", "Scheduled.")]

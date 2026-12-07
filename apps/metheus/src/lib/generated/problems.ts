@@ -436,7 +436,11 @@ export type Problem =
 /**  The sender did not finish uploading the webhook body in time. */
 { code: "webhook_body_timeout" } |
 /**  The sender did not supply a valid JSON body for this webhook. */
-{ code: "webhook_body_invalid" };
+{ code: "webhook_body_invalid" } |
+/**  The Scheduled Action could not start or complete and can be retried from activity. */
+{ code: "scheduled_action_failed" } |
+/**  The model provider needs configuration or valid authentication before retrying. */
+{ code: "scheduled_action_provider_setup_required" };
 
 /**  The wire body for a coded problem returned by the Agent Daemon or the desktop shell. */
 export type ProblemBody = {

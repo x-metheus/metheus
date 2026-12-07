@@ -261,6 +261,10 @@ export const enProblems = problemMessages({
   webhook_ingress_busy: "The Agent Daemon is busy receiving webhooks. Wait a moment and try again.",
   webhook_body_timeout: "The webhook body took too long to arrive. Try sending it again.",
   webhook_body_invalid: "Send a valid JSON body for this webhook.",
+
+  // Scheduled Action failures (#167 follow-up)
+  scheduled_action_failed: "The Scheduled Task could not complete. Use Retry in Conversation activity to try again.",
+  scheduled_action_provider_setup_required: "Check the model provider settings and credentials, then use Retry in Conversation activity.",
 });
 
 export const enProblemControls = {

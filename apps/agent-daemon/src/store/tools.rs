@@ -162,7 +162,7 @@ impl SubagentFailure {
         self
     }
 
-    pub(crate) fn reply_text(&self) -> String {
+    pub(crate) fn report_text(&self) -> String {
         format!("Failed: {}", self.reason)
     }
 
@@ -366,28 +366,32 @@ fn append_outcome(db: &Connection, bot: Uuid, event: &ToolProgress) -> Result<()
 }
 
 /// Publish a failure and its retry input in the surrounding result transaction.
-pub(super) fn offer_subagent(
-    tx: &Transaction<'_>,
-    bot: Uuid,
-    failure: SubagentFailure,
-) -> Result<()> {
+fn offer_subagent(tx: &Transaction<'_>, bot: Uuid, failure: SubagentFailure) -> Result<()> {
     let mut event = subagent_failure_activity(&failure);
     // Subagents can inherit a Run's permissions without being the Action that owns it.
     if failure.input.execution.is_some() {
         event.kind = Some(ActivityKind::Subagent);
     }
-    record_subagent_failure(tx, bot, event, failure)
+    settle_subagent_failure(tx, bot, event, failure)
 }
 
-/// Settle an initial or confirmed Action attempt in the caller's transaction.
+/// Settle an initial Action failure in the caller's transaction.
 pub(super) fn settle_action_failure(
     tx: &Transaction<'_>,
     bot: Uuid,
-    attempt: Option<ToolProgress>,
     failure: SubagentFailure,
 ) -> Result<()> {
-    let mut event = attempt.unwrap_or_else(|| subagent_failure_activity(&failure));
+    let mut event = subagent_failure_activity(&failure);
     event.kind = Some(ActivityKind::ScheduledTask);
+    settle_subagent_failure(tx, bot, event, failure)
+}
+
+fn settle_subagent_failure(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    event: ToolProgress,
+    failure: SubagentFailure,
+) -> Result<()> {
     let id = event.id;
     let credential_recovery = failure.credential_recovery;
     record_subagent_failure(tx, bot, event, failure)?;
@@ -587,40 +591,24 @@ impl Store {
             .run(move |db| {
                 let tx = db.connection.transaction()?;
                 let message = if let Some(mut event) = attempt {
-                    let Some((position, _)) = running_attempt(&tx, bot, event.id)? else {
+                    if running_attempt(&tx, bot, event.id)?.is_none() {
                         return Ok(None);
-                    };
-                    let scheduled_action = event.is_scheduled_action();
-                    let (answer, origin) = match report {
-                        SubagentReport::Failed(failure) if scheduled_action => {
-                            settle_action_failure(&tx, bot, Some(event), *failure)?;
+                    }
+                    let mut answer = match report {
+                        SubagentReport::Failed(failure) => {
+                            settle_subagent_failure(&tx, bot, event, *failure)?;
                             tx.commit()?;
                             return Ok(None);
                         }
-                        SubagentReport::Failed(failure) => {
-                            let origin = if failure.credential_recovery {
-                                ReplyOrigin::CredentialFailure(event.id)
-                            } else {
-                                ReplyOrigin::BackgroundFailure
-                            };
-                            let answer = failure.reply_text().into();
-                            failure.apply(&mut event);
-                            save_input(&tx, position, &RetryInput::Subagent(failure.input))?;
-                            (answer, origin)
-                        }
-                        SubagentReport::Completed(mut answer) => {
-                            if matches!(event.status, ToolStatus::Running) {
-                                event.status = ToolStatus::Completed;
-                            } else if matches!(event.status, ToolStatus::Cancelled) {
-                                answer.parts = Default::default();
-                            }
-                            (answer, ReplyOrigin::SubagentRetry)
-                        }
+                        SubagentReport::Completed(answer) => answer,
                     };
+                    if matches!(event.status, ToolStatus::Running) {
+                        event.status = ToolStatus::Completed;
+                    } else if matches!(event.status, ToolStatus::Cancelled) {
+                        answer.parts = Default::default();
+                    }
                     append_outcome(&tx, bot, &event)?;
-                    let answer = if let Some(scope) = execution.filter(|scope| scope.reports_new_findings())
-                        && matches!(origin, ReplyOrigin::SubagentRetry)
-                    {
+                    let answer = if let Some(scope) = execution.filter(|scope| scope.reports_new_findings()) {
                         if matches!(event.status, ToolStatus::Cancelled) {
                             None
                         } else {
@@ -647,30 +635,28 @@ impl Store {
                             &tx,
                             bot,
                             &answer,
-                            origin,
-                            (!scheduled_action).then_some(format_args!("Retry of Subagent **{}**", event.name)),
+                            ReplyOrigin::SubagentRetry,
+                            (!event.is_scheduled_action()).then_some(format_args!("Retry of Subagent **{}**", event.name)),
                         )?.map(|(_, message)| Published::for_background_reply(message, &event.name, answer))
                     } else {
                         None
                     }
                 } else {
-                    // An ordinary delegated report enters the parent Agent's model context.
-                    let text = match report {
+                    match report {
                         SubagentReport::Completed(answer) => {
                             debug_assert!(answer.parts.is_empty(), "delegated reports cannot store reply parts");
-                            answer.text
+                            source.map(|report| {
+                                let text = answer.text;
+                                let message = super::observations::insert_report(&tx, bot, report, &text)?;
+                                Ok::<_, rusqlite::Error>(Published { message, text })
+                            }).transpose()?
                         }
                         SubagentReport::Failed(failure) => {
-                            let text = failure.reply_text();
+                            // The live Rig Report carries the failure to the parent Agent.
                             offer_subagent(&tx, bot, *failure)?;
-                            notifications::append(&tx, bot, notifications::Kind::ActionableFailure)?;
-                            text
+                            None
                         }
-                    };
-                    source.map(|report| {
-                        let message = super::observations::insert_report(&tx, bot, report, &text)?;
-                        Ok::<_, rusqlite::Error>(Published { message, text })
-                    }).transpose()?
+                    }
                 };
                 tx.commit()?;
                 Ok(message)
@@ -913,8 +899,10 @@ mod tests {
                 let tx = db.connection.transaction()?;
                 let failure = failure();
                 if scheduled {
-                    settle_reply(&tx, bot, &"Scheduled task **Watch deliveries**\n\nFailed: The model did not answer.".into(),
-                        ReplyOrigin::BackgroundFailure, None)?;
+                    let message = super::super::insert_message(
+                        &tx, bot, Role::Assistant, "Scheduled task **Watch deliveries**\n\nFailed: The model did not answer.",
+                    )?;
+                    timeline::insert_message(&tx, bot, message, true)?;
                 }
                 let event = subagent_failure_activity(&failure);
                 let id = event.id;
@@ -935,6 +923,7 @@ mod tests {
             else {
                 panic!("expected the legacy offer to be retryable");
             };
+            assert_eq!(retry.event.is_scheduled_action(), scheduled);
             let result = store
                 .finish_subagent(
                     bot,
@@ -945,7 +934,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(result.is_none(), scheduled);
+            assert!(result.is_none());
         }
     }
 

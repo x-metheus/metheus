@@ -183,6 +183,7 @@ export const zhHant = {
   "conversation.activity.openCredentialVault": "開啟憑證庫設定",
   "conversation.activity.retryPrompt": "要重試 {label} 嗎？",
   "conversation.activity.retryCredentialHint": "這會沿用原執行的權限重新嘗試，並查閱目前的已存憑證。",
+  "conversation.activity.retryScheduledActionHint": "這會沿用失敗時的指示，重新嘗試排程任務的操作。",
   "conversation.activity.retrySubagentHint": "這會啟動新的子 Agent，沿用上次嘗試失敗時使用的指示。",
   "conversation.activity.retryToolHint": "這會使用原始輸入重新嘗試。",
   "conversation.activity.retryUnknownOutcome": "上次嘗試可能已在對話之外做出變更。重試可能會再次做出這些變更。",

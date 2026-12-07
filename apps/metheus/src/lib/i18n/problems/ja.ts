@@ -262,6 +262,10 @@ export const jaProblems = problemMessages({
   webhook_ingress_busy: "Agent Daemon は現在 Webhook の受信で混み合っています。少し待ってから、もう一度お試しください。",
   webhook_body_timeout: "Webhook の本文を受信するのに時間がかかりすぎました。もう一度送信してください。",
   webhook_body_invalid: "この Webhook の本文には有効な JSON を指定してください。",
+
+  // Scheduled Action failures (#167 follow-up)
+  scheduled_action_failed: "スケジュールタスクを完了できませんでした。会話のアクティビティで「再試行」を選択してください。",
+  scheduled_action_provider_setup_required: "プロバイダー設定と認証情報を確認してから、会話のアクティビティで「再試行」を選択してください。",
 });
 
 export const jaProblemControls = {
