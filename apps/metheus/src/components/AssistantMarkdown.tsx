@@ -7,18 +7,22 @@ import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockLine, CodeBlockTitle } from "@/components/ui/code-block";
 import { useHighlightedCode } from "@/hooks/use-highlighted-code";
 import { isAttachmentImage } from "../lib/agentAttachments.ts";
+import { translate } from "../lib/i18n/catalogs.ts";
+import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { remoteImageUrl } from "../lib/remoteImageUrl.ts";
 import { getShell } from "../lib/shell.ts";
 import { AgentMessageAttachments, type MessageAttachmentContext } from "./AgentMessageAttachments.tsx";
 import type { RemoteImage } from "./AgentAttachmentPreview.tsx";
 
 function FencedCode({ code, language }: { code: string; language: string }) {
+  const { locale } = useDisplayLanguage();
   const lines = useHighlightedCode(code, language);
   return <div className="typeset-code-block">
     <CodeBlock data-not-typeset>
       <CodeBlockHeader>
-        <CodeBlockTitle>{language || "Code"}</CodeBlockTitle>
-        <CodeBlockActions><CodeBlockCopyButton value={code} /></CodeBlockActions>
+        <CodeBlockTitle>{language || translate(locale, "conversation.markdown.code")}</CodeBlockTitle>
+        <CodeBlockActions><CodeBlockCopyButton value={code} copyLabel={translate(locale, "conversation.markdown.copy")}
+          copiedLabel={translate(locale, "conversation.markdown.copied")} /></CodeBlockActions>
       </CodeBlockHeader>
       <CodeBlockContent className="max-h-96">{lines.map((line, index) => <CodeBlockLine key={index}>{line}</CodeBlockLine>)}</CodeBlockContent>
     </CodeBlock>
@@ -42,6 +46,7 @@ function ExternalLink({ href, children }: { href?: string | undefined; children?
 }
 
 function MarkdownTable({ children }: { children?: ReactNode }) {
+  const { locale } = useDisplayLanguage();
   const scrollRef = useRef<HTMLDivElement>(null);
   const tableRef = useRef<HTMLTableElement>(null);
   const [overflows, setOverflows] = useState(false);
@@ -58,7 +63,7 @@ function MarkdownTable({ children }: { children?: ReactNode }) {
   }, []);
 
   return <div ref={scrollRef} className="typeset-scroll max-w-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-    role={overflows ? "region" : undefined} aria-label={overflows ? "Scrollable table" : undefined} tabIndex={overflows ? 0 : undefined}>
+    role={overflows ? "region" : undefined} aria-label={overflows ? translate(locale, "conversation.markdown.scrollableTable") : undefined} tabIndex={overflows ? 0 : undefined}>
     <table ref={tableRef}>{children}</table>
   </div>;
 }
@@ -101,7 +106,7 @@ function moveReplyImages(
         const url = remoteImageUrl(src);
         if (url && (seen.has(url) || images.length < limit)) {
           if (!seen.has(url)) {
-            images.push({ url, name: alt || "Image" });
+            images.push({ url, name: alt });
             seen.add(url);
           }
           if (link) link.imageAlt ??= alt;

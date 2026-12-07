@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUpIcon, BotIcon, CheckIcon, CircleAlertIcon, ClockIcon, PaperclipIcon, RefreshCwIcon, WrenchIcon, XIcon } from "@/components/icons";
+import { ArrowDownIcon, ArrowUpIcon, BotIcon, CheckIcon, CircleAlertIcon, ClockIcon, PaperclipIcon, RefreshCwIcon, WrenchIcon, XIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
@@ -16,6 +16,8 @@ import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/com
 import { attachmentAccept } from "../lib/agentAttachments.ts";
 import type { AgentBot, AgentMessage, AgentWork, ApprovalDecision, BotApproval, ToolProgress } from "../lib/agentDaemon.ts";
 import { mapToolStatusToTrace, useConversationSession, type ConversationFeed } from "../lib/conversationSession.ts";
+import { translate } from "../lib/i18n/catalogs.ts";
+import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { getShell } from "../lib/shell.ts";
 import type { CachedConversationTimeline } from "../lib/timelineCache.ts";
 import { AgentMessageAttachments, type MessageAttachmentContext } from "./AgentMessageAttachments.tsx";
@@ -27,23 +29,27 @@ import { CredentialRequestCard } from "./CredentialRequestCard.tsx";
 export { BotQuestionCard } from "./BotQuestionCard.tsx";
 
 const workLabel = {
-  queued: "Queued",
-  running: "Working",
-  waiting: "Waiting for delegated work",
-  completed: "Completed",
-  failed: "Work failed",
-  interrupted: "Work interrupted",
-};
+  queued: "conversation.activity.queued",
+  running: "conversation.activity.working",
+  waiting: "conversation.activity.waiting",
+  completed: "conversation.activity.completed",
+  failed: "conversation.activity.workFailed",
+  interrupted: "conversation.activity.workInterrupted",
+} as const;
 
 const toolLabel = {
-  running: "Running",
-  completed: "Completed",
-  failed: "Failed",
-  cancelled: "Cancelled",
-  interrupted: "Interrupted",
-};
+  running: "conversation.activity.running",
+  completed: "conversation.activity.completed",
+  failed: "conversation.activity.failed",
+  cancelled: "conversation.activity.cancelled",
+  interrupted: "conversation.activity.interrupted",
+} as const;
 
-const approvalLabel = { pending: "Approval requested", allowed: "Allowed", denied: "Denied", stale: "Approval expired" };
+const approvalLabel = {
+  allowed: "conversation.activity.allowed",
+  denied: "conversation.activity.denied",
+  stale: "conversation.activity.approvalExpired",
+} as const;
 const earlierScrollThreshold = 96;
 
 export function AgentConversationView({ bot, feed, cache, onMissing, onScheduledTasksChanged, onBotChanged, target, onTargetReached }: {
@@ -56,6 +62,7 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
   target: { messageId: string } | undefined;
   onTargetReached?: (target: { messageId: string }) => void;
 }) {
+  const { locale } = useDisplayLanguage();
   const session = useConversationSession(bot.id, feed, { cache, onMissing, onScheduledTasksChanged, onBotChanged, target });
   const picker = useRef<HTMLInputElement>(null);
   const lastScrollTop = useRef(0);
@@ -70,7 +77,7 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
       case "tools": {
         const id = `tools-${part.tools[0]?.id}`;
         return <MessageScrollerItem key={id} messageId={id}>
-          <Trace aria-label="Tool activity">
+          <Trace aria-label={translate(locale, "conversation.activity.tools")}>
             {part.tools.map(tool => <ToolActivity key={tool.id} tool={tool}
               disabled={connection !== "connected"} retry={() => session.retryTool(tool)} />)}
           </Trace>
@@ -82,10 +89,10 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
         return <MessageScrollerItem key={id} messageId={id}>
           {approval.status === "pending"
             ? <ApprovalPrompt approval={approval} disabled={connection !== "connected"} respond={session.respondApproval} />
-            : <Trace aria-label="Approval decision">
+            : <Trace aria-label={translate(locale, "conversation.activity.approvalDecision")}>
               <TraceLine>
                 <TraceIcon>{approval.status === "allowed" ? <CheckIcon /> : <CircleAlertIcon />}</TraceIcon>
-                <TraceTitle>{`${approvalLabel[approval.status]} · ${approval.tool}`}</TraceTitle>
+                <TraceTitle>{`${translate(locale, approvalLabel[approval.status])} · ${approval.tool}`}</TraceTitle>
                 <TraceDescription>{approval.target}</TraceDescription>
               </TraceLine>
               <p className="wrap-break-word pl-6 text-sm whitespace-pre-wrap text-muted-foreground"><ApprovalDetails approval={approval} /></p>
@@ -129,13 +136,13 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
     }
   }
 
-  return <section aria-label={`Conversation with ${name}`} className="flex h-full min-h-0 flex-col">
+  return <section aria-label={translate(locale, "conversation.withBot", { name })} className="flex h-full min-h-0 flex-col">
     {connection === "offline" && <div className="mx-auto w-full max-w-3xl px-4 pt-3 sm:px-8">
-      <Alert role="status"><CircleAlertIcon /><AlertDescription>Connection lost. Reconnecting to the Agent Daemon…</AlertDescription></Alert>
+      <Alert role="status"><CircleAlertIcon /><AlertDescription>{translate(locale, "conversation.reconnecting")}</AlertDescription></Alert>
     </div>}
     <MessageScrollerProvider autoScroll defaultScrollPosition="end">
       <MessageScroller className="flex-1">
-        <MessageScrollerViewport aria-label="Conversation Timeline" role="region" tabIndex={0} preserveScrollOnPrepend
+        <MessageScrollerViewport aria-label={translate(locale, "conversation.timeline")} role="region" tabIndex={0} preserveScrollOnPrepend
           className="flex flex-col"
           onScroll={event => {
             const top = event.currentTarget.scrollTop;
@@ -153,16 +160,16 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
           {duties && <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-6 sm:px-8">
             <Marker><MarkerIcon><BotIcon /></MarkerIcon><MarkerContent className="wrap-break-word">{duties}</MarkerContent></Marker>
           </div>}
-          <MessageScrollerContent role="log" aria-label="Messages" className="mx-auto w-full max-w-3xl min-h-0 flex-[1_0_auto] gap-6 px-4 py-6 sm:px-8">
+          <MessageScrollerContent role="log" aria-label={translate(locale, "conversation.messages")} className="mx-auto w-full max-w-3xl min-h-0 flex-[1_0_auto] gap-6 px-4 py-6 sm:px-8">
             {timeline.length === 0 && pending.length === 0 && provisional.size === 0 && <MessageScrollerItem messageId="empty" className="flex flex-1 items-center">
               {session.hasHistory ? <Empty className="border-0">
                 <EmptyHeader>
                   <EmptyMedia variant="icon"><BotIcon /></EmptyMedia>
-                  <EmptyTitle>Start a Conversation with {name}</EmptyTitle>
-                  <EmptyDescription>Send a message to give this Bot a job or ask for help.</EmptyDescription>
+                  <EmptyTitle>{translate(locale, "conversation.start", { name })}</EmptyTitle>
+                  <EmptyDescription>{translate(locale, "conversation.startHint")}</EmptyDescription>
                 </EmptyHeader>
               </Empty> : <p role="status" className="mx-auto flex items-center gap-2 text-sm text-muted-foreground">
-                {connection !== "offline" && <Spinner />} {connection === "offline" ? "Waiting for a connection…" : "Loading Conversation…"}
+                {connection !== "offline" && <Spinner />} {translate(locale, connection === "offline" ? "conversation.waitingForConnection" : "conversation.loading")}
               </p>}
             </MessageScrollerItem>}
             {timeline.map(renderPart)}
@@ -171,7 +178,7 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
                 <ConversationMessage key={turnId} message={{ role: "assistant", text }} />)}
               {working && !waitingForUser && <Marker role="status">
                 <MarkerIcon><Spinner /></MarkerIcon>
-                <MarkerContent>{workLabel.running}</MarkerContent>
+                <MarkerContent>{translate(locale, workLabel.running)}</MarkerContent>
               </Marker>}
             </MessageScrollerItem>}
             {pending.map(renderPart)}
@@ -179,12 +186,12 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
           {target && targetAnchor && <ConversationTarget target={target} anchorId={targetAnchor} onReached={onTargetReached} />}
         </MessageScrollerViewport>
         {loadingEarlier && <p role="status" className="pointer-events-none absolute inset-x-0 top-2 mx-auto flex w-fit items-center gap-2 rounded-full border bg-background px-3 py-1 text-sm text-muted-foreground">
-          <Spinner /> Loading older Conversation items…
+          <Spinner /> {translate(locale, "conversation.loadingEarlier")}
         </p>}
-        <MessageScrollerButton />
+        <MessageScrollerButton aria-label={translate(locale, "conversation.scrollToEnd")}><ArrowDownIcon /></MessageScrollerButton>
       </MessageScroller>
     </MessageScrollerProvider>
-    <form aria-label="Message composer" className="mx-auto flex w-full max-w-3xl shrink-0 flex-col gap-2 px-4 pt-2 pb-4 sm:px-8"
+    <form aria-label={translate(locale, "conversation.composer")} className="mx-auto flex w-full max-w-3xl shrink-0 flex-col gap-2 px-4 pt-2 pb-4 sm:px-8"
       onSubmit={event => { event.preventDefault(); void session.send(); }}
       onDragOver={event => {
         if (!event.dataTransfer.types.includes("Files")) return;
@@ -203,16 +210,19 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
       {session.error && <Alert variant="destructive" role="alert"><CircleAlertIcon /><AlertDescription>{session.error}</AlertDescription></Alert>}
       <InputGroup className="overflow-hidden">
         {attachments.length > 0 && <InputGroupAddon align="block-start" className="min-w-0">
-          <AttachmentGroup className="w-full" aria-label="Draft attachments">
-            {attachments.map((attachment, index) => <Attachment key={index} size="xs">
-              <AttachmentMedia variant="icon"><PaperclipIcon /></AttachmentMedia>
-              <AttachmentContent className="max-w-44"><AttachmentTitle title={attachment.name}>{attachment.name}</AttachmentTitle></AttachmentContent>
-              <AttachmentActions><AttachmentAction aria-label={`Remove ${attachment.name}`} title={`Remove ${attachment.name}`} disabled={composerDisabled}
-                onClick={() => session.removeAttachment(index)}><XIcon /></AttachmentAction></AttachmentActions>
-            </Attachment>)}
+          <AttachmentGroup className="w-full" aria-label={translate(locale, "conversation.draftAttachments")}>
+            {attachments.map((attachment, index) => {
+              const remove = translate(locale, "conversation.removeAttachment", { name: attachment.name });
+              return <Attachment key={index} size="xs">
+                <AttachmentMedia variant="icon"><PaperclipIcon /></AttachmentMedia>
+                <AttachmentContent className="max-w-44"><AttachmentTitle title={attachment.name}>{attachment.name}</AttachmentTitle></AttachmentContent>
+                <AttachmentActions><AttachmentAction aria-label={remove} title={remove} disabled={composerDisabled}
+                  onClick={() => session.removeAttachment(index)}><XIcon /></AttachmentAction></AttachmentActions>
+              </Attachment>;
+            })}
           </AttachmentGroup>
         </InputGroupAddon>}
-        <InputGroupTextarea aria-label="Message" placeholder={`Message ${name}…`} className="max-h-40 min-h-14 px-3" rows={2}
+        <InputGroupTextarea aria-label={translate(locale, "conversation.message")} placeholder={translate(locale, "conversation.messageBot", { name })} className="max-h-40 min-h-14 px-3" rows={2}
           value={session.draft} onChange={event => session.setDraft(event.target.value)} disabled={composerDisabled}
           onKeyDown={event => {
             if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
@@ -220,8 +230,9 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
             if (!event.repeat && readyForMessage) void session.send();
           }} />
         <InputGroupAddon align="block-end" className="flex-wrap justify-between gap-2">
-          <InputGroupButton size="icon-sm" aria-label="Attach files" title="Attach files" disabled={composerDisabled} onClick={() => picker.current?.click()}><PaperclipIcon /></InputGroupButton>
-          <InputGroupButton type="submit" variant="default" size="icon-sm" aria-label="Send message" title="Send message" disabled={!readyForMessage}>
+          <InputGroupButton size="icon-sm" aria-label={translate(locale, "conversation.attachFiles")} title={translate(locale, "conversation.attachFiles")}
+            disabled={composerDisabled} onClick={() => picker.current?.click()}><PaperclipIcon /></InputGroupButton>
+          <InputGroupButton type="submit" variant="default" size="icon-sm" aria-label={translate(locale, "conversation.sendMessage")} title={translate(locale, "conversation.sendMessage")} disabled={!readyForMessage}>
             {session.submitting ? <Spinner /> : <ArrowUpIcon />}
           </InputGroupButton>
         </InputGroupAddon>
@@ -250,13 +261,14 @@ export function ConversationMessage({ message, children, attachmentContext }: {
   children?: ReactNode;
   attachmentContext?: Omit<MessageAttachmentContext, "message">;
 }) {
+  const { locale } = useDisplayLanguage();
   const { role, text } = message;
   const fromUser = role === "user";
   const align = fromUser ? "end" : "start";
   const attachments = attachmentContext && "id" in message && message.attachments?.length
     ? { ...attachmentContext, message } : undefined;
 
-  return <Message align={align} role="group" aria-label={fromUser ? "User message" : "Bot message"}>
+  return <Message align={align} role="group" aria-label={translate(locale, fromUser ? "conversation.userMessage" : "conversation.botMessage")}>
     <MessageContent>
       {!fromUser && "id" in message ? <AssistantMarkdown text={text} reply attachments={attachments} /> : <Bubble align={align} variant={fromUser ? "secondary" : "outline"}>
         <BubbleContent>{fromUser ? <p className="whitespace-pre-wrap">{text}</p> : <AssistantMarkdown text={text} />}</BubbleContent>
@@ -268,24 +280,27 @@ export function ConversationMessage({ message, children, attachmentContext }: {
 }
 
 function WorkNotice({ work, retry }: { work: AgentWork; retry: () => void }) {
+  const { locale } = useDisplayLanguage();
   return <Marker>
     <MarkerIcon>{work.status === "failed" || work.status === "interrupted" ? <CircleAlertIcon /> : <ClockIcon />}</MarkerIcon>
-    <MarkerContent>{work.reason === "provider_unconfigured" ? "Queued until a model is configured" : workLabel[work.status]}</MarkerContent>
+    <MarkerContent>{translate(locale, work.reason === "provider_unconfigured" ? "conversation.activity.modelUnconfigured" : workLabel[work.status])}</MarkerContent>
     {work.status === "interrupted" && <Button size="xs" variant="outline" onClick={retry}>
-      <RefreshCwIcon data-icon="inline-start" /> Retry interrupted work
+      <RefreshCwIcon data-icon="inline-start" /> {translate(locale, "conversation.activity.retryWork")}
     </Button>}
   </Marker>;
 }
 
 function ApprovalDetails({ approval }: { approval: BotApproval }) {
+  const { locale } = useDisplayLanguage();
   const detail = approval.credentialDetail;
   return <>
     {detail?.method && detail.targetHost ? `${detail.method} ${detail.targetHost}` : approval.operation}
     {detail && <>
-      {detail.plaintextCommandAccess && detail.credentialLabels.length === detail.fieldNames.length
-        ? detail.fieldNames.map((field, index) => `\nMETHEUS_CREDENTIAL_FILE_${index + 1}: ${JSON.stringify(detail.credentialLabels[index])} / ${JSON.stringify(field)}`).join("")
-        : `\nCredentials: ${detail.credentialLabels.join(", ")}\nFields: ${detail.fieldNames.join(", ")}`}
-      {detail.plaintextCommandAccess && "\nThe command process will read plaintext credentials and may copy or return them to the Bot."}
+      {"\n"}{detail.plaintextCommandAccess && detail.credentialLabels.length === detail.fieldNames.length
+        ? detail.fieldNames.map((field, index) => `METHEUS_CREDENTIAL_FILE_${index + 1}: ${JSON.stringify(detail.credentialLabels[index])} / ${JSON.stringify(field)}`).join("\n")
+        : <>{translate(locale, "conversation.activity.credentials", { labels: detail.credentialLabels.join(", ") })}{"\n"}
+          {translate(locale, "conversation.activity.fields", { fields: detail.fieldNames.join(", ") })}</>}
+      {detail.plaintextCommandAccess && <>{"\n"}{translate(locale, "conversation.activity.plaintextWarning")}</>}
     </>}
     {"\n"}{approval.reason}
   </>;
@@ -296,6 +311,7 @@ export function ApprovalPrompt({ approval, disabled, respond }: {
   disabled: boolean;
   respond: (id: string, decision: ApprovalDecision) => Promise<boolean>;
 }) {
+  const { locale } = useDisplayLanguage();
   const [sending, setSending] = useState(false);
 
   async function decide(decision: ApprovalDecision) {
@@ -303,16 +319,16 @@ export function ApprovalPrompt({ approval, disabled, respond }: {
     if (!await respond(approval.id, decision)) setSending(false);
   }
 
-  return <Item variant="outline" size="sm" aria-label={`Approval requested for ${approval.tool}`}>
+  return <Item variant="outline" size="sm" aria-label={translate(locale, "conversation.activity.approvalRequestedFor", { tool: approval.tool })}>
     <ItemContent className="min-w-0 basis-52">
-      <ItemTitle>{approval.botName} requests {approval.tool}</ItemTitle>
+      <ItemTitle>{translate(locale, "conversation.activity.botRequestsTool", { bot: approval.botName, tool: approval.tool })}</ItemTitle>
       <ItemDescription className="line-clamp-none wrap-break-word whitespace-pre-wrap">
         {approval.target}{"\n"}<ApprovalDetails approval={approval} />
       </ItemDescription>
     </ItemContent>
     <ItemActions>
-      <Button size="sm" variant="outline" disabled={disabled || sending} onClick={() => void decide("deny")}>Deny</Button>
-      <Button size="sm" disabled={disabled || sending} onClick={() => void decide("approve")}>Approve once</Button>
+      <Button size="sm" variant="outline" disabled={disabled || sending} onClick={() => void decide("deny")}>{translate(locale, "conversation.activity.deny")}</Button>
+      <Button size="sm" disabled={disabled || sending} onClick={() => void decide("approve")}>{translate(locale, "conversation.activity.approveOnce")}</Button>
     </ItemActions>
   </Item>;
 }
@@ -322,46 +338,46 @@ function ToolActivity({ tool, disabled, retry }: {
   disabled: boolean;
   retry: () => Promise<void>;
 }) {
+  const { locale } = useDisplayLanguage();
   const [open, setOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const cancel = useRef<HTMLButtonElement>(null);
   const status = mapToolStatusToTrace(tool.status);
   const activityIcon = tool.subagent ? BotIcon : WrenchIcon;
   const Icon = tool.status === "completed" ? CheckIcon : status === "error" ? CircleAlertIcon : activityIcon;
-  const name = tool.subagent ? `Subagent “${tool.name}”` : tool.name.replace(/^desktop_/, "");
+  const name = tool.subagent ? translate(locale, "conversation.activity.subagent", { name: tool.name }) : tool.name.replace(/^desktop_/, "");
   const label = `${name} (${tool.id.slice(0, 8)})`;
   return <div id={`tool-${tool.id}`} tabIndex={-1} className="flex max-w-full flex-col gap-1">
     <div className="flex flex-wrap items-center gap-2">
       <TraceLine {...(status ? { status } : {})}>
         <TraceIcon>{status === "running" ? <Spinner /> : <Icon />}</TraceIcon>
-        <TraceTitle title={name}>{tool.retryOf ? `Retry of ${name}` : name}</TraceTitle>
-        <TraceDescription>{toolLabel[tool.status]}{tool.device ? ` · ${tool.device}` : ""}{tool.retry ? ` · ${tool.id.slice(0, 8)}` : ""}</TraceDescription>
+        <TraceTitle title={name}>{tool.retryOf ? translate(locale, "conversation.activity.retryOf", { name }) : name}</TraceTitle>
+        <TraceDescription>{translate(locale, toolLabel[tool.status])}{tool.device ? ` · ${tool.device}` : ""}{tool.retry ? ` · ${tool.id.slice(0, 8)}` : ""}</TraceDescription>
       </TraceLine>
       {tool.credentialRecovery && tool.retry && <a href="#/settings/credential-vault"
-        className={buttonVariants({ variant: "outline", size: "xs" })}>Open Credential Vault Settings</a>}
+        className={buttonVariants({ variant: "outline", size: "xs" })}>{translate(locale, "conversation.activity.openCredentialVault")}</a>}
       {tool.retry && <AlertDialog open={open} onOpenChange={setOpen}>
         <AlertDialogTrigger render={<Button size="xs" variant="outline" disabled={disabled || sending} />}
-          aria-label={`Retry ${label}`}>Retry</AlertDialogTrigger>
+          aria-label={translate(locale, "conversation.retryAction", { label })}>{translate(locale, "conversation.retry")}</AlertDialogTrigger>
         <AlertDialogContent initialFocus={cancel}>
           <AlertDialogHeader>
-            <AlertDialogTitle>Retry {label}?</AlertDialogTitle>
+            <AlertDialogTitle>{translate(locale, "conversation.activity.retryPrompt", { label })}</AlertDialogTitle>
             <AlertDialogDescription>
-              {tool.credentialRecovery
-                ? "This starts a fresh attempt with the original Run permissions and looks up the current Vault Credential."
-                : tool.subagent
-                  ? "This starts a fresh Subagent using the instructions in effect when the previous attempt failed."
-                  : "This requests another attempt with the original inputs."}
-              {tool.retry.outcomeUnknown && " The previous attempt may have already changed something outside the Conversation. Retrying may repeat those changes."}
-              {tool.retry.desktop && ` You can confirm here. ${tool.device ?? "The original paired desktop"} must be connected and will ask for approval before running the call.`}
+              {translate(locale, tool.credentialRecovery ? "conversation.activity.retryCredentialHint"
+                : tool.subagent ? "conversation.activity.retrySubagentHint" : "conversation.activity.retryToolHint")}
+              {tool.retry.outcomeUnknown && <> {translate(locale, "conversation.activity.retryUnknownOutcome")}</>}
+              {tool.retry.desktop && <> {translate(locale, "conversation.activity.retryDesktopHint", {
+                device: tool.device ?? translate(locale, "conversation.activity.originalDesktop"),
+              })}</>}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <Button ref={cancel} variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button ref={cancel} variant="outline" onClick={() => setOpen(false)}>{translate(locale, "conversation.cancel")}</Button>
             <Button disabled={disabled || sending} onClick={async () => {
               setOpen(false);
               setSending(true);
               try { await retry(); } finally { setSending(false); }
-            }}>Confirm retry</Button>
+            }}>{translate(locale, "conversation.activity.confirmRetry")}</Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>}

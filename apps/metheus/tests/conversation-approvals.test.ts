@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ApprovalPrompt } from "../src/components/AgentConversation.tsx";
 import type { BotApproval, ConversationItem } from "../src/lib/agentDaemon.ts";
 import { applyConversationFrame, createConversationFeed, loadEarlierTimelinePage, reconcileConversationSnapshot, selectConversationTimeline } from "../src/lib/conversationSession.ts";
+import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { TimelineCache } from "../src/lib/timelineCache.ts";
 import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
 
@@ -60,8 +61,10 @@ test("credential approval renders metadata as text and retains it when the decis
   };
   const item = { kind: "approval", position: "8", settled: false, approval: pending } as const;
   applyConversationFrame(feed, { id: "10", event: "item", data: item });
-  const markup = renderToStaticMarkup(createElement(ApprovalPrompt, {
-    approval: feed.approvals.get(pending.id)!, disabled: false, respond: async () => true,
+  const markup = renderToStaticMarkup(createElement(DisplayLanguageProvider, {
+    preferredLanguages: ["en"], children: createElement(ApprovalPrompt, {
+      approval: feed.approvals.get(pending.id)!, disabled: false, respond: async () => true,
+    }),
   }));
   expect(markup).toContain("POST");
   expect(markup).toContain("https://api.example.com:8443");

@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window } from "happy-dom";
-import { act, Children, createElement, Fragment, isValidElement, type ReactNode } from "react";
+import { act, createElement, Fragment, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import botCardVectors from "../../agent-daemon/tests/fixtures/bot-cards.json";
@@ -28,6 +28,7 @@ import {
 } from "../src/lib/conversationSession.ts";
 import type { CredentialRequest } from "../src/lib/credentialRequests.ts";
 import { clearProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
+import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { connectionState, pairService } from "../src/lib/pairing.ts";
 import type { Shell } from "../src/lib/shell.ts";
 import { TimelineCache, type CachedConversationTimeline } from "../src/lib/timelineCache.ts";
@@ -74,10 +75,14 @@ function messageFrame(id: string, position: string, message: AgentMessage, work?
   return itemFrame(id, { kind: "message", position, message, settled, ...(work && { work }) });
 }
 
+function inEnglish(content: ReactNode) {
+  return createElement(DisplayLanguageProvider, { preferredLanguages: ["en"], children: content });
+}
+
 function conversationMarkup(feed: ConversationFeed) {
-  return renderToStaticMarkup(createElement(AgentConversationView, {
+  return renderToStaticMarkup(inEnglish(createElement(AgentConversationView, {
     bot, feed, onMissing: () => {}, onScheduledTasksChanged: () => {}, target: undefined,
-  }));
+  })));
 }
 
 test("a committed Bot Question can be answered or skipped by the next user input", () => {
@@ -127,17 +132,6 @@ test.each(["before", "after"])("a per-Bot Card Response item reconciles a submis
   expect(rendered).not.toContain(answer.text);
 });
 
-type OptionButton = { children?: ReactNode; disabled?: boolean; onClick?: () => Promise<void> };
-
-function optionButton(node: ReactNode, label: string): OptionButton | undefined {
-  for (const child of Children.toArray(node)) {
-    if (!isValidElement<OptionButton>(child)) continue;
-    if (child.props.children === label && child.props.onClick) return child.props;
-    const option = optionButton(child.props.children, label);
-    if (option) return option;
-  }
-}
-
 test("tapping a Bot Question submits immediately and retrying a lost acknowledgment keeps the original choice", async () => {
   const feed = createConversationFeed();
   reconcileConversationSnapshot(feed, messageSnapshot([question]));
@@ -150,26 +144,34 @@ test("tapping a Bot Question submits immediately and retrying a lost acknowledgm
   fetcher.mockReturnValueOnce(lost.promise);
   fetcher.mockResolvedValueOnce(Response.json(answer, { status: 202 }));
 
-  const renderQuestion = () => BotQuestionCard({
+  const browser = new Window();
+  const element = browser.document.createElement("div");
+  browser.document.body.append(element);
+  const globals = { window: browser, document: browser.document, HTMLElement: browser.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true };
+  const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)]));
+  Object.assign(globalThis, globals);
+  const root = createRoot(element as unknown as HTMLElement);
+  const renderQuestion = () => act(async () => root.render(inEnglish(createElement(BotQuestionCard, {
     question: { card, messageId: question.id, outcome: "pending" },
     disabled: Boolean(feed.cardSubmission?.submitting), attempt: feed.cardSubmission?.request,
     respond: input => submitCardResponse(feed, input, request => agentDaemon.respondToCard(bot.id, request)),
-  });
+  }))));
+  const button = (label: string) => [...element.querySelectorAll("button")].find(button => button.textContent === label)!;
   try {
-    const first = optionButton(renderQuestion(), "Formal");
-    expect(first?.disabled).toBe(false);
-    const submitting = first?.onClick?.();
+    await renderQuestion();
+    expect(button("Formal").disabled).toBe(false);
+    await act(async () => button("Formal").click());
     expect(fetcher).toHaveBeenCalledTimes(1);
-    expect(optionButton(renderQuestion(), "Casual")?.disabled).toBe(true);
-    lost.reject(new TypeError("Connection lost"));
-    await submitting;
+    await renderQuestion();
+    expect(button("Casual").disabled).toBe(true);
+    await act(async () => { lost.reject(new TypeError("Connection lost")); });
     expect(conversationMarkup(feed)).toContain("Could not confirm the answer.");
 
-    const other = optionButton(renderQuestion(), "Casual");
-    expect(other?.disabled).toBe(true);
-    await other?.onClick?.();
+    await renderQuestion();
+    expect(button("Casual").disabled).toBe(true);
+    await act(async () => button("Casual").click());
     expect(fetcher).toHaveBeenCalledTimes(1);
-    await optionButton(renderQuestion(), "Retry Formal")?.onClick?.();
+    await act(async () => button("Retry Formal").click());
 
     const requests = fetcher.mock.calls.map(([url, options]) => {
       expect(url).toBe("https://daemon.example/bots/bot/card-responses");
@@ -183,6 +185,9 @@ test("tapping a Bot Question submits immediately and retrying a lost acknowledgm
     applyConversationFrame(feed, messageFrame("22", "2", answer));
     expect(selectOrderedMessages(feed)).toEqual([question, answer]);
   } finally {
+    await act(async () => root.unmount());
+    Object.assign(globalThis, previous);
+    await browser.close();
     fetcher.mockRestore();
     globalThis.__METHEUS_SHELL__ = originalShell;
   }
@@ -190,11 +195,11 @@ test("tapping a Bot Question submits immediately and retrying a lost acknowledgm
 
 test("a lone single-choice Bot Question shows search above eight options", () => {
   const options = Array.from({ length: 9 }, (_, index) => ({ id: `option-${index}`, label: `Option ${index + 1}` }));
-  const render = (length: number) => renderToStaticMarkup(createElement(BotQuestionCard, {
+  const render = (length: number) => renderToStaticMarkup(inEnglish(createElement(BotQuestionCard, {
     question: { card: { ...card, question: { ...card.question, options: options.slice(0, length) } },
       messageId: question.id, outcome: "pending" },
     disabled: false, attempt: undefined, respond: async () => {},
-  }));
+  })));
   expect(render(8)).not.toContain('type="search"');
   const nine = render(9);
   expect(nine).toContain('type="search"');
@@ -242,8 +247,12 @@ test("a Bot Question form validates answers, filters options, and collapses when
   const container = element as unknown as HTMLElement;
   const environment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
   const originalWindow = environment.window;
+  const originalDocument = environment.document;
+  const originalHTMLElement = environment.HTMLElement;
   const originalAct = environment.IS_REACT_ACT_ENVIRONMENT;
   environment.window = browser as unknown as typeof window;
+  environment.document = browser.document as unknown as Document;
+  environment.HTMLElement = browser.HTMLElement as unknown as typeof HTMLElement;
   environment.IS_REACT_ACT_ENVIRONMENT = true;
   const root = createRoot(container);
   const feed = createConversationFeed();
@@ -269,14 +278,14 @@ test("a Bot Question form validates answers, filters options, and collapses when
     const formState = item?.kind === "message" ? item.cards?.[0] : undefined;
     if (formState?.card.kind !== "question" || formState.outcome === undefined) throw new Error("Expected a Bot Question in the Timeline");
     const question = { ...formState, card: formState.card, outcome: formState.outcome };
-    await act(async () => root.render(createElement(BotQuestionCard, {
+    await act(async () => root.render(inEnglish(createElement(BotQuestionCard, {
       question, disabled: Boolean(feed.cardSubmission?.submitting), attempt: feed.cardSubmission?.request,
       respond: input => submitCardResponse(feed, input, async request => {
         requests.push(request);
         if (requests.length === 1) throw new TypeError("Connection lost");
         return formResponse;
       }),
-    })));
+    }))));
   }
 
   try {
@@ -341,6 +350,8 @@ test("a Bot Question form validates answers, filters options, and collapses when
   } finally {
     await act(async () => root.unmount());
     environment.window = originalWindow;
+    environment.document = originalDocument;
+    environment.HTMLElement = originalHTMLElement;
     if (originalAct === undefined) delete environment.IS_REACT_ACT_ENVIRONMENT;
     else environment.IS_REACT_ACT_ENVIRONMENT = originalAct;
     await browser.happyDOM.abort();
@@ -774,7 +785,7 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
     let receipt = Promise.withResolvers<AgentMessage>();
     const submitted: CardResponseRequest[] = [];
     const render = async () => {
-      await act(async () => root.render(createElement(Fragment, null, selectConversationTimeline(feed).map(part => {
+      await act(async () => root.render(inEnglish(createElement(Fragment, null, selectConversationTimeline(feed).map(part => {
         if (part.kind !== "message") return null;
         return createElement(ConversationMessage, { key: part.message.id, message: part.message },
           part.cards?.map(({ card, messageId, outcome }) => card.kind === "bot_card" && createElement(BotCard, {
@@ -782,7 +793,7 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
             disabled: Boolean(feed.cardSubmission?.submitting), attempt: feed.cardSubmission?.request,
             respond: input => submitCardResponse(feed, input, request => { submitted.push(request); return receipt.promise; }),
           })));
-      }))));
+      })))));
       return container.querySelector(`[aria-label="${summary}"]`);
     };
     const before = await render();
@@ -1342,13 +1353,13 @@ test("synced user attachments show up to three image tiles and count the dimmed 
     const feed = createConversationFeed();
     const message = { ...user, attachments: [notes, ...images.slice(0, count)] };
     reconcileConversationSnapshot(feed, messageSnapshot([message]));
-    const html = renderToStaticMarkup(createElement(AgentMessageAttachments, {
+    const html = renderToStaticMarkup(inEnglish(createElement(AgentMessageAttachments, {
       botId: bot.id,
       message: selectOrderedMessages(feed)[0]!,
       connected: true,
       reuseDisabled: false,
       onReuse: () => {},
-    }));
+    })));
 
     expect([...html.matchAll(/aria-label="(View [^"]+\.png[^"]*)"/g)].map(match => match[1])).toEqual([...expected]);
     expect(html.match(/>\+\d+</g) ?? []).toEqual(count === 5 ? [">+3<"] : []);
@@ -1361,10 +1372,10 @@ test("synced user attachments show up to three image tiles and count the dimmed 
 function renderSyncedReply(text: string, attachments: NonNullable<AgentMessage["attachments"]> = []) {
   const feed = createConversationFeed();
   reconcileConversationSnapshot(feed, messageSnapshot([{ ...reply, text, attachments }]));
-  return renderToStaticMarkup(createElement(ConversationMessage, {
+  return renderToStaticMarkup(inEnglish(createElement(ConversationMessage, {
     message: selectOrderedMessages(feed)[0]!,
     attachmentContext: { botId: bot.id, connected: true, reuseDisabled: false, onReuse: () => {} },
-  }));
+  })));
 }
 
 const workspaceImages = ["chart", "graph"].map(id => ({

@@ -5,6 +5,7 @@ import { CredentialRequestCard } from "../src/components/CredentialRequestCard.t
 import { agentDaemon } from "../src/lib/agentDaemon.ts";
 import { applyConversationFrame, createConversationFeed } from "../src/lib/conversationSession.ts";
 import { takeCredentialFields, type CredentialRequest } from "../src/lib/credentialRequests.ts";
+import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import type { Shell } from "../src/lib/shell.ts";
 
 const pending: CredentialRequest = {
@@ -19,7 +20,9 @@ test("a terminal credential event closes the native card and later pending repla
   const query = new QueryClient();
   const baseUrl = "https://daemon.example";
   const render = (request: CredentialRequest) => renderToStaticMarkup(
-    <QueryClientProvider client={query}><CredentialRequestCard request={request} daemon={baseUrl} disabled={false} /></QueryClientProvider>,
+    <DisplayLanguageProvider preferredLanguages={["ja"]}>
+      <QueryClientProvider client={query}><CredentialRequestCard request={request} daemon={baseUrl} disabled={false} /></QueryClientProvider>
+    </DisplayLanguageProvider>,
   );
   const position = new Map<string, string>();
   const frame = (id: string, request: CredentialRequest) => {
@@ -32,6 +35,7 @@ test("a terminal credential event closes the native card and later pending repla
   frame("10", pending);
   const html = render(feed.credentialRequests.get(pending.id)!);
   expect(html).toContain("**Log in**");
+  expect(html).toContain(">Username<");
   expect(html).toContain("&lt;img src=x&gt; [click](https://ignored.example)");
   expect(html).not.toContain('href="https://ignored.example"');
   expect(html).toContain('rel="noopener noreferrer nofollow"');
