@@ -38,6 +38,7 @@ export const zhHansProblems = problemMessages({
   shell_local_daemon_missing: "请安装 Agent Daemon，或输入正在运行的 Agent Daemon 的地址。",
   shell_local_daemon_start_failed: "无法启动本地 Agent Daemon。请检查配置后重试。",
   shell_local_autostart_failed: "无法保存或读取本地 Agent Daemon 的启动设置。请确认 Metheus 有权访问其设置。",
+  shell_local_login_autostart_failed: "无法更改本地 Agent Daemon 是否在你登录时启动。请重试。",
   shell_daemon_unreachable: "无法连接 Agent Daemon。请检查地址和网络连接。",
   shell_daemon_response_invalid: "此地址未返回有效的 Agent Daemon 响应。请检查地址后重试。",
   shell_daemon_certificate_untrusted: "此设备不信任 Agent Daemon 的 TLS 证书。请在运行 Agent Daemon 的计算机上配置受信任的证书，然后重试。",

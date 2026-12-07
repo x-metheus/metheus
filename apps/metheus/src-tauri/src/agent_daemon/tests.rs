@@ -53,12 +53,172 @@ fn an_unselected_or_disabled_local_launch_leaves_the_daemon_home_alone() {
     fs::create_dir(&home).unwrap();
     let reserved = reserve_loopback_port();
     configure(&home, reserved.local_addr().unwrap().port());
-    daemon.set_autostart(false).unwrap();
+    daemon
+        .set_lifecycle_mode(LocalLifecycleMode::Manual, &TestRegistrar::default())
+        .unwrap();
     assert!(daemon
         .start_if_needed(LaunchIntent::Pair, LaunchMode::Normal)
         .unwrap()
         .is_none());
     assert_eq!(fs::read_dir(home).unwrap().count(), 1);
+}
+
+#[test]
+fn unpaired_startup_uses_the_default_origin_without_reading_local_config() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = profile.path().join(".metheus");
+    fs::create_dir(&home).unwrap();
+    configure(&home, 19123);
+    let daemon = launcher(profile.path(), &home);
+
+    assert_eq!(daemon.origin(), LocalDaemon::default_origin());
+    assert!(daemon
+        .start_if_needed(LaunchIntent::Reconnect, LaunchMode::Retry)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn a_legacy_disabled_launch_is_persisted_as_manual() {
+    let profile = tempfile::tempdir().unwrap();
+    let daemon = launcher(profile.path(), &profile.path().join(".metheus"));
+    let legacy_marker = profile.path().join("disable-autostart");
+    fs::write(&legacy_marker, []).unwrap();
+
+    assert!(!daemon.autostart().unwrap());
+    assert!(!legacy_marker.exists());
+    assert_eq!(
+        fs::read_to_string(profile.path().join("lifecycle-mode.json"))
+            .unwrap()
+            .trim(),
+        "\"manual\""
+    );
+    assert!(!launcher(profile.path(), &profile.path().join(".metheus"))
+        .autostart()
+        .unwrap());
+}
+
+#[derive(Default)]
+struct TestRegistrar {
+    updates: std::cell::RefCell<Vec<LoginStartup>>,
+    unavailable: std::cell::Cell<bool>,
+}
+
+impl AutostartRegistrar for TestRegistrar {
+    type Error = std::io::Error;
+
+    fn update(&self, startup: LoginStartup) -> Result<(), Self::Error> {
+        self.updates.borrow_mut().push(startup);
+        if self.unavailable.get() {
+            return Err(std::io::Error::other("fixture login registration failure"));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn retrying_a_login_update_preserves_the_selected_mode() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = profile.path().join(".metheus");
+    let daemon = launcher(profile.path(), &home);
+    let registrar = TestRegistrar::default();
+    registrar.unavailable.set(true);
+
+    let error = daemon
+        .set_lifecycle_mode(LocalLifecycleMode::Background, &registrar)
+        .unwrap_err();
+    assert_eq!(
+        serde_json::to_value(error).unwrap()["code"],
+        "shell_local_login_autostart_failed"
+    );
+    assert_eq!(
+        launcher(profile.path(), &home)
+            .effective_lifecycle_mode()
+            .unwrap(),
+        EffectiveLifecycleMode::Configured(LocalLifecycleMode::Background)
+    );
+
+    registrar.unavailable.set(false);
+    daemon
+        .set_lifecycle_mode(LocalLifecycleMode::Background, &registrar)
+        .unwrap();
+    assert_eq!(*registrar.updates.borrow(), [LoginStartup::Enabled; 2]);
+}
+
+#[test]
+fn the_legacy_app_launch_switch_never_enables_login_startup() {
+    let profile = tempfile::tempdir().unwrap();
+    let daemon = launcher(profile.path(), &profile.path().join(".metheus"));
+    let registrar = TestRegistrar::default();
+
+    daemon.set_app_launch(false, &registrar).unwrap();
+    assert!(!daemon.autostart().unwrap());
+    daemon.set_app_launch(true, &registrar).unwrap();
+    assert!(daemon.autostart().unwrap());
+    assert_eq!(*registrar.updates.borrow(), [LoginStartup::Disabled; 2]);
+}
+
+#[test]
+fn a_failed_mode_write_leaves_login_registration_alone() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = profile.path().join(".metheus");
+    fs::create_dir(profile.path().join("lifecycle-mode.json")).unwrap();
+    let daemon = launcher(profile.path(), &home);
+    let registrar = TestRegistrar::default();
+
+    let error = daemon
+        .set_lifecycle_mode(LocalLifecycleMode::Background, &registrar)
+        .unwrap_err();
+    assert_eq!(
+        serde_json::to_value(error).unwrap()["code"],
+        "shell_local_autostart_failed"
+    );
+    assert!(registrar.updates.borrow().is_empty());
+}
+
+#[tokio::test]
+async fn login_skips_daemon_home_unless_paired_local_and_explicitly_background() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = profile.path().join(".metheus");
+    fs::create_dir(&home).unwrap();
+    fs::write(home.join("config.toml"), "invalid-setting = true").unwrap();
+    let registrar = TestRegistrar::default();
+    let paired = LocalDaemon::new(
+        profile.path().into(),
+        None,
+        DaemonHome::at(&home),
+        Some((Uuid::nil(), LocalDaemon::default_origin())),
+    );
+    paired.start_at_login().await.unwrap();
+    assert!(!profile.path().join("lifecycle-mode.json").exists());
+    assert!(registrar.updates.borrow().is_empty());
+
+    for mode in [LocalLifecycleMode::Manual, LocalLifecycleMode::AppBound] {
+        paired.set_lifecycle_mode(mode, &registrar).unwrap();
+        paired.start_at_login().await.unwrap();
+    }
+    assert_eq!(*registrar.updates.borrow(), [LoginStartup::Disabled; 2]);
+
+    paired
+        .set_lifecycle_mode(LocalLifecycleMode::Background, &registrar)
+        .unwrap();
+    let unpaired = launcher(profile.path(), &home);
+    unpaired.start_at_login().await.unwrap();
+    let error = paired.start_at_login().await.unwrap_err();
+    assert_eq!(
+        serde_json::to_value(error).unwrap()["code"],
+        "shell_local_daemon_config_invalid"
+    );
+
+    registrar.unavailable.set(true);
+    let error = paired
+        .set_lifecycle_mode(LocalLifecycleMode::Manual, &registrar)
+        .unwrap_err();
+    assert_eq!(
+        serde_json::to_value(error).unwrap()["code"],
+        "shell_local_login_autostart_failed"
+    );
+    paired.start_at_login().await.unwrap();
 }
 
 #[test]
@@ -264,7 +424,12 @@ fn readiness_retries_when_the_health_body_stalls() {
                 .unwrap();
             report_health(&listener, SERVICE, id).await;
         });
-        let health = daemon.0.wait_for_daemon(address).await.unwrap().unwrap();
+        let health = daemon
+            .0
+            .wait_for_daemon(address, LaunchIntent::Pair)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(health.instance_id, id);
         assert_eq!(health.protocol_version, PROTOCOL_VERSION);
         server.await.unwrap();
@@ -334,7 +499,7 @@ fn readiness_reports_the_child_exit_if_no_daemon_becomes_ready() {
         let address = socket.local_addr().unwrap();
         let error = tokio::time::timeout(
             READINESS_TIMEOUT + REQUEST_TIMEOUT,
-            daemon.wait_for_daemon(address),
+            daemon.wait_for_daemon(address, LaunchIntent::Pair),
         )
         .await
         .expect("readiness deadline elapsed")
@@ -371,7 +536,10 @@ fn a_listener_with_a_mismatched_health_identity_receives_no_settings_token() {
             report_health(&listener, "unrelated-service", id).await;
             listener
         });
-        let readiness = daemon.wait_for_daemon(address).await.unwrap_err();
+        let readiness = daemon
+            .wait_for_daemon(address, LaunchIntent::Pair)
+            .await
+            .unwrap_err();
         let client = daemon
             .verified_client(id, &local_origin(address))
             .await
@@ -419,7 +587,9 @@ fn an_offline_replacement_is_detected_with_autostart_disabled() {
         DaemonHome::at(home),
         Some((Uuid::nil(), format!("http://127.0.0.1:{port}"))),
     );
-    daemon.set_autostart(false).unwrap();
+    daemon
+        .set_lifecycle_mode(LocalLifecycleMode::Manual, &TestRegistrar::default())
+        .unwrap();
 
     let error = daemon
         .start_if_needed(LaunchIntent::Reconnect, LaunchMode::Normal)
@@ -647,6 +817,17 @@ fn native_launcher_recovers_from_stale_local_daemons() {
         drop(reserved);
         let owner = paired_launcher("owner");
         check(&owner.0, LaunchMode::Normal, Some(0)).await;
+        let at_login = paired_launcher("login");
+        let registrar = TestRegistrar::default();
+        at_login
+            .0
+            .set_lifecycle_mode(LocalLifecycleMode::Background, &registrar)
+            .unwrap();
+        let error = at_login.0.start_at_login().await.unwrap_err();
+        assert_eq!(
+            serde_json::to_value(error).unwrap()["code"],
+            "protocol_version_mismatch"
+        );
         assert!(owner.0.replace_outdated_child(address).unwrap());
         let ready = owner.0.readiness(address, intent).await.unwrap().unwrap();
         assert!(ready.attached);
@@ -657,13 +838,25 @@ fn native_launcher_recovers_from_stale_local_daemons() {
         check(&standalone.0, LaunchMode::Normal, Some(0)).await;
 
         let app = paired_launcher("current-app");
-        app.0.set_autostart(false).unwrap();
+        app.0
+            .set_lifecycle_mode(LocalLifecycleMode::Manual, &registrar)
+            .unwrap();
         check(&app.0, LaunchMode::Normal, Some(0)).await;
         assert!(!app.0.replace_outdated_child(address).unwrap());
         check(&app.0, LaunchMode::Retry, Some(0)).await;
         drop(standalone);
 
+        for mode in [LaunchMode::Normal, LaunchMode::Recover, LaunchMode::Retry] {
+            assert!(app.0.start_if_needed(intent, mode).unwrap().is_none());
+        }
+        app.0
+            .set_lifecycle_mode(LocalLifecycleMode::AppBound, &registrar)
+            .unwrap();
         check(&app.0, LaunchMode::Retry, None).await;
+        drop(app);
+
+        at_login.0.start_at_login().await.unwrap();
+        assert!(at_login.0.child.lock().unwrap().is_some());
     });
 }
 
@@ -719,7 +912,7 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
             .unwrap();
         let id = owner
             .0
-            .wait_for_daemon(address)
+            .wait_for_daemon(address, LaunchIntent::Pair)
             .await
             .unwrap()
             .unwrap()
@@ -736,13 +929,20 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
             .contains("Agent Daemon ready"));
 
         let attached = launcher(&profile.join("attached"), &directory);
-        attached.set_autostart(false).unwrap();
+        attached
+            .set_lifecycle_mode(LocalLifecycleMode::Manual, &TestRegistrar::default())
+            .unwrap();
         assert_eq!(
             attached.start_if_needed(LaunchIntent::Pair, LaunchMode::Normal).unwrap(),
             Some(address)
         );
         assert_eq!(
-            attached.wait_for_daemon(address).await.unwrap().unwrap().instance_id,
+            attached
+                .wait_for_daemon(address, LaunchIntent::Pair)
+                .await
+                .unwrap()
+                .unwrap()
+                .instance_id,
             id
         );
         assert!(attached.child.lock().unwrap().is_none());
@@ -821,7 +1021,13 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
                 .into(),
         );
         assert_eq!(
-            owner.0.wait_for_daemon(address).await.unwrap().unwrap().instance_id,
+            owner
+                .0
+                .wait_for_daemon(address, LaunchIntent::Pair)
+                .await
+                .unwrap()
+                .unwrap()
+                .instance_id,
             id
         );
         let code = owner

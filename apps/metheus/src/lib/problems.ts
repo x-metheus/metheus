@@ -72,6 +72,7 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   shell_local_daemon_missing: "retry",
   shell_local_daemon_start_failed: "retry",
   shell_local_autostart_failed: "retry",
+  shell_local_login_autostart_failed: "retry",
   shell_daemon_unreachable: "retry",
   shell_daemon_response_invalid: "retry",
   shell_daemon_certificate_untrusted: "retry",
