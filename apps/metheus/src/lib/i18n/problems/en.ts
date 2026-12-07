@@ -29,7 +29,6 @@ export const enProblems = problemMessages({
   shell_pairing_link_required: "Open a pairing link from the new Agent Daemon to change this connection.",
   shell_local_pairing_required: "Use a pairing code to connect to the local Agent Daemon over HTTP.",
   shell_pairing_code_invalid: "Enter a valid pairing code from the Agent Daemon.",
-  shell_pairing_code_rejected: "The Agent Daemon rejected the pairing code. Check the code or get a new one.",
   shell_pairing_code_unavailable: "Could not get a pairing code from the local Agent Daemon. Try again or enter a code manually.",
   shell_local_daemon_changed: "The local Agent Daemon changed. Pair this device again.",
   shell_local_daemon_unverified: "Could not verify the local Agent Daemon. Check that the correct Agent Daemon is running at the configured address.",
@@ -226,9 +225,7 @@ export const enProblems = problemMessages({
   // desktop-local (#182)
   desktop_not_agent_daemon: "This address does not point to an Agent Daemon. Use the address provided by your Agent Daemon.",
   desktop_pairing_protocol_mismatch: "This Agent Daemon uses a different protocol version. Update Metheus or the Agent Daemon before pairing.",
-  desktop_pairing_revoked: "This device’s pairing was revoked. Get a new pairing code from the Agent Daemon.",
   desktop_connection_changed: "The Agent Daemon connection changed. Reopen this screen and try again.",
-  desktop_attachment_count_exceeded: "A message can include up to {max_count} attachments. Remove an attachment to add another.",
   desktop_attachment_filename_too_long: "The file name “{name}” is too long. Shorten it and select the file again.",
   desktop_attachment_format_unsupported: "“{name}” must be UTF-8 text or a PNG, JPEG, GIF, or WebP image.",
   desktop_attachment_empty: "“{name}” is empty. Choose a file with content.",
@@ -244,6 +241,26 @@ export const enProblems = problemMessages({
   scheduled_action_invalid_findings: "The Bot returned an invalid findings report. Check the Scheduled Task’s instructions.",
   scheduled_action_budget_exceeded: "The Scheduled Task reached its autonomous model budget.",
   scheduled_run_interrupted: "The Agent Daemon restarted before the Run finished. The Run could not be repeated automatically.",
+
+  // remaining legacy codes (#205)
+  message_text_required: "Enter a message before sending.",
+  attachment_count_exceeded: "A message can include up to {max_count} attachments. Remove an attachment to add another.",
+  attachment_metadata_invalid: "An attachment has an invalid name or file type. Remove it and attach the file again.",
+  attachment_not_found: "This attachment isn’t available in this Conversation.",
+  attachment_unavailable: "The contents of this attachment are no longer available. If you have the original file, attach it again.",
+  turn_runtime_unavailable: "The Agent Daemon couldn’t start this work. Restart the Agent Daemon and check the Conversation before trying again.",
+  event_cursor_invalid: "The Conversation can’t resume from its last update. Reload the Conversation to continue.",
+  pairing_code_rejected: "The pairing code is incorrect or has expired. Check the code or get a new one from the Agent Daemon.",
+  device_pairing_required: "This device needs to pair again. Get a new pairing code from the Agent Daemon.",
+  device_operator_token_required: "Managing paired devices requires the Agent Daemon’s operator token.",
+  device_not_found: "This device is no longer paired. Refresh the list of paired devices.",
+  scheduled_task_not_found: "This Scheduled Task is no longer available. Reload Scheduled Tasks to see what’s available.",
+  webhook_not_found: "The webhook for this Scheduled Task is no longer available. Reload Scheduled Tasks.",
+  webhook_unauthorized: "The webhook token is missing or incorrect. Check the token in Webhook setup.",
+  webhook_pending_full: "This Scheduled Task’s webhook queue is full. Wait a minute before sending again.",
+  webhook_ingress_busy: "The Agent Daemon is busy receiving webhooks. Wait a moment and try again.",
+  webhook_body_timeout: "The webhook body took too long to arrive. Try sending it again.",
+  webhook_body_invalid: "Send a valid JSON body for this webhook.",
 });
 
 export const enProblemControls = {

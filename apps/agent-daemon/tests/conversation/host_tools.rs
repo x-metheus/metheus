@@ -891,7 +891,7 @@ async fn host_tools_require_bearer_on_all_conversation_routes() {
             assert_eq!(response.headers()["www-authenticate"], "Bearer");
             assert_eq!(
                 response.json::<Value>().await.unwrap()["code"],
-                "conversation_unauthorized"
+                "device_pairing_required"
             );
         }
     }

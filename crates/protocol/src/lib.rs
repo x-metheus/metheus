@@ -418,6 +418,47 @@ pub enum Problem {
     ScheduledActionBudgetExceeded,
     /// The Agent Daemon restarted and the Run could not rerun.
     ScheduledRunInterrupted,
+
+    // remaining legacy codes (#205)
+    /// A Conversation message needs nonblank text.
+    MessageTextRequired,
+    /// A message includes too many attachments.
+    AttachmentCountExceeded {
+        /// Maximum number of attachments per message.
+        max_count: u32,
+    },
+    /// An attachment name or media type is invalid.
+    AttachmentMetadataInvalid,
+    /// The attachment is not linked to this Conversation.
+    AttachmentNotFound,
+    /// The linked attachment has no downloadable content.
+    AttachmentUnavailable,
+    /// The Agent Daemon could not hand off work for execution.
+    TurnRuntimeUnavailable,
+    /// The Last-Event-ID header is not a nonnegative event ID.
+    EventCursorInvalid,
+    /// The supplied pairing code is invalid, expired, or already used.
+    PairingCodeRejected,
+    /// The request lacks a valid device pairing token.
+    DevicePairingRequired,
+    /// The request lacks a valid operator token for device management.
+    DeviceOperatorTokenRequired,
+    /// The device selected for revocation is missing or already revoked.
+    DeviceNotFound,
+    /// The requested Scheduled Task no longer exists for this Bot.
+    ScheduledTaskNotFound,
+    /// There is no webhook Trigger for the selected Scheduled Task.
+    WebhookNotFound,
+    /// The sender did not supply the correct token for this webhook.
+    WebhookUnauthorized,
+    /// The Scheduled Task cannot queue another webhook payload yet.
+    WebhookPendingFull,
+    /// The Agent Daemon cannot admit more webhook requests right now.
+    WebhookIngressBusy,
+    /// The sender did not finish uploading the webhook body in time.
+    WebhookBodyTimeout,
+    /// The sender did not supply a valid JSON body for this webhook.
+    WebhookBodyInvalid,
 }
 
 /// Stable problem codes returned by the desktop shell.
@@ -433,7 +474,6 @@ pub enum ShellProblem {
     ShellPairingLinkRequired,
     ShellLocalPairingRequired,
     ShellPairingCodeInvalid,
-    ShellPairingCodeRejected,
     ShellPairingCodeUnavailable,
     ShellLocalDaemonChanged,
     ShellLocalDaemonUnverified,

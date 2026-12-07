@@ -116,7 +116,9 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
     } else {
         (second, first)
     };
-    assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
+    let problem = settings_json(rejected, StatusCode::UNAUTHORIZED).await;
+    assert_eq!(problem["code"], "pairing_code_rejected");
+    assert_eq!(problem["field"], "code");
     let device: Value = accepted.error_for_status().unwrap().json().await.unwrap();
     let token = device["token"].as_str().unwrap();
     let id = device["device"]["id"].as_str().unwrap();
@@ -296,18 +298,20 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
     );
     assert!(reply.next().await.is_none());
     assert!(conversation.next().await.is_none());
+    let already_revoked = client.post(&revoke).send().await.unwrap();
+    let problem = settings_json(already_revoked, StatusCode::NOT_FOUND).await;
+    assert_eq!(problem["code"], "device_not_found");
     for endpoint in [&url, &settings, &events] {
-        assert_eq!(
-            client
-                .get(endpoint)
-                .bearer_auth(token)
-                .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::UNAUTHORIZED
-        );
+        let response = client
+            .get(endpoint)
+            .bearer_auth(token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.headers()[header::WWW_AUTHENTICATE], "Bearer");
+        let problem = settings_json(response, StatusCode::UNAUTHORIZED).await;
+        assert_eq!(problem["code"], "device_pairing_required");
     }
     let mut operator = ReplyStream::new(
         client

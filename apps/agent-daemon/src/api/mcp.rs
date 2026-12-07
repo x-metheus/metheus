@@ -7,7 +7,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::request::{RequestJson, RequestPath};
-use super::{ApiError, Daemon, DaemonProblem, PairedDevice, Problem, store_error};
+use super::{ApiError, Daemon, DaemonProblem, PairedDevice, store_error};
 use crate::mcp::{
     AppDetail, AuthorizationStart, AuthorizationStatus, AuthorizationUnavailable, Permission,
     Registry, SaveInput, SettingsError,
@@ -261,7 +261,7 @@ impl From<SettingsError> for ApiError {
                     AuthorizationUnavailable::Unconfigured => StatusCode::SERVICE_UNAVAILABLE,
                     AuthorizationUnavailable::Unsupported => StatusCode::NOT_IMPLEMENTED,
                 };
-                return Self(status, Problem::Coded(reason.problem()));
+                return Self(status, reason.problem());
             }
             Error::OauthConfigurationInvalid(message) => (
                 StatusCode::INTERNAL_SERVER_ERROR,

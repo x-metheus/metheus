@@ -4,6 +4,45 @@ use serde_json::Value;
 use super::{Daemon, Provider, bot_id, daemon_home, http_client};
 
 #[tokio::test]
+async fn a_blank_message_identifies_the_text_field() {
+    let directory = tempfile::tempdir().expect("temporary profile");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
+    let provider = Provider::start().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let response = daemon.send(&client, bot_id(&bot), "  ").await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body: Value = response.json().await.expect("coded JSON problem");
+    assert_eq!(body["code"], "message_text_required");
+    assert_eq!(body["field"], "text");
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn too_many_attachments_identifies_the_field_and_limit() {
+    let directory = tempfile::tempdir().expect("temporary profile");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
+    let provider = Provider::start().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let attachments = vec![serde_json::json!({"type": "reference", "id": uuid::Uuid::nil()}); 9];
+    let response = client
+        .post(format!("{}/bots/{}/messages", daemon.url, bot_id(&bot)))
+        .json(&serde_json::json!({"text": "Read these files", "attachments": attachments}))
+        .send()
+        .await
+        .expect("send message with too many attachments");
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body: Value = response.json().await.expect("coded JSON problem");
+    assert_eq!(body["code"], "attachment_count_exceeded");
+    assert_eq!(body["field"], "attachments");
+    assert_eq!(body["params"]["max_count"], 8);
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn malformed_body_path_and_query_return_coded_problems() {
     let directory = tempfile::tempdir().expect("temporary profile");
     let provider = Provider::start().await;
@@ -107,6 +146,55 @@ async fn storage_failure_returns_a_problem_and_logs_its_cause() {
         })
     );
     assert!(!logs.contains("private storage diagnostic"));
+}
+
+#[tokio::test]
+async fn an_invalid_event_cursor_identifies_the_header() {
+    let directory = tempfile::tempdir().expect("temporary profile");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
+    let provider = Provider::start().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let response = client
+        .get(format!("{}/bots/{}/events", daemon.url, bot_id(&bot)))
+        .header("Last-Event-ID", "-1")
+        .send()
+        .await
+        .expect("subscribe with an invalid event cursor");
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body: Value = response.json().await.expect("coded JSON problem");
+    assert_eq!(body["code"], "event_cursor_invalid");
+    assert_eq!(body["field"], "Last-Event-ID");
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_missing_scheduled_task_returns_a_not_found_problem() {
+    let directory = tempfile::tempdir().expect("temporary profile");
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
+    let provider = Provider::start().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let response = client
+        .patch(format!(
+            "{}/bots/{}/scheduled-tasks/{}",
+            daemon.url,
+            bot_id(&bot),
+            uuid::Uuid::nil()
+        ))
+        .json(&serde_json::json!({"enabled": true}))
+        .send()
+        .await
+        .expect("enable a missing Scheduled Task");
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let problem: metheus_protocol::ProblemBody = response.json().await.expect("coded JSON problem");
+    assert_eq!(
+        problem.problem,
+        metheus_protocol::ProblemKind::Daemon(metheus_protocol::Problem::ScheduledTaskNotFound)
+    );
+    daemon.stop().await;
 }
 
 #[tokio::test]

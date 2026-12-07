@@ -1,12 +1,13 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Window } from "happy-dom";
+import { Window, type HTMLButtonElement as BrowserButton } from "happy-dom";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { ToolActivity } from "../src/components/AgentConversation.tsx";
 import { ScheduledTasks, scheduledTasksKey } from "../src/components/ScheduledTasks.tsx";
 import type { ScheduledTask, ScheduleRecurrence, ToolProgress } from "../src/lib/agentDaemon.ts";
 import { DisplayLanguageProvider, useDisplayLanguage } from "../src/lib/i18n/displayLanguage.tsx";
+import type { Shell } from "../src/lib/shell.ts";
 
 const baseUrl = "https://daemon.example";
 const botId = "fixture-bot";
@@ -76,6 +77,36 @@ test("the pending panel exposes a localized loading status", async () => {
 const task: ScheduledTask = {
   id: "fixture-task", name: "Review reports", instructions: "Read the reports", nextOccurrence: null, running: false,
 };
+
+test("a missing webhook renders a localized problem with an action to reload Scheduled Tasks", async () => {
+  const originalShell = globalThis.__METHEUS_SHELL__;
+  globalThis.__METHEUS_SHELL__ = {
+    protocol: { version: 6, header: "x-metheus-protocol-version" },
+    service: { baseUrl: () => baseUrl, deviceToken: () => "fixture-pairing" },
+  } as Shell;
+  const diagnostic = "Scheduled Task webhook not found";
+  const fetcher = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ code: "webhook_not_found", message: diagnostic }, { status: 404 }))
+    .mockResolvedValueOnce(Response.json([]));
+  try {
+    await withPanel([{ ...task, trigger: { kind: "webhook" } }], async browser => {
+      await act(async () => browser.document.querySelector("button")!.click());
+      await act(async () => browser.document.querySelector<BrowserButton>(`button[aria-controls="webhook-${task.id}"]`)!.click());
+      const panel = browser.document.querySelector("aside")!;
+      expect(panel.textContent).toContain("このスケジュールタスクの Webhook は利用できなくなりました。");
+      expect(panel.textContent).not.toContain(diagnostic);
+      const reload = [...panel.querySelectorAll("button")].find(button => button.textContent === "再読み込み")!;
+      await act(async () => reload.click());
+      expect(fetcher.mock.calls.map(([input]) => input)).toEqual([
+        `${baseUrl}/bots/${botId}/scheduled-tasks/${task.id}/webhook`,
+        `${baseUrl}/bots/${botId}/scheduled-tasks`,
+      ]);
+    });
+  } finally {
+    fetcher.mockRestore();
+    globalThis.__METHEUS_SHELL__ = originalShell;
+  }
+});
 
 const recurrenceExamples: { rule: ScheduleRecurrence; english: string; japanese: string }[] = [
   { rule: { kind: "daily", time: "14:05" }, english: "Daily at 2:05 PM", japanese: "毎日 14:05" },

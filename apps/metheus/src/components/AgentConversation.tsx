@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ArrowDownIcon, ArrowUpIcon, BotIcon, CheckIcon, CircleAlertIcon, ClockIcon, PaperclipIcon, RefreshCwIcon, WrenchIcon, XIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
@@ -19,6 +19,7 @@ import { mapToolStatusToTrace, useConversationSession, type ConversationFeed } f
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
+import { problemField } from "../lib/problems.ts";
 import { getShell } from "../lib/shell.ts";
 import type { CachedConversationTimeline } from "../lib/timelineCache.ts";
 import { AgentMessageAttachments, type MessageAttachmentContext } from "./AgentMessageAttachments.tsx";
@@ -67,6 +68,10 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
   const { locale } = useDisplayLanguage();
   const session = useConversationSession(bot.id, feed, { cache, onMissing, onScheduledTasksChanged, onBotChanged, target });
   const picker = useRef<HTMLInputElement>(null);
+  const composerId = useId();
+  const composerProblem = typeof session.error === "object" ? session.error : undefined;
+  const messageProblem = problemField(composerProblem, "text", composerId);
+  const attachmentProblem = problemField(composerProblem, "attachments", composerId);
   const lastScrollTop = useRef(0);
   const { timeline, provisional, connection, composerDisabled, attachments, loadingEarlier, loadEarlier } = session;
   const working = [...session.work.values()].some(work => work.status === "running");
@@ -145,7 +150,7 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
   return <section aria-label={translate(locale, "conversation.withBot", { name })} className="flex h-full min-h-0 flex-col">
     {connection === "offline" && <div className="mx-auto w-full max-w-3xl px-4 pt-3 sm:px-8">
       <div className="flex flex-col gap-2">
-        {session.connectionProblem && <ProblemDisplay problem={session.connectionProblem} />}
+        {session.connectionProblem && <ProblemDisplay problem={session.connectionProblem} actions={{ reload: session.reloadConversation }} />}
         <Alert role="status"><CircleAlertIcon /><AlertDescription>{translate(locale, "conversation.reconnecting")}</AlertDescription></Alert>
       </div>
     </div>}
@@ -216,7 +221,7 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
         session.attach(Array.from(event.currentTarget.files ?? []));
         event.currentTarget.value = "";
       }} />
-      {session.error && <ProblemDisplay problem={session.error} />}
+      {session.error && <ProblemDisplay problem={session.error} id={messageProblem.id} />}
       <InputGroup className="overflow-hidden">
         {attachments.length > 0 && <InputGroupAddon align="block-start" className="min-w-0">
           <AttachmentGroup role="group" className="w-full" aria-label={translate(locale, "conversation.draftAttachments")}>
@@ -233,6 +238,7 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
         </InputGroupAddon>}
         <InputGroupTextarea aria-label={translate(locale, "conversation.message")} placeholder={translate(locale, "conversation.messageBot", { name })} className="max-h-40 min-h-14 px-3" rows={2}
           value={session.draft} onChange={event => session.setDraft(event.target.value)} disabled={composerDisabled}
+          {...messageProblem.control}
           onKeyDown={event => {
             if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
             event.preventDefault();
@@ -240,6 +246,7 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
           }} />
         <InputGroupAddon align="block-end" className="flex-wrap justify-between gap-2">
           <InputGroupButton size="icon-sm" aria-label={translate(locale, "conversation.attachFiles")} title={translate(locale, "conversation.attachFiles")}
+            aria-describedby={attachmentProblem.control["aria-describedby"]}
             disabled={composerDisabled} onClick={() => picker.current?.click()}><PaperclipIcon /></InputGroupButton>
           <InputGroupButton type="submit" variant="default" size="icon-sm" aria-label={translate(locale, "conversation.sendMessage")} title={translate(locale, "conversation.sendMessage")} disabled={!readyForMessage}>
             {session.submitting ? <Spinner /> : <ArrowUpIcon />}

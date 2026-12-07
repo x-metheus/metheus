@@ -1736,7 +1736,7 @@ async fn settings_select_rotate_switch_and_restore_provider_credentials() {
     assert_eq!(unauthorized_read.headers()["www-authenticate"], "Bearer");
     assert_eq!(
         settings_json(unauthorized_read, StatusCode::UNAUTHORIZED).await["code"],
-        "settings_unauthorized"
+        "device_pairing_required"
     );
     let unauthorized_write = unauthenticated_client()
         .put(&url)

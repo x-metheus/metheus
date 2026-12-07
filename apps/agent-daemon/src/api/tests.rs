@@ -205,6 +205,25 @@ async fn a_closed_writer_returns_the_same_problem_across_endpoints() {
 }
 
 #[tokio::test]
+async fn a_closed_agent_runtime_returns_a_distinct_problem() {
+    let mut fixture = Fixture::start().await;
+    let (turns, agent) = mpsc::unbounded_channel();
+    drop(agent);
+    let server = fixture.run(turns);
+    let response = fixture
+        .client
+        .delete(format!("{}/bots/{}", fixture.url, fixture.bot))
+        .bearer_auth(&fixture.operator)
+        .send()
+        .await
+        .expect("delete a Bot while the Agent runtime is unavailable");
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body: Value = response.json().await.expect("coded JSON problem");
+    assert_eq!(body["code"], "turn_runtime_unavailable");
+    server.abort();
+}
+
+#[tokio::test]
 async fn revoked_device_cannot_consume_a_queued_workspace_retry() {
     let mut fixture = Fixture::start().await;
     let call = fixture

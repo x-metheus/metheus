@@ -235,7 +235,7 @@ fn save_connection(
 ) -> Result<(), ShellError> {
     if connection.token.is_empty() || connection.token.len() > 4096 {
         return Err(ShellError::new(
-            ShellPairingCodeRejected,
+            ShellDaemonResponseInvalid,
             "Pairing returned an invalid device token",
         ));
     }

@@ -48,7 +48,7 @@ async fn paired_settings_rotate_and_clear_vault_fields_across_daemon_restart() {
         .unwrap();
     assert_eq!(
         settings_json(response, StatusCode::UNAUTHORIZED).await["code"],
-        "settings_unauthorized"
+        "device_pairing_required"
     );
     let token = pair(&daemon, &client, "Credential Vault Settings").await;
     let api = VaultApi {

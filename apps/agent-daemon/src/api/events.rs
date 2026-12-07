@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::pairing::PairedDevice;
 use super::request::RequestPath;
-use super::{ApiError, BOT_NOT_FOUND, Daemon, Problem, event, store_error};
+use super::{ApiError, BOT_NOT_FOUND, Daemon, DaemonProblem, event, store_error};
 use crate::store::{ConversationEvent, LiveEvent, LiveReply, ReplyFragment, Store};
 
 // WebKitGTK can hold the tail of an SSE burst until the next network read.
@@ -217,13 +217,14 @@ fn event_cursor(headers: &HeaderMap) -> Result<i64, ApiError> {
         .ok()
         .and_then(|value| value.parse::<i64>().ok())
         .filter(|id| *id >= 0)
-        .ok_or(ApiError(
-            StatusCode::BAD_REQUEST,
-            Problem::new(
-                "invalid_event_cursor",
+        .ok_or_else(|| {
+            ApiError::field(
+                StatusCode::BAD_REQUEST,
+                DaemonProblem::EventCursorInvalid,
                 "expected a nonnegative SSE event ID",
-            ),
-        ))
+                "Last-Event-ID",
+            )
+        })
 }
 
 enum WakeUp {

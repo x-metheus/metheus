@@ -30,7 +30,6 @@ export const zhHantProblems = problemMessages({
   shell_pairing_link_required: "若要切換連線，請開啟新的 Agent Daemon 提供的配對連結。",
   shell_local_pairing_required: "請使用配對碼透過 HTTP 連線至本機 Agent Daemon。",
   shell_pairing_code_invalid: "請輸入 Agent Daemon 提供的有效配對碼。",
-  shell_pairing_code_rejected: "Agent Daemon 拒絕了配對碼。請檢查配對碼，或取得新的配對碼。",
   shell_pairing_code_unavailable: "無法從本機 Agent Daemon 取得配對碼。請重試，或手動輸入配對碼。",
   shell_local_daemon_changed: "本機 Agent Daemon 已變更。請重新配對這個裝置。",
   shell_local_daemon_unverified: "無法驗證本機 Agent Daemon。請確認正確的 Agent Daemon 正在已設定的位址上執行。",
@@ -227,9 +226,7 @@ export const zhHantProblems = problemMessages({
   // desktop-local (#182)
   desktop_not_agent_daemon: "此位址並未指向 Agent Daemon。請使用 Agent Daemon 提供的位址。",
   desktop_pairing_protocol_mismatch: "這個 Agent Daemon 使用不同的通訊協定版本。請先更新 Metheus 或 Agent Daemon，再進行配對。",
-  desktop_pairing_revoked: "這個裝置的配對已撤銷。請向 Agent Daemon 取得新的配對碼。",
   desktop_connection_changed: "Agent Daemon 連線已變更。請重新開啟此畫面，再試一次。",
-  desktop_attachment_count_exceeded: "一則訊息最多可包含 {max_count} 個附件。請先移除一個附件，再加入新的附件。",
   desktop_attachment_filename_too_long: "檔名「{name}」太長。請縮短檔名後重新選取檔案。",
   desktop_attachment_format_unsupported: "「{name}」必須是 UTF-8 文字或 PNG、JPEG、GIF、WebP 圖片。",
   desktop_attachment_empty: "「{name}」是空檔案。請選擇有內容的檔案。",
@@ -245,6 +242,26 @@ export const zhHantProblems = problemMessages({
   scheduled_action_invalid_findings: "Bot 傳回的發現報告格式有誤。請檢查排程任務的指示。",
   scheduled_action_budget_exceeded: "此排程任務已達自主執行的模型用量上限。",
   scheduled_run_interrupted: "執行尚未完成，Agent Daemon 已重新啟動。這次執行無法自動重跑。",
+
+  // remaining legacy codes (#205)
+  message_text_required: "請輸入訊息後再傳送。",
+  attachment_count_exceeded: "一則訊息最多可包含 {max_count} 個附件。請先移除一個附件，再加入新的附件。",
+  attachment_metadata_invalid: "有一個附件的名稱或檔案類型無效。請移除該附件，再重新附加檔案。",
+  attachment_not_found: "這個附件在目前的對話中無法使用。",
+  attachment_unavailable: "這個附件的內容已無法取得。如果你還有原始檔案，請重新附加。",
+  turn_runtime_unavailable: "Agent Daemon 無法開始這項工作。請重新啟動 Agent Daemon，查看對話後再試一次。",
+  event_cursor_invalid: "無法從上次更新的位置繼續對話。請重新載入對話。",
+  pairing_code_rejected: "配對碼不正確或已過期。請檢查配對碼，或向 Agent Daemon 取得新的配對碼。",
+  device_pairing_required: "這個裝置需要重新配對。請向 Agent Daemon 取得新的配對碼。",
+  device_operator_token_required: "管理已配對的裝置需要 Agent Daemon 的操作員權杖。",
+  device_not_found: "這個裝置目前未配對。請重新整理已配對的裝置清單。",
+  scheduled_task_not_found: "這項排程任務已無法使用。請重新載入排程任務清單。",
+  webhook_not_found: "這項排程任務的 Webhook 已無法使用。請重新載入排程任務清單。",
+  webhook_unauthorized: "Webhook 權杖遺漏或不正確。請在 Webhook 設定中確認權杖。",
+  webhook_pending_full: "這項排程任務的 Webhook 佇列已滿。請等候一分鐘後再傳送。",
+  webhook_ingress_busy: "Agent Daemon 正忙著接收 Webhook。請稍候再試。",
+  webhook_body_timeout: "接收 Webhook 請求本文逾時。請重新傳送。",
+  webhook_body_invalid: "請為這個 Webhook 傳送有效的 JSON 本文。",
 });
 
 export const zhHantProblemControls = {

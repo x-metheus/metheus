@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub(crate) const MAX_ATTACHMENTS: usize = 8;
+pub(crate) const MAX_ATTACHMENTS: u32 = 8;
 const MAX_TEXT_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_IMAGE_BYTES: usize = 1024 * 1024;
 const MAX_IMAGE_DIMENSION: u32 = 2048;

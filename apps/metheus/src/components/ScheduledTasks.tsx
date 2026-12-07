@@ -33,7 +33,7 @@ export function ScheduledTasks({ baseUrl, botId, close }: {
         await agentDaemon.deleteScheduledTask(botId, id);
       } catch (cause) {
         // The task can disappear after the drawer renders its controls.
-        if (!(cause instanceof DaemonError && cause.status === 404 && cause.code === "shell_daemon_response_invalid")) throw cause;
+        if (!(cause instanceof DaemonError && cause.code === "scheduled_task_not_found")) throw cause;
       }
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey }),
@@ -64,7 +64,8 @@ export function ScheduledTasks({ baseUrl, botId, close }: {
           return <li key={plan.id} className="flex flex-col items-start gap-1 rounded-md border p-3">
             <h3 className="w-full wrap-break-word text-sm font-medium">{plan.name}</h3>
             <TriggerDetails plan={plan} locale={locale} />
-            {plan.trigger?.kind === "webhook" && <WebhookDetails baseUrl={baseUrl} botId={botId} taskId={plan.id} locale={locale} />}
+            {plan.trigger?.kind === "webhook" && <WebhookDetails baseUrl={baseUrl} botId={botId} taskId={plan.id} locale={locale}
+              reload={() => void plans.refetch()} />}
             {plan.running && <p className="text-xs text-muted-foreground">{translate(locale, "scheduledTasks.running")}</p>}
             {ongoing && <div className="mt-2 flex w-full items-center justify-between gap-2">
               <label className="text-xs" htmlFor={`schedule-${plan.id}`}>
@@ -113,7 +114,9 @@ function TriggerDetails({ plan, locale }: { plan: ScheduledTask; locale: Locale 
   </>;
 }
 
-function WebhookDetails({ baseUrl, botId, taskId, locale }: { baseUrl: string; botId: string; taskId: string; locale: Locale }) {
+function WebhookDetails({ baseUrl, botId, taskId, locale, reload }: {
+  baseUrl: string; botId: string; taskId: string; locale: Locale; reload: () => void;
+}) {
   const [setup, setSetup] = useState<WebhookSetup | "loading" | null>(null);
   const [problem, setProblem] = useState<DisplayProblem>();
   const visible = setup !== null && typeof setup === "object";
@@ -138,7 +141,10 @@ function WebhookDetails({ baseUrl, botId, taskId, locale }: { baseUrl: string; b
       {setup === "loading" && <Spinner data-icon="inline-start" aria-label={translate(locale, "scheduledTasks.loadingWebhookSetup")} />}
       {translate(locale, visible ? "scheduledTasks.hideWebhookSetup" : "scheduledTasks.showWebhookSetup")}
     </Button>
-    {problem && <ProblemDisplay problem={problem} actions={{ retry: () => void toggleSetup() }} />}
+    {problem && <ProblemDisplay problem={problem} actions={{
+      retry: () => void toggleSetup(),
+      reload: () => { setProblem(undefined); reload(); },
+    }} />}
     <div id={detailsId} className="w-full" hidden={!visible}>
       {visible && <dl className="flex flex-col gap-2 text-xs">
         <div>

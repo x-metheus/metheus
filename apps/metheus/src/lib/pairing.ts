@@ -12,7 +12,7 @@ interface ConnectionState {
   problem?: DisplayProblem;
 }
 
-const revokedProblem = { code: "desktop_pairing_revoked" } as const;
+const revokedProblem = { code: "device_pairing_required" } as const;
 
 let state: ConnectionState | undefined;
 const listeners = new Set<() => void>();
@@ -91,7 +91,6 @@ export async function pairService(
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ code: pairingCode }),
     });
-    if (response.status === 401) throw new ProblemError({ code: "shell_pairing_code_rejected", field: "code" });
     const body = await readDaemonJson<{ token?: unknown } | null>(response);
     if (!response.ok) {
       const problem = decodeProblem(body);

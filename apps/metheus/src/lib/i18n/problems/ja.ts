@@ -30,7 +30,6 @@ export const jaProblems = problemMessages({
   shell_pairing_link_required: "接続先を変更するには、新しい Agent Daemon のペアリングリンクを開いてください。",
   shell_local_pairing_required: "HTTP でローカルの Agent Daemon に接続するには、ペアリングコードを使用してください。",
   shell_pairing_code_invalid: "Agent Daemon が発行した有効なペアリングコードを入力してください。",
-  shell_pairing_code_rejected: "Agent Daemon がペアリングコードを拒否しました。コードを確認するか、新しいコードを取得してください。",
   shell_pairing_code_unavailable: "ローカルの Agent Daemon からペアリングコードを取得できませんでした。再試行するか、コードを手動で入力してください。",
   shell_local_daemon_changed: "ローカルの Agent Daemon が変更されました。このデバイスを再度ペアリングしてください。",
   shell_local_daemon_unverified: "ローカルの Agent Daemon を確認できませんでした。設定したアドレスで正しい Agent Daemon が動作していることを確認してください。",
@@ -227,9 +226,7 @@ export const jaProblems = problemMessages({
   // desktop-local (#182)
   desktop_not_agent_daemon: "このアドレスには Agent Daemon がありません。Agent Daemon が案内するアドレスを使用してください。",
   desktop_pairing_protocol_mismatch: "この Agent Daemon は異なるプロトコルバージョンを使用しています。ペアリングする前に Metheus または Agent Daemon を更新してください。",
-  desktop_pairing_revoked: "このデバイスのペアリングは解除されました。Agent Daemon から新しいペアリングコードを取得してください。",
   desktop_connection_changed: "Agent Daemon への接続が変更されました。この画面を開き直して再試行してください。",
-  desktop_attachment_count_exceeded: "1 件のメッセージには {max_count} 個まで添付できます。別のファイルを追加するには、添付ファイルを 1 個削除してください。",
   desktop_attachment_filename_too_long: "ファイル名「{name}」が長すぎます。名前を短くしてから、ファイルを選び直してください。",
   desktop_attachment_format_unsupported: "「{name}」には UTF-8 テキストか、PNG、JPEG、GIF、WebP のいずれかの画像を使用してください。",
   desktop_attachment_empty: "「{name}」は空です。内容のあるファイルを選択してください。",
@@ -245,6 +242,26 @@ export const jaProblems = problemMessages({
   scheduled_action_invalid_findings: "Bot の報告が所定の形式に合っていません。スケジュールタスクの指示を確認してください。",
   scheduled_action_budget_exceeded: "スケジュールタスクが自律実行時のモデル利用上限に達しました。",
   scheduled_run_interrupted: "実行が完了する前に Agent Daemon が再起動しました。この実行は自動でやり直せませんでした。",
+
+  // remaining legacy codes (#205)
+  message_text_required: "メッセージを入力してから送信してください。",
+  attachment_count_exceeded: "1 件のメッセージには {max_count} 個まで添付できます。別のファイルを追加するには、添付ファイルを 1 個削除してください。",
+  attachment_metadata_invalid: "添付ファイルの名前または形式が無効です。該当するファイルを削除し、添付し直してください。",
+  attachment_not_found: "この会話ではこの添付ファイルを利用できません。",
+  attachment_unavailable: "この添付ファイルの内容は利用できなくなりました。元のファイルがある場合は、添付し直してください。",
+  turn_runtime_unavailable: "Agent Daemon がこの処理を開始できませんでした。Agent Daemon を再起動し、会話を確認してから、もう一度お試しください。",
+  event_cursor_invalid: "会話を前回の更新位置から再開できません。会話を再読み込みしてください。",
+  pairing_code_rejected: "ペアリングコードが正しくないか、有効期限が切れています。コードを確認するか、Agent Daemon から新しいコードを取得してください。",
+  device_pairing_required: "このデバイスを再度ペアリングする必要があります。Agent Daemon から新しいペアリングコードを取得してください。",
+  device_operator_token_required: "ペアリング済みのデバイスを管理するには、Agent Daemon のオペレータートークンが必要です。",
+  device_not_found: "このデバイスは現在ペアリングされていません。ペアリング済みのデバイス一覧を更新してください。",
+  scheduled_task_not_found: "このスケジュールタスクは利用できなくなりました。スケジュールタスクを再読み込みしてください。",
+  webhook_not_found: "このスケジュールタスクの Webhook は利用できなくなりました。スケジュールタスクを再読み込みしてください。",
+  webhook_unauthorized: "Webhook トークンが指定されていないか、正しくありません。Webhook の設定でトークンを確認してください。",
+  webhook_pending_full: "このスケジュールタスクの Webhook キューがいっぱいです。1 分待ってから送信し直してください。",
+  webhook_ingress_busy: "Agent Daemon は現在 Webhook の受信で混み合っています。少し待ってから、もう一度お試しください。",
+  webhook_body_timeout: "Webhook の本文を受信するのに時間がかかりすぎました。もう一度送信してください。",
+  webhook_body_invalid: "この Webhook の本文には有効な JSON を指定してください。",
 });
 
 export const jaProblemControls = {
