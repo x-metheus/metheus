@@ -14,13 +14,13 @@ export const problemControls = {
 
 export function decodeProblem(body: unknown): ProblemBody | undefined {
   if (typeof body !== "object" || body === null) return;
-  const { code, message, field, output } = body as Record<string, unknown>;
+  const { code, message, field, output, params } = body as Record<string, unknown>;
   if (typeof code !== "string" || code.startsWith("desktop_") || !Object.hasOwn(enProblems, code) || typeof message !== "string") return;
   if ((field !== undefined && typeof field !== "string") || (output !== undefined && typeof output !== "string")) return;
   const template = enProblems[code as keyof typeof enProblems];
   for (const [, name] of template.matchAll(placeholderPattern)) {
-    if (!body.params || typeof body.params !== "object" || !Object.hasOwn(body.params, name!)) return;
-    const value = (body.params as Record<string, unknown>)[name!];
+    if (!name || !params || typeof params !== "object" || !Object.hasOwn(params, name)) return;
+    const value = (params as Record<string, unknown>)[name];
     if (typeof value !== "string" && (typeof value !== "number" || !Number.isFinite(value))) return;
   }
   return body as ProblemBody;

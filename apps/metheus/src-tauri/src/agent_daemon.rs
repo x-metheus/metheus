@@ -558,6 +558,7 @@ async fn exchange_remote_code(
         )
     };
     let health: serde_json::Value = read_json(response).await.map_err(|error| match error {
+        JsonResponseError::Daemon(problem) => ShellError::Problem(problem),
         JsonResponseError::TimedOut => ShellError::new(
             ShellDaemonUnreachable,
             "The remote Agent Daemon health response timed out",

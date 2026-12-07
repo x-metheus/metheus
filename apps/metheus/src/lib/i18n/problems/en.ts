@@ -238,7 +238,7 @@ export const enProblems = problemMessages({
   desktop_message_too_large: "The message and attachments exceed {max_mib} MiB. Remove or shrink an attachment and try again.",
   desktop_message_send_unconfirmed: "Could not confirm that the message was sent. Check the Conversation before sending it again.",
   desktop_card_response_unconfirmed: "Could not confirm the answer. Retry the same answer or check the Conversation.",
-  desktop_mcp_authorization_incomplete: "MCP authorization did not complete. Start authorization again from the MCP App Store.",
+  desktop_mcp_bearer_token_required: "Enter a Bearer token for this endpoint and account.",
 });
 
 export const enProblemControls = {

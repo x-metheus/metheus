@@ -440,7 +440,9 @@ export async function submitCardResponse(
       feed.cardResponseFeedback = { input, problem: error.problem };
     } else {
       attempt.submitting = false;
-      feed.cardResponseFeedback = { input, problem: { code: "desktop_card_response_unconfirmed" } };
+      const problem = error instanceof DaemonError && error.code !== "shell_daemon_unreachable"
+        && error.code !== "shell_daemon_response_invalid" ? error.problem : { code: "desktop_card_response_unconfirmed" } as const;
+      feed.cardResponseFeedback = { input, problem };
     }
   } finally {
     notifyConversationFeed(feed);

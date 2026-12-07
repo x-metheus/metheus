@@ -16,7 +16,7 @@ type DesktopLocalProblem =
   | { code: "desktop_message_too_large"; params: { max_mib: number } }
   | { code: "desktop_message_send_unconfirmed" }
   | { code: "desktop_card_response_unconfirmed" }
-  | { code: "desktop_mcp_authorization_incomplete" };
+  | { code: "desktop_mcp_bearer_token_required" };
 
 export type DesktopProblem = ProblemKind | DesktopLocalProblem;
 export type DisplayProblem = DesktopProblem & { field?: string; output?: string };

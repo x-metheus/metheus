@@ -30,7 +30,7 @@ import type { CredentialRequest } from "../src/lib/credentialRequests.ts";
 import { clearProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { enProblemControls, enProblems } from "../src/lib/i18n/problems/en.ts";
-import { connectionState, pairService } from "../src/lib/pairing.ts";
+import { connectionState, disconnectService, pairService } from "../src/lib/pairing.ts";
 import type { Shell } from "../src/lib/shell.ts";
 import { TimelineCache, type CachedConversationTimeline } from "../src/lib/timelineCache.ts";
 import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
@@ -1309,10 +1309,17 @@ test("startup and reconnect request a live stream without a cursor", async () =>
   const summary = "Which build should I check?";
   const sse = (body: string) => new Response(body, { headers: { "content-type": "text/event-stream" } });
   const originalShell = globalThis.__METHEUS_SHELL__;
+  let token: string | undefined;
   globalThis.__METHEUS_SHELL__ = {
     protocol,
-    service: { baseUrl: () => baseUrl, deviceToken: () => "fixture-pairing", status: () => ({ revoked: false }) },
-  } as Shell;
+    service: {
+      baseUrl: () => baseUrl,
+      deviceToken: () => token,
+      status: () => ({ revoked: false }),
+      store: async (_origin: string, pairedToken: string) => { token = pairedToken; },
+      clear: async () => { token = undefined; },
+    },
+  } as unknown as Shell;
   const fetcher = spyOn(globalThis, "fetch");
   let streams = 0;
   fetcher.mockImplementation((async (url: string | URL | Request) => String(url) === `${otherUrl}/health`
@@ -1325,6 +1332,12 @@ test("startup and reconnect request a live stream without a cursor", async () =>
   const notifications: DeviceNotification[] = [];
 
   try {
+    fetcher.mockResolvedValueOnce(Response.json({ service, protocolVersion: protocol.version }))
+      .mockResolvedValueOnce(Response.json({ token: "fixture-pairing" }));
+    await pairService({ serviceUrl: baseUrl, code: "fixture-code" });
+    expect(connectionState()).toMatchObject({ paired: true, pending: false, serviceUrl: baseUrl });
+    fetcher.mockClear();
+
     const shell = globalThis.__METHEUS_SHELL__;
     const pair = async (origin: string, code: string) => {
       expect(origin).toBe(otherUrl);
@@ -1373,6 +1386,7 @@ test("startup and reconnect request a live stream without a cursor", async () =>
       { sequence: "122", botName: "Another Bot", kind: "background_result", summary },
     ]);
   } finally {
+    await disconnectService();
     fetcher.mockRestore();
     globalThis.__METHEUS_SHELL__ = originalShell;
   }

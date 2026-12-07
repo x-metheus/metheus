@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { agentDaemon, type McpApp } from "../src/lib/agentDaemon.ts";
 import { authorizeMcpApp, changeMcpConnection, filterMcpApps, mcpAppUpdate, type McpAppDraft } from "../src/lib/mcpApps.ts";
-import { ProblemError, renderProblem } from "../src/lib/problems.ts";
+import { renderProblem } from "../src/lib/problems.ts";
 import type { Shell } from "../src/lib/shell.ts";
 
 const draft: McpAppDraft = {
@@ -50,7 +50,7 @@ test("the editor sends only a bearer token entered for the current endpoint and 
   expect(mcpAppUpdate({ ...draft, account: " " }).account).toBeNull();
 });
 
-test.each(["denied", "failed"] as const)("a %s authorization explains how to start again", async status => {
+test("an expired authorization explains how to start again", async () => {
   const daemon = "https://daemon.example";
   const previous = globalThis.__METHEUS_SHELL__;
   globalThis.__METHEUS_SHELL__ = {
@@ -60,12 +60,12 @@ test.each(["denied", "failed"] as const)("a %s authorization explains how to sta
   } as unknown as Shell;
   const fetcher = spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(Response.json({ id: "attempt", authorizationUrl: "https://provider.example/authorize" }))
-    .mockResolvedValueOnce(Response.json({ status, message: "Operator diagnostic" }))
+    .mockResolvedValueOnce(Response.json({ status: "failed", problem: { code: "mcp_authorization_expired", message: "Operator diagnostic" } }))
     .mockResolvedValueOnce(new Response(null, { status: 204 }));
   try {
-    const failure = await authorizeMcpApp(daemon, official, undefined, new AbortController().signal).catch((cause: unknown) => cause);
-    if (!(failure instanceof ProblemError)) throw new Error("Expected a coded authorization failure");
-    expect(renderProblem("en", failure.problem).text).toBe("MCP authorization did not complete. Start authorization again from the MCP App Store.");
+    const problem = await authorizeMcpApp(daemon, official, undefined, new AbortController().signal);
+    expect(problem?.code).toBe("mcp_authorization_expired");
+    expect(renderProblem("en", problem!).text).toBe("Authorization expired. Start again and finish in the browser before it expires.");
   } finally {
     fetcher.mockRestore();
     globalThis.__METHEUS_SHELL__ = previous;

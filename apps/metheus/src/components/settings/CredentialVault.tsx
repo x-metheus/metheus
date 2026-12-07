@@ -180,7 +180,7 @@ function VaultEditor({ baseUrl, credential, close, refresh }: {
             <AlertDialogDescription>{translate(locale, "settings.vault.deleteWarning")}</AlertDialogDescription>
           </AlertDialogHeader>
           {error && <ProblemDisplay problem={error}
-            actions={"fallback" in error ? { reload } : { reload, retry: () => void remove() }} busy={!!pending} />}
+            actions={{ reload, retry: () => void remove() }} busy={!!pending} />}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={!!pending}>{translate(locale, "settings.common.cancel")}</AlertDialogCancel>
             <AlertDialogAction variant="destructive" disabled={!!pending} onClick={() => void remove()}>

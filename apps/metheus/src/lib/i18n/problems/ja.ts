@@ -239,7 +239,7 @@ export const jaProblems = problemMessages({
   desktop_message_too_large: "メッセージと添付ファイルが {max_mib} MiB を超えています。添付ファイルを削除するか、小さくして再試行してください。",
   desktop_message_send_unconfirmed: "メッセージが送信されたか確認できませんでした。再送信する前に会話を確認してください。",
   desktop_card_response_unconfirmed: "回答が送信されたか確認できませんでした。同じ回答を再送するか、会話を確認してください。",
-  desktop_mcp_authorization_incomplete: "MCP の認証は完了しませんでした。MCP アプリストアから認証をやり直してください。",
+  desktop_mcp_bearer_token_required: "このエンドポイントとアカウントの Bearer トークンを入力してください。",
 });
 
 export const jaProblemControls = {
