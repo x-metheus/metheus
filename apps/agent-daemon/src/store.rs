@@ -26,8 +26,8 @@ pub(crate) use events::{ConversationEvent, LiveReply, ReplyFragment, TurnEvent};
 pub(crate) use notifications::LiveEvent;
 pub(crate) use timeline::{ConversationSnapshot, ConversationTimelinePage, InvalidTimelineItem};
 pub(crate) use tools::{
-    SubagentFailure, SubagentInput, SubagentRetry, ToolConfirmation, ToolDestination, ToolInput,
-    ToolOffer, ToolProgress, ToolRetry, ToolStatus,
+    SubagentFailure, SubagentInput, SubagentReport, SubagentRetry, ToolConfirmation, ToolDestination,
+    ToolInput, ToolOffer, ToolProgress, ToolRetry, ToolStatus,
 };
 
 use std::collections::HashMap;

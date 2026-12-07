@@ -18,7 +18,7 @@ use super::credential_scopes::CredentialScopeOwner;
 use super::execution_permissions::ExecutionScope;
 use super::recovery::Journal;
 use super::staged_reply::{self, StagedReply};
-use super::subagent_retry::{CommittedReport, Work};
+use super::subagent_retry::{CommittedReport, FailureOrigin, Work};
 use super::work_control::authored_evidence;
 use crate::api::{ApiError, ConversationCommand, writer_unavailable};
 use crate::file_changes::{self, InitialSnapshot};
@@ -745,7 +745,8 @@ fn on_report(
         },
     );
     let failure = execution.as_ref().and_then(|(_, conversation, work, ..)| {
-        work.as_ref()?.failure(conversation, &reply.parts, true)
+        work.as_ref()?
+            .failure(conversation, &reply.parts, FailureOrigin::ScheduledAction)
     });
     let report = if let Some(failure) = failure {
         ScheduledReport::Failed(Box::new(failure))

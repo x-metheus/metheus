@@ -42,27 +42,38 @@ impl TurnFailure {
         }
     }
 
-    pub(crate) fn code(self) -> Problem {
+    fn diagnostic(self) -> (Problem, &'static str) {
         match self {
-            Self::ContextRetryable => Problem::TurnContextRetryable,
-            Self::ContextAfterTools => Problem::TurnContextAfterTools,
-            Self::ProviderAuthentication => Problem::TurnProviderAuthenticationFailed,
-            Self::ProviderRateLimit => Problem::TurnProviderRateLimited,
-            Self::IncompleteReply => Problem::TurnReplyIncomplete,
+            Self::ContextRetryable => (
+                Problem::TurnContextRetryable,
+                crate::agent::memory::INCOMPLETE_CONTEXT,
+            ),
+            Self::ContextAfterTools => (
+                Problem::TurnContextAfterTools,
+                "The Turn exceeded the model context after tool execution",
+            ),
+            Self::ProviderAuthentication => (
+                Problem::TurnProviderAuthenticationFailed,
+                "The model provider rejected authentication",
+            ),
+            Self::ProviderRateLimit => (
+                Problem::TurnProviderRateLimited,
+                "The model provider rate-limited the request",
+            ),
+            Self::IncompleteReply => (
+                Problem::TurnReplyIncomplete,
+                "Rig did not complete a reply; check the model and provider configuration",
+            ),
         }
     }
 
+    pub(crate) fn code(self) -> Problem {
+        self.diagnostic().0
+    }
+
     fn problem(self) -> ProblemBody {
-        let message = match self {
-            Self::ContextRetryable => crate::agent::memory::INCOMPLETE_CONTEXT,
-            Self::ContextAfterTools => "The Turn exceeded the model context after tool execution",
-            Self::ProviderAuthentication => "The model provider rejected authentication",
-            Self::ProviderRateLimit => "The model provider rate-limited the request",
-            Self::IncompleteReply => {
-                "Rig did not complete a reply; check the model and provider configuration"
-            }
-        };
-        ProblemBody::new(self.code(), Cow::Borrowed(message))
+        let (code, message) = self.diagnostic();
+        ProblemBody::new(code, Cow::Borrowed(message))
     }
 
     const fn work_status(self) -> &'static str {

@@ -27,7 +27,9 @@ use crate::desktop_tools::DESKTOP_SHELL;
 use crate::logging::agent_wait;
 use crate::store::scheduled_tasks::{INVALID_FINDINGS, Published, Report as ScheduledReport};
 use crate::store::work::TurnFailure;
-use crate::store::{Reply, ReplyParts, SubagentFailure, SubagentInput, ToolProgress, ToolStatus};
+use crate::store::{
+    ReplyParts, SubagentFailure, SubagentInput, SubagentReport, ToolProgress, ToolStatus,
+};
 
 #[derive(Resource)]
 struct Writer(mpsc::UnboundedSender<ConversationCommand>);
@@ -46,7 +48,7 @@ pub(super) struct Work {
     reported_turn: Option<u64>,
     awaiting_follow_up: bool,
     outcome_unknown: bool,
-    model_failure: Option<(u64, String, Problem)>,
+    model_failure: Option<ModelFailure>,
     recovery_settled: bool,
     attempt: Option<ToolProgress>,
 }
@@ -97,6 +99,17 @@ pub(super) fn spawn(world: &mut World, root: Entity, input: SubagentInput, event
     }
 }
 
+pub(super) enum FailureOrigin {
+    ScheduledAction,
+    Subagent,
+}
+
+struct ModelFailure {
+    turn_index: u64,
+    reason: String,
+    code: Problem,
+}
+
 impl Work {
     pub(super) fn is_retry(&self) -> bool {
         self.attempt.is_some()
@@ -106,17 +119,17 @@ impl Work {
         &self,
         conversation: &Conversation,
         parts: &ReplyParts,
-        scheduled_action: bool,
+        origin: FailureOrigin,
     ) -> Option<SubagentFailure> {
         let (_, turn) = conversation.turns().next_back()?;
         let end = turn.end?;
         let model_failure = self
             .model_failure
             .as_ref()
-            .filter(|(index, ..)| *index == turn.index);
+            .filter(|failure| failure.turn_index == turn.index);
         let reason = match end {
             TurnEnd::Failed { why } => model_failure
-                .map(|(_, reason, _)| reason.clone())
+                .map(|failure| failure.reason.clone())
                 .unwrap_or_else(|| match why.as_str() {
                     "the model ended the turn without a message" => {
                         "The model ended the turn without a message.".to_owned()
@@ -136,12 +149,11 @@ impl Work {
             _ => return None,
         };
         let failure = self.failed(reason);
-        Some(if scheduled_action {
-            failure.with_problem(
-                model_failure.map_or(Problem::TurnReplyIncomplete, |(_, _, code)| code.clone()),
-            )
-        } else {
-            failure
+        Some(match origin {
+            FailureOrigin::ScheduledAction => failure.with_problem(
+                model_failure.map_or(Problem::TurnReplyIncomplete, |failure| failure.code.clone()),
+            ),
+            FailureOrigin::Subagent => failure,
         })
     }
 
@@ -357,11 +369,6 @@ fn on_credential_failure(
             } else if let (Some(attempt), Some(bot)) =
                 (work.attempt.take(), owning_bot(agent, &owners))
             {
-                let reply = if attempt.is_scheduled_action(work.execution) {
-                    String::new()
-                } else {
-                    format!("Failed: {}", failure.reason)
-                };
                 commands.trigger(StopTurn::plugin(
                     agent,
                     "scheduled_tasks",
@@ -370,8 +377,7 @@ fn on_credential_failure(
                 writer.finish(
                     bot,
                     Some(attempt),
-                    reply.into(),
-                    Some(failure),
+                    SubagentReport::Failed(Box::new(failure)),
                     work.execution,
                     None,
                 )
@@ -400,7 +406,11 @@ fn on_model_failure(
     if let (Ok(turn), Ok(mut work)) = (turns.get(turn), work.get_mut(agent)) {
         work.model_failure = outcome.0.as_ref().err().map(|error| {
             let (reason, code) = model_failure(error);
-            (turn.index, reason, code)
+            ModelFailure {
+                turn_index: turn.index,
+                reason,
+                code,
+            }
         });
     }
 }
@@ -421,17 +431,24 @@ fn model_failure(error: &ErrorReport) -> (String, Problem) {
         );
     }
     // Provider diagnostics may contain raw response bodies or credentials.
-    let reason = match error.kind {
-        ErrorKind::Http => "The model provider could not be reached",
-        ErrorKind::Timeout => "The model request timed out",
-        ErrorKind::Response | ErrorKind::Json => "The model provider returned an invalid response",
+    let incomplete = Problem::TurnReplyIncomplete;
+    let (reason, code) = match error.kind {
+        ErrorKind::Http => (
+            "The model provider could not be reached",
+            Problem::ToolNetworkFailed,
+        ),
+        ErrorKind::Timeout => ("The model request timed out", Problem::ToolTimedOut),
+        ErrorKind::Response | ErrorKind::Json => (
+            "The model provider returned an invalid response",
+            incomplete,
+        ),
         ErrorKind::Provider | ErrorKind::ProviderResponse => {
-            "The model provider rejected the request"
+            ("The model provider rejected the request", incomplete)
         }
-        ErrorKind::HandlerUnavailable => "The model connection was unavailable",
-        _ => "Rig could not complete the model request",
+        ErrorKind::HandlerUnavailable => ("The model connection was unavailable", incomplete),
+        _ => ("Rig could not complete the model request", incomplete),
     };
-    (format!("{reason}."), Problem::TurnReplyIncomplete)
+    (format!("{reason}."), code)
 }
 
 fn on_spawn_settled(
@@ -456,18 +473,12 @@ fn on_spawn_settled(
         return;
     };
     let reason = "Rig could not start the Subagent.".to_owned();
-    let text = if attempt.0.is_scheduled_action(scope.copied()) {
-        String::new()
-    } else {
-        format!("Failed: {reason}")
-    };
     let failure = SubagentFailure::new(spawn.clone(), reason, false, scope.copied());
     if writer
         .finish(
             bot,
             Some(attempt.0.clone()),
-            text.into(),
-            Some(failure),
+            SubagentReport::Failed(Box::new(failure)),
             scope.copied(),
             None,
         )
@@ -523,12 +534,17 @@ fn on_report(
     let scheduled_retry = work
         .attempt
         .as_ref()
-        .is_some_and(|event| event.is_scheduled_action(execution));
+        .is_some_and(ToolProgress::is_scheduled_action);
+    let origin = if scheduled_retry {
+        FailureOrigin::ScheduledAction
+    } else {
+        FailureOrigin::Subagent
+    };
     let findings_retry =
         work.attempt.is_some() && execution.is_some_and(ExecutionScope::reports_new_findings);
     let reply = staged_reply::report(conversation, staged, &incoming);
     let failure = work
-        .failure(conversation, &reply.parts, scheduled_retry)
+        .failure(conversation, &reply.parts, origin)
         .or_else(|| {
             (findings_retry
                 && matches!(turn.end, Some(TurnEnd::Answered { .. }))
@@ -542,14 +558,6 @@ fn on_report(
                 }
             })
         });
-    let reply = match &failure {
-        Some(_) if scheduled_retry => String::new().into(),
-        Some(failure) => {
-            *incoming.text_mut() = format!("Failed: {}", failure.reason);
-            incoming.text().to_owned().into()
-        }
-        None => reply,
-    };
     let mut attempt = work.attempt.take();
     if let Some(event) = &mut attempt
         && matches!(turn.end, Some(TurnEnd::Stopped { .. }))
@@ -570,14 +578,16 @@ fn on_report(
     let Some(bot) = owning_bot(recipient, &owners) else {
         return;
     };
-    match writer.finish(
-        bot,
-        attempt,
-        reply,
-        failure,
-        execution,
-        source,
-    ) {
+    let report = match failure {
+        Some(failure) => {
+            if !scheduled_retry {
+                *incoming.text_mut() = failure.reply_text();
+            }
+            SubagentReport::Failed(Box::new(failure))
+        }
+        None => SubagentReport::Completed(reply),
+    };
+    match writer.finish(bot, attempt, report, execution, source) {
         Ok(Some(published)) => {
             *incoming.text_mut() = published.text;
             if !ordinary {
@@ -602,8 +612,7 @@ impl Writer {
         &self,
         bot: Uuid,
         attempt: Option<ToolProgress>,
-        answer: Reply,
-        failure: Option<SubagentFailure>,
+        report: SubagentReport,
         execution: Option<ExecutionScope>,
         source: Option<crate::store::work::Report>,
     ) -> Result<Option<Published>, ApiError> {
@@ -612,8 +621,7 @@ impl Writer {
             .send(ConversationCommand::FinishSubagent {
                 bot,
                 attempt,
-                answer,
-                failure: failure.map(Box::new),
+                report,
                 execution,
                 source,
                 reply,

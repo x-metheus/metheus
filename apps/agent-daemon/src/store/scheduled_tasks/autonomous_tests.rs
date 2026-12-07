@@ -336,8 +336,7 @@ async fn editing_disabling_and_retrying_preserve_permissions_and_findings() {
             .finish_subagent(
                 bot,
                 Some(retry.event),
-                finding.into(),
-                None,
+                crate::store::SubagentReport::Completed(finding.into()),
                 Some(scope),
                 None
             )
