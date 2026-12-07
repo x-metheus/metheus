@@ -472,4 +472,9 @@ export const zhHans = {
   "settings.bot.ruleHelp": "每行用自然语言填写一条规则。",
   "settings.bot.save": "保存权限",
   "settings.bot.saved": "已保存权限。",
+
+  "providerGuard.createBot": "创建 Bot 前，请先完成模型服务商配置。",
+  "providerGuard.sendMessage": "发送消息前，请先完成模型服务商配置。",
+  "providerGuard.openProviders": "打开模型服务商设置",
+  "providerGuard.readOnly": "请联系 Agent Daemon 管理员设置模型服务商配置。",
 } satisfies Catalog;

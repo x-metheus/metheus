@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { agentDaemon, followConversationSync, type AgentBot, type BotUpdate, type CredentialRecovery, type DeviceNotification } from "../lib/agentDaemon.ts";
+import { agentDaemon, followConversationSync, type AgentBot, type AgentSettings, type BotUpdate, type CredentialRecovery, type DeviceNotification } from "../lib/agentDaemon.ts";
 import {
   consumeNotificationTarget, openSettings, restoreSelectedBot, selectBot, setBotAction, setTasksOpen, useAppUi, useNotificationTarget, type BotAction,
 } from "../lib/appUiStore.ts";
@@ -32,9 +32,11 @@ import { desktopTimelineCache } from "../lib/indexedTimelineCache.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
 import { disconnectService, isCurrentConnection } from "../lib/pairing.ts";
 import { problemField, problemFromError, shellNotice, type ShellNotice } from "../lib/problems.ts";
+import { useAgentSettings } from "../lib/useAgentSettings.ts";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
+import { ProviderSetupAction, ProviderSetupAlert } from "./ProviderSetupAction.tsx";
 import { ProtocolUpgrade } from "./ProtocolUpgrade.tsx";
 import { ScheduledTasks, scheduledTasksKey } from "./ScheduledTasks.tsx";
 import { SettingsDialog, useSettingsDialog } from "./settings/Settings.tsx";
@@ -191,6 +193,8 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, pairingError, she
   const { locale } = useDisplayLanguage();
   const queryClient = useQueryClient();
   const { expectedOrigin: baseUrl } = scope;
+  const settingsQuery = useAgentSettings(baseUrl, scope.connectionGeneration);
+  const unconfiguredSettings = settingsQuery.isSuccess && settingsQuery.data.active === null ? settingsQuery.data : undefined;
   const bots = useQuery({
     queryKey: ["agent-bots", baseUrl],
     queryFn: async ({ signal }) => {
@@ -211,6 +215,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, pairingError, she
   const settings = useSettingsDialog();
   const settingsButton = useRef<HTMLButtonElement>(null);
   const sidebarButton = useRef<HTMLButtonElement>(null);
+  const firstBotButton = useRef<HTMLButtonElement>(null);
   const settingsReturnFocus = () => settingsButton.current?.getClientRects().length ? settingsButton.current : sidebarButton.current;
   const tasksOpen = useAppUi(state => state.tasksOpen);
   const tasksButton = useRef<HTMLButtonElement>(null);
@@ -311,11 +316,11 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, pairingError, she
     void queryClient.invalidateQueries({ queryKey: ["agent-bots", baseUrl] });
   }, [baseUrl, cacheAvailable, feeds, queryClient, scope]);
 
-  const create = () => setBotAction({ kind: "create" });
+  const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
   return <SidebarProvider className="h-dvh overflow-hidden">
     <AgentBotNav bots={bots.data ?? []} selected={bot?.id} select={select} baseUrl={baseUrl}
-      credentialRequests={credentialRequests}
+      credentialRequests={credentialRequests} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />
     <SidebarInset className="min-w-0 overflow-hidden">
       <header className="flex min-h-16 shrink-0 items-center gap-3 border-b px-4 sm:px-6">
@@ -358,7 +363,8 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, pairingError, she
       {syncProblem && <ProblemDisplay problem={syncProblem} />}
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1">
-        {bot && feed ? <AgentConversationView key={bot.id} bot={bot} baseUrl={baseUrl} scope={scope} feed={feed} cache={cache} onMissing={forget} onScheduledTasksChanged={refreshTasks}
+        {bot && feed ? <AgentConversationView key={bot.id} bot={bot} baseUrl={baseUrl} scope={scope} feed={feed} cache={cache}
+          unconfiguredSettings={unconfiguredSettings} onMissing={forget} onScheduledTasksChanged={refreshTasks}
           onBotChanged={updateBotProfile} target={target?.bot === bot.id ? target : undefined} onTargetReached={targetReached} /> :
           <div className="grid h-full place-items-center overflow-auto p-4">
             {bots.isPending ? <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> {translate(locale, "conversation.nav.loadingBots")}</p>
@@ -367,9 +373,11 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, pairingError, she
                 <EmptyHeader>
                   <EmptyMedia variant="icon"><BotIcon /></EmptyMedia>
                   <EmptyTitle>{translate(locale, "conversation.nav.firstBot")}</EmptyTitle>
-                  <EmptyDescription>{translate(locale, "conversation.nav.firstBotHint")}</EmptyDescription>
+                  <EmptyDescription>{translate(locale, unconfiguredSettings ? "providerGuard.createBot" : "conversation.nav.firstBotHint")}</EmptyDescription>
                 </EmptyHeader>
-                <EmptyContent><Button onClick={create}><PlusIcon data-icon="inline-start" /> {translate(locale, "conversation.nav.newBot")}</Button></EmptyContent>
+                <EmptyContent>{unconfiguredSettings ? <ProviderSetupAction writable={unconfiguredSettings.writable} returnFocus={() => firstBotButton.current} />
+                  : <Button ref={firstBotButton} onClick={create}><PlusIcon data-icon="inline-start" /> {translate(locale, "conversation.nav.newBot")}</Button>}
+                </EmptyContent>
               </Empty>}
           </div>}
         </div>
@@ -381,7 +389,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, pairingError, she
     </SidebarInset>
     <SettingsDialog baseUrl={baseUrl} connectionGeneration={scope.connectionGeneration} local={local} settings={settings} returnFocus={settingsReturnFocus} />
     {action && <BotDialog key={action.kind === "create" ? "create" : `${action.kind}:${action.bot.id}`}
-      action={action} close={() => setBotAction(undefined, action)} reload={() => {
+      action={action} unconfiguredSettings={unconfiguredSettings} close={() => setBotAction(undefined, action)} reload={() => {
       setBotAction(undefined, action);
       void bots.refetch();
     }} submit={async (name, update) => {
@@ -404,8 +412,8 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, pairingError, she
   </SidebarProvider>;
 }
 
-function AgentBotNav({ bots, selected, select, create, settingsButton, settingsOpen, showSettings, baseUrl, credentialRequests }: {
-  bots: AgentBot[]; selected: string | undefined; select: (id: string, messageId?: string) => void; create: () => void;
+function AgentBotNav({ bots, selected, select, create, createDisabled, settingsButton, settingsOpen, showSettings, baseUrl, credentialRequests }: {
+  bots: AgentBot[]; selected: string | undefined; select: (id: string, messageId?: string) => void; create: () => void; createDisabled: boolean;
   credentialRequests: ReadonlyMap<string, CredentialRequest>;
   settingsButton: RefObject<HTMLButtonElement | null>; settingsOpen: boolean; showSettings: () => void; baseUrl: string;
 }) {
@@ -432,7 +440,7 @@ function AgentBotNav({ bots, selected, select, create, settingsButton, settingsO
       </div>
       <SidebarMenu>
         <SidebarMenuItem><SidebarMenuButton tooltip={newBot} aria-label={newBot}
-          onClick={() => navigate(create)} render={<Button variant="outline" className="justify-start" />}>
+          onClick={() => navigate(create)} render={<Button variant="outline" className="justify-start" disabled={createDisabled} />}>
           <PlusIcon /><span>{newBot}</span>
         </SidebarMenuButton></SidebarMenuItem>
       </SidebarMenu>
@@ -468,7 +476,13 @@ function AgentBotNav({ bots, selected, select, create, settingsButton, settingsO
   </Sidebar>;
 }
 
-function BotDialog({ action, close, reload, submit }: { action: BotAction; close: () => void; reload: () => void; submit: (name: string, update: BotUpdate) => Promise<void> }) {
+function BotDialog({ action, unconfiguredSettings, close, reload, submit }: {
+  action: BotAction;
+  unconfiguredSettings: AgentSettings | undefined;
+  close: () => void;
+  reload: () => void;
+  submit: (name: string, update: BotUpdate) => Promise<void>;
+}) {
   const { locale } = useDisplayLanguage();
   const [name, setName] = useState(action.kind === "create" ? "" : action.bot.name);
   const originalAllowance = action.kind === "create" ? true : (action.bot.allowAutonomousTaskCreation ?? true);
@@ -476,11 +490,13 @@ function BotDialog({ action, close, reload, submit }: { action: BotAction; close
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<DisplayProblem>();
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
   const deleting = action.kind === "delete";
+  const providerRequired = action.kind === "create" ? unconfiguredSettings : undefined;
   const nameProblem = problemField(error, "name", "bot-name");
 
   async function save() {
-    if (busy) return;
+    if (busy || providerRequired) return;
     const trimmed = name.trim();
     if (!deleting && !trimmed) {
       setError({ code: "bot_name_required", field: "name" });
@@ -524,10 +540,12 @@ function BotDialog({ action, close, reload, submit }: { action: BotAction; close
       </DialogHeader>
       <form noValidate className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); void save(); }}>
         {!nameProblem.error && notice}
+        {providerRequired && <ProviderSetupAlert message={translate(locale, "providerGuard.createBot")}
+          writable={providerRequired.writable} returnFocus={() => nameRef.current} />}
         <FieldGroup>
           <Field data-disabled={busy} data-invalid={nameProblem.control["aria-invalid"]}>
             <FieldLabel htmlFor="bot-name">{translate(locale, "conversation.nav.botName")}</FieldLabel>
-            <Input id="bot-name" value={name} onChange={event => {
+            <Input ref={nameRef} id="bot-name" value={name} onChange={event => {
               setName(event.target.value);
               if (nameProblem.error) setError(undefined);
             }} required disabled={busy} {...nameProblem.control} />
@@ -545,7 +563,7 @@ function BotDialog({ action, close, reload, submit }: { action: BotAction; close
         </FieldGroup>
         <DialogFooter>
           <Button variant="outline" onClick={close} disabled={busy}>{translate(locale, "conversation.cancel")}</Button>
-          <Button type="submit" disabled={busy}>
+          <Button type="submit" disabled={busy || Boolean(providerRequired)}>
             {busy && <Spinner data-icon="inline-start" />}{translate(locale, action.kind === "create" ? "conversation.nav.createBot" : "conversation.nav.saveChanges")}
           </Button>
         </DialogFooter>

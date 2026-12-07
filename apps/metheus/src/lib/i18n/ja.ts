@@ -472,4 +472,9 @@ export const ja = {
   "settings.bot.ruleHelp": "自然言語でルールを 1 行に 1 つずつ入力してください。",
   "settings.bot.save": "権限を保存",
   "settings.bot.saved": "権限を保存しました。",
+
+  "providerGuard.createBot": "Bot を作成する前に、プロバイダー設定を行ってください。",
+  "providerGuard.sendMessage": "メッセージを送信する前に、プロバイダー設定を行ってください。",
+  "providerGuard.openProviders": "プロバイダー設定を開く",
+  "providerGuard.readOnly": "Agent Daemon の管理者にプロバイダーの設定を依頼してください。",
 } satisfies Catalog;
