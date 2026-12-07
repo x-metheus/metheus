@@ -16,6 +16,7 @@ import { SidebarProvider } from "../src/components/ui/sidebar.tsx";
 import { TooltipProvider } from "../src/components/ui/tooltip.tsx";
 import type { AgentSettings, BotCardPart, BotPermissionSettings, ConversationSnapshot, ProviderConfigurations, VaultCredential } from "../src/lib/agentDaemon.ts";
 import { AppearanceProvider } from "../src/lib/appearance.tsx";
+import { setUiConnectionGeneration } from "../src/lib/appUiStore.ts";
 import { createConversationFeed, reconcileConversationSnapshot } from "../src/lib/conversationSession.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { useLocalDaemon, type LocalDaemonController } from "../src/lib/localDaemon.ts";
@@ -356,6 +357,7 @@ test("Conversation navigation follows the Display Language", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   client.setQueryData(["daemon-protocol", baseUrl], true);
   client.setQueryData(["agent-bots", baseUrl], []);
+  client.setQueryData(agentSettingsKey(baseUrl, "0"), configuredSettings);
   const restoreNative = installNativeFixture({
     baseUrl, protocol: { version: 5, header: "x-metheus-protocol-version" },
   });
@@ -451,7 +453,14 @@ test.each(providerSettingsAccess)("an empty workspace requires a Provider Config
     "PUT /settings": configuredSettings,
   }, async (browser, start) => {
     initializeConnection(await daemonBootstrap());
+    setUiConnectionGeneration("1");
+    setUiConnectionGeneration("0");
     await start(["en"]);
+    await waitForSettingsElement(browser, writable ? "#builtin-model" : 'main [data-slot="alert"]');
+    const bypassLabel = writable ? "Skip for now" : "Continue";
+    const bypass = [...browser.document.querySelectorAll("button")].find(button => button.textContent === bypassLabel);
+    expect(bypass).toBeDefined();
+    await act(async () => bypass!.click());
     const sidebarNewBot = await waitForSettingsElement(browser, 'button[aria-label="New Bot"]') as BrowserButton;
     await waitForSettingsElement(browser, 'main [data-slot="empty-title"]');
     expect(sidebarNewBot.disabled).toBe(true);
@@ -484,20 +493,22 @@ test.each(providerSettingsAccess)("an empty workspace requires a Provider Config
   }, workspace());
 });
 
-test("pending and failed Agent Settings requests do not imply a missing provider", async () => {
-  const initialSettings = Promise.withResolvers<AgentSettings>();
+test("pending and failed Agent Settings refreshes do not imply a missing provider in the workspace", async () => {
+  const refreshedSettings = Promise.withResolvers<AgentSettings>();
   const responses: Record<string, unknown> = {
     "/health": { service: "metheus-agent-daemon", protocolVersion: 1 },
     "/bots": [],
-    "/settings": initialSettings.promise,
+    "/settings": configuredSettings,
   };
   await withSettingsResponses(responses, async (browser, start, client) => {
     initializeConnection(await daemonBootstrap());
     await start(["en"]);
     const newBot = await waitForSettingsElement(browser, 'button[aria-label="New Bot"]') as BrowserButton;
+    responses["/settings"] = refreshedSettings.promise;
+    await act(async () => { void client.invalidateQueries({ queryKey: agentSettingsKey(baseUrl, "0") }); });
     expect(newBot.disabled).toBe(false);
 
-    await act(async () => initialSettings.resolve(unconfiguredSettings));
+    await act(async () => refreshedSettings.resolve(unconfiguredSettings));
     await waitForSettingsElement(browser, 'button[aria-label="New Bot"][disabled]');
 
     responses["/settings"] = new Response(null, { status: 503 });
@@ -794,6 +805,7 @@ test("the workspace reflects the shared Scheduled Tasks panel state", async () =
     "/bots": [bot],
     "/bots/planner": { bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [] },
     "/bots/planner/scheduled-tasks": [],
+    "/settings": configuredSettings,
   }, async (browser, start) => {
     initializeConnection(await daemonBootstrap());
     await start(["en"]);

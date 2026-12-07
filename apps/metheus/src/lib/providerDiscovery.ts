@@ -4,6 +4,7 @@ import {
   type ProviderConfiguration,
   type ProviderConnection,
 } from "./agentDaemon.ts";
+import type { ConnectionScope } from "./generated/bindings.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
 import { problemFromError } from "./problems.ts";
 
@@ -30,6 +31,7 @@ export interface ResolvedProviderConnection {
 export type ProviderModelFetcher = (
   connection: ProviderConnection & { id?: string },
   signal: AbortSignal,
+  scope?: ConnectionScope,
 ) => Promise<{ models: string[] }>;
 
 export function apiRoot(value: string): string | undefined {
@@ -69,9 +71,10 @@ export function useProviderModelDiscovery(
   options: {
     delayMs?: number;
     fetchModels?: ProviderModelFetcher;
+    scope?: ConnectionScope;
   } = {},
 ) {
-  const { delayMs = defaultDiscoveryDelayMs, fetchModels = agentDaemon.providerModels } = options;
+  const { delayMs = defaultDiscoveryDelayMs, fetchModels = agentDaemon.providerModels, scope } = options;
   const [discovery, setDiscovery] = useState<ModelDiscoveryOutcome>();
   const resolved = resolveProviderConnection(connection, configuration);
   const { baseUrl, authentication, ready } = resolved;
@@ -86,6 +89,7 @@ export function useProviderModelDiscovery(
         const listing = await fetchModels(
           { baseUrl, authentication, ...(apiKey ? { apiKey } : {}), ...(id ? { id } : {}) },
           controller.signal,
+          scope,
         );
         if (!controller.signal.aborted) setDiscovery({ connection, models: listing.models });
       } catch (error) {
@@ -101,7 +105,7 @@ export function useProviderModelDiscovery(
       window.clearTimeout(lookup);
       controller.abort();
     };
-  }, [ready, baseUrl, authentication, apiKey, id, connection, delayMs, fetchModels]);
+  }, [ready, baseUrl, authentication, apiKey, id, connection, delayMs, fetchModels, scope]);
 
   const result = discovery?.connection === connection ? discovery : undefined;
   const models = result && "models" in result ? result.models : [];

@@ -87,6 +87,12 @@ self.onmessage = async ({ data: mode }) => {
       case "probe_daemon_protocol": return mode === "notification" ? protocolReady.promise : current.connectionGeneration;
       case "daemon_json_request": {
         const { connectionGeneration } = args.scope as CancellationHandle;
+        if ((args.request as { path: string }).path === "/settings") return {
+          connectionGeneration, status: 200, outcome: { kind: "json", body: {
+            active: { provider: "openai", model: "fixture-model", source: "environment" },
+            writable: false, storedCredentials: { openai: false, anthropic: false },
+          } },
+        };
         const bots = [{ id: connectionGeneration, name: botNames[connectionGeneration], duties: null, allowAutonomousTaskCreation: false }];
         if (mode === "notification") bots.push(notificationBot);
         return { connectionGeneration, status: 200, outcome: { kind: "json", body: bots } };

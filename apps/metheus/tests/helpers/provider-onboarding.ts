@@ -1,0 +1,303 @@
+import assert from "node:assert/strict";
+import type { Channel } from "@tauri-apps/api/core";
+import { emit } from "@tauri-apps/api/event";
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { Window, type HTMLButtonElement, type HTMLInputElement, type HTMLTextAreaElement } from "happy-dom";
+import { act } from "react";
+import type { AgentBot, AgentSettings, ConversationSnapshot, ProviderConfiguration } from "../../src/lib/agentDaemon.ts";
+import type { BootstrapState, CancellationHandle, ConnectionScope, JsonRequest, JsonResponse, StreamFrame } from "../../src/lib/generated/bindings.ts";
+
+const emptySettings: AgentSettings = { active: null, storedCredentials: { openai: false, anthropic: false }, writable: true };
+const savedSettings: AgentSettings = {
+  ...emptySettings, active: { provider: "openai", model: "fixture-model", source: "saved" },
+  storedCredentials: { openai: true, anthropic: false },
+};
+const remoteUrl = "https://daemon.example";
+const localUrl = "http://127.0.0.1:8765";
+const otherBot = { id: "other", name: "Other Bot", duties: null, allowAutonomousTaskCreation: false } satisfies AgentBot;
+const notifiedBot = { ...otherBot, id: "notified", name: "Notification Bot" } satisfies AgentBot;
+
+async function run({ scenario, storage = [] }: { scenario: string; storage?: [string, string][] }) {
+  const browser = new Window({ url: "http://127.0.0.1:7322" });
+  const root = browser.document.createElement("div");
+  root.id = "root";
+  browser.document.body.append(root);
+  for (const [key, value] of storage) browser.localStorage.setItem(key, value);
+  Object.assign(globalThis, {
+    window: browser, document: browser.document, localStorage: browser.localStorage,
+    HTMLElement: browser.HTMLElement, Element: browser.Element, Node: browser.Node, NodeFilter: browser.NodeFilter,
+    requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
+    cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
+    ResizeObserver: browser.ResizeObserver, MutationObserver: browser.MutationObserver,
+    getComputedStyle: browser.getComputedStyle.bind(browser),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  const paired = scenario !== "save";
+  const local = scenario === "local-custom";
+  let current: BootstrapState = {
+    paired, baseUrl: paired ? (local ? localUrl : remoteUrl) : null, connectionGeneration: "0", revokedOrigin: null,
+    localDaemon: { baseUrl: localUrl, mode: "manual", managed: false, paired: local },
+    preferredLanguages: ["en"], macos: false, protocol: { version: 6, header: "x-metheus-protocol-version" }, problem: null,
+  };
+  let settings = scenario === "auto-skip" ? { ...savedSettings, active: { ...savedSettings.active!, source: "environment" as const } }
+    : scenario === "provider-removal" ? savedSettings : { ...emptySettings, writable: scenario !== "read-only" };
+  const initialSettings = Promise.withResolvers<void>();
+  let settingsReads = 0;
+  let settingsFailed = scenario === "retry" || scenario === "error-disconnect";
+  const saved: unknown[] = [];
+  const discoveries: unknown[] = [];
+  const bots = scenario === "skip" ? [otherBot, notifiedBot] : scenario === "provider-removal" ? [otherBot] : [];
+  mockWindows("main");
+  mockIPC(async (command, payload) => {
+    const args = payload as Record<string, unknown>;
+    switch (command) {
+      case "bootstrap": return current;
+      case "pending_pairing_request":
+      case "set_desktop_tools_enabled":
+      case "register_daemon_request":
+      case "acknowledge_daemon_stream":
+      case "cancel_daemon_request": return null;
+      case "pair_remote_connection":
+        current = { ...current, paired: true, baseUrl: String(args.baseUrl), connectionGeneration: "1" };
+        return current;
+      case "clear_connection":
+        assert.deepEqual(args.scope, { expectedOrigin: current.baseUrl, connectionGeneration: current.connectionGeneration });
+        current = { ...current, paired: false, baseUrl: null, connectionGeneration: "1" };
+        return current;
+      case "ensure_local_daemon": return { attached: true, managed: false, protocolVersion: null };
+      case "probe_daemon_protocol": return current.connectionGeneration;
+      case "daemon_json_request": {
+        const { path, method, body } = args.request as JsonRequest;
+        const { connectionGeneration } = args.scope as ConnectionScope;
+        const reply = (body: unknown): JsonResponse => ({ connectionGeneration, status: 200, outcome: { kind: "json", body: body as JsonResponseBody } });
+        if (path === "/settings" && method === "PUT") {
+          saved.push(JSON.parse(body!));
+          settings = savedSettings;
+          return reply(settings);
+        }
+        if (path === "/settings") {
+          settingsReads++;
+          if (scenario === "loading-disconnect" || (settingsFailed && settingsReads === 1)) await initialSettings.promise;
+          if (settingsFailed) return { connectionGeneration, status: 503, outcome: { kind: "problem", problem: {
+            code: "shell_daemon_unreachable", message: "Offline fixture",
+          } } } satisfies JsonResponse;
+          return reply(settings);
+        }
+        if (path === "/settings/providers/models") {
+          discoveries.push(JSON.parse(body!));
+          return reply({ models: ["discovered-model"] });
+        }
+        if (path === "/settings/providers" && method === "POST") {
+          const configured = JSON.parse(body!) as Pick<ProviderConfiguration, "name" | "model" | "baseUrl" | "authentication">;
+          saved.push(configured);
+          settings = { ...emptySettings, active: { provider: "custom", source: "saved", model: configured.model, name: configured.name } };
+          return reply({ currentId: "custom-1", configurations: [{ ...configured, id: "custom-1", revision: 1, hasApiKey: false }] });
+        }
+        if (path === "/bots" && method === "POST") {
+          assert.ok(settings.active);
+          const created = { ...otherBot, id: "created", name: JSON.parse(body!).name };
+          bots.push(created);
+          return reply(created);
+        }
+        if (path === "/bots") return reply(bots);
+        if (path === "/credential-recoveries" || path === "/credential-requests" || path.endsWith("/credential-requests")) return reply([]);
+        const bot = bots.find(({ id }) => path === `/bots/${id}`);
+        if (bot) return reply({ bot, cursor: "0", hasEarlier: false, items: [], unsettled: [], work: [], provisional: [] } satisfies ConversationSnapshot);
+        throw new Error(`Unexpected daemon request ${method} ${path}`);
+      }
+      case "stream_daemon_events": {
+        const { connectionGeneration } = args.handle as CancellationHandle;
+        assert.equal(connectionGeneration, current.connectionGeneration);
+        (args.frames as Channel<StreamFrame>).onmessage({ connectionGeneration, sequence: 0, payload: { kind: "connected" } });
+        return new Promise<JsonResponse>(() => {});
+      }
+      default: throw new Error(`Unexpected native command ${command}`);
+    }
+  }, { shouldMockEvents: true });
+
+  const { startApp } = await import("../../src/app.tsx");
+  await act(async () => startApp());
+
+  async function until<T>(find: () => T | null | undefined, description: string): Promise<T> {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const result = find();
+      if (result) return result;
+      await act(async () => Bun.sleep(10));
+    }
+    throw new Error(`Missing ${description}. Visible text: ${browser.document.body.textContent}`);
+  }
+  const element = (selector: string) => until(() => browser.document.querySelector(selector), selector);
+  async function click(label: string, container = browser.document.body) {
+    const button = await until(() => [...container.querySelectorAll<HTMLButtonElement>("button")]
+      .find(button => (button.getAttribute("aria-label") ?? button.textContent?.trim()) === label), label);
+    await act(async () => button.click());
+  }
+  async function fill(selector: string, value: string) {
+    const input = await element(selector) as HTMLInputElement | HTMLTextAreaElement;
+    const prototype = input instanceof browser.HTMLInputElement ? browser.HTMLInputElement.prototype : browser.HTMLTextAreaElement.prototype;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new browser.Event("input", { bubbles: true }));
+    });
+  }
+
+  const { document } = browser;
+  const newBot = 'button[aria-label="New Bot"]';
+  const providerTitle = "Set up a Provider Configuration";
+  const step = () => root.querySelector("#onboarding-title")?.textContent;
+  const text = () => root.textContent ?? "";
+  const assertInline = () => assert.equal(document.querySelector('[role="dialog"], [role="alertdialog"]'), null);
+  const confirmDisconnect = async () => {
+    await click("Disconnect");
+    await click("Disconnect", await element('[role="alertdialog"]') as typeof document.body);
+    await until(() => step() === "Connect to an Agent Daemon", "Step 1 after disconnect");
+  };
+
+  switch (scenario) {
+    case "save": {
+      await click("Remote");
+      await fill("#daemon-address", remoteUrl);
+      await fill("#pairing-code", "fixture-code");
+      await click("Pair Agent Daemon");
+      await element("#builtin-model");
+      assert.equal(step(), providerTitle);
+      assertInline();
+      await fill("#builtin-model", "fixture-model");
+      await fill("#builtin-key", "fixture-key");
+      await click("Save daemon Settings");
+      const create = await element(`${newBot}:not([disabled])`);
+      await act(async () => (create as HTMLButtonElement).click());
+      await fill("#bot-name", "First Bot");
+      await click("Create Bot");
+      await until(() => root.querySelector('nav [aria-current="page"]')?.textContent === "First Bot", "newly created Bot");
+      assert.equal(step(), undefined);
+      assert.deepEqual(saved, [{ provider: "openai", model: "fixture-model", apiKey: "fixture-key" }]);
+      break;
+    }
+    case "retry":
+    case "error-disconnect":
+    case "loading-disconnect": {
+      await until(() => text().includes("Loading daemon Settings…"), "settings loading state");
+      assert.equal(step(), providerTitle);
+      assert.match(text(), /Step 2 of 2/);
+      assert.equal(root.querySelector("form, nav"), null);
+      if (scenario === "loading-disconnect") {
+        await confirmDisconnect();
+        break;
+      }
+      await act(async () => initialSettings.resolve());
+      await until(() => text().includes("Could not reach the Agent Daemon."), "settings error state");
+      assert.equal(step(), providerTitle);
+      assert.equal(root.querySelector("form, nav"), null);
+      if (scenario === "error-disconnect") await confirmDisconnect();
+      else {
+        settingsFailed = false;
+        await click("Try again");
+        await element("#builtin-model");
+      }
+      break;
+    }
+    case "local-custom":
+    case "remote-custom": {
+      await element('[role="tab"][aria-selected="true"]');
+      assert.equal(root.querySelector('[role="tab"][aria-selected="true"]')?.textContent, "OpenAI");
+      assertInline();
+      await click("Anthropic");
+      await element("#builtin-model");
+      assert.equal(root.querySelector('[role="tab"][aria-selected="true"]')?.textContent, "Anthropic");
+      assertInline();
+      await click("Custom provider");
+      assert.equal(root.querySelector("#builtin-model"), null);
+      assertInline();
+      const baseUrl = "http://127.0.0.1:4321/v1";
+      const help = (await element("#custom-base-url-help")).textContent;
+      assert.ok(help?.includes(local ? "refer to this computer" : "refer to the computer running the remote Agent Daemon"));
+      await fill("#custom-name", "Custom fixture");
+      await fill("#custom-base-url", baseUrl);
+      const modelInput = await element("#custom-model:not([disabled])");
+      assert.deepEqual(discoveries, [{ baseUrl, authentication: "none" }]);
+      const toggle = modelInput.closest('[data-slot="input-group"]')?.querySelector("button");
+      assert.ok(toggle);
+      await act(async () => toggle.click());
+      const model = await element('[role="option"]');
+      assert.equal(model.textContent, "discovered-model");
+      assertInline();
+      await act(async () => (model as HTMLButtonElement).click());
+      await click("Save Provider Configuration");
+      await element(`${newBot}:not([disabled])`);
+      assert.equal(step(), undefined);
+      assert.deepEqual(saved, [{ baseUrl, authentication: "none", name: "Custom fixture", model: "discovered-model" }]);
+      break;
+    }
+    case "read-only": {
+      const operatorNotice = "Ask the Agent Daemon operator to set up a Provider Configuration.";
+      await until(() => text().includes(operatorNotice), "read-only operator notice");
+      assert.equal(root.querySelector('[role="tablist"], form'), null);
+      const reads = settingsReads;
+      await click("Re-check");
+      await until(() => settingsReads > reads, "fresh settings request");
+      assert.equal(step(), providerTitle);
+      await click("Continue");
+      await element(`${newBot}[disabled]`);
+      await until(() => text().includes(operatorNotice), "read-only workspace guard");
+      assert.equal(step(), undefined);
+      break;
+    }
+    case "skip": {
+      await element("#builtin-model");
+      await act(async () => emit("device-notification-opened", { bot: notifiedBot.id, requestId: "request", toolId: null }));
+      assert.equal(root.querySelector("nav"), null);
+      await click("Skip for now");
+      await element(`${newBot}[disabled]`);
+      const selected = await element('nav [aria-current="page"]');
+      assert.equal(selected.textContent, notifiedBot.name);
+      assert.equal(step(), undefined);
+      await act(async () => {
+        current = { ...current, connectionGeneration: "1" };
+        await emit("connection-changed", current);
+      });
+      await element("#builtin-model");
+      return Array.from({ length: browser.localStorage.length }, (_, index) => {
+        const key = browser.localStorage.key(index)!;
+        return [key, browser.localStorage.getItem(key)!] as [string, string];
+      });
+    }
+    case "relaunch":
+      await element("#builtin-model");
+      assert.equal(step(), providerTitle);
+      break;
+    case "auto-skip":
+      await element(`${newBot}:not([disabled])`);
+      assert.equal(step(), undefined);
+      assert.equal(settingsReads, 1);
+      break;
+    case "provider-removal": {
+      const message = 'textarea[aria-label="Message"]';
+      await element(`${message}:not([disabled])`);
+      await fill(message, "Unsent plan");
+      const draft = await element(message) as HTMLTextAreaElement;
+      settings = emptySettings;
+      const now = Date.now();
+      Date.now = () => now + 6000; // Age the cached data before the WebView regains focus.
+      await act(async () => browser.dispatchEvent(new browser.Event("visibilitychange")));
+      await element(`${message}[disabled]`);
+      assert.equal(step(), undefined);
+      assert.equal(root.querySelector(message), draft);
+      assert.equal(draft.value, "Unsent plan");
+      assert.match(text(), /Set up a Provider Configuration before sending messages/);
+      break;
+    }
+    default: throw new Error(`Unknown onboarding scenario ${scenario}`);
+  }
+}
+
+type JsonResponseBody = Extract<JsonResponse["outcome"], { kind: "json" }>["body"];
+
+self.onmessage = async ({ data }) => {
+  try {
+    postMessage({ storage: await run(data) });
+  } catch (error) {
+    const errors = error instanceof AggregateError ? error.errors : [error];
+    postMessage({ error: errors.map(cause => cause instanceof Error ? cause.stack : String(cause)).join("\n") });
+  }
+};

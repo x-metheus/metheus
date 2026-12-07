@@ -14,7 +14,8 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { agentDaemon, followConversationSync, type AgentBot, type AgentSettings, type BotUpdate, type CredentialRecovery, type DeviceNotification } from "../lib/agentDaemon.ts";
 import {
-  consumeNotificationTarget, openSettings, restoreSelectedBot, selectBot, setBotAction, setTasksOpen, useAppUi, useNotificationTarget, type BotAction,
+  consumeNotificationTarget, openSettings, restoreSelectedBot, selectBot, setBotAction, setTasksOpen, useAppUi, useNotificationTarget,
+  useProviderStepSkipped, type BotAction,
 } from "../lib/appUiStore.ts";
 import { conversationFeed, receiveCredentialRequest, type ConversationFeed } from "../lib/conversationSession.ts";
 import { syncConversations } from "../lib/conversationSync.ts";
@@ -36,10 +37,20 @@ import { useAgentSettings } from "../lib/useAgentSettings.ts";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
+import { ProviderOnboarding } from "./ProviderOnboarding.tsx";
 import { ProviderSetupAction, ProviderSetupAlert } from "./ProviderSetupAction.tsx";
 import { ProtocolUpgrade } from "./ProtocolUpgrade.tsx";
 import { ScheduledTasks, scheduledTasksKey } from "./ScheduledTasks.tsx";
 import { SettingsDialog, useSettingsDialog } from "./settings/Settings.tsx";
+
+function resolveDesktopPhase(paired: boolean, connectionReady: boolean, settings: AgentSettings | undefined,
+  settingsFailed: boolean, providerStepSkipped: boolean, enteredWorkspace: boolean) {
+  if (!paired) return "pairing";
+  if (!connectionReady) return "checking";
+  if (enteredWorkspace || providerStepSkipped || settings?.active != null) return "workspace";
+  if (settings) return "provider-setup";
+  return settingsFailed ? "settings-error" : "settings-loading";
+}
 
 export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "0", cacheAvailable = true,
   pairingError, pairingPending = false, menuProblem, notificationOpenProblem }: {
@@ -70,7 +81,16 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
     enabled: paired && !daemon.paired && !mismatch,
     retry: (attempt, error) => attempt === 0 && !(error instanceof ProtocolMismatch),
   });
-  const workspaceAvailable = paired && !mismatch && (daemon.paired ? local.attached : compatibility.data === true);
+  const connectionReady = paired && !mismatch && (daemon.paired ? local.attached : compatibility.data === true);
+  const settings = useAgentSettings(baseUrl, connectionGeneration, connectionReady);
+  const providerStepSkipped = useProviderStepSkipped(connectionGeneration);
+  const [enteredGeneration, setEnteredGeneration] = useState<ConnectionGeneration>();
+  const phase = resolveDesktopPhase(paired, connectionReady, settings.data, settings.isError,
+    providerStepSkipped, enteredGeneration === connectionGeneration);
+  useLayoutEffect(() => {
+    if (phase === "workspace") setEnteredGeneration(connectionGeneration);
+  }, [phase, connectionGeneration]);
+
   useEffect(() => {
     if (!paired || !cacheAvailable) return;
     const cleanup = () => { if (isCurrentConnection(scope)) void desktopTimelineCache.cleanup(baseUrl); };
@@ -81,12 +101,12 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
 
   useEffect(() => {
     let current = true;
-    void resultOf(commands.setDesktopToolsEnabled(workspaceAvailable, connectionGeneration)).then(
+    void resultOf(commands.setDesktopToolsEnabled(connectionReady, connectionGeneration)).then(
       () => { if (current) setToolsProblem(undefined); },
       error => { if (current) setToolsProblem(shellNotice(error)); },
     );
     return () => { current = false; };
-  }, [connectionGeneration, workspaceAvailable]);
+  }, [connectionGeneration, connectionReady]);
 
   useEffect(() => {
     if (!mismatch || !localMismatch || mismatch.daemonVersion >= mismatch.appVersion) {
@@ -124,7 +144,7 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
       }
     }} />;
 
-  if (paired && !workspaceAvailable) {
+  if (phase === "checking") {
     return <main className="grid min-h-dvh place-items-center p-4">
       {(daemon.paired ? !checking : compatibility.isError && !compatibility.isFetching)
         ? <div className="flex flex-col items-center gap-3">
@@ -139,9 +159,16 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
     </main>;
   }
 
-  return workspaceAvailable
-    ? <AgentWorkspace scope={scope} cacheAvailable={cacheAvailable} local={local} feeds={feeds} pairingError={pairingError} shellProblems={shellProblems} />
-    : <AddService local={local} baseUrl={baseUrl} connectionGeneration={connectionGeneration} pairingError={pairingError} pairingPending={pairingPending} shellProblems={shellProblems} />;
+  if (phase === "pairing") return <AddService local={local} baseUrl={baseUrl} connectionGeneration={connectionGeneration}
+    pairingError={pairingError} pairingPending={pairingPending} shellProblems={shellProblems} />;
+  if (phase === "workspace") return <AgentWorkspace scope={scope} cacheAvailable={cacheAvailable} local={local} feeds={feeds}
+    unconfiguredSettings={settings.isSuccess && settings.data.active === null ? settings.data : undefined}
+    pairingError={pairingError} shellProblems={shellProblems} />;
+
+  return <ProviderOnboarding phase={phase} scope={scope} local={daemon.paired} settings={settings} disconnect={<DisconnectService scope={scope} />}>
+    {pairingError && <ProblemDisplay problem={pairingError} />}
+    {shellProblems}
+  </ProviderOnboarding>;
 }
 
 function DisconnectService({ scope }: { scope: ConnectionScope }) {
@@ -182,19 +209,18 @@ function DisconnectService({ scope }: { scope: ConnectionScope }) {
   </>;
 }
 
-function AgentWorkspace({ scope, cacheAvailable, local, feeds, pairingError, shellProblems }: {
+function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSettings, pairingError, shellProblems }: {
   scope: ConnectionScope;
   cacheAvailable: boolean;
   local: LocalDaemonController;
   feeds: Map<string, ConversationFeed>;
+  unconfiguredSettings: AgentSettings | undefined;
   pairingError?: DisplayProblem | undefined;
   shellProblems: ReactNode;
 }) {
   const { locale } = useDisplayLanguage();
   const queryClient = useQueryClient();
   const { expectedOrigin: baseUrl } = scope;
-  const settingsQuery = useAgentSettings(baseUrl, scope.connectionGeneration);
-  const unconfiguredSettings = settingsQuery.isSuccess && settingsQuery.data.active === null ? settingsQuery.data : undefined;
   const bots = useQuery({
     queryKey: ["agent-bots", baseUrl],
     queryFn: async ({ signal }) => {

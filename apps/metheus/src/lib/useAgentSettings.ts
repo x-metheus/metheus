@@ -13,6 +13,6 @@ export function agentSettingsOptions(baseUrl: string, connectionGeneration: Conn
   });
 }
 
-export function useAgentSettings(baseUrl: string, connectionGeneration: ConnectionGeneration) {
-  return useQuery(agentSettingsOptions(baseUrl, connectionGeneration));
+export function useAgentSettings(baseUrl: string, connectionGeneration: ConnectionGeneration, enabled = true) {
+  return useQuery({ ...agentSettingsOptions(baseUrl, connectionGeneration), enabled });
 }
