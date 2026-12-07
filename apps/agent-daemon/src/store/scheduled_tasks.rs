@@ -1172,7 +1172,7 @@ fn publish(
             reply
         }
         Report::Failed(failure) => {
-            tools::settle_action_failure(tx, bot, None, *failure)?;
+            tools::settle_action_failure(tx, bot, *failure)?;
             return Ok(None);
         }
         Report::InvalidFindings(scope) => {
@@ -1183,14 +1183,12 @@ fn publish(
                 Some(scope),
             )
             .with_problem(Problem::ScheduledActionInvalidFindings);
-            tools::settle_action_failure(tx, bot, None, failure)?;
+            tools::settle_action_failure(tx, bot, failure)?;
             return Ok(None);
         }
     };
-    Ok(
-        settle_reply(tx, bot, &reply, ReplyOrigin::ScheduledTask, None)?
-            .map(|(_, message)| Published::for_background_reply(message, &task.name, reply)),
-    )
+    Ok(settle_reply(tx, bot, &reply, ReplyOrigin::ScheduledTask)?
+        .map(|(_, message)| Published::for_background_reply(message, &task.name, reply)))
 }
 
 fn release_plan(

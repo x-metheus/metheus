@@ -209,8 +209,10 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use rig_basics::subagents::SpawnSubagent;
+
     use super::*;
-    use crate::store::{ReplyOrigin, settle_reply};
+    use crate::store::{ReplyOrigin, SubagentFailure, settle_reply, tools};
 
     #[tokio::test]
     async fn only_detached_delegated_replies_notify_as_background_results() {
@@ -284,26 +286,19 @@ mod tests {
                     bot,
                     &"Chat reply".into(),
                     ReplyOrigin::Chat(Uuid::new_v4()),
-                    None,
                 )?;
                 super::super::tools::interrupt_scheduled_run(&tx, bot, None, "Recovered Run")?;
                 // A quiet Run can update its schedule without publishing a message.
                 events::append(&tx, bot, "scheduled_tasks", "null".into())?;
                 events::append(&tx, bot, "tool", r#"{"status":"failed"}"#.into())?;
-                settle_reply(
-                    &tx,
-                    bot,
-                    &"New finding".into(),
-                    ReplyOrigin::ScheduledTask,
+                settle_reply(&tx, bot, &"New finding".into(), ReplyOrigin::ScheduledTask)?;
+                let failure = SubagentFailure::new(
+                    SpawnSubagent::task("Watch releases", "Check for a new release."),
+                    "The model did not answer.".to_owned(),
+                    false,
                     None,
-                )?;
-                settle_reply(
-                    &tx,
-                    bot,
-                    &"Run needs attention".into(),
-                    ReplyOrigin::BackgroundFailure,
-                    None,
-                )?;
+                );
+                tools::settle_action_failure(&tx, bot, failure)?;
                 tx.commit()?;
                 Ok(())
             })

@@ -588,14 +588,13 @@ mod tests {
                         ..ReplyParts::default()
                     },
                 };
-                settle_reply(&tx, bot, &question, ReplyOrigin::Chat(Uuid::new_v4()), None)?;
+                settle_reply(&tx, bot, &question, ReplyOrigin::Chat(Uuid::new_v4()))?;
                 for _ in 0..super::PAGE_SIZE {
                     settle_reply(
                         &tx,
                         bot,
                         &"Background report".into(),
                         ReplyOrigin::ScheduledTask,
-                        None,
                     )?;
                 }
                 tx.commit()?;

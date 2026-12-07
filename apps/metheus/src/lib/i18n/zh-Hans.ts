@@ -200,6 +200,7 @@ export const zhHans = {
   "conversation.activity.openCredentialVault": "打开凭据库设置",
   "conversation.activity.retryPrompt": "重试 {label}？",
   "conversation.activity.retryCredentialHint": "这会使用原运行的权限重新尝试，并查找当前的已存凭据。",
+  "conversation.activity.retryScheduledActionHint": "这会使用失败时的指令，重新尝试定时任务的操作。",
   "conversation.activity.retrySubagentHint": "这会启动一个新的子 Agent，使用上次尝试失败时的指令。",
   "conversation.activity.retryToolHint": "这会使用原始输入重新尝试。",
   "conversation.activity.retryUnknownOutcome": "上次尝试可能已在对话之外造成变更。重试可能会重复这些变更。",

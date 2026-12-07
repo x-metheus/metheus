@@ -654,7 +654,7 @@ pub(super) fn model_unconfigured(
         false,
         Some(scope),
     )
-    .with_problem(Problem::ProviderUnconfigured);
+    .with_problem(Problem::ScheduledActionProviderSetupRequired);
     if world
         .resource::<Writer>()
         .finish(run, ScheduledReport::Failed(Box::new(failure)))
@@ -698,12 +698,10 @@ fn on_spawn_settled(
     let Ok((scheduled, spawn, scope, outcome)) = spawns.get(settled.entity) else {
         return;
     };
-    let reason = outcome
-        .0
-        .as_ref()
-        .err()
-        .map_or("Rig did not start a Subagent.", |err| &err.message);
-    let failure = SubagentFailure::new(spawn.clone(), reason.to_owned(), false, Some(*scope));
+    if let Err(error) = &outcome.0 {
+        tracing::debug!(run = %scheduled.0.id, kind = ?error.kind, "Scheduled Action spawn refused");
+    }
+    let failure = super::subagent_retry::action_spawn_failure(spawn, Some(*scope));
     if writer
         .finish(scheduled.0.id, ScheduledReport::Failed(Box::new(failure)))
         .is_err()

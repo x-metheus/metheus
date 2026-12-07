@@ -67,10 +67,6 @@ impl TurnFailure {
         }
     }
 
-    pub(crate) fn code(self) -> Problem {
-        self.diagnostic().0
-    }
-
     fn problem(self) -> ProblemBody {
         let (code, message) = self.diagnostic();
         ProblemBody::new(code, Cow::Borrowed(message))

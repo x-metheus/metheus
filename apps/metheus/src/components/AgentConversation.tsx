@@ -379,11 +379,13 @@ export function ToolActivity({ tool, disabled, retry }: {
   const [sending, setSending] = useState(false);
   const cancel = useRef<HTMLButtonElement>(null);
   const status = mapToolStatusToTrace(tool.status);
-  const activityIcon = tool.subagent || tool.kind === "scheduled_task" ? BotIcon : WrenchIcon;
+  const kind = tool.kind === "precheck" || tool.kind === "scheduled_task" ? tool.kind
+    : tool.subagent ? "subagent" : "tool";
+  const activityIcon = kind === "subagent" || kind === "scheduled_task" ? BotIcon : WrenchIcon;
   const Icon = tool.status === "completed" ? CheckIcon : status === "error" ? CircleAlertIcon : activityIcon;
-  const name = tool.kind === "precheck" ? translate(locale, "conversation.activity.precheck", { name: tool.name })
-    : tool.kind === "scheduled_task" ? translate(locale, "conversation.activity.scheduledTask", { name: tool.name })
-    : tool.subagent ? translate(locale, "conversation.activity.subagent", { name: tool.name }) : tool.name.replace(/^desktop_/, "");
+  const name = kind === "precheck" ? translate(locale, "conversation.activity.precheck", { name: tool.name })
+    : kind === "scheduled_task" ? translate(locale, "conversation.activity.scheduledTask", { name: tool.name })
+    : kind === "subagent" ? translate(locale, "conversation.activity.subagent", { name: tool.name }) : tool.name.replace(/^desktop_/, "");
   const label = `${name} (${tool.id.slice(0, 8)})`;
   const retryUsesVault = tool.credentialRecovery && (!tool.problem || tool.problem.code === "tool_vault_credential_missing"
     || tool.problem.code === "tool_vault_approval_required");
@@ -404,7 +406,8 @@ export function ToolActivity({ tool, disabled, retry }: {
             <AlertDialogTitle>{translate(locale, "conversation.activity.retryPrompt", { label })}</AlertDialogTitle>
             <AlertDialogDescription>
               {translate(locale, retryUsesVault ? "conversation.activity.retryCredentialHint"
-                : tool.subagent ? "conversation.activity.retrySubagentHint" : "conversation.activity.retryToolHint")}
+                : kind === "scheduled_task" ? "conversation.activity.retryScheduledActionHint"
+                : kind === "subagent" ? "conversation.activity.retrySubagentHint" : "conversation.activity.retryToolHint")}
               {tool.retry.outcomeUnknown && <> {translate(locale, "conversation.activity.retryUnknownOutcome")}</>}
               {tool.retry.desktop && <> {translate(locale, "conversation.activity.retryDesktopHint", {
                 device: tool.device ?? translate(locale, "conversation.activity.originalDesktop"),

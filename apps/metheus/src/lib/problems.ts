@@ -135,6 +135,10 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   webhook_pending_full: "retry",
   webhook_ingress_busy: "retry",
   webhook_body_timeout: "retry",
+
+  // Scheduled Action failures (#167 follow-up)
+  scheduled_action_failed: "retry",
+  scheduled_action_provider_setup_required: "openProviders",
 };
 
 export function problemField(problem: DisplayProblem | undefined, field: string, inputId: string, helpId?: string) {

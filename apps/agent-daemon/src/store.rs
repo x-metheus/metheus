@@ -31,7 +31,6 @@ pub(crate) use tools::{
 };
 
 use std::collections::HashMap;
-use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
@@ -625,7 +624,7 @@ impl Store {
                 } else {
                     ReplyOrigin::Chat(turn_id)
                 };
-                let (event, id) = settle_reply(&transaction, bot, &reply, origin, None)?
+                let (event, id) = settle_reply(&transaction, bot, &reply, origin)?
                     .context("chat reply has no text or staged parts")?;
                 if let Some(duties) = duties {
                     autonomous_tasks::save_duties(&transaction, bot, duties)?;
@@ -789,8 +788,6 @@ enum ReplyOrigin {
     DelegatedReport(Uuid),
     ScheduledTask,
     SubagentRetry,
-    BackgroundFailure,
-    CredentialFailure(Uuid),
 }
 
 fn settle_reply(
@@ -798,19 +795,11 @@ fn settle_reply(
     bot: Uuid,
     reply: &Reply,
     origin: ReplyOrigin,
-    heading: Option<fmt::Arguments<'_>>,
 ) -> Result<Option<(ConversationEvent, i64)>> {
-    let headed;
-    let text = if let Some(heading) = heading {
-        headed = format!("{heading}\n\n{}", reply.text);
-        &headed
-    } else {
-        &reply.text
-    };
-    if text.trim().is_empty() && reply.parts.is_empty() {
+    if reply.is_empty() {
         return Ok(None);
     }
-    let id = insert_message(tx, bot, Role::Assistant, text)?;
+    let id = insert_message(tx, bot, Role::Assistant, &reply.text)?;
     let position = timeline::insert_message(tx, bot, id, !reply.parts.has_interactive_card())?;
     for (position, attachment) in reply.parts.attachments.iter().enumerate() {
         attachments::insert(tx, attachment)?;
@@ -857,12 +846,6 @@ fn settle_reply(
         | ReplyOrigin::SubagentRetry
         | ReplyOrigin::DelegatedReport(_) => {
             notifications::append_background_result(tx, bot, reply.parts.background_summary())?;
-        }
-        ReplyOrigin::BackgroundFailure => {
-            notifications::append(tx, bot, notifications::Kind::ActionableFailure)?;
-        }
-        ReplyOrigin::CredentialFailure(tool) => {
-            notifications::append_credential_failure(tx, bot, tool)?;
         }
     }
     Ok(Some((event, id)))

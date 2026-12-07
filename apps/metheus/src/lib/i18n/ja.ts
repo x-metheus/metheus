@@ -200,6 +200,7 @@ export const ja = {
   "conversation.activity.openCredentialVault": "認証情報保管庫の設定を開く",
   "conversation.activity.retryPrompt": "{label} を再試行しますか？",
   "conversation.activity.retryCredentialHint": "元の実行時の権限で再試行し、現在の保存済み認証情報を参照します。",
+  "conversation.activity.retryScheduledActionHint": "失敗した時点の指示で、スケジュールタスクの処理をやり直します。",
   "conversation.activity.retrySubagentHint": "前回の試行が失敗した時点の指示で、新しいサブエージェントを起動します。",
   "conversation.activity.retryToolHint": "元の入力で再試行します。",
   "conversation.activity.retryUnknownOutcome": "前回の試行で会話の外部に変更が加えられている可能性があります。再試行すると同じ変更が繰り返される場合があります。",

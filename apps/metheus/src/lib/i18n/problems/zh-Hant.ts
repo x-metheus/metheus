@@ -269,6 +269,10 @@ export const zhHantProblems = problemMessages({
   webhook_ingress_busy: "Agent Daemon 正忙著接收 Webhook。請稍候再試。",
   webhook_body_timeout: "接收 Webhook 請求本文逾時。請重新傳送。",
   webhook_body_invalid: "請為這個 Webhook 傳送有效的 JSON 本文。",
+
+  // Scheduled Action failures (#167 follow-up)
+  scheduled_action_failed: "排程任務未能完成。請在對話活動中選擇「重試」。",
+  scheduled_action_provider_setup_required: "請檢查模型供應商設定和憑證，再到對話活動中選擇「重試」。",
 });
 
 export const zhHantProblemControls = {
