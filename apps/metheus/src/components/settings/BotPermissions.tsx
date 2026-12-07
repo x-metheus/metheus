@@ -8,6 +8,8 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { agentDaemon, type BotPermissionSettings } from "../../lib/agentDaemon.ts";
+import { translate } from "../../lib/i18n/catalogs.ts";
+import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
 
 type Draft = {
   mode: BotPermissionSettings["mode"];
@@ -16,6 +18,7 @@ type Draft = {
 };
 
 export function BotPermissions({ baseUrl }: { baseUrl: string }) {
+  const { locale } = useDisplayLanguage();
   const client = useQueryClient();
   const key = ["bot-permissions", baseUrl];
   const permissions = useQuery({
@@ -44,10 +47,10 @@ export function BotPermissions({ baseUrl }: { baseUrl: string }) {
 
   return <div className="flex flex-col gap-4">
     {permissions.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-      <Spinner /> Loading Bot permissions…
+      <Spinner /> {translate(locale, "settings.bot.loading")}
     </p>}
     {error && <Alert variant="destructive" role="alert"><CircleAlertIcon /><AlertDescription>{error.message}</AlertDescription></Alert>}
-    {current && <form aria-label="Bot permissions" className="flex flex-col items-start gap-4" onSubmit={event => {
+    {current && <form aria-label={translate(locale, "settings.bot.title")} className="flex flex-col items-start gap-4" onSubmit={event => {
       event.preventDefault();
       if (!draft || save.isPending) return;
       save.mutate({
@@ -58,36 +61,35 @@ export function BotPermissions({ baseUrl }: { baseUrl: string }) {
     }}>
       <FieldGroup>
         <Field data-disabled={save.isPending}>
-          <FieldLabel id="bot-approval-mode" tabIndex={-1}>Daemon-host tools</FieldLabel>
+          <FieldLabel id="bot-approval-mode" tabIndex={-1}>{translate(locale, "settings.bot.hostTools")}</FieldLabel>
           <ToggleGroup aria-labelledby="bot-approval-mode" size="sm" variant="outline" spacing={0}
             value={[current.mode]} disabled={save.isPending} onValueChange={([mode]) => {
               if (mode === "automatic_review" || mode === "run_all") change({ ...current, mode });
             }}>
-            <ToggleGroupItem value="automatic_review">Automatic review</ToggleGroupItem>
-            <ToggleGroupItem value="run_all">Run all</ToggleGroupItem>
+            <ToggleGroupItem value="automatic_review">{translate(locale, "settings.bot.automaticReview")}</ToggleGroupItem>
+            <ToggleGroupItem value="run_all">{translate(locale, "settings.bot.runAll")}</ToggleGroupItem>
           </ToggleGroup>
-          <FieldDescription>{current.mode === "automatic_review"
-            ? "Review the rules before running a tool. Ask in Chat when a decision is needed."
-            : "Run authenticated Daemon-host calls without asking. Shell commands use the Daemon account’s OS permissions."}</FieldDescription>
+          <FieldDescription>{translate(locale, current.mode === "automatic_review"
+            ? "settings.bot.automaticReviewHelp" : "settings.bot.runAllHelp")}</FieldDescription>
         </Field>
         <Field data-disabled={save.isPending}>
-          <FieldLabel htmlFor="rules-always-ask">Always ask</FieldLabel>
+          <FieldLabel htmlFor="rules-always-ask">{translate(locale, "settings.bot.alwaysAsk")}</FieldLabel>
           <Textarea id="rules-always-ask" aria-describedby="rules-always-ask-help" value={current.alwaysAsk}
             onChange={event => change({ ...current, alwaysAsk: event.target.value })} disabled={save.isPending} rows={3} />
-          <FieldDescription id="rules-always-ask-help">Enter one natural-language rule per line.</FieldDescription>
+          <FieldDescription id="rules-always-ask-help">{translate(locale, "settings.bot.ruleHelp")}</FieldDescription>
         </Field>
         <Field data-disabled={save.isPending}>
-          <FieldLabel htmlFor="rules-allow">Allow without asking</FieldLabel>
+          <FieldLabel htmlFor="rules-allow">{translate(locale, "settings.bot.allowWithoutAsking")}</FieldLabel>
           <Textarea id="rules-allow" aria-describedby="rules-allow-help" value={current.allowWithoutAsking}
             onChange={event => change({ ...current, allowWithoutAsking: event.target.value })} disabled={save.isPending} rows={3} />
-          <FieldDescription id="rules-allow-help">Enter one natural-language rule per line.</FieldDescription>
+          <FieldDescription id="rules-allow-help">{translate(locale, "settings.bot.ruleHelp")}</FieldDescription>
         </Field>
       </FieldGroup>
       <div className="flex items-center gap-3">
         <Button type="submit" size="sm" disabled={!draft || save.isPending}>
-          {save.isPending && <Spinner data-icon="inline-start" />} Save permissions
+          {save.isPending && <Spinner data-icon="inline-start" />} {translate(locale, "settings.bot.save")}
         </Button>
-        {save.isSuccess && <span role="status" className="text-sm text-muted-foreground">Permissions saved.</span>}
+        {save.isSuccess && <span role="status" className="text-sm text-muted-foreground">{translate(locale, "settings.bot.saved")}</span>}
       </div>
     </form>}
   </div>;
