@@ -212,7 +212,6 @@ export const zhHant = {
 
   "mcpStore.addCustomMcp": "新增自訂 MCP",
   "mcpStore.loadingApps": "正在載入應用程式…",
-  "mcpStore.tryAgain": "再試一次",
   "mcpStore.searchApps": "搜尋應用程式",
   "mcpStore.category": "類別",
   "mcpStore.allCategories": "所有類別",
@@ -265,7 +264,6 @@ export const zhHant = {
   "mcpStore.noAuthentication": "無",
   "mcpStore.bearerTokenSaved": "已儲存 Bearer 權杖",
   "mcpStore.bearerTokenMissing": "缺少 Bearer 權杖",
-  "mcpStore.editConnectionTokenHelp": "編輯這個連線，為此端點與帳號提供 Bearer 權杖。",
   "mcpStore.permissions": "權限",
   "mcpStore.permission.automatic_review": "自動審查",
   "mcpStore.permission.always_allow": "一律允許",

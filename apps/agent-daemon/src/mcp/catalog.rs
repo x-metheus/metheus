@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
+use metheus_protocol::{Problem, ProblemBody};
 use ring::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -31,6 +32,28 @@ struct Service {
     oauth_issuer: Option<url::Url>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum AuthorizationUnavailable {
+    Unconfigured,
+    Unsupported,
+}
+
+impl AuthorizationUnavailable {
+    pub(crate) const fn problem(self) -> ProblemBody {
+        let (code, message) = match self {
+            Self::Unconfigured => (
+                Problem::McpOauthUnconfigured,
+                "Set up OAuth for this app on the Agent Daemon before connecting.",
+            ),
+            Self::Unsupported => (
+                Problem::McpOauthUnsupported,
+                "Metheus does not support OAuth for this official MCP app.",
+            ),
+        };
+        ProblemBody::new(code, std::borrow::Cow::Borrowed(message))
+    }
+}
+
 pub(super) struct CatalogEntry {
     pub(super) id: Uuid,
     service: Service,
@@ -44,7 +67,7 @@ pub(super) struct CatalogInfo {
     category: String,
     documentation_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    setup_reason: Option<&'static str>,
+    setup_problem: Option<ProblemBody>,
     #[serde(skip_serializing_if = "Option::is_none")]
     authorization_mode: Option<AuthorizationMode>,
 }
@@ -93,13 +116,16 @@ impl CatalogEntry {
         }
     }
 
-    pub(super) fn info(&self, authorization_mode: Option<AuthorizationMode>) -> CatalogInfo {
+    pub(super) fn info(
+        &self,
+        authorization: Result<AuthorizationMode, AuthorizationUnavailable>,
+    ) -> CatalogInfo {
         CatalogInfo {
             service_id: self.service.id.clone(),
             category: self.service.category.clone(),
             documentation_url: self.documentation_url.clone(),
-            setup_reason: authorization_mode.is_none().then_some("Set up this provider's OAuth registration on the Agent Daemon to validate a connection."),
-            authorization_mode,
+            setup_problem: authorization.err().map(AuthorizationUnavailable::problem),
+            authorization_mode: authorization.ok(),
         }
     }
 }

@@ -468,19 +468,19 @@ impl Settings<'_> {
         self.json(Method::GET, &attempt.route(), None).await
     }
 
-    async fn outcome(&self, attempt: &Attempt, expected: &str) {
+    async fn outcome(&self, attempt: &Attempt, expected: &str) -> Value {
         timeout(DEADLINE, async {
             loop {
                 let value = self.status(attempt).await;
                 if value["status"] != "pending" || expected == "pending" {
                     assert_eq!(value["status"], expected, "authorization outcome: {value}");
-                    return;
+                    return value;
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
         .await
-        .expect("authorization reaches a final state");
+        .expect("authorization reaches a final state")
     }
 
     async fn relay(&self, attempt: &Attempt, query: &str) -> Response {
@@ -584,13 +584,57 @@ async fn loopback_grant_survives_restart_and_drives_a_conversation() {
             Some(json!({})),
         )
         .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
     fixture
         .issuer
         .assert_redacted(&response.bytes().await.unwrap());
 
+    let catalog = settings.json(Method::GET, "", None).await;
+    for (service_id, status, code) in [
+        (
+            "notion",
+            StatusCode::SERVICE_UNAVAILABLE,
+            "mcp_oauth_unconfigured",
+        ),
+        (
+            "asana",
+            StatusCode::NOT_IMPLEMENTED,
+            "mcp_oauth_unsupported",
+        ),
+    ] {
+        let app = catalog
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|app| app["official"]["serviceId"] == service_id)
+            .unwrap();
+        let id = app["id"].as_str().unwrap();
+        let response = settings
+            .request(
+                Method::POST,
+                &format!("/{id}/authorization"),
+                Some(json!({})),
+            )
+            .await;
+        assert_eq!(response.status(), status);
+        assert_eq!(response.json::<Value>().await.unwrap()["code"], code);
+        assert_eq!(app["official"]["setupProblem"]["code"], code);
+    }
+
     let attempt = settings.authorize(app, json!({})).await;
     settings.outcome(&attempt, "pending").await;
+    let duplicate = settings
+        .request(
+            Method::POST,
+            &format!("{detail}/authorization"),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(duplicate.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        duplicate.json::<Value>().await.unwrap()["code"],
+        "mcp_authorization_in_progress"
+    );
     let redirect = fixture.browser_redirect(&attempt).await;
     assert_eq!(
         redirect.as_str().split('?').next().unwrap(),
@@ -824,7 +868,9 @@ async fn https_callback_checks_issuer_and_preserves_the_original_identity() {
         callback_host(&fixture.issuer, forward(&redirect), &authority).await,
         StatusCode::OK
     );
-    settings.outcome(&denied, "denied").await;
+    let denied = settings.outcome(&denied, "denied").await;
+    assert_eq!(denied["problem"]["code"], "mcp_authorization_denied");
+    assert!(denied["problem"].get("output").is_none());
 
     let wrong_issuer = settings.authorize(id, json!({})).await;
     let mut redirect = fixture.browser_redirect(&wrong_issuer).await;
@@ -880,7 +926,11 @@ async fn https_callback_checks_issuer_and_preserves_the_original_identity() {
         callback_host(&fixture.issuer, forward(&redirect), &authority).await,
         StatusCode::OK
     );
-    settings.outcome(&rejected, "failed").await;
+    let rejected = settings.outcome(&rejected, "failed").await;
+    assert_eq!(
+        rejected["problem"]["code"],
+        "mcp_authorized_endpoint_unavailable"
+    );
     let connected = settings.json(Method::GET, &format!("/{id}"), None).await;
     assert_eq!(connection(&connected)["id"], saved);
     assert_eq!(connection(&connected)["status"], "connected");

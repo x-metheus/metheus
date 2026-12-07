@@ -86,6 +86,21 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   question_response_mismatch: "reload",
   // activity and approvals (#178)
   tool_vault_credential_missing: "openCredentialVault",
+  // MCP (#174)
+  mcp_app_not_found: "reload",
+  mcp_connection_not_found: "reload",
+  mcp_authorization_attempt_not_found: "retry",
+  mcp_official_settings_managed: "reload",
+  mcp_callback_address_invalid: "retry",
+  mcp_callback_invalid: "retry",
+  mcp_authorization_busy: "retry",
+  mcp_authorization_start_failed: "retry",
+  mcp_authorization_denied: "retry",
+  mcp_authorization_failed: "retry",
+  mcp_authorization_expired: "retry",
+  mcp_authorization_target_changed: "reload",
+  mcp_authorization_identity_changed: "retry",
+  mcp_authorized_endpoint_unavailable: "retry",
 };
 
 export type ProblemFallback = Exclude<keyof typeof enProblemControls, NextAction | "details">;

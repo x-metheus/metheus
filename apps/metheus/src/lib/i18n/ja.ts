@@ -212,7 +212,6 @@ export const ja = {
 
   "mcpStore.addCustomMcp": "カスタム MCP を追加",
   "mcpStore.loadingApps": "アプリを読み込み中…",
-  "mcpStore.tryAgain": "再試行",
   "mcpStore.searchApps": "アプリを検索",
   "mcpStore.category": "カテゴリ",
   "mcpStore.allCategories": "すべてのカテゴリ",
@@ -265,7 +264,6 @@ export const ja = {
   "mcpStore.noAuthentication": "なし",
   "mcpStore.bearerTokenSaved": "Bearer トークンを保存済み",
   "mcpStore.bearerTokenMissing": "Bearer トークンが未設定",
-  "mcpStore.editConnectionTokenHelp": "この接続を編集し、このエンドポイントとアカウントの Bearer トークンを入力してください。",
   "mcpStore.permissions": "権限",
   "mcpStore.permission.automatic_review": "自動審査",
   "mcpStore.permission.always_allow": "常に許可",

@@ -189,6 +189,35 @@ export const zhHansProblems = problemMessages({
   precheck_observation_failed: "预检查未能生成结果。请检查输入和表达式。",
   precheck_timed_out: "预检查读取输入时超时。",
   precheck_interrupted_by_restart: "预检查尚未完成，Agent Daemon 已重启。",
+  // MCP (#174)
+  mcp_app_not_found: "此 MCP 应用已不可用。请重新加载应用列表。",
+  mcp_connection_not_found: "此 MCP 连接已不可用。请重新加载应用详情。",
+  mcp_authorization_attempt_not_found: "这次授权已不可用。请重新发起授权。",
+  mcp_name_invalid: "请输入不超过 {max_bytes} 字节且不含控制字符的应用名称。",
+  mcp_description_too_long: "请将描述缩短至 {max_bytes} 字节以内。",
+  mcp_account_invalid: "请输入不超过 {max_bytes} 字节且不含控制字符的账户或工作区名称。",
+  mcp_endpoint_invalid: "请输入不超过 {max_bytes} 字节的 HTTP 或 HTTPS URL，且不要包含用户名、密码或片段。",
+  mcp_custom_oauth_unsupported: "自定义 MCP 请选择无需身份验证或使用 Bearer 令牌。如需使用 OAuth，请通过官方应用连接。",
+  mcp_bearer_token_invalid: "请输入不超过 {max_bytes} 字节的 Bearer 令牌，只能使用可打印的 ASCII 字符，且不能有空格。",
+  mcp_bearer_token_must_be_omitted: "如需在不验证身份的情况下连接，请将 Bearer 令牌留空。",
+  mcp_official_settings_managed: "官方应用自行管理其 URL 和凭据。请在 MCP 应用商店中管理它的连接。",
+  mcp_paired_device_required: "请在已与此 Agent Daemon 配对的桌面应用中发起授权。",
+  mcp_oauth_unconfigured: "请在 Agent Daemon 上配置 OAuth 后再连接此应用。",
+  mcp_oauth_unsupported: "Metheus 暂不支持对此应用进行授权。",
+  mcp_oauth_configuration_invalid: "请检查 Agent Daemon 上此应用的 OAuth 配置。",
+  mcp_connection_endpoint_changed: "此连接使用旧版 URL。请断开连接，再重新连接此账户。",
+  mcp_callback_address_invalid: "Agent Daemon 无法使用接收授权响应的地址。请重新发起授权。",
+  mcp_callback_invalid: "授权响应无效或已过期。请重新发起授权。",
+  mcp_authorization_in_progress: "此连接正在授权。请先完成或取消上一次授权。",
+  mcp_authorization_busy: "Agent Daemon 正在处理其他 MCP 授权。请稍后重试。",
+  mcp_authorization_start_failed: "无法向 MCP 服务发起授权。请重试，或请 Agent Daemon 管理员检查 OAuth 设置。",
+  mcp_authorization_denied: "MCP 服务拒绝了访问。若要继续连接，请重试并在浏览器中允许访问。",
+  mcp_authorization_failed: "MCP 服务未能完成授权。请重新发起授权。",
+  mcp_authorization_expired: "授权已过期。请重试，并在过期前在浏览器中完成授权。",
+  mcp_authorization_target_changed: "授权期间，连接或配对设备发生了变化。请重新加载应用详情后再试。",
+  mcp_authorization_identity_missing: "MCP 服务提供的信息不足以验证你的账户。请向 MCP 服务确认后再连接。",
+  mcp_authorization_identity_changed: "MCP 服务返回了另一个账户或工作区。请使用原来的账户或工作区重新连接。",
+  mcp_authorized_endpoint_unavailable: "Agent Daemon 无法从已授权的 MCP 加载工具。请在 MCP 服务可用后重试。",
 });
 
 export const zhHansProblemControls = {
@@ -222,4 +251,11 @@ export const zhHansProblemControls = {
   // activity and approvals (#178)
   retryToolFailed: "无法确认重试。请查看对话动态。",
   respondApprovalFailed: "无法确认审批决定。请查看对话动态。",
+  // MCP (#174)
+  mcpReadApps: "无法从 Agent Daemon 加载应用列表。",
+  mcpReadApp: "无法从 Agent Daemon 加载应用详情。",
+  mcpSaveApp: "无法保存 MCP 应用设置。",
+  mcpRemoveApp: "无法移除 MCP 应用或连接。",
+  mcpAuthorizeApp: "无法连接到 Agent Daemon 以完成授权。",
+  mcpBearerTokenRequired: "编辑此连接，为该端点和账户提供 Bearer 令牌。",
 } satisfies typeof enProblemControls;

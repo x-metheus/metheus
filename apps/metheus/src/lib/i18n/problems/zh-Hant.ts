@@ -189,6 +189,35 @@ export const zhHantProblems = problemMessages({
   precheck_observation_failed: "預先檢查無法產生結果。請檢查輸入與運算式。",
   precheck_timed_out: "預先檢查讀取輸入時逾時。",
   precheck_interrupted_by_restart: "預先檢查尚未完成，Agent Daemon 已重新啟動。",
+  // MCP (#174)
+  mcp_app_not_found: "這個 MCP 應用程式已無法使用。請重新載入應用程式清單。",
+  mcp_connection_not_found: "這個 MCP 連線已無法使用。請重新載入應用程式詳細資料。",
+  mcp_authorization_attempt_not_found: "這次授權已無法繼續。請重新開始授權。",
+  mcp_name_invalid: "請輸入不超過 {max_bytes} 位元組且不含控制字元的應用程式名稱。",
+  mcp_description_too_long: "請將說明縮短至 {max_bytes} 位元組以內。",
+  mcp_account_invalid: "請輸入不超過 {max_bytes} 位元組且不含控制字元的帳號或工作區名稱。",
+  mcp_endpoint_invalid: "請輸入不超過 {max_bytes} 位元組的 HTTP 或 HTTPS 網址，且不要包含使用者名稱、密碼或片段。",
+  mcp_custom_oauth_unsupported: "自訂 MCP 請選擇不驗證身分或使用 Bearer 權杖。若要使用 OAuth，請透過官方應用程式連線。",
+  mcp_bearer_token_invalid: "請輸入不超過 {max_bytes} 位元組的 Bearer 權杖，只能使用可列印的 ASCII 字元，且不能有空格。",
+  mcp_bearer_token_must_be_omitted: "若要在不驗證身分的情況下連線，請將 Bearer 權杖留白。",
+  mcp_official_settings_managed: "官方應用程式會自行管理網址與憑證。請在 MCP 應用程式商店管理它的連線。",
+  mcp_paired_device_required: "請從已與這個 Agent Daemon 配對的桌面應用程式開始授權。",
+  mcp_oauth_unconfigured: "請在 Agent Daemon 上設定 OAuth 後，再連線至這個應用程式。",
+  mcp_oauth_unsupported: "Metheus 目前不支援這個應用程式的授權。",
+  mcp_oauth_configuration_invalid: "請檢查 Agent Daemon 上這個應用程式的 OAuth 設定。",
+  mcp_connection_endpoint_changed: "這個連線使用舊網址。請中斷連線，再重新連線至該帳號。",
+  mcp_callback_address_invalid: "Agent Daemon 無法使用接收授權回應的位址。請重新開始授權。",
+  mcp_callback_invalid: "授權回應無效或已過期。請重新開始授權。",
+  mcp_authorization_in_progress: "這個連線正在授權。請先完成或取消先前的授權。",
+  mcp_authorization_busy: "Agent Daemon 正在處理其他 MCP 授權。請稍後再試。",
+  mcp_authorization_start_failed: "無法向 MCP 服務發起授權。請再試一次，或請 Agent Daemon 管理員檢查 OAuth 設定。",
+  mcp_authorization_denied: "MCP 服務拒絕存取。若要連線，請再試一次並在瀏覽器中允許存取。",
+  mcp_authorization_failed: "MCP 服務無法完成授權。請重新開始授權。",
+  mcp_authorization_expired: "授權已過期。請再試一次，並在過期前於瀏覽器完成授權。",
+  mcp_authorization_target_changed: "授權期間，連線或配對裝置已變更。請重新載入應用程式詳細資料後再試。",
+  mcp_authorization_identity_missing: "MCP 服務未提供足夠的資訊來驗證你的帳號。請向 MCP 服務確認後再連線。",
+  mcp_authorization_identity_changed: "MCP 服務傳回了不同的帳號或工作區。請使用原本的帳號或工作區重新連線。",
+  mcp_authorized_endpoint_unavailable: "Agent Daemon 無法從已授權的 MCP 載入工具。請在 MCP 服務恢復後再試。",
 });
 
 export const zhHantProblemControls = {
@@ -222,4 +251,11 @@ export const zhHantProblemControls = {
   // activity and approvals (#178)
   retryToolFailed: "無法確認重試。請查看對話活動。",
   respondApprovalFailed: "無法確認核准決定。請查看對話活動。",
+  // MCP (#174)
+  mcpReadApps: "無法從 Agent Daemon 載入應用程式清單。",
+  mcpReadApp: "無法從 Agent Daemon 載入應用程式詳細資料。",
+  mcpSaveApp: "無法儲存 MCP 應用程式設定。",
+  mcpRemoveApp: "無法移除 MCP 應用程式或連線。",
+  mcpAuthorizeApp: "無法連線至 Agent Daemon 以完成授權。",
+  mcpBearerTokenRequired: "編輯這個連線，為此端點與帳號提供 Bearer 權杖。",
 } satisfies typeof enProblemControls;

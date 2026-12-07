@@ -740,7 +740,7 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
         .unwrap();
         assert!(catalog
             .iter()
-            .any(|app| app["official"]["setupReason"].is_string()));
+            .any(|app| app["official"]["setupProblem"]["code"] == "mcp_oauth_unconfigured"));
 
         let mut child = owner.0.child.lock().unwrap().take().unwrap().process;
         child.kill().unwrap();

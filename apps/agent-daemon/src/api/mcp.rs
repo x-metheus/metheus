@@ -7,10 +7,10 @@ use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{ApiError, Daemon, PairedDevice, Problem, SETTINGS_STORAGE_FAILED};
+use super::{ApiError, Daemon, DaemonProblem, PairedDevice, Problem, settings_storage_error};
 use crate::mcp::{
-    AppDetail, AuthorizationStart, AuthorizationStatus, Permission, Registry, SaveInput,
-    SettingsError,
+    AppDetail, AuthorizationStart, AuthorizationStatus, AuthorizationUnavailable, Permission,
+    Registry, SaveInput, SettingsError,
 };
 
 const CALLBACK_BODY_LIMIT: usize = 16 * 1024;
@@ -107,7 +107,7 @@ async fn relay_callback(
 ) -> Result<StatusCode, ApiError> {
     let Json(input) =
         input.map_err(|_| SettingsError::Invalid("Invalid MCP authorization response."))?;
-    let device = device_id(device).ok_or(SettingsError::Invalid("A paired device is required."))?;
+    let device = device_id(device).ok_or(SettingsError::PairedDeviceRequired)?;
     registry
         .relay_callback(attempt, device, input.query)
         .await?;
@@ -228,16 +228,87 @@ async fn remove(
 
 impl From<SettingsError> for ApiError {
     fn from(error: SettingsError) -> Self {
-        match error {
-            SettingsError::Invalid(message) => Self(
-                StatusCode::BAD_REQUEST,
-                Problem::new("invalid_mcp_settings", message),
-            ),
-            SettingsError::Missing => Self(
+        use DaemonProblem as Code;
+        use SettingsError as Error;
+
+        let (status, problem, message) = match error {
+            Error::InvalidField {
+                problem,
+                field,
+                message,
+            } => {
+                return Self::field(StatusCode::BAD_REQUEST, problem, message, field);
+            }
+            Error::Invalid(message) => {
+                return Self(
+                    StatusCode::BAD_REQUEST,
+                    Problem::new("invalid_mcp_settings", message),
+                );
+            }
+            Error::Storage(error) => return settings_storage_error(&error),
+            Error::AppNotFound => (
                 StatusCode::NOT_FOUND,
-                Problem::new("mcp_not_found", "MCP app not found"),
+                Code::McpAppNotFound,
+                "MCP app not found",
             ),
-            SettingsError::Storage => SETTINGS_STORAGE_FAILED,
-        }
+            Error::ConnectionNotFound => (
+                StatusCode::NOT_FOUND,
+                Code::McpConnectionNotFound,
+                "MCP connection not found",
+            ),
+            Error::AttemptNotFound => (
+                StatusCode::NOT_FOUND,
+                Code::McpAuthorizationAttemptNotFound,
+                "MCP authorization attempt not found",
+            ),
+            Error::OfficialSettingsManaged => (
+                StatusCode::CONFLICT,
+                Code::McpOfficialSettingsManaged,
+                "Official apps manage their own endpoint and credentials.",
+            ),
+            Error::PairedDeviceRequired => (
+                StatusCode::FORBIDDEN,
+                Code::McpPairedDeviceRequired,
+                "A paired device is required for MCP authorization.",
+            ),
+            Error::AuthorizationUnavailable(reason) => {
+                let status = match reason {
+                    AuthorizationUnavailable::Unconfigured => StatusCode::SERVICE_UNAVAILABLE,
+                    AuthorizationUnavailable::Unsupported => StatusCode::NOT_IMPLEMENTED,
+                };
+                return Self(status, Problem::Coded(reason.problem()));
+            }
+            Error::OauthConfigurationInvalid(message) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Code::McpOauthConfigurationInvalid,
+                message,
+            ),
+            Error::ConnectionEndpointChanged => (
+                StatusCode::CONFLICT,
+                Code::McpConnectionEndpointChanged,
+                "This connection uses a previous endpoint. Disconnect it before connecting the current app.",
+            ),
+            Error::CallbackInvalid => (
+                StatusCode::BAD_REQUEST,
+                Code::McpCallbackInvalid,
+                "Invalid or expired MCP authorization response.",
+            ),
+            Error::AuthorizationInProgress => (
+                StatusCode::CONFLICT,
+                Code::McpAuthorizationInProgress,
+                "An MCP authorization for this connection is already pending.",
+            ),
+            Error::AuthorizationBusy => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Code::McpAuthorizationBusy,
+                "Another MCP authorization is starting or there are too many active attempts.",
+            ),
+            Error::AuthorizationStartFailed => (
+                StatusCode::BAD_GATEWAY,
+                Code::McpAuthorizationStartFailed,
+                "Could not start authorization with the MCP provider.",
+            ),
+        };
+        Self::coded(status, problem, message)
     }
 }

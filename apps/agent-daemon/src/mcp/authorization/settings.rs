@@ -5,6 +5,8 @@ use metheus_daemon_instance::{McpOAuthApp, McpOAuthConfig, McpOAuthRegistration}
 use serde::Serialize;
 use url::Url;
 
+use crate::mcp::catalog::{AuthorizationUnavailable, CatalogEntry};
+
 pub(in crate::mcp) const FIXTURE: &str = "controlled-fixture";
 pub(super) const CALLBACK_PATH: &str = "/mcp/oauth/callback";
 
@@ -57,16 +59,22 @@ impl OAuthSettings {
         })
     }
 
-    pub(in crate::mcp) fn app(
+    pub(in crate::mcp) fn app(&self, catalog: &CatalogEntry) -> Option<&McpOAuthApp> {
+        self.authorization_app(catalog).ok()
+    }
+
+    pub(in crate::mcp) fn authorization_app(
         &self,
-        catalog: &crate::mcp::catalog::CatalogEntry,
-    ) -> Option<&McpOAuthApp> {
+        catalog: &CatalogEntry,
+    ) -> Result<&McpOAuthApp, AuthorizationUnavailable> {
         let id = catalog.service_id();
-        if id == FIXTURE || catalog.oauth_issuer().is_some() {
-            self.config.apps.get(id)
-        } else {
-            None
+        if id != FIXTURE && catalog.oauth_issuer().is_none() {
+            return Err(AuthorizationUnavailable::Unsupported);
         }
+        self.config
+            .apps
+            .get(id)
+            .ok_or(AuthorizationUnavailable::Unconfigured)
     }
 
     pub(in crate::mcp) fn fixture_endpoint(&self) -> Result<Option<Url>> {

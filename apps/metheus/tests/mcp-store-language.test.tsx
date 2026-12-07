@@ -19,7 +19,11 @@ const custom: McpApp = {
 const official: McpApp = {
   ...custom, id: "official-fixture", name: "Asana", description: "Asana tasks from the daemon’s older catalog.",
   endpoint: "https://mcp.asana.com/v2/mcp", authentication: "oauth", status: "unavailable",
-  official: { serviceId: "asana", category: "Project management", documentationUrl: "https://developers.asana.com/docs/integrating-with-asanas-mcp-server" },
+  official: {
+    serviceId: "asana", category: "Project management",
+    documentationUrl: "https://developers.asana.com/docs/integrating-with-asanas-mcp-server",
+    setupProblem: { code: "mcp_oauth_unconfigured", message: "Operator diagnostic for missing OAuth registration" },
+  },
 };
 const unexpectedDaemonCall = async () => { throw new Error("Unexpected Agent Daemon call"); };
 const local: LocalDaemonController = {
@@ -34,8 +38,10 @@ async function waitForText(readText: () => string, text: string) {
   expect(readText()).toContain(text);
 }
 
-test("changing the Display Language translates official MCP listings while preserving Custom MCP content", async () => {
-  const daemon = "https://daemon.example";
+const daemon = "https://daemon.example";
+const diagnostic = "English operator diagnostic";
+
+async function withStore(responses: Response[], run: (browser: Window) => Promise<void>, language = "en") {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
   const mount = browser.document.createElement("div");
   browser.document.body.append(mount);
@@ -43,26 +49,49 @@ test("changing the Display Language translates official MCP listings while prese
     window: browser, document: browser.document, localStorage: browser.localStorage,
     HTMLElement: browser.HTMLElement, Element: browser.Element, Node: browser.Node,
     MutationObserver: browser.MutationObserver, ResizeObserver: browser.ResizeObserver,
+    getComputedStyle: browser.getComputedStyle.bind(browser),
     requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
     cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
     IS_REACT_ACT_ENVIRONMENT: true,
     __METHEUS_SHELL__: {
       protocol: { version: 1, header: "x-metheus-protocol-version" },
       service: { baseUrl: () => daemon, deviceToken: () => "fixture-pairing" },
-    } as Shell,
+      browser: { open: async () => undefined },
+    } as unknown as Shell,
   };
   const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)]));
   Object.assign(globalThis, globals);
-  const fetcher = spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json([official, custom]));
+  const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected Agent Daemon request"));
+  for (const response of responses) fetcher.mockResolvedValueOnce(response);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
   const root = createRoot(mount as unknown as HTMLElement);
   try {
     await act(async () => root.render(
-      <DisplayLanguageProvider preferredLanguages={["en"]}>
+      <DisplayLanguageProvider preferredLanguages={[language]}>
         <AppearanceProvider><GeneralSettings local={local} /></AppearanceProvider>
         <QueryClientProvider client={client}><ConnectApps baseUrl={daemon} /></QueryClientProvider>
       </DisplayLanguageProvider>,
     ));
+    await run(browser);
+    return fetcher.mock.calls.map(([url, options]) => ({ url, method: options?.method ?? "GET" }));
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+    fetcher.mockRestore();
+    Object.assign(globalThis, previous);
+    await browser.close();
+  }
+}
+
+async function click(browser: Window, selector: string, label?: string) {
+  const button = [...browser.document.querySelectorAll<BrowserElement>(selector)]
+    .find(button => label === undefined || button.textContent.trim() === label);
+  expect(button).toBeDefined();
+  await act(async () => button!.click());
+}
+
+test("changing the Display Language translates official MCP listings and setup notices while preserving Custom MCP content", async () => {
+  await withStore([Response.json([official, custom]), Response.json(official)], async browser => {
     await waitForText(() => browser.document.body.textContent, "Tasks and projects in the workspace selected during authorization.");
     const listing = (app: McpApp) => [...browser.document.querySelectorAll("section li")]
       .find(row => row.textContent.includes(app.name))?.textContent;
@@ -78,12 +107,71 @@ test("changing the Display Language translates official MCP listings while prese
     expect(listing(custom)).toContain(custom.description);
     expect(browser.document.querySelector('[role="combobox"]')?.textContent).toContain("すべてのカテゴリ");
     expect(browser.document.querySelector('input[type="search"]')?.getAttribute("placeholder")).toBe("アプリを検索");
-    expect(browser.document.querySelector('button[aria-label="Asana の詳細"]')).toBeTruthy();
-  } finally {
-    await act(async () => root.unmount());
-    client.clear();
-    fetcher.mockRestore();
-    Object.assign(globalThis, previous);
-    await browser.close();
-  }
+    const details = browser.document.querySelector<BrowserElement>('button[aria-label="Asana の詳細"]');
+    await act(async () => details!.click());
+    await waitForText(() => browser.document.body.textContent, "このアプリに接続するには、Agent Daemon で OAuth を設定してください。");
+    expect(browser.document.body.textContent).not.toContain("Operator diagnostic for missing OAuth registration");
+  });
+});
+
+test("the MCP App Store explains an invalid URL beside the endpoint input", async () => {
+  const rejected = Response.json({
+    code: "mcp_endpoint_invalid", params: { max_bytes: 4096 }, field: "endpoint", message: diagnostic,
+  }, { status: 400 });
+  await withStore([Response.json([custom]), Response.json(custom), rejected], async browser => {
+    const details = `button[aria-label="${custom.name} の詳細"]`;
+    await waitForText(() => browser.document.body.textContent, custom.name);
+    await click(browser, details);
+    await waitForText(() => browser.document.body.textContent, custom.endpoint);
+    await click(browser, '[role="dialog"] button', "編集");
+    await click(browser, 'button[type="submit"]');
+    const message = "HTTP または HTTPS の URL を入力してください。";
+    await waitForText(() => browser.document.body.textContent, message);
+    const field = browser.document.getElementById("mcp-endpoint")!;
+    const description = field.getAttribute("aria-describedby")?.split(" ")
+      .map(id => browser.document.getElementById(id)?.textContent).join(" ");
+    expect(description).toContain(message);
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(browser.document.body.textContent).not.toContain(diagnostic);
+  }, "ja");
+});
+
+test("the MCP App Store renders denied authorization and can start a new attempt", async () => {
+  const app: McpApp = {
+    ...official,
+    official: { serviceId: "asana", category: "Project management", documentationUrl: "https://example.test/docs", authorizationMode: "direct" },
+  };
+  const start = () => Response.json({ id: "attempt", authorizationUrl: "https://mcp.example/authorize" });
+  const denied = Response.json({ status: "denied", problem: { code: "mcp_authorization_denied", message: diagnostic } });
+  const connected: McpApp = { ...app, status: "connected" };
+  const requests = await withStore([
+    Response.json([app]), Response.json(app), start(), denied, new Response(null, { status: 204 }),
+    start(), Response.json({ status: "connected" }), Response.json([connected]), Response.json(connected),
+  ], async browser => {
+    await waitForText(() => browser.document.body.textContent, app.name);
+    await click(browser, `button[aria-label="Details for ${app.name}"]`);
+    await waitForText(() => browser.document.body.textContent, "Connect account");
+    await click(browser, '[role="dialog"] button', "Connect account");
+    const message = "The MCP service denied access.";
+    await waitForText(() => browser.document.body.textContent, message);
+    expect(browser.document.body.textContent).not.toContain(diagnostic);
+    await click(browser, '[role="dialog"] button', "Try again");
+    await waitForText(() => browser.document.body.textContent, "1 connected");
+    expect(browser.document.body.textContent).not.toContain(message);
+  });
+  expect(requests.filter(request => request.method === "POST" && request.url === `${daemon}/settings/mcp/${app.id}/authorization`)).toHaveLength(2);
+});
+
+test("Reload closes details for a Custom MCP removed while its dialog is open", async () => {
+  const missing = Response.json({ code: "mcp_app_not_found", message: diagnostic }, { status: 404 });
+  await withStore([Response.json([custom]), Response.json(custom), missing, Response.json([])], async browser => {
+    await waitForText(() => browser.document.body.textContent, custom.name);
+    await click(browser, `button[aria-label="Details for ${custom.name}"]`);
+    await waitForText(() => browser.document.body.textContent, custom.endpoint);
+    await click(browser, '[role="dialog"] button', "Refresh connection");
+    await waitForText(() => browser.document.body.textContent, "This MCP app is no longer available.");
+    await click(browser, '[role="dialog"] button', "Reload");
+    await waitForText(() => browser.document.body.textContent, "No apps configured for this Agent Daemon.");
+    expect(browser.document.querySelector('[role="dialog"]')).toBeNull();
+  });
 });

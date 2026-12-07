@@ -9,7 +9,7 @@ pub(crate) mod resources;
 mod tools;
 
 pub(crate) use authorization::{AuthorizationStart, AuthorizationStatus};
-pub(crate) use catalog::Identity;
+pub(crate) use catalog::{AuthorizationUnavailable, Identity};
 pub(crate) use registry::{
     AppDetail, Authentication, Binding, Configuration, Entry, Metadata, Permission, Registry,
     SaveInput, SettingsError, Status,

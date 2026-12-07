@@ -328,6 +328,79 @@ pub enum Problem {
     PrecheckTimedOut,
     /// The Agent Daemon restarted before the Precheck finished.
     PrecheckInterruptedByRestart,
+
+    // MCP (#174)
+    /// The requested MCP App Store entry does not exist.
+    McpAppNotFound,
+    /// The requested account connection does not exist.
+    McpConnectionNotFound,
+    /// The authorization attempt is missing or no longer available to the device.
+    McpAuthorizationAttemptNotFound,
+    /// The Custom MCP name is empty, too long, or contains control characters.
+    McpNameInvalid {
+        /// Maximum size in UTF-8 bytes.
+        max_bytes: u32,
+    },
+    /// The Custom MCP description is too long.
+    McpDescriptionTooLong {
+        /// Maximum size in UTF-8 bytes.
+        max_bytes: u32,
+    },
+    /// The account name is too long or contains control characters.
+    McpAccountInvalid {
+        /// Maximum size in UTF-8 bytes.
+        max_bytes: u32,
+    },
+    /// The Custom MCP endpoint is malformed or too long.
+    McpEndpointInvalid {
+        /// Maximum size of the normalized URL in bytes.
+        max_bytes: u32,
+    },
+    /// The request used OAuth on a Custom MCP.
+    McpCustomOauthUnsupported,
+    /// The bearer token is malformed.
+    McpBearerTokenInvalid {
+        /// Maximum size of the token in bytes.
+        max_bytes: u32,
+    },
+    /// The request supplied a bearer token while using no authentication.
+    McpBearerTokenMustBeOmitted,
+    /// The request tried to edit settings managed by an official app.
+    McpOfficialSettingsManaged,
+    /// Authorization requires a paired desktop.
+    McpPairedDeviceRequired,
+    /// The Agent Daemon host has no OAuth configuration for the official app.
+    McpOauthUnconfigured,
+    /// Metheus cannot authorize this official app.
+    McpOauthUnsupported,
+    /// The OAuth configuration on the Agent Daemon host is invalid.
+    McpOauthConfigurationInvalid,
+    /// This account connection is tied to an obsolete MCP endpoint.
+    McpConnectionEndpointChanged,
+    /// The desktop's OAuth callback address cannot be used.
+    McpCallbackAddressInvalid,
+    /// The OAuth response is invalid or expired.
+    McpCallbackInvalid,
+    /// An authorization for the same target is already in progress.
+    McpAuthorizationInProgress,
+    /// The Agent Daemon is starting another authorization or is at capacity.
+    McpAuthorizationBusy,
+    /// The MCP service could not start authorization.
+    McpAuthorizationStartFailed,
+    /// The MCP service denied access.
+    McpAuthorizationDenied,
+    /// The MCP service could not complete authorization.
+    McpAuthorizationFailed,
+    /// The authorization expired before it completed.
+    McpAuthorizationExpired,
+    /// The authorization target changed during the attempt.
+    McpAuthorizationTargetChanged,
+    /// The MCP service did not supply a verifiable account identity.
+    McpAuthorizationIdentityMissing,
+    /// Authorization returned a different account or workspace.
+    McpAuthorizationIdentityChanged,
+    /// The authorized MCP did not respond with its tools.
+    McpAuthorizedEndpointUnavailable,
 }
 
 /// Stable problem codes returned by the desktop shell.

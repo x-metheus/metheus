@@ -159,7 +159,7 @@ export interface McpApp {
     serviceId: string;
     category: string;
     documentationUrl: string;
-    setupReason?: string;
+    setupProblem?: ProblemBody;
     authorizationMode?: "direct" | "loopback";
   };
   identity?: McpIdentity;
@@ -168,7 +168,7 @@ export interface McpApp {
 export type McpAuthorization =
   | { status: "pending" }
   | { status: "connected" }
-  | { status: "failed" | "denied"; message?: string };
+  | { status: "failed" | "denied"; problem: ProblemBody };
 export type McpAppUpdate = Pick<McpApp, "name" | "description" | "endpoint" | "account" | "permission"> & {
   authentication: Exclude<McpApp["authentication"], "oauth">;
   credential?: string;
