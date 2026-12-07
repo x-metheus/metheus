@@ -21,23 +21,20 @@ import { useProviderModelDiscovery, type ProviderConnectionDraft } from "../../l
 import {
   agentDaemon, DaemonError, type Provider, type ProviderConfiguration, type ProviderConfigurations, type ProviderConnection,
 } from "../../lib/agentDaemon.ts";
-import type { ProblemNotice } from "../../lib/problems.ts";
+import type { DisplayProblem } from "../../lib/i18n/problems/types.ts";
+import { problemFromError } from "../../lib/problems.ts";
 import { ProblemDisplay } from "../ProblemDisplay.tsx";
 
 const builtInProviders = { openai: "OpenAI", anthropic: "Anthropic" } satisfies Record<Provider, string>;
 const builtInProviderIds = Object.keys(builtInProviders) as Provider[];
 
 type ProviderSuccess = "settings.provider.currentUpdated" | "settings.provider.daemonSettingsSaved" | "settings.provider.configurationSaved";
-type Feedback = { status: "success"; messageKey: ProviderSuccess } | { status: "error"; problem: ProblemNotice; retry: () => void };
+type Feedback = { status: "success"; messageKey: ProviderSuccess } | { status: "error"; problem: DisplayProblem; retry: () => void };
 type ProviderUpdate = (confirmed: boolean) => Promise<void>;
 type ProviderEditor = { kind: "built-in"; provider: Provider } | { kind: "custom"; configuration?: ProviderConfiguration };
 
-function problemField(problem: ProblemNotice | undefined) {
-  return problem && "field" in problem ? problem.field : undefined;
-}
-
-function fieldFeedback(problem: ProblemNotice | undefined, field: string, inputId: string, descriptionId?: string) {
-  const error = problemField(problem) === field ? problem : undefined;
+function fieldFeedback(problem: DisplayProblem | undefined, field: string, inputId: string, descriptionId?: string) {
+  const error = problem?.field === field ? problem : undefined;
   const id = `${inputId}-error`;
   return {
     error,
@@ -64,7 +61,7 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
   const [editor, setEditor] = useState<ProviderEditor>();
   const [feedback, setFeedback] = useState<Feedback>();
   const [busy, setBusy] = useState(false);
-  const [pendingSwitch, setPendingSwitch] = useState<{ action: ProviderUpdate; messageKey: ProviderSuccess; problem: ProblemNotice | undefined }>();
+  const [pendingSwitch, setPendingSwitch] = useState<{ action: ProviderUpdate; messageKey: ProviderSuccess; problem: DisplayProblem }>();
 
   const active = settings?.active;
   const configurations = providers.data?.configurations ?? [];
@@ -118,7 +115,7 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
       } else {
         setFeedback({
           status: "error",
-          problem: (error instanceof DaemonError && error.problem) || { fallback: "updateProviders" },
+          problem: problemFromError(error),
           retry: () => void update(action, messageKey, confirmed),
         });
       }
@@ -132,8 +129,7 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
       <AlertDialogHeader>
         <AlertDialogTitle>{translate(locale, "settings.provider.switchTitle")}</AlertDialogTitle>
         <AlertDialogDescription render={<div />}>
-          {pendingSwitch.problem ? <ProblemDisplay problem={pendingSwitch.problem} variant="inline" />
-            : translate(locale, "settings.provider.switchWarning")}
+          <ProblemDisplay problem={pendingSwitch.problem} variant="inline" />
         </AlertDialogDescription>
       </AlertDialogHeader>
       <AlertDialogFooter>
@@ -146,7 +142,7 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
     </AlertDialogContent>
   </AlertDialog>;
 
-  const errorField = feedback?.status === "error" ? problemField(feedback.problem) : undefined;
+  const errorField = feedback?.status === "error" ? feedback.problem.field : undefined;
   const inlineError = feedback?.status === "error" && editor && errorField &&
     (editor.kind === "built-in" ? ["model", "apiKey"] : ["name", "baseUrl", "model", "apiKey"]).includes(errorField)
     ? feedback.problem : undefined;
@@ -174,7 +170,7 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
     </div>
     {settingsQuery.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> {translate(locale, "settings.provider.loadingSettings")}</p>}
     {settingsQuery.isError && <ProblemDisplay
-      problem={(settingsQuery.error instanceof DaemonError && settingsQuery.error.problem) || { fallback: "readSettings" }}
+      problem={problemFromError(settingsQuery.error)}
       actions={{ retry: () => void settingsQuery.refetch() }} busy={settingsQuery.isFetching} />}
     {settings && <>
       {!writable && <Alert><CircleAlertIcon /><AlertDescription>{translate(locale, "settings.provider.readOnly")}</AlertDescription></Alert>}
@@ -215,9 +211,7 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
       </Empty>}
       {providers.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> {translate(locale, "settings.provider.loadingConfigurations")}</p>}
       {providers.isError && <ProblemDisplay
-        problem={(providers.error instanceof DaemonError && providers.error.problem) || {
-          fallback: providers.error instanceof DaemonError && providers.error.status === 404 ? "customProvidersUnavailable" : "readProviders",
-        }}
+        problem={problemFromError(providers.error)}
         actions={{ retry: () => void providers.refetch() }} busy={providers.isFetching} />}
       {editor && <Dialog open onOpenChange={open => { if (!open) closeEditor(); }}>
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg" showCloseButton={!busy}
@@ -276,7 +270,7 @@ function ProviderRow({ name, model, current, children }: { name: string; model: 
   </li>;
 }
 
-type EditorFeedback = { problem: ProblemNotice | undefined; clearError: () => void };
+type EditorFeedback = { problem: DisplayProblem | undefined; clearError: () => void };
 
 function ModelForm({ modelId, keyStored, disabled, saving, close, save, problem, clearError }: EditorFeedback & {
   modelId: string;
@@ -345,7 +339,7 @@ function ProviderForm({ configuration, disabled, saving, close, save, problem, c
   const { baseUrl, authentication, keyStored, ready, result, models, error, loading } = useProviderModelDiscovery(connection, configuration);
   const modelSelected = model !== null && models.includes(model);
   const canSave = !disabled && ready && Boolean(name.trim()) && modelSelected;
-  const invalidUrl: ProblemNotice | undefined = baseUrlEdited && connection.baseUrl.trim() && !baseUrl
+  const invalidUrl: DisplayProblem | undefined = baseUrlEdited && connection.baseUrl.trim() && !baseUrl
     ? { code: "provider_base_url_invalid", field: "baseUrl" } : undefined;
   const nameField = fieldFeedback(problem, "name", "custom-name");
   const baseUrlField = fieldFeedback(problem ?? invalidUrl ?? error, "baseUrl", "custom-base-url", "custom-base-url-help");

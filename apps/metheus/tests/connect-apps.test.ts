@@ -80,7 +80,7 @@ test("MCP Settings CRUD uses the selected daemon and its device pairing", async 
     await agentDaemon.removeMcpConnection(daemon, official.id, "account/fixture");
 
     selectedDaemon = "https://another-daemon.example";
-    await expect(agentDaemon.removeMcpApp(daemon, app.id)).rejects.toThrow("The daemon connection changed");
+    await expect(agentDaemon.removeMcpApp(daemon, app.id)).rejects.toMatchObject({ problem: { code: "desktop_connection_changed" } });
 
     const settingsPath = `${daemon}/settings/mcp`;
     const appPath = `${settingsPath}/docs%2Ffixture`;

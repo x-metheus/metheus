@@ -15,10 +15,16 @@ export const problemControls = {
 export function decodeProblem(body: unknown): ProblemBody | undefined {
   if (typeof body !== "object" || body === null) return;
   const { code, message, field, output } = body as Record<string, unknown>;
-  if (typeof code !== "string" || !Object.hasOwn(enProblems, code) || typeof message !== "string") return;
+  if (typeof code !== "string" || code.startsWith("desktop_") || !Object.hasOwn(enProblems, code) || typeof message !== "string") return;
   if ((field !== undefined && typeof field !== "string") || (output !== undefined && typeof output !== "string")) return;
   // The protocol version was matched before decoding. The code identifies its wire params.
   return body as ProblemBody;
+}
+
+export class ProblemError extends Error {
+  constructor(readonly problem: DisplayProblem, message: string = problem.code, options?: ErrorOptions) {
+    super(message, options);
+  }
 }
 
 export type ShellProblemBody = ProblemBody & ShellProblem;
@@ -32,6 +38,10 @@ export function decodeShellProblem(error: unknown): ShellProblemBody | undefined
 
 export function shellNotice(error: unknown, fallback: ShellProblem = { code: "shell_command_failed" }): ShellNotice {
   return decodeShellProblem(error) ?? fallback;
+}
+
+export function problemFromError(error: unknown): DisplayProblem {
+  return error instanceof ProblemError ? error.problem : decodeProblem(error) ?? { code: "shell_command_failed" };
 }
 
 export type NextAction = "openProviders" | "openCredentialVault" | "retry" | "reload" | "pairAgain";
@@ -104,12 +114,13 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   request_pairing_secret_failed: "retry",
   storage_failed: "retry",
   storage_writer_unavailable: "reload",
+
+  // desktop-local (#182)
+  desktop_not_agent_daemon: "retry",
+  desktop_pairing_revoked: "pairAgain",
 };
 
-export type ProblemFallback = Exclude<keyof typeof enProblemControls, NextAction | "details">;
-export type ProblemNotice = DisplayProblem | { fallback: ProblemFallback; field?: string };
-
-export function problemField(problem: ProblemNotice | undefined, field: string, inputId: string, helpId?: string) {
+export function problemField(problem: DisplayProblem | undefined, field: string, inputId: string, helpId?: string) {
   const error = problem?.field === field ? problem : undefined;
   const id = `${inputId}-error`;
   return {
@@ -121,10 +132,7 @@ export function problemField(problem: ProblemNotice | undefined, field: string, 
   };
 }
 
-export function renderProblem(locale: Locale, problem: ProblemNotice) {
-  if ("fallback" in problem) {
-    return { text: problemControls[locale][problem.fallback], action: "retry" as const, output: undefined };
-  }
+export function renderProblem(locale: Locale, problem: DisplayProblem) {
   const template = problemCatalogs[locale][problem.code];
   const text = "params" in problem
     ? fillPlaceholders(locale, template, problem.params)

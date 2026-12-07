@@ -336,7 +336,7 @@ test("a Credential Request shows rejected host bindings beside the host field", 
   }} />);
 });
 
-test("a Credential Request can retry checking hosts and asks the user to check an unconfirmed submission", async () => {
+test("a Credential Request can retry checking hosts and shows unreadable response errors",  async () => {
   const preview = "POST /credential-requests/host-bindings";
   const responses: Record<string, unknown> = {
     "/settings/credential-vault": [],
@@ -346,14 +346,14 @@ test("a Credential Request can retry checking hosts and asks the user to check a
   await withSettingsResponses(responses, async (browser, start) => {
     await start(["en"]);
     const hosts = await waitForSettingsElement(browser, 'textarea[aria-invalid="true"]');
-    expectFieldProblem(browser, hosts as unknown as Element, "Could not verify host bindings.");
+    expectFieldProblem(browser, hosts as unknown as Element, "The address did not return a valid Agent Daemon response.");
     const retry = [...browser.document.querySelectorAll("button")].find(button => button.textContent === "Try again")!;
     responses[preview] = ["api.example.test"];
     await act(async () => retry.click());
     const submit = await waitForSettingsElement(browser, 'button[type="submit"]:not([disabled])');
     await act(async () => (submit as BrowserElement).click());
     const notice = await waitForSettingsElement(browser, '[role="alert"]');
-    expect(notice.textContent).toContain("Could not confirm your response. Check the Conversation before trying again.");
+    expect(notice.textContent).toContain("The address did not return a valid Agent Daemon response.");
     expect(notice.querySelector("button")).toBeNull();
     expect(browser.document.body.textContent).not.toContain(diagnostic);
   }, <CredentialRequestCard daemon={baseUrl} disabled={false} request={{

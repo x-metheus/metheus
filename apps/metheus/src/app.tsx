@@ -43,7 +43,7 @@ function Root() {
     <AppearanceProvider>
       <TooltipProvider>
         <AgentDesktop daemon={getShell().agentDaemon} paired={connection.paired} baseUrl={connection.serviceUrl}
-          pairingError={connection.problem ?? pairingRequestProblem ?? connection.message}
+          pairingError={connection.problem ?? pairingRequestProblem}
           pairingPending={connection.pending} menuProblem={menuProblem} />
       </TooltipProvider>
     </AppearanceProvider>

@@ -4,11 +4,12 @@ import { XIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { agentDaemon, DaemonError, requestProblem, type ScheduledTask, type ScheduleRecurrence, type WebhookSetup } from "../lib/agentDaemon.ts";
+import { agentDaemon, DaemonError, type ScheduledTask, type ScheduleRecurrence, type WebhookSetup } from "../lib/agentDaemon.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { Locale } from "../lib/i18n/locale.ts";
-import type { ProblemNotice } from "../lib/problems.ts";
+import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
+import { problemFromError } from "../lib/problems.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 export const scheduledTasksKey = (baseUrl: string, botId: string) => ["scheduled-tasks", baseUrl, botId];
@@ -32,13 +33,14 @@ export function ScheduledTasks({ baseUrl, botId, close }: {
         await agentDaemon.deleteScheduledTask(botId, id);
       } catch (cause) {
         // The task can disappear after the drawer renders its controls.
-        if (!(cause instanceof DaemonError && cause.status === 404 && !cause.problem)) throw cause;
+        if (!(cause instanceof DaemonError && cause.status === 404 && cause.code === "shell_daemon_response_invalid")) throw cause;
       }
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey }),
   });
 
   const error = plans.error ?? update.error;
+
   return <aside id="scheduled-tasks" aria-labelledby="scheduled-tasks-title"
     className="flex w-72 max-w-[52%] shrink-0 flex-col border-l bg-background">
     <div className="flex items-center justify-between gap-2 border-b px-3 py-2 sm:px-4">
@@ -49,7 +51,7 @@ export function ScheduledTasks({ baseUrl, botId, close }: {
       {plans.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
         <Spinner aria-hidden /> {translate(locale, "scheduledTasks.loading")}
       </p>}
-      {error && <ProblemDisplay className="mb-3" problem={requestProblem(error)}
+      {error && <ProblemDisplay className="mb-3" problem={problemFromError(error)}
         actions={{
           ...(plans.isError ? { retry: () => void plans.refetch() } : {}),
           reload: () => { update.reset(); void plans.refetch(); },
@@ -113,7 +115,7 @@ function TriggerDetails({ plan, locale }: { plan: ScheduledTask; locale: Locale 
 
 function WebhookDetails({ baseUrl, botId, taskId, locale }: { baseUrl: string; botId: string; taskId: string; locale: Locale }) {
   const [setup, setSetup] = useState<WebhookSetup | "loading" | null>(null);
-  const [problem, setProblem] = useState<ProblemNotice>();
+  const [problem, setProblem] = useState<DisplayProblem>();
   const visible = setup !== null && typeof setup === "object";
   const detailsId = `webhook-${taskId}`;
   async function toggleSetup() {
@@ -127,7 +129,7 @@ function WebhookDetails({ baseUrl, botId, taskId, locale }: { baseUrl: string; b
       setSetup(await agentDaemon.webhookSetup(baseUrl, botId, taskId));
     } catch (error) {
       setSetup(null);
-      setProblem(requestProblem(error));
+      setProblem(problemFromError(error));
     }
   }
   return <div className="flex w-full flex-col items-start gap-2">

@@ -5,10 +5,10 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { agentDaemon, DaemonError, type BotPermissionSettings } from "../../lib/agentDaemon.ts";
+import { agentDaemon, type BotPermissionSettings } from "../../lib/agentDaemon.ts";
 import { translate } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
-import { problemField, type ProblemNotice } from "../../lib/problems.ts";
+import { problemField, problemFromError } from "../../lib/problems.ts";
 import { ProblemDisplay } from "../ProblemDisplay.tsx";
 
 type Draft = {
@@ -39,8 +39,7 @@ export function BotPermissions({ baseUrl }: { baseUrl: string }) {
     allowWithoutAsking: permissions.data.allowWithoutAsking.join("\n"),
   });
   const error = save.error ?? permissions.error;
-  const problem: ProblemNotice | undefined = error ? (error instanceof DaemonError && error.problem
-    || { fallback: save.error ? "saveBotPermissions" : "readBotPermissions" }) : undefined;
+  const problem = error ? problemFromError(error) : undefined;
   const modeProblem = problemField(problem, "mode", "bot-approval-mode");
   const askProblem = problemField(problem, "alwaysAsk", "rules-always-ask", "rules-always-ask-help");
   const allowProblem = problemField(problem, "allowWithoutAsking", "rules-allow", "rules-allow-help");

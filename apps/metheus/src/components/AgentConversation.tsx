@@ -16,7 +16,7 @@ import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/com
 import { attachmentAccept } from "../lib/agentAttachments.ts";
 import type { AgentBot, AgentMessage, AgentWork, ApprovalDecision, BotApproval, ToolProgress } from "../lib/agentDaemon.ts";
 import { mapToolStatusToTrace, useConversationSession, type ConversationFeed } from "../lib/conversationSession.ts";
-import type { ProblemBody } from "../lib/generated/problems.ts";
+import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { getShell } from "../lib/shell.ts";
@@ -58,7 +58,7 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
   bot: AgentBot;
   feed: ConversationFeed;
   cache?: CachedConversationTimeline | undefined;
-  onMissing: (botId: string, problem?: ProblemBody) => void;
+  onMissing: (botId: string, problem?: DisplayProblem) => void;
   onScheduledTasksChanged: (botId: string) => void;
   onBotChanged?: (bot: AgentBot) => void;
   target: { messageId: string } | undefined;

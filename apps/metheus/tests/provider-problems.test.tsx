@@ -53,7 +53,7 @@ async function withDesktop(run: (browser: Window) => Promise<void>, language = "
 }
 
 function daemonError(problem: ProblemBody, status = 400) {
-  return new DaemonError(status, diagnostic, problem.code, problem);
+  return new DaemonError(status, problem);
 }
 
 async function click(browser: Window, selector: string) {

@@ -5,7 +5,6 @@ import {
   DaemonError,
   followConversation,
   MessageSendUnconfirmed,
-  requestProblem,
   type AgentBot,
   type AgentMessage,
   type AgentWork,
@@ -27,7 +26,8 @@ import { isInteractiveCard } from "./botCardGraph.ts";
 import { upsertCredentialRequest, type CredentialRequest } from "./credentialRequests.ts";
 import { probeDaemonProtocol, ProtocolMismatch } from "./daemonProtocol.ts";
 import type { ProblemBody } from "./generated/problems.ts";
-import { decodeProblem, type ProblemNotice } from "./problems.ts";
+import type { DisplayProblem } from "./i18n/problems/types.ts";
+import { decodeProblem, problemFromError } from "./problems.ts";
 import { getShell } from "./shell.ts";
 import type { CachedConversationTimeline } from "./timelineCache.ts";
 
@@ -44,7 +44,7 @@ export type ConversationQuestion = ConversationCard<BotQuestion>;
 
 export interface CardResponseFeedback {
   input: CardResponseInput;
-  problem: ProblemNotice;
+  problem: DisplayProblem;
 }
 
 export interface CardControls {
@@ -75,7 +75,7 @@ export interface ConversationFeed {
   placements: Map<number | string, ItemPlacement>;
   before?: string;
   timelineRequest?: TimelineRequest;
-  timelineError?: ProblemNotice;
+  timelineError?: DisplayProblem;
   cardOutcomes: Map<number, CardState[]>;
   work: Map<number, AgentWork>;
   tools: Map<string, ToolProgress>;
@@ -86,7 +86,7 @@ export interface ConversationFeed {
   error: string | ProblemBody;
   draft: string;
   attachments: DraftAttachment[];
-  failure: string | ProblemNotice;
+  failure: "" | DisplayProblem;
   submitting: boolean;
   cardSubmission?: { request: CardResponseRequest; submitting: boolean };
   cardResponseFeedback?: CardResponseFeedback;
@@ -327,7 +327,7 @@ export async function loadEarlierTimelinePage(
     else delete feed.before;
   } catch (error) {
     if (!request.controller.signal.aborted) {
-      feed.timelineError = requestProblem(error);
+      feed.timelineError = problemFromError(error);
     }
   } finally {
     if (feed.timelineRequest === request) {
@@ -433,21 +433,13 @@ export async function submitCardResponse(
     const daemonError = error instanceof DaemonError ? error : undefined;
     if (error instanceof ProtocolMismatch || daemonError?.status === 401) {
       delete feed.cardSubmission;
-      return;
-    }
-    if (daemonError && (daemonError.problem?.code === "provider_unconfigured" ||
-      (daemonError.status < 500 && daemonError.status !== 408))) {
+    } else if (error instanceof DaemonError && (error.code === "provider_unconfigured" ||
+      (error.status !== undefined && error.status >= 400 && error.status < 500 && error.status !== 408))) {
       delete feed.cardSubmission;
-      if (!daemonError.problem && daemonError.code === undefined) {
-        feed.cardResponseFeedback = { input, problem: { fallback: "cardResponseRejected" } };
-      }
+      feed.cardResponseFeedback = { input, problem: error.problem };
     } else {
       attempt.submitting = false;
-      if (!daemonError?.problem) feed.cardResponseFeedback = { input, problem: { fallback: "cardResponseUnconfirmed" } };
-    }
-    if (daemonError?.problem) {
-      const { message: _diagnostic, ...problem } = daemonError.problem;
-      feed.cardResponseFeedback = { input, problem };
+      feed.cardResponseFeedback = { input, problem: { code: "desktop_card_response_unconfirmed" } };
     }
   } finally {
     notifyConversationFeed(feed);
@@ -470,12 +462,12 @@ export function mapToolStatusToTrace(status: ToolProgress["status"]): TraceStatu
 export function appendDraftAttachments(
   current: readonly DraftAttachment[],
   incoming: readonly DraftAttachment[],
-): { next: DraftAttachment[]; error?: string } {
+): { next: DraftAttachment[]; error?: DisplayProblem } {
   if (!incoming.length) return { next: [...current] };
   if (current.length + incoming.length > maxAttachments) {
     return {
       next: [...current],
-      error: `A message can include up to ${maxAttachments} attachments.`,
+      error: { code: "desktop_attachment_count_exceeded", params: { max_count: maxAttachments } },
     };
   }
   return { next: [...current, ...incoming] };
@@ -507,7 +499,7 @@ export function useConversationSession(
     target,
     reconnectDelayMs = 1000,
   }: {
-    onMissing: (botId: string, problem?: ProblemBody) => void;
+    onMissing: (botId: string, problem?: DisplayProblem) => void;
     onScheduledTasksChanged?: (botId: string) => void;
     onBotChanged?: ((bot: AgentBot) => void) | undefined;
     transport?: ConversationTransport;
@@ -570,7 +562,7 @@ export function useConversationSession(
         } catch (error) {
           if (signal.aborted) return;
           if (error instanceof ProtocolMismatch || (error instanceof DaemonError && error.status === 401)) return;
-          if (error instanceof DaemonError && error.status === 404) {
+          if (error instanceof DaemonError && error.code === "bot_not_found") {
             onMissing(botId, error.problem);
             return;
           }
@@ -657,8 +649,7 @@ export function useConversationSession(
       } else if (!feed.draft) {
         feed.draft = text;
       }
-      feed.failure = (error instanceof DaemonError && error.problem)
-        || (error instanceof Error ? error.message : "Could not send the message.");
+      if (!(error instanceof ProtocolMismatch)) feed.failure = problemFromError(error);
     } finally {
       feed.submitting = false;
       notify();
@@ -671,7 +662,7 @@ export function useConversationSession(
     try {
       await activeTransport.retry(botId, messageId);
     } catch (error) {
-      feed.failure = (error instanceof DaemonError && error.problem) || { fallback: "retryTurn" };
+      if (!(error instanceof ProtocolMismatch)) feed.failure = problemFromError(error);
       notify();
     }
   }, [activeTransport, botId, feed, notify]);
@@ -683,7 +674,7 @@ export function useConversationSession(
     try {
       await activeTransport.retryTool(botId, tool.id);
     } catch (error) {
-      feed.failure = (error instanceof DaemonError ? error.problem : undefined) ?? { fallback: "retryToolFailed" };
+      if (!(error instanceof ProtocolMismatch)) feed.failure = problemFromError(error);
       notify();
     }
   }, [activeTransport, botId, connection, feed, notify]);
@@ -696,7 +687,7 @@ export function useConversationSession(
       await activeTransport.respondApproval(botId, id, decision);
       return true;
     } catch (error) {
-      feed.failure = (error instanceof DaemonError ? error.problem : undefined) ?? { fallback: "respondApprovalFailed" };
+      if (!(error instanceof ProtocolMismatch)) feed.failure = problemFromError(error);
       notify();
       return false;
     }

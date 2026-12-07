@@ -1,4 +1,4 @@
-import { serviceFetch } from "./serviceFetch.ts";
+import { DaemonError, invalidDaemonResponse, readDaemonJson, serviceFetch } from "./serviceFetch.ts";
 import { getShell } from "./shell.ts";
 
 export const protocolMismatchCode = "protocol_version_mismatch";
@@ -59,16 +59,23 @@ export async function probeDaemonProtocol(baseUrl: string, { signal, trackMismat
     const response = await serviceFetch(`${baseUrl}/health`, {
       signal: controller.signal, cache: "no-store", credentials: "omit", redirect: "error",
     });
-    if (!response.ok) throw new Error("Could not check the Agent Daemon protocol version.");
-    const health: { service?: unknown; protocolVersion?: unknown } = await response.json();
-    if (health?.service !== "metheus-agent-daemon") throw new Error("This address did not respond as an Agent Daemon.");
+    if (!response.ok) throw invalidDaemonResponse(response);
+    const health = await readDaemonJson<{ service?: unknown; protocolVersion?: unknown } | null>(response, controller.signal);
+    controller.signal.throwIfAborted();
+    if (health?.service !== "metheus-agent-daemon") {
+      throw new DaemonError(response.status, { code: "desktop_not_agent_daemon" });
+    }
     const version = health.protocolVersion === undefined ? 0 : health.protocolVersion;
-    if (!isProtocolVersion(version)) throw new Error("The Agent Daemon reported an invalid protocol version.");
-    if (controller.signal.aborted) throw new DOMException("Protocol check cancelled.", "AbortError");
+    if (!isProtocolVersion(version)) throw invalidDaemonResponse(response);
     if (version !== getShell().protocol.version) {
       throw trackMismatch ? reportProtocolMismatch(baseUrl, version) : new ProtocolMismatch(baseUrl, version);
     }
     return true;
+  } catch (cause) {
+    if (controller.signal.aborted && !signal?.aborted) {
+      throw new DaemonError(undefined, { code: "shell_daemon_unreachable" }, { cause });
+    }
+    throw cause;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", abort);

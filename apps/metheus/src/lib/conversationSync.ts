@@ -1,7 +1,7 @@
 import { DaemonError, type ConversationSyncFrame, type CredentialRecovery, type DeviceNotification } from "./agentDaemon.ts";
 import type { CredentialRequest } from "./credentialRequests.ts";
 import { ProtocolMismatch } from "./daemonProtocol.ts";
-import type { ProblemBody } from "./generated/problems.ts";
+import type { DisplayProblem } from "./i18n/problems/types.ts";
 
 type FollowConversationSync = (
   signal: AbortSignal,
@@ -14,7 +14,7 @@ export async function syncConversations(
   signal: AbortSignal,
   { notify, credentials, recoveries, onProblem, reconnectDelayMs = 1000 }: {
     notify?: (notification: DeviceNotification) => void;
-    onProblem?: (problem: ProblemBody | undefined) => void;
+    onProblem?: (problem: DisplayProblem | undefined) => void;
     credentials?: {
       loadPending: (signal: AbortSignal) => Promise<CredentialRequest[]>;
       receive: (request: CredentialRequest) => boolean;
@@ -37,7 +37,7 @@ export async function syncConversations(
     const liveBots = new Set<string>();
     const liveRecoveries = new Map<string, CredentialRecovery>();
     const report = (error: unknown) => {
-      if (!catchUpSignal.aborted && error instanceof DaemonError && error.problem) onProblem?.(error.problem);
+      if (!catchUpSignal.aborted && error instanceof DaemonError) onProblem?.(error.problem);
     };
     try {
       await follow(signal, frame => {

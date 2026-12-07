@@ -256,7 +256,7 @@ test("a Card Response rejected for missing provider settings keeps the answer ed
   reconcileConversationSnapshot(feed, messageSnapshot([question]));
   const problem = { code: "provider_unconfigured", message: "diagnostic" } as const;
   await submitCardResponse(feed, selection, async () => {
-    throw new DaemonError(503, problem.message, problem.code, problem);
+    throw new DaemonError(503, problem);
   });
   expect(feed.cardSubmission).toBeUndefined();
   expect(conversationMarkup(feed)).toContain("Open Provider settings");
@@ -818,7 +818,7 @@ test("a message send retries the same requestId and restores the draft after rej
       await act(async () => { session().setDraft(draft); });
       await act(async () => session().send());
       expect(session().draft).toBe(draft);
-      expect(session().error).toBe("The message was rejected.");
+      expect(session().error).toEqual({ code: "shell_daemon_response_invalid" });
       expect(session().composerDisabled).toBe(false);
       expect(fetcher).toHaveBeenCalledTimes(2);
       const bodies = fetcher.mock.calls.map(([url, options]) => {
@@ -1297,14 +1297,14 @@ test("startup and reconnect request a live stream without a cursor", async () =>
     globalThis.__METHEUS_SHELL__ = { ...shell, service: { ...shell.service, pair } };
     await pairService({ serviceUrl: otherUrl, code: " pairing-code " });
     expect(connectionState()).toMatchObject({ paired: true, pending: false, serviceUrl: baseUrl });
-    expect(connectionState().problem).toEqual({ fallback: "pairingProtocolMismatch" });
+    expect(connectionState().problem).toEqual({ code: "desktop_pairing_protocol_mismatch" });
     expect(fetcher).not.toHaveBeenCalled();
     globalThis.__METHEUS_SHELL__ = shell;
 
     for (let attempt = 0; attempt < 2; attempt++) {
       await pairService({ serviceUrl: otherUrl, code: "pairing-code" });
       expect(connectionState()).toMatchObject({ paired: true, pending: false, serviceUrl: baseUrl });
-      expect(connectionState().message).toContain("different protocol versions");
+      expect(connectionState().problem).toEqual({ code: "desktop_pairing_protocol_mismatch" });
       expect(await agentDaemon.bots()).toEqual([bot]);
     }
     await syncConversations(
@@ -1342,7 +1342,7 @@ test("startup and reconnect request a live stream without a cursor", async () =>
 });
 
 test.each([
-  { name: "protocol-5 remote on first stream connection", local: false, reconnect: false, health: { protocolVersion: 5 }, version: 5, guidance: "on the host" },
+  { name: "protocol-5 remote on first stream connection", local: false, reconnect: false, health: { protocolVersion: 5 }, version: 5, guidance: "On the host computer" },
   { name: "version-0 local on first stream connection", local: true, reconnect: false, health: {}, version: 0, guidance: "Stop the running Agent Daemon" },
   { name: "newer daemon on reconnect", local: false, reconnect: true, health: { protocolVersion: 7 }, version: 7, guidance: "Check for updates" },
 ])("$name blocks the desktop", async ({ local, reconnect, health, version, guidance }) => {
@@ -1365,8 +1365,8 @@ test.each([
       AbortSignal.timeout(1000),
       { reconnectDelayMs: 0 },
     );
-    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() },
-      createElement(AgentDesktop, { daemon, paired: true, baseUrl })));
+    const html = renderToStaticMarkup(inEnglish(createElement(QueryClientProvider, { client: new QueryClient() },
+      createElement(AgentDesktop, { daemon, paired: true, baseUrl }))));
     expect(html).toContain(guidance);
     expect(html).toContain(`>Protocol ${version}<`);
     expect(html).toContain(`>Protocol ${protocol.version}<`);

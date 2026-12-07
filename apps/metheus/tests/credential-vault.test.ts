@@ -54,7 +54,7 @@ test("the vault editor preserves omitted secrets, rotates only entered values, a
   try {
     expect((await agentDaemon.saveVaultCredential(daemon, update, saved.handle)).revision).toBe(2);
     selectedDaemon = "https://different-daemon.example";
-    await expect(agentDaemon.saveVaultCredential(daemon, update, saved.handle)).rejects.toThrow("The daemon connection changed");
+    await expect(agentDaemon.saveVaultCredential(daemon, update, saved.handle)).rejects.toMatchObject({ problem: { code: "desktop_connection_changed" } });
     expect(fetcher).toHaveBeenCalledTimes(1);
     const [url, request] = fetcher.mock.calls[0]!;
     expect(url).toBe(`${daemon}/settings/credential-vault/vault%3Alogin`);

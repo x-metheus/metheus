@@ -19,7 +19,8 @@ import type { CardControls, ConversationCard } from "../lib/conversationSession.
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { Locale } from "../lib/i18n/locale.ts";
-import { shellNotice, type ProblemNotice, type ShellNotice } from "../lib/problems.ts";
+import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
+import { shellNotice, type ShellNotice } from "../lib/problems.ts";
 import { parseHttpsImageUrl } from "../lib/remoteImageUrl.ts";
 import { getShell } from "../lib/shell.ts";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
@@ -76,7 +77,7 @@ function BotCardImage({ src, alt, className }: { src: string; alt: string; class
   const { locale } = useDisplayLanguage();
   const [failed, setFailed] = useState(false);
   const unavailable = translate(locale, "conversation.contentUnavailable");
-  if (failed) return <span role="status" className="text-sm text-muted-foreground">Content unavailable</span>;
+  if (failed) return <span role="status" className="text-sm text-muted-foreground">{unavailable}</span>;
   return <RemoteImageElement src={src} alt={alt} className={className} loading="lazy"
     onError={() => setFailed(true)}
     fallback={<span className="text-sm text-muted-foreground">{alt || unavailable}</span>} />;
@@ -98,7 +99,7 @@ const CardActions = createContext<(BotCardProps & {
   model: CardModel;
   noticeId: string | undefined;
   invalidField: { id: string; itemIndex: number | undefined } | undefined;
-  reportVisibleProblem: (problem: ProblemNotice | undefined) => void;
+  reportVisibleProblem: (problem: DisplayProblem | undefined) => void;
 }) | null>(null);
 const buttonVariants = { default: "outline", primary: "default", borderless: "link" } as const;
 const buttonLayout = "h-auto min-h-7 whitespace-normal wrap-anywhere";
@@ -440,7 +441,7 @@ function CurrentBotCard(props: BotCardProps) {
   const model = useMemo(() => cardSurface(card), [card]);
   const descriptionId = useId();
   const [values, setValues] = useState<ReadonlyMap<string, BotCardValue>>(() => new Map());
-  const [visibleFieldProblem, reportVisibleProblem] = useState<ProblemNotice>();
+  const [visibleFieldProblem, reportVisibleProblem] = useState<DisplayProblem>();
   useEffect(() => {
     if (!model || model.fields.size === 0) return;
     const filled = structuredClone(model.data);

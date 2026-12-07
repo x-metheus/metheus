@@ -223,6 +223,22 @@ export const jaProblems = problemMessages({
   request_pairing_secret_failed: "Agent Daemon はペアリングに必要な認証情報を作成できませんでした。",
   storage_failed: "Agent Daemon はデータを読み込み、または保存できませんでした。",
   storage_writer_unavailable: "Agent Daemon は変更を確認できませんでした。再読み込みして、変更が保存されたか確認してください。",
+
+  // desktop-local (#182)
+  desktop_not_agent_daemon: "このアドレスには Agent Daemon がありません。Agent Daemon が案内するアドレスを使用してください。",
+  desktop_pairing_protocol_mismatch: "この Agent Daemon は異なるプロトコルバージョンを使用しています。ペアリングする前に Metheus または Agent Daemon を更新してください。",
+  desktop_pairing_revoked: "このデバイスのペアリングは解除されました。Agent Daemon から新しいペアリングコードを取得してください。",
+  desktop_connection_changed: "Agent Daemon への接続が変更されました。この画面を開き直して再試行してください。",
+  desktop_attachment_count_exceeded: "1 件のメッセージには {max_count} 個まで添付できます。別のファイルを追加するには、添付ファイルを 1 個削除してください。",
+  desktop_attachment_filename_too_long: "ファイル名「{name}」が長すぎます。名前を短くしてから、ファイルを選び直してください。",
+  desktop_attachment_format_unsupported: "「{name}」には UTF-8 テキストか、PNG、JPEG、GIF、WebP のいずれかの画像を使用してください。",
+  desktop_attachment_empty: "「{name}」は空です。内容のあるファイルを選択してください。",
+  desktop_attachment_too_large: "「{name}」は {max_kib} KiB を超えています。ファイルを小さくするか、別のファイルを選択してください。",
+  desktop_attachment_unreadable: "「{name}」を開けませんでした。ファイルを選び直すか、添付から削除してください。",
+  desktop_attachment_text_invalid: "「{name}」には内容のある UTF-8 プレーンテキストを使用してください。",
+  desktop_message_too_large: "メッセージと添付ファイルが {max_mib} MiB を超えています。添付ファイルを削除するか、小さくして再試行してください。",
+  desktop_message_send_unconfirmed: "メッセージが送信されたか確認できませんでした。再送信する前に会話を確認してください。",
+  desktop_card_response_unconfirmed: "回答が送信されたか確認できませんでした。同じ回答を再送するか、会話を確認してください。",
 });
 
 export const jaProblemControls = {
@@ -232,36 +248,4 @@ export const jaProblemControls = {
   reload: "再読み込み",
   pairAgain: "再ペアリング",
   details: "詳細",
-  readSettings: "Agent Daemon の設定を読み込めませんでした。",
-  readProviders: "保存済みのプロバイダー設定を読み込めませんでした。",
-  updateProviders: "プロバイダー設定を更新できませんでした。",
-  discoverModels: "プロバイダーのモデル一覧を取得できませんでした。",
-  customProvidersUnavailable: "カスタムプロバイダーを使用するには、Agent Daemon を更新してください。",
-  requestFailed: "Agent Daemon へのリクエストを完了できませんでした。",
-  pairingProtocolMismatch: "この Agent Daemon は異なるプロトコルバージョンを使用しています。ペアリングする前に Metheus または Agent Daemon を更新してください。",
-  retryTurn: "再試行できたか確認できませんでした。もう一度試す前に、会話を確認してください。",
-
-  // credentials and identity (#175)
-  readVaultCredentials: "Agent Daemon から保存済み認証情報を読み込めませんでした。",
-  saveVaultCredential: "保存できたか確認できませんでした。再試行する前に認証情報保管庫を確認してください。",
-  deleteVaultCredential: "保存済み認証情報が削除されたか確認できませんでした。",
-  confirmCredentialDecision: "応答を確認できませんでした。再試行する前に会話を確認してください。",
-  checkCredentialBindings: "対象ホストを確認できませんでした。再接続してから、もう一度お試しください。",
-  openCredentialLink: "認証情報リクエストのリンクを開けませんでした。",
-  readBotPermissions: "Bot の権限を読み込めませんでした。",
-  saveBotPermissions: "Bot の権限を保存できませんでした。",
-  saveBot: "保存できたか確認できませんでした。再試行する前に Bot の一覧を確認してください。",
-  // Card Responses (#176)
-  cardResponseRejected: "カードへの応答を送信できませんでした。内容を確認してからもう一度お試しください。",
-  cardResponseUnconfirmed: "回答が届いたか確認できませんでした。同じ回答を再送信するか、会話を確認してください。",
-  // activity and approvals (#178)
-  retryToolFailed: "再試行を確認できませんでした。会話のアクティビティを確認してください。",
-  respondApprovalFailed: "承認の判断を確認できませんでした。会話のアクティビティを確認してください。",
-  // MCP (#174)
-  mcpReadApps: "Agent Daemon からアプリ一覧を読み込めませんでした。",
-  mcpReadApp: "Agent Daemon からアプリの詳細を読み込めませんでした。",
-  mcpSaveApp: "MCP アプリの設定を保存できませんでした。",
-  mcpRemoveApp: "MCP アプリまたは接続を削除できませんでした。",
-  mcpAuthorizeApp: "認可を完了するための Agent Daemon への接続ができませんでした。",
-  mcpBearerTokenRequired: "この接続を編集し、このエンドポイントとアカウントの Bearer トークンを入力してください。",
 } satisfies typeof enProblemControls;

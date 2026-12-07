@@ -9,9 +9,10 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { agentDaemon, DaemonError, type VaultCredential } from "../lib/agentDaemon.ts";
+import { agentDaemon, type VaultCredential } from "../lib/agentDaemon.ts";
 import { compatibleVaultCredentials, takeCredentialFields, type CredentialRequest, type CredentialResolution } from "../lib/credentialRequests.ts";
-import { decodeShellProblem, problemField, type ProblemNotice } from "../lib/problems.ts";
+import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
+import { problemField, problemFromError, shellNotice } from "../lib/problems.ts";
 import { getShell } from "../lib/shell.ts";
 import { vaultKindLabels } from "../lib/vaultCredentials.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
@@ -45,7 +46,7 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
   const [persistence, setPersistence] = useState(request.persistence);
   const [bindings, setBindings] = useState(request.allowedHosts.join("\n"));
   const [hostsTouched, setHostsTouched] = useState(false);
-  const [error, setError] = useState<ProblemNotice>();
+  const [error, setError] = useState<DisplayProblem>();
   const requestedHosts = bindings.split(/[\s,]+/).filter(Boolean);
   const enabled = !disabled && !sending;
   const vault = useQuery({
@@ -73,8 +74,8 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
     ? { code: "credential_request_selection_changed", field: "handle" } : undefined, "handle", `${id}-selection`);
   const nameProblem = problemField(selection || oneTime ? undefined : error, "name", `${id}-name`);
   const previewError = bindingsPreview.error;
-  const previewProblem: ProblemNotice | undefined = previewError ? {
-    ...(previewError instanceof DaemonError && previewError.problem || { fallback: "checkCredentialBindings" }),
+  const previewProblem: DisplayProblem | undefined = previewError ? {
+    ...problemFromError(previewError),
     field: "allowedHosts",
   } : hostsTouched && needsHost && requestedHosts.length === 0
     ? { code: "vault_hosts_required", field: "allowedHosts" }
@@ -95,11 +96,11 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
     try {
       await agentDaemon.resolveCredentialRequest(daemon, request, resolution);
     } catch (failure) {
-      const problem: ProblemNotice = failure instanceof DaemonError && failure.problem || { fallback: "confirmCredentialDecision" };
+      const problem = problemFromError(failure);
       setError(problem);
       submitLock.current = false;
       setSending(false);
-      if (resolution.decision === "select" && "code" in problem && problem.code === "credential_request_selection_changed") {
+      if (resolution.decision === "select" && problem.code === "credential_request_selection_changed") {
         setSelection(undefined);
         void vault.refetch();
       }
@@ -114,7 +115,7 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
       {safeLink && <a href={safeLink.href} rel="noopener noreferrer nofollow" className="wrap-anywhere text-sm underline"
         onAuxClick={event => event.preventDefault()} onClick={event => {
           event.preventDefault();
-          void getShell().browser.open(safeLink.href).catch(error => setError(decodeShellProblem(error) ?? { fallback: "openCredentialLink" }));
+          void getShell().browser.open(safeLink.href).catch(error => setError(shellNotice(error, { code: "shell_browser_open_failed" })));
         }}>{safeLink.host}</a>}
     </CardHeader>
     <form autoComplete="off" noValidate className="flex flex-col gap-4" onSubmit={event => {
@@ -158,7 +159,7 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
             </Select>
             {selectionProblem.error && <ProblemDisplay problem={selectionProblem.error} variant="field" id={selectionProblem.id} />}
           </Field>}
-          {vault.isError && <ProblemDisplay problem={vault.error instanceof DaemonError && vault.error.problem || { fallback: "readVaultCredentials" }}
+          {vault.isError && <ProblemDisplay problem={problemFromError(vault.error)}
             actions={{ retry: () => void vault.refetch() }} busy={!enabled || vault.isFetching} />}
           {!selection ? <>
             <Field hidden={oneTime} data-invalid={nameProblem.control["aria-invalid"]}>
