@@ -9,7 +9,7 @@ import { agentDaemon, type DeviceNotification } from "../src/lib/agentDaemon.ts"
 import { clearProtocolMismatch, ProtocolMismatch, protocolMismatch, reportProtocolMismatch } from "../src/lib/daemonProtocol.ts";
 import { composeDeviceNotification } from "../src/lib/deviceNotifications.ts";
 import { daemonBootstrap, resultOf } from "../src/lib/daemonIpc.ts";
-import { commands, events, type BootstrapState, type LocalDaemonInfo, type PairingRequest } from "../src/lib/generated/bindings.ts";
+import { commands, events, type BootstrapState, type LocalDaemonInfo, type PendingPairingInfo } from "../src/lib/generated/bindings.ts";
 import { subscribeNativeEvent } from "../src/lib/nativeEvents.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { connectionState, initializeConnection, pairService, subscribePairingRequests } from "../src/lib/pairing.ts";
@@ -82,6 +82,37 @@ async function withNativeDesktop(
   }
 }
 
+async function exerciseConnectionSwap(mode: "re-pair" | "switch"): Promise<unknown> {
+  const worker = new Worker(new URL("./helpers/connection-hotswap.ts", import.meta.url));
+  try {
+    return await new Promise((resolve, reject) => {
+      worker.onmessage = event => resolve(event.data);
+      worker.onerror = event => reject(event.error ?? new Error(event.message));
+      worker.postMessage(mode);
+    });
+  } finally {
+    worker.terminate();
+  }
+}
+
+test("same-origin re-pairing renders fresh queries and replaces Conversation Sync", async () => {
+  expect(await exerciseConnectionSwap("re-pair")).toEqual({
+    before: "Previous Bot", after: "Replacement Bot", opened: ["0", "1"], cancelled: ["0"],
+  });
+});
+
+test("a switch link uses a localized confirmation before the App sends a decision", async () => {
+  const cancel = { id: "cancel-link", decision: "cancel" };
+  expect(await exerciseConnectionSwap("switch")).toEqual({
+    description: expect.stringContaining("https://candidate.example とペアリングし"),
+    beforeCancel: [],
+    afterCancel: "Previous Bot",
+    beforeConfirm: [cancel],
+    afterConfirm: "Replacement Bot",
+    decisions: [cancel, { id: "confirm-link", decision: "confirm_switch" }],
+  });
+});
+
 test("bootstrap preserves OS language preference order and returns public connection metadata", async () => {
   const baseUrl = "https://service.example";
   const preferredLanguages = ["fr-FR", "zh-HK", "en-GB"];
@@ -96,7 +127,7 @@ test("HTTPS pairing sends the address and pairing code through IPC", async () =>
   await bootstrapConnection();
   await pairService({ serviceUrl: "https://service.example", code: "fixture-code" });
   expect(calls).toEqual([{
-    command: "pair_remote_connection", args: { baseUrl: "https://service.example", code: "fixture-code" },
+    command: "pair_remote_connection", args: { baseUrl: "https://service.example", code: "fixture-code", connectionGeneration: "0" },
   }]);
 });
 
@@ -105,26 +136,22 @@ test.each([
   { code: "pairing_code_rejected", message: "The pairing code is invalid or expired", field: "code" },
 ])("native pairing forwards $code from the Agent Daemon", async problem => {
   recordNative({}, { pair_remote_connection: problem });
-  await expect(resultOf(commands.pairRemoteConnection("https://service.example", "fixture-code"))).rejects.toEqual(problem);
+  await expect(resultOf(commands.pairRemoteConnection("https://service.example", "fixture-code", "0"))).rejects.toEqual(problem);
 });
 
-test("startup and live pairing links are drained once through the typed event subscription", async () => {
-  const startup = { serviceUrl: "https://service.example", code: "startup-code" };
-  const live = { serviceUrl: "https://service.example", code: "live-code" };
-  let pending: PairingRequest | null = startup;
-  recordNative({ handlers: { take_pairing_request: () => {
-    const request = pending;
-    pending = null;
-    return request;
-  } } });
+test("startup and live pairing metadata are delivered once per pending request", async () => {
+  const startup = { id: "startup", serviceUrl: "https://service.example", connectionGeneration: "0", requiresConfirmation: false };
+  const live = { ...startup, id: "live" };
+  let pending: PendingPairingInfo = startup;
+  recordNative({ handlers: { pending_pairing_request: () => pending } });
   const dropped = subscribePairingRequests(() => { throw new Error("stale subscription"); }, () => {});
   dropped();
-  const received: PairingRequest[] = [];
+  const received: PendingPairingInfo[] = [];
   const ready = Promise.withResolvers<void>();
   const delivered = Promise.withResolvers<void>();
   const unsubscribe = subscribePairingRequests(request => {
     received.push(request);
-    if (request.code === startup.code) ready.resolve();
+    if (request.id === startup.id) ready.resolve();
     else delivered.resolve();
   }, delivered.reject);
   try {
@@ -214,8 +241,8 @@ test("the pairing form flags another service's address using the native response
       expect(retry).toBeDefined();
       await act(async () => retry!.click());
       expect(calls.filter(call => call.command === "pair_remote_connection")).toEqual([
-        { command: "pair_remote_connection", args: { baseUrl, code: "fixture-code" } },
-        { command: "pair_remote_connection", args: { baseUrl, code: "fixture-code" } },
+        { command: "pair_remote_connection", args: { baseUrl, code: "fixture-code", connectionGeneration: "0" } },
+        { command: "pair_remote_connection", args: { baseUrl, code: "fixture-code", connectionGeneration: "0" } },
       ]);
     });
   } finally {
@@ -279,8 +306,8 @@ test("a local launch failure renders system detail and a working retry in the ap
       delete failures.ensure_local_daemon;
       await click("再試行");
       expect(calls.filter(call => call.command === "ensure_local_daemon")).toEqual([
-        { command: "ensure_local_daemon", args: { initialize: true, retry: null } },
-        { command: "ensure_local_daemon", args: { initialize: true, retry: true } },
+        { command: "ensure_local_daemon", args: { initialize: true, retry: null, connectionGeneration: "0" } },
+        { command: "ensure_local_daemon", args: { initialize: true, retry: true, connectionGeneration: "0" } },
       ]);
       expect(browser.document.querySelector("details blockquote")).toBeNull();
       await click("ローカルの Agent Daemon とペアリング");
@@ -412,13 +439,12 @@ test.each(["HTTP request", "native attachment download"])("a protocol-5 mismatch
   }
 });
 
-test("the protocol upgrade screen checks, installs, and restarts through IPC", async () => {
+test("the protocol upgrade screen checks for and applies the native update", async () => {
   const baseUrl = "https://newer-daemon.example";
   const updateCalls: string[] = [];
   recordNative({ handlers: {
     check_update: () => { updateCalls.push("check"); return "0.2.0"; },
     install_update: () => { updateCalls.push("install"); return null; },
-    restart_app: () => { updateCalls.push("restart"); return null; },
   } });
   const bootstrap = await bootstrapConnection();
   const mismatch = reportProtocolMismatch(baseUrl, 7, bootstrap.protocol.version);
@@ -427,7 +453,7 @@ test("the protocol upgrade screen checks, installs, and restarts through IPC", a
       const button = [...browser.document.querySelectorAll("button")].find(button => button.textContent === "Check for updates");
       expect(button).toBeDefined();
       await act(async () => button!.click());
-      expect(updateCalls).toEqual(["check", "install", "restart"]);
+      expect(updateCalls).toEqual(["check", "install"]);
     });
   } finally {
     clearProtocolMismatch(mismatch);

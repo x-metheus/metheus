@@ -551,7 +551,7 @@ fn a_listener_with_a_mismatched_health_identity_receives_no_settings_token() {
             );
         }
         for _ in 0..2 {
-            let Err(error) = daemon.pairing_code("Metheus").await else {
+            let Err(error) = daemon.pairing_code("Metheus", None).await else {
                 panic!("Pairing should fail")
             };
             assert_eq!(
@@ -953,7 +953,7 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
             .await
             .is_err());
 
-        let pairing = attached.pairing_code("Metheus").await.unwrap();
+        let pairing = attached.pairing_code("Metheus", None).await.unwrap();
         assert_eq!(pairing.local_instance_id, Some(id));
         let paired = attached
             .exchange_pairing_code(
@@ -1032,7 +1032,7 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
         );
         let code = owner
             .0
-            .pairing_code("Standalone desktop")
+            .pairing_code("Standalone desktop", None)
             .await
             .unwrap()
             .code;

@@ -9,16 +9,16 @@ import { Switch } from "@/components/ui/switch";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
+import type { ConnectionGeneration } from "../lib/generated/bindings.ts";
 import type { LocalDaemonController } from "../lib/localDaemon.ts";
-import { pairService } from "../lib/pairing.ts";
+import { pairService, retryConnectionLoad } from "../lib/pairing.ts";
 import { shellNotice, type ShellNotice } from "../lib/problems.ts";
-import { resultOf } from "../lib/daemonIpc.ts";
-import { commands } from "../lib/generated/bindings.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
-export function AddService({ local, baseUrl, pairingError, pairingPending, shellProblems }: {
+export function AddService({ local, baseUrl, connectionGeneration, pairingError, pairingPending, shellProblems }: {
   local: LocalDaemonController;
   baseUrl: string;
+  connectionGeneration: ConnectionGeneration;
   pairingError?: DisplayProblem | undefined;
   pairingPending: boolean;
   shellProblems: ReactNode;
@@ -29,7 +29,7 @@ export function AddService({ local, baseUrl, pairingError, pairingPending, shell
   const codeInput = useRef<HTMLInputElement>(null);
   const [saving, setSaving] = useState(false);
   const [launchError, setLaunchError] = useState<ShellNotice>();
-  const [restartError, setRestartError] = useState<ShellNotice>();
+  const [reloadError, setReloadError] = useState<ShellNotice>();
   const pending = pairingPending || local.pairing;
   const field = pairingError?.field;
   const addressError = field === "baseUrl" ? pairingError : undefined;
@@ -40,11 +40,12 @@ export function AddService({ local, baseUrl, pairingError, pairingPending, shell
     codeInput.current?.select();
   }
 
-  function restart() {
-    void resultOf(commands.restartApp()).catch(error => setRestartError(shellNotice(error)));
+  function reload() {
+    setReloadError(undefined);
+    void retryConnectionLoad().catch(error => setReloadError(shellNotice(error)));
   }
 
-  const retryPairing = serviceUrl.trim() && code.trim() ? () => void pairService({ serviceUrl, code }) : undefined;
+  const retryPairing = serviceUrl.trim() && code.trim() ? () => void pairService({ serviceUrl, code }, undefined, connectionGeneration) : undefined;
 
   async function changeAutostart(enabled: boolean) {
     setSaving(true);
@@ -66,10 +67,10 @@ export function AddService({ local, baseUrl, pairingError, pairingPending, shell
         <h1 className="text-3xl font-semibold tracking-tight">{translate(locale, "connection.title")}</h1>
       </header>
       {pairingError && !addressError && !codeError && <ProblemDisplay problem={pairingError}
-        actions={{ reload: restart, pairAgain, ...(retryPairing && { retry: retryPairing }) }}
+        actions={{ reload, pairAgain, ...(retryPairing && { retry: retryPairing }) }}
         busy={pending} />}
       {shellProblems}
-      {restartError && <ProblemDisplay problem={restartError} actions={{ retry: restart }} />}
+      {reloadError && <ProblemDisplay problem={reloadError} actions={{ reload }} />}
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><MonitorIcon className="size-4" aria-hidden="true" /> {translate(locale, "connection.localTitle")}</CardTitle>
@@ -99,7 +100,7 @@ export function AddService({ local, baseUrl, pairingError, pairingPending, shell
           <CardDescription>{translate(locale, "connection.pairInstructions")}</CardDescription>
         </CardHeader>
         <CardContent>
-          <form noValidate onSubmit={event => { event.preventDefault(); void pairService({ serviceUrl, code }); }}>
+          <form noValidate onSubmit={event => { event.preventDefault(); void pairService({ serviceUrl, code }, undefined, connectionGeneration); }}>
             <FieldGroup>
               <Field data-disabled={pending} data-invalid={!!addressError}>
                 <FieldLabel htmlFor="daemon-address">{translate(locale, "connection.address")}</FieldLabel>

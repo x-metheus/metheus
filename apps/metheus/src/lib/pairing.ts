@@ -1,6 +1,6 @@
-import { nativeProtocolMismatch, ProtocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
-import { resultOf } from "./daemonIpc.ts";
-import { commands, events, type BootstrapState, type ConnectionScope, type PairingRequest } from "./generated/bindings.ts";
+import { clearPreviousProtocolMismatches, nativeProtocolMismatch, ProtocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
+import { connectionChanged, daemonBootstrap, resultOf } from "./daemonIpc.ts";
+import { commands, events, type BootstrapState, type ConnectionScope, type PairingDecision, type PairingRequest, type PendingPairingInfo } from "./generated/bindings.ts";
 import { desktopTimelineCache } from "./indexedTimelineCache.ts";
 import { subscribeNativeEvent } from "./nativeEvents.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
@@ -10,24 +10,57 @@ interface ConnectionState {
   paired: boolean;
   pending: boolean;
   serviceUrl: string;
+  connectionGeneration: BootstrapState["connectionGeneration"];
+  localDaemon: BootstrapState["localDaemon"];
+  cacheReset?: Promise<void>;
   problem?: DisplayProblem;
 }
 
-const revokedProblem = { code: "device_pairing_required" } as const;
-
 let state: ConnectionState | undefined;
 let startupProblem: BootstrapState["problem"];
+let connectionWatchers = 0;
 const listeners = new Set<() => void>();
 
-export function initializeConnection(bootstrap: BootstrapState): void {
-  const { paired, baseUrl, revokedOrigin, localDaemon, problem } = bootstrap;
+function publishSnapshot(bootstrap: BootstrapState, cacheReset?: Promise<void>, previousAddress?: string): void {
+  const { paired, baseUrl, revokedOrigin, localDaemon, problem, connectionGeneration } = bootstrap;
   startupProblem = problem;
   publish({
-    paired,
-    pending: false,
-    serviceUrl: baseUrl ?? revokedOrigin ?? localDaemon.baseUrl,
-    ...(problem ? { problem: problemFromError(problem) } : {}),
+    paired, pending: false, connectionGeneration, localDaemon,
+    serviceUrl: baseUrl ?? revokedOrigin ?? previousAddress ?? localDaemon.baseUrl,
+    ...(cacheReset && { cacheReset }),
+    ...(problem && { problem: problemFromError(problem) }),
   });
+}
+
+export function initializeConnection(bootstrap: BootstrapState, cacheReset?: Promise<void>): void {
+  publishSnapshot(bootstrap, cacheReset);
+}
+
+function applyConnectionSnapshot(bootstrap: BootstrapState): void {
+  const previous = connectionState();
+  if (BigInt(bootstrap.connectionGeneration) <= BigInt(previous.connectionGeneration)) return;
+  const cacheReset = previous.paired
+    ? (previous.cacheReset ?? Promise.resolve()).then(() => desktopTimelineCache.remove(previous.serviceUrl)).catch(error => {
+      console.warn("Could not remove cached Conversations for the daemon.", error);
+    }) : previous.cacheReset;
+  publishSnapshot(bootstrap, cacheReset, previous.paired ? previous.serviceUrl : undefined);
+  clearPreviousProtocolMismatches(bootstrap.connectionGeneration);
+}
+
+export function watchConnection(onError: (error: unknown) => void): () => void {
+  connectionWatchers++;
+  let active = true;
+  const stop = subscribeNativeEvent(events.connectionChanged, applyConnectionSnapshot, onError, () => {
+    // Reconcile any commit between the initial bootstrap and event registration.
+    void daemonBootstrap().then(snapshot => { if (active) applyConnectionSnapshot(snapshot); }, error => { if (active) onError(error); });
+  });
+  return () => { connectionWatchers--; active = false; stop(); };
+}
+
+export function visibleConnectionScope(): ConnectionScope | null | undefined {
+  if (!connectionWatchers) return undefined;
+  if (!state?.paired) return null;
+  return { expectedOrigin: state.serviceUrl, connectionGeneration: state.connectionGeneration };
 }
 
 export function connectionState(): ConnectionState {
@@ -35,39 +68,79 @@ export function connectionState(): ConnectionState {
   return state;
 }
 
-export function subscribePairingRequests(receive: (request: PairingRequest) => void, onError: (error: unknown) => void): () => void {
-  const take = () => {
-    void resultOf(commands.takePairingRequest()).then(request => {
-      if (request) receive(request);
-    }, onError);
-  };
-  // Subscribe first so links arriving during startup are either queued or signalled.
-  return subscribeNativeEvent(events.pairingRequestAvailable, take, onError, take);
+export function isCurrentConnection(scope: ConnectionScope): boolean {
+  return state?.paired === true && state.serviceUrl === scope.expectedOrigin &&
+    state.connectionGeneration === scope.connectionGeneration;
 }
+
+export function subscribePairingRequests(receive: (request: PendingPairingInfo) => void, onError: (error: unknown) => void): () => void {
+  let active = true;
+  let latest = 0;
+  let seen: string | undefined;
+  const refresh = () => {
+    const sequence = ++latest;
+    void resultOf(commands.pendingPairingRequest()).then(request => {
+      if (!active || sequence !== latest || !request || request.id === seen) return;
+      seen = request.id;
+      receive(request);
+    }, error => { if (active && sequence === latest) onError(error); });
+  };
+  const stop = subscribeNativeEvent(events.pairingRequestAvailable, refresh, onError, refresh);
+  return () => { active = false; stop(); };
+}
+
 export function subscribeConnection(listener: () => void): () => void {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 }
+
 function publish(next: ConnectionState): void {
   state = next;
   for (const listener of listeners) listener();
 }
 
-function removeDaemonCache(serviceUrl: string): Promise<void> {
-  return desktopTimelineCache.remove(serviceUrl).catch(error => {
-    console.warn("Could not remove cached Conversations for the daemon.", error);
-  });
+async function pair(
+  serviceUrl: string,
+  exchange: (current: ConnectionState) => Promise<BootstrapState | null>,
+  onProblem?: (problem: DisplayProblem) => void,
+): Promise<void> {
+  const current = connectionState();
+  if (current.pending) return;
+  const attempt = { ...current, pending: true, serviceUrl: current.paired ? current.serviceUrl : serviceUrl };
+  delete attempt.problem;
+  publish(attempt);
+  try {
+    if (startupProblem && startupProblem.code !== "device_pairing_required") throw startupProblem;
+    const result = await exchange(current);
+    if (result) applyConnectionSnapshot(result);
+  } catch (error) {
+    if (connectionState() !== attempt) return;
+    const result = { ...attempt, pending: false };
+    const mismatch = nativeProtocolMismatch(error, undefined, false) ?? (error instanceof ProtocolMismatch ? error : undefined);
+    if (mismatch && (!current.paired || mismatch.baseUrl === current.serviceUrl)) {
+      reportProtocolMismatch(mismatch.baseUrl, mismatch.daemonVersion, mismatch.appVersion, current.connectionGeneration);
+      publish({ ...result, serviceUrl: mismatch.baseUrl });
+      return;
+    }
+    const nativeProblem = decodeShellProblem(error);
+    const problem: DisplayProblem = mismatch ? { code: "desktop_pairing_protocol_mismatch" }
+      : nativeProblem?.code === "shell_daemon_response_invalid" && nativeProblem.field === "baseUrl"
+        ? { code: "desktop_not_agent_daemon", field: "baseUrl" } : problemFromError(error);
+    if (onProblem && !problem.code.startsWith("shell_")) onProblem(problem);
+    else result.problem = problem;
+    publish(result);
+  } finally {
+    if (connectionState() === attempt) publish({ ...attempt, pending: false });
+  }
 }
 
 export async function pairService(
   { serviceUrl, code, localInstanceId }: PairingRequest,
   onProblem?: (problem: DisplayProblem) => void,
+  expectedGeneration = connectionState().connectionGeneration,
 ): Promise<void> {
-  const current = connectionState();
-  if (current.pending) return;
-  publish(current.paired ? { paired: true, pending: true, serviceUrl: current.serviceUrl } : { paired: false, pending: true, serviceUrl });
-  try {
-    if (startupProblem && startupProblem.code !== "device_pairing_required") throw startupProblem;
+  if (connectionState().connectionGeneration !== expectedGeneration) return;
+  await pair(serviceUrl, async ({ connectionGeneration }) => {
     const address = URL.parse(serviceUrl.trim());
     if (!address || !/^https?:$/.test(address.protocol) || address.username || address.password || address.pathname !== "/"
       || address.href !== `${address.origin}/`) {
@@ -77,69 +150,48 @@ export async function pairService(
     if (!pairingCode || new TextEncoder().encode(pairingCode).length > 256 || /\p{Cc}/u.test(pairingCode)) {
       throw new ProblemError({ code: "shell_pairing_code_invalid", field: "code" });
     }
-    if (current.paired && current.serviceUrl !== address.origin) await removeDaemonCache(current.serviceUrl);
-    if (address.protocol === "http:") {
-      await resultOf(commands.pairLocalConnection(address.origin, pairingCode, localInstanceId ?? null));
-      publish({ ...current, pending: false });
-      return;
-    }
-    try {
-      await resultOf(commands.pairRemoteConnection(address.origin, pairingCode));
-    } catch (cause) {
-      const problem = decodeShellProblem(cause);
-      if (problem?.code === "shell_daemon_response_invalid" && problem.field === "baseUrl") {
-        throw new ProblemError({ code: "desktop_not_agent_daemon", field: "baseUrl" });
-      }
-      throw cause;
-    }
-    publish({ ...current, pending: false });
-  } catch (error) {
-    const nativeMismatch = nativeProtocolMismatch(error, undefined, false);
-    const mismatch = nativeMismatch ?? (error instanceof ProtocolMismatch ? error : undefined);
-    const active = connectionState();
-    const result = { paired: active.paired, pending: false, serviceUrl: active.paired ? active.serviceUrl : serviceUrl };
-    if (mismatch && (!active.paired || mismatch.baseUrl === active.serviceUrl)) {
-      reportProtocolMismatch(mismatch.baseUrl, mismatch.daemonVersion);
-      publish({ ...result, serviceUrl: mismatch.baseUrl });
-      return;
-    }
-    const problem: DisplayProblem = mismatch ? { code: "desktop_pairing_protocol_mismatch" } : problemFromError(error);
-    if (onProblem && !problem.code.startsWith("shell_")) {
-      onProblem(problem);
-      publish(result);
-    } else {
-      publish({ ...result, problem });
-    }
-  }
+    return resultOf(address.protocol === "http:"
+      ? commands.pairLocalConnection(address.origin, pairingCode, localInstanceId ?? null, connectionGeneration)
+      : commands.pairRemoteConnection(address.origin, pairingCode, connectionGeneration));
+  }, onProblem);
 }
 
-export async function disconnectService(): Promise<void> {
+export async function resolvePairingLink(request: PendingPairingInfo, decision: PairingDecision): Promise<void> {
+  if (request.connectionGeneration !== connectionState().connectionGeneration) return;
+  if (decision === "cancel") {
+    await resultOf(commands.resolvePairingRequest(request.id, decision));
+    return;
+  }
+  await pair(request.serviceUrl, () => resultOf(commands.resolvePairingRequest(request.id, decision)));
+}
+
+export async function retryConnectionLoad(): Promise<void> {
+  applyConnectionSnapshot(await resultOf(commands.retryConnectionLoad()));
+}
+
+export async function disconnectService(scope: ConnectionScope): Promise<void> {
   const current = connectionState();
+  if (!isCurrentConnection(scope) || current.pending) throw connectionChanged();
   const disconnecting = { ...current, pending: true };
   publish(disconnecting);
   try {
-    // The native clear command restarts the app. Finish the cache removal first.
-    await removeDaemonCache(current.serviceUrl);
-    if (connectionState() !== disconnecting) return;
-    await resultOf(commands.clearConnection(false, null));
-    publish({ paired: false, pending: false, serviceUrl: current.serviceUrl });
-  } catch (error) {
+    applyConnectionSnapshot(await resultOf(commands.clearConnection(false, scope)));
+  } finally {
     if (connectionState() === disconnecting) publish(current);
-    throw error;
   }
 }
 
-export function deviceRevoked(scope?: ConnectionScope): void {
-  if (!state?.paired) return;
-  const { serviceUrl } = state;
-  if (scope && serviceUrl !== scope.expectedOrigin) return;
-  publish({ paired: false, pending: true, serviceUrl, problem: revokedProblem });
-  void removeDaemonCache(serviceUrl).then(() => resultOf(commands.clearConnection(true, scope ?? null))).then(
-    () => publish({ ...connectionState(), pending: false }),
+let revoking: ConnectionScope | undefined;
+
+export function deviceRevoked(scope: ConnectionScope): void {
+  if (!isCurrentConnection(scope) || revoking?.connectionGeneration === scope.connectionGeneration) return;
+  revoking = scope;
+  void resultOf(commands.clearConnection(true, scope)).then(
+    applyConnectionSnapshot,
     error => {
-      const problem = shellNotice(error, { code: "shell_saved_connection_invalid" });
-      const { serviceUrl } = connectionState();
-      publish({ paired: false, pending: false, serviceUrl, problem });
+      if (isCurrentConnection(scope)) {
+        publish({ ...connectionState(), problem: shellNotice(error, { code: "shell_saved_connection_invalid" }) });
+      }
     },
-  );
+  ).finally(() => { if (revoking === scope) revoking = undefined; });
 }

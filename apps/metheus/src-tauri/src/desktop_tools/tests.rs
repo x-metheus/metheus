@@ -6,6 +6,27 @@ use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
 use super::*;
 
+#[tokio::test(flavor = "current_thread")]
+async fn stopping_desktop_tools_awaits_teardown_and_invalidates_the_generation() {
+    let tools = DesktopTools::default();
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
+    let (finished, mut finished_task) = oneshot::channel();
+    let task = tauri::async_runtime::spawn(async move {
+        stopped.cancelled().await;
+        tokio::task::yield_now().await;
+        finished.send(()).expect("teardown observed");
+    });
+    *tools.running.lock().expect("desktop tools lifecycle") = Some(Running { stop, task });
+    tools.stop().await;
+    assert_eq!(finished_task.try_recv(), Ok(()));
+    assert!(tools
+        .running
+        .lock()
+        .expect("desktop tools lifecycle")
+        .is_none());
+}
+
 fn listen(address: SocketAddr) -> TcpListener {
     let socket = TcpSocket::new_v4().unwrap();
     socket.bind(address).unwrap();
@@ -238,14 +259,14 @@ async fn authentic_local_channel_reports_approved_work_when_disabled_after_recon
         let session = fixture.instance_id;
         let fixture = Arc::new(fixture);
         let peer = Arc::new(peer);
-        let (_stop, mut stopped) = watch::channel(());
+        let stopped = CancellationToken::new();
         let (enabled, availability) = watch::channel(true);
         let (approved, approval_received) = oneshot::channel();
         let (finish, finished) = oneshot::channel();
         let mut completion = Some((approved, finished));
         tokio::join!(
             async {
-                Peer::run_requests(&mut events, &mut stopped, availability, |request| {
+                Peer::run_requests(&mut events, &stopped, availability, |request| {
                     assert_eq!(request.id, id, "the disabled session accepted a new request");
                     let (approved, finished) = completion.take().unwrap();
                     let (peer, fixture) = (peer.clone(), fixture.clone());

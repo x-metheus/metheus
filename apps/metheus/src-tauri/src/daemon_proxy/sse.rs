@@ -7,8 +7,8 @@ use tokio::sync::oneshot;
 
 use super::{
     daemon_request_error, decode_json_outcome, immediate_outcome, paired_request,
-    request_cancelled, request_denied, require_main, valid_segment, JsonOutcome, JsonResponse,
-    Proxy,
+    request_cancelled, request_denied, require_main, valid_segment, CurrentProxy, JsonOutcome,
+    JsonResponse, Proxy,
 };
 use crate::connection_ipc::{CancellationHandle, ConnectionGeneration};
 use crate::shell_error::ShellError;
@@ -74,12 +74,13 @@ enum StreamPayload {
 #[specta::specta]
 pub(crate) async fn stream_daemon_events<R: Runtime>(
     webview: Webview<R>,
-    proxy: State<'_, Proxy>,
+    proxy: State<'_, CurrentProxy>,
     handle: CancellationHandle,
     request: StreamRequest,
     frames: Channel<StreamFrame>,
 ) -> Result<JsonResponse, ShellError> {
     require_main(&webview)?;
+    let proxy = proxy.get();
     proxy
         .run(&handle.scope, Some(handle.cancellation_id), async {
             let connection = proxy.paired_connection(&handle.scope)?;
@@ -125,13 +126,14 @@ pub(crate) async fn stream_daemon_events<R: Runtime>(
 #[specta::specta]
 pub(crate) fn acknowledge_daemon_stream<R: Runtime>(
     webview: Webview<R>,
-    proxy: State<'_, Proxy>,
+    proxy: State<'_, CurrentProxy>,
     handle: CancellationHandle,
     sequence: u32,
 ) -> Result<(), ShellError> {
     require_main(&webview)?;
-    proxy.paired_connection(&handle.scope)?;
+    let proxy = proxy.get();
     let mut requests = proxy.requests()?;
+    proxy.paired_connection(&handle.scope)?;
     let request = requests.get_mut(&handle).ok_or_else(request_cancelled)?;
     if let Some((_, acknowledge)) = request
         .pending_frame

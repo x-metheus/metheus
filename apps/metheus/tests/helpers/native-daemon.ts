@@ -64,7 +64,7 @@ async function invokeFixture(command: string, args?: Record<string, unknown>) {
   if (handler) return handler(args ?? {});
   switch (command) {
     case "bootstrap": return bootstrapFixture();
-    case "take_pairing_request":
+    case "pending_pairing_request":
     case "set_desktop_tools_enabled":
     case "show_device_notification": return null;
     case "certificate_untrusted": return fixture.certificateUntrusted ?? false;

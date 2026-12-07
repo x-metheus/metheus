@@ -1,14 +1,14 @@
 //! Credential-free Agent Daemon connection metadata and its Tauri IPC bindings.
 
 use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
-use metheus_protocol::{Problem, ProblemBody, ShellProblem};
+use metheus_protocol::{Problem, ProblemBody};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{Runtime, State, Webview};
 
 use crate::{
     agent_daemon, application_menu, daemon_proxy, desktop_tools, mcp_oauth_callback, notifications,
-    shell_error::ShellError, Connection,
+    shell_error::ShellError, Connection, ShellState,
 };
 
 /// Monotonic within one App process. A decimal string on the wire preserves all 64 bits in JavaScript.
@@ -19,8 +19,15 @@ use crate::{
 pub(super) struct ConnectionGeneration(u64);
 
 impl ConnectionGeneration {
-    // The current pairing flow starts a new App process on each connection change.
     pub(super) const INITIAL: Self = Self(0);
+
+    pub(super) fn next(self) -> Self {
+        Self(
+            self.0
+                .checked_add(1)
+                .expect("connection generation exhausted"),
+        )
+    }
 }
 
 impl From<ConnectionGeneration> for String {
@@ -81,12 +88,12 @@ struct DaemonProtocol {
 pub(super) struct BootstrapState {
     paired: bool,
     /// Canonical active origin, with a null value when unpaired.
-    base_url: Option<String>,
-    connection_generation: ConnectionGeneration,
+    pub(super) base_url: Option<String>,
+    pub(super) connection_generation: ConnectionGeneration,
     local_daemon: LocalDaemonInfo,
     protocol: DaemonProtocol,
-    problem: Option<ShellError>,
-    revoked_origin: Option<String>,
+    pub(super) problem: Option<ShellError>,
+    pub(super) revoked_origin: Option<String>,
     preferred_languages: Vec<String>,
     macos: bool,
 }
@@ -98,14 +105,7 @@ impl BootstrapState {
         problem: Option<ShellError>,
         revoked_origin: Option<String>,
     ) -> Self {
-        let problem = problem.or_else(|| {
-            revoked_origin.as_ref().map(|_| {
-                ShellError::Problem(ProblemBody::new(
-                    Problem::DevicePairingRequired,
-                    "This device must pair with the Agent Daemon again".into(),
-                ))
-            })
-        });
+        let problem = problem.or_else(|| revoked_origin.as_ref().map(|_| revoked_problem()));
         Self {
             paired: connection.is_some(),
             base_url: connection.map(|saved| saved.base_url.clone()),
@@ -121,6 +121,27 @@ impl BootstrapState {
             macos: cfg!(target_os = "macos"),
         }
     }
+
+    pub(super) fn replace_connection(
+        &mut self,
+        connection: Option<&Connection>,
+        local_daemon: LocalDaemonInfo,
+        revoked_origin: Option<String>,
+    ) {
+        self.paired = connection.is_some();
+        self.base_url = connection.map(|saved| saved.base_url.clone());
+        self.connection_generation = self.connection_generation.next();
+        self.local_daemon = local_daemon;
+        self.problem = revoked_origin.as_ref().map(|_| revoked_problem());
+        self.revoked_origin = revoked_origin;
+    }
+}
+
+fn revoked_problem() -> ShellError {
+    ShellError::Problem(ProblemBody::new(
+        Problem::DevicePairingRequired,
+        "This device must pair with the Agent Daemon again".into(),
+    ))
 }
 
 /// A complete connection snapshot for the new generation after pair, switch, or disconnect.
@@ -128,22 +149,15 @@ impl BootstrapState {
 #[serde(transparent)]
 pub(super) struct ConnectionChanged(pub(super) BootstrapState);
 
-/// Read the initial native connection metadata.
+/// Read the latest committed native connection metadata.
 #[tauri::command]
 #[specta::specta]
-pub(super) fn bootstrap<R: Runtime>(
+pub(super) async fn bootstrap<R: Runtime>(
     webview: Webview<R>,
-    state: State<'_, BootstrapState>,
-    proxy: State<'_, daemon_proxy::Proxy>,
+    state: State<'_, ShellState>,
 ) -> Result<BootstrapState, ShellError> {
-    if webview.label() != "main" {
-        return Err(ShellError::new(
-            ShellProblem::ShellCommandFailed,
-            "Connection bootstrap is restricted to the main WebView",
-        ));
-    }
-    proxy.require_current(None)?;
-    Ok(state.inner().clone())
+    daemon_proxy::require_main(&webview)?;
+    Ok(state.commit.lock().await.bootstrap.clone())
 }
 
 pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
@@ -163,8 +177,9 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
             crate::clear_connection,
             crate::open_browser::<tauri::Wry>,
             crate::certificate_untrusted,
-            crate::restart_app,
-            crate::take_pairing_request::<tauri::Wry>,
+            crate::retry_connection_load,
+            crate::pending_pairing_request::<tauri::Wry>,
+            crate::resolve_pairing_request,
             crate::save_remote_image,
             crate::check_update,
             crate::install_update,

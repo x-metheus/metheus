@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { resultOf } from "./daemonIpc.ts";
-import { commands, type LocalDaemonInfo } from "./generated/bindings.ts";
+import { commands, type ConnectionGeneration, type LocalDaemonInfo } from "./generated/bindings.ts";
 import { clearProtocolMismatch, nativeProtocolMismatch, protocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
 import { pairService } from "./pairing.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
@@ -21,6 +21,7 @@ export interface LocalDaemonController {
 export function useLocalDaemon(
   daemon: LocalDaemonInfo,
   paired: boolean,
+  connectionGeneration: ConnectionGeneration,
 ): LocalDaemonController {
   const [autostart, setAutostartState] = useState(daemon.autostart);
   const [ready, setReady] = useState(false);
@@ -30,13 +31,13 @@ export function useLocalDaemon(
   const [pairing, setPairing] = useState(false);
 
   const check = useCallback(async (initialize = true, retry?: true) => {
-    const mismatch = protocolMismatch(daemon.baseUrl);
+    const mismatch = protocolMismatch(daemon.baseUrl, connectionGeneration);
     setChecking(true);
     try {
-      const readiness = await resultOf(commands.ensureLocalDaemon(initialize, retry ?? null));
+      const readiness = await resultOf(commands.ensureLocalDaemon(initialize, retry ?? null, connectionGeneration));
       setError(undefined);
       const version = readiness?.protocolVersion ?? undefined;
-      if (version !== undefined) reportProtocolMismatch(daemon.baseUrl, version);
+      if (version !== undefined) reportProtocolMismatch(daemon.baseUrl, version, undefined, connectionGeneration);
       setReady(readiness !== null && version === undefined);
       setAttached(readiness?.attached === true && version === undefined);
       if (readiness && version === undefined && mismatch) {
@@ -45,35 +46,36 @@ export function useLocalDaemon(
     } catch (cause) {
       setReady(false);
       setAttached(false);
-      setError(nativeProtocolMismatch(cause, daemon.baseUrl)
+      setError(nativeProtocolMismatch(cause, daemon.baseUrl, true, undefined, connectionGeneration)
         ? undefined : shellNotice(cause, { code: "shell_local_daemon_start_failed" }));
     } finally {
       setChecking(false);
     }
-  }, [daemon]);
+  }, [daemon, connectionGeneration]);
 
   useEffect(() => {
     if (paired && daemon.paired) void check(false);
   }, [check, daemon.paired, paired]);
 
   const setAutostart = useCallback(async (enabled: boolean) => {
-    await resultOf(commands.setDaemonAutostart(enabled));
+    await resultOf(commands.setDaemonAutostart(enabled, connectionGeneration));
     setAutostartState(enabled);
-  }, []);
+  }, [connectionGeneration]);
 
   const pairLocal = useCallback(async () => {
     setPairing(true);
     setError(undefined);
     try {
-      await pairService(await resultOf(commands.localDaemonPairingCode()), setError);
+      const request = await resultOf(commands.localDaemonPairingCode(connectionGeneration));
+      await pairService(request, setError, connectionGeneration);
     } catch (cause) {
-      if (!nativeProtocolMismatch(cause, daemon.baseUrl)) {
+      if (!nativeProtocolMismatch(cause, daemon.baseUrl, true, undefined, connectionGeneration)) {
         setError(decodeProblem(cause) ?? shellNotice(cause, { code: "shell_pairing_code_unavailable" }));
       }
     } finally {
       setPairing(false);
     }
-  }, [daemon]);
+  }, [daemon, connectionGeneration]);
 
   return {
     autostart,

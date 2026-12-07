@@ -14,7 +14,7 @@ import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
-import { commands } from "../lib/generated/bindings.ts";
+import { commands, type ConnectionScope } from "../lib/generated/bindings.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { RemoteImageElement } from "./RemoteImageElement.tsx";
 
@@ -23,15 +23,15 @@ type Preview = { kind: "text" | "image"; value: string }
   | { kind: "error"; problem: DisplayProblem };
 
 export type RemoteImage = { url: string; name: string };
-export type AttachmentSource = { botId: string; attachment: AgentAttachment; connected: boolean };
+export type AttachmentSource = { botId: string; scope?: ConnectionScope | undefined; attachment: AgentAttachment; connected: boolean };
 export type PreviewSource = RemoteImage | AttachmentSource;
 
 const galleryImageFrame = "flex h-[65dvh] min-w-0 items-center justify-center rounded-lg bg-muted p-2";
 const sanitizeFilename = (name: string) => name.replace(/[<>:"/\\|?*\p{Cc}]/gu, "_");
 
-export function useAttachmentPreview(botId: string, { id, mediaType }: AgentAttachment, enabled: boolean, connected: boolean) {
+export function useAttachmentPreview(botId: string, { id, mediaType }: AgentAttachment, enabled: boolean, connected: boolean, scope?: ConnectionScope) {
   const [result, setResult] = useState<{ key: string; preview: Preview }>();
-  const key = `${botId}:${id}:${mediaType}`;
+  const key = JSON.stringify([scope?.expectedOrigin, scope?.connectionGeneration, botId, id, mediaType]);
   const isText = mediaType === "text/plain";
   const preview = enabled && result?.key === key ? result.preview : undefined;
   // Keep the effect that owns a loaded image's URL alive across disconnects.
@@ -47,7 +47,7 @@ export function useAttachmentPreview(botId: string, { id, mediaType }: AgentAtta
     };
     async function load() {
       try {
-        const { contentType, bytes } = await agentDaemon.attachment(botId, id, signal);
+        const { contentType, bytes } = await agentDaemon.attachment(botId, id, signal, scope);
         const responseType = contentType.split(";", 1)[0]?.trim().toLowerCase();
         if (responseType !== mediaType) throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" });
         if (signal.aborted) return;
@@ -71,7 +71,7 @@ export function useAttachmentPreview(botId: string, { id, mediaType }: AgentAtta
       controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [active, botId, id, isText, key, mediaType]);
+  }, [active, botId, id, isText, key, mediaType, scope]);
   return preview;
 }
 
@@ -152,18 +152,13 @@ function RemoteImagePreview({ url, name }: RemoteImage) {
   </>;
 }
 
-function AttachmentPreviewDetails({ botId, attachment, connected, gallery }: {
-  botId: string;
-  attachment: AgentAttachment;
-  connected: boolean;
-  gallery: ImageGallery | undefined;
-}) {
+function AttachmentPreviewDetails({ botId, scope, attachment, connected, gallery }: AttachmentSource & { gallery: ImageGallery | undefined }) {
   const { locale } = useDisplayLanguage();
   const [saveError, setSaveError] = useState<DisplayProblem>();
   const [saving, setSaving] = useState(false);
   const isText = attachment.mediaType === "text/plain";
   const canPreview = attachment.available && (isText || isAttachmentImage(attachment.mediaType));
-  const preview = useAttachmentPreview(botId, attachment, canPreview, connected);
+  const preview = useAttachmentPreview(botId, attachment, canPreview, connected, scope);
   const canSave = preview?.kind === "text" || preview?.kind === "image";
 
   async function save() {
@@ -173,7 +168,7 @@ function AttachmentPreviewDetails({ botId, attachment, connected, gallery }: {
     const extension = isText ? "txt" : attachment.mediaType.slice("image/".length);
     const lower = name.toLowerCase();
     const hasExtension = lower.endsWith(`.${extension}`) || (extension === "jpeg" && lower.endsWith(".jpg"));
-    try { await agentDaemon.saveAttachment(botId, attachment.id, hasExtension ? name : `${name}.${extension}`); }
+    try { await agentDaemon.saveAttachment(botId, attachment.id, hasExtension ? name : `${name}.${extension}`, undefined, scope); }
     catch (error) {
       if (!(error instanceof ProtocolMismatch)) {
         setSaveError(problemFromError(error));

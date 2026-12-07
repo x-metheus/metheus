@@ -16,6 +16,7 @@ import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/com
 import { attachmentAccept } from "../lib/agentAttachments.ts";
 import type { AgentBot, AgentMessage, AgentWork, ApprovalDecision, BotApproval, ToolProgress } from "../lib/agentDaemon.ts";
 import { mapToolStatusToTrace, useConversationSession, type ConversationFeed } from "../lib/conversationSession.ts";
+import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
@@ -54,9 +55,10 @@ const approvalLabel = {
 } as const;
 const earlierScrollThreshold = 96;
 
-export function AgentConversationView({ bot, baseUrl, feed, cache, onMissing, onScheduledTasksChanged, onBotChanged, target, onTargetReached }: {
+export function AgentConversationView({ bot, baseUrl, scope, feed, cache, onMissing, onScheduledTasksChanged, onBotChanged, target, onTargetReached }: {
   bot: AgentBot;
   baseUrl: string;
+  scope?: ConnectionScope;
   feed: ConversationFeed;
   cache?: CachedConversationTimeline | undefined;
   onMissing: (botId: string, problem?: DisplayProblem) => void;
@@ -66,7 +68,7 @@ export function AgentConversationView({ bot, baseUrl, feed, cache, onMissing, on
   onTargetReached?: (target: { messageId: string }) => void;
 }) {
   const { locale } = useDisplayLanguage();
-  const session = useConversationSession(bot.id, feed, { cache, onMissing, onScheduledTasksChanged, onBotChanged, target });
+  const session = useConversationSession(bot.id, feed, { cache, scope, onMissing, onScheduledTasksChanged, onBotChanged, target });
   const picker = useRef<HTMLInputElement>(null);
   const composerId = useId();
   const composerProblem = typeof session.error === "object" ? session.error : undefined;
@@ -124,7 +126,7 @@ export function AgentConversationView({ bot, baseUrl, feed, cache, onMissing, on
         const work = session.work.get(message.id);
         return <MessageScrollerItem key={message.id} messageId={String(message.id)}>
           <ConversationMessage message={message} attachmentContext={{
-            botId: bot.id, connected: connection === "connected", reuseDisabled: composerDisabled, onReuse: session.attach,
+            botId: bot.id, scope, connected: connection === "connected", reuseDisabled: composerDisabled, onReuse: session.attach,
           }}>
             {part.cards?.map(({ card, messageId, outcome }) => {
               const feedback = session.cardResponseFeedback;

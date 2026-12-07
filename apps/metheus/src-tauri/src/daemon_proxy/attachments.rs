@@ -10,7 +10,8 @@ use uuid::Uuid;
 
 use super::{
     daemon_request_error, decode_json_outcome, immediate_outcome, paired_request,
-    request_cancelled, request_denied, require_main, valid_segment, JsonOutcome, Proxy,
+    request_cancelled, request_denied, require_main, valid_segment, CurrentProxy, JsonOutcome,
+    Proxy,
 };
 use crate::connection_ipc::{CancellationId, ConnectionGeneration, ConnectionScope};
 use crate::shell_error::ShellError;
@@ -58,7 +59,7 @@ pub(crate) async fn preview_daemon_attachment<R: Runtime>(
     cancellation_id: Option<CancellationId>,
 ) -> Result<AttachmentResponse<AttachmentPreview>, ShellError> {
     require_main(&webview)?;
-    let proxy = webview.state::<Proxy>();
+    let proxy = webview.state::<CurrentProxy>().get();
     proxy
         .run(
             &scope,
@@ -105,7 +106,7 @@ pub(super) async fn download_to<R: Runtime>(
     directory: impl FnOnce() -> Result<PathBuf, ShellError> + Send + 'static,
 ) -> Result<AttachmentResponse<String>, ShellError> {
     require_main(webview)?;
-    let proxy = webview.state::<Proxy>();
+    let proxy = webview.state::<CurrentProxy>().get();
     let cancellation = proxy.start_cancellation(&scope, cancellation_id)?;
     let token = cancellation
         .as_ref()
@@ -119,14 +120,15 @@ pub(super) async fn download_to<R: Runtime>(
         .await?;
     let outcome = match response.outcome {
         AttachmentOutcome::Success { value } => {
-            let app = webview.app_handle().clone();
+            let writer = proxy.clone();
+            let write_scope = scope.clone();
             let token = token.clone();
             let path = tauri::async_runtime::spawn_blocking(move || {
                 let directory = directory()?;
-                let proxy = app.state::<Proxy>();
+                let proxy = writer;
                 // Serialize the last scope check and file write with retirement and cancellation.
                 let _requests = proxy.requests()?;
-                proxy.paired_connection(&scope)?;
+                proxy.paired_connection(&write_scope)?;
                 if token.is_cancelled() {
                     return Err(request_cancelled());
                 }
@@ -149,6 +151,7 @@ pub(super) async fn download_to<R: Runtime>(
             AttachmentOutcome::ProtocolMismatch { protocol_version }
         }
     };
+    proxy.require_current(Some(&scope))?;
     Ok(AttachmentResponse {
         connection_generation: response.connection_generation,
         status: response.status,

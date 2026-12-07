@@ -18,20 +18,23 @@ use rig_core::tool::{ToolErrorKind, ToolOutput};
 use rig_tools::Seen;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_dialog::{
     DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
 };
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use self::credentials::{CredentialFiles, Detail, MAX_PAYLOAD_BYTES, Payload};
 use self::executor::Name;
 use crate::agent_daemon::{https_client, supports_protocol, LocalDaemon};
+use crate::connection_ipc::ConnectionGeneration;
+use crate::daemon_proxy::{require_main, CurrentProxy};
 use crate::shell_error::ShellError;
-use crate::Connection;
+use crate::{Connection, ShellState};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -45,54 +48,68 @@ const CHANNEL_PATH: &str = "/api/desktop-tools";
 pub(super) struct DesktopTools {
     running: Mutex<Option<Running>>,
     enabled: watch::Sender<bool>,
+    approval: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[tauri::command]
 #[specta::specta]
-pub(super) fn set_desktop_tools_enabled(
+pub(super) async fn set_desktop_tools_enabled(
+    webview: tauri::Webview,
+    shell: tauri::State<'_, ShellState>,
     state: tauri::State<'_, DesktopTools>,
     enabled: bool,
+    connection_generation: ConnectionGeneration,
 ) -> Result<(), ShellError> {
+    require_main(&webview)?;
+    let _commit = shell.commit.lock().await;
+    webview
+        .state::<CurrentProxy>()
+        .get()
+        .require_generation(connection_generation)?;
     state.enabled.send_replace(enabled);
     Ok(())
 }
 
 struct Running {
-    stop: watch::Sender<()>,
+    stop: CancellationToken,
     task: tauri::async_runtime::JoinHandle<()>,
 }
 impl DesktopTools {
-    pub(super) fn start(&self, app: AppHandle, connection: Connection) {
-        let (stop, mut stopped) = watch::channel(());
+    pub(super) fn start<R: Runtime>(&self, app: AppHandle<R>, connection: Connection) {
+        let stop = CancellationToken::new();
+        let stopped = stop.clone();
         let mut enabled = self.enabled.subscribe();
+        let approval = Arc::clone(&self.approval);
         let task = tauri::async_runtime::spawn(async move {
             let Ok(client) = client() else {
                 return;
             };
-            let approval = Arc::new(tokio::sync::Mutex::new(()));
             let local = app.state::<LocalDaemon>();
             loop {
                 tokio::select! {
                     biased;
-                    _ = stopped.changed() => break,
+                    _ = stopped.cancelled() => break,
                     result = enabled.wait_for(|enabled| *enabled) => {
                         if result.is_err() { break; }
                     }
                 }
                 let connected = tokio::select! {
                     biased;
-                    _ = stopped.changed() => break,
+                    _ = stopped.cancelled() => break,
                     _ = enabled.wait_for(|enabled| !*enabled) => continue,
                     result = Peer::connect(&client, &local, &connection, &approval) => result,
                 };
                 match connected {
-                    Ok((peer, events)) => peer.run(events, app.clone(), stopped.clone(), enabled.clone()).await,
+                    Ok((peer, events)) => {
+                        peer.run(events, app.clone(), &stopped, enabled.clone())
+                            .await
+                    }
                     Err(ConnectError::Unauthorized) => break,
                     Err(ConnectError::Unavailable) => {}
                 }
                 tokio::select! {
                     biased;
-                    _ = stopped.changed() => break,
+                    _ = stopped.cancelled() => break,
                     _ = tokio::time::sleep(RECONNECT_DELAY) => {}
                 }
             }
@@ -103,15 +120,18 @@ impl DesktopTools {
             .expect("desktop connection lock poisoned") = Some(Running { stop, task });
     }
 
-    pub(super) fn stop(&self) {
+    pub(super) async fn stop(&self) {
         let running = self
             .running
             .lock()
             .expect("desktop connection lock poisoned")
             .take();
+        if let Some(running) = &running {
+            running.stop.cancel();
+        }
+        self.enabled.send_replace(false);
         if let Some(running) = running {
-            drop(running.stop);
-            let _ = tauri::async_runtime::block_on(running.task);
+            let _ = running.task.await;
         }
     }
 }
@@ -214,22 +234,30 @@ impl Peer {
         ))
     }
 
-    async fn run(
+    async fn run<R: Runtime>(
         self,
         mut events: Events,
-        app: AppHandle,
-        mut stopped: watch::Receiver<()>,
+        app: AppHandle<R>,
+        stopped: &CancellationToken,
         enabled: watch::Receiver<bool>,
     ) {
         let peer = Arc::new(self);
         let request_enabled = enabled.clone();
-        Self::run_requests(&mut events, &mut stopped, enabled, |request| {
+        Self::run_requests(&mut events, stopped, enabled, |request| {
             let (peer, app) = (peer.clone(), app.clone());
             let enabled = request_enabled.clone();
+            let stopped = stopped.clone();
             async move {
-                let id = request.id;
-                let result = peer.execute(request, &app, enabled).await;
-                peer.submit(&app.state::<LocalDaemon>(), id, &result).await
+                tokio::select! {
+                    biased;
+                    _ = stopped.cancelled() => false,
+                    submitted = async {
+                        let id = request.id;
+                        let result = peer.execute(request, &app, enabled, &stopped).await;
+                        if stopped.is_cancelled() { return false; }
+                        peer.submit(&app.state::<LocalDaemon>(), id, &result).await
+                    } => submitted,
+                }
             }
         })
         .await;
@@ -239,7 +267,7 @@ impl Peer {
 
     async fn run_requests<F>(
         events: &mut Events,
-        stopped: &mut watch::Receiver<()>,
+        stopped: &CancellationToken,
         mut enabled: watch::Receiver<bool>,
         mut handle: impl FnMut(Request) -> F,
     ) where
@@ -251,7 +279,7 @@ impl Peer {
         while accepting || !jobs.is_empty() {
             tokio::select! {
                 biased;
-                _ = stopped.changed() => break,
+                _ = stopped.cancelled() => break,
                 _ = enabled.wait_for(|enabled| !*enabled), if accepting => accepting = false,
                 result = jobs.join_next_with_id(), if !jobs.is_empty() => {
                     let Some(result) = result else { break; };
@@ -365,11 +393,12 @@ impl Peer {
         .map(|response| response.status())
     }
 
-    async fn execute(
+    async fn execute<R: Runtime>(
         &self,
         request: Request,
-        app: &AppHandle,
+        app: &AppHandle<R>,
         mut enabled: watch::Receiver<bool>,
+        stopped: &CancellationToken,
     ) -> Execution {
         let refused = |message: &str| Execution::Refused {
             message: message.into(),
@@ -426,6 +455,9 @@ impl Peer {
             _ = enabled.wait_for(|enabled| !*enabled) => return refused(UNAVAILABLE),
             gate = self.approval.clone().lock_owned() => gate,
         };
+        if stopped.is_cancelled() {
+            return Execution::Denied;
+        }
         let Some(window) = app.get_webview_window("main") else {
             return Execution::Denied;
         };
@@ -456,7 +488,7 @@ impl Peer {
             _ = enabled.wait_for(|enabled| !*enabled) => return refused(UNAVAILABLE),
             approved = approved => approved,
         };
-        if approved != Ok(true) {
+        if stopped.is_cancelled() || approved != Ok(true) {
             return Execution::Denied;
         }
         let local = app.state::<LocalDaemon>();

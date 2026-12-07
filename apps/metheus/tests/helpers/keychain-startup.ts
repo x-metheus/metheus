@@ -22,7 +22,7 @@ self.onmessage = async ({ data: error }) => {
       preferredLanguages: ["ja"], macos: false,
       protocol: { version: 6, header: "x-metheus-protocol-version" }, problem: error,
     } satisfies BootstrapState;
-    if (command === "set_desktop_tools_enabled" || command === "take_pairing_request") return null;
+    if (command === "set_desktop_tools_enabled" || command === "pending_pairing_request") return null;
     throw new Error(`Unexpected startup command ${command}`);
   }, { shouldMockEvents: true });
   const { startApp } = await import("../../src/app.tsx");

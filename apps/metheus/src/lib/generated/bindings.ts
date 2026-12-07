@@ -7,7 +7,7 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
-	/**  Read the initial native connection metadata. */
+	/**  Read the latest committed native connection metadata. */
 	bootstrap: (options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("bootstrap", undefined, options)),
 	/**  Send a permitted JSON request to the currently paired Agent Daemon. */
 	daemonJsonRequest: (scope: ConnectionScope, request: JsonRequest, cancellationId: CancellationId | null, options?: InvokeOptions) => typedError<JsonResponse, ShellError>(__TAURI_INVOKE("daemon_json_request", { scope, request, cancellationId }, options)),
@@ -25,21 +25,22 @@ export const commands = {
 	registerDaemonRequest: (handle: CancellationHandle, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("register_daemon_request", { handle }, options)),
 	/**  Cancel a registered request in its original connection scope. */
 	cancelDaemonRequest: (handle: CancellationHandle, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("cancel_daemon_request", { handle }, options)),
-	pairLocalConnection: (baseUrl: string, code: string, localInstanceId: string | null, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("pair_local_connection", { baseUrl, code, localInstanceId }, options)),
-	pairRemoteConnection: (baseUrl: string, code: string, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("pair_remote_connection", { baseUrl, code }, options)),
-	clearConnection: (revoked: boolean | null, scope: ConnectionScope | null, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("clear_connection", { revoked, scope }, options)),
+	pairLocalConnection: (baseUrl: string, code: string, localInstanceId: string | null, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("pair_local_connection", { baseUrl, code, localInstanceId, connectionGeneration }, options)),
+	pairRemoteConnection: (baseUrl: string, code: string, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("pair_remote_connection", { baseUrl, code, connectionGeneration }, options)),
+	clearConnection: (revoked: boolean, scope: ConnectionScope, options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("clear_connection", { revoked, scope }, options)),
 	openBrowser: (value: string, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("open_browser", { value }, options)),
 	certificateUntrusted: (origin: string, options?: InvokeOptions) => typedError<boolean, ShellError>(__TAURI_INVOKE("certificate_untrusted", { origin }, options)),
-	restartApp: (options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("restart_app", undefined, options)),
-	takePairingRequest: (options?: InvokeOptions) => typedError<PairingRequest | null, ShellError>(__TAURI_INVOKE("take_pairing_request", undefined, options)),
+	retryConnectionLoad: (options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("retry_connection_load", undefined, options)),
+	pendingPairingRequest: (options?: InvokeOptions) => typedError<PendingPairingInfo | null, ShellError>(__TAURI_INVOKE("pending_pairing_request", undefined, options)),
+	resolvePairingRequest: (id: string, decision: PairingDecision, options?: InvokeOptions) => typedError<BootstrapState | null, ShellError>(__TAURI_INVOKE("resolve_pairing_request", { id, decision }, options)),
 	saveRemoteImage: (url: string, name: string, options?: InvokeOptions) => typedError<string, ShellError>(__TAURI_INVOKE("save_remote_image", { url, name }, options)),
 	checkUpdate: (options?: InvokeOptions) => typedError<string | null, ShellError>(__TAURI_INVOKE("check_update", undefined, options)),
 	installUpdate: (options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("install_update", undefined, options)),
-	ensureLocalDaemon: (initialize: boolean, retry: boolean | null, options?: InvokeOptions) => typedError<LocalReadiness | null, ShellError>(__TAURI_INVOKE("ensure_local_daemon", { initialize, retry }, options)),
-	setDaemonAutostart: (enabled: boolean, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_daemon_autostart", { enabled }, options)),
+	ensureLocalDaemon: (initialize: boolean, retry: boolean | null, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<LocalReadiness | null, ShellError>(__TAURI_INVOKE("ensure_local_daemon", { initialize, retry, connectionGeneration }, options)),
+	setDaemonAutostart: (enabled: boolean, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_daemon_autostart", { enabled, connectionGeneration }, options)),
 	setDaemonLifecycleMode: (mode: LocalLifecycleMode, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_daemon_lifecycle_mode", { mode }, options)),
-	setDesktopToolsEnabled: (enabled: boolean, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_desktop_tools_enabled", { enabled }, options)),
-	localDaemonPairingCode: (options?: InvokeOptions) => typedError<PairingRequest, ShellError>(__TAURI_INVOKE("local_daemon_pairing_code", undefined, options)),
+	setDesktopToolsEnabled: (enabled: boolean, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_desktop_tools_enabled", { enabled, connectionGeneration }, options)),
+	localDaemonPairingCode: (connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<PairingRequest, ShellError>(__TAURI_INVOKE("local_daemon_pairing_code", { connectionGeneration }, options)),
 	/**
 	 *  Bind the ephemeral loopback port before handing its redirect URI to the caller.
 	 *
@@ -193,6 +194,8 @@ export type NotificationTarget = {
 	toolId: string | null,
 };
 
+export type PairingDecision = "pair" | "confirm_switch" | "cancel";
+
 export type PairingRequest = {
 	serviceUrl: string,
 	code: string,
@@ -201,6 +204,13 @@ export type PairingRequest = {
 
 /**  Signals that the WebView can consume a queued deep-link pairing request. */
 export type PairingRequestAvailable = null;
+
+export type PendingPairingInfo = {
+	id: string,
+	serviceUrl: string,
+	connectionGeneration: ConnectionGeneration,
+	requiresConfirmation: boolean,
+};
 
 /**  A handle for IPC and the redirect URI that can be sent to the provider. */
 export type PreparedCallback = {

@@ -1,7 +1,7 @@
 //! Restricted native transport for desktop Agent Daemon requests.
 
 use std::collections::{hash_map::Entry, BTreeMap, HashMap};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::{future::Future, time::Duration};
 
 use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
@@ -24,10 +24,28 @@ use crate::{shell_error::ShellError, Connection};
 pub(super) mod attachments;
 pub(super) mod sse;
 
+/// In-flight commands keep the exact proxy they started with, even after publication.
+pub(super) struct CurrentProxy(RwLock<Arc<Proxy>>);
+
+impl CurrentProxy {
+    pub(super) fn new(proxy: Proxy) -> Self {
+        Self(RwLock::new(Arc::new(proxy)))
+    }
+
+    pub(super) fn get(&self) -> Arc<Proxy> {
+        Arc::clone(&self.0.read().expect("current proxy lock poisoned"))
+    }
+
+    pub(super) fn replace(&self, next: Proxy) {
+        let mut current = self.0.write().expect("current proxy lock poisoned");
+        current.retire();
+        *current = Arc::new(next);
+    }
+}
+
 pub(super) struct Proxy {
-    connection: Option<Connection>,
-    pairing_origin: Option<String>,
-    generation: ConnectionGeneration,
+    pub(super) connection: Option<Connection>,
+    pub(super) generation: ConnectionGeneration,
     https: OnceCell<Client>,
     retired: CancellationToken,
     requests: Mutex<HashMap<CancellationHandle, CancellableRequest>>,
@@ -54,22 +72,31 @@ impl Drop for ActiveCancellation<'_> {
 }
 
 impl Proxy {
-    pub(super) fn new(connection: Option<Connection>, pairing_origin: Option<String>) -> Self {
+    pub(super) fn new(connection: Option<Connection>, generation: ConnectionGeneration) -> Self {
         Self {
             connection,
-            pairing_origin,
-            generation: ConnectionGeneration::INITIAL,
+            generation,
             https: OnceCell::new(),
             retired: CancellationToken::new(),
             requests: Mutex::new(HashMap::new()),
         }
     }
 
-    /// Stop in-flight requests when the legacy pairing flow commits a change and restarts.
+    /// Prevent further frame delivery and file writes, and cancel outstanding transport work.
     pub(super) fn retire(&self) {
         // Serialize retirement with Channel delivery and download writes.
         let _requests = self.requests.lock();
         self.retired.cancel();
+    }
+
+    pub(super) fn require_generation(
+        &self,
+        generation: ConnectionGeneration,
+    ) -> Result<(), ShellError> {
+        if generation != self.generation {
+            return Err(connection_changed());
+        }
+        self.require_current(None)
     }
 
     pub(super) fn require_current(
@@ -225,8 +252,7 @@ impl Proxy {
             || (self
                 .connection
                 .as_ref()
-                .is_some_and(|active| active.base_url != scope.expected_origin)
-                && self.pairing_origin.as_deref() != Some(&scope.expected_origin))
+                .is_some_and(|active| active.base_url != scope.expected_origin))
         {
             return Err(connection_changed());
         }
@@ -234,7 +260,7 @@ impl Proxy {
     }
 }
 
-fn connection_changed() -> ShellError {
+pub(super) fn connection_changed() -> ShellError {
     ShellError::new(
         ShellProblem::ShellConnectionChanged,
         "The Agent Daemon connection changed",
@@ -476,12 +502,13 @@ fn decode_json_outcome(status: StatusCode, bytes: &[u8]) -> JsonOutcome {
 #[specta::specta]
 pub(super) async fn daemon_json_request<R: Runtime>(
     webview: Webview<R>,
-    proxy: State<'_, Proxy>,
+    proxy: State<'_, CurrentProxy>,
     scope: ConnectionScope,
     request: JsonRequest,
     cancellation_id: Option<CancellationId>,
 ) -> Result<JsonResponse, ShellError> {
     require_main(&webview)?;
+    let proxy = proxy.get();
     proxy
         .run(&scope, cancellation_id, async {
             let connection = proxy.paired_connection(&scope)?;
@@ -542,11 +569,12 @@ async fn paired_request<R: Runtime>(
 #[specta::specta]
 pub(super) async fn probe_daemon_protocol<R: Runtime>(
     webview: Webview<R>,
-    proxy: State<'_, Proxy>,
+    proxy: State<'_, CurrentProxy>,
     scope: ConnectionScope,
     cancellation_id: Option<CancellationId>,
 ) -> Result<ConnectionGeneration, ShellError> {
     require_main(&webview)?;
+    let proxy = proxy.get();
     proxy
         .run(&scope, cancellation_id, async {
             let url = proxy.probe_origin(&scope)?;
@@ -578,10 +606,11 @@ pub(super) async fn probe_daemon_protocol<R: Runtime>(
 #[specta::specta]
 pub(super) fn register_daemon_request<R: Runtime>(
     webview: Webview<R>,
-    proxy: State<'_, Proxy>,
+    proxy: State<'_, CurrentProxy>,
     handle: CancellationHandle,
 ) -> Result<(), ShellError> {
     require_main(&webview)?;
+    let proxy = proxy.get();
     proxy.probe_origin(&handle.scope)?;
     proxy.register(handle)
 }
@@ -591,10 +620,11 @@ pub(super) fn register_daemon_request<R: Runtime>(
 #[specta::specta]
 pub(super) fn cancel_daemon_request<R: Runtime>(
     webview: Webview<R>,
-    proxy: State<'_, Proxy>,
+    proxy: State<'_, CurrentProxy>,
     handle: CancellationHandle,
 ) -> Result<(), ShellError> {
     require_main(&webview)?;
+    let proxy = proxy.get();
     proxy.probe_origin(&handle.scope)?;
     proxy.cancel(&handle)
 }

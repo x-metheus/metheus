@@ -1329,7 +1329,11 @@ test("startup and reconnect request a live stream without a cursor", async () =>
     baseUrl: () => paired ? baseUrl : null,
     handlers: {
       pair_remote_connection: args => pair(String(args.baseUrl), String(args.code)),
-      clear_connection: () => { paired = false; },
+      clear_connection: async ({ scope }) => {
+        expect(scope).toEqual({ expectedOrigin: baseUrl, connectionGeneration: "0" });
+        paired = false;
+        return { ...await daemonBootstrap(), connectionGeneration: "1" };
+      },
     },
   });
   const fetcher = spyOn(globalThis, "fetch");
@@ -1375,7 +1379,7 @@ test("startup and reconnect request a live stream without a cursor", async () =>
       { sequence: "122", botName: "Another Bot", kind: "background_result", summary },
     ]);
   } finally {
-    await disconnectService();
+    await disconnectService({ expectedOrigin: baseUrl, connectionGeneration: "0" });
     fetcher.mockRestore();
     restoreNative();
   }

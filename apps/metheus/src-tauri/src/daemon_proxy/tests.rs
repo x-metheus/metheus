@@ -145,7 +145,7 @@ fn a_retired_or_cancelled_attachment_download_discards_an_in_flight_body() {
             .recv_timeout(Duration::from_secs(2))
             .expect("transfer in progress");
         if retire {
-            window.state::<Proxy>().retire();
+            window.state::<CurrentProxy>().get().retire();
         } else {
             invoke_window(&window, "cancel_daemon_request", json!({"handle": handle}))
                 .expect("cancel download");
@@ -278,7 +278,7 @@ fn attachment_commands_require_the_main_webview_and_an_allowed_attachment_scope(
                 "shell_daemon_request_denied",
             ),
         ] {
-            let error = invoke(label, Proxy::new(Some(connection.clone()), None), command, json!({
+            let error = invoke(label, Proxy::new(Some(connection.clone()), ConnectionGeneration::INITIAL), command, json!({
                 "scope": {"expectedOrigin": expected_origin, "connectionGeneration": generation},
                 "path": path, "request": {"path": path, "filename": "report.txt"},
             })).expect_err("reject attachment request before contacting the daemon");
@@ -311,7 +311,7 @@ fn attachment_download_rechecks_the_connection_after_the_complete_body() {
         request,
         None,
         move || {
-            running.state::<Proxy>().retire();
+            running.state::<CurrentProxy>().get().retire();
             Ok(path)
         },
     ))
@@ -363,13 +363,47 @@ fn json_requests_require_the_active_origin_and_generation() {
     ] {
         let error = invoke(
             label,
-            Proxy::new(Some(connection.clone()), None),
+            Proxy::new(Some(connection.clone()), ConnectionGeneration::INITIAL),
             "daemon_json_request",
             json!({"scope": {"expectedOrigin": expected_origin, "connectionGeneration": generation}, "request": {"method": "GET", "path": "/bots"}}),
         )
         .expect_err("reject out-of-scope request");
         assert_eq!(error["code"], expected_code);
     }
+}
+
+#[test]
+fn same_origin_replacement_uses_the_new_token_and_rejects_the_old_generation() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let active = window.state::<CurrentProxy>();
+    let previous = active.get();
+    let mut replacement = previous.connection.clone().expect("paired fixture");
+    replacement.token = "replacement-token".into();
+    active.replace(Proxy::new(Some(replacement), previous.generation.next()));
+
+    let error = json_request(
+        &window,
+        &fixture.origin,
+        json!({"method": "GET", "path": "/bots"}),
+    )
+    .expect_err("old generation must be rejected even at the same origin");
+    assert_eq!(error["code"], "shell_connection_changed");
+    let server =
+        fixture.serve_request_with_token("GET /bots HTTP/1.1", "replacement-token", |request| {
+            write_response(&mut request.wire, "200 OK", "[]");
+        });
+    let response = invoke_window(
+        &window,
+        "daemon_json_request",
+        json!({
+            "scope": {"expectedOrigin": fixture.origin, "connectionGeneration": "1"},
+            "request": {"method": "GET", "path": "/bots"},
+        }),
+    )
+    .expect("new generation can use the replacement credential");
+    assert_eq!(response["connectionGeneration"], "1");
+    server.join().expect("serve the replacement request");
 }
 
 #[test]
@@ -389,7 +423,7 @@ fn health_probes_require_the_main_webview_and_an_allowed_origin_generation() {
     ] {
         let error = invoke(
             label,
-            Proxy::new(Some(connection.clone()), None),
+            Proxy::new(Some(connection.clone()), ConnectionGeneration::INITIAL),
             "probe_daemon_protocol",
             json!({"scope": {"expectedOrigin": expected_origin, "connectionGeneration": generation}}),
         )
@@ -418,7 +452,7 @@ fn json_requests_reject_routes_methods_and_headers_outside_the_allowlist() {
     ] {
         let error = invoke(
             "main",
-            Proxy::new(Some(connection.clone()), None),
+            Proxy::new(Some(connection.clone()), ConnectionGeneration::INITIAL),
             "daemon_json_request",
             json!({"scope": {"expectedOrigin": origin, "connectionGeneration": "0"}, "request": request}),
         )
@@ -696,7 +730,11 @@ fn health_probe_reports_untrusted_tls_separately_from_an_unreachable_host() {
             "client accepted a self-signed certificate"
         );
     });
-    let (_app, window) = mock_window("main", Proxy::new(None, None), None);
+    let (_app, window) = mock_window(
+        "main",
+        Proxy::new(None, ConnectionGeneration::INITIAL),
+        None,
+    );
     let request = json!({"scope": {"expectedOrigin": format!("https://{address}"), "connectionGeneration": "0"}});
     let error = invoke_window(&window, "probe_daemon_protocol", request.clone())
         .expect_err("self-signed TLS must fail");
@@ -817,7 +855,7 @@ fn cancelling_or_retiring_a_stream_closes_http_while_the_webview_is_behind() {
             .expect("receive connection frame");
         assert_eq!(frame["payload"]["kind"], "connected");
         let expected = if retire {
-            window.state::<Proxy>().retire();
+            window.state::<CurrentProxy>().get().retire();
             "shell_connection_changed"
         } else {
             invoke_window(&window, "cancel_daemon_request", json!({"handle": handle}))
@@ -876,7 +914,7 @@ fn a_retired_stream_does_not_return_a_revocation_or_protocol_mismatch() {
         in_flight
             .recv_timeout(Duration::from_secs(2))
             .expect("request reached daemon");
-        window.state::<Proxy>().retire();
+        window.state::<CurrentProxy>().get().retire();
         retired.send(()).expect("release terminal response");
         let error = stale
             .join()
@@ -971,7 +1009,7 @@ impl LocalFixture {
         mock_window_with(
             builder,
             "main",
-            Proxy::new(Some(connection), None),
+            Proxy::new(Some(connection), ConnectionGeneration::INITIAL),
             Some(daemon),
         )
     }
@@ -1003,6 +1041,15 @@ impl LocalFixture {
         expected_request: &'static str,
         respond: impl FnOnce(&mut WireRequest) + Send + 'static,
     ) -> thread::JoinHandle<()> {
+        self.serve_request_with_token(expected_request, "fixture", respond)
+    }
+
+    fn serve_request_with_token(
+        &self,
+        expected_request: &'static str,
+        token: &'static str,
+        respond: impl FnOnce(&mut WireRequest) + Send + 'static,
+    ) -> thread::JoinHandle<()> {
         let listener = self.listener.try_clone().expect("share fixture listener");
         let id = self.id;
         thread::spawn(move || {
@@ -1019,7 +1066,7 @@ impl LocalFixture {
             assert_eq!(request.request, expected_request);
             assert_eq!(
                 request.headers.get("authorization").map(String::as_str),
-                Some("Bearer fixture")
+                Some(format!("Bearer {token}").as_str())
             );
             assert_eq!(
                 request.headers.get("x-metheus-protocol-version"),
@@ -1094,18 +1141,19 @@ fn mock_window_with(
     proxy: Proxy,
     daemon: Option<LocalDaemon>,
 ) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
-    let builder = builder
-        .manage(proxy)
-        .invoke_handler(tauri::generate_handler![
-            daemon_json_request,
-            attachments::preview_daemon_attachment,
-            attachments::download_daemon_attachment,
-            sse::stream_daemon_events,
-            sse::acknowledge_daemon_stream,
-            probe_daemon_protocol,
-            register_daemon_request,
-            cancel_daemon_request,
-        ]);
+    let builder =
+        builder
+            .manage(CurrentProxy::new(proxy))
+            .invoke_handler(tauri::generate_handler![
+                daemon_json_request,
+                attachments::preview_daemon_attachment,
+                attachments::download_daemon_attachment,
+                sse::stream_daemon_events,
+                sse::acknowledge_daemon_stream,
+                probe_daemon_protocol,
+                register_daemon_request,
+                cancel_daemon_request,
+            ]);
     let builder = if let Some(daemon) = daemon {
         builder.manage(daemon)
     } else {

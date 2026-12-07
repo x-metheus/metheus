@@ -1,4 +1,4 @@
-use std::{env, fs, path::Path, sync::Mutex};
+use std::{env, fs, path::Path};
 
 use serde_json::{json, Value};
 use specta_typescript::Typescript;
@@ -9,7 +9,7 @@ use tauri::test::{
 use tauri::webview::InvokeRequest;
 use tauri::{App, WebviewWindow, WebviewWindowBuilder};
 
-use crate::{connection_ipc, daemon_proxy::Proxy, decode_connection};
+use crate::{connection_ipc, decode_connection, PairingDecision, ShellState};
 
 #[test]
 fn bootstrap_returns_only_public_connection_metadata() {
@@ -58,21 +58,18 @@ fn bootstrap_rejects_other_webviews_with_a_coded_error() {
 }
 
 #[test]
-fn bootstrap_rejects_a_retired_connection_before_a_queued_frame_can_be_consumed() {
-    let state = connection_ipc::BootstrapState::initial(
-        None,
-        connection_ipc::LocalDaemonInfo {
-            base_url: "http://127.0.0.1:8765".into(),
-            autostart: false,
-            paired: false,
-        },
-        None,
-        None,
-    );
-    let proxy = Proxy::new(None, None);
-    proxy.retire();
-    let error = invoke_bootstrap_with_proxy(state, "main", proxy).expect_err("retired connection");
-    assert_eq!(error["code"], "shell_connection_changed");
+fn bootstrap_returns_the_replacement_generation_after_same_origin_pairing() {
+    let saved = decode_connection(r#"{"baseUrl":"https://daemon.example","token":"first"}"#)
+        .expect("valid first connection");
+    let replacement = decode_connection(r#"{"baseUrl":"https://daemon.example","token":"second"}"#)
+        .expect("valid replacement connection");
+    let mut state =
+        connection_ipc::BootstrapState::initial(Some(&saved), fixture_local(), None, None);
+    state.replace_connection(Some(&replacement), fixture_local(), None);
+    let payload = invoke_bootstrap(state, "main").expect("replacement snapshot");
+    assert_eq!(payload["connectionGeneration"], "1");
+    assert_eq!(payload["baseUrl"], "https://daemon.example");
+    assert!(payload.get("token").is_none());
 }
 
 #[test]
@@ -135,38 +132,193 @@ fn cancellation_handles_preserve_the_origin_and_exact_generation() {
 }
 
 #[test]
-fn the_main_webview_consumes_a_queued_pairing_link_once() {
+fn the_main_webview_sees_confirmation_metadata_without_exposing_the_link_code() {
     let request = crate::pairing_request(
         "metheus://pair?service=https%3A%2F%2Fdaemon.example&code=fixture-code",
     )
     .expect("valid pairing link");
+    let saved =
+        decode_connection(r#"{"baseUrl":"https://active.example","token":"fixture-bearer"}"#)
+            .expect("valid active connection");
+    let state = connection_ipc::BootstrapState::initial(Some(&saved), fixture_local(), None, None);
     let app = mock_builder()
-        .manage(crate::ShellState {
-            origin: None,
-            pairing_origin: Some(request.service_url.clone()),
-            keychain: Mutex::new(()),
-            pending_pairing: Mutex::new(Some(request)),
-            restart_link: Mutex::new(None),
-        })
-        .invoke_handler(tauri::generate_handler![crate::take_pairing_request])
+        .manage(crate::ShellState::new(state, Some(request)))
+        .invoke_handler(tauri::generate_handler![crate::pending_pairing_request])
         .build(mock_context(noop_assets()))
         .expect("build mock App");
     let secondary = mock_webview(&app, "secondary");
     let main = mock_webview(&app, "main");
 
     assert_eq!(
-        invoke(&secondary, "take_pairing_request", Default::default())
-            .expect_err("secondary WebView cannot consume the pairing link")["code"],
+        invoke(&secondary, "pending_pairing_request", Default::default())
+            .expect_err("secondary WebView cannot read the pairing link")["code"],
         "shell_command_failed"
     );
+    let pending =
+        invoke(&main, "pending_pairing_request", Default::default()).expect("queued link");
+    assert_eq!(pending["serviceUrl"], "https://daemon.example");
+    assert_eq!(pending["connectionGeneration"], "0");
+    assert_eq!(pending["requiresConfirmation"], true);
+    assert!(pending.get("code").is_none());
+    assert!(pending["id"]
+        .as_str()
+        .is_some_and(|id| uuid::Uuid::try_parse(id).is_ok()));
+}
+
+#[tokio::test]
+async fn a_different_origin_pairing_link_requires_confirmation_and_is_single_use() {
+    let saved =
+        decode_connection(r#"{"baseUrl":"https://active.example","token":"existing-bearer"}"#)
+            .expect("valid active connection");
+    let state = connection_ipc::BootstrapState::initial(Some(&saved), fixture_local(), None, None);
+    let link = "metheus://pair?service=HTTPS%3A%2F%2FCANDIDATE.EXAMPLE%3A443%2F&code=fixture-code";
+    let shell = ShellState::new(state, crate::pairing_request(link));
+    let mut state = shell.commit.lock().await;
+    let info = state
+        .pending_pairing
+        .as_ref()
+        .expect("queued link")
+        .info
+        .clone();
+    assert_eq!(info.service_url, "https://candidate.example");
+    assert!(info.requires_confirmation);
+    let candidate = crate::service_origin(&info.service_url).expect("canonical candidate");
+    assert!(state
+        .authorize_manual_pairing(info.connection_generation, &candidate)
+        .is_err());
+    assert!(state
+        .decide_pairing(info.id, PairingDecision::Pair)
+        .is_err());
+    let grant = state
+        .decide_pairing(info.id, PairingDecision::ConfirmSwitch)
+        .expect("confirmation succeeds")
+        .expect("link is ready to exchange");
+    assert_eq!(grant.link.service_url, "https://candidate.example");
+    assert_eq!(grant.link.code.as_str(), "fixture-code");
+    assert!(state
+        .decide_pairing(info.id, PairingDecision::ConfirmSwitch)
+        .is_err());
+
+    state.queue_pairing(crate::pairing_request(link).expect("newly received link"));
+    let stale = state.pending_pairing.as_ref().expect("queued link").info.id;
+    state
+        .bootstrap
+        .replace_connection(Some(&saved), fixture_local(), None);
+    assert!(state
+        .decide_pairing(stale, PairingDecision::ConfirmSwitch)
+        .is_err());
+}
+
+#[tokio::test]
+async fn concurrent_pairing_commits_publish_only_the_persisted_generation() {
+    use connection_ipc::ConnectionGeneration;
+    use std::future::Future;
+    use tauri::Manager;
+    use tokio::sync::oneshot;
+
+    let saved = decode_connection(r#"{"baseUrl":"https://daemon.example","token":"original"}"#)
+        .expect("valid original pairing");
+    let replacement =
+        decode_connection(r#"{"baseUrl":"https://daemon.example","token":"replacement"}"#)
+            .expect("valid replacement pairing");
+    let initial =
+        connection_ipc::BootstrapState::initial(Some(&saved), fixture_local(), None, None);
+    let directory = tempfile::tempdir().expect("temporary desktop profile");
+    let mut context = mock_context(noop_assets());
+    context.config_mut().app.app_directories_override = Some(
+        tauri::utils::config::AppDirectoriesOverride::Root(directory.path().into()),
+    );
+    let app = mock_builder()
+        .manage(ShellState::new(initial, None))
+        .manage(crate::CurrentProxy::new(crate::Proxy::new(
+            Some(saved),
+            ConnectionGeneration::INITIAL,
+        )))
+        .manage(crate::LocalDaemon::for_desktop(
+            directory.path().into(),
+            None,
+            None,
+        ))
+        .manage(crate::desktop_tools::DesktopTools::default())
+        .build(context)
+        .expect("mock desktop app");
+    tauri_specta::Builder::<MockRuntime>::new()
+        .events(tauri_specta::collect_events![
+            connection_ipc::ConnectionChanged
+        ])
+        .mount_events(&app);
+    let shell = app.state::<ShellState>();
+    let (persisting, started) = oneshot::channel();
+    let (finish, completing) = std::sync::mpsc::channel();
+    let (winner, loser) = tokio::join!(
+        crate::save_connection(
+            app.handle(),
+            &shell,
+            ConnectionGeneration::INITIAL,
+            Ok(replacement.clone()),
+            move |secret| {
+                assert_eq!(
+                    decode_connection(&secret)
+                        .expect("valid keychain secret")
+                        .token,
+                    "replacement"
+                );
+                persisting.send(()).expect("observe pending keychain write");
+                completing
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .expect("finish keychain write");
+                Ok(())
+            }
+        ),
+        async {
+            started.await.expect("keychain write in progress");
+            assert_eq!(
+                app.state::<crate::CurrentProxy>().get().generation,
+                ConnectionGeneration::INITIAL
+            );
+            let attempt = crate::save_connection(
+                app.handle(),
+                &shell,
+                ConnectionGeneration::INITIAL,
+                Ok(replacement),
+                |_| panic!("stale generation reached the keychain"),
+            );
+            let mut attempt = std::pin::pin!(attempt);
+            assert!(
+                std::future::poll_fn(|context| std::task::Poll::Ready(
+                    attempt.as_mut().poll(context).is_pending()
+                ))
+                .await
+            );
+            finish.send(()).expect("release keychain writer");
+            attempt.await
+        },
+    );
+    let committed = winner.expect("persisted replacement is published");
     assert_eq!(
-        invoke(&main, "take_pairing_request", Default::default()).expect("queued pairing request"),
-        json!({ "serviceUrl": "https://daemon.example", "code": "fixture-code" })
+        committed.connection_generation,
+        ConnectionGeneration::INITIAL.next()
     );
     assert_eq!(
-        invoke(&main, "take_pairing_request", Default::default()).expect("queue has been drained"),
-        Value::Null
+        app.state::<crate::CurrentProxy>().get().generation,
+        committed.connection_generation
     );
+    let error = loser.expect_err("concurrent pairing from the old generation is stale");
+    assert_eq!(
+        serde_json::to_value(error).expect("coded stale pairing error")["code"],
+        "shell_connection_changed"
+    );
+    app.state::<crate::desktop_tools::DesktopTools>()
+        .stop()
+        .await;
+}
+
+fn fixture_local() -> connection_ipc::LocalDaemonInfo {
+    connection_ipc::LocalDaemonInfo {
+        base_url: "http://127.0.0.1:8765".into(),
+        autostart: false,
+        paired: false,
+    }
 }
 
 #[test]
@@ -237,17 +389,8 @@ fn tauri_bindings_match_the_checked_in_typescript() {
 }
 
 fn invoke_bootstrap(state: connection_ipc::BootstrapState, label: &str) -> Result<Value, Value> {
-    invoke_bootstrap_with_proxy(state, label, Proxy::new(None, None))
-}
-
-fn invoke_bootstrap_with_proxy(
-    state: connection_ipc::BootstrapState,
-    label: &str,
-    proxy: Proxy,
-) -> Result<Value, Value> {
     let app = mock_builder()
-        .manage(state)
-        .manage(proxy)
+        .manage(ShellState::new(state, None))
         .invoke_handler(tauri::generate_handler![connection_ipc::bootstrap])
         .build(mock_context(noop_assets()))
         .expect("build mock App");

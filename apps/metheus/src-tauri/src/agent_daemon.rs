@@ -154,7 +154,7 @@ pub(super) struct LocalDaemon {
     lifecycle: Mutex<()>,
     home: OnceLock<Result<DaemonHome, DaemonHomeError>>,
     recall_bundle: Option<PathBuf>,
-    saved_instance: Option<(Uuid, String)>,
+    saved_instance: Mutex<Option<(Uuid, String)>>,
     child: Mutex<Option<LocalChild>>,
     recovering: tokio::sync::Mutex<bool>,
 }
@@ -175,7 +175,7 @@ impl LocalDaemon {
             lifecycle: Mutex::new(()),
             home: OnceLock::new(),
             recall_bundle: resource_directory.map(|directory| directory.join("recall-model")),
-            saved_instance,
+            saved_instance: Mutex::new(saved_instance),
             child: Mutex::new(None),
             recovering: tokio::sync::Mutex::new(false),
         }
@@ -200,8 +200,22 @@ impl LocalDaemon {
             .map_err(config_failed)
     }
 
+    pub(super) async fn set_saved_instance(&self, saved: Option<(Uuid, String)>) {
+        let mut recovering = self.recovering.lock().await;
+        *self
+            .saved_instance
+            .lock()
+            .expect("saved daemon identity lock poisoned") = saved;
+        *recovering = false;
+    }
+
     pub(super) fn origin(&self) -> String {
-        if self.saved_instance.is_none() {
+        if self
+            .saved_instance
+            .lock()
+            .expect("saved daemon identity lock poisoned")
+            .is_none()
+        {
             return Self::default_origin();
         }
         self.home()
@@ -301,7 +315,12 @@ impl LocalDaemon {
         mode: LaunchMode,
     ) -> Result<Option<SocketAddr>, ShellError> {
         let saved = match intent {
-            LaunchIntent::Reconnect | LaunchIntent::Login => match &self.saved_instance {
+            LaunchIntent::Reconnect | LaunchIntent::Login => match self
+                .saved_instance
+                .lock()
+                .expect("saved daemon identity lock poisoned")
+                .clone()
+            {
                 Some(saved) => Some(saved),
                 None => return Ok(None),
             },
@@ -313,13 +332,13 @@ impl LocalDaemon {
         let home = self.home()?;
         let address = configured_address(home)?;
         if let Some((saved_id, saved_origin)) = saved {
-            if saved_origin != &local_origin(address) {
+            if saved_origin != local_origin(address) {
                 return Err(ShellError::new(
                     ShellLocalDaemonChanged,
                     "The local Agent Daemon address changed",
                 ));
             }
-            if home.instance_id().is_ok_and(|id| id != *saved_id) {
+            if home.instance_id().is_ok_and(|id| id != saved_id) {
                 return Err(ShellError::new(
                     ShellLocalDaemonChanged,
                     "The local Agent Daemon identity changed",
@@ -513,6 +532,8 @@ impl LocalDaemon {
         };
         let attached = self
             .saved_instance
+            .lock()
+            .expect("saved daemon identity lock poisoned")
             .as_ref()
             .is_some_and(|(saved, origin)| {
                 *saved == health.instance_id && *origin == local_origin(address)
@@ -613,10 +634,17 @@ impl LocalDaemon {
         Ok(HealthProbe::Ready(health))
     }
 
-    async fn pairing_code(&self, app_name: &str) -> Result<super::PairingRequest, ShellError> {
+    async fn pairing_code(
+        &self,
+        app_name: &str,
+        expected_origin: Option<&str>,
+    ) -> Result<super::PairingRequest, ShellError> {
         let home = self.home()?;
         let address = configured_address(home)?;
         let origin = local_origin(address);
+        if expected_origin.is_some_and(|expected| expected != origin) {
+            return Err(super::pairing_link_required());
+        }
         let (client, health) = self.verified_instance(address).await?;
         check_pairing_protocol(health.protocol_version, &origin)?;
         let id = health.instance_id;
@@ -1097,11 +1125,19 @@ pub(super) struct LocalReadiness {
 #[tauri::command]
 #[specta::specta]
 pub(super) async fn ensure_local_daemon(
+    webview: tauri::Webview,
     app: tauri::AppHandle,
     state: tauri::State<'_, LocalDaemon>,
     initialize: bool,
     retry: Option<bool>,
+    connection_generation: super::ConnectionGeneration,
 ) -> Result<Option<LocalReadiness>, ShellError> {
+    super::daemon_proxy::require_main(&webview)?;
+    let shell = webview.state::<super::ShellState>();
+    let _commit = shell.commit.lock().await;
+    app.state::<super::CurrentProxy>()
+        .get()
+        .require_generation(connection_generation)?;
     let intent = if initialize {
         LaunchIntent::Pair
     } else {
@@ -1161,34 +1197,64 @@ pub(super) async fn ensure_local_daemon(
 #[cfg(desktop)]
 #[tauri::command]
 #[specta::specta]
-pub(super) fn set_daemon_autostart(
+pub(super) async fn set_daemon_autostart(
+    webview: tauri::Webview,
     app: tauri::AppHandle,
     state: tauri::State<'_, LocalDaemon>,
     enabled: bool,
+    connection_generation: super::ConnectionGeneration,
 ) -> Result<(), ShellError> {
+    super::daemon_proxy::require_main(&webview)?;
+    let shell = app.state::<super::ShellState>();
+    let _commit = shell.commit.lock().await;
+    app.state::<super::CurrentProxy>()
+        .get()
+        .require_generation(connection_generation)?;
     state.set_app_launch(enabled, &*app.autolaunch())
 }
 
 #[cfg(desktop)]
 #[tauri::command]
 #[specta::specta]
-pub(super) fn set_daemon_lifecycle_mode(
+pub(super) async fn set_daemon_lifecycle_mode(
     webview: tauri::Webview,
     app: tauri::AppHandle,
     state: tauri::State<'_, LocalDaemon>,
     mode: LocalLifecycleMode,
 ) -> Result<(), ShellError> {
     crate::daemon_proxy::require_main(&webview)?;
+    let shell = app.state::<super::ShellState>();
+    let _commit = shell.commit.lock().await;
     state.set_lifecycle_mode(mode, &*app.autolaunch())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub(super) async fn local_daemon_pairing_code(
+    webview: tauri::Webview,
     app: tauri::AppHandle,
     state: tauri::State<'_, LocalDaemon>,
+    shell: tauri::State<'_, super::ShellState>,
+    connection_generation: super::ConnectionGeneration,
 ) -> Result<super::PairingRequest, ShellError> {
-    state.pairing_code(&app.package_info().name).await
+    super::daemon_proxy::require_main(&webview)?;
+    let _commit = shell.commit.lock().await;
+    let proxy = app.state::<super::CurrentProxy>().get();
+    proxy.require_generation(connection_generation)?;
+    if proxy
+        .connection
+        .as_ref()
+        .is_some_and(|active| active.local_instance_id.is_none())
+    {
+        return Err(super::pairing_link_required());
+    }
+    let expected_origin = proxy
+        .connection
+        .as_ref()
+        .map(|active| active.base_url.as_str());
+    state
+        .pairing_code(&app.package_info().name, expected_origin)
+        .await
 }
 
 #[cfg(test)]

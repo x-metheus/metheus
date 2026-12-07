@@ -6,7 +6,7 @@ import { probeDaemonProtocol, protocolMismatch, reportProtocolMismatch } from ".
 import { commands, type AttachmentResponse, type CancellationId, type ConnectionScope, type JsonResponse, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
 import type { ProblemBody } from "./generated/problems.ts";
 import { decodeProblem, problemFromError, ProblemError } from "./problems.ts";
-import { deviceRevoked } from "./pairing.ts";
+import { deviceRevoked, visibleConnectionScope } from "./pairing.ts";
 
 export interface AgentBot { id: string; name: string; duties: string | null; allowAutonomousTaskCreation: boolean }
 export type BotUpdate = Partial<Pick<AgentBot, "name" | "allowAutonomousTaskCreation">>;
@@ -266,6 +266,11 @@ const messageSendRetryDelays = [250, 500];
 type JsonRequestOptions = Pick<RequestInit, "method"> & { body?: string; signal?: AbortSignal };
 
 async function pairedScope(expectedOrigin?: string): Promise<ConnectionScope> {
+  const visible = visibleConnectionScope();
+  if (visible !== undefined) {
+    if (!visible || (expectedOrigin !== undefined && visible.expectedOrigin !== expectedOrigin)) throw connectionChanged();
+    return visible;
+  }
   const snapshot = await daemonBootstrap();
   if (!snapshot.paired || !snapshot.baseUrl || (expectedOrigin !== undefined && snapshot.baseUrl !== expectedOrigin)) {
     throw connectionChanged();
@@ -275,7 +280,9 @@ async function pairedScope(expectedOrigin?: string): Promise<ConnectionScope> {
 
 async function checkActiveScope(scope: ConnectionScope) {
   const current = await daemonBootstrap();
-  if (!current.paired || current.baseUrl !== scope.expectedOrigin || current.connectionGeneration !== scope.connectionGeneration) {
+  const visible = visibleConnectionScope();
+  if (!current.paired || current.baseUrl !== scope.expectedOrigin || current.connectionGeneration !== scope.connectionGeneration ||
+    (visible !== undefined && (!visible || visible.expectedOrigin !== scope.expectedOrigin || visible.connectionGeneration !== scope.connectionGeneration))) {
     throw connectionChanged();
   }
   return current;
@@ -285,7 +292,7 @@ async function request(path: string, options: JsonRequestOptions = {}, daemon?: 
   const { signal } = options;
   signal?.throwIfAborted();
   const scope = typeof daemon === "object" ? daemon : await pairedScope(daemon);
-  const mismatch = protocolMismatch(scope.expectedOrigin);
+  const mismatch = protocolMismatch(scope.expectedOrigin, scope.connectionGeneration);
   if (mismatch) throw mismatch;
   const response = await withDaemonCancellation(scope, signal, cancellationId => commands.daemonJsonRequest(scope, {
     method: options.method ?? "GET", path, body: options.body ?? null,
@@ -307,13 +314,13 @@ async function checkedResponse<T extends JsonResponse | AttachmentResponse<unkno
     throw new DaemonError(status, outcome.problem);
   }
   if (outcome.kind === "protocol_mismatch") {
-    if (status === 409) throw reportProtocolMismatch(scope.expectedOrigin, outcome.protocolVersion, protocol.version);
+    if (status === 409) throw reportProtocolMismatch(scope.expectedOrigin, outcome.protocolVersion, protocol.version, scope.connectionGeneration);
     throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
   }
   return response;
 }
 
-async function json<T>(path: string, options?: JsonRequestOptions, daemon?: string): Promise<T> {
+async function json<T>(path: string, options?: JsonRequestOptions, daemon?: string | ConnectionScope): Promise<T> {
   const { status, outcome } = await request(path, options, daemon);
   if (outcome.kind === "json") return outcome.body as T;
   throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
@@ -322,10 +329,11 @@ async function json<T>(path: string, options?: JsonRequestOptions, daemon?: stri
 async function requestAttachment<T>(
   signal: AbortSignal | undefined,
   run: (scope: ConnectionScope, cancellationId: CancellationId | null) => Promise<NativeResult<AttachmentResponse<T>>>,
+  expectedScope?: ConnectionScope,
 ): Promise<T> {
   signal?.throwIfAborted();
-  const scope = await pairedScope();
-  const mismatch = protocolMismatch(scope.expectedOrigin);
+  const scope = expectedScope ?? await pairedScope();
+  const mismatch = protocolMismatch(scope.expectedOrigin, scope.connectionGeneration);
   if (mismatch) throw mismatch;
   const response = await withDaemonCancellation(scope, signal, cancellationId => run(scope, cancellationId)).catch((cause: unknown) => {
     signal?.throwIfAborted();
@@ -351,16 +359,16 @@ const vaultPath = "/settings/credential-vault";
 const vaultCredentialPath = (handle: string) => `${vaultPath}/${encodeURIComponent(handle)}`;
 
 export const agentDaemon = {
-  bots: (signal?: AbortSignal) => json<AgentBot[]>("/bots", signal ? { signal } : {}),
-  create: (name: string) => json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name }) }),
-  conversation: (id: string, signal?: AbortSignal) => json<ConversationSnapshot>(botPath(id), signal ? { signal } : {}),
-  timelinePage: (id: string, before: string, limit: number, signal: AbortSignal) =>
-    json<ConversationTimelinePage>(`${botPath(id)}/timeline?${new URLSearchParams({ before, limit: String(limit) })}`, { signal }),
-  updateBot: (id: string, update: BotUpdate) =>
-    json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify(update) }),
-  async remove(id: string) { await request(botPath(id), { method: "DELETE" }); },
-  async send(id: string, text: string, selected: readonly DraftAttachment[]) {
-    const scope = await pairedScope();
+  bots: (signal?: AbortSignal, scope?: ConnectionScope) => json<AgentBot[]>("/bots", signal ? { signal } : {}, scope),
+  create: (name: string, scope?: ConnectionScope) => json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name }) }, scope),
+  conversation: (id: string, signal?: AbortSignal, scope?: ConnectionScope) => json<ConversationSnapshot>(botPath(id), signal ? { signal } : {}, scope),
+  timelinePage: (id: string, before: string, limit: number, signal: AbortSignal, scope?: ConnectionScope) =>
+    json<ConversationTimelinePage>(`${botPath(id)}/timeline?${new URLSearchParams({ before, limit: String(limit) })}`, { signal }, scope),
+  updateBot: (id: string, update: BotUpdate, scope?: ConnectionScope) =>
+    json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify(update) }, scope),
+  async remove(id: string, scope?: ConnectionScope) { await request(botPath(id), { method: "DELETE" }, scope); },
+  async send(id: string, text: string, selected: readonly DraftAttachment[], expectedScope?: ConnectionScope) {
+    const scope = expectedScope ?? await pairedScope();
     const requestId = crypto.randomUUID();
     const attachments = selected.length ? await Promise.all(selected.map(prepareAttachment)) : undefined;
     await checkActiveScope(scope);
@@ -382,8 +390,8 @@ export const agentDaemon = {
       }
     }
   },
-  respondToCard: (id: string, response: CardResponseRequest) =>
-    json<AgentMessage>(`${botPath(id)}/card-responses`, { method: "POST", body: JSON.stringify(response) }),
+  respondToCard: (id: string, response: CardResponseRequest, scope?: ConnectionScope) =>
+    json<AgentMessage>(`${botPath(id)}/card-responses`, { method: "POST", body: JSON.stringify(response) }, scope),
   scheduledTasks: (id: string, signal: AbortSignal) =>
     json<ScheduledTask[]>(`${botPath(id)}/scheduled-tasks`, { signal }),
   webhookSetup: (baseUrl: string, botId: string, taskId: string) =>
@@ -396,15 +404,15 @@ export const agentDaemon = {
       method: "PATCH", body: JSON.stringify({ enabled }),
     });
   },
-  attachment: (botId: string, id: string, signal: AbortSignal) =>
-    requestAttachment(signal, (scope, cancellationId) => commands.previewDaemonAttachment(scope, attachmentPath(botId, id), cancellationId)),
-  saveAttachment: (botId: string, id: string, filename: string, signal?: AbortSignal) =>
+  attachment: (botId: string, id: string, signal: AbortSignal, expectedScope?: ConnectionScope) =>
+    requestAttachment(signal, (scope, cancellationId) => commands.previewDaemonAttachment(scope, attachmentPath(botId, id), cancellationId), expectedScope),
+  saveAttachment: (botId: string, id: string, filename: string, signal?: AbortSignal, expectedScope?: ConnectionScope) =>
     requestAttachment(signal, (scope, cancellationId) => commands.downloadDaemonAttachment(scope, {
       path: attachmentPath(botId, id), filename,
-    }, cancellationId)),
-  async retry(id: string, messageId: number) { await request(`${botPath(id)}/work/${messageId}/retry`, { method: "POST" }); },
-  async retryTool(id: string, call: string) {
-    await request(`${botPath(id)}/tools/${encodeURIComponent(call)}/retry`, { method: "POST" });
+    }, cancellationId), expectedScope),
+  async retry(id: string, messageId: number, scope?: ConnectionScope) { await request(`${botPath(id)}/work/${messageId}/retry`, { method: "POST" }, scope); },
+  async retryTool(id: string, call: string, scope?: ConnectionScope) {
+    await request(`${botPath(id)}/tools/${encodeURIComponent(call)}/retry`, { method: "POST" }, scope);
   },
   botPermissions: (signal: AbortSignal) => json<BotPermissionSettings>("/settings/bot-permissions", { signal }),
   saveBotPermissions: (permissions: BotPermissionSettings) => json<BotPermissionSettings>("/settings/bot-permissions", {
@@ -415,11 +423,12 @@ export const agentDaemon = {
     json<VaultCredential>(handle ? vaultCredentialPath(handle) : vaultPath, {
       method: handle ? "PATCH" : "POST", body: JSON.stringify(update),
     }, daemon),
-  async pendingCredentialRequests(daemon: string, signal: AbortSignal): Promise<CredentialRequest[]> {
-    const bots = await json<AgentBot[]>("/bots", { signal }, daemon);
+  async pendingCredentialRequests(daemon: string | ConnectionScope, signal: AbortSignal): Promise<CredentialRequest[]> {
+    const scope = typeof daemon === "object" ? daemon : await pairedScope(daemon);
+    const bots = await json<AgentBot[]>("/bots", { signal }, scope);
     const requests = await Promise.all(bots.map(async ({ id }) => {
       try {
-        return await json<CredentialRequest[]>(`${botPath(id)}/credential-requests?status=pending`, { signal }, daemon);
+        return await json<CredentialRequest[]>(`${botPath(id)}/credential-requests?status=pending`, { signal }, scope);
       } catch (error) {
         if (error instanceof DaemonError && error.status === 404) return [];
         throw error;
@@ -427,7 +436,7 @@ export const agentDaemon = {
     }));
     return requests.flat();
   },
-  pendingCredentialRecoveries: (daemon: string, signal: AbortSignal) =>
+  pendingCredentialRecoveries: (daemon: string | ConnectionScope, signal: AbortSignal) =>
     json<CredentialRecovery[]>("/credential-recoveries", { signal }, daemon),
   validateCredentialBindings: (daemon: string, allowedHosts: string[], signal: AbortSignal) =>
     json<string[]>("/credential-requests/host-bindings", { method: "POST", body: JSON.stringify(allowedHosts), signal }, daemon),
@@ -465,10 +474,10 @@ export const agentDaemon = {
   async removeMcpConnection(daemon: string, app: string, connection: string) {
     await request(mcpConnectionPath(app, connection), { method: "DELETE" }, daemon);
   },
-  async respondApproval(id: string, approval: string, decision: ApprovalDecision) {
+  async respondApproval(id: string, approval: string, decision: ApprovalDecision, scope?: ConnectionScope) {
     await request(`${botPath(id)}/approvals/${encodeURIComponent(approval)}`, {
       method: "POST", body: JSON.stringify({ decision }),
-    });
+    }, scope);
   },
   settings: () => json<AgentSettings>("/settings"),
   saveSettings: (settings: { provider: Provider; model: string; apiKey?: string }, confirmed = false) =>
@@ -507,8 +516,9 @@ export async function followConversation(
   signal: AbortSignal,
   connected: () => void,
   received: (frame: ConversationFrame) => void,
+  expectedScope?: ConnectionScope,
 ): Promise<void> {
-  const scope = await pairedScope();
+  const scope = expectedScope ?? await pairedScope();
   await followDaemonEvents(scope, { path: `${botPath(botId)}/events`, lastEventId: cursor }, signal, payload => {
     if (payload.kind === "connected") {
       connected();
@@ -527,18 +537,18 @@ export async function followConversation(
   });
 }
 
-export async function probePairedDaemonProtocol(signal: AbortSignal): Promise<true> {
-  const scope = await pairedScope();
+export async function probePairedDaemonProtocol(signal: AbortSignal, expectedScope?: ConnectionScope): Promise<true> {
+  const scope = expectedScope ?? await pairedScope();
   return probeDaemonProtocol(scope.expectedOrigin, { signal, pairedScope: scope });
 }
 
 export async function followConversationSync(
-  baseUrl: string,
+  daemon: string | ConnectionScope,
   signal: AbortSignal,
   received: (frame: ConversationSyncFrame) => void,
 ): Promise<void> {
-  const scope = await pairedScope(baseUrl);
-  await probeDaemonProtocol(baseUrl, { signal, pairedScope: scope });
+  const scope = typeof daemon === "object" ? daemon : await pairedScope(daemon);
+  await probeDaemonProtocol(scope.expectedOrigin, { signal, pairedScope: scope });
   await followDaemonEvents(scope, { path: "/conversations/events", lastEventId: null }, signal, payload => {
     if (payload.kind !== "event" || payload.id) return;
     const { event, data } = payload;
@@ -567,7 +577,7 @@ async function followDaemonEvents(
   signal: AbortSignal,
   received: (payload: StreamFrame["payload"]) => void,
 ): Promise<void> {
-  const mismatch = protocolMismatch(scope.expectedOrigin);
+  const mismatch = protocolMismatch(scope.expectedOrigin, scope.connectionGeneration);
   if (mismatch) throw mismatch;
   const stop = new AbortController();
   const streamSignal = AbortSignal.any([signal, stop.signal]);
