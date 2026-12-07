@@ -15,6 +15,337 @@ use tauri::{App, WebviewWindow};
 use super::*;
 use crate::{decode_connection, LocalDaemon};
 
+const ATTACHMENT_PATH: &str =
+    "/bots/ab193370-7814-45b9-9f33-6af3cf97818b/attachments/e30e61e5-aaea-4840-a622-ebe5167d4df5";
+const ATTACHMENT_GET: &str = "GET /bots/ab193370-7814-45b9-9f33-6af3cf97818b/attachments/e30e61e5-aaea-4840-a622-ebe5167d4df5 HTTP/1.1";
+
+#[test]
+fn attachment_preview_preserves_the_daemon_media_type_and_bytes() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let server = fixture.serve_request(ATTACHMENT_GET, |request| {
+        request.wire.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 3\r\n\r\n\xc3\xa9\n",
+        ).expect("serve attachment preview");
+    });
+    let response = invoke_window(
+        &window,
+        "preview_daemon_attachment",
+        json!({
+            "scope": {"expectedOrigin": fixture.origin, "connectionGeneration": "0"},
+            "path": ATTACHMENT_PATH,
+        }),
+    )
+    .expect("load attachment preview through IPC");
+    assert_eq!(
+        response,
+        json!({
+            "connectionGeneration": "0", "status": 200,
+            "outcome": {"kind": "success", "value": {"contentType": "text/plain; charset=utf-8", "bytes": [195, 169, 10]}},
+        })
+    );
+    server.join().expect("serve preview response");
+}
+
+#[test]
+fn attachment_preview_keeps_the_terminal_missing_and_expired_statuses() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    for (status_line, status, code) in [
+        ("404 Not Found", 404, "attachment_not_found"),
+        ("410 Gone", 410, "attachment_unavailable"),
+    ] {
+        let server = fixture.serve_request(ATTACHMENT_GET, move |request| {
+            write_response(&mut request.wire, status_line, "");
+        });
+        let response = invoke_window(
+            &window,
+            "preview_daemon_attachment",
+            json!({
+                "scope": {"expectedOrigin": fixture.origin, "connectionGeneration": "0"},
+                "path": ATTACHMENT_PATH,
+            }),
+        )
+        .expect("return the terminal attachment outcome");
+        server.join().expect("serve terminal response");
+        assert_eq!(response["status"], status);
+        assert_eq!(response["outcome"]["problem"]["code"], code);
+    }
+}
+
+#[test]
+fn attachment_download_saves_complete_chunks_without_overwriting_an_existing_file() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let directory = tempfile::tempdir().expect("create fixture Downloads");
+    std::fs::write(directory.path().join("report.txt"), b"old").expect("create collision");
+    let server = fixture.serve_request(ATTACHMENT_GET, |request| {
+        request.wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nnew\r\n5\r\n data\r\n0\r\n\r\n")
+            .expect("serve chunked attachment");
+    });
+    let response = download_into(
+        &window,
+        &fixture.origin,
+        "report.txt",
+        None,
+        directory.path().into(),
+    )
+    .expect("save complete attachment");
+    server.join().expect("serve download");
+    let path = directory.path().join("1-report.txt");
+    assert_eq!(
+        response["outcome"],
+        json!({"kind": "success", "value": path.display().to_string()})
+    );
+    assert_eq!(
+        std::fs::read(&path).expect("read saved attachment"),
+        b"new data"
+    );
+    assert_eq!(
+        std::fs::read(directory.path().join("report.txt")).expect("read original"),
+        b"old"
+    );
+}
+
+#[test]
+fn a_retired_or_cancelled_attachment_download_discards_an_in_flight_body() {
+    for (retire, expected) in [
+        (true, "shell_connection_changed"),
+        (false, "shell_daemon_request_cancelled"),
+    ] {
+        let fixture = LocalFixture::new();
+        let (_app, window) = fixture.app();
+        let directory = tempfile::tempdir().expect("create fixture Downloads");
+        let handle = json!({"expectedOrigin": fixture.origin, "connectionGeneration": "0", "cancellationId": uuid::Uuid::new_v4()});
+        invoke_window(
+            &window,
+            "register_daemon_request",
+            json!({"handle": handle}),
+        )
+        .expect("register attachment cancellation");
+        let cancellation_id = serde_json::from_value(handle["cancellationId"].clone())
+            .expect("valid cancellation ID");
+        let (started, receiving) = mpsc::channel();
+        let server = fixture.serve_request(ATTACHMENT_GET, move |request| {
+            request
+                .wire
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\npart\r\n")
+                .expect("start an incomplete attachment response");
+            started.send(()).expect("signal transfer in progress");
+            assert_eq!(request.wire.read(&mut [0]).expect("transfer closed"), 0);
+        });
+        let running = window.clone();
+        let origin = fixture.origin.clone();
+        let destination = directory.path().join("Downloads");
+        let path = destination.clone();
+        let download = thread::spawn(move || {
+            download_into(&running, &origin, "report.txt", Some(cancellation_id), path)
+        });
+        receiving
+            .recv_timeout(Duration::from_secs(2))
+            .expect("transfer in progress");
+        if retire {
+            window.state::<Proxy>().retire();
+        } else {
+            invoke_window(&window, "cancel_daemon_request", json!({"handle": handle}))
+                .expect("cancel download");
+        }
+        let error = download
+            .join()
+            .expect("download task finished")
+            .expect_err("incomplete download rejected");
+        assert_eq!(
+            serde_json::to_value(error).expect("coded error")["code"],
+            expected
+        );
+        assert!(!destination.exists());
+        server
+            .join()
+            .expect("daemon observed the cancelled transfer");
+    }
+}
+
+#[test]
+fn both_attachment_commands_reject_over_limit_bodies() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let directory = tempfile::tempdir().expect("create fixture Downloads");
+    let destination = directory.path().join("Downloads");
+    for command in ["preview_daemon_attachment", "download_daemon_attachment"] {
+        let server = fixture.serve_request(ATTACHMENT_GET, move |request| {
+            if command == "preview_daemon_attachment" {
+                request.wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 65537\r\n\r\n")
+                    .expect("send oversized Content-Length");
+            } else {
+                request.wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n")
+                    .expect("start chunked transfer");
+                for &byte in b"ab" {
+                    let chunk = vec![byte; 32768];
+                    request.wire.write_all(b"8000\r\n").expect("send chunk size");
+                    request.wire.write_all(&chunk).expect("send chunk body");
+                    request.wire.write_all(b"\r\n").expect("end chunk");
+                }
+                request.wire.write_all(b"1\r\nc\r\n0\r\n\r\n").expect("send first byte past limit");
+            }
+        });
+        let error = if command == "preview_daemon_attachment" {
+            invoke_window(&window, command, json!({
+                "scope": {"expectedOrigin": fixture.origin, "connectionGeneration": "0"}, "path": ATTACHMENT_PATH,
+            })).expect_err("oversized preview rejected")
+        } else {
+            let error = download_into(
+                &window,
+                &fixture.origin,
+                "report.txt",
+                None,
+                destination.clone(),
+            )
+            .expect_err("oversized chunked download rejected");
+            serde_json::to_value(error).expect("coded error")
+        };
+        server.join().expect("serve over-limit response");
+        assert_eq!(error["code"], "shell_attachment_too_large");
+        assert_eq!(error["params"], json!({"max_kib": 64}));
+        assert!(!destination.exists());
+    }
+}
+
+#[test]
+fn an_attachment_download_rejects_a_drive_qualified_filename() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let directory = tempfile::tempdir().expect("create fixture Downloads");
+    let server = fixture.serve_request(ATTACHMENT_GET, |request| {
+        write_response(&mut request.wire, "200 OK", "content");
+    });
+    let destination = directory.path().join("Downloads");
+    let error = download_into(
+        &window,
+        &fixture.origin,
+        "C:escape.txt",
+        None,
+        destination.clone(),
+    )
+    .expect_err("unsafe attachment filename rejected");
+    server.join().expect("serve download");
+    assert_eq!(
+        serde_json::to_value(error).expect("coded error")["code"],
+        "shell_filename_invalid"
+    );
+    assert!(!destination.exists());
+}
+
+#[test]
+fn attachment_commands_require_the_main_webview_and_an_allowed_attachment_scope() {
+    let origin = "https://daemon.example";
+    let connection = decode_connection(&json!({"baseUrl": origin, "token": "fixture"}).to_string())
+        .expect("valid fixture connection");
+    for command in ["preview_daemon_attachment", "download_daemon_attachment"] {
+        for (label, expected_origin, generation, path, code) in [
+            (
+                "secondary",
+                origin,
+                "0",
+                ATTACHMENT_PATH,
+                "shell_command_failed",
+            ),
+            (
+                "main",
+                "https://other.example",
+                "0",
+                ATTACHMENT_PATH,
+                "shell_connection_changed",
+            ),
+            (
+                "main",
+                origin,
+                "1",
+                ATTACHMENT_PATH,
+                "shell_connection_changed",
+            ),
+            (
+                "main",
+                origin,
+                "0",
+                "/internal/shutdown",
+                "shell_daemon_request_denied",
+            ),
+            (
+                "main",
+                origin,
+                "0",
+                "/bots/%2e%2e/attachments/e30e61e5-aaea-4840-a622-ebe5167d4df5",
+                "shell_daemon_request_denied",
+            ),
+        ] {
+            let error = invoke(label, Proxy::new(Some(connection.clone()), None), command, json!({
+                "scope": {"expectedOrigin": expected_origin, "connectionGeneration": generation},
+                "path": path, "request": {"path": path, "filename": "report.txt"},
+            })).expect_err("reject attachment request before contacting the daemon");
+            assert_eq!(error["code"], code, "{command}: {error}");
+        }
+    }
+}
+
+#[test]
+fn attachment_download_rechecks_the_connection_after_the_complete_body() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let downloads = tempfile::tempdir().expect("create parent directory");
+    let destination = downloads.path().join("Downloads");
+    let server = fixture.serve_request(ATTACHMENT_GET, |request| {
+        write_response(&mut request.wire, "200 OK", "complete body");
+    });
+    let scope = serde_json::from_value(
+        json!({"expectedOrigin": fixture.origin, "connectionGeneration": "0"}),
+    )
+    .expect("valid scope");
+    let request =
+        serde_json::from_value(json!({"path": ATTACHMENT_PATH, "filename": "report.txt"}))
+            .expect("valid request");
+    let running = window.clone();
+    let path = destination.clone();
+    let error = tauri::async_runtime::block_on(attachments::download_to(
+        window.as_ref(),
+        scope,
+        request,
+        None,
+        move || {
+            running.state::<Proxy>().retire();
+            Ok(path)
+        },
+    ))
+    .expect_err("a complete attachment can still become stale before saving");
+    assert_eq!(
+        serde_json::to_value(error).expect("coded error")["code"],
+        "shell_connection_changed"
+    );
+    assert!(!destination.exists());
+    server.join().expect("serve complete attachment");
+}
+
+fn download_into(
+    window: &WebviewWindow<MockRuntime>,
+    origin: &str,
+    filename: &str,
+    cancellation_id: Option<CancellationId>,
+    directory: std::path::PathBuf,
+) -> Result<Value, ShellError> {
+    let scope =
+        serde_json::from_value(json!({"expectedOrigin": origin, "connectionGeneration": "0"}))
+            .expect("valid download scope");
+    let request = serde_json::from_value(json!({"path": ATTACHMENT_PATH, "filename": filename}))
+        .expect("valid download request");
+    let response = tauri::async_runtime::block_on(attachments::download_to(
+        window.as_ref(),
+        scope,
+        request,
+        cancellation_id,
+        move || Ok(directory),
+    ))?;
+    Ok(serde_json::to_value(response).expect("serialize download response"))
+}
+
 #[test]
 fn json_requests_require_the_active_origin_and_generation() {
     let origin = "https://daemon.example";
@@ -767,6 +1098,8 @@ fn mock_window_with(
         .manage(proxy)
         .invoke_handler(tauri::generate_handler![
             daemon_json_request,
+            attachments::preview_daemon_attachment,
+            attachments::download_daemon_attachment,
             sse::stream_daemon_events,
             sse::acknowledge_daemon_stream,
             probe_daemon_protocol,

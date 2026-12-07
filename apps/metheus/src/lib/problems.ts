@@ -77,6 +77,7 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   shell_daemon_certificate_untrusted: "retry",
   shell_browser_open_failed: "retry",
   shell_attachment_download_failed: "retry",
+  // A transfer of the same attachment will hit shell_attachment_too_large again.
   shell_download_save_failed: "retry",
   shell_image_download_failed: "retry",
   shell_update_check_failed: "retry",

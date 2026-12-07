@@ -16,6 +16,106 @@ const snapshot: BootstrapState = {
 
 const scope = { expectedOrigin: baseUrl, connectionGeneration: "12" };
 
+const botId = "ab193370-7814-45b9-9f33-6af3cf97818b";
+const attachmentId = "e30e61e5-aaea-4840-a622-ebe5167d4df5";
+const attachmentPath = `/bots/${botId}/attachments/${attachmentId}`;
+
+test("attachment previews keep the MIME type and byte values through native IPC", async () => {
+  const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
+  const register = spyOn(commands, "registerDaemonRequest").mockResolvedValue({ status: "ok", data: null });
+  const value = { contentType: "image/png", bytes: [137, 80, 78, 71] };
+  const preview = spyOn(commands, "previewDaemonAttachment").mockResolvedValue({ status: "ok", data: {
+    connectionGeneration: "12", status: 200, outcome: { kind: "success", value },
+  } });
+  const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected WebView fetch"));
+  try {
+    expect(await agentDaemon.attachment(botId, attachmentId, new AbortController().signal)).toEqual(value);
+    const handle = register.mock.calls[0]?.[0];
+    expect(handle).toEqual({ ...scope, cancellationId: expect.any(String) });
+    expect(preview).toHaveBeenCalledWith(scope, attachmentPath, handle?.cancellationId);
+    expect(fetcher).not.toHaveBeenCalled();
+  } finally {
+    bootstrap.mockRestore();
+    register.mockRestore();
+    preview.mockRestore();
+    fetcher.mockRestore();
+  }
+});
+
+test.each([
+  [404, "attachment_not_found"],
+  [410, "attachment_unavailable"],
+] as const)("attachment preview preserves terminal status %d and its code", async (status, code) => {
+  const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
+  const register = spyOn(commands, "registerDaemonRequest").mockResolvedValue({ status: "ok", data: null });
+  const preview = spyOn(commands, "previewDaemonAttachment").mockResolvedValue({ status: "ok", data: {
+    connectionGeneration: "12", status, outcome: { kind: "problem", problem: { code, message: "Fixture diagnostic" } },
+  } });
+  try {
+    await expect(agentDaemon.attachment(botId, attachmentId, new AbortController().signal)).rejects.toMatchObject({ status, code });
+  } finally {
+    bootstrap.mockRestore();
+    register.mockRestore();
+    preview.mockRestore();
+  }
+});
+
+test("attachment downloads return the native collision path without WebView fetch", async () => {
+  const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
+  const path = "/home/test/Downloads/1-report.txt";
+  const download = spyOn(commands, "downloadDaemonAttachment").mockResolvedValue({ status: "ok", data: {
+    connectionGeneration: "12", status: 200, outcome: { kind: "success", value: path },
+  } });
+  const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected WebView fetch"));
+  try {
+    expect(await agentDaemon.saveAttachment(botId, attachmentId, "report.txt")).toBe(path);
+    expect(download).toHaveBeenCalledWith(scope, { path: attachmentPath, filename: "report.txt" }, null);
+    expect(fetcher).not.toHaveBeenCalled();
+  } finally {
+    bootstrap.mockRestore();
+    download.mockRestore();
+    fetcher.mockRestore();
+  }
+});
+
+test.each([
+  { code: "shell_attachment_too_large", params: { max_kib: 64 }, message: "Limit exceeded" },
+  { code: "shell_filename_invalid", field: "filename", message: "Invalid download filename" },
+  { code: "shell_download_save_failed", output: "Permission denied", message: "Could not write the download" },
+] as const)("attachment downloads surface $code and its details", async error => {
+  const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
+  const download = spyOn(commands, "downloadDaemonAttachment").mockResolvedValue({ status: "error", error });
+  try {
+    await expect(agentDaemon.saveAttachment(botId, attachmentId, "report.txt")).rejects.toEqual(error);
+  } finally {
+    bootstrap.mockRestore();
+    download.mockRestore();
+  }
+});
+
+test.each([
+  { status: "error", error: { code: "shell_connection_changed", message: "The Agent Daemon connection changed" } },
+  { status: "ok", data: { connectionGeneration: "12", status: 200, outcome: { kind: "success", value: "Downloads/report.txt" } } },
+] as const)("an attachment download returning $status after re-pairing rejects the previous generation", async result => {
+  const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
+  const started = Promise.withResolvers<void>();
+  const completed = Promise.withResolvers<Awaited<ReturnType<typeof commands.downloadDaemonAttachment>>>();
+  const download = spyOn(commands, "downloadDaemonAttachment").mockImplementation(() => {
+    started.resolve();
+    return completed.promise;
+  });
+  try {
+    const pending = agentDaemon.saveAttachment(botId, attachmentId, "report.txt");
+    await started.promise;
+    bootstrap.mockResolvedValue({ status: "ok", data: { ...snapshot, connectionGeneration: "13" } });
+    completed.resolve(result);
+    await expect(pending).rejects.toMatchObject({ code: "desktop_connection_changed" });
+  } finally {
+    bootstrap.mockRestore();
+    download.mockRestore();
+  }
+});
+
 test("JSON callers use a scoped native request without WebView fetch", async () => {
   const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
   const bot = { id: "native", name: "Native Bot", duties: null, allowAutonomousTaskCreation: false };

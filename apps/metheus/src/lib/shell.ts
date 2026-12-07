@@ -35,7 +35,6 @@ export interface Shell {
   readonly service: {
     baseUrl(): string;
     paired(): boolean;
-    /** Legacy SSE and attachment transport. */
     deviceToken(): string | undefined;
     status(): { error?: ShellProblemBody | undefined; revoked: boolean };
     certificateUntrusted(origin: string): Promise<boolean>;
@@ -55,7 +54,6 @@ export interface Shell {
   };
   readonly applicationMenu?: { setLabels(labels: ApplicationMenuLabels): Promise<void> };
   readonly attachments: {
-    save(url: string, filename: string): Promise<string>;
     saveRemoteImage(url: string, name: string): Promise<string>;
   };
   readonly updates: {

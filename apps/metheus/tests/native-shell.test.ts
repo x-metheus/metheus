@@ -9,6 +9,7 @@ import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
 import { agentDaemon, type DeviceNotification } from "../src/lib/agentDaemon.ts";
 import { clearProtocolMismatch, ProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
 import { composeDeviceNotification } from "../src/lib/deviceNotifications.ts";
+import { commands } from "../src/lib/generated/bindings.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { connectionState, pairService } from "../src/lib/pairing.ts";
 import type { Shell } from "../src/lib/shell.ts";
@@ -110,27 +111,8 @@ test("IPC failures before a command runs expose a shell code without raw invocat
   });
 });
 
-test("native attachment saves authenticated bytes and returns the Downloads collision path without opening a browser", async () => {
-  const requests: { url: string; options: RequestInit | undefined }[] = [];
-  const fetcher = (async (input: string | URL | Request, options?: RequestInit) => {
-    requests.push({ url: String(input), options });
-    return new Response("report bytes");
-  }) as typeof fetch;
-  const { shell, calls } = install({ connection: { baseUrl: "https://service.example", token: "private-token" } }, fetcher);
-  const paths = [
-    "/bots/ab193370-7814-45b9-9f33-6af3cf97818b/attachments/e30e61e5-aaea-4840-a622-ebe5167d4df5",
-  ];
-  for (const path of paths) {
-    expect(await shell.attachments.save(path, "report.txt")).toBe("/home/test/Downloads/1-report.txt");
-    await expect(shell.attachments.save(`https://foreign.example${path}`, "report.txt")).rejects.toMatchObject({ code: "shell_attachment_source_invalid", message: expect.any(String) });
-  }
-  await expect(shell.attachments.save("/api/attachments/att_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "report.txt")).rejects.toMatchObject({ code: "shell_attachment_source_invalid", message: expect.any(String) });
-  expect(requests).toEqual(paths.map(path => ({ url: `https://service.example${path}`,
-    options: { headers: { authorization: "Bearer private-token", "x-metheus-protocol-version": "1" }, redirect: "error", cache: "no-store" },
-  })));
-  expect(calls.filter(call => call.command === "save_attachment").map(call => call.args)).toEqual(paths.map(() => ({
-    filename: "report.txt", bytes: Array.from(new TextEncoder().encode("report bytes")),
-  })));
+test("the browser opener rejects links containing an access token", async () => {
+  const { shell, calls } = install();
   await expect(shell.browser.open("https://service.example/file?access_token=private-token")).rejects.toMatchObject({ code: "shell_browser_link_authenticated", message: expect.any(String) });
   expect(calls.filter(call => call.command === "open_browser")).toEqual([]);
   await shell.browser.open("https://example.com/docs");
@@ -290,21 +272,6 @@ test("a local launch failure renders system detail and a working retry in the ap
   }
 });
 
-test("native attachment command failures reach the desktop with their code and system detail", async () => {
-  const baseUrl = "https://attachment.example";
-  const problem = { code: "shell_download_save_failed", message: "Could not write the download", output: "Permission denied" };
-  const { shell } = install({ connection: { baseUrl, token: "fixture-token" } },
-    async () => new Response("attachment"), { save_attachment: problem });
-  const previous = globalThis.__METHEUS_SHELL__;
-  globalThis.__METHEUS_SHELL__ = shell;
-  try {
-    await expect(agentDaemon.saveAttachment("ab193370-7814-45b9-9f33-6af3cf97818b", "e30e61e5-aaea-4840-a622-ebe5167d4df5", "report.txt"))
-      .rejects.toEqual(problem);
-  } finally {
-    globalThis.__METHEUS_SHELL__ = previous;
-  }
-});
-
 test("credential notifications send an address and route their native activation", async () => {
   const { shell, window, calls } = install();
   const address = {
@@ -370,32 +337,7 @@ test("background result notifications pass the Bot summary through verbatim", as
   }]);
 });
 
-test("native shell rejects failed or unpaired attachment downloads before writing", async () => {
-  const attachment = "/bots/ab193370-7814-45b9-9f33-6af3cf97818b/attachments/e30e61e5-aaea-4840-a622-ebe5167d4df5";
-  const unpaired = install();
-  await expect(unpaired.shell.attachments.save(attachment, "report.txt")).rejects.toMatchObject({ code: "shell_attachment_source_invalid", message: expect.any(String) });
-  const { shell, calls } = install({ connection: { baseUrl: "https://service.example", token: "private-token" } }, (async (_input: string | URL | Request, _options?: RequestInit) => new Response("revoked", { status: 401 })) as typeof fetch);
-  await expect(shell.attachments.save(attachment, "report.txt")).rejects.toMatchObject({ code: "shell_attachment_download_failed", message: expect.any(String) });
-  expect(calls.some(call => call.command === "save_attachment")).toBe(false);
-});
-
-test.each([
-  [500, "storage_failed"],
-  [404, "attachment_not_found"],
-  [410, "attachment_unavailable"],
-  [401, "device_pairing_required"],
-] as const)("native attachment downloads forward HTTP %d %s from the daemon", async (status, code) => {
-  const attachment = "/bots/ab193370-7814-45b9-9f33-6af3cf97818b/attachments/e30e61e5-aaea-4840-a622-ebe5167d4df5";
-  const problem = { code, message: "English operator diagnostic" };
-  const { shell, calls } = install(
-    { connection: { baseUrl: "https://service.example", token: "private-token" } },
-    async () => Response.json(problem, { status }),
-  );
-  await expect(shell.attachments.save(attachment, "report.txt")).rejects.toMatchObject(problem);
-  expect(calls).toEqual([]);
-});
-
-test.each(["HTTP request", "native attachment bridge"])("a protocol-5 mismatch from the %s opens the upgrade screen", async path => {
+test.each(["HTTP request", "native attachment download"])("a protocol-5 mismatch from the %s opens the upgrade screen", async path => {
   const baseUrl = "https://protocol-five.example";
   const respondWithMismatch: Parameters<typeof install>[1] = async (_url, options) => {
     expect(new Headers(options?.headers).get("x-metheus-protocol-version")).toBe("6");
@@ -405,9 +347,12 @@ test.each(["HTTP request", "native attachment bridge"])("a protocol-5 mismatch f
       protocolVersion: 5,
     }, { status: 409 });
   };
-  const { shell, calls } = install({
+  const { shell } = install({
     protocolVersion: 6, preferredLanguages: ["en"], connection: { baseUrl, token: "fixture-pairing" },
-  }, respondWithMismatch);
+  });
+  const download = spyOn(commands, "downloadDaemonAttachment").mockResolvedValue({ status: "ok", data: {
+    connectionGeneration: "0", status: 409, outcome: { kind: "protocol_mismatch", protocolVersion: 5 },
+  } });
   const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL | Request, options?: RequestInit) => {
     // Keep the startup probe from supplying the mismatch under test.
     if (String(input) === `${baseUrl}/health`) {
@@ -430,7 +375,7 @@ test.each(["HTTP request", "native attachment bridge"])("a protocol-5 mismatch f
         );
         await expect(request).rejects.toBeInstanceOf(ProtocolMismatch);
       });
-      expect(calls.some(call => call.command === "save_attachment")).toBe(false);
+      expect(download).toHaveBeenCalledTimes(path === "HTTP request" ? 0 : 1);
       expect(browser.document.body.textContent).toContain("On the computer running the Agent Daemon");
       const versions = Object.fromEntries([...browser.document.querySelectorAll("dt")].map(label => [
         label.textContent, label.nextElementSibling?.textContent,
@@ -441,6 +386,7 @@ test.each(["HTTP request", "native attachment bridge"])("a protocol-5 mismatch f
     const mismatch = protocolMismatch(baseUrl);
     if (mismatch) clearProtocolMismatch(mismatch);
     fetcher.mockRestore();
+    download.mockRestore();
   }
 });
 

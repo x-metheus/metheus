@@ -49,6 +49,7 @@ export const jaProblems = problemMessages({
   shell_browser_open_failed: "システムのブラウザーでリンクを開けませんでした。",
   shell_attachment_source_invalid: "保存できるのは、ペアリング済みの Agent Daemon から取得した添付ファイルです。",
   shell_attachment_download_failed: "添付ファイルをダウンロードできませんでした。Agent Daemon への接続を確認して再試行してください。",
+  shell_attachment_too_large: "この添付ファイルは上限の {max_kib} KiB を超えています。",
   shell_filename_invalid: "ファイル名が無効です。パスや制御文字を含まない名前を使用してください。",
   shell_download_save_failed: "ファイルを保存できませんでした。Metheus がダウンロードフォルダーに書き込めることを確認して再試行してください。",
   shell_image_source_invalid: "公開 HTTPS アドレスにアクセスできる画像リンクを使用してください。",

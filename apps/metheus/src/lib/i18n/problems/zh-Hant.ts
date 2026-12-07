@@ -49,6 +49,7 @@ export const zhHantProblems = problemMessages({
   shell_browser_open_failed: "無法在系統瀏覽器中開啟連結。",
   shell_attachment_source_invalid: "你只能儲存來自已配對 Agent Daemon 的附件。",
   shell_attachment_download_failed: "無法下載附件。請檢查與 Agent Daemon 的連線後再試一次。",
+  shell_attachment_too_large: "此附件超過 {max_kib} KiB 的大小上限。",
   shell_filename_invalid: "檔案名稱無效。請使用不含路徑或控制字元的名稱。",
   shell_download_save_failed: "無法儲存檔案。請確認 Metheus 可以寫入下載資料夾，再試一次。",
   shell_image_source_invalid: "請使用指向公開 HTTPS 位址的圖片連結。",

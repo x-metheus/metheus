@@ -1,17 +1,12 @@
 import { Channel } from "@tauri-apps/api/core";
 import { maxMessageBytes, prepareAttachment, type AgentAttachment, type DraftAttachment } from "./agentAttachments.ts";
 import type { CredentialRequest, CredentialResolution } from "./credentialRequests.ts";
-import { connectionChanged, daemonBootstrap, resultOf, withDaemonCancellation, withDaemonRequest } from "./daemonIpc.ts";
-import {
-  isProtocolVersion, nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, protocolMismatchCode,
-  reportProtocolMismatch,
-} from "./daemonProtocol.ts";
-import { commands, type ConnectionScope, type JsonResponse, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
+import { connectionChanged, daemonBootstrap, DaemonError, resultOf, withDaemonCancellation, withDaemonRequest, type NativeResult } from "./daemonIpc.ts";
+import { probeDaemonProtocol, protocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
+import { commands, type AttachmentResponse, type CancellationId, type ConnectionScope, type JsonResponse, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
 import type { ProblemBody } from "./generated/problems.ts";
 import { decodeProblem, problemFromError, ProblemError } from "./problems.ts";
 import { deviceRevoked } from "./pairing.ts";
-import { DaemonError, invalidDaemonResponse, readDaemonJson, serviceFetch } from "./serviceFetch.ts";
-import { getShell } from "./shell.ts";
 
 export interface AgentBot { id: string; name: string; duties: string | null; allowAutonomousTaskCreation: boolean }
 export type BotUpdate = Partial<Pick<AgentBot, "name" | "allowAutonomousTaskCreation">>;
@@ -253,7 +248,7 @@ export type VaultCredentialUpdate = Pick<VaultCredential,
   fields: { name: string; label: string; value: string | null }[];
 };
 
-export { DaemonError } from "./serviceFetch.ts";
+export { DaemonError } from "./daemonIpc.ts";
 
 export class MessageSendUnconfirmed extends ProblemError {
   constructor(cause: unknown) {
@@ -267,35 +262,6 @@ export function isRetryableMessageSendError(error: unknown): boolean {
 }
 
 const messageSendRetryDelays = [250, 500];
-
-// Attachment previews still use the legacy WebView transport.
-async function legacyRequest(path: string, options: RequestInit = {}): Promise<Response> {
-  const { service, protocol } = getShell();
-  const baseUrl = service.baseUrl();
-  const mismatch = protocolMismatch(baseUrl);
-  if (mismatch) throw mismatch;
-  const token = service.deviceToken();
-  const headers = new Headers(options.headers);
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
-    headers.set(protocol.header, String(protocol.version));
-  }
-  if (options.body) headers.set("Content-Type", "application/json");
-  const response = await serviceFetch(`${baseUrl}${path}`, { ...options, headers, redirect: "error", cache: "no-store" });
-  if (response.ok) return response;
-  if (response.status === 401) {
-    deviceRevoked();
-  }
-  const json = await readDaemonJson<unknown>(response, options.signal);
-  const body = typeof json === "object" && json !== null ? json as Record<string, unknown> : undefined;
-  if (response.status === 409 && body?.code === protocolMismatchCode && isProtocolVersion(body.protocolVersion)
-    && !options.signal?.aborted && service.baseUrl() === baseUrl && service.deviceToken() === token) {
-    throw reportProtocolMismatch(baseUrl, body.protocolVersion);
-  }
-  const problem = decodeProblem(body);
-  if (problem) throw new DaemonError(response.status, problem);
-  throw invalidDaemonResponse(response);
-}
 
 type JsonRequestOptions = Pick<RequestInit, "method"> & { body?: string; signal?: AbortSignal };
 
@@ -331,7 +297,7 @@ async function request(path: string, options: JsonRequestOptions = {}, daemon?: 
   return checkedResponse(scope, response, signal);
 }
 
-async function checkedResponse(scope: ConnectionScope, response: JsonResponse, signal?: AbortSignal) {
+async function checkedResponse<T extends JsonResponse | AttachmentResponse<unknown>>(scope: ConnectionScope, response: T, signal?: AbortSignal): Promise<T> {
   if (response.connectionGeneration !== scope.connectionGeneration) throw connectionChanged();
   const { protocol } = await checkActiveScope(scope);
   signal?.throwIfAborted();
@@ -350,6 +316,25 @@ async function checkedResponse(scope: ConnectionScope, response: JsonResponse, s
 async function json<T>(path: string, options?: JsonRequestOptions, daemon?: string): Promise<T> {
   const { status, outcome } = await request(path, options, daemon);
   if (outcome.kind === "json") return outcome.body as T;
+  throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
+}
+
+async function requestAttachment<T>(
+  signal: AbortSignal | undefined,
+  run: (scope: ConnectionScope, cancellationId: CancellationId | null) => Promise<NativeResult<AttachmentResponse<T>>>,
+): Promise<T> {
+  signal?.throwIfAborted();
+  const scope = await pairedScope();
+  const mismatch = protocolMismatch(scope.expectedOrigin);
+  if (mismatch) throw mismatch;
+  const response = await withDaemonCancellation(scope, signal, cancellationId => run(scope, cancellationId)).catch((cause: unknown) => {
+    signal?.throwIfAborted();
+    const problem = problemFromError(cause);
+    if (problem.code === "shell_connection_changed") throw connectionChanged();
+    throw cause;
+  });
+  const { status, outcome } = await checkedResponse(scope, response, signal);
+  if (outcome.kind === "success") return outcome.value;
   throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
 }
 
@@ -411,24 +396,12 @@ export const agentDaemon = {
       method: "PATCH", body: JSON.stringify({ enabled }),
     });
   },
-  attachment: (botId: string, id: string, signal: AbortSignal) => legacyRequest(attachmentPath(botId, id), { signal }),
-  async saveAttachment(botId: string, id: string, filename: string) {
-    const shell = getShell();
-    const baseUrl = shell.service.baseUrl();
-    const mismatch = protocolMismatch(baseUrl);
-    if (mismatch) throw mismatch;
-    const token = shell.service.deviceToken();
-    try {
-      return await shell.attachments.save(`${baseUrl}${attachmentPath(botId, id)}`, filename);
-    } catch (error) {
-      if (shell.service.baseUrl() === baseUrl && shell.service.deviceToken() === token) {
-        const mismatch = nativeProtocolMismatch(error, baseUrl);
-        if (mismatch) throw mismatch;
-        if (decodeProblem(error)?.code === "device_pairing_required") deviceRevoked();
-      }
-      throw error;
-    }
-  },
+  attachment: (botId: string, id: string, signal: AbortSignal) =>
+    requestAttachment(signal, (scope, cancellationId) => commands.previewDaemonAttachment(scope, attachmentPath(botId, id), cancellationId)),
+  saveAttachment: (botId: string, id: string, filename: string, signal?: AbortSignal) =>
+    requestAttachment(signal, (scope, cancellationId) => commands.downloadDaemonAttachment(scope, {
+      path: attachmentPath(botId, id), filename,
+    }, cancellationId)),
   async retry(id: string, messageId: number) { await request(`${botPath(id)}/work/${messageId}/retry`, { method: "POST" }); },
   async retryTool(id: string, call: string) {
     await request(`${botPath(id)}/tools/${encodeURIComponent(call)}/retry`, { method: "POST" });

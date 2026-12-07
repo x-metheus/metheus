@@ -9,8 +9,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { isAttachmentImage, type AgentAttachment } from "../lib/agentAttachments.ts";
 import { agentDaemon, DaemonError } from "../lib/agentDaemon.ts";
 import { ProtocolMismatch } from "../lib/daemonProtocol.ts";
-import { decodeProblem, problemFromError, shellNotice, type ShellNotice } from "../lib/problems.ts";
-import { invalidDaemonResponse, readDaemonBody } from "../lib/serviceFetch.ts";
+import { problemFromError, shellNotice, type ShellNotice } from "../lib/problems.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
@@ -47,19 +46,19 @@ export function useAttachmentPreview(botId: string, { id, mediaType }: AgentAtta
     };
     async function load() {
       try {
-        const response = await agentDaemon.attachment(botId, id, signal);
-        const responseType = response.headers.get("content-type")?.split(";", 1)[0];
-        if (responseType !== mediaType) throw invalidDaemonResponse(response);
+        const { contentType, bytes } = await agentDaemon.attachment(botId, id, signal);
+        const responseType = contentType.split(";", 1)[0]?.trim().toLowerCase();
+        if (responseType !== mediaType) throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" });
+        if (signal.aborted) return;
+        const data = new Uint8Array(bytes);
         if (isText) {
-          show({ kind: "text", value: await readDaemonBody(() => response.text(), signal) });
+          show({ kind: "text", value: new TextDecoder().decode(data) });
         } else {
-          const blob = await readDaemonBody(() => response.blob(), signal);
-          if (signal.aborted) return;
-          url = URL.createObjectURL(blob);
+          url = URL.createObjectURL(new Blob([data], { type: contentType }));
           show({ kind: "image", value: url });
         }
       } catch (error) {
-        if (error instanceof DaemonError && error.code === "shell_daemon_response_invalid" && (error.status === 404 || error.status === 410)) {
+        if (error instanceof DaemonError && (error.status === 404 || error.status === 410)) {
           show({ kind: "unavailable" });
         } else if (!(error instanceof ProtocolMismatch)) {
           show({ kind: "error", problem: problemFromError(error) });
@@ -176,7 +175,7 @@ function AttachmentPreviewDetails({ botId, attachment, connected, gallery }: {
     try { await agentDaemon.saveAttachment(botId, attachment.id, hasExtension ? name : `${name}.${extension}`); }
     catch (error) {
       if (!(error instanceof ProtocolMismatch)) {
-        setSaveError(decodeProblem(error) ?? shellNotice(error, { code: "shell_download_save_failed" }));
+        setSaveError(problemFromError(error));
       }
     }
     finally { setSaving(false); }

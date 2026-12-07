@@ -49,6 +49,7 @@ export const zhHansProblems = problemMessages({
   shell_browser_open_failed: "无法在系统浏览器中打开链接。",
   shell_attachment_source_invalid: "只能保存来自已配对 Agent Daemon 的附件。",
   shell_attachment_download_failed: "无法下载附件。请检查 Agent Daemon 的连接后重试。",
+  shell_attachment_too_large: "此附件超过 {max_kib} KiB 的大小限制。",
   shell_filename_invalid: "文件名无效。请使用不含路径或控制字符的文件名。",
   shell_download_save_failed: "无法保存文件。请确认 Metheus 可以写入下载文件夹，然后重试。",
   shell_image_source_invalid: "请使用指向公开 HTTPS 地址的图片链接。",

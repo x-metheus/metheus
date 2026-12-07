@@ -232,7 +232,7 @@ test("Conversation navigation follows the Display Language", async () => {
       certificateUntrusted: unexpectedDaemonCall, pair: unexpectedDaemonCall, clear: unexpectedDaemonCall },
     notifications: { onOpen: () => () => {}, show: unexpectedDaemonCall },
     pairing: { onRequest: () => () => {} }, browser: { open: unexpectedDaemonCall },
-    attachments: { save: unexpectedDaemonCall, saveRemoteImage: unexpectedDaemonCall },
+    attachments: { saveRemoteImage: unexpectedDaemonCall },
     updates: { check: unexpectedDaemonCall, download: unexpectedDaemonCall, restart: unexpectedDaemonCall },
   };
   globalThis.__METHEUS_SHELL__ = shell;
