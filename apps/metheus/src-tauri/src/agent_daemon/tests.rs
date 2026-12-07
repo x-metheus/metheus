@@ -68,10 +68,13 @@ fn local_launch_rejects_an_unknown_config_setting() {
     let daemon = launcher(fixture.path(), &directory);
     fs::create_dir(&directory).unwrap();
     fs::write(directory.join("config.toml"), "unknown_setting = true\n").unwrap();
-    assert!(daemon
+    let error = daemon
         .start_if_needed(LaunchIntent::Pair, LaunchMode::Normal)
-        .unwrap_err()
-        .contains("daemon_config_invalid_toml"));
+        .unwrap_err();
+    assert_eq!(
+        serde_json::to_value(error).unwrap()["code"],
+        "shell_local_daemon_config_invalid"
+    );
     assert!(daemon.child.lock().unwrap().is_none());
 }
 
@@ -268,10 +271,9 @@ fn readiness_reports_the_child_exit_if_no_daemon_becomes_ready() {
         .await
         .expect("readiness deadline elapsed")
         .unwrap_err();
-        assert_eq!(
-            error,
-            format!("The local Agent Daemon exited before becoming ready ({exit}).")
-        );
+        let body = serde_json::to_value(error).unwrap();
+        assert_eq!(body["code"], "shell_local_daemon_start_failed");
+        assert_eq!(body["output"], exit.to_string());
     });
 }
 
@@ -301,22 +303,25 @@ fn a_listener_with_a_mismatched_health_identity_receives_no_settings_token() {
             report_health(&listener, "unrelated-service", id).await;
             listener
         });
-        assert_eq!(
-            daemon.wait_for_daemon(address).await.unwrap_err(),
-            UNVERIFIED
-        );
-        assert_eq!(
-            daemon
-                .verified_client(id, &local_origin(address))
-                .await
-                .unwrap_err(),
-            UNVERIFIED
-        );
+        let readiness = daemon.wait_for_daemon(address).await.unwrap_err();
+        let client = daemon
+            .verified_client(id, &local_origin(address))
+            .await
+            .unwrap_err();
+        for error in [readiness, client] {
+            assert_eq!(
+                serde_json::to_value(error).unwrap()["code"],
+                "shell_local_daemon_unverified"
+            );
+        }
         for _ in 0..2 {
-            assert!(matches!(
-                daemon.pairing_code("Metheus").await,
-                Err(PairingError::Message(message)) if message == UNVERIFIED
-            ));
+            let Err(error) = daemon.pairing_code("Metheus").await else {
+                panic!("Pairing should fail")
+            };
+            assert_eq!(
+                serde_json::to_value(error).unwrap()["code"],
+                "shell_local_daemon_unverified"
+            );
         }
         let listener = tokio::time::timeout(REQUEST_TIMEOUT * 2, server)
             .await
@@ -351,7 +356,10 @@ fn an_offline_replacement_is_detected_with_autostart_disabled() {
     let error = daemon
         .start_if_needed(LaunchIntent::Reconnect, LaunchMode::Normal)
         .unwrap_err();
-    assert!(error.contains("Pair this desktop again"));
+    assert_eq!(
+        serde_json::to_value(error).unwrap()["code"],
+        "shell_local_daemon_changed"
+    );
 }
 
 #[test]
@@ -384,7 +392,10 @@ fn a_reinitialized_local_instance_prompts_the_desktop_to_pair_again() {
         let Err(error) = daemon.readiness(address, LaunchIntent::Reconnect).await else {
             panic!("the replacement instance was accepted as the saved instance")
         };
-        assert!(error.contains("Pair this desktop again"));
+        assert_eq!(
+            serde_json::to_value(error).unwrap()["code"],
+            "shell_local_daemon_changed"
+        );
         assert!(
             !daemon
                 .readiness(address, LaunchIntent::Pair)
@@ -691,7 +702,10 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
             client
                 .get(format!("{origin}/api/devices/paired"))
                 .bearer_auth(settings_token),
-            "the daemon refused to list paired devices",
+            ShellError::new(
+                ShellDaemonResponseInvalid,
+                "the daemon refused to list paired devices",
+            ),
         )
         .await
         .unwrap();
@@ -704,7 +718,10 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
                 .get(format!("{origin}/settings/bot-permissions"))
                 .bearer_auth(&paired.token)
                 .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION.to_string()),
-            "the daemon refused to read bot permissions",
+            ShellError::new(
+                ShellDaemonResponseInvalid,
+                "the daemon refused to read bot permissions",
+            ),
         )
         .await
         .unwrap();
@@ -714,7 +731,10 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
                 .get(format!("{origin}/settings/mcp"))
                 .bearer_auth(&paired.token)
                 .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION.to_string()),
-            "the daemon refused to read the MCP catalog",
+            ShellError::new(
+                ShellDaemonResponseInvalid,
+                "the daemon refused to read the MCP catalog",
+            ),
         )
         .await
         .unwrap();

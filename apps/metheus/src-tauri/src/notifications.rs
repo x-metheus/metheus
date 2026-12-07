@@ -1,3 +1,6 @@
+use crate::shell_error::ShellError;
+use metheus_protocol::ShellProblem::ShellNotificationFailed;
+
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
@@ -39,12 +42,18 @@ pub(super) fn show_device_notification(
     title: String,
     body: String,
     target: Option<Target>,
-) -> Result<(), String> {
+) -> Result<(), ShellError> {
     let notification = app.notification().builder().title(title).body(body);
     let notification = if let Some(target) = target {
         notification.extra("conversation", target)
     } else {
         notification
     };
-    notification.show().map_err(|error| error.to_string())
+    notification.show().map_err(|error| {
+        ShellError::new(
+            ShellNotificationFailed,
+            "Could not show the device notification",
+        )
+        .detail(error)
+    })
 }

@@ -1,30 +1,33 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
 import type { ProtocolMismatch } from "../lib/daemonProtocol.ts";
+import { shellNotice, type ProblemNotice, type ShellNotice } from "../lib/problems.ts";
 import { getShell } from "../lib/shell.ts";
+import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
-export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, actions, pairingError }: {
+export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, actions, pairingError, shellProblems }: {
   mismatch: ProtocolMismatch;
   local: boolean;
   checking: boolean;
-  localError: string;
+  localError: ShellNotice | undefined;
   retry: () => Promise<string | void>;
   actions: ReactNode;
-  pairingError?: string | undefined;
+  pairingError?: ProblemNotice | string | undefined;
+  shellProblems?: ReactNode;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, []);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState<ShellNotice | string>();
+  const problem = error ?? localError;
   const olderApp = mismatch.daemonVersion > mismatch.appVersion;
 
   async function recover() {
     setBusy(true);
-    setError("");
+    setError(undefined);
     setStatus("");
     try {
       if (!olderApp) {
@@ -35,7 +38,8 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
       setStatus("Checking for a Metheus update…");
       const update = await updates.check();
       if (!update.available) {
-        setStatus("No Metheus update is available yet.");
+        setStatus("");
+        setError({ code: "shell_update_unavailable" });
         return;
       }
       setStatus("Installing the Metheus update…");
@@ -43,7 +47,7 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
       await updates.restart();
     } catch (cause) {
       setStatus("");
-      setError(cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "Could not complete the upgrade.");
+      setError(olderApp || local ? shellNotice(cause) : cause instanceof Error ? cause.message : "Could not complete the upgrade.");
     } finally {
       setBusy(false);
     }
@@ -66,8 +70,9 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
           <dt>Agent Daemon</dt><dd>Protocol {mismatch.daemonVersion}</dd>
         </dl>
         {status && <p role="status" className="text-muted-foreground">{status}</p>}
-        {(error || localError) && <Alert variant="destructive"><AlertDescription>{error || localError}</AlertDescription></Alert>}
-        {pairingError && <Alert variant="destructive" role="alert"><AlertDescription>{pairingError}</AlertDescription></Alert>}
+        {problem && <ProblemDisplay problem={problem} actions={{ retry: () => void recover() }} busy={busy || checking} />}
+        {pairingError && <ProblemDisplay problem={pairingError} />}
+        {shellProblems}
       </CardContent>
       <CardFooter className="flex flex-wrap gap-2">
         <Button disabled={busy || checking} onClick={() => void recover()}>

@@ -8,9 +8,12 @@ import { DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHead
 import { Spinner } from "@/components/ui/spinner";
 import { isAttachmentImage, type AgentAttachment } from "../lib/agentAttachments.ts";
 import { agentDaemon, DaemonError } from "../lib/agentDaemon.ts";
+import { ProtocolMismatch } from "../lib/daemonProtocol.ts";
+import { shellNotice, type ShellNotice } from "../lib/problems.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { getShell } from "../lib/shell.ts";
+import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { RemoteImageElement } from "./RemoteImageElement.tsx";
 
 type Preview = { kind: "text" | "image" | "unavailable" | "error"; value: string };
@@ -109,20 +112,20 @@ export function AgentAttachmentPreview({ source, gallery }: { source: PreviewSou
 
 function RemoteImagePreview({ url, name }: RemoteImage) {
   const { locale } = useDisplayLanguage();
-  const [saveError, setSaveError] = useState("");
+  const [saveError, setSaveError] = useState<ShellNotice>();
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [load, setLoad] = useState<"loading" | "loaded" | "error">("loading");
 
   async function save() {
-    setSaveError("");
+    setSaveError(undefined);
     setSaved(false);
     setSaving(true);
     try {
       await getShell().attachments.saveRemoteImage(url, sanitizeFilename(name || "Image"));
       setSaved(true);
     } catch (error) {
-      setSaveError(typeof error === "string" ? error : `Could not save “${name || "Image"}”.`);
+      setSaveError(shellNotice(error, { code: "shell_download_save_failed" }));
     }
     finally { setSaving(false); }
   }
@@ -134,7 +137,7 @@ function RemoteImagePreview({ url, name }: RemoteImage) {
           className={cn("max-h-full max-w-full object-contain", load !== "loaded" && "invisible")}
           onLoad={() => setLoad("loaded")} onError={() => setLoad("error")} />}
     </div>
-    {saveError && <Alert variant="destructive" role="alert"><CircleAlertIcon /><AlertDescription>{saveError}</AlertDescription></Alert>}
+    {saveError && <ProblemDisplay problem={saveError} actions={{ retry: () => void save() }} busy={saving || load === "error"} />}
     <p role="status" className={cn("text-sm text-muted-foreground", !saved && "sr-only")}>{saved ? translate(locale, "conversation.attachment.imageSaved") : ""}</p>
     <DialogFooter>
       <Button disabled={saving || load === "error"} onClick={() => void save()}>
@@ -152,7 +155,7 @@ function AttachmentPreviewDetails({ botId, attachment, connected, gallery }: {
   gallery: ImageGallery | undefined;
 }) {
   const { locale } = useDisplayLanguage();
-  const [saveError, setSaveError] = useState("");
+  const [saveError, setSaveError] = useState<ShellNotice>();
   const [saving, setSaving] = useState(false);
   const isText = attachment.mediaType === "text/plain";
   const canPreview = attachment.available && (isText || isAttachmentImage(attachment.mediaType));
@@ -160,14 +163,16 @@ function AttachmentPreviewDetails({ botId, attachment, connected, gallery }: {
   const canSave = preview?.kind === "text" || preview?.kind === "image";
 
   async function save() {
-    setSaveError("");
+    setSaveError(undefined);
     setSaving(true);
     const name = sanitizeFilename(attachment.name);
     const extension = isText ? "txt" : attachment.mediaType.slice("image/".length);
     const lower = name.toLowerCase();
     const hasExtension = lower.endsWith(`.${extension}`) || (extension === "jpeg" && lower.endsWith(".jpg"));
     try { await agentDaemon.saveAttachment(botId, attachment.id, hasExtension ? name : `${name}.${extension}`); }
-    catch { setSaveError(`Could not save “${attachment.name}”. Check the connection and Downloads permissions.`); }
+    catch (error) {
+      if (!(error instanceof ProtocolMismatch)) setSaveError(shellNotice(error, { code: "shell_download_save_failed" }));
+    }
     finally { setSaving(false); }
   }
 
@@ -180,7 +185,7 @@ function AttachmentPreviewDetails({ botId, attachment, connected, gallery }: {
         preview.kind === "image" ? <img src={preview.value} alt={attachment.name} className={cn("max-w-full object-contain", gallery ? "max-h-full" : "max-h-[45dvh]")} /> :
         <Alert variant={preview.kind === "error" ? "destructive" : "default"}><CircleAlertIcon /><AlertDescription>{preview.value}</AlertDescription></Alert>}
     </div>
-    {saveError && <Alert variant="destructive" role="alert"><CircleAlertIcon /><AlertDescription>{saveError}</AlertDescription></Alert>}
+    {saveError && <ProblemDisplay problem={saveError} actions={{ retry: () => void save() }} busy={saving || !canSave} />}
     <DialogFooter showCloseButton={!gallery} closeLabel={translate(locale, "conversation.close")}>
       {gallery?.reuse && attachment.available &&
         <DialogClose disabled={gallery.reuseDisabled} render={<Button variant="outline" />} onClick={gallery.reuse}>

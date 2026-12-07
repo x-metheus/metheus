@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BotIcon, CircleAlertIcon, ClockIcon, EllipsisIcon, MessageSquareIcon, PencilIcon, PlusIcon, RefreshCwIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -26,6 +26,7 @@ import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { desktopTimelineCache } from "../lib/indexedTimelineCache.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
 import { connectionState, disconnectService } from "../lib/pairing.ts";
+import { shellNotice, type ProblemNotice, type ShellNotice } from "../lib/problems.ts";
 import { getShell, type LocalAgentDaemon } from "../lib/shell.ts";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
@@ -34,20 +35,23 @@ import { ProtocolUpgrade } from "./ProtocolUpgrade.tsx";
 import { ScheduledTasks, scheduledTasksKey } from "./ScheduledTasks.tsx";
 import { SettingsDialog, useSettingsDialog } from "./settings/Settings.tsx";
 
-export function AgentDesktop({ daemon, paired, baseUrl, pairingError }: {
+export function AgentDesktop({ daemon, paired, baseUrl, pairingError, pairingPending = false, menuProblem }: {
   daemon: LocalAgentDaemon;
   paired: boolean;
   baseUrl: string;
-  pairingError?: string | undefined;
+  pairingError?: ProblemNotice | string | undefined;
+  pairingPending?: boolean;
+  menuProblem?: ShellNotice | undefined;
 }) {
   const local = useLocalDaemon(daemon, paired);
   // Keep Conversation drafts across a blocked reconnect to the same daemon.
   const feeds = useMemo(() => new Map<string, ConversationFeed>(), [baseUrl, paired]);
-  const getMismatch = () => protocolMismatch(paired ? baseUrl : daemon.baseUrl);
+  const getMismatch = () => protocolMismatch(baseUrl) ?? (paired ? undefined : protocolMismatch(daemon.baseUrl));
   const mismatch = useSyncExternalStore(subscribeProtocolMismatch, getMismatch, getMismatch);
   const localMismatch = mismatch?.baseUrl === daemon.baseUrl;
   const { check, checking } = local;
   const retryDelay = useRef(2000);
+  const [toolsProblem, setToolsProblem] = useState<ShellNotice>();
   const compatibility = useQuery({
     queryKey: ["daemon-protocol", baseUrl],
     queryFn: ({ signal }) => probeDaemonProtocol(baseUrl, { signal }),
@@ -64,9 +68,12 @@ export function AgentDesktop({ daemon, paired, baseUrl, pairingError }: {
   }, [baseUrl, paired]);
 
   useEffect(() => {
-    void getShell().setDesktopToolsEnabled(workspaceAvailable).catch(() => {
-      console.warn("Could not update desktop tool availability.");
-    });
+    let current = true;
+    void getShell().setDesktopToolsEnabled(workspaceAvailable).then(
+      () => { if (current) setToolsProblem(undefined); },
+      error => { if (current) setToolsProblem(shellNotice(error)); },
+    );
+    return () => { current = false; };
   }, [workspaceAvailable]);
 
   useEffect(() => {
@@ -82,10 +89,15 @@ export function AgentDesktop({ daemon, paired, baseUrl, pairingError }: {
     return () => clearTimeout(timer);
   }, [check, checking, localMismatch, mismatch, paired]);
 
+  const shellProblems = <>
+    {menuProblem && <ProblemDisplay problem={menuProblem} />}
+    {toolsProblem && <ProblemDisplay problem={toolsProblem} />}
+  </>;
   if (mismatch) return <ProtocolUpgrade key={mismatch.baseUrl} mismatch={mismatch} local={localMismatch}
     actions={paired ? <DisconnectService /> : <Button variant="outline" disabled={checking}
       onClick={() => clearProtocolMismatch(mismatch)}>Choose another service</Button>} pairingError={pairingError}
-    checking={localMismatch && checking} localError={localMismatch ? local.error : ""} retry={async () => {
+    shellProblems={shellProblems}
+    checking={localMismatch && checking} localError={localMismatch ? local.error : undefined} retry={async () => {
       if (localMismatch) {
         await check(!paired, true);
       } else {
@@ -103,10 +115,13 @@ export function AgentDesktop({ daemon, paired, baseUrl, pairingError }: {
     return <main className="grid min-h-dvh place-items-center p-4">
       {(daemon.paired ? !checking : compatibility.isError && !compatibility.isFetching)
         ? <div className="flex flex-col items-center gap-3">
-          <p role="alert">{daemon.paired && local.error ? local.error : "Could not check the Agent Daemon connection."}</p>
-          {pairingError && <Alert variant="destructive" role="alert"><AlertDescription>{pairingError}</AlertDescription></Alert>}
+          {daemon.paired ? <ProblemDisplay problem={local.error ?? { code: "shell_daemon_unreachable" }}
+            actions={{ retry: () => void check(false, true) }} /> :
+            <p role="alert">Could not check the Agent Daemon connection.</p>}
+          {pairingError && <ProblemDisplay problem={pairingError} />}
+          {shellProblems}
           <div className="flex flex-wrap justify-center gap-2">
-            <Button variant="outline" onClick={() => void (daemon.paired ? check(false, true) : compatibility.refetch())}>Try again</Button>
+            {!daemon.paired && <Button variant="outline" onClick={() => void compatibility.refetch()}>Try again</Button>}
             <DisconnectService />
           </div>
         </div>
@@ -115,36 +130,36 @@ export function AgentDesktop({ daemon, paired, baseUrl, pairingError }: {
   }
 
   return workspaceAvailable
-    ? <AgentWorkspace key={baseUrl} baseUrl={baseUrl} local={local} feeds={feeds} pairingError={pairingError} />
-    : <AddService local={local} />;
+    ? <AgentWorkspace key={baseUrl} baseUrl={baseUrl} local={local} feeds={feeds} pairingError={pairingError} shellProblems={shellProblems} />
+    : <AddService local={local} baseUrl={baseUrl} pairingError={pairingError} pairingPending={pairingPending} shellProblems={shellProblems} />;
 }
 
 function DisconnectService() {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<ShellNotice>();
   const button = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
 
   async function disconnect() {
     setBusy(true);
-    setError("");
+    setError(undefined);
     try { await disconnectService(); }
     catch (cause) {
-      setError(typeof cause === "string" ? cause : "Could not disconnect from the Agent Daemon.");
+      setError(shellNotice(cause));
       setBusy(false);
     }
   }
 
   return <>
-    <Button ref={button} variant="outline" onClick={() => { setError(""); setOpen(true); }}>Disconnect</Button>
+    <Button ref={button} variant="outline" onClick={() => { setError(undefined); setOpen(true); }}>Disconnect</Button>
     <AlertDialog open={open} onOpenChange={next => { if (!busy) setOpen(next); }}>
       <AlertDialogContent initialFocus={cancel} finalFocus={button}>
         <AlertDialogHeader>
           <AlertDialogTitle>Disconnect from this Agent Daemon?</AlertDialogTitle>
           <AlertDialogDescription>Metheus will restart. You’ll need a pairing code to reconnect.</AlertDialogDescription>
         </AlertDialogHeader>
-        {error && <Alert variant="destructive" role="alert"><AlertDescription>{error}</AlertDescription></Alert>}
+        {error && <ProblemDisplay problem={error} />}
         <AlertDialogFooter>
           <Button ref={cancel} variant="outline" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>
           <Button variant="destructive" disabled={busy} onClick={() => void disconnect()}>
@@ -158,7 +173,13 @@ function DisconnectService() {
 
 type BotAction = { kind: "create" } | { kind: "edit" | "delete"; bot: AgentBot };
 
-function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: string; local: LocalDaemonController; feeds: Map<string, ConversationFeed>; pairingError?: string | undefined }) {
+function AgentWorkspace({ baseUrl, local, feeds, pairingError, shellProblems }: {
+  baseUrl: string;
+  local: LocalDaemonController;
+  feeds: Map<string, ConversationFeed>;
+  pairingError?: ProblemNotice | string | undefined;
+  shellProblems: ReactNode;
+}) {
   const { locale } = useDisplayLanguage();
   const queryClient = useQueryClient();
   const bots = useQuery({
@@ -191,6 +212,7 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: stri
   const [credentialRequests, setCredentialRequests] = useState<ReadonlyMap<string, CredentialRequest>>(() => new Map());
   const [credentialFailures, setCredentialFailures] = useState<CredentialRecovery[]>([]);
   const credentialFailure = credentialFailures[0];
+  const [notificationProblem, setNotificationProblem] = useState<ShellNotice>();
   const bot = bots.data?.find(candidate => candidate.id === selected) ?? bots.data?.[0];
   const botId = bot?.id;
   const feed = bot && conversationFeed(feeds, bot.id);
@@ -208,9 +230,10 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: stri
   }, [baseUrl, queryClient]);
 
   const showNotification = useEffectEvent((notification: DeviceNotification) => {
-    void getShell().notifications.show(composeDeviceNotification(notification, locale)).catch(() => {
-      console.warn("Could not show a Device Notification.");
-    });
+    void getShell().notifications.show(composeDeviceNotification(notification, locale)).then(
+      () => setNotificationProblem(undefined),
+      error => setNotificationProblem(shellNotice(error, { code: "shell_notification_failed" })),
+    );
   });
   useEffect(() => {
     const controller = new AbortController();
@@ -316,7 +339,9 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: stri
           }}>{translate(locale, "conversation.activity.view")}</Button>
         </AlertDescription>
       </Alert>}
-      {pairingError && <Alert variant="destructive" role="alert"><AlertDescription>{pairingError}</AlertDescription></Alert>}
+      {pairingError && <ProblemDisplay problem={pairingError} />}
+      {shellProblems}
+      {notificationProblem && <ProblemDisplay problem={notificationProblem} />}
       {missingBot && <ProblemDisplay problem={missingBot} />}
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1">

@@ -23,8 +23,5 @@ try {
   });
   startApp();
 } catch {
-  const message = document.createElement("p");
-  message.setAttribute("role", "alert");
-  message.textContent = "Metheus could not start because its native shell is unavailable or broken. Close and reopen the app. If the problem continues, reinstall Metheus.";
-  document.getElementById("root")!.replaceChildren(message);
+  startApp({ code: "shell_command_failed" });
 }

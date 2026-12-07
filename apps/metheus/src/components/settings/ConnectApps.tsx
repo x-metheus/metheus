@@ -25,6 +25,7 @@ import {
   authorizeMcpApp, changeMcpConnection, filterMcpApps, mcpAppDescription, mcpAppKindKey, mcpAppUpdate, mcpCategory,
   mcpCategoryLabel, type McpAppDraft,
 } from "../../lib/mcpApps.ts";
+import { decodeShellProblem, shellNotice, type ShellNotice } from "../../lib/problems.ts";
 import { getShell } from "../../lib/shell.ts";
 import { ProblemDisplay } from "../ProblemDisplay.tsx";
 
@@ -141,7 +142,7 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
   const [editing, setEditing] = useState(id === undefined);
   const [removal, setRemoval] = useState<string>();
   const [pending, setPending] = useState<"save" | "remove" | "authorize">();
-  const [error, setError] = useState<string | ProblemBody>("");
+  const [error, setError] = useState<string | ProblemBody | ShellNotice>("");
   const authorization = useRef<AbortController>(null);
   useEffect(() => () => authorization.current?.abort(), []);
   const detail = useQuery<McpApp>({
@@ -194,7 +195,7 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
       await client.invalidateQueries({ queryKey: listKey });
     } catch (error) {
       if (!attempt.signal.aborted) {
-        setError((error instanceof DaemonError && error.problem) || (error instanceof Error ? error.message : "Could not authorize this connection."));
+        setError(decodeShellProblem(error) ?? ((error instanceof DaemonError && error.problem) || (error instanceof Error ? error.message : "Could not authorize this connection.")));
       }
     } finally {
       authorization.current = null;
@@ -284,8 +285,8 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
           setError("");
           try {
             await getShell().browser.open(app.official.documentationUrl);
-          } catch {
-            setError("Could not open the official MCP documentation.");
+          } catch (error) {
+            setError(shellNotice(error, { code: "shell_browser_open_failed" }));
           }
         }} />}
         {app?.official && <section aria-labelledby="mcp-connections" className="flex flex-col gap-2">
@@ -391,7 +392,7 @@ function McpTools({ tools }: { tools: McpApp["tools"] }) {
 function McpAppForm({ app, saving, error, save, cancel }: {
   app: McpApp | undefined;
   saving: boolean;
-  error: string | ProblemBody;
+  error: string | ProblemBody | ShellNotice;
   save: (app: McpAppUpdate) => void;
   cancel: () => void;
 }) {

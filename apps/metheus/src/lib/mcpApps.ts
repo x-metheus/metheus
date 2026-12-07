@@ -1,6 +1,7 @@
 import { agentDaemon, type McpApp, type McpAppUpdate } from "./agentDaemon.ts";
 import { catalogs, translate } from "./i18n/catalogs.ts";
 import type { Locale } from "./i18n/locale.ts";
+import type { ShellProblemBody } from "./problems.ts";
 import { getShell } from "./shell.ts";
 
 type Connection = Pick<McpAppUpdate, "endpoint" | "authentication"> & { account: string };
@@ -23,7 +24,9 @@ export async function authorizeMcpApp(daemon: string, app: McpApp, connection: s
   const shell = getShell();
   const usesRelay = app.official?.authorizationMode === "loopback" && new URL(daemon).protocol === "https:";
   const relay = usesRelay ? shell.mcpOAuth : undefined;
-  if (usesRelay && !relay) throw new Error("The desktop authorization callback is unavailable.");
+  if (usesRelay && !relay) {
+    throw { code: "shell_mcp_callback_failed", message: "The desktop authorization callback is unavailable" } satisfies ShellProblemBody;
+  }
   let listener: Awaited<ReturnType<NonNullable<typeof relay>["prepare"]>> | undefined;
   let attempt: string | undefined;
   let complete = false;
@@ -35,11 +38,7 @@ export async function authorizeMcpApp(daemon: string, app: McpApp, connection: s
     const start = await agentDaemon.startMcpAuthorization(daemon, app.id, connection, listener?.redirectUri, signal);
     attempt = start.id;
     signal.throwIfAborted();
-    try {
-      await shell.browser.open(start.authorizationUrl);
-    } catch {
-      throw new Error("Could not open the system browser for MCP authorization.");
-    }
+    await shell.browser.open(start.authorizationUrl);
     if (listener && relay) {
       const query = await relay.receive(listener.id);
       await agentDaemon.submitMcpAuthorizationCallback(daemon, attempt, query, signal);

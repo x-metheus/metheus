@@ -23,7 +23,7 @@ const official: McpApp = {
 };
 const unexpectedDaemonCall = async () => { throw new Error("Unexpected Agent Daemon call"); };
 const local: LocalDaemonController = {
-  autostart: false, ready: false, attached: false, checking: false, pairing: false, error: "",
+  autostart: false, ready: false, attached: false, checking: false, pairing: false, error: undefined,
   check: unexpectedDaemonCall, pairLocal: unexpectedDaemonCall, setAutostart: unexpectedDaemonCall,
 };
 

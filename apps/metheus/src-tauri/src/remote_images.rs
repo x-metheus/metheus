@@ -3,21 +3,45 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use metheus_protocol::ShellProblem::*;
 use reqwest::header::{ACCEPT, ACCEPT_ENCODING, CONTENT_ENCODING, LOCATION, USER_AGENT};
 use reqwest::{Response, StatusCode};
 use rustls::RootCertStore;
 use url::{Host, Url};
 
 use crate::agent_daemon::http_client_builder;
+use crate::shell_error::ShellError;
 
-const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+const MAX_IMAGE_MIB: u32 = 20;
+const MAX_IMAGE_BYTES: usize = MAX_IMAGE_MIB as usize * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
-const OUTSIDE_PUBLIC_WEB: &str = "Images can only be saved from public HTTPS addresses.";
-const DOWNLOAD_FAILED: &str = "Could not download the remote image.";
-const IMAGE_TOO_LARGE: &str = "The remote image exceeds the 20 MiB download limit.";
 
-pub(super) async fn download(value: &str) -> Result<(&'static str, Vec<u8>), String> {
+fn outside_public_web() -> ShellError {
+    ShellError::new(
+        ShellImageSourceInvalid,
+        "Images can only be saved from public HTTPS addresses",
+    )
+}
+
+fn image_too_large() -> ShellError {
+    ShellError::new(
+        ShellImageTooLarge {
+            max_mib: MAX_IMAGE_MIB,
+        },
+        "The image exceeds the download limit",
+    )
+}
+
+fn download_failed(detail: impl std::fmt::Display) -> ShellError {
+    ShellError::new(
+        ShellImageDownloadFailed,
+        "Could not download the remote image",
+    )
+    .detail(detail)
+}
+
+pub(super) async fn download(value: &str) -> Result<(&'static str, Vec<u8>), ShellError> {
     static ROOTS: LazyLock<RootCertStore> = LazyLock::new(|| {
         let mut roots = RootCertStore::empty();
         roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
@@ -27,21 +51,28 @@ pub(super) async fn download(value: &str) -> Result<(&'static str, Vec<u8>), Str
         Some(roots) => roots,
         None => tauri::async_runtime::spawn_blocking(|| LazyLock::force(&ROOTS))
             .await
-            .map_err(|_| DOWNLOAD_FAILED)?,
+            .map_err(download_failed)?,
     };
     tokio::time::timeout(
         DOWNLOAD_TIMEOUT,
         download_from(value, |url| request(url, roots)),
     )
     .await
-    .map_err(|_| "The remote image download timed out.")?
+    .map_err(|_| {
+        ShellError::new(
+            ShellImageDownloadFailed,
+            "The remote image download timed out",
+        )
+    })?
 }
 
-async fn download_from<Fut: Future<Output = Result<Response, String>>>(
+async fn download_from<Fut: Future<Output = Result<Response, ShellError>>>(
     value: &str,
     get: impl Fn(Url) -> Fut,
-) -> Result<(&'static str, Vec<u8>), String> {
-    let mut url = Url::parse(value).map_err(|_| "The remote image URL is invalid.")?;
+) -> Result<(&'static str, Vec<u8>), ShellError> {
+    let mut url = Url::parse(value).map_err(|_| {
+        ShellError::new(ShellImageSourceInvalid, "The remote image URL is invalid").field("url")
+    })?;
     let mut redirects = 0;
     loop {
         url.set_fragment(None);
@@ -54,28 +85,37 @@ async fn download_from<Fut: Future<Output = Result<Response, String>>>(
             | StatusCode::TEMPORARY_REDIRECT
             | StatusCode::PERMANENT_REDIRECT => {
                 if redirects == MAX_REDIRECTS {
-                    return Err("The remote image redirected too many times.".into());
+                    return Err(ShellError::new(
+                        ShellImageSourceInvalid,
+                        "The remote image redirected too many times",
+                    ));
                 }
                 redirects += 1;
+                let invalid_redirect = || {
+                    ShellError::new(
+                        ShellImageSourceInvalid,
+                        "The remote image returned an invalid redirect",
+                    )
+                };
                 let location = response
                     .headers()
                     .get(LOCATION)
                     .and_then(|value| value.to_str().ok())
-                    .ok_or("The remote image returned an invalid redirect.")?;
+                    .ok_or_else(invalid_redirect)?;
                 url = url
                     .join(location)
-                    .map_err(|_| "The remote image returned an invalid redirect.")?;
+                    .map_err(|error| invalid_redirect().detail(error))?;
             }
             StatusCode::OK | StatusCode::NON_AUTHORITATIVE_INFORMATION => {
                 let bytes = read_image(response).await?;
                 return Ok((image_extension(&bytes)?, bytes));
             }
-            _ => return Err(DOWNLOAD_FAILED.into()),
+            status => return Err(download_failed(status)),
         }
     }
 }
 
-fn validate_url(url: &Url) -> Result<(), &'static str> {
+fn validate_url(url: &Url) -> Result<(), ShellError> {
     let public_host = match url.host() {
         Some(Host::Ipv4(ip)) => public_ip(ip.into()),
         Some(Host::Ipv6(ip)) => public_ip(ip.into()),
@@ -91,14 +131,14 @@ fn validate_url(url: &Url) -> Result<(), &'static str> {
         || url.password().is_some()
         || url.port() == Some(0)
     {
-        return Err(OUTSIDE_PUBLIC_WEB);
+        return Err(outside_public_web());
     }
     Ok(())
 }
 
-async fn request(url: Url, roots: &RootCertStore) -> Result<Response, String> {
+async fn request(url: Url, roots: &RootCertStore) -> Result<Response, ShellError> {
     let mut builder = http_client_builder(roots.clone())
-        .map_err(|_| DOWNLOAD_FAILED)?
+        .map_err(download_failed)?
         .https_only(true)
         .referer(false)
         .no_gzip()
@@ -110,24 +150,30 @@ async fn request(url: Url, roots: &RootCertStore) -> Result<Response, String> {
         let absolute = format!("{}.", host.trim_end_matches('.'));
         let addresses: Vec<_> = tokio::net::lookup_host((absolute.as_str(), port))
             .await
-            .map_err(|_| "Could not resolve the remote image host.")?
+            .map_err(|error| {
+                ShellError::new(
+                    ShellImageDownloadFailed,
+                    "Could not resolve the remote image host",
+                )
+                .detail(error)
+            })?
             .collect();
         if addresses.is_empty() || addresses.iter().any(|address| !public_ip(address.ip())) {
-            return Err(OUTSIDE_PUBLIC_WEB.into());
+            return Err(outside_public_web());
         }
         // Pin the checked addresses to prevent a second lookup at connection time.
         builder = builder.resolve_to_addrs(host, &addresses);
     }
     builder
         .build()
-        .map_err(|_| DOWNLOAD_FAILED)?
+        .map_err(download_failed)?
         .get(url)
         .header(USER_AGENT, concat!("Metheus/", env!("CARGO_PKG_VERSION")))
         .header(ACCEPT, "image/*")
         .header(ACCEPT_ENCODING, "identity")
         .send()
         .await
-        .map_err(|_| DOWNLOAD_FAILED.into())
+        .map_err(|error| download_failed(error.without_url()))
 }
 
 fn public_ip(ip: IpAddr) -> bool {
@@ -166,7 +212,7 @@ fn public_ip(ip: IpAddr) -> bool {
     }
 }
 
-fn image_extension(bytes: &[u8]) -> Result<&'static str, &'static str> {
+fn image_extension(bytes: &[u8]) -> Result<&'static str, ShellError> {
     let extension = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         "png"
     } else if bytes.starts_with(b"\xff\xd8\xff") {
@@ -176,30 +222,40 @@ fn image_extension(bytes: &[u8]) -> Result<&'static str, &'static str> {
     } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
         "webp"
     } else {
-        return Err("The remote server did not return an image.");
+        return Err(ShellError::new(
+            ShellImageFormatUnsupported,
+            "The remote server did not return an image",
+        ));
     };
     Ok(extension)
 }
 
-async fn read_image(mut response: Response) -> Result<Vec<u8>, String> {
+async fn read_image(mut response: Response) -> Result<Vec<u8>, ShellError> {
     if response
         .headers()
         .get_all(CONTENT_ENCODING)
         .iter()
         .any(|encoding| !encoding.as_bytes().eq_ignore_ascii_case(b"identity"))
     {
-        return Err("The remote image used an unsupported content encoding.".into());
+        return Err(ShellError::new(
+            ShellImageFormatUnsupported,
+            "The remote image used an unsupported content encoding",
+        ));
     }
     if response
         .content_length()
         .is_some_and(|len| len > MAX_IMAGE_BYTES as u64)
     {
-        return Err(IMAGE_TOO_LARGE.into());
+        return Err(image_too_large());
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| DOWNLOAD_FAILED)? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| download_failed(error.without_url()))?
+    {
         if chunk.len() > MAX_IMAGE_BYTES - bytes.len() {
-            return Err(IMAGE_TOO_LARGE.into());
+            return Err(image_too_large());
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -259,30 +315,18 @@ mod tests {
             .await
             .unwrap_err();
             assert_eq!(
-                error,
-                "Images can only be saved from public HTTPS addresses."
+                serde_json::to_value(error).unwrap()["code"],
+                "shell_image_source_invalid"
             );
         }
     }
 
     #[tokio::test]
     async fn refuses_a_non_image_or_unexpected_encoding() {
-        for (kind, encoding, expected) in [
-            (
-                "text/html",
-                "identity",
-                "The remote server did not return an image.",
-            ),
-            (
-                "application/octet-stream",
-                "identity",
-                "The remote server did not return an image.",
-            ),
-            (
-                "image/png",
-                "gzip",
-                "The remote image used an unsupported content encoding.",
-            ),
+        for (kind, encoding) in [
+            ("text/html", "identity"),
+            ("application/octet-stream", "identity"),
+            ("image/png", "gzip"),
         ] {
             let error = download_from("https://images.example/image.png", |_| async {
                 Ok(HttpResponse::builder()
@@ -294,7 +338,10 @@ mod tests {
             })
             .await
             .unwrap_err();
-            assert_eq!(error, expected);
+            assert_eq!(
+                serde_json::to_value(error).unwrap()["code"],
+                "shell_image_format_unsupported"
+            );
         }
     }
 
@@ -335,8 +382,8 @@ mod tests {
                 assert_eq!(result.unwrap().1.len(), expected_bytes);
             } else {
                 assert_eq!(
-                    result.unwrap_err(),
-                    "The remote image exceeds the 20 MiB download limit."
+                    serde_json::to_value(result.unwrap_err()).unwrap()["code"],
+                    "shell_image_too_large"
                 );
             }
         }

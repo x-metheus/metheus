@@ -1,3 +1,6 @@
+use crate::shell_error::ShellError;
+use metheus_protocol::ShellProblem::ShellApplicationMenuFailed;
+
 use serde::Deserialize;
 use tauri::menu::{AboutMetadata, Menu, SubmenuBuilder, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID};
 use tauri::AppHandle;
@@ -29,8 +32,17 @@ pub(super) struct Labels {
 }
 
 #[tauri::command]
-pub(super) fn set_application_menu_labels(app: AppHandle, labels: Labels) -> Result<(), String> {
-    labels.install(&app).map_err(|error| error.to_string())
+pub(super) fn set_application_menu_labels(
+    app: AppHandle,
+    labels: Labels,
+) -> Result<(), ShellError> {
+    labels.install(&app).map_err(|error| {
+        ShellError::new(
+            ShellApplicationMenuFailed,
+            "Could not set application menu labels",
+        )
+        .detail(error)
+    })
 }
 
 impl Labels {

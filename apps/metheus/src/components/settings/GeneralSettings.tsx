@@ -1,6 +1,5 @@
 import { useState } from "react";
-import { CircleAlertIcon, MonitorIcon, MoonIcon, SunIcon } from "@/components/icons";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { MonitorIcon, MoonIcon, SunIcon } from "@/components/icons";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -9,9 +8,11 @@ import { translate } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
 import { isLanguagePreference, languageNames } from "../../lib/i18n/locale.ts";
 import type { LocalDaemonController } from "../../lib/localDaemon.ts";
+import { shellNotice, type ShellNotice } from "../../lib/problems.ts";
+import { ProblemDisplay } from "../ProblemDisplay.tsx";
 
 export function GeneralSettings({ local }: { local: LocalDaemonController }) {
-  const [launchError, setLaunchError] = useState(false);
+  const [launchError, setLaunchError] = useState<ShellNotice>();
   const [saving, setSaving] = useState(false);
   const { mode, setMode } = useAppearance();
   const { locale, preference, setPreference, systemFallsBackToEnglish } = useDisplayLanguage();
@@ -21,10 +22,10 @@ export function GeneralSettings({ local }: { local: LocalDaemonController }) {
   const languageOptions = { system: systemLabel, ...languageNames };
 
   async function changeAutostart(enabled: boolean) {
-    setLaunchError(false);
+    setLaunchError(undefined);
     setSaving(true);
     try { await local.setAutostart(enabled); }
-    catch { setLaunchError(true); }
+    catch (error) { setLaunchError(shellNotice(error, { code: "shell_local_autostart_failed" })); }
     finally { setSaving(false); }
   }
 
@@ -33,9 +34,7 @@ export function GeneralSettings({ local }: { local: LocalDaemonController }) {
       <FieldLabel htmlFor="autostart" className="flex-1">{translate(locale, "general.autostart")}</FieldLabel>
       <Switch id="autostart" checked={local.autostart} disabled={saving} onCheckedChange={enabled => void changeAutostart(enabled)} />
     </Field>
-    {launchError && <Alert variant="destructive" role="alert">
-      <CircleAlertIcon /><AlertDescription>{translate(locale, "general.autostartError")}</AlertDescription>
-    </Alert>}
+    {launchError && <ProblemDisplay problem={launchError} actions={{ retry: () => void changeAutostart(!local.autostart) }} busy={saving} />}
     <Field orientation="responsive">
       <FieldLabel id="appearance-label" tabIndex={-1} className="flex-1">{translate(locale, "general.appearance")}</FieldLabel>
       <ToggleGroup aria-labelledby="appearance-label" size="sm" variant="outline" spacing={0} value={[mode]} onValueChange={([value]) => {

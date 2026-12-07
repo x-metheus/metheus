@@ -12,6 +12,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { agentDaemon, DaemonError, type VaultCredential } from "../lib/agentDaemon.ts";
 import { compatibleVaultCredentials, takeCredentialFields, type CredentialRequest, type CredentialResolution } from "../lib/credentialRequests.ts";
 import type { ProblemBody } from "../lib/generated/problems.ts";
+import { shellNotice, type ShellNotice } from "../lib/problems.ts";
 import { getShell } from "../lib/shell.ts";
 import { vaultKindLabels } from "../lib/vaultCredentials.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
@@ -44,7 +45,7 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
   const [selection, setSelection] = useState<VaultCredential>();
   const [persistence, setPersistence] = useState(request.persistence);
   const [bindings, setBindings] = useState(request.allowedHosts.join("\n"));
-  const [error, setError] = useState<string | ProblemBody>("");
+  const [error, setError] = useState<string | ProblemBody | ShellNotice>("");
   const requestedHosts = bindings.split(/[\s,]+/).filter(Boolean);
   const enabled = !disabled && !sending;
   const vault = useQuery({
@@ -94,7 +95,7 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
       {safeLink && <a href={safeLink.href} rel="noopener noreferrer nofollow" className="wrap-anywhere text-sm underline"
         onAuxClick={event => event.preventDefault()} onClick={event => {
           event.preventDefault();
-          void getShell().browser.open(safeLink.href).catch(() => setError("Could not open credential link."));
+          void getShell().browser.open(safeLink.href).catch(error => setError(shellNotice(error, { code: "shell_browser_open_failed" })));
         }}>{safeLink.host}</a>}
     </CardHeader>
     <form autoComplete="off" className="flex flex-col gap-4" onSubmit={event => {

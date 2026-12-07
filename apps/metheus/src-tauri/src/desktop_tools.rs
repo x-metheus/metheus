@@ -29,8 +29,9 @@ use zeroize::Zeroizing;
 
 use self::credentials::{CredentialFiles, Detail, MAX_PAYLOAD_BYTES, Payload};
 use self::executor::Name;
-use crate::Connection;
 use crate::agent_daemon::{https_client, supports_protocol, LocalDaemon};
+use crate::shell_error::ShellError;
+use crate::Connection;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -47,8 +48,12 @@ pub(super) struct DesktopTools {
 }
 
 #[tauri::command]
-pub(super) fn set_desktop_tools_enabled(state: tauri::State<'_, DesktopTools>, enabled: bool) {
+pub(super) fn set_desktop_tools_enabled(
+    state: tauri::State<'_, DesktopTools>,
+    enabled: bool,
+) -> Result<(), ShellError> {
     state.enabled.send_replace(enabled);
+    Ok(())
 }
 
 struct Running {

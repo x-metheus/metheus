@@ -20,7 +20,9 @@ import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { Locale } from "../lib/i18n/locale.ts";
 import { parseHttpsImageUrl } from "../lib/remoteImageUrl.ts";
+import { shellNotice, type ShellNotice } from "../lib/problems.ts";
 import { getShell } from "../lib/shell.ts";
+import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
 import { BotCardField, BotCardForm } from "./BotCardForm.tsx";
 import { BotCardIcon } from "./BotCardIcon.tsx";
@@ -100,19 +102,19 @@ function CardButton({ id, itemIndex, variant }: { id: string; itemIndex: number 
   const { locale } = useDisplayLanguage();
   const controls = useContext(CardActions);
   const form = useContext(BotCardForm);
-  const [linkError, setLinkError] = useState(false);
+  const [linkError, setLinkError] = useState<ShellNotice>();
   const button = controls?.model.buttons.get(instanceKey(id, itemIndex));
   if (!controls || !button) return null;
   if (button.kind === "link") return <>
     <Button type="button" size="sm" variant={buttonVariants[variant]} className={buttonLayout} onClick={async () => {
-      setLinkError(false);
+      setLinkError(undefined);
       try {
         await getShell().browser.open(button.url);
-      } catch {
-        setLinkError(true);
+      } catch (error) {
+        setLinkError(shellNotice(error, { code: "shell_browser_open_failed" }));
       }
     }}>{button.label}</Button>
-    {linkError && <p role="alert" className="text-sm text-destructive">Could not open link.</p>}
+    {linkError && <ProblemDisplay problem={linkError} variant="inline" className="text-sm text-destructive" />}
   </>;
 
   const { card, messageId, outcome, attempt, disabled, respond, model } = controls;

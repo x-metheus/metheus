@@ -13,6 +13,9 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{header, Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
+use metheus_protocol::ShellProblem::{
+    ShellCommandFailed, ShellMcpCallbackFailed, ShellMcpCallbackLimit,
+};
 use serde::Serialize;
 use tauri::State;
 use tokio::net::{TcpListener, TcpStream};
@@ -21,18 +24,26 @@ use tokio::time::{self, Instant};
 use url::form_urlencoded;
 use uuid::Uuid;
 
+use crate::shell_error::ShellError;
+
 const CALLBACK_PATH: &str = "/mcp/oauth/callback";
 const CALLBACK_LIFETIME: Duration = Duration::from_secs(10 * 60);
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_PENDING_CALLBACKS: usize = 8;
 const MAX_QUERY_BYTES: usize = 8 * 1024;
 const MAX_HTTP_BUFFER_BYTES: usize = 16 * 1024;
-const UNAVAILABLE: &str = "This MCP authorization callback is no longer available.";
 const COMPLETION_PAGE: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
     <title>Return to Metheus</title><h1>Return to Metheus</h1>\
     <p>The browser response was received. You can close this tab and check the result in Metheus.</p></html>";
 
-type CallbackResult = Result<String, &'static str>;
+type CallbackResult = Result<String, ShellError>;
+
+fn registry_unavailable() -> ShellError {
+    ShellError::new(
+        ShellCommandFailed,
+        "The MCP authorization callback registry is unavailable",
+    )
+}
 
 struct PendingCallback {
     result: Option<oneshot::Receiver<CallbackResult>>,
@@ -61,13 +72,25 @@ pub(super) struct PreparedCallback {
 #[tauri::command]
 pub(super) async fn prepare_mcp_oauth_callback(
     callbacks: State<'_, McpOauthCallbacks>,
-) -> Result<PreparedCallback, String> {
+) -> Result<PreparedCallback, ShellError> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
-        .map_err(|_| "Could not start the MCP authorization callback listener.")?;
+        .map_err(|error| {
+            ShellError::new(
+                ShellMcpCallbackFailed,
+                "Could not start the MCP authorization callback listener",
+            )
+            .detail(error)
+        })?;
     let authority = listener
         .local_addr()
-        .map_err(|_| "Could not determine the MCP authorization callback address.")?
+        .map_err(|error| {
+            ShellError::new(
+                ShellMcpCallbackFailed,
+                "Could not determine the MCP authorization callback address",
+            )
+            .detail(error)
+        })?
         .to_string();
     let redirect_uri = format!("http://{authority}{CALLBACK_PATH}");
     let id = Uuid::new_v4();
@@ -78,9 +101,12 @@ pub(super) async fn prepare_mcp_oauth_callback(
         let mut pending = callbacks
             .pending
             .lock()
-            .expect("callback registry poisoned");
+            .map_err(|_| registry_unavailable())?;
         if pending.len() >= MAX_PENDING_CALLBACKS {
-            return Err("Too many pending MCP authorizations. Cancel one and try again.".into());
+            return Err(ShellError::new(
+                ShellMcpCallbackLimit,
+                "Too many pending MCP authorizations",
+            ));
         }
         pending.insert(
             id,
@@ -98,7 +124,7 @@ pub(super) async fn prepare_mcp_oauth_callback(
             biased;
             _ = &mut cancelled => return,
             outcome = time::timeout_at(deadline, wait_for_callback(listener, &authority)) => {
-                outcome.unwrap_or(Err("MCP authorization timed out. Try connecting again."))
+                outcome.unwrap_or_else(|_| Err(ShellError::new(ShellMcpCallbackFailed, "MCP authorization timed out")))
             }
         };
         let _ = result.send(outcome);
@@ -109,7 +135,9 @@ pub(super) async fn prepare_mcp_oauth_callback(
             _ = cancelled => {},
             _ = time::sleep_until(deadline) => {
                 if let Some(pending) = pending.upgrade() {
-                    pending.lock().expect("callback registry poisoned").remove(&id);
+                    if let Ok(mut pending) = pending.lock() {
+                        pending.remove(&id);
+                    }
                 }
             }
         }
@@ -121,48 +149,63 @@ pub(super) async fn prepare_mcp_oauth_callback(
 /// Return the original query without its leading `?`, for daemon validation over pairing.
 ///
 /// # Errors
-/// An unknown, cancelled, expired, or already claimed attempt rejects with a message.
+/// An unknown, cancelled, expired, or already claimed attempt returns a coded problem.
 #[tauri::command]
 pub(super) async fn receive_mcp_oauth_callback(
     id: Uuid,
     callbacks: State<'_, McpOauthCallbacks>,
-) -> Result<String, String> {
+) -> Result<String, ShellError> {
     let received = callbacks
         .pending
         .lock()
-        .expect("callback registry poisoned")
+        .map_err(|_| registry_unavailable())?
         .get_mut(&id)
         .and_then(|callback| callback.result.take())
-        .ok_or(UNAVAILABLE)?;
+        .ok_or_else(|| {
+            ShellError::new(
+                ShellMcpCallbackFailed,
+                "The MCP authorization callback is no longer available",
+            )
+        })?;
     let result = received.await;
     let attempt = callbacks
         .pending
         .lock()
-        .expect("callback registry poisoned")
+        .map_err(|_| registry_unavailable())?
         .remove(&id);
     match result {
         Ok(Ok(query)) if attempt.is_some() => Ok(query),
-        Ok(Err(error)) => Err(error.into()),
-        _ => Err("MCP authorization was cancelled or expired.".into()),
+        Ok(Err(error)) => Err(error),
+        _ => Err(ShellError::new(
+            ShellMcpCallbackFailed,
+            "MCP authorization was cancelled or expired",
+        )),
     }
 }
 
 /// Stop the listener and discard any unread response for the attempt.
 #[tauri::command]
-pub(super) fn cancel_mcp_oauth_callback(id: Uuid, callbacks: State<'_, McpOauthCallbacks>) {
+pub(super) fn cancel_mcp_oauth_callback(
+    id: Uuid,
+    callbacks: State<'_, McpOauthCallbacks>,
+) -> Result<(), ShellError> {
     callbacks
         .pending
         .lock()
-        .expect("callback registry poisoned")
+        .map_err(|_| registry_unavailable())?
         .remove(&id);
+    Ok(())
 }
 
 async fn wait_for_callback(listener: TcpListener, authority: &str) -> CallbackResult {
     loop {
-        let (stream, _) = listener
-            .accept()
-            .await
-            .map_err(|_| "Could not receive the MCP authorization callback.")?;
+        let (stream, _) = listener.accept().await.map_err(|error| {
+            ShellError::new(
+                ShellMcpCallbackFailed,
+                "Could not receive the MCP authorization callback",
+            )
+            .detail(error)
+        })?;
         if let Some(query) = serve_request(stream, authority).await {
             return Ok(query);
         }

@@ -1,4 +1,4 @@
-import type { ProblemBody } from "./generated/problems.ts";
+import type { ProblemBody, ShellProblem } from "./generated/problems.ts";
 import { fillPlaceholders } from "./i18n/catalogs.ts";
 import type { Locale } from "./i18n/locale.ts";
 import { enProblemControls, enProblems } from "./i18n/problems/en.ts";
@@ -21,6 +21,19 @@ export function decodeProblem(body: Record<string, unknown> | undefined): Proble
   return body as ProblemBody;
 }
 
+export type ShellProblemBody = ProblemBody & ShellProblem;
+export type ShellNotice = DisplayProblem & ShellProblem;
+
+export function decodeShellProblem(error: unknown): ShellProblemBody | undefined {
+  if (!error || typeof error !== "object" || !("code" in error)
+    || typeof error.code !== "string" || !error.code.startsWith("shell_")) return;
+  return decodeProblem(error as Record<string, unknown>) as ShellProblemBody | undefined;
+}
+
+export function shellNotice(error: unknown, fallback: ShellProblem = { code: "shell_command_failed" }): ShellNotice {
+  return decodeShellProblem(error) ?? fallback;
+}
+
 export type NextAction = "openProviders" | "openCredentialVault" | "retry" | "reload" | "pairAgain";
 
 const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
@@ -32,6 +45,31 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   provider_revision_invalid: "reload",
   provider_model_not_listed: "reload",
   provider_discovery_failed: "retry",
+
+  // native shell (#181)
+  shell_command_failed: "retry",
+  shell_keychain_unavailable: "reload",
+  shell_pairing_save_failed: "pairAgain",
+  shell_pairing_code_invalid: "pairAgain",
+  shell_pairing_code_rejected: "pairAgain",
+  shell_pairing_code_unavailable: "retry",
+  shell_local_daemon_changed: "pairAgain",
+  shell_local_daemon_unverified: "retry",
+  shell_local_daemon_config_invalid: "retry",
+  shell_local_daemon_port_required: "retry",
+  shell_local_daemon_missing: "retry",
+  shell_local_daemon_start_failed: "retry",
+  shell_local_autostart_failed: "retry",
+  shell_daemon_unreachable: "retry",
+  shell_daemon_response_invalid: "retry",
+  shell_daemon_certificate_untrusted: "retry",
+  shell_browser_open_failed: "retry",
+  shell_attachment_download_failed: "retry",
+  shell_download_save_failed: "retry",
+  shell_image_download_failed: "retry",
+  shell_update_check_failed: "retry",
+  shell_update_install_failed: "retry",
+  shell_mcp_callback_failed: "retry",
 };
 
 export type ProblemFallback = Exclude<keyof typeof enProblemControls, NextAction | "details">;
