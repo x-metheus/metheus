@@ -45,6 +45,7 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
   const [selection, setSelection] = useState<VaultCredential>();
   const [persistence, setPersistence] = useState(request.persistence);
   const [bindings, setBindings] = useState(request.allowedHosts.join("\n"));
+  const [hostsTouched, setHostsTouched] = useState(false);
   const [error, setError] = useState<DisplayProblem>();
   const requestedHosts = bindings.split(/[\s,]+/).filter(Boolean);
   const enabled = !disabled && !sending;
@@ -76,7 +77,9 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
   const previewProblem: DisplayProblem | undefined = previewError ? {
     ...(previewError instanceof DaemonError && previewError.problem || { code: "credential_request_bindings_unavailable" }),
     field: "allowedHosts",
-  } : undefined;
+  } : hostsTouched && needsHost && requestedHosts.length === 0
+    ? { code: "vault_hosts_required", field: "allowedHosts" }
+    : undefined;
   const hostProblem = problemField(selection ? undefined : error?.field === "allowedHosts" ? error : previewProblem,
     "allowedHosts", `${id}-hosts`);
   const persistenceProblem = problemField(canChangePersistence ? error : undefined, "persistence", `${id}-one-time`);
@@ -122,9 +125,21 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
         void resolve({ decision: "select", handle: selected.handle, revision: selected.revision });
       } else {
         const form = event.currentTarget;
-        const name = oneTime ? "" : form.querySelector<HTMLInputElement>("[data-credential-name]")?.value.trim() ?? "";
-        const fields = takeCredentialFields(form.querySelectorAll<HTMLInputElement>("[data-credential-field]"));
-        void resolve({ decision: "save", persistence, name, allowedHosts: actualHosts, fields });
+        const nameInput = form.querySelector<HTMLInputElement>("[data-credential-name]");
+        const name = oneTime ? "" : nameInput?.value.trim() ?? "";
+        if (!oneTime && !name) {
+          setError({ code: "vault_name_required", field: "name" });
+          nameInput?.focus();
+          return;
+        }
+        const inputs = Array.from(form.querySelectorAll<HTMLInputElement>("[data-credential-field]"));
+        const missing = inputs.find(input => !input.value);
+        if (missing) {
+          setError({ code: "credential_request_field_required", field: `fields.${missing.name}` });
+          missing.focus();
+          return;
+        }
+        void resolve({ decision: "save", persistence, name, allowedHosts: actualHosts, fields: takeCredentialFields(inputs) });
       }
     }}>
       <CardContent>
@@ -169,7 +184,8 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
             {fieldsProblem && <ProblemDisplay problem={fieldsProblem} variant="field" />}
             <Field data-invalid={hostProblem.control["aria-invalid"]}>
               <FieldLabel htmlFor={`${id}-hosts`}>Bound hosts</FieldLabel>
-              <Textarea id={`${id}-hosts`} value={bindings} onChange={event => {
+              <Textarea id={`${id}-hosts`} value={bindings} onBlur={() => setHostsTouched(true)} onChange={event => {
+                setHostsTouched(true);
                 setBindings(event.target.value);
                 if (error?.field === "allowedHosts") setError(undefined);
               }} placeholder="One binding per line" required={needsHost} disabled={!enabled}
@@ -182,7 +198,11 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
           </div>)}
           {canChangePersistence && <Field orientation="horizontal" data-disabled={!enabled || undefined} data-invalid={persistenceProblem.control["aria-invalid"]}>
             <Switch id={`${id}-one-time`} checked={oneTime} disabled={!enabled} {...persistenceProblem.control}
-              onCheckedChange={checked => { setPersistence(checked ? "ephemeral" : "vault"); setError(undefined); }} />
+              onCheckedChange={checked => {
+                setPersistence(checked ? "ephemeral" : "vault");
+                setHostsTouched(true);
+                setError(undefined);
+              }} />
             <FieldLabel htmlFor={`${id}-one-time`}>One-time use</FieldLabel>
             {persistenceProblem.error && <ProblemDisplay problem={persistenceProblem.error} variant="field" id={persistenceProblem.id} />}
           </Field>}

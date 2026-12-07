@@ -111,7 +111,7 @@ export const jaProblems = problemMessages({
   credential_request_link_unavailable: "認証情報リクエストのリンクを開けませんでした。",
   permission_load_failed: "Bot の権限を読み込めませんでした。",
   permission_save_failed: "Bot の権限を保存できませんでした。",
-  bot_name_save_failed: "Bot の名前を保存できませんでした。もう一度お試しください。",
+  bot_name_save_failed: "Bot を保存できませんでした。もう一度お試しください。",
 });
 
 export const jaProblemControls = {

@@ -111,7 +111,7 @@ export const zhHantProblems = problemMessages({
   credential_request_link_unavailable: "無法開啟憑證請求中的連結。",
   permission_load_failed: "無法載入 Bot 權限。",
   permission_save_failed: "無法儲存 Bot 權限。",
-  bot_name_save_failed: "無法儲存 Bot 名稱。請再試一次。",
+  bot_name_save_failed: "無法儲存 Bot。請再試一次。",
 });
 
 export const zhHantProblemControls = {

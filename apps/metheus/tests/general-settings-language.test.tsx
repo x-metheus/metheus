@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Window, type HTMLElement as BrowserElement } from "happy-dom";
+import { Window, type HTMLElement as BrowserElement, type HTMLInputElement as BrowserInput, type HTMLTextAreaElement as BrowserTextarea } from "happy-dom";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentConversationView } from "../src/components/AgentConversation.tsx";
@@ -311,6 +311,9 @@ test.each([
     const add = await waitForSettingsElement(browser, 'section button:not([disabled])');
     await act(async () => (add as BrowserElement).click());
     const form = browser.document.querySelector('[role="dialog"] form')!;
+    form.querySelector<BrowserInput>('input[name="name"]')!.value = "Test account";
+    form.querySelector<BrowserTextarea>('textarea[name="allowedHosts"]')!.value = "work.example";
+    form.querySelector<BrowserInput>('input[name="field:token"]')!.value = "fixture-token";
     await act(async () => form.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true })));
     const control = await waitForSettingsElement(browser, `${selector}[aria-invalid="true"]`);
     expectFieldProblem(browser, control as unknown as Element, message);
@@ -333,6 +336,36 @@ test("a Credential Request shows rejected host bindings beside the host field", 
   }} />);
 });
 
+test("an incomplete Credential Request preserves entered values and identifies the missing field", async () => {
+  await withSettingsResponses({ "/settings/credential-vault": [] }, async (browser, start) => {
+    await start(["ja"]);
+    const form = browser.document.querySelector("form")!;
+    const username = form.querySelector<BrowserInput>('input[name="username"]')!;
+    const password = form.querySelector<BrowserInput>('input[name="password"]')!;
+    username.value = "Analyst";
+    await act(async () => form.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true })));
+    expect(username.value).toBe("Analyst");
+    expectFieldProblem(browser, password as unknown as Element, "この項目の値を入力してください");
+  }, <CredentialRequestCard daemon={baseUrl} disabled={false} request={{
+    id: "capture", bot: "bot", kind: "login", status: "pending", persistence: "ephemeral",
+    label: "Reports", reason: "Read reports", allowedHosts: [], fields: [
+      { name: "username", label: "Username", secret: false }, { name: "password", label: "Password", secret: true },
+    ],
+  }} />);
+});
+
+test("a Credential Request explains why a Vault Credential needs a host binding", async () => {
+  await withSettingsResponses({ "/settings/credential-vault": [] }, async (browser, start) => {
+    await start(["en"]);
+    const hosts = browser.document.querySelector("textarea")!;
+    await act(async () => { hosts.focus(); hosts.blur(); });
+    expectFieldProblem(browser, hosts as unknown as Element, "Add at least one host binding");
+  }, <CredentialRequestCard daemon={baseUrl} disabled={false} request={{
+    id: "capture", bot: "bot", kind: "login", status: "pending", persistence: "vault",
+    label: "Reports", reason: "Read reports", allowedHosts: [], fields: [],
+  }} />);
+});
+
 test("a Bot Permissions rejection identifies the rule list to correct", async () => {
   await withSettingsResponses({
     "/settings/bot-permissions": { mode: "automatic_review", alwaysAsk: [], allowWithoutAsking: [] },
@@ -348,6 +381,61 @@ test("a Bot Permissions rejection identifies the rule list to correct", async ()
     const field = await waitForSettingsElement(browser, '#rules-allow[aria-invalid="true"]');
     expectFieldProblem(browser, field as unknown as Element, "空白行は削除してください");
   }, <BotPermissions baseUrl={baseUrl} />);
+});
+
+test("a rejected Vault save tells the user which cleared secret to re-enter", async () => {
+  const credential: VaultCredential = {
+    handle: "vault:login", name: "Work account", description: null, kind: "login", revision: 1,
+    allowedHosts: ["work.example"], requireApprovalOnUse: false, allowInQuery: false,
+    fields: [{ name: "password", label: "Password", secret: true, hasValue: true }],
+    createdAt: "2026-10-23T13:14:15Z", updatedAt: "2026-10-23T13:14:15Z", lastUsedAt: null,
+  };
+  await withSettingsResponses({
+    "/settings/credential-vault": [credential],
+    "PATCH /settings/credential-vault/vault%3Alogin": Response.json({ code: "vault_host_invalid", field: "allowedHosts", message: diagnostic }, { status: 400 }),
+  }, async (browser, start) => {
+    await start(["en"]);
+    const edit = await waitForSettingsElement(browser, 'button[aria-label="Edit Work account"]');
+    await act(async () => (edit as BrowserElement).click());
+    const form = browser.document.querySelector('[role="dialog"] form')!;
+    const password = form.querySelector<BrowserInput>('input[name="field:password"]')!;
+    password.value = "replacement-fixture";
+    const submit = () => act(async () => form.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true })));
+    await submit();
+    await waitForSettingsElement(browser, 'textarea[name="allowedHosts"][aria-invalid="true"]');
+    expect(password.value).toBe("");
+    await submit();
+    expectFieldProblem(browser, password as unknown as Element, "Enter a value for this field.");
+  }, <CredentialVault baseUrl={baseUrl} />);
+});
+
+test("a custom field error cannot hide a newer Vault revision conflict", async () => {
+  const credential: VaultCredential = {
+    handle: "vault:login", name: "Work account", description: null, kind: "login", revision: 1,
+    allowedHosts: ["work.example"], requireApprovalOnUse: false, allowInQuery: false, fields: [],
+    createdAt: "2026-10-23T13:14:15Z", updatedAt: "2026-10-23T13:14:15Z", lastUsedAt: null,
+  };
+  await withSettingsResponses({
+    "/settings/credential-vault": [credential],
+    "PATCH /settings/credential-vault/vault%3Alogin": Response.json({ code: "vault_revision_conflict", message: diagnostic }, { status: 409 }),
+  }, async (browser, start) => {
+    await start(["en"]);
+    const edit = await waitForSettingsElement(browser, 'button[aria-label="Edit Work account"]');
+    await act(async () => (edit as BrowserElement).click());
+    const form = browser.document.querySelector('[role="dialog"] form')!;
+    const field = form.querySelector<BrowserInput>('input[placeholder="e.g. verification_code"]')!;
+    await act(async () => {
+      field.value = "username";
+      field.dispatchEvent(new browser.Event("input", { bubbles: true }));
+    });
+    const addField = [...form.querySelectorAll("button")].find(button => button.textContent?.trim() === "Add field")!;
+    await act(async () => addField.click());
+    expectFieldProblem(browser, field as unknown as Element, "Enter a different field name");
+    await act(async () => form.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true })));
+    await waitForSettingsElement(browser, '[role="alert"]');
+    expect(form.textContent).toContain("This Vault Credential has changed.");
+    expect([...form.querySelectorAll("button")].some(button => button.textContent === "Reload")).toBe(true);
+  }, <CredentialVault baseUrl={baseUrl} />);
 });
 
 test("the saved Credential Request host remedy opens Credential Vault settings", async () => {

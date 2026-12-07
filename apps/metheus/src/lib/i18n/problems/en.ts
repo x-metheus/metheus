@@ -110,7 +110,7 @@ export const enProblems = problemMessages({
   credential_request_link_unavailable: "Could not open the Credential Request link.",
   permission_load_failed: "Could not load Bot Permissions.",
   permission_save_failed: "Could not save Bot Permissions.",
-  bot_name_save_failed: "Could not save the Bot name. Try again.",
+  bot_name_save_failed: "Could not save the Bot. Try again.",
 });
 
 export const enProblemControls = {

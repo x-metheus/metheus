@@ -111,7 +111,7 @@ export const zhHansProblems = problemMessages({
   credential_request_link_unavailable: "无法打开凭据请求中的链接。",
   permission_load_failed: "无法加载 Bot 权限。",
   permission_save_failed: "无法保存 Bot 权限。",
-  bot_name_save_failed: "无法保存 Bot 名称，请重试。",
+  bot_name_save_failed: "无法保存 Bot，请重试。",
 });
 
 export const zhHansProblemControls = {

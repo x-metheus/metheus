@@ -207,6 +207,7 @@ function VaultForm({ credential, disabled, saving, close, save, problem, reload 
   const [added, setAdded] = useState<VaultField[]>([]);
   const [fieldName, setFieldName] = useState("");
   const [newFieldProblem, setNewFieldProblem] = useState<DisplayProblem>();
+  const [validationProblem, setValidationProblem] = useState<DisplayProblem>();
   const [replacements, setReplacements] = useState(() => new Set<string>());
   const hasReplacementsToRetry = !saving && replacements.size > 0;
   const template = templates[kind];
@@ -220,14 +221,16 @@ function VaultForm({ credential, disabled, saving, close, save, problem, reload 
     ...(credential?.fields.filter(field => !fieldKeys.has(field.name)) ?? []),
     ...added,
   ];
-  const kindProblem = problemField(problem, "kind", `${id}-kind`, hasReplacementsToRetry ? `${id}-kind-help` : undefined);
-  const nameProblem = problemField(problem, "name", `${id}-name`);
-  const hostProblem = problemField(problem, "allowedHosts", `${id}-hosts`, `${id}-host-help`);
+  const problemFor = (field: string) => validationProblem?.field === field ? validationProblem : problem?.field === field ? problem : undefined;
+  const kindProblem = problemField(problemFor("kind"), "kind", `${id}-kind`, hasReplacementsToRetry ? `${id}-kind-help` : undefined);
+  const nameProblem = problemField(problemFor("name"), "name", `${id}-name`);
+  const hostProblem = problemField(problemFor("allowedHosts"), "allowedHosts", `${id}-hosts`, `${id}-host-help`);
   const submittedNameProblem = problem?.field && /^fields\.\d+\.name$/.test(problem.field) ? problem : undefined;
   const customNameProblem = problemField(newFieldProblem ?? submittedNameProblem,
     newFieldProblem?.field ?? submittedNameProblem?.field ?? "", `${id}-field-name`, `${id}-field-help`);
   const fieldProblem = fields.some(field => problem?.field === `fields.${field.name}.value`);
-  const banner = problem && !kindProblem.error && !nameProblem.error && !hostProblem.error && !customNameProblem.error && !fieldProblem;
+  const banner = problem && kindProblem.error !== problem && nameProblem.error !== problem
+    && hostProblem.error !== problem && customNameProblem.error !== problem && !fieldProblem;
 
   function addField() {
     if (disabled || !fieldName) return;
@@ -245,6 +248,7 @@ function VaultForm({ credential, disabled, saving, close, save, problem, reload 
   }
 
   function discardReplacement(name: string) {
+    if (validationProblem?.field === `fields.${name}.value`) setValidationProblem(undefined);
     setReplacements(current => {
       const next = new Set(current);
       next.delete(name);
@@ -256,8 +260,21 @@ function VaultForm({ credential, disabled, saving, close, save, problem, reload 
     event.preventDefault();
     if (disabled) return;
     const form = event.currentTarget;
-    const submission = vaultCredentialUpdate(new FormData(form), kind, fields, credential, replacements);
+    const data = new FormData(form);
+    const missing = Array.from(form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input[required], textarea[required]"))
+      .find(control => !control.disabled && (control.name.startsWith("field:") ? !control.value : !control.value.trim()));
+    if (missing) {
+      const field = missing.name;
+      const validation: DisplayProblem = field === "name" ? { code: "vault_name_required", field }
+        : field === "allowedHosts" ? { code: "vault_hosts_required", field }
+        : { code: "vault_field_required", field: `fields.${field.slice("field:".length)}.value` };
+      setValidationProblem(validation);
+      missing.focus();
+      return;
+    }
+    const submission = vaultCredentialUpdate(data, kind, fields, credential, replacements);
     if (!submission) return;
+    setValidationProblem(undefined);
     for (const input of form.querySelectorAll<HTMLInputElement>('input[type="password"]')) input.value = "";
     setReplacements(submission.replacements);
     save(submission.update);
@@ -321,14 +338,16 @@ function VaultForm({ credential, disabled, saving, close, save, problem, reload 
             const definition = template[index];
             // The daemon also stores Bot-authored labels, so use saved labels verbatim.
             const label = definition && !savedFields.has(field.name) ? translate(locale, definition.labelKey) : field.label;
+            const fieldPath = `fields.${field.name}.value`;
+            const feedback = problemFor(fieldPath);
             return <VaultFieldInput key={field.name} field={field} label={label} disabled={disabled}
               required={!credential && !!definition?.required} retry={!saving && replacements.has(field.name)}
-              discardReplacement={discardReplacement} problem={problem?.field === `fields.${field.name}.value` ? problem : undefined} />;
+              discardReplacement={discardReplacement} problem={feedback} />;
           })}
           <Field data-invalid={customNameProblem.control["aria-invalid"]}>
             <FieldLabel htmlFor={`${id}-field-name`}>{translate(locale, "settings.vault.newFieldName")}</FieldLabel>
-            <Input id={`${id}-field-name`} value={fieldName} onChange={event => {
-              setFieldName(event.target.value);
+            <Input id={`${id}-field-name`} value={fieldName} onInput={event => {
+              setFieldName(event.currentTarget.value);
               setNewFieldProblem(undefined);
             }}
               onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); addField(); } }}
