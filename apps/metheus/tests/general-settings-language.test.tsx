@@ -5,15 +5,14 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentConversationView } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
-import { TooltipProvider } from "../src/components/ui/tooltip.tsx";
-import type { BotCardPart } from "../src/lib/agentDaemon.ts";
-import { createConversationFeed, reconcileConversationSnapshot } from "../src/lib/conversationSession.ts";
-import { GeneralSettings } from "../src/components/settings/GeneralSettings.tsx";
 import { BotPermissions } from "../src/components/settings/BotPermissions.tsx";
 import { CredentialVault } from "../src/components/settings/CredentialVault.tsx";
+import { GeneralSettings } from "../src/components/settings/GeneralSettings.tsx";
 import { ProviderSettings } from "../src/components/settings/ProviderSettings.tsx";
-import type { BotPermissionSettings, VaultCredential } from "../src/lib/agentDaemon.ts";
+import { TooltipProvider } from "../src/components/ui/tooltip.tsx";
+import type { AgentSettings, BotCardPart, BotPermissionSettings, ProviderConfigurations, VaultCredential } from "../src/lib/agentDaemon.ts";
 import { AppearanceProvider } from "../src/lib/appearance.tsx";
+import { createConversationFeed, reconcileConversationSnapshot } from "../src/lib/conversationSession.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import type { LocalDaemonController } from "../src/lib/localDaemon.ts";
 import type { LocalAgentDaemon, Shell } from "../src/lib/shell.ts";
@@ -209,37 +208,72 @@ test("General labels the System option when unsupported OS languages fall back t
   });
 });
 
+const baseUrl = "http://127.0.0.1:7322";
+
+async function withSettingsResponses(
+  responses: Record<string, unknown>,
+  run: Parameters<typeof withDesktop>[0],
+  view: ReactNode,
+) {
+  const previousShell = globalThis.__METHEUS_SHELL__;
+  globalThis.__METHEUS_SHELL__ = {
+    protocol: { version: 1, header: "x-metheus-protocol-version" },
+    service: { baseUrl: () => baseUrl, deviceToken: () => "fixture-pairing" },
+  } as Shell;
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation((async input => {
+    const { pathname } = new URL(String(input));
+    if (!Object.hasOwn(responses, pathname)) throw new Error(`Unexpected daemon request ${pathname}`);
+    return Response.json(responses[pathname]);
+  }) as typeof fetch);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    await withDesktop(run, <QueryClientProvider client={client}>{view}</QueryClientProvider>);
+  } finally {
+    client.clear();
+    fetcher.mockRestore();
+    globalThis.__METHEUS_SHELL__ = previousShell;
+  }
+}
+
+async function waitForSettingsElement(browser: Window, selector: string) {
+  const deadline = performance.now() + 1000;
+  do {
+    const element = browser.document.querySelector(selector);
+    if (element) return element;
+    await act(async () => { await Bun.sleep(1); });
+  } while (performance.now() < deadline);
+  throw new Error(`Settings did not render ${selector}`);
+}
+
 test("the Credential Vault formats the last-used date in the Display Language", async () => {
-  const baseUrl = "http://127.0.0.1:7322";
   const lastUsedAt = new Date(2026, 10, 23, 13, 14, 15).toISOString();
-  const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } });
-  client.setQueryData<VaultCredential[]>(["credential-vault", baseUrl], [{
+  const credential: VaultCredential = {
     handle: "vault:login", name: "Work account", description: null, kind: "login", revision: 1, allowedHosts: ["work.example"],
     requireApprovalOnUse: false, allowInQuery: false, fields: [], createdAt: lastUsedAt, updatedAt: lastUsedAt, lastUsedAt,
-  }]);
-  await withDesktop(async (browser, start) => {
+  };
+  await withSettingsResponses({ "/settings/credential-vault": [credential] }, async (browser, start) => {
     await start(["ja-JP"]);
-    const time = browser.document.querySelector("time")!;
+    const time = await waitForSettingsElement(browser, "time");
     expect(time.getAttribute("datetime")).toBe(lastUsedAt);
     expect(time.textContent).toBe("最終使用日時 2026/11/23 13:14:15");
     expect(browser.document.querySelector("h2")?.textContent).toBe("認証情報保管庫");
     expect(browser.document.body.textContent).toContain("Work account");
-  }, <QueryClientProvider client={client}><CredentialVault baseUrl={baseUrl} /></QueryClientProvider>);
+  }, <CredentialVault baseUrl={baseUrl} />);
 });
 
-test("Provider and Bot Permissions settings render localized labels alongside saved rules", async () => {
-  const baseUrl = "http://127.0.0.1:7322";
-  const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } });
-  client.setQueryData<BotPermissionSettings>(["bot-permissions", baseUrl], {
-    mode: "automatic_review", alwaysAsk: ["Ask before sending email"], allowWithoutAsking: [],
-  });
-  await withDesktop(async (browser, start) => {
+test("Settings sections render localized chrome alongside saved rules", async () => {
+  await withSettingsResponses({
+    "/settings": { active: null, storedCredentials: { openai: false, anthropic: false }, writable: true } satisfies AgentSettings,
+    "/settings/providers": { configurations: [], currentId: null } satisfies ProviderConfigurations,
+    "/settings/bot-permissions": {
+      mode: "automatic_review", alwaysAsk: ["Ask before sending email"], allowWithoutAsking: [],
+    } satisfies BotPermissionSettings,
+  }, async (browser, start) => {
     await start(["zh-TW"]);
-    expect(browser.document.querySelector("h2")?.textContent).toBe("模型供應商設定");
+    await waitForSettingsElement(browser, "textarea");
+    expect(browser.document.querySelector("#settings-providers")?.textContent).toBe("模型供應商設定");
     expect(browser.document.querySelector("form")?.getAttribute("aria-label")).toBe("Bot 權限");
     expect(browser.document.querySelector('label[for="rules-always-ask"]')?.textContent).toBe("一律詢問");
     expect(browser.document.querySelector("textarea")?.value).toBe("Ask before sending email");
-  }, <QueryClientProvider client={client}>
-    <ProviderSettings baseUrl={baseUrl} /><BotPermissions baseUrl={baseUrl} />
-  </QueryClientProvider>);
+  }, <><ProviderSettings baseUrl={baseUrl} /><BotPermissions baseUrl={baseUrl} /></>);
 });

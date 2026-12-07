@@ -7,9 +7,8 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Sidebar, SidebarContent, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
-import { catalogs, translate } from "../../lib/i18n/catalogs.ts";
+import { translate, type PlainMessageKey } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
-import type { Catalog } from "../../lib/i18n/en.ts";
 import type { Locale } from "../../lib/i18n/locale.ts";
 import type { LocalDaemonController } from "../../lib/localDaemon.ts";
 import { BotPermissions } from "./BotPermissions.tsx";
@@ -19,10 +18,10 @@ import { GeneralSettings } from "./GeneralSettings.tsx";
 import { ProviderSettings } from "./ProviderSettings.tsx";
 
 type SettingsProps = { baseUrl: string; local: LocalDaemonController };
-type SettingsItem = { id: string; titleKey: keyof Catalog; keywordsKey: keyof Catalog };
+type SettingsItem = { id: string; titleKey: PlainMessageKey; keywordsKey: PlainMessageKey };
 type SettingsSection = {
   id: string;
-  titleKey: keyof Catalog;
+  titleKey: PlainMessageKey;
   Icon: typeof SettingsIcon;
   View: ComponentType<SettingsProps>;
   items: readonly SettingsItem[];
@@ -73,14 +72,13 @@ export function resolveSettingsSection(hash: string) {
 export function searchSettingsItems(query: string, locale: Locale = "en"): SettingsMatch[] {
   const terms = query.toLowerCase().match(/\S+/g);
   if (!terms) return [];
-  const catalog = catalogs[locale];
   const matches: SettingsMatch[] = [];
   for (const section of sections) {
-    const sectionTitle = catalog[section.titleKey];
+    const sectionTitle = translate(locale, section.titleKey);
     for (const item of section.items) {
-      const itemTitle = catalog[item.titleKey];
-      const keywords = catalog[item.keywordsKey];
-      const englishKeywords = catalogs.en[item.keywordsKey];
+      const itemTitle = translate(locale, item.titleKey);
+      const keywords = translate(locale, item.keywordsKey);
+      const englishKeywords = translate("en", item.keywordsKey);
       const text = `${itemTitle} ${sectionTitle} ${keywords} ${englishKeywords}`.toLowerCase();
       if (terms.every(term => text.includes(term))) matches.push({ section, item, sectionTitle, itemTitle });
     }
@@ -128,7 +126,6 @@ export function SettingsDialog({ baseUrl, local, settings, returnFocus }: Settin
 }) {
   const { open, section, close, select } = settings;
   const { locale } = useDisplayLanguage();
-  const catalog = catalogs[locale];
   const searchLabel = translate(locale, "settings.search");
   const searchInput = useRef<HTMLInputElement>(null);
   const searchTrigger = useRef<HTMLButtonElement>(null);
@@ -262,13 +259,16 @@ export function SettingsDialog({ baseUrl, local, settings, returnFocus }: Settin
               <EmptyHeader><EmptyDescription>{translate(locale, "settings.noMatchingSettings")}</EmptyDescription></EmptyHeader>
             </Empty>}
           </nav> : <nav aria-label={translate(locale, "settings.sections")}>
-            <SidebarMenu>{sections.map(next => <SidebarMenuItem key={next.id}>
-              <SidebarMenuButton type="button" isActive={next === section} aria-current={next === section ? "true" : undefined}
-                title={catalog[next.titleKey]} className={cn(!searchExpanded && "max-[900px]:justify-center max-[900px]:px-0!")}
-                onClick={() => choose(next)}>
-                <next.Icon /><span className={cn(!searchExpanded && "max-[900px]:sr-only")}>{catalog[next.titleKey]}</span>
-              </SidebarMenuButton>
-            </SidebarMenuItem>)}</SidebarMenu>
+            <SidebarMenu>{sections.map(next => {
+              const title = translate(locale, next.titleKey);
+              return <SidebarMenuItem key={next.id}>
+                <SidebarMenuButton type="button" isActive={next === section} aria-current={next === section ? "true" : undefined}
+                  title={title} className={cn(!searchExpanded && "max-[900px]:justify-center max-[900px]:px-0!")}
+                  onClick={() => choose(next)}>
+                  <next.Icon /><span className={cn(!searchExpanded && "max-[900px]:sr-only")}>{title}</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>;
+            })}</SidebarMenu>
           </nav>}
         </SidebarContent>
       </Sidebar>
@@ -276,7 +276,7 @@ export function SettingsDialog({ baseUrl, local, settings, returnFocus }: Settin
         <div className="flex h-14 items-center justify-end px-3">
           <DialogClose render={<Button variant="ghost" size="icon-sm" />} aria-label={translate(locale, "settings.closeSettings")}><XIcon /></DialogClose>
         </div>
-        <div ref={content} key={section.id} role="region" aria-label={catalog[section.titleKey]} tabIndex={-1}
+        <div ref={content} key={section.id} role="region" aria-label={translate(locale, section.titleKey)} tabIndex={-1}
           className="min-h-0 min-w-0 overflow-y-auto overscroll-contain outline-none">
           <div className="mx-auto max-w-3xl px-4 pt-2 pb-6 sm:px-6 min-[900px]:px-8">
             <View baseUrl={baseUrl} local={local} />

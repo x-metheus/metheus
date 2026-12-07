@@ -411,7 +411,7 @@ export const en = {
   "settings.vault.description": "Description",
   "settings.vault.boundHosts": "Bound hosts",
   "settings.vault.hostHelp": "Enter one binding per line, such as api.example.com or *.internal.example. A wildcard matches one subdomain label.",
-  "settings.vault.customHostHelp": "Enter one binding per line, such as api.example.com or *.internal.example. A wildcard matches one subdomain label. Leave blank for shell-only use.",
+  "settings.vault.shellOnlyHostHelp": "Leave blank for shell-only use.",
   "settings.vault.requireApproval": "Require approval on every use",
   "settings.vault.allowInQuery": "Allow secrets in HTTP query parameters",
   "settings.vault.fields": "Credential fields",

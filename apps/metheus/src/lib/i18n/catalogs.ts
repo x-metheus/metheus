@@ -16,6 +16,8 @@ type MessageArgs<Key extends MessageKey> = [PlaceholderNames<typeof en[Key]>] ex
   ? []
   : [values: Record<PlaceholderNames<typeof en[Key]>, string>];
 
+export type PlainMessageKey = { [Key in MessageKey]: MessageArgs<Key> extends [] ? Key : never }[MessageKey];
+
 export function translate<Key extends MessageKey>(locale: Locale, key: Key, ...args: MessageArgs<Key>): string {
   const message = catalogs[locale][key];
   const values: Readonly<Record<string, string>> | undefined = args[0];

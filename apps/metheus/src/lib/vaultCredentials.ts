@@ -9,11 +9,9 @@ export const vaultKindLabelKeys = {
   custom: "settings.vault.kind.custom",
 } as const satisfies Record<VaultCredentialKind, keyof typeof en>;
 
-export const vaultKindLabels = {
-  api_token: en[vaultKindLabelKeys.api_token],
-  login: en[vaultKindLabelKeys.login],
-  custom: en[vaultKindLabelKeys.custom],
-};
+export const vaultKindLabels = Object.fromEntries(
+  Object.entries(vaultKindLabelKeys).map(([kind, key]) => [kind, translate("en", key)]),
+) as Record<VaultCredentialKind, string>;
 
 export function filterVaultCredentials(credentials: VaultCredential[], query: string, locale: Locale = "en") {
   const term = query.trim().toLowerCase();

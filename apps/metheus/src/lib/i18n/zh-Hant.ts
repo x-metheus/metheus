@@ -413,7 +413,7 @@ export const zhHant = {
   "settings.vault.description": "說明",
   "settings.vault.boundHosts": "繫結的主機",
   "settings.vault.hostHelp": "每行輸入一個主機名稱，例如 api.example.com 或 *.internal.example。萬用字元只會比對一層子網域。",
-  "settings.vault.customHostHelp": "每行輸入一個主機名稱，例如 api.example.com 或 *.internal.example。萬用字元只會比對一層子網域。若僅供 Shell 使用，請留空。",
+  "settings.vault.shellOnlyHostHelp": "若僅供 Shell 使用，請留空。",
   "settings.vault.requireApproval": "每次使用都須核准",
   "settings.vault.allowInQuery": "允許在 HTTP 查詢參數中使用機密值",
   "settings.vault.fields": "憑證欄位",

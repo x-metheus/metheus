@@ -413,7 +413,7 @@ export const zhHans = {
   "settings.vault.description": "描述",
   "settings.vault.boundHosts": "绑定的主机",
   "settings.vault.hostHelp": "每行填写一项主机绑定，例如 api.example.com 或 *.internal.example。通配符只匹配一级子域名。",
-  "settings.vault.customHostHelp": "每行填写一项主机绑定，例如 api.example.com 或 *.internal.example。通配符只匹配一级子域名。仅用于 Shell 时请留空。",
+  "settings.vault.shellOnlyHostHelp": "仅用于 Shell 时请留空。",
   "settings.vault.requireApproval": "每次使用都须审批",
   "settings.vault.allowInQuery": "允许在 HTTP 查询参数中使用机密值",
   "settings.vault.fields": "凭据字段",

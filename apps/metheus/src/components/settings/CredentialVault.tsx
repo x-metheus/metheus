@@ -205,11 +205,11 @@ function VaultForm({ credential, disabled, saving, close, save }: {
   const hasReplacementsToRetry = !saving && replacements.size > 0;
   const template = templates[kind];
   const fieldKeys = new Set(template.map(field => field.name));
+  const savedFields = new Map(credential?.fields.map(field => [field.name, field]));
   const fields: VaultField[] = [
     ...template.map(({ name, labelKey, secret }): VaultField => {
-      const saved = credential?.fields.find(field => field.name === name);
-      const label = en[labelKey];
-      return saved ?? (secret ? { name, label, secret, hasValue: false } : { name, label, secret });
+      const label = translate("en", labelKey);
+      return savedFields.get(name) ?? (secret ? { name, label, secret, hasValue: false } : { name, label, secret });
     }),
     ...(credential?.fields.filter(field => !fieldKeys.has(field.name)) ?? []),
     ...added,
@@ -272,7 +272,8 @@ function VaultForm({ credential, disabled, saving, close, save }: {
         <Textarea id={`${id}-hosts`} name="allowedHosts" defaultValue={credential?.allowedHosts.join("\n")}
           required={kind !== "custom"} disabled={disabled} autoCapitalize="none" spellCheck={false} aria-describedby={`${id}-host-help`} />
         <FieldDescription id={`${id}-host-help`}>
-          {translate(locale, kind === "custom" ? "settings.vault.customHostHelp" : "settings.vault.hostHelp")}
+          {translate(locale, "settings.vault.hostHelp")}
+          {kind === "custom" && <> {translate(locale, "settings.vault.shellOnlyHostHelp")}</>}
         </FieldDescription>
       </Field>
       <Field orientation="horizontal">
@@ -288,7 +289,8 @@ function VaultForm({ credential, disabled, saving, close, save }: {
         <FieldGroup className="gap-4">
           {fields.map((field, index) => {
             const definition = template[index];
-            const label = definition && field.label === en[definition.labelKey] ? translate(locale, definition.labelKey) : field.label;
+            // The daemon also stores Bot-authored labels, so use saved labels verbatim.
+            const label = definition && !savedFields.has(field.name) ? translate(locale, definition.labelKey) : field.label;
             return <VaultFieldInput key={field.name} field={field} label={label} disabled={disabled}
               required={!credential && !!definition?.required} retry={!saving && replacements.has(field.name)}
               discardReplacement={discardReplacement} />;

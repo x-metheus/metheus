@@ -413,7 +413,7 @@ export const ja = {
   "settings.vault.description": "説明",
   "settings.vault.boundHosts": "紐付け先ホスト",
   "settings.vault.hostHelp": "api.example.com や *.internal.example のように、1 行に 1 件ずつ入力してください。ワイルドカードはサブドメインの 1 階層に一致します。",
-  "settings.vault.customHostHelp": "api.example.com や *.internal.example のように、1 行に 1 件ずつ入力してください。ワイルドカードはサブドメインの 1 階層に一致します。シェルでのみ使う場合は空欄にしてください。",
+  "settings.vault.shellOnlyHostHelp": "シェルでのみ使う場合は空欄にしてください。",
   "settings.vault.requireApproval": "使用するたびに承認を求める",
   "settings.vault.allowInQuery": "HTTP のクエリパラメーターにシークレットを含めることを許可する",
   "settings.vault.fields": "認証情報のフィールド",
