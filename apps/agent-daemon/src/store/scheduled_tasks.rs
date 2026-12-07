@@ -1173,10 +1173,8 @@ fn publish(
             return Ok(None);
         }
     };
-    Ok(
-        settle_reply(tx, bot, &reply, ReplyOrigin::ScheduledTask, None)?
-            .map(|(_, message)| Published::for_background_reply(message, &task.name, reply)),
-    )
+    Ok(settle_reply(tx, bot, &reply, ReplyOrigin::ScheduledTask)?
+        .map(|(_, message)| Published::for_background_reply(message, &task.name, reply)))
 }
 
 fn release_plan(

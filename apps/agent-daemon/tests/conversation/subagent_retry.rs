@@ -47,6 +47,23 @@ async fn answer(call: ProviderCall, text: &str) {
     call.finish().await;
 }
 
+async fn timeline_page_before(daemon: &Daemon, client: &Client, bot: &str, before: i64) -> Value {
+    client
+        .get(format!(
+            "{}/bots/{bot}/timeline?before={before}&limit=1",
+            daemon.url
+        ))
+        .bearer_auth(SETTINGS_TOKEN)
+        .send()
+        .await
+        .expect("fetch Conversation Timeline page")
+        .error_for_status()
+        .expect("Conversation Timeline page is available")
+        .json()
+        .await
+        .expect("decode Conversation Timeline page")
+}
+
 #[tokio::test]
 async fn ordinary_subagent_retry_uses_delivered_corrections_and_selects_one_failure() {
     const BRIEF: &str = "Check the north depot and write the receipt.";
@@ -213,10 +230,26 @@ async fn ordinary_subagent_retry_uses_delivered_corrections_and_selects_one_fail
         assert!(event["retry"].is_null());
     };
     assert_eq!(completed["status"], "completed", "{completed}");
-    assert!(
-        transcript(&daemon.read(&client, id).await)
-            .iter()
-            .any(|(_, text)| text.contains(RESULT))
+    let snapshot = daemon.snapshot(&client, id).await;
+    let reply = timeline_items(&snapshot)
+        .last()
+        .expect("the retry reply is the latest Conversation Timeline item");
+    assert_eq!(
+        reply["message"]["role"], "assistant",
+        "expected an assistant reply in the Conversation Snapshot, got {reply}"
+    );
+    let before = timeline_position(reply) + 1;
+    let page = timeline_page_before(&daemon, &client, id, before).await;
+    let [paged_reply] = timeline_items(&page) else {
+        panic!("expected one retry reply in the Conversation Timeline page, got {page}");
+    };
+    assert_eq!(
+        [
+            reply["message"]["text"].as_str(),
+            paged_reply["message"]["text"].as_str(),
+        ],
+        [Some(RESULT), Some(RESULT)],
+        "retry reply text in the Conversation Snapshot and Conversation Timeline page"
     );
     assert!(
         timeout(Duration::from_millis(200), provider.calls.recv())
@@ -319,20 +352,7 @@ async fn a_failed_confirmed_chat_subagent_retry_only_settles_activity() {
         .find(|item| item["message"]["text"] == "Thanks.")
         .unwrap();
     let before = timeline_position(later_message);
-    let older: Value = client
-        .get(format!(
-            "{}/bots/{id}/timeline?before={before}&limit=1",
-            daemon.url
-        ))
-        .bearer_auth(SETTINGS_TOKEN)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let older = timeline_page_before(&daemon, &client, id, before).await;
     assert_eq!(timeline_items(&older), std::slice::from_ref(retry_item));
     daemon.stop().await;
 }
