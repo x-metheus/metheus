@@ -199,6 +199,7 @@ impl Task {
             request: self.request,
             autonomous: self.autonomous,
             reporting_mode: self.reporting_mode,
+            precheck_failure: false,
         }
     }
 }
@@ -390,8 +391,7 @@ fn restart(
     now: DateTime<Utc>,
     model: Option<RigConnection>,
 ) -> Result<Vec<Run>> {
-    prechecks::interrupt_detached(tx)?;
-    let mut reruns = Vec::new();
+    let mut reruns = prechecks::recover_detached(tx, model.clone())?;
     for plan in list(tx, None)? {
         let due = plan.next_occurrence.is_some_and(|next| next <= now);
         if !plan.running && !due {
@@ -951,15 +951,19 @@ impl Store {
                         read,
                     )
                     .optional()?;
-                let (bot, task) = if let Some((bot, input)) = prechecks::action_owner(&tx, run)? {
-                    (bot, input.task)
-                } else if let Some(plan) = &plan {
-                    (plan.bot, plan.task())
-                } else {
-                    return Ok(None);
-                };
+                let (bot, task, precheck_failure) =
+                    if let Some((bot, input)) = prechecks::action_owner(&tx, run)? {
+                        let failed = input.failed();
+                        (bot, input.task, failed)
+                    } else if let Some(plan) = &plan {
+                        (plan.bot, plan.task(), false)
+                    } else {
+                        return Ok(None);
+                    };
                 let task_id = plan.as_ref().map(|plan| plan.id);
-                let published = publish(&tx, bot, &task, task_id, run, report)?;
+                let mut scope = task.execution(run);
+                scope.precheck_failure = precheck_failure;
+                let published = publish(&tx, bot, &task, task_id, scope, report)?;
                 prechecks::clear(&tx, run)?;
                 let release = plan
                     .map(|plan| release_plan(&tx, plan, db.settings.connection()))
@@ -1111,7 +1115,9 @@ fn rerun(
     prechecks::clear(tx, interrupted)?;
     activate_run(tx, task.id, id, &attempt)?;
     let stage = if let Some(input) = precheck {
-        tools::rerun_precheck_attempt(tx, bot, interrupted, id, &task.name)?;
+        if !input.failed() {
+            tools::rerun_precheck_attempt(tx, bot, interrupted, id, &task.name)?;
+        }
         prechecks::resume(tx, id, bot, input, &task, model)?
     } else {
         action_stage(tx, bot, History::Restore, model, None)?
@@ -1129,12 +1135,12 @@ fn publish(
     bot: Uuid,
     task: &Task,
     task_id: Option<Uuid>,
-    run: Uuid,
+    scope: ExecutionScope,
     report: Report,
 ) -> Result<Option<Published>> {
     let report = match report {
-        Report::Completed(reply) if task.autonomous => {
-            Report::findings(reply).unwrap_or_else(|| Report::InvalidFindings(task.execution(run)))
+        Report::Completed(reply) if scope.autonomous && scope.reports_new_findings() => {
+            Report::findings(reply).unwrap_or(Report::InvalidFindings(scope))
         }
         report => report,
     };

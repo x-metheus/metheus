@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use metheus_protocol::Problem;
+use metheus_protocol::{Problem, ProblemBody};
 use ring::digest::{SHA256, digest};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -83,6 +83,9 @@ pub(crate) struct Script {
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum Finding {
+    Failure {
+        problem: ProblemBody,
+    },
     FileSha256 {
         path: String,
         previous_sha256: Option<String>,

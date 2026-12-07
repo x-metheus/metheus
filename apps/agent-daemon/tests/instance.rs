@@ -11,7 +11,7 @@ use tokio::time::timeout;
 
 const DEADLINE: Duration = Duration::from_secs(10);
 const METHEUS_APP_ID: i32 = 0x4D54_4853;
-const CURRENT_SCHEMA_VERSION: i32 = 2;
+const CURRENT_SCHEMA_VERSION: i32 = 3;
 
 struct ChildGuard(Child);
 

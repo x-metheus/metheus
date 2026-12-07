@@ -897,6 +897,7 @@ mod tests {
             request: None,
             autonomous: false,
             reporting_mode: Default::default(),
+            precheck_failure: false,
         };
         let failure = move || {
             SubagentFailure::new(
@@ -1053,6 +1054,7 @@ mod tests {
             request: Some(42),
             autonomous: false,
             reporting_mode: Default::default(),
+            precheck_failure: false,
         };
         let arguments = json!({"path": "version.txt"});
         let input = ToolInput {

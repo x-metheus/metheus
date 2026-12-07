@@ -77,11 +77,14 @@ pub(crate) struct ExecutionScope {
     pub(crate) autonomous: bool,
     #[serde(default)]
     pub(crate) reporting_mode: ReportingMode,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) precheck_failure: bool,
 }
 
 impl ExecutionScope {
     pub(crate) fn reports_new_findings(self) -> bool {
-        self.autonomous || self.reporting_mode == ReportingMode::NewFindings
+        !self.precheck_failure
+            && (self.autonomous || self.reporting_mode == ReportingMode::NewFindings)
     }
 
     /// Use the authored request or exact saved duty that authorized the plan.
@@ -331,6 +334,7 @@ mod tests {
             request: Some(42),
             autonomous: true,
             reporting_mode: ReportingMode::NewFindings,
+            precheck_failure: false,
         };
         let root = world.spawn(AgentId("chat-root".into())).id();
         let action = world.spawn((AgentId("action".into()), child_of(root))).id();

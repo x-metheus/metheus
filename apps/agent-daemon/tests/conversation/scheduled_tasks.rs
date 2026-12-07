@@ -1,6 +1,8 @@
 #[cfg(unix)]
 #[path = "backup_restore.rs"]
 mod backup_restore;
+#[path = "scheduled_tasks/precheck_failures.rs"]
+mod precheck_failures;
 #[path = "scheduled_tasks/questions.rs"]
 mod questions;
 #[path = "scheduled_tasks/webhooks.rs"]

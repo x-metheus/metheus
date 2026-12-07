@@ -39,6 +39,12 @@ const MIGRATIONS: &[Migration] = &[
         },
         disable_foreign_keys: false,
     },
+    Migration {
+        // Precheck Run input can now hold a failure finding. Older daemons would rerun
+        // the Precheck instead of resuming the Action. Existing input needs no rewrite.
+        apply: |_| Ok(()),
+        disable_foreign_keys: false,
+    },
 ];
 
 #[derive(Debug)]
