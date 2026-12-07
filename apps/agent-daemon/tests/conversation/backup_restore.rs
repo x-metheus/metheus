@@ -174,10 +174,7 @@ async fn offline_backup_restores_only_one_active_deployment() {
     let mut events = daemon.events(&client, id, 0).await;
     reply(run, REPORT).await;
     let report = scheduled_result(&mut events).await;
-    assert_eq!(
-        report["text"],
-        format!("Scheduled task **Parcel check**\n\n{REPORT}")
-    );
+    assert_eq!(report["text"], REPORT);
     assert!(plans(&daemon, &client, id).await.is_empty());
     let restored_conversation = daemon.read(&client, id).await;
     assert_eq!(

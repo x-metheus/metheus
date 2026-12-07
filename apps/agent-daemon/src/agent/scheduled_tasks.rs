@@ -18,7 +18,7 @@ use super::credential_scopes::CredentialScopeOwner;
 use super::execution_permissions::ExecutionScope;
 use super::recovery::Journal;
 use super::staged_reply::{self, StagedReply};
-use super::subagent_retry::{CommittedReport, Work};
+use super::subagent_retry::{CommittedReport, FailureOrigin, Work};
 use super::work_control::authored_evidence;
 use crate::api::{ApiError, ConversationCommand, writer_unavailable};
 use crate::file_changes::{self, InitialSnapshot};
@@ -630,20 +630,20 @@ fn agent_id(id: Uuid) -> AgentId {
     AgentId(format!("{id}{AGENT_SUFFIX}"))
 }
 
-pub(super) fn failed(
+pub(super) fn model_unconfigured(
     world: &mut World,
     run: Uuid,
     task: Task,
     finding: Option<Finding>,
-    reason: &str,
 ) {
     let scope = task.execution(run);
     let failure = SubagentFailure::new(
         SpawnSubagent::task(task.name, brief(task.instructions, finding)),
-        reason.to_owned(),
+        "No model provider is configured on the Agent Daemon.".to_owned(),
         false,
         Some(scope),
-    );
+    )
+    .with_problem(Problem::ProviderUnconfigured);
     if world
         .resource::<Writer>()
         .finish(run, ScheduledReport::Failed(Box::new(failure)))
@@ -744,9 +744,10 @@ fn on_report(
             staged_reply::report(conversation, staged.take(), &incoming)
         },
     );
-    let failure = execution
-        .as_ref()
-        .and_then(|(_, conversation, work, ..)| work.as_ref()?.failure(conversation, &reply.parts));
+    let failure = execution.as_ref().and_then(|(_, conversation, work, ..)| {
+        work.as_ref()?
+            .failure(conversation, &reply.parts, FailureOrigin::ScheduledAction)
+    });
     let report = if let Some(failure) = failure {
         ScheduledReport::Failed(Box::new(failure))
     } else if let Some((_, _, work, run, scope, ..)) = execution
@@ -754,9 +755,10 @@ fn on_report(
         && !matches!(incoming.author.kind, AuthorKind::Plugin(_))
     {
         ScheduledReport::findings(reply).unwrap_or_else(|| match work {
-            Some(work) => {
-                ScheduledReport::Failed(Box::new(work.failed(INVALID_FINDINGS.to_owned())))
-            }
+            Some(work) => ScheduledReport::Failed(Box::new(
+                work.failed(INVALID_FINDINGS.to_owned())
+                    .with_problem(Problem::ScheduledActionInvalidFindings),
+            )),
             None => ScheduledReport::InvalidFindings(*scope),
         })
     } else {

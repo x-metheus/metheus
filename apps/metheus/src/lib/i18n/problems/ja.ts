@@ -240,6 +240,11 @@ export const jaProblems = problemMessages({
   desktop_message_send_unconfirmed: "メッセージが送信されたか確認できませんでした。再送信する前に会話を確認してください。",
   desktop_card_response_unconfirmed: "回答が送信されたか確認できませんでした。同じ回答を再送するか、会話を確認してください。",
   desktop_mcp_bearer_token_required: "このエンドポイントとアカウントの Bearer トークンを入力してください。",
+
+  // Scheduled Tasks (#179)
+  scheduled_action_invalid_findings: "Bot の報告が所定の形式に合っていません。スケジュールタスクの指示を確認してください。",
+  scheduled_action_budget_exceeded: "スケジュールタスクが自律実行時のモデル利用上限に達しました。",
+  scheduled_run_interrupted: "実行が完了する前に Agent Daemon が再起動しました。この実行は自動でやり直せませんでした。",
 });
 
 export const jaProblemControls = {

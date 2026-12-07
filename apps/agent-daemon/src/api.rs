@@ -57,7 +57,7 @@ use crate::store::scheduled_tasks::{
 use crate::store::work::{Report, Retry, Settlement, TurnFailure};
 use crate::store::{
     Admission, Bot, BotUpdate, CardRejection, CardSubmission, ConversationSnapshot,
-    ConversationTimelinePage, History, Message, MessageInput, Reply, Store, SubagentFailure,
+    ConversationTimelinePage, History, Message, MessageInput, Reply, Store, SubagentReport,
     ToolConfirmation, ToolInput, ToolProgress, TurnEvent,
 };
 
@@ -531,8 +531,7 @@ pub(crate) enum ConversationCommand {
     FinishSubagent {
         bot: Uuid,
         attempt: Option<ToolProgress>,
-        answer: Reply,
-        failure: Option<Box<SubagentFailure>>,
+        report: SubagentReport,
         execution: Option<ExecutionScope>,
         source: Option<Report>,
         reply: std::sync::mpsc::SyncSender<Result<Option<Published>, ApiError>>,
@@ -906,21 +905,13 @@ pub(crate) async fn run_conversations(
             ConversationCommand::FinishSubagent {
                 bot,
                 attempt,
-                answer,
-                failure,
+                report,
                 execution,
                 source,
                 reply,
             } => {
                 let message = store
-                    .finish_subagent(
-                        bot,
-                        attempt,
-                        answer,
-                        failure.map(|failure| *failure),
-                        execution,
-                        source,
-                    )
+                    .finish_subagent(bot, attempt, report, execution, source)
                     .await
                     .map_err(store_error);
                 if matches!(message, Ok(Some(_))) {

@@ -240,6 +240,11 @@ export const zhHantProblems = problemMessages({
   desktop_message_send_unconfirmed: "無法確認訊息是否已送出。再次傳送前請先查看對話。",
   desktop_card_response_unconfirmed: "無法確認回答是否已送出。請重送相同的回答，或查看對話。",
   desktop_mcp_bearer_token_required: "請輸入這個端點和帳號的 Bearer 權杖。",
+
+  // Scheduled Tasks (#179)
+  scheduled_action_invalid_findings: "Bot 傳回的發現報告格式有誤。請檢查排程任務的指示。",
+  scheduled_action_budget_exceeded: "此排程任務已達自主執行的模型用量上限。",
+  scheduled_run_interrupted: "執行尚未完成，Agent Daemon 已重新啟動。這次執行無法自動重跑。",
 });
 
 export const zhHantProblemControls = {

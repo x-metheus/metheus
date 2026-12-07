@@ -624,13 +624,7 @@ impl Conversations {
                     let root = self.root(world, bot, action.history, model.clone(), first);
                     scheduled_tasks::spawn(world, root, id, task, action.finding, model);
                 } else {
-                    scheduled_tasks::failed(
-                        world,
-                        id,
-                        task,
-                        action.finding,
-                        "No model provider is configured on the Agent Daemon.",
-                    );
+                    scheduled_tasks::model_unconfigured(world, id, task, action.finding);
                 }
             }
         }
@@ -880,16 +874,10 @@ fn on_model_call_settled(
     }
     let status = outcome.0.as_ref().err().and_then(|error| error.http_status);
     let mut turn = commands.entity(turn);
-    match status {
-        Some(401 | 403) => {
-            turn.try_insert(ProviderTurnFailure(TurnFailure::ProviderAuthentication));
-        }
-        Some(429) => {
-            turn.try_insert(ProviderTurnFailure(TurnFailure::ProviderRateLimit));
-        }
-        _ => {
-            turn.try_remove::<ProviderTurnFailure>();
-        }
+    if let Some(failure) = TurnFailure::from_provider_status(status) {
+        turn.try_insert(ProviderTurnFailure(failure));
+    } else {
+        turn.try_remove::<ProviderTurnFailure>();
     }
 }
 

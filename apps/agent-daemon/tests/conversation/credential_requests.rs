@@ -10,7 +10,7 @@ use super::host_tools::{next_tool_event, pair};
 use super::scheduled_tasks::{chat_tool, tool_definition};
 use super::{
     BOOTSTRAP_KEY, DEADLINE, Daemon, Provider, ReplyStream, SETTINGS_TOKEN, assert_secret_free,
-    bot_id, chat_reply, http_client, settings_command, settings_json, timeline_items,
+    bot_id, chat_reply, http_client, settings_command, settings_json, timeline_items, transcript,
     unauthenticated_client,
 };
 
@@ -922,6 +922,28 @@ async fn credential_requests_refuse_unattended_read_only_runs_and_notify_the_pai
     let notification = alerts.until("device_notification").await;
     assert_eq!(notification["kind"], "actionable_failure");
     assert_eq!(notification["toolId"], failed["id"]);
+    let recoveries: Value = client
+        .get(format!("{}/credential-recoveries", daemon.url))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        recoveries,
+        json!([{"bot": chat.bot, "botName": bot["name"], "toolId": failed["id"]}])
+    );
+    assert_eq!(
+        transcript(&daemon.read(&client, chat.bot).await),
+        [
+            ("user", instructions),
+            ("assistant", "The webhook is ready."),
+        ]
+    );
     assert_eq!(chat.vault().await, json!([]));
     daemon.stop().await;
 }

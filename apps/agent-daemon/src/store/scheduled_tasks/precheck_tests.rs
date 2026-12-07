@@ -349,10 +349,7 @@ async fn a_change_enters_action_in_the_same_run_and_the_next_identical_read_is_q
         .unwrap();
     assert!(unchanged.action.is_none());
     assert!(unchanged.release.run.is_none());
-    assert_eq!(
-        fixture.messages().await,
-        ["Scheduled task **Release check**\n\nA release is available."]
-    );
+    assert_eq!(fixture.messages().await, ["A release is available."]);
 }
 
 #[tokio::test]
@@ -608,20 +605,29 @@ async fn an_interrupted_precheck_rerun_offers_no_retry() {
         .unwrap()
         .pop()
         .unwrap();
+    let messages = fixture.messages().await;
     fixture.restart();
     assert!(fixture.store.recover_scheduled().await.unwrap().is_empty());
     assert!(matches!(
         fixture.confirm(rerun.id).await,
         ToolConfirmation::Unavailable
     ));
-    assert_eq!(
-        fixture.messages().await.last().unwrap(),
-        "Scheduled task **Release check** was interrupted when the Agent Daemon restarted."
-    );
+    let snapshot = fixture
+        .store
+        .conversation_snapshot(fixture.bot)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(snapshot.tools().any(|tool| {
+        tool.id == rerun.id
+            && matches!(tool.status, crate::store::ToolStatus::Interrupted)
+            && tool.retry.is_none()
+    }));
+    assert_eq!(fixture.messages().await, messages);
 }
 
 #[tokio::test]
-async fn a_detached_precheck_retry_posts_an_interruption_notice_on_restart() {
+async fn a_detached_precheck_retry_settles_as_interrupted_on_restart() {
     let mut fixture = Fixture::new().await;
     let plan = fixture.plan(once(), file_check()).await;
     let failed = fixture.start(&plan).await;
@@ -648,6 +654,7 @@ async fn a_detached_precheck_retry_posts_an_interruption_notice_on_restart() {
         "UPDATE conversation_timeline SET data = json_set(json_remove(data, '$.kind'), '$.name', 'Precheck for Release check') WHERE item_id = ?1",
         [retry.id.to_string()],
     ).unwrap();
+    let messages = fixture.messages().await;
     fixture.restart();
     assert!(fixture.store.recover_scheduled().await.unwrap().is_empty());
     assert!(!fixture.store.precheck_is_active(retry.id).unwrap());
@@ -671,10 +678,7 @@ async fn a_detached_precheck_retry_posts_an_interruption_notice_on_restart() {
         attempt["tool"]["problem"]["code"],
         "precheck_interrupted_by_restart"
     );
-    assert_eq!(
-        fixture.messages().await.last().unwrap(),
-        "Scheduled task **Release check** was interrupted when the Agent Daemon restarted."
-    );
+    assert_eq!(fixture.messages().await, messages);
 }
 
 #[tokio::test]

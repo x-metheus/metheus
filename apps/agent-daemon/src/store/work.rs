@@ -34,8 +34,16 @@ pub(crate) enum TurnFailure {
 }
 
 impl TurnFailure {
-    fn problem(self) -> ProblemBody {
-        let (problem, message) = match self {
+    pub(crate) fn from_provider_status(status: Option<u16>) -> Option<Self> {
+        match status {
+            Some(401 | 403) => Some(Self::ProviderAuthentication),
+            Some(429) => Some(Self::ProviderRateLimit),
+            _ => None,
+        }
+    }
+
+    fn diagnostic(self) -> (Problem, &'static str) {
+        match self {
             Self::ContextRetryable => (
                 Problem::TurnContextRetryable,
                 crate::agent::memory::INCOMPLETE_CONTEXT,
@@ -56,8 +64,16 @@ impl TurnFailure {
                 Problem::TurnReplyIncomplete,
                 "Rig did not complete a reply; check the model and provider configuration",
             ),
-        };
-        ProblemBody::new(problem, Cow::Borrowed(message))
+        }
+    }
+
+    pub(crate) fn code(self) -> Problem {
+        self.diagnostic().0
+    }
+
+    fn problem(self) -> ProblemBody {
+        let (code, message) = self.diagnostic();
+        ProblemBody::new(code, Cow::Borrowed(message))
     }
 
     const fn work_status(self) -> &'static str {

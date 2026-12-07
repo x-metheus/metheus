@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window } from "happy-dom";
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { ToolActivity } from "../src/components/AgentConversation.tsx";
 import { ScheduledTasks, scheduledTasksKey } from "../src/components/ScheduledTasks.tsx";
-import type { ScheduledTask, ScheduleRecurrence } from "../src/lib/agentDaemon.ts";
+import type { ScheduledTask, ScheduleRecurrence, ToolProgress } from "../src/lib/agentDaemon.ts";
 import { DisplayLanguageProvider, useDisplayLanguage } from "../src/lib/i18n/displayLanguage.tsx";
 
 const baseUrl = "https://daemon.example";
@@ -15,7 +16,7 @@ function ChooseJapanese() {
   return <button onClick={() => setPreference("ja")}>日本語</button>;
 }
 
-async function withPanel(tasks: ScheduledTask[] | undefined, run: (browser: Window) => Promise<void>) {
+async function withPanel(tasks: ScheduledTask[] | undefined, run: (browser: Window) => Promise<void>, content?: ReactNode) {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
   const element = browser.document.createElement("div");
   browser.document.body.append(element);
@@ -37,7 +38,7 @@ async function withPanel(tasks: ScheduledTask[] | undefined, run: (browser: Wind
       <QueryClientProvider client={query}>
         <DisplayLanguageProvider preferredLanguages={["en"]}>
           <ChooseJapanese />
-          <ScheduledTasks baseUrl={baseUrl} botId={botId} close={() => {}} />
+          {content ?? <ScheduledTasks baseUrl={baseUrl} botId={botId} close={() => {}} />}
         </DisplayLanguageProvider>
       </QueryClientProvider>,
     ));
@@ -94,6 +95,35 @@ test.each(recurrenceExamples)("recurrence $english follows the Display Language"
     expect(row.textContent).toContain(japanese);
     expect(row.querySelector("h3")?.textContent).toBe("Review reports");
   });
+});
+
+test("Conversation activity localizes failed Actions and interrupted Runs", async () => {
+  const diagnostic = "An operator diagnostic";
+  const failed: ToolProgress = {
+    id: "failed-action", kind: "scheduled_task", name: "Review reports", status: "failed", subagent: true,
+    problem: { code: "scheduled_action_invalid_findings", message: diagnostic },
+    retry: { desktop: false, outcomeUnknown: false },
+  };
+  const interrupted: ToolProgress = {
+    id: "interrupted-run", kind: "scheduled_task", name: "Check deliveries", status: "interrupted",
+    problem: { code: "scheduled_run_interrupted", message: diagnostic },
+  };
+  await withPanel(undefined, async browser => {
+    const failure = browser.document.getElementById("tool-failed-action")!;
+    const interruption = browser.document.getElementById("tool-interrupted-run")!;
+    expect(failure.querySelector("button")?.textContent).toBe("Retry");
+    expect(interruption.querySelector("button")).toBeNull();
+
+    await act(async () => browser.document.querySelector("button")!.click());
+    expect(failure.textContent).toContain("スケジュールタスク「Review reports」");
+    expect(failure.textContent).toContain("Bot の報告が所定の形式に合っていません。");
+    expect(interruption.textContent).toContain("スケジュールタスク「Check deliveries」");
+    expect(interruption.textContent).toContain("実行が完了する前に Agent Daemon が再起動しました。");
+    expect(browser.document.body.textContent).not.toContain(diagnostic);
+  }, <>
+    <ToolActivity tool={failed} disabled={false} retry={async () => {}} />
+    <ToolActivity tool={interrupted} disabled={false} retry={async () => {}} />
+  </>);
 });
 
 const occurrence = "2025-01-15T02:30:00.000Z";

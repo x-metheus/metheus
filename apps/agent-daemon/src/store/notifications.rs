@@ -286,13 +286,7 @@ mod tests {
                     ReplyOrigin::Chat(Uuid::new_v4()),
                     None,
                 )?;
-                settle_reply(
-                    &tx,
-                    bot,
-                    &"Recovered Run".into(),
-                    ReplyOrigin::InterruptedScheduledTask,
-                    None,
-                )?;
+                super::super::tools::interrupt_scheduled_run(&tx, bot, None, "Recovered Run")?;
                 // A quiet Run can update its schedule without publishing a message.
                 events::append(&tx, bot, "scheduled_tasks", "null".into())?;
                 events::append(&tx, bot, "tool", r#"{"status":"failed"}"#.into())?;

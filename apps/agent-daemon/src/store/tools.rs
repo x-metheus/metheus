@@ -14,7 +14,7 @@ use super::scheduled_tasks::{
     prechecks::{self, PrecheckInput},
 };
 use super::{
-    History, Reply, ReplyOrigin, RestoredConversation, Store, notifications, restore_conversation,
+    History, Reply, ReplyOrigin, RestoredConversation, Role, Store, notifications, restore_conversation,
     settle_reply, timeline,
 };
 use crate::activity_problems;
@@ -50,6 +50,14 @@ pub(crate) struct ToolProgress {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ActivityKind {
     Precheck,
+    ScheduledTask,
+    Subagent,
+}
+
+impl ToolProgress {
+    pub(crate) fn is_scheduled_action(&self) -> bool {
+        matches!(self.kind, Some(ActivityKind::ScheduledTask))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -149,6 +157,15 @@ impl SubagentFailure {
         }
     }
 
+    pub(crate) fn with_problem(mut self, code: Problem) -> Self {
+        self.problem_code = code;
+        self
+    }
+
+    pub(crate) fn reply_text(&self) -> String {
+        format!("Failed: {}", self.reason)
+    }
+
     fn apply(&self, event: &mut ToolProgress) {
         event.status = ToolStatus::Failed;
         event.problem = Some(ProblemBody::new(
@@ -161,6 +178,11 @@ impl SubagentFailure {
             outcome_unknown: self.outcome_unknown,
         });
     }
+}
+
+pub(crate) enum SubagentReport {
+    Completed(Reply),
+    Failed(Box<SubagentFailure>),
 }
 
 pub(crate) struct SubagentRetry {
@@ -220,14 +242,81 @@ pub(super) fn recover_interrupted(tx: &Transaction<'_>) -> Result<()> {
         }
         event.problem.get_or_insert_with(|| match event.kind {
             Some(ActivityKind::Precheck) => precheck_interrupted(),
-            None => activity_problems::problem(
-                Problem::ToolInterruptedByRestart,
-                "The Agent Daemon restarted during this call.",
-            ),
+            Some(ActivityKind::ScheduledTask | ActivityKind::Subagent) | None => {
+                activity_problems::problem(
+                    Problem::ToolInterruptedByRestart,
+                    "The Agent Daemon restarted during this call.",
+                )
+            }
         });
         append_outcome(tx, bot, &event)?;
     }
     Ok(())
+}
+
+pub(super) fn interrupt_scheduled_run(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    run: Option<Uuid>,
+    name: &str,
+) -> Result<()> {
+    // Retry attempts already have their own Precheck activity settled during store recovery.
+    if let Some(run) = run
+        && prechecks::is_checking(tx, run, Some(bot))?
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversation_timeline
+             WHERE bot_id = ?1 AND kind = 'tool' AND item_id = ?2 AND settled = 1)",
+            params![bot.as_bytes(), run.to_string()],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        return Ok(());
+    }
+    let event = ToolProgress {
+        id: Uuid::new_v4(),
+        name: name.to_owned(),
+        status: ToolStatus::Interrupted,
+        device: None,
+        reason: None,
+        problem: Some(activity_problems::problem(
+            Problem::ScheduledRunInterrupted,
+            "The Agent Daemon restarted before the Run could finish, and the Run could not rerun.",
+        )),
+        kind: Some(ActivityKind::ScheduledTask),
+        retry: None,
+        retry_of: None,
+        subagent: false,
+        credential_recovery: false,
+    };
+    append_outcome(tx, bot, &event)
+}
+
+fn legacy_action_offer(tx: &Transaction<'_>, bot: Uuid, position: i64) -> Result<bool> {
+    // Follow prior confirmations to the original offer. Older Actions wrote their failure
+    // message next to it. Credential recovery wrote the offer first to target its activity ID.
+    Ok(tx.query_row(
+        "WITH RECURSIVE attempts(position, data) AS (
+             SELECT position, data FROM conversation_timeline WHERE position = ?1
+             UNION ALL
+             SELECT t.position, t.data FROM conversation_timeline t JOIN attempts a
+             ON t.bot_id = ?2 AND t.kind = 'tool' AND t.position < a.position
+             AND t.item_id = json_extract(a.data, '$.retryOf')
+         )
+         SELECT EXISTS (
+             SELECT 1 FROM attempts a JOIN conversation_timeline t
+             ON t.position = a.position + CASE json_extract(a.data, '$.credentialRecovery')
+                 WHEN 1 THEN 1 ELSE -1 END
+             AND t.bot_id = ?2 AND t.kind = 'message'
+             JOIN messages m ON m.id = t.message_id AND m.role = ?3
+             WHERE json_extract(a.data, '$.retryOf') IS NULL
+             AND json_extract(a.data, '$.kind') IS NULL
+             AND m.text = 'Scheduled task **' || json_extract(a.data, '$.name') || '**'
+                 || char(10, 10) || 'Failed: '
+                 || coalesce(json_extract(a.data, '$.problem.message'), json_extract(a.data, '$.reason'))
+         )",
+        params![position, bot.as_bytes(), Role::Assistant as i64],
+        |row| row.get(0),
+    )?)
 }
 
 fn precheck_interrupted() -> ProblemBody {
@@ -281,8 +370,36 @@ pub(super) fn offer_subagent(
     tx: &Transaction<'_>,
     bot: Uuid,
     failure: SubagentFailure,
-) -> Result<Uuid> {
-    let mut event = ToolProgress {
+) -> Result<()> {
+    let mut event = subagent_failure_activity(&failure);
+    // Subagents can inherit a Run's permissions without being the Action that owns it.
+    if failure.input.execution.is_some() {
+        event.kind = Some(ActivityKind::Subagent);
+    }
+    record_subagent_failure(tx, bot, event, failure)
+}
+
+/// Settle an initial or confirmed Action attempt in the caller's transaction.
+pub(super) fn settle_action_failure(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    attempt: Option<ToolProgress>,
+    failure: SubagentFailure,
+) -> Result<()> {
+    let mut event = attempt.unwrap_or_else(|| subagent_failure_activity(&failure));
+    event.kind = Some(ActivityKind::ScheduledTask);
+    let id = event.id;
+    let credential_recovery = failure.credential_recovery;
+    record_subagent_failure(tx, bot, event, failure)?;
+    if credential_recovery {
+        notifications::append_credential_failure(tx, bot, id)
+    } else {
+        notifications::append(tx, bot, notifications::Kind::ActionableFailure)
+    }
+}
+
+fn subagent_failure_activity(failure: &SubagentFailure) -> ToolProgress {
+    ToolProgress {
         id: Uuid::new_v4(),
         name: failure.input.spawn.title.clone(),
         status: ToolStatus::Failed,
@@ -294,11 +411,18 @@ pub(super) fn offer_subagent(
         retry_of: None,
         subagent: true,
         credential_recovery: false,
-    };
+    }
+}
+
+fn record_subagent_failure(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    mut event: ToolProgress,
+    failure: SubagentFailure,
+) -> Result<()> {
     failure.apply(&mut event);
     let position = append_progress(tx, bot, &event)?;
-    save_input(tx, position, &RetryInput::Subagent(failure.input))?;
-    Ok(event.id)
+    save_input(tx, position, &RetryInput::Subagent(failure.input))
 }
 
 pub(super) fn offer_precheck(
@@ -455,8 +579,7 @@ impl Store {
         &self,
         bot: Uuid,
         attempt: Option<ToolProgress>,
-        mut answer: Reply,
-        failure: Option<SubagentFailure>,
+        report: SubagentReport,
         execution: Option<ExecutionScope>,
         source: Option<super::work::Report>,
     ) -> Result<Option<Published>> {
@@ -467,23 +590,34 @@ impl Store {
                     let Some((position, _)) = running_attempt(&tx, bot, event.id)? else {
                         return Ok(None);
                     };
-                    let origin = match &failure {
-                        Some(failure) if failure.credential_recovery => {
-                            ReplyOrigin::CredentialFailure(event.id)
+                    let scheduled_action = event.is_scheduled_action();
+                    let (answer, origin) = match report {
+                        SubagentReport::Failed(failure) if scheduled_action => {
+                            settle_action_failure(&tx, bot, Some(event), *failure)?;
+                            tx.commit()?;
+                            return Ok(None);
                         }
-                        Some(_) => ReplyOrigin::BackgroundFailure,
-                        None => ReplyOrigin::SubagentRetry,
+                        SubagentReport::Failed(failure) => {
+                            let origin = if failure.credential_recovery {
+                                ReplyOrigin::CredentialFailure(event.id)
+                            } else {
+                                ReplyOrigin::BackgroundFailure
+                            };
+                            let answer = failure.reply_text().into();
+                            failure.apply(&mut event);
+                            save_input(&tx, position, &RetryInput::Subagent(failure.input))?;
+                            (answer, origin)
+                        }
+                        SubagentReport::Completed(mut answer) => {
+                            if matches!(event.status, ToolStatus::Running) {
+                                event.status = ToolStatus::Completed;
+                            } else if matches!(event.status, ToolStatus::Cancelled) {
+                                answer.parts = Default::default();
+                            }
+                            (answer, ReplyOrigin::SubagentRetry)
+                        }
                     };
-                    if let Some(failure) = failure {
-                        failure.apply(&mut event);
-                        save_input(&tx, position, &RetryInput::Subagent(failure.input))?;
-                    } else if matches!(event.status, ToolStatus::Running) {
-                        event.status = ToolStatus::Completed;
-                    }
                     append_outcome(&tx, bot, &event)?;
-                    if matches!(event.status, ToolStatus::Failed | ToolStatus::Cancelled) {
-                        answer.parts = Default::default();
-                    }
                     let answer = if let Some(scope) = execution.filter(|scope| scope.reports_new_findings())
                         && matches!(origin, ReplyOrigin::SubagentRetry)
                     {
@@ -514,21 +648,28 @@ impl Store {
                             bot,
                             &answer,
                             origin,
-                            Some(format_args!("Retry of Subagent **{}**", event.name)),
+                            (!scheduled_action).then_some(format_args!("Retry of Subagent **{}**", event.name)),
                         )?.map(|(_, message)| Published::for_background_reply(message, &event.name, answer))
                     } else {
                         None
                     }
                 } else {
                     // An ordinary delegated report enters the parent Agent's model context.
-                    debug_assert!(answer.parts.is_empty(), "delegated reports cannot store reply parts");
-                    if let Some(failure) = failure {
-                        offer_subagent(&tx, bot, failure)?;
-                        notifications::append(&tx, bot, notifications::Kind::ActionableFailure)?;
-                    }
+                    let text = match report {
+                        SubagentReport::Completed(answer) => {
+                            debug_assert!(answer.parts.is_empty(), "delegated reports cannot store reply parts");
+                            answer.text
+                        }
+                        SubagentReport::Failed(failure) => {
+                            let text = failure.reply_text();
+                            offer_subagent(&tx, bot, *failure)?;
+                            notifications::append(&tx, bot, notifications::Kind::ActionableFailure)?;
+                            text
+                        }
+                    };
                     source.map(|report| {
-                        let message = super::observations::insert_report(&tx, bot, report, &answer.text)?;
-                        Ok::<_, rusqlite::Error>(Published { message, text: answer.text })
+                        let message = super::observations::insert_report(&tx, bot, report, &text)?;
+                        Ok::<_, rusqlite::Error>(Published { message, text })
                     }).transpose()?
                 };
                 tx.commit()?;
@@ -644,6 +785,8 @@ impl Store {
                 let offer: ToolProgress = serde_json::from_str(&offer)?;
                 let (name, kind) = match &input {
                     RetryInput::Precheck(input) => (input.task.name.clone(), Some(ActivityKind::Precheck)),
+                    RetryInput::Subagent(input) if offer.kind.is_none() && input.execution.is_some()
+                        && legacy_action_offer(&tx, bot, position)? => (offer.name, Some(ActivityKind::ScheduledTask)),
                     _ => (offer.name, offer.kind),
                 };
                 let event = ToolProgress {
@@ -735,6 +878,77 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn legacy_actions_and_delegated_subagents_keep_their_retry_behavior() {
+        let database = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(database.path()).unwrap();
+        let bot = store.create_bot("Watcher".into()).await.unwrap().id;
+        let settings = serde_json::from_value(json!({
+            "provider": "openai", "model": "gpt-4o", "apiKey": "unit-test-provider-key",
+        }))
+        .unwrap();
+        store
+            .update_settings(settings, Default::default())
+            .await
+            .unwrap();
+        let scope = ExecutionScope {
+            task: Uuid::new_v4(),
+            run: Uuid::new_v4(),
+            mode: PermissionMode::Normal,
+            request: None,
+            autonomous: false,
+            reporting_mode: Default::default(),
+        };
+        let failure = move || {
+            SubagentFailure::new(
+                SpawnSubagent::task("Watch deliveries", "Check the depot."),
+                "The model did not answer.".to_owned(),
+                false,
+                Some(scope),
+            )
+        };
+        // Older offers held the same activity and execution scope for both kinds of work.
+        for scheduled in [true, false] {
+            let offer = store.run(move |db| {
+                let tx = db.connection.transaction()?;
+                let failure = failure();
+                if scheduled {
+                    settle_reply(&tx, bot, &"Scheduled task **Watch deliveries**\n\nFailed: The model did not answer.".into(),
+                        ReplyOrigin::BackgroundFailure, None)?;
+                }
+                let event = subagent_failure_activity(&failure);
+                let id = event.id;
+                record_subagent_failure(&tx, bot, event, failure)?;
+                tx.commit()?;
+                Ok(id)
+            }).await.unwrap();
+            let ToolConfirmation::Subagent(retry) = store
+                .confirm_tool_retry(
+                    bot,
+                    offer,
+                    None,
+                    Desktops::new(store.clone()),
+                    History::Live,
+                )
+                .await
+                .unwrap()
+            else {
+                panic!("expected the legacy offer to be retryable");
+            };
+            let result = store
+                .finish_subagent(
+                    bot,
+                    Some(retry.event),
+                    SubagentReport::Failed(Box::new(failure())),
+                    Some(scope),
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(result.is_none(), scheduled);
+        }
+    }
+
+    #[tokio::test]
     async fn a_scheduled_action_retry_respects_the_tasks_reporting_mode() {
         use crate::store::scheduled_tasks::ReportingMode;
 
@@ -776,7 +990,7 @@ mod tests {
             device: None,
             reason: None,
             problem: None,
-            kind: None,
+            kind: Some(ActivityKind::ScheduledTask),
             retry: None,
             retry_of: Some(Uuid::new_v4()),
             subagent: true,
@@ -788,8 +1002,7 @@ mod tests {
                 .finish_subagent(
                     bot,
                     Some(event.clone()),
-                    render("A new v1 release.").into(),
-                    None,
+                    SubagentReport::Completed(render("A new v1 release.").into()),
                     Some(scope),
                     None,
                 )
@@ -813,21 +1026,19 @@ mod tests {
             ..scope
         };
         let published = store
-            .finish_subagent(bot, Some(next_attempt), "".into(), None, Some(scope), None)
+            .finish_subagent(
+                bot,
+                Some(next_attempt),
+                SubagentReport::Completed("".into()),
+                Some(scope),
+                None,
+            )
             .await
-            .unwrap()
-            .expect("empty non-findings retry is published");
-        assert_eq!(published.text, "");
-        let message = store
-            .conversation(bot)
-            .await
-            .unwrap()
-            .unwrap()
-            .messages
-            .pop()
             .unwrap();
-        assert_eq!(message.id, published.message);
-        assert_eq!(message.text, "Retry of Subagent **Releases**\n\n");
+        assert!(published.is_none());
+        let messages = store.conversation(bot).await.unwrap().unwrap().messages;
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].text, "Version 1 is out.");
     }
 
     #[tokio::test]

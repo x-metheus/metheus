@@ -176,6 +176,7 @@ export const en = {
   "conversation.activity.approveOnce": "Approve once",
   "conversation.activity.subagent": "Subagent “{name}”",
   "conversation.activity.precheck": "Precheck for “{name}”",
+  "conversation.activity.scheduledTask": "Scheduled Task “{name}”",
   "conversation.activity.retryOf": "Retry of {name}",
   "conversation.activity.openCredentialVault": "Open Credential Vault Settings",
   "conversation.activity.retryPrompt": "Retry {label}?",

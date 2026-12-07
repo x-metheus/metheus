@@ -7,10 +7,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::run_inputs::{self, Attempt, TriggerInput};
-use super::{
-    Release, Run, Stage, Task, action_stage, activate_run, changed, find, interruption_notice,
-    release_plan,
-};
+use super::{Release, Run, Stage, Task, action_stage, activate_run, changed, find, release_plan};
 use crate::precheck::{Definition, Observation};
 use crate::store::{Database, History, ReplyOrigin, Store, ToolStatus, settle_reply, tools};
 
@@ -36,13 +33,16 @@ pub(crate) struct Completion {
 pub(super) fn interrupt_detached(tx: &Transaction<'_>) -> Result<()> {
     for row in tx
         .prepare(
-            "SELECT r.bot_id, r.input FROM scheduled_precheck_runs r
+            "SELECT r.bot_id, r.input, r.id FROM scheduled_precheck_runs r
              LEFT JOIN scheduled_tasks t ON r.task_id = t.id WHERE t.id IS NULL",
         )?
-        .query_map([], read_input)?
+        .query_map([], |row| {
+            let (bot, input) = read_input(row)?;
+            Ok((bot, input, Uuid::from_bytes(row.get(2)?)))
+        })?
     {
-        let (bot, input) = row?;
-        interruption_notice(tx, bot, &input.task.name)?;
+        let (bot, input, run) = row?;
+        tools::interrupt_scheduled_run(tx, bot, Some(run), &input.task.name)?;
     }
     tx.execute(
         "DELETE FROM scheduled_precheck_runs
