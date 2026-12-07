@@ -16,6 +16,7 @@ import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/com
 import { attachmentAccept } from "../lib/agentAttachments.ts";
 import type { AgentBot, AgentMessage, AgentWork, ApprovalDecision, BotApproval, ToolProgress } from "../lib/agentDaemon.ts";
 import { mapToolStatusToTrace, useConversationSession, type ConversationFeed } from "../lib/conversationSession.ts";
+import type { ProblemBody } from "../lib/generated/problems.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { getShell } from "../lib/shell.ts";
@@ -25,6 +26,7 @@ import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
 import { BotCard } from "./BotCard.tsx";
 import { BotQuestionCard } from "./BotQuestionCard.tsx";
 import { CredentialRequestCard } from "./CredentialRequestCard.tsx";
+import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 export { BotQuestionCard } from "./BotQuestionCard.tsx";
 
@@ -56,7 +58,7 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
   bot: AgentBot;
   feed: ConversationFeed;
   cache?: CachedConversationTimeline | undefined;
-  onMissing: (botId: string) => void;
+  onMissing: (botId: string, problem?: ProblemBody) => void;
   onScheduledTasksChanged: (botId: string) => void;
   onBotChanged?: (bot: AgentBot) => void;
   target: { messageId: string } | undefined;
@@ -207,7 +209,7 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
         session.attach(Array.from(event.currentTarget.files ?? []));
         event.currentTarget.value = "";
       }} />
-      {session.error && <Alert variant="destructive" role="alert"><CircleAlertIcon /><AlertDescription>{session.error}</AlertDescription></Alert>}
+      {session.error && <ProblemDisplay problem={session.error} />}
       <InputGroup className="overflow-hidden">
         {attachments.length > 0 && <InputGroupAddon align="block-start" className="min-w-0">
           <AttachmentGroup role="group" className="w-full" aria-label={translate(locale, "conversation.draftAttachments")}>

@@ -35,7 +35,8 @@ use super::{
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 
 // Match Rig's limit for ChatGPT account model discovery.
-const MODEL_LIST_LIMIT: usize = 8 * 1024 * 1024;
+pub(crate) const MODEL_LIST_LIMIT_MIB: u32 = 8;
+const MODEL_LIST_LIMIT: usize = MODEL_LIST_LIMIT_MIB as usize * 1024 * 1024;
 
 static HTTP: LazyLock<Result<ProviderHttp, reqwest::Error>> = LazyLock::new(|| {
     let client = reqwest::Client::builder()
@@ -252,6 +253,7 @@ pub(crate) enum Error {
     ModelUnavailable,
     DiscoveryFailed,
     ModelListTooLarge,
+    AuthenticationRequired,
     AuthenticationFailed,
     DiscoveryTimeout,
 }
@@ -619,7 +621,11 @@ async fn list_models(client: &OpenAI) -> Result<ModelList, Error> {
             );
             Ok(models)
         }
-        Ok(Err(error)) => Err(discovery_error(&error, duration_ms)),
+        Ok(Err(error)) => Err(discovery_error(
+            &error,
+            !client.config().api_key.is_empty(),
+            duration_ms,
+        )),
         Err(_) => {
             tracing::warn!(
                 duration_ms,
@@ -643,17 +649,19 @@ pub(crate) async fn discover(client: &OpenAI) -> Result<Vec<String>, Error> {
     Ok(models)
 }
 
-fn discovery_error(error: &ProviderError, duration_ms: u64) -> Error {
+fn discovery_error(error: &ProviderError, supplied_key: bool, duration_ms: u64) -> Error {
     let status = error.provider_response_status();
     let (failure, code) = if matches!(error, ProviderError::InvalidAuthentication(_))
         || matches!(
             status,
             Some(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
         ) {
-        (
-            Error::AuthenticationFailed,
-            "provider_authentication_failed",
-        )
+        let failure = if supplied_key {
+            Error::AuthenticationFailed
+        } else {
+            Error::AuthenticationRequired
+        };
+        (failure, "provider_authentication_failed")
     } else if matches!(error, ProviderError::Http(error)
         if matches!(&**error, http_client::Error::Permanent(cause) if cause.is::<ModelListTooLarge>()))
     {

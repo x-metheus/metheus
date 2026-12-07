@@ -142,17 +142,14 @@ async fn read_settings(State(daemon): State<Daemon>) -> Result<Json<SettingsStat
 
 async fn write_settings(
     State(daemon): State<Daemon>,
-    Query(confirmation): Query<SwitchConfirmation>,
+    confirmation: Result<Query<SwitchConfirmation>, axum::extract::rejection::QueryRejection>,
     input: Result<Json<SettingsUpdate>, JsonRejection>,
 ) -> Result<Json<SettingsStatus>, ApiError> {
-    // JSON rejection details can contain submitted values.
+    let confirmation = providers::switch_confirmation(confirmation)?;
     let Json(input) = input.map_err(|error| {
-        ApiError(
+        settings_request_invalid(
             error.status(),
-            Problem::new(
-                "invalid_settings",
-                "expected a Settings JSON object with provider, model, and optional apiKey",
-            ),
+            "expected a Settings JSON object with provider, model, and optional apiKey",
         )
     })?;
     let (reply, result) = oneshot::channel();
@@ -171,24 +168,9 @@ async fn write_settings(
     {
         Update::Saved(status) => Ok(Json(status)),
         Update::ConfirmationRequired => Err(SWITCH_CONFIRMATION_REQUIRED),
-        Update::InvalidModel => Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            Problem::new(
-                "invalid_model",
-                "model must be nonempty with no surrounding whitespace or control characters",
-            ),
-        )),
-        Update::InvalidKey => Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            Problem::new(
-                "invalid_api_key",
-                "apiKey must be nonempty printable ASCII without whitespace",
-            ),
-        )),
-        Update::CredentialRequired => Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            Problem::new("credential_required", "supply apiKey for this provider"),
-        )),
+        Update::InvalidModel => Err(ProviderError::InvalidModel.into()),
+        Update::InvalidKey => Err(ProviderError::InvalidKey.into()),
+        Update::CredentialRequired => Err(ProviderError::CredentialRequired.into()),
     }
 }
 
@@ -1110,7 +1092,10 @@ pub(crate) async fn run_conversations(
                     Ok(Admission::CardRejected(reason)) => Err(match reason {
                         CardRejection::NotFound => ApiError(
                             StatusCode::NOT_FOUND,
-                            Problem::new("card_not_found", "The card is unavailable for a response."),
+                            Problem::new(
+                                "card_not_found",
+                                "The card is unavailable for a response.",
+                            ),
                         ),
                         CardRejection::Closed => ApiError(
                             StatusCode::CONFLICT,
@@ -1363,18 +1348,36 @@ impl Problem {
 
 pub(crate) struct ApiError(StatusCode, Problem);
 
+impl ApiError {
+    const fn coded(status: StatusCode, problem: DaemonProblem, message: &'static str) -> Self {
+        Self(
+            status,
+            Problem::Coded(ProblemBody::new(problem, Cow::Borrowed(message))),
+        )
+    }
+
+    fn field(
+        status: StatusCode,
+        problem: DaemonProblem,
+        message: &'static str,
+        field: &str,
+    ) -> Self {
+        let mut body = ProblemBody::new(problem, Cow::Borrowed(message));
+        body.field = Some(field.to_owned());
+        Self(status, Problem::Coded(body))
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         (self.0, Json(self.1)).into_response()
     }
 }
 
-const BOT_NOT_FOUND: ApiError = ApiError(
+const BOT_NOT_FOUND: ApiError = ApiError::coded(
     StatusCode::NOT_FOUND,
-    Problem::Coded(ProblemBody::new(
-        DaemonProblem::BotNotFound,
-        Cow::Borrowed("Bot not found"),
-    )),
+    DaemonProblem::BotNotFound,
+    "Bot not found",
 );
 const ATTACHMENT_NOT_FOUND: ApiError = ApiError(
     StatusCode::NOT_FOUND,
@@ -1387,27 +1390,26 @@ pub(crate) const UNAVAILABLE: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     Problem::new("agent_unavailable", "the Rig runtime is unavailable"),
 );
-const UNCONFIGURED: ApiError = ApiError(
+const UNCONFIGURED: ApiError = ApiError::coded(
     StatusCode::SERVICE_UNAVAILABLE,
-    Problem::new(
-        "provider_unconfigured",
-        "configure a provider credential and model in daemon Settings before sending messages",
-    ),
+    DaemonProblem::ProviderUnconfigured,
+    "configure a provider credential and model in daemon Settings before sending messages",
 );
-const SWITCH_CONFIRMATION_REQUIRED: ApiError = ApiError(
+const SWITCH_CONFIRMATION_REQUIRED: ApiError = ApiError::coded(
     StatusCode::CONFLICT,
-    Problem::new(
-        "provider_switch_confirmation_required",
-        "Switching the active provider or model can interrupt work on this Agent Daemon.",
-    ),
+    DaemonProblem::ProviderSwitchConfirmationRequired,
+    "Switching the active provider or model can interrupt work on this Agent Daemon.",
 );
-const SETTINGS_STORAGE_FAILED: ApiError = ApiError(
+const SETTINGS_STORAGE_FAILED: ApiError = ApiError::coded(
     StatusCode::INTERNAL_SERVER_ERROR,
-    Problem::new(
-        "settings_storage_failed",
-        "daemon Settings could not be stored or read",
-    ),
+    DaemonProblem::SettingsStorageFailed,
+    "daemon Settings could not be stored or read",
 );
+
+fn settings_request_invalid(status: StatusCode, message: &'static str) -> ApiError {
+    // Extraction diagnostics may include submitted values.
+    ApiError::coded(status, DaemonProblem::SettingsRequestInvalid, message)
+}
 
 fn settings_storage_error(error: &anyhow::Error) -> ApiError {
     crate::logging::failure(

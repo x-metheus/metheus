@@ -19,10 +19,12 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   agentDaemon, DaemonError, type VaultCredential, type VaultCredentialKind, type VaultCredentialUpdate, type VaultField,
 } from "../../lib/agentDaemon.ts";
+import type { ProblemBody } from "../../lib/generated/problems.ts";
 import { translate } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
 import { en } from "../../lib/i18n/en.ts";
 import { filterVaultCredentials, vaultCredentialUpdate, vaultKindLabelKeys } from "../../lib/vaultCredentials.ts";
+import { ProblemDisplay } from "../ProblemDisplay.tsx";
 
 type TemplateFieldLabel = Extract<keyof typeof en, `settings.vault.field.${string}`>;
 type TemplateField = { name: string; labelKey: TemplateFieldLabel; secret: boolean; required?: boolean };
@@ -65,10 +67,12 @@ export function CredentialVault({ baseUrl }: { baseUrl: string }) {
       {translate(locale, "settings.vault.visibilityWarning")}
     </AlertDescription></Alert>
     {vault.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> {translate(locale, "settings.vault.loading")}</p>}
-    {vault.isError && <>
-      <VaultError message="Could not load credentials from the Agent Daemon." />
-      <Button variant="outline" size="sm" className="self-start" disabled={vault.isFetching} onClick={() => void vault.refetch()}>{translate(locale, "settings.common.tryAgain")}</Button>
-    </>}
+    {vault.isError && (vault.error instanceof DaemonError && vault.error.problem
+      ? <ProblemDisplay problem={vault.error.problem} actions={{ retry: () => void vault.refetch() }} busy={vault.isFetching} />
+      : <>
+        <ProblemDisplay problem="Could not load credentials from the Agent Daemon." />
+        <Button variant="outline" size="sm" className="self-start" disabled={vault.isFetching} onClick={() => void vault.refetch()}>{translate(locale, "settings.common.tryAgain")}</Button>
+      </>)}
     {vault.data && <>
       {vault.data.length > 0 && <Field>
         <FieldLabel htmlFor="vault-search" className="sr-only">{searchLabel}</FieldLabel>
@@ -105,10 +109,6 @@ export function CredentialVault({ baseUrl }: { baseUrl: string }) {
   </section>;
 }
 
-function VaultError({ message }: { message: string }) {
-  return <Alert variant="destructive" role="alert"><CircleAlertIcon /><AlertDescription>{message}</AlertDescription></Alert>;
-}
-
 function VaultEditor({ baseUrl, credential, close, refresh }: {
   baseUrl: string;
   credential: VaultCredential | undefined;
@@ -117,7 +117,7 @@ function VaultEditor({ baseUrl, credential, close, refresh }: {
 }) {
   const { locale } = useDisplayLanguage();
   const [pending, setPending] = useState<"save" | "delete">();
-  const [error, setError] = useState("");
+  const [error, setError] = useState<string | ProblemBody>("");
   const [deleting, setDeleting] = useState(false);
 
   async function save(update: VaultCredentialUpdate) {
@@ -129,7 +129,7 @@ function VaultEditor({ baseUrl, credential, close, refresh }: {
       close();
       await refresh();
     } catch (error) {
-      setError(error instanceof DaemonError ? error.message : "Could not save the credential.");
+      setError(error instanceof DaemonError ? error.problem ?? error.message : "Could not save the credential.");
       if (error instanceof DaemonError && error.status === 409) void refresh();
     } finally {
       setPending(undefined);
@@ -145,7 +145,7 @@ function VaultEditor({ baseUrl, credential, close, refresh }: {
       close();
       await refresh();
     } catch (error) {
-      setError(error instanceof DaemonError ? error.message : "Could not delete the credential.");
+      setError(error instanceof DaemonError ? error.problem ?? error.message : "Could not delete the credential.");
     } finally {
       setPending(undefined);
     }
@@ -159,7 +159,7 @@ function VaultEditor({ baseUrl, credential, close, refresh }: {
           ? translate(locale, "settings.common.editNamed", { name: credential.name })
           : translate(locale, "settings.vault.add")}</DialogTitle>
       </DialogHeader>
-      {!deleting && error && <VaultError message={error} />}
+      {!deleting && error && <ProblemDisplay problem={error} />}
       <VaultForm credential={credential} disabled={!!pending} saving={pending === "save"} close={close} save={update => void save(update)} />
       {credential && <AlertDialog open={deleting} onOpenChange={open => {
         if (pending) return;
@@ -176,7 +176,7 @@ function VaultEditor({ baseUrl, credential, close, refresh }: {
             </AlertDialogTitle>
             <AlertDialogDescription>{translate(locale, "settings.vault.deleteWarning")}</AlertDialogDescription>
           </AlertDialogHeader>
-          {error && <VaultError message={error} />}
+          {error && <ProblemDisplay problem={error} actions={{ retry: () => void remove() }} busy={!!pending} />}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={!!pending}>{translate(locale, "settings.common.cancel")}</AlertDialogCancel>
             <AlertDialogAction variant="destructive" disabled={!!pending} onClick={() => void remove()}>

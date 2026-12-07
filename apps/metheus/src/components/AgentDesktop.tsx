@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { agentDaemon, followConversationSync, type AgentBot, type BotUpdate, type CredentialRecovery, type DeviceNotification } from "../lib/agentDaemon.ts";
+import { agentDaemon, DaemonError, followConversationSync, type AgentBot, type BotUpdate, type CredentialRecovery, type DeviceNotification } from "../lib/agentDaemon.ts";
 import { conversationFeed, receiveCredentialRequest, type ConversationFeed } from "../lib/conversationSession.ts";
 import { syncConversations } from "../lib/conversationSync.ts";
 import type { CredentialRequest } from "../lib/credentialRequests.ts";
@@ -20,6 +20,7 @@ import {
   clearProtocolMismatch, probeDaemonProtocol, ProtocolMismatch, protocolMismatch, subscribeProtocolMismatch,
 } from "../lib/daemonProtocol.ts";
 import { composeDeviceNotification } from "../lib/deviceNotifications.ts";
+import type { ProblemBody } from "../lib/generated/problems.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { desktopTimelineCache } from "../lib/indexedTimelineCache.ts";
@@ -28,6 +29,7 @@ import { connectionState, disconnectService } from "../lib/pairing.ts";
 import { getShell, type LocalAgentDaemon } from "../lib/shell.ts";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
+import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { ProtocolUpgrade } from "./ProtocolUpgrade.tsx";
 import { ScheduledTasks, scheduledTasksKey } from "./ScheduledTasks.tsx";
 import { SettingsDialog, useSettingsDialog } from "./settings/Settings.tsx";
@@ -176,6 +178,7 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: stri
     try { return localStorage.getItem(selectedKey) ?? ""; } catch { return ""; }
   });
   const [target, setTarget] = useState<{ bot: string; messageId: string }>();
+  const [missingBot, setMissingBot] = useState<ProblemBody>();
   const settings = useSettingsDialog();
   const settingsButton = useRef<HTMLButtonElement>(null);
   const sidebarButton = useRef<HTMLButtonElement>(null);
@@ -245,6 +248,7 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: stri
   }, [baseUrl, feeds, queryClient]);
 
   const select = useCallback((id: string, messageId?: string) => {
+    setMissingBot(undefined);
     setTarget(messageId ? { bot: id, messageId } : undefined);
     setSelected(id);
     try { localStorage.setItem(selectedKey, id); } catch { /* Selection is still available this session. */ }
@@ -262,7 +266,8 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: stri
     }
   }), [baseUrl, queryClient, select]);
 
-  const forget = useCallback((id: string) => {
+  const forget = useCallback((id: string, problem?: ProblemBody) => {
+    setMissingBot(problem);
     feeds.delete(id);
     void desktopTimelineCache.remove(baseUrl, id).catch(error => {
       console.warn("Could not remove the Bot's cached Conversation.", error);
@@ -312,6 +317,7 @@ function AgentWorkspace({ baseUrl, local, feeds, pairingError }: { baseUrl: stri
         </AlertDescription>
       </Alert>}
       {pairingError && <Alert variant="destructive" role="alert"><AlertDescription>{pairingError}</AlertDescription></Alert>}
+      {missingBot && <ProblemDisplay problem={missingBot} />}
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1">
         {bot && feed ? <AgentConversationView key={bot.id} bot={bot} feed={feed} cache={cache} onMissing={forget} onScheduledTasksChanged={refreshTasks}
@@ -427,7 +433,7 @@ function BotDialog({ action, close, submit }: { action: BotAction; close: () => 
   const originalAllowance = action.kind === "create" ? true : (action.bot.allowAutonomousTaskCreation ?? true);
   const [allowAutonomousTaskCreation, setAllowAutonomousTaskCreation] = useState(originalAllowance);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<string | ProblemBody>("");
   const cancelRef = useRef<HTMLButtonElement>(null);
   const deleting = action.kind === "delete";
 
@@ -440,12 +446,14 @@ function BotDialog({ action, close, submit }: { action: BotAction; close: () => 
     if (action.kind === "edit" && trimmed !== action.bot.name) update.name = trimmed;
     if (allowAutonomousTaskCreation !== originalAllowance) update.allowAutonomousTaskCreation = allowAutonomousTaskCreation;
     try { await submit(trimmed, update); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : "The Agent Daemon request failed."); }
+    catch (cause) {
+      setError((cause instanceof DaemonError && cause.problem) || (cause instanceof Error ? cause.message : "The Agent Daemon request failed."));
+    }
     finally { setBusy(false); }
   }
 
   const closeOnDismiss = (open: boolean) => { if (!open && !busy) close(); };
-  const notice = error && <Alert variant="destructive"><CircleAlertIcon /><AlertDescription>{error}</AlertDescription></Alert>;
+  const notice = error && <ProblemDisplay problem={error} />;
   if (deleting) return <AlertDialog open onOpenChange={closeOnDismiss}>
     <AlertDialogContent initialFocus={cancelRef}>
       <AlertDialogHeader>

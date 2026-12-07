@@ -18,6 +18,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { agentDaemon, DaemonError, type McpApp, type McpAppUpdate, type McpPermission } from "../../lib/agentDaemon.ts";
+import type { ProblemBody } from "../../lib/generated/problems.ts";
 import { translate } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
 import {
@@ -25,6 +26,7 @@ import {
   mcpCategoryLabel, type McpAppDraft,
 } from "../../lib/mcpApps.ts";
 import { getShell } from "../../lib/shell.ts";
+import { ProblemDisplay } from "../ProblemDisplay.tsx";
 
 const permissionModes = ["automatic_review", "always_allow", "requires_approval", "blocked"] as const satisfies readonly McpPermission[];
 const mcpListKey = (baseUrl: string) => ["mcp-apps", baseUrl];
@@ -60,12 +62,14 @@ export function ConnectApps({ baseUrl }: { baseUrl: string }) {
     {appsQuery.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
       <Spinner aria-hidden /> {translate(locale, "mcpStore.loadingApps")}
     </p>}
-    {appsQuery.isError && <>
-      <McpError message="Could not load apps from the Agent Daemon." />
-      <Button variant="outline" size="sm" className="self-start" disabled={appsQuery.isFetching} onClick={() => void appsQuery.refetch()}>
-        <RefreshCwIcon data-icon="inline-start" /> {translate(locale, "mcpStore.tryAgain")}
-      </Button>
-    </>}
+    {appsQuery.isError && (appsQuery.error instanceof DaemonError && appsQuery.error.problem
+      ? <ProblemDisplay problem={appsQuery.error.problem} actions={{ retry: () => void appsQuery.refetch() }} busy={appsQuery.isFetching} />
+      : <>
+        <ProblemDisplay problem="Could not load apps from the Agent Daemon." />
+        <Button variant="outline" size="sm" className="self-start" disabled={appsQuery.isFetching} onClick={() => void appsQuery.refetch()}>
+          <RefreshCwIcon data-icon="inline-start" /> {translate(locale, "mcpStore.tryAgain")}
+        </Button>
+      </>)}
     {appsQuery.data && <>
       <FieldGroup className="flex-row flex-wrap items-end justify-between gap-4">
         <Field className="flex-[1_1_13rem]">
@@ -137,7 +141,7 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
   const [editing, setEditing] = useState(id === undefined);
   const [removal, setRemoval] = useState<string>();
   const [pending, setPending] = useState<"save" | "remove" | "authorize">();
-  const [error, setError] = useState("");
+  const [error, setError] = useState<string | ProblemBody>("");
   const authorization = useRef<AbortController>(null);
   useEffect(() => () => authorization.current?.abort(), []);
   const detail = useQuery<McpApp>({
@@ -173,7 +177,7 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
       setId(saved.id);
       setEditing(false);
     } catch (error) {
-      setError(error instanceof DaemonError ? error.message : "Could not save the app.");
+      setError(error instanceof DaemonError ? error.problem ?? error.message : "Could not save the app.");
     } finally {
       setPending(undefined);
     }
@@ -189,7 +193,9 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
       await authorizeMcpApp(baseUrl, app, connection, attempt.signal);
       await client.invalidateQueries({ queryKey: listKey });
     } catch (error) {
-      if (!attempt.signal.aborted) setError(error instanceof Error ? error.message : "Could not authorize this connection.");
+      if (!attempt.signal.aborted) {
+        setError((error instanceof DaemonError && error.problem) || (error instanceof Error ? error.message : "Could not authorize this connection."));
+      }
     } finally {
       authorization.current = null;
       setPending(undefined);
@@ -213,7 +219,7 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
       client.removeQueries({ queryKey: [...listKey, id], exact: true });
       close();
     } catch (error) {
-      setError(error instanceof DaemonError ? error.message : "Could not remove this connection.");
+      setError(error instanceof DaemonError ? error.problem ?? error.message : "Could not remove this connection.");
     } finally {
       setPending(undefined);
     }
@@ -241,7 +247,7 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
           <AlertDialogTitle className="wrap-anywhere">{title}</AlertDialogTitle>
           <AlertDialogDescription>{translate(locale, "mcpStore.removeConnectionDescription")}</AlertDialogDescription>
         </AlertDialogHeader>
-        {error && <McpError message={error} />}
+        {error && <ProblemDisplay problem={error} actions={{ retry: () => void remove(connection) }} busy={!!pending} />}
         <AlertDialogFooter>
           <AlertDialogCancel disabled={!!pending}>{translate(locale, "mcpStore.cancel")}</AlertDialogCancel>
           <AlertDialogAction variant="destructive" disabled={!!pending} onClick={() => void remove(connection)}>
@@ -270,7 +276,9 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
         {detail.isFetching && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
           <Spinner aria-hidden /> {translate(locale, app?.official ? "mcpStore.loadingDetails" : "mcpStore.loadingConnection")}
         </p>}
-        {detail.isError && <McpError message="Could not load app details from the Agent Daemon." />}
+        {detail.isError && <ProblemDisplay
+          problem={(detail.error instanceof DaemonError && detail.error.problem) || "Could not load app details from the Agent Daemon."}
+          actions={{ retry: () => void detail.refetch() }} busy={detail.isFetching} />}
         {app && <McpAppDetails app={app} openSource={async () => {
           if (!app.official) return;
           setError("");
@@ -307,7 +315,7 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
             <EmptyHeader><EmptyDescription>{translate(locale, "mcpStore.noConnections")}</EmptyDescription></EmptyHeader>
           </Empty>}
         </section>}
-        {!removal && error && <McpError message={error} />}
+        {!removal && error && <ProblemDisplay problem={error} />}
         <DialogFooter>
           {app && !app.official && <Button variant="outline" size="sm" disabled={detail.isFetching || !!pending} onClick={() => void detail.refetch()}>
             <RefreshCwIcon data-icon="inline-start" /> {translate(locale, "mcpStore.refreshConnection")}
@@ -329,10 +337,6 @@ function McpStatus({ app }: { app: Pick<McpApp, "status" | "official"> }) {
   const label = app.official?.setupReason && app.status === "not_connected"
     ? translate(locale, "mcpStore.authorizationUnavailable") : translate(locale, `mcpStore.status.${app.status}`);
   return <Badge variant={app.status === "connected" ? "secondary" : "outline"}>{label}</Badge>;
-}
-
-function McpError({ message }: { message: string }) {
-  return <Alert variant="destructive" role="alert"><CircleAlertIcon /><AlertDescription>{message}</AlertDescription></Alert>;
 }
 
 function McpAppDetails({ app, openSource }: { app: McpApp; openSource: () => Promise<void> }) {
@@ -387,7 +391,7 @@ function McpTools({ tools }: { tools: McpApp["tools"] }) {
 function McpAppForm({ app, saving, error, save, cancel }: {
   app: McpApp | undefined;
   saving: boolean;
-  error: string;
+  error: string | ProblemBody;
   save: (app: McpAppUpdate) => void;
   cancel: () => void;
 }) {
@@ -455,7 +459,7 @@ function McpAppForm({ app, saving, error, save, cancel }: {
           {permissionModes.map(mode => <ToggleGroupItem key={mode} value={mode}>{translate(locale, `mcpStore.permission.${mode}`)}</ToggleGroupItem>)}
         </ToggleGroup>
       </Field>
-      {error && <McpError message={error} />}
+      {error && <ProblemDisplay problem={error} actions={{ retry: () => { if (canSave) save(update); } }} busy={!canSave} />}
       <DialogFooter>
         <Button type="button" variant="outline" disabled={saving} onClick={cancel}>{translate(locale, "mcpStore.cancel")}</Button>
         <Button type="submit" disabled={!canSave}>

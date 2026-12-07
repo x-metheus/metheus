@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import botCardVectors from "../../agent-daemon/tests/fixtures/bot-cards.json";
 import { AgentConversationView, BotQuestionCard, ConversationMessage } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
-import { agentDaemon, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponse, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type BotCardPart, type ToolProgress } from "../src/lib/agentDaemon.ts";
+import { agentDaemon, DaemonError, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponse, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type BotCardPart, type ToolProgress } from "../src/lib/agentDaemon.ts";
 import { AgentMessageAttachments } from "../src/components/AgentMessageAttachments.tsx";
 import { BotCard } from "../src/components/BotCard.tsx";
 import { isInteractiveCard } from "../src/lib/botCardGraph.ts";
@@ -130,6 +130,17 @@ test.each(["before", "after"])("a per-Bot Card Response item reconciles a submis
   expect(rendered).toContain(">Formal<");
   expect(rendered).not.toContain("Skipped");
   expect(rendered).not.toContain(answer.text);
+});
+
+test("a Card Response rejected for missing provider settings keeps the answer editable", async () => {
+  const feed = createConversationFeed();
+  reconcileConversationSnapshot(feed, messageSnapshot([question]));
+  const problem = { code: "provider_unconfigured", message: "diagnostic" } as const;
+  await submitCardResponse(feed, selection, async () => {
+    throw new DaemonError(503, problem.message, problem.code, problem);
+  });
+  expect(feed.cardSubmission).toBeUndefined();
+  expect(feed.failure).toEqual(problem);
 });
 
 test("tapping a Bot Question submits immediately and retrying a lost acknowledgment keeps the original choice", async () => {

@@ -25,6 +25,7 @@ import {
 import { isInteractiveCard } from "./botCardGraph.ts";
 import { upsertCredentialRequest, type CredentialRequest } from "./credentialRequests.ts";
 import { probeDaemonProtocol, ProtocolMismatch } from "./daemonProtocol.ts";
+import type { ProblemBody } from "./generated/problems.ts";
 import { getShell } from "./shell.ts";
 import type { CachedConversationTimeline } from "./timelineCache.ts";
 
@@ -66,7 +67,7 @@ export interface ConversationFeed {
   placements: Map<number | string, ItemPlacement>;
   before?: string;
   timelineRequest?: TimelineRequest;
-  timelineError?: string;
+  timelineError?: string | ProblemBody;
   cardOutcomes: Map<number, CardState[]>;
   work: Map<number, AgentWork>;
   tools: Map<string, ToolProgress>;
@@ -77,7 +78,7 @@ export interface ConversationFeed {
   error: string;
   draft: string;
   attachments: DraftAttachment[];
-  failure: string;
+  failure: string | ProblemBody;
   submitting: boolean;
   cardSubmission?: { request: CardResponseRequest; submitting: boolean };
   version: number;
@@ -303,8 +304,10 @@ export async function loadEarlierTimelinePage(
     for (const item of items) placeTimelineItem(feed, item, { pageBefore: before });
     if (page.hasEarlier && items[0]) feed.before = items[0].position;
     else delete feed.before;
-  } catch {
-    if (!request.controller.signal.aborted) feed.timelineError = "Could not load older Conversation items.";
+  } catch (error) {
+    if (!request.controller.signal.aborted) {
+      feed.timelineError = (error instanceof DaemonError && error.problem) || "Could not load older Conversation items.";
+    }
   } finally {
     if (feed.timelineRequest === request) {
       delete feed.timelineRequest;
@@ -406,9 +409,10 @@ export async function submitCardResponse(
     reconcileCardSubmission(feed, message);
   } catch (error) {
     if (feed.cardSubmission !== attempt) return;
-    if (error instanceof DaemonError && error.status < 500 && error.status !== 408) {
+    if (error instanceof DaemonError && (error.problem?.code === "provider_unconfigured" ||
+      (error.status < 500 && error.status !== 408))) {
       delete feed.cardSubmission;
-      feed.failure = error.message;
+      feed.failure = error.problem ?? error.message;
     } else {
       attempt.submitting = false;
       feed.failure = uncertainCardResponse;
@@ -471,7 +475,7 @@ export function useConversationSession(
     target,
     reconnectDelayMs = 1000,
   }: {
-    onMissing: (botId: string) => void;
+    onMissing: (botId: string, problem?: ProblemBody) => void;
     onScheduledTasksChanged?: (botId: string) => void;
     onBotChanged?: ((bot: AgentBot) => void) | undefined;
     transport?: ConversationTransport;
@@ -534,7 +538,7 @@ export function useConversationSession(
           if (signal.aborted) return;
           if (error instanceof ProtocolMismatch || (error instanceof DaemonError && error.status === 401)) return;
           if (error instanceof DaemonError && error.status === 404) {
-            onMissing(botId);
+            onMissing(botId, error.problem);
             return;
           }
         }
@@ -610,7 +614,8 @@ export function useConversationSession(
       } else if (!feed.draft) {
         feed.draft = text;
       }
-      feed.failure = error instanceof Error ? error.message : "Could not send the message.";
+      feed.failure = (error instanceof DaemonError && error.problem)
+        || (error instanceof Error ? error.message : "Could not send the message.");
     } finally {
       feed.submitting = false;
       notify();
@@ -624,7 +629,7 @@ export function useConversationSession(
       await activeTransport.retry(botId, messageId);
     } catch (error) {
       feed.failure =
-        error instanceof DaemonError ? error.message : "Could not confirm retry. Check the work status.";
+        error instanceof DaemonError ? error.problem ?? error.message : "Could not confirm retry. Check the work status.";
       notify();
     }
   }, [activeTransport, botId, feed, notify]);
@@ -636,7 +641,7 @@ export function useConversationSession(
     try {
       await activeTransport.retryTool(botId, tool.id);
     } catch (error) {
-      feed.failure = error instanceof DaemonError ? error.message : "Could not confirm retry. Check Conversation activity.";
+      feed.failure = error instanceof DaemonError ? error.problem ?? error.message : "Could not confirm retry. Check Conversation activity.";
       notify();
     }
   }, [activeTransport, botId, connection, feed, notify]);
@@ -649,7 +654,7 @@ export function useConversationSession(
       await activeTransport.respondApproval(botId, id, decision);
       return true;
     } catch (error) {
-      feed.failure = error instanceof DaemonError ? error.message : "Could not confirm the decision. Check Conversation activity.";
+      feed.failure = error instanceof DaemonError ? error.problem ?? error.message : "Could not confirm the decision. Check Conversation activity.";
       notify();
       return false;
     }
