@@ -479,4 +479,9 @@ export const zhHant = {
   "settings.bot.ruleHelp": "每行用自然語言輸入一條規則。",
   "settings.bot.save": "儲存權限",
   "settings.bot.saved": "已儲存權限。",
+
+  "providerGuard.createBot": "建立 Bot 前，請先完成模型供應商設定。",
+  "providerGuard.sendMessage": "傳送訊息前，請先完成模型供應商設定。",
+  "providerGuard.openProviders": "開啟模型供應商設定",
+  "providerGuard.readOnly": "請聯絡 Agent Daemon 管理員完成模型供應商設定。",
 } satisfies Catalog;

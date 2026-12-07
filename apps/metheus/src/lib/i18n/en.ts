@@ -477,6 +477,11 @@ export const en = {
   "settings.bot.ruleHelp": "Enter one natural-language rule per line.",
   "settings.bot.save": "Save permissions",
   "settings.bot.saved": "Permissions saved.",
+
+  "providerGuard.createBot": "Set up a Provider Configuration before creating a Bot.",
+  "providerGuard.sendMessage": "Set up a Provider Configuration before sending messages.",
+  "providerGuard.openProviders": "Open Providers settings",
+  "providerGuard.readOnly": "Ask the Agent Daemon operator to set up a Provider Configuration.",
 } as const;
 
 export type Catalog = { [Key in keyof typeof en]: string };
