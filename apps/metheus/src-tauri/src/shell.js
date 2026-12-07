@@ -15,6 +15,7 @@ function installNativeShell(initial) {
 
   window.__METHEUS_SHELL__ = {
     protocol,
+    preferredLanguages: initial.preferredLanguages,
     setDesktopToolsEnabled: enabled => invoke("set_desktop_tools_enabled", { enabled }),
     service: {
       baseUrl: () => connection?.baseUrl ?? initial.revoked ?? initial.localDaemon.baseUrl,

@@ -29,12 +29,18 @@ function install(initial: Record<string, unknown> = {}, fetcher: (input: string 
   });
   const source = readFileSync(new URL("../src-tauri/src/shell.js", import.meta.url), "utf8");
   vm.runInContext(`(${source})(${JSON.stringify({
-    protocolVersion: 1, protocolVersionHeader: "x-metheus-protocol-version",
+    protocolVersion: 1, protocolVersionHeader: "x-metheus-protocol-version", preferredLanguages: [],
     connection: null, localDaemon: { baseUrl: "http://127.0.0.1:8765", autostart: false, paired: false },
     ...initial,
   })})`, context);
   return { shell: context.window.__METHEUS_SHELL__ as Shell, window: context.window, calls };
 }
+
+test("native startup exposes preferred OS languages in order without an IPC call", () => {
+  const { shell, calls } = install({ preferredLanguages: ["fr-FR", "zh-HK", "en-GB"] });
+  expect(shell.preferredLanguages).toEqual(["fr-FR", "zh-HK", "en-GB"]);
+  expect(calls).toEqual([]);
+});
 
 test("remote connection storage leaves local startup alone", async () => {
   const { shell, calls } = install();
