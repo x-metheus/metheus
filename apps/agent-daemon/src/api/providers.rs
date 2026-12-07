@@ -1,6 +1,6 @@
 //! Settings routes for custom Responses provider configurations.
 
-use axum::extract::rejection::JsonRejection;
+use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
@@ -10,11 +10,13 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::settings::SwitchConfirmation;
-use crate::settings::providers::{DiscoveryInput, Error, Mutation, SaveInput, Status, discover};
+use crate::settings::providers::{
+    DiscoveryInput, Error, MODEL_LIST_LIMIT_MIB, Mutation, SaveInput, Status, discover,
+};
 
 use super::{
-    ApiError, ConversationCommand, Daemon, Problem, SETTINGS_STORAGE_FAILED,
-    SWITCH_CONFIRMATION_REQUIRED, settings_storage_error,
+    ApiError, ConversationCommand, Daemon, DaemonProblem, SETTINGS_STORAGE_FAILED,
+    SWITCH_CONFIRMATION_REQUIRED, settings_request_invalid, settings_storage_error,
 };
 
 pub(super) fn routes() -> Router<Daemon> {
@@ -31,19 +33,25 @@ async fn read(State(daemon): State<Daemon>) -> Result<Json<Status>, ApiError> {
 
 async fn create(
     State(daemon): State<Daemon>,
-    Query(confirmation): Query<SwitchConfirmation>,
+    confirmation: Result<Query<SwitchConfirmation>, QueryRejection>,
     input: Result<Json<SaveInput>, JsonRejection>,
 ) -> Result<Json<Status>, ApiError> {
-    save(daemon, None, confirmation, input).await
+    save(daemon, None, switch_confirmation(confirmation)?, input).await
 }
 
 async fn edit(
     State(daemon): State<Daemon>,
-    Path(id): Path<Uuid>,
-    Query(confirmation): Query<SwitchConfirmation>,
+    id: Result<Path<Uuid>, PathRejection>,
+    confirmation: Result<Query<SwitchConfirmation>, QueryRejection>,
     input: Result<Json<SaveInput>, JsonRejection>,
 ) -> Result<Json<Status>, ApiError> {
-    save(daemon, Some(id), confirmation, input).await
+    save(
+        daemon,
+        Some(configuration_id(id)?),
+        switch_confirmation(confirmation)?,
+        input,
+    )
+    .await
 }
 
 async fn save(
@@ -62,10 +70,31 @@ async fn save(
 
 async fn activate(
     State(daemon): State<Daemon>,
-    Path(id): Path<Uuid>,
-    Query(confirmation): Query<SwitchConfirmation>,
+    id: Result<Path<Uuid>, PathRejection>,
+    confirmation: Result<Query<SwitchConfirmation>, QueryRejection>,
 ) -> Result<Json<Status>, ApiError> {
-    mutate(&daemon, Mutation::Activate(id), confirmation).await
+    mutate(
+        &daemon,
+        Mutation::Activate(configuration_id(id)?),
+        switch_confirmation(confirmation)?,
+    )
+    .await
+}
+
+fn configuration_id(id: Result<Path<Uuid>, PathRejection>) -> Result<Uuid, ApiError> {
+    id.map(|Path(id)| id).map_err(|error| {
+        settings_request_invalid(error.status(), "expected a Provider Configuration UUID")
+    })
+}
+
+pub(super) fn switch_confirmation(
+    confirmation: Result<Query<SwitchConfirmation>, QueryRejection>,
+) -> Result<SwitchConfirmation, ApiError> {
+    confirmation
+        .map(|Query(confirmation)| confirmation)
+        .map_err(|error| {
+            settings_request_invalid(error.status(), "expected a valid confirmSwitch query")
+        })
 }
 
 async fn mutate(
@@ -105,89 +134,102 @@ async fn models(
 
 fn settings_input<T>(input: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
     input.map(|Json(value)| value).map_err(|error| {
-        ApiError(
-            error.status(),
-            Problem::new("invalid_settings", "expected valid Provider Settings JSON"),
-        )
+        settings_request_invalid(error.status(), "expected valid Provider Settings JSON")
     })
 }
 
 impl From<Error> for ApiError {
     fn from(error: Error) -> Self {
-        let (status, code, message) = match error {
-            Error::Storage(error) => return settings_storage_error(&error),
-            Error::ConfirmationRequired => return SWITCH_CONFIRMATION_REQUIRED,
-            Error::NotFound => (
+        match error {
+            Error::Storage(error) => settings_storage_error(&error),
+            Error::ConfirmationRequired => SWITCH_CONFIRMATION_REQUIRED,
+            Error::NotFound => Self::coded(
                 StatusCode::NOT_FOUND,
-                "provider_configuration_not_found",
+                DaemonProblem::ProviderConfigurationNotFound,
                 "Provider Configuration not found",
             ),
-            Error::Changed => (
+            Error::Changed => Self::coded(
                 StatusCode::CONFLICT,
-                "provider_configuration_changed",
+                DaemonProblem::ProviderConfigurationChanged,
                 "the Provider Configuration has changed; reload it and try again",
             ),
-            Error::InvalidRevision => (
+            Error::InvalidRevision => Self::field(
                 StatusCode::BAD_REQUEST,
-                "invalid_revision",
+                DaemonProblem::ProviderRevisionInvalid,
                 "include the saved configuration revision when editing and omit it when creating",
+                "revision",
             ),
-            Error::InvalidName => (
+            Error::InvalidName => Self::field(
                 StatusCode::BAD_REQUEST,
-                "invalid_name",
+                DaemonProblem::ProviderNameInvalid,
                 "name must be nonempty and contain no control characters",
+                "name",
             ),
-            Error::InvalidBaseUrl => (
+            Error::InvalidBaseUrl => Self::field(
                 StatusCode::BAD_REQUEST,
-                "invalid_base_url",
+                DaemonProblem::ProviderBaseUrlInvalid,
                 "baseUrl must be an absolute HTTP(S) URL without credentials, query, or fragment",
+                "baseUrl",
             ),
-            Error::InvalidKey => (
+            Error::InvalidKey => Self::field(
                 StatusCode::BAD_REQUEST,
-                "invalid_api_key",
+                DaemonProblem::ProviderApiKeyInvalid,
                 "apiKey must be nonempty printable ASCII without whitespace",
+                "apiKey",
             ),
-            Error::CredentialRequired => (
+            Error::CredentialRequired => Self::field(
                 StatusCode::BAD_REQUEST,
-                "credential_required",
-                "supply apiKey for this Provider Configuration and Base URL",
+                DaemonProblem::ProviderApiKeyRequired,
+                "supply apiKey for this provider",
+                "apiKey",
             ),
-            Error::UnexpectedKey => (
+            Error::UnexpectedKey => Self::field(
                 StatusCode::BAD_REQUEST,
-                "invalid_api_key",
+                DaemonProblem::ProviderApiKeyMustBeOmitted,
                 "omit apiKey when using no authentication",
+                "apiKey",
             ),
-            Error::InvalidModel => (
+            Error::InvalidModel => Self::field(
                 StatusCode::BAD_REQUEST,
-                "invalid_model",
+                DaemonProblem::ProviderModelInvalid,
                 "model must be nonempty with no surrounding whitespace or control characters",
+                "model",
             ),
-            Error::ModelUnavailable => (
+            Error::ModelUnavailable => Self::field(
                 StatusCode::BAD_REQUEST,
-                "invalid_model",
+                DaemonProblem::ProviderModelNotListed,
                 "the provider did not list the selected model",
+                "model",
             ),
-            Error::DiscoveryFailed => (
+            Error::DiscoveryFailed => Self::coded(
                 StatusCode::BAD_GATEWAY,
-                "provider_discovery_failed",
+                DaemonProblem::ProviderDiscoveryFailed,
                 "the custom provider could not list models",
             ),
-            Error::ModelListTooLarge => (
+            Error::ModelListTooLarge => Self::coded(
                 StatusCode::BAD_GATEWAY,
-                "provider_model_list_too_large",
-                "the custom provider returned a model list larger than 8 MiB",
+                DaemonProblem::ProviderModelListTooLarge {
+                    max_mib: MODEL_LIST_LIMIT_MIB,
+                },
+                "the custom provider returned a model list above the size limit",
             ),
-            Error::AuthenticationFailed => (
+            Error::AuthenticationRequired => Self::field(
                 StatusCode::BAD_GATEWAY,
-                "provider_authentication_failed",
+                DaemonProblem::ProviderApiKeyRequired,
+                "the custom provider requires an API key to list models",
+                "apiKey",
+            ),
+            Error::AuthenticationFailed => Self::field(
+                StatusCode::BAD_GATEWAY,
+                DaemonProblem::ProviderApiKeyRejected,
                 "the custom provider rejected authentication",
+                "apiKey",
             ),
-            Error::DiscoveryTimeout => (
+            Error::DiscoveryTimeout => Self::coded(
                 StatusCode::GATEWAY_TIMEOUT,
-                "provider_discovery_timeout",
+                DaemonProblem::ProviderDiscoveryFailed,
                 "the custom provider timed out while listing models",
             ),
-        };
-        ApiError(status, Problem::new(code, message))
+        }
     }
 }

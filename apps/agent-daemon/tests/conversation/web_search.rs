@@ -88,8 +88,19 @@ async fn web_search_settings_are_authenticated_atomic_and_durable() {
             StatusCode::BAD_REQUEST,
         )
         .await;
-        assert_eq!(error["code"], "invalid_api_key");
+        assert_eq!(error["code"], "web_search_api_key_invalid");
+        assert_eq!(error["field"], "tavilyApiKey");
+        assert!(error.get("output").is_none());
     }
+    let error = put(
+        &daemon,
+        &client,
+        json!({"braveApiKey": "bad key", "tavilyApiKey": "also bad"}),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_eq!(error["code"], "web_search_api_key_invalid");
+    assert_eq!(error["field"], "braveApiKey");
     let error = put(
         &daemon,
         &client,
@@ -97,7 +108,8 @@ async fn web_search_settings_are_authenticated_atomic_and_durable() {
         StatusCode::BAD_REQUEST,
     )
     .await;
-    assert_eq!(error["code"], "invalid_default_provider");
+    assert_eq!(error["code"], "web_search_default_provider_unconfigured");
+    assert_eq!(error["field"], "defaultProvider");
     assert_eq!(get(&daemon, &client).await, status);
 
     let saved_brave = put(

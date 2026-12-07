@@ -4,7 +4,8 @@ import {
   isProtocolVersion, nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, protocolMismatchCode,
   reportProtocolMismatch,
 } from "./daemonProtocol.ts";
-import type { Problem, ProblemBody } from "./generated/problems.ts";
+import type { ProblemBody } from "./generated/problems.ts";
+import { decodeProblem } from "./problems.ts";
 import { deviceRevoked } from "./pairing.ts";
 import { getShell } from "./shell.ts";
 
@@ -249,16 +250,6 @@ export class DaemonError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string, readonly problem?: ProblemBody) {
     super(message);
   }
-}
-
-const problemCodes: Record<Problem["code"], true> = { bot_not_found: true };
-
-function decodeProblem(body: Record<string, unknown> | undefined): ProblemBody | undefined {
-  if (!body) return;
-  const { code, message, field, output } = body;
-  if (typeof code !== "string" || !Object.hasOwn(problemCodes, code) || typeof message !== "string") return;
-  if ((field !== undefined && typeof field !== "string") || (output !== undefined && typeof output !== "string")) return;
-  return { code: code as Problem["code"], message, ...(field === undefined ? {} : { field }), ...(output === undefined ? {} : { output }) };
 }
 
 export class MessageSendUnconfirmed extends Error {

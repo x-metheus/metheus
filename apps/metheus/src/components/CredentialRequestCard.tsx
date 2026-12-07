@@ -11,8 +11,10 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { agentDaemon, DaemonError, type VaultCredential } from "../lib/agentDaemon.ts";
 import { compatibleVaultCredentials, takeCredentialFields, type CredentialRequest, type CredentialResolution } from "../lib/credentialRequests.ts";
+import type { ProblemBody } from "../lib/generated/problems.ts";
 import { getShell } from "../lib/shell.ts";
 import { vaultKindLabels } from "../lib/vaultCredentials.ts";
+import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 const terminalLabel = {
   fulfilled: "Credential supplied",
@@ -42,7 +44,7 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
   const [selection, setSelection] = useState<VaultCredential>();
   const [persistence, setPersistence] = useState(request.persistence);
   const [bindings, setBindings] = useState(request.allowedHosts.join("\n"));
-  const [error, setError] = useState("");
+  const [error, setError] = useState<string | ProblemBody>("");
   const requestedHosts = bindings.split(/[\s,]+/).filter(Boolean);
   const enabled = !disabled && !sending;
   const vault = useQuery({
@@ -74,7 +76,7 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
     try {
       await agentDaemon.resolveCredentialRequest(daemon, request, resolution);
     } catch (failure) {
-      setError(failure instanceof DaemonError ? failure.message : "Could not confirm the decision. Check Conversation activity.");
+      setError(failure instanceof DaemonError ? failure.problem ?? failure.message : "Could not confirm the decision. Check Conversation activity.");
       submitLock.current = false;
       setSending(false);
       if (resolution.decision === "select" && failure instanceof DaemonError && (failure.status === 404 || failure.status === 409)) {
@@ -109,7 +111,9 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
     }}>
       <CardContent>
         <FieldGroup className="gap-4">
-          {error && <Alert variant="destructive" role="alert"><AlertDescription>{error}</AlertDescription></Alert>}
+          {error && (typeof error === "string"
+            ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>
+            : <ProblemDisplay problem={error} />)}
           {(choices.length > 0 || selection) && <Field>
             <FieldLabel htmlFor={`${id}-selection`}>Credential to supply</FieldLabel>
             <Select value={selection?.handle ?? "new"} disabled={!enabled}

@@ -730,13 +730,37 @@ async fn validates_edits_against_the_exact_connection_and_preserves_committed_se
     let edit =
         request(&client, &daemon, Method::PUT, &format!("/{id}")).bearer_auth(SETTINGS_TOKEN);
 
-    for invalid in [
-        json!({"baseUrl": upstream.base_url("second"), "authentication": "apiKey"}),
-        json!({"baseUrl": "file:///tmp/models", "authentication": "none"}),
+    for (mut invalid, code, field) in [
+        (
+            json!({"baseUrl": upstream.base_url("second"), "authentication": "apiKey"}),
+            "provider_api_key_required",
+            "apiKey",
+        ),
+        (
+            json!({"baseUrl": "file:///tmp/models", "authentication": "none"}),
+            "provider_base_url_invalid",
+            "baseUrl",
+        ),
+        (
+            json!({"baseUrl": base, "authentication": "apiKey", "apiKey": "key with spaces"}),
+            "provider_api_key_invalid",
+            "apiKey",
+        ),
+        (
+            json!({"baseUrl": base, "authentication": "none", "apiKey": OPENAI_KEY}),
+            "provider_api_key_must_be_omitted",
+            "apiKey",
+        ),
+        (
+            json!({"baseUrl": base, "authentication": "none", "model": " bad-model"}),
+            "provider_model_invalid",
+            "model",
+        ),
     ] {
-        let mut invalid = invalid;
         invalid["name"] = json!("Uncommitted");
-        invalid["model"] = json!(MODEL);
+        if invalid["model"].is_null() {
+            invalid["model"] = json!(MODEL);
+        }
         invalid["revision"] = revision.clone();
         let rejected = edit
             .try_clone()
@@ -745,7 +769,10 @@ async fn validates_edits_against_the_exact_connection_and_preserves_committed_se
             .send()
             .await
             .unwrap();
-        settings_json(rejected, StatusCode::BAD_REQUEST).await;
+        let problem = settings_json(rejected, StatusCode::BAD_REQUEST).await;
+        assert_eq!(problem["code"], code);
+        assert_eq!(problem["field"], field);
+        assert!(problem.get("output").is_none());
         upstream.assert_no_discovery();
     }
 
@@ -769,11 +796,26 @@ async fn validates_edits_against_the_exact_connection_and_preserves_committed_se
                 .send((status, REJECTED_API_KEY).into_response())
                 .unwrap();
         });
-        assert_eq!(
-            settings_json(response.unwrap(), StatusCode::BAD_GATEWAY).await["code"],
-            "provider_authentication_failed"
-        );
+        let problem = settings_json(response.unwrap(), StatusCode::BAD_GATEWAY).await;
+        assert_eq!(problem["code"], "provider_api_key_rejected");
+        assert_eq!(problem["field"], "apiKey");
+        assert!(problem.get("output").is_none());
     }
+    let anonymous = request(&client, &daemon, Method::POST, "/models")
+        .bearer_auth(SETTINGS_TOKEN)
+        .json(&json!({"baseUrl": base, "authentication": "none"}));
+    let (response, ()) = tokio::join!(anonymous.send(), async {
+        upstream
+            .list("first", None)
+            .await
+            .reply
+            .send(StatusCode::UNAUTHORIZED.into_response())
+            .unwrap();
+    });
+    let problem = settings_json(response.unwrap(), StatusCode::BAD_GATEWAY).await;
+    assert_eq!(problem["code"], "provider_api_key_required");
+    assert_eq!(problem["field"], "apiKey");
+
     let (response, ()) = tokio::join!(discovery.try_clone().unwrap().send(), async {
         let chunks = std::iter::once(Bytes::from_static(br#"{"data":[]}"#)).chain(
             std::iter::repeat_n(Bytes::from_static(&[b' '; 64 * 1024]), 128),
@@ -788,10 +830,9 @@ async fn validates_edits_against_the_exact_connection_and_preserves_committed_se
             )
             .unwrap();
     });
-    assert_eq!(
-        settings_json(response.unwrap(), StatusCode::BAD_GATEWAY).await["code"],
-        "provider_model_list_too_large"
-    );
+    let problem = settings_json(response.unwrap(), StatusCode::BAD_GATEWAY).await;
+    assert_eq!(problem["code"], "provider_model_list_too_large");
+    assert_eq!(problem["params"], json!({"max_mib": 8}));
     let (response, ()) = tokio::join!(discovery.send(), async {
         upstream
             .list("first", Some(OPENAI_KEY))
@@ -821,10 +862,9 @@ async fn validates_edits_against_the_exact_connection_and_preserves_committed_se
             .await
             .reply(&[MODEL]);
     });
-    assert_eq!(
-        settings_json(response.unwrap(), StatusCode::BAD_REQUEST).await["code"],
-        "invalid_model"
-    );
+    let problem = settings_json(response.unwrap(), StatusCode::BAD_REQUEST).await;
+    assert_eq!(problem["code"], "provider_model_not_listed");
+    assert_eq!(problem["field"], "model");
     assert_eq!(status(&client, &daemon, SETTINGS_TOKEN).await, saved);
 
     let held_bot = daemon.create(&client).await;

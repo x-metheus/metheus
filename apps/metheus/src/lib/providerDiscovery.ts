@@ -5,6 +5,7 @@ import {
   type ProviderConfiguration,
   type ProviderConnection,
 } from "./agentDaemon.ts";
+import type { ProblemNotice } from "./problems.ts";
 
 export const defaultDiscoveryDelayMs = 350;
 
@@ -16,13 +17,14 @@ export interface ProviderConnectionDraft {
 
 export type ModelDiscoveryOutcome =
   | { connection: ProviderConnectionDraft; models: string[] }
-  | { connection: ProviderConnectionDraft; error: string };
+  | { connection: ProviderConnectionDraft; error: ProblemNotice };
 
 export interface ResolvedProviderConnection {
   baseUrl: string | undefined;
   authentication: ProviderConnection["authentication"];
   keyStored: boolean;
   ready: boolean;
+  apiKeyInvalid: boolean;
 }
 
 export type ProviderModelFetcher = (
@@ -56,8 +58,9 @@ export function resolveProviderConnection(
   const keyStored = Boolean(configuration?.hasApiKey) && baseUrl === configuration?.baseUrl;
   const authentication: ProviderConnection["authentication"] =
     draft.apiKey || (keyStored && !draft.omitStoredKey) ? "apiKey" : "none";
-  const ready = baseUrl !== undefined && (!draft.apiKey || /^[!-~]+$/.test(draft.apiKey));
-  return { baseUrl, authentication, keyStored, ready };
+  const apiKeyInvalid = draft.apiKey !== "" && !/^[!-~]+$/.test(draft.apiKey);
+  const ready = baseUrl !== undefined && !apiKeyInvalid;
+  return { baseUrl, authentication, keyStored, ready, apiKeyInvalid };
 }
 
 export function useProviderModelDiscovery(
@@ -89,7 +92,7 @@ export function useProviderModelDiscovery(
         if (!controller.signal.aborted) {
           setDiscovery({
             connection,
-            error: error instanceof DaemonError ? error.message : "Could not load the provider's models.",
+            error: (error instanceof DaemonError && error.problem) || { fallback: "discoverModels" },
           });
         }
       }
@@ -102,7 +105,9 @@ export function useProviderModelDiscovery(
 
   const result = discovery?.connection === connection ? discovery : undefined;
   const models = result && "models" in result ? result.models : [];
-  const error = result && "error" in result ? result.error : undefined;
+  const error: ProblemNotice | undefined = resolved.apiKeyInvalid
+    ? { code: "provider_api_key_invalid", field: "apiKey" }
+    : result && "error" in result ? result.error : undefined;
   const loading = ready && !result;
 
   return {

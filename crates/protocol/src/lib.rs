@@ -12,6 +12,27 @@ use specta::Type;
 pub enum Problem {
     /// The requested Bot does not exist.
     BotNotFound,
+    ProviderUnconfigured,
+    ProviderSwitchConfirmationRequired,
+    SettingsStorageFailed,
+    SettingsRequestInvalid,
+    ProviderConfigurationNotFound,
+    ProviderConfigurationChanged,
+    ProviderRevisionInvalid,
+    ProviderNameInvalid,
+    ProviderBaseUrlInvalid,
+    ProviderApiKeyInvalid,
+    ProviderApiKeyRequired,
+    ProviderApiKeyMustBeOmitted,
+    ProviderApiKeyRejected,
+    ProviderModelInvalid,
+    ProviderModelNotListed,
+    ProviderDiscoveryFailed,
+    ProviderModelListTooLarge {
+        max_mib: u32,
+    },
+    WebSearchApiKeyInvalid,
+    WebSearchDefaultProviderUnconfigured,
 }
 
 /// The wire body for a coded problem returned by the Agent Daemon.

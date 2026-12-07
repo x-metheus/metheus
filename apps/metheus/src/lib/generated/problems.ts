@@ -3,7 +3,9 @@
 /**  Stable problem codes returned by the Agent Daemon and their display parameters. */
 export type Problem =
 /**  The requested Bot does not exist. */
-{ code: "bot_not_found" };
+{ code: "bot_not_found" } | { code: "provider_unconfigured" } | { code: "provider_switch_confirmation_required" } | { code: "settings_storage_failed" } | { code: "settings_request_invalid" } | { code: "provider_configuration_not_found" } | { code: "provider_configuration_changed" } | { code: "provider_revision_invalid" } | { code: "provider_name_invalid" } | { code: "provider_base_url_invalid" } | { code: "provider_api_key_invalid" } | { code: "provider_api_key_required" } | { code: "provider_api_key_must_be_omitted" } | { code: "provider_api_key_rejected" } | { code: "provider_model_invalid" } | { code: "provider_model_not_listed" } | { code: "provider_discovery_failed" } | { code: "provider_model_list_too_large"; params: {
+	max_mib: number,
+} } | { code: "web_search_api_key_invalid" } | { code: "web_search_default_provider_unconfigured" };
 
 /**  The wire body for a coded problem returned by the Agent Daemon. */
 export type ProblemBody = {

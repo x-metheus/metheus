@@ -5,9 +5,9 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 
-use crate::store::web_search::{Input, Status, Update};
+use crate::store::web_search::{Input, Provider, Status, Update};
 
-use super::{ApiError, Daemon, Problem, settings_storage_error};
+use super::{ApiError, Daemon, DaemonProblem, settings_request_invalid, settings_storage_error};
 
 pub(super) fn routes() -> Router<Daemon> {
     Router::new().route("/settings/web-search", get(read).put(write))
@@ -27,13 +27,7 @@ async fn write(
     input: Result<Json<Input>, JsonRejection>,
 ) -> Result<Json<Status>, ApiError> {
     let Json(input) = input.map_err(|error| {
-        ApiError(
-            error.status(),
-            Problem::new(
-                "invalid_settings",
-                "expected valid Web Search Settings JSON",
-            ),
-        )
+        settings_request_invalid(error.status(), "expected valid Web Search Settings JSON")
     })?;
     match daemon
         .store
@@ -42,19 +36,20 @@ async fn write(
         .map_err(|error| settings_storage_error(&error))?
     {
         Update::Saved(status) => Ok(Json(status)),
-        Update::InvalidKey => Err(ApiError(
+        Update::InvalidKey(provider) => Err(ApiError::field(
             StatusCode::BAD_REQUEST,
-            Problem::new(
-                "invalid_api_key",
-                "Web Search API keys must be printable ASCII",
-            ),
+            DaemonProblem::WebSearchApiKeyInvalid,
+            "Web Search API keys must be nonempty printable ASCII without whitespace",
+            match provider {
+                Provider::Brave => "braveApiKey",
+                Provider::Tavily => "tavilyApiKey",
+            },
         )),
-        Update::UnconfiguredDefault => Err(ApiError(
+        Update::UnconfiguredDefault => Err(ApiError::field(
             StatusCode::BAD_REQUEST,
-            Problem::new(
-                "invalid_default_provider",
-                "defaultProvider must have a saved Web Search API key",
-            ),
+            DaemonProblem::WebSearchDefaultProviderUnconfigured,
+            "defaultProvider must have a saved Web Search API key",
+            "defaultProvider",
         )),
     }
 }

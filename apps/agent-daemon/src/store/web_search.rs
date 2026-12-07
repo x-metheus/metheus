@@ -90,7 +90,7 @@ struct ProviderStatus {
 
 pub(crate) enum Update {
     Saved(Status),
-    InvalidKey,
+    InvalidKey(Provider),
     UnconfiguredDefault,
 }
 
@@ -212,8 +212,11 @@ impl Store {
 
     /// Applies a partial Web Search update and returns the committed status.
     pub(crate) async fn update_web_search(&self, input: Input) -> Result<Update> {
-        if !input.brave_api_key.valid() || !input.tavily_api_key.valid() {
-            return Ok(Update::InvalidKey);
+        if !input.brave_api_key.valid() {
+            return Ok(Update::InvalidKey(Provider::Brave));
+        }
+        if !input.tavily_api_key.valid() {
+            return Ok(Update::InvalidKey(Provider::Tavily));
         }
         self.run(move |db| {
             let tx = db.connection.transaction()?;

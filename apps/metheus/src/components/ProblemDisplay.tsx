@@ -1,0 +1,36 @@
+import { CircleAlertIcon } from "@/components/icons";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { FieldError } from "@/components/ui/field";
+import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
+import { problemControls, renderProblem, type NextAction, type ProblemNotice } from "../lib/problems.ts";
+
+type Props = {
+  problem: ProblemNotice;
+  actions?: Partial<Record<NextAction, () => void>>;
+  variant?: "banner" | "field" | "inline";
+  id?: string;
+  busy?: boolean;
+};
+
+const settingsLinks = { openProviders: "#/settings/providers", openCredentialVault: "#/settings/credential-vault" };
+
+export function ProblemDisplay({ problem, actions, variant = "banner", id, busy }: Props) {
+  const { locale } = useDisplayLanguage();
+  const { text, action, output } = renderProblem(locale, problem);
+  const labels = problemControls[locale];
+  const run = action && actions?.[action];
+  const href = action === "openProviders" || action === "openCredentialVault" ? settingsLinks[action] : undefined;
+  const content = <div className="flex min-w-0 flex-col items-start gap-2">
+    <span id={id}>{text}</span>
+    {output && <details className="min-w-0 max-w-full">
+      <summary className="cursor-pointer">{labels.details}</summary>
+      <blockquote className="border-s ps-3 whitespace-pre-wrap wrap-anywhere">{output}</blockquote>
+    </details>}
+    {action && (run ? <Button type="button" variant="outline" size="sm" onClick={run} disabled={busy}>{labels[action]}</Button>
+      : href && <Button nativeButton={false} render={<a href={href} />} variant="outline" size="sm">{labels[action]}</Button>)}
+  </div>;
+  if (variant === "field") return <FieldError>{content}</FieldError>;
+  if (variant === "inline") return content;
+  return <Alert variant="destructive"><CircleAlertIcon /><AlertDescription>{content}</AlertDescription></Alert>;
+}
