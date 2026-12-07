@@ -54,12 +54,10 @@ impl CredentialKind {
 
 /// Canonicalizes bindings using one grammar for Vault Credentials and Credential Requests.
 pub(crate) fn normalize_allowed_hosts(hosts: Vec<String>) -> Result<Vec<String>, WriteError> {
-    hosts.iter().map(|host| {
-        normalize_host_binding(host).map_err(|_| WriteError::Invalid(
-            "invalid_vault_host",
-            "Enter an exact host or a single-label wildcard like *.example.com. HTTP bindings require a private or loopback destination.",
-        ))
-    }).collect()
+    hosts
+        .iter()
+        .map(|host| normalize_host_binding(host).map_err(|_| WriteError::HostInvalid))
+        .collect()
 }
 
 /// Safe metadata for a saved Vault Credential.
@@ -143,20 +141,48 @@ fn field_value<'de, D: Deserializer<'de>>(
 /// A rejected Settings write or missing handle.
 #[derive(Debug)]
 pub(crate) enum WriteError {
-    Invalid(&'static str, &'static str),
+    HostInvalid,
+    HostsRequired,
+    KindRequired,
+    KindImmutable,
+    NameRequired,
+    FieldNameInvalid { index: usize },
+    FieldNameDuplicate { index: usize },
+    FieldRequired { name: &'static str },
+    MetadataTooLarge,
     NotFound,
     StaleRevision,
 }
 
+impl WriteError {
+    pub(crate) const fn message(&self) -> &'static str {
+        match self {
+            Self::HostInvalid => {
+                "Enter an exact host or a single-label wildcard like *.example.com. HTTP bindings require a private or loopback destination."
+            }
+            Self::HostsRequired => {
+                "API Token and Login credentials require at least one host binding."
+            }
+            Self::KindRequired => "Select a credential kind.",
+            Self::KindImmutable => "The credential kind is fixed after creation.",
+            Self::NameRequired => "Enter a credential name.",
+            Self::FieldNameInvalid { .. } => {
+                "Field names can contain lowercase letters, numbers, and underscores."
+            }
+            Self::FieldNameDuplicate { .. } => "Each field name must be unique.",
+            Self::FieldRequired { .. } => "Enter the required template field.",
+            Self::MetadataTooLarge => {
+                "Shorten the credential metadata or public field values so the entry fits in a 24 KiB Vault list response."
+            }
+            Self::NotFound => "Vault Credential not found.",
+            Self::StaleRevision => "This credential changed. Reopen it to load the latest version.",
+        }
+    }
+}
+
 impl fmt::Display for WriteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Invalid(_, message) => f.write_str(message),
-            Self::NotFound => f.write_str("Vault Credential not found"),
-            Self::StaleRevision => {
-                f.write_str("This credential changed. Reopen it to load the latest version.")
-            }
-        }
+        f.write_str(self.message())
     }
 }
 
@@ -165,19 +191,13 @@ impl std::error::Error for WriteError {}
 impl Input {
     fn apply(&mut self, metadata: &mut Metadata) -> Result<(), WriteError> {
         if self.kind.is_some_and(|kind| kind != metadata.kind) {
-            return Err(WriteError::Invalid(
-                "invalid_vault_kind",
-                "The credential kind is fixed after creation.",
-            ));
+            return Err(WriteError::KindImmutable);
         }
         if let Some(name) = self.name.take() {
             metadata.name = name.trim().to_owned();
         }
         if metadata.name.is_empty() {
-            return Err(WriteError::Invalid(
-                "invalid_vault_name",
-                "Enter a credential name.",
-            ));
+            return Err(WriteError::NameRequired);
         }
         if let Some(description) = self.description.take() {
             metadata.description = description;
@@ -186,10 +206,7 @@ impl Input {
             metadata.allowed_hosts = normalize_allowed_hosts(hosts)?;
         }
         if metadata.kind.requires_host_binding() && metadata.allowed_hosts.is_empty() {
-            return Err(WriteError::Invalid(
-                "vault_hosts_required",
-                "API Token and Login credentials require at least one host binding.",
-            ));
+            return Err(WriteError::HostsRequired);
         }
         if let Some(approval) = self.require_approval_on_use {
             metadata.require_approval_on_use = approval;
@@ -198,18 +215,12 @@ impl Input {
             metadata.allow_in_query = query;
         }
         let mut names = HashSet::new();
-        for field in &self.fields {
+        for (index, field) in self.fields.iter().enumerate() {
             if !valid_field_name(&field.name) {
-                return Err(WriteError::Invalid(
-                    "invalid_vault_field",
-                    "Field names can contain lowercase letters, numbers, and underscores.",
-                ));
+                return Err(WriteError::FieldNameInvalid { index });
             }
             if !names.insert(&field.name) {
-                return Err(WriteError::Invalid(
-                    "duplicate_vault_field",
-                    "Each field name must be unique.",
-                ));
+                return Err(WriteError::FieldNameDuplicate { index });
             }
         }
         Ok(())
@@ -217,7 +228,10 @@ impl Input {
 }
 
 pub(crate) fn valid_field_name(name: &str) -> bool {
-    !name.is_empty() && name.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
 }
 
 /// Settings-facing operations for the Credential Vault in the daemon database.
@@ -257,20 +271,19 @@ impl VaultStore {
 
     /// Creates a credential with a stable handle and initial revision.
     pub(crate) async fn create(&self, input: Input) -> Result<Credential> {
-        self.0.run(move |db| {
-            let tx = db.connection.transaction()?;
-            let saved = Self::create_in(&tx, input)?;
-            tx.commit()?;
-            Ok(saved)
-        }).await
+        self.0
+            .run(move |db| {
+                let tx = db.connection.transaction()?;
+                let saved = Self::create_in(&tx, input)?;
+                tx.commit()?;
+                Ok(saved)
+            })
+            .await
     }
 
     /// Creates a credential within the caller's transaction. The caller owns commit.
     pub(super) fn create_in(tx: &Transaction<'_>, mut input: Input) -> Result<Credential> {
-        let kind = input.kind.ok_or(WriteError::Invalid(
-            "invalid_vault_kind",
-            "Select a credential kind.",
-        ))?;
+        let kind = input.kind.ok_or(WriteError::KindRequired)?;
         let mut metadata = Metadata {
             kind,
             name: String::new(),
@@ -280,23 +293,24 @@ impl VaultStore {
             allow_in_query: false,
         };
         input.apply(&mut metadata)?;
-        if !kind.required_fields().iter().all(|(name, _)| {
-            input
+        for &(name, _) in kind.required_fields() {
+            if !input
                 .fields
                 .iter()
-                .any(|field| field.name == *name && matches!(field.value, Some(Some(_))))
-        }) {
-            return Err(WriteError::Invalid(
-                "vault_fields_required",
-                "Enter the required template fields.",
-            )
-            .into());
+                .any(|field| field.name == name && matches!(field.value, Some(Some(_))))
+            {
+                return Err(WriteError::FieldRequired { name }.into());
+            }
         }
         let handle = format!("vault:{}", Uuid::new_v4());
         tx.execute(
             "INSERT INTO vault_credentials (handle, revision, metadata, created_at, updated_at)
              VALUES (?1, 1, ?2, ?3, ?3)",
-            params![handle, serde_json::to_string(&metadata)?, Utc::now().to_rfc3339()],
+            params![
+                handle,
+                serde_json::to_string(&metadata)?,
+                Utc::now().to_rfc3339()
+            ],
         )?;
         write_fields(tx, &handle, kind, input.fields)?;
         let saved = read(tx, &handle)?;

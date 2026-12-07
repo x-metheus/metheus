@@ -74,10 +74,27 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   turn_context_retryable: "retry",
   turn_reply_incomplete: "openProviders",
   turn_provider_authentication_failed: "openProviders",
+
+  // credentials and identity (#175)
+  vault_credential_not_found: "reload",
+  vault_revision_conflict: "reload",
+  credential_request_selection_hosts_invalid: "openCredentialVault",
 };
 
 export type ProblemFallback = Exclude<keyof typeof enProblemControls, NextAction | "details">;
-export type ProblemNotice = DisplayProblem | { fallback: ProblemFallback };
+export type ProblemNotice = DisplayProblem | { fallback: ProblemFallback; field?: string };
+
+export function problemField(problem: ProblemNotice | undefined, field: string, inputId: string, helpId?: string) {
+  const error = problem?.field === field ? problem : undefined;
+  const id = `${inputId}-error`;
+  return {
+    error, id,
+    control: {
+      "aria-invalid": error ? true as const : undefined,
+      "aria-describedby": [helpId, error && id].filter(Boolean).join(" ") || undefined,
+    },
+  };
+}
 
 export function renderProblem(locale: Locale, problem: ProblemNotice) {
   if ("fallback" in problem) {

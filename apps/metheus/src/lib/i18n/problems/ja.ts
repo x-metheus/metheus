@@ -72,6 +72,32 @@ export const jaProblems = problemMessages({
   turn_retry_not_found: "この作業は利用できなくなりました。会話を開き直して、最新のアクティビティを確認してください。",
   turn_retry_not_interrupted: "この作業は中断状態ではなくなりました。会話で現在の状態を確認してください。",
   turn_retry_desktop_required: "ペアリング済みのデスクトップで、会話のアクティビティから再試行を確定してください。操作を再承認するには、元の対象デバイスが接続されている必要があります。",
+
+  // credentials and identity (#175)
+  vault_host_invalid: "ホスト名を入力してください。*.example.com のようなワイルドカードも使用できます。HTTP を使用できるのは、プライベートネットワークまたはループバック内のホストだけです。",
+  vault_hosts_required: "この認証情報を保存するには、対象ホストを 1 つ以上指定してください。",
+  vault_credential_not_found: "この保存済み認証情報は利用できなくなりました。",
+  vault_revision_conflict: "この保存済み認証情報は変更されました。再読み込みしてから編集してください。",
+  vault_kind_required: "認証情報の種類を選択してください。",
+  vault_kind_immutable: "別の種類を使用するには、認証情報を新しく保存してください。",
+  vault_name_required: "保存する認証情報の名前を入力してください。",
+  vault_field_name_invalid: "項目名には半角の英小文字、数字、アンダースコアを使用してください。",
+  vault_field_name_duplicate: "異なる項目名を入力してください。この名前はすでに使われています。",
+  vault_field_required: "この項目の値を入力してください。",
+  vault_metadata_too_large: "認証情報の名前、説明、対象ホスト、または Bot に表示される項目の内容を短くしてください。",
+  credential_request_stale: "この認証情報リクエストは終了しました。会話で最新の状態を確認してください。",
+  credential_request_fields_unexpected: "Bot が求めた項目だけを送信してください。",
+  credential_request_name_too_long: "名前は {max_chars} 文字以内で入力してください。",
+  credential_request_selection_changed: "保存済み認証情報が変更されたか、利用できなくなりました。一覧を確認して選び直してください。",
+  credential_request_selection_incompatible: "指定された種類で、必要な項目がすべて入力済みの保存済み認証情報を選択してください。",
+  credential_request_selection_hosts_invalid: "この保存済み認証情報の対象ホストを更新してから、もう一度選択してください。",
+  credential_request_one_time_unavailable: "一度だけ使用する認証情報を渡すには、新しいメッセージを送信してください。",
+  permission_mode_invalid: "Bot の権限モードを選択してください。",
+  permission_rules_invalid: "1 行につき 1 つのルールを入力し、空白行は削除してください。",
+  device_name_required: "デバイス名を入力してください。",
+  device_name_invalid: "制御文字を含まないデバイス名を入力してください。",
+  device_name_too_long: "デバイス名を {max_bytes} バイト以内に短くしてください。",
+  bot_name_required: "Bot の名前を入力してください。",
 });
 
 export const jaProblemControls = {
@@ -88,4 +114,15 @@ export const jaProblemControls = {
   customProvidersUnavailable: "カスタムプロバイダーを使用するには、Agent Daemon を更新してください。",
   pairingProtocolMismatch: "この Agent Daemon は異なるプロトコルバージョンを使用しています。ペアリングする前に Metheus または Agent Daemon を更新してください。",
   retryTurn: "再試行できたか確認できませんでした。もう一度試す前に、会話を確認してください。",
+
+  // credentials and identity (#175)
+  readVaultCredentials: "Agent Daemon から保存済み認証情報を読み込めませんでした。",
+  saveVaultCredential: "保存できたか確認できませんでした。再試行する前に認証情報保管庫を確認してください。",
+  deleteVaultCredential: "保存済み認証情報が削除されたか確認できませんでした。",
+  confirmCredentialDecision: "応答を確認できませんでした。再試行する前に会話を確認してください。",
+  checkCredentialBindings: "対象ホストを確認できませんでした。再接続してから、もう一度お試しください。",
+  openCredentialLink: "認証情報リクエストのリンクを開けませんでした。",
+  readBotPermissions: "Bot の権限を読み込めませんでした。",
+  saveBotPermissions: "Bot の権限を保存できませんでした。",
+  saveBot: "保存できたか確認できませんでした。再試行する前に Bot の一覧を確認してください。",
 } satisfies typeof enProblemControls;

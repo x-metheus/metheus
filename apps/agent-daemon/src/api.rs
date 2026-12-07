@@ -183,9 +183,11 @@ impl BotName {
     fn into_name(self) -> Result<String, ApiError> {
         let name = self.name.trim();
         if name.is_empty() {
-            return Err(ApiError(
+            return Err(ApiError::field(
                 StatusCode::BAD_REQUEST,
-                Problem::new("empty_name", "Bot name must be nonempty"),
+                DaemonProblem::BotNameRequired,
+                "Bot name must be nonempty",
+                "name",
             ));
         }
         if name.len() == self.name.len() {

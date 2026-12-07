@@ -62,7 +62,61 @@ export type Problem =
 /**  The work is no longer interrupted. */
 { code: "turn_retry_not_interrupted" } |
 /**  Retrying requires approval through Conversation activity on a paired desktop. */
-{ code: "turn_retry_desktop_required" };
+{ code: "turn_retry_desktop_required" } |
+/**  The supplied host binding is invalid. */
+{ code: "vault_host_invalid" } |
+/**  This Vault Credential needs at least one host binding. */
+{ code: "vault_hosts_required" } |
+/**  The requested Vault Credential no longer exists. */
+{ code: "vault_credential_not_found" } |
+/**  The saved Vault Credential changed since it was loaded. */
+{ code: "vault_revision_conflict" } |
+/**  A new Vault Credential needs a kind. */
+{ code: "vault_kind_required" } |
+/**  The kind of an existing Vault Credential cannot change. */
+{ code: "vault_kind_immutable" } |
+/**  A Vault Credential needs a name. */
+{ code: "vault_name_required" } |
+/**  A credential field name contains unsupported characters or is empty. */
+{ code: "vault_field_name_invalid" } |
+/**  A credential field name occurs more than once. */
+{ code: "vault_field_name_duplicate" } |
+/**  A required credential field has no value. */
+{ code: "vault_field_required" } |
+/**  The credential's model-visible metadata exceeds the supported size. */
+{ code: "vault_metadata_too_large" } |
+/**  The Credential Request is no longer pending. */
+{ code: "credential_request_stale" } |
+/**  The submission contains fields the Bot did not request. */
+{ code: "credential_request_fields_unexpected" } |
+/**  The Credential Request's saved name is too long. */
+{ code: "credential_request_name_too_long"; params: {
+	/**  Maximum number of characters in the name. */
+	max_chars: number,
+} } |
+/**  The selected Vault Credential is missing or has changed. */
+{ code: "credential_request_selection_changed" } |
+/**  The selected Vault Credential does not satisfy the requested kind or fields. */
+{ code: "credential_request_selection_incompatible" } |
+/**  The selected Vault Credential needs valid host bindings in Settings. */
+{ code: "credential_request_selection_hosts_invalid" } |
+/**  The originating work can no longer accept a one-time credential. */
+{ code: "credential_request_one_time_unavailable" } |
+/**  The selected Bot Permission mode is missing or unrecognized. */
+{ code: "permission_mode_invalid" } |
+/**  A Bot Approval Rule list is missing or contains an invalid rule. */
+{ code: "permission_rules_invalid" } |
+/**  A device needs a name to issue a pairing code. */
+{ code: "device_name_required" } |
+/**  A device name contains control characters. */
+{ code: "device_name_invalid" } |
+/**  The device name exceeds the pairing name limit. */
+{ code: "device_name_too_long"; params: {
+	/**  Maximum size of the encoded device name in bytes. */
+	max_bytes: number,
+} } |
+/**  A Bot name cannot be blank. */
+{ code: "bot_name_required" };
 
 /**  The wire body for a coded problem returned by the Agent Daemon or the desktop shell. */
 export type ProblemBody = {

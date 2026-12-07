@@ -73,6 +73,61 @@ pub enum Problem {
     TurnRetryNotInterrupted,
     /// Retrying requires approval through Conversation activity on a paired desktop.
     TurnRetryDesktopRequired,
+    // credentials and identity (#175)
+    /// The supplied host binding is invalid.
+    VaultHostInvalid,
+    /// This Vault Credential needs at least one host binding.
+    VaultHostsRequired,
+    /// The requested Vault Credential no longer exists.
+    VaultCredentialNotFound,
+    /// The saved Vault Credential changed since it was loaded.
+    VaultRevisionConflict,
+    /// A new Vault Credential needs a kind.
+    VaultKindRequired,
+    /// The kind of an existing Vault Credential cannot change.
+    VaultKindImmutable,
+    /// A Vault Credential needs a name.
+    VaultNameRequired,
+    /// A credential field name contains unsupported characters or is empty.
+    VaultFieldNameInvalid,
+    /// A credential field name occurs more than once.
+    VaultFieldNameDuplicate,
+    /// A required credential field has no value.
+    VaultFieldRequired,
+    /// The credential's model-visible metadata exceeds the supported size.
+    VaultMetadataTooLarge,
+    /// The Credential Request is no longer pending.
+    CredentialRequestStale,
+    /// The submission contains fields the Bot did not request.
+    CredentialRequestFieldsUnexpected,
+    /// The Credential Request's saved name is too long.
+    CredentialRequestNameTooLong {
+        /// Maximum number of characters in the name.
+        max_chars: u32,
+    },
+    /// The selected Vault Credential is missing or has changed.
+    CredentialRequestSelectionChanged,
+    /// The selected Vault Credential does not satisfy the requested kind or fields.
+    CredentialRequestSelectionIncompatible,
+    /// The selected Vault Credential needs valid host bindings in Settings.
+    CredentialRequestSelectionHostsInvalid,
+    /// The originating work can no longer accept a one-time credential.
+    CredentialRequestOneTimeUnavailable,
+    /// The selected Bot Permission mode is missing or unrecognized.
+    PermissionModeInvalid,
+    /// A Bot Approval Rule list is missing or contains an invalid rule.
+    PermissionRulesInvalid,
+    /// A device needs a name to issue a pairing code.
+    DeviceNameRequired,
+    /// A device name contains control characters.
+    DeviceNameInvalid,
+    /// The device name exceeds the pairing name limit.
+    DeviceNameTooLong {
+        /// Maximum size of the encoded device name in bytes.
+        max_bytes: u32,
+    },
+    /// A Bot name cannot be blank.
+    BotNameRequired,
 }
 
 /// Stable problem codes returned by the desktop shell.

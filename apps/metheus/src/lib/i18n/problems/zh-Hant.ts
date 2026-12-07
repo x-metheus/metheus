@@ -72,6 +72,32 @@ export const zhHantProblems = problemMessages({
   turn_retry_not_found: "這項工作已無法使用。請重新開啟對話，查看最新活動。",
   turn_retry_not_interrupted: "這項工作目前已解除中斷狀態。請在對話中查看目前的狀態。",
   turn_retry_desktop_required: "請在已配對桌面的對話活動中確認重試。原目標裝置必須保持連線，才能再次核准操作。",
+
+  // credentials and identity (#175)
+  vault_host_invalid: "請輸入主機名稱或類似 *.example.com 的萬用字元。HTTP 繫結僅適用於私有網路或回送主機。",
+  vault_hosts_required: "請為此已存憑證新增至少一個主機繫結。",
+  vault_credential_not_found: "此已存憑證已無法使用。",
+  vault_revision_conflict: "此已存憑證已變更。請重新載入後再編輯。",
+  vault_kind_required: "請選擇憑證類型。",
+  vault_kind_immutable: "若要使用其他類型，請在憑證庫中新增憑證。",
+  vault_name_required: "請輸入要儲存至憑證庫的憑證名稱。",
+  vault_field_name_invalid: "欄位名稱只能包含小寫英文字母、數字和底線。",
+  vault_field_name_duplicate: "此名稱已在使用中。請輸入其他欄位名稱。",
+  vault_field_required: "請輸入此欄位的值。",
+  vault_metadata_too_large: "請縮短憑證名稱、描述、主機繫結或 Bot 可讀取的欄位。",
+  credential_request_stale: "此憑證請求已結束。請查看對話中的最新狀態。",
+  credential_request_fields_unexpected: "請只提交 Bot 要求的欄位。",
+  credential_request_name_too_long: "請輸入不超過 {max_chars} 個字元的名稱。",
+  credential_request_selection_changed: "已存憑證已變更或已無法使用。請查看清單後重新選擇。",
+  credential_request_selection_incompatible: "請選擇符合指定類型且已填妥所有必要欄位的已存憑證。",
+  credential_request_selection_hosts_invalid: "請先更新此已存憑證的主機繫結，再重新選擇。",
+  credential_request_one_time_unavailable: "請傳送新訊息，再提供一次性憑證。",
+  permission_mode_invalid: "請選擇 Bot 權限模式。",
+  permission_rules_invalid: "請每行輸入一條規則，並移除空白行。",
+  device_name_required: "請輸入裝置名稱。",
+  device_name_invalid: "請輸入不含控制字元的裝置名稱。",
+  device_name_too_long: "請將裝置名稱縮短至 {max_bytes} 位元組以內。",
+  bot_name_required: "請輸入 Bot 名稱。",
 });
 
 export const zhHantProblemControls = {
@@ -88,4 +114,15 @@ export const zhHantProblemControls = {
   customProvidersUnavailable: "請更新 Agent Daemon 以使用自訂供應商。",
   pairingProtocolMismatch: "這個 Agent Daemon 使用不同的通訊協定版本。請先更新 Metheus 或 Agent Daemon，再進行配對。",
   retryTurn: "無法確認是否已重試。請先查看對話，再試一次。",
+
+  // credentials and identity (#175)
+  readVaultCredentials: "無法從 Agent Daemon 載入已存憑證。",
+  saveVaultCredential: "無法確認儲存結果。請先查看憑證庫，再試一次。",
+  deleteVaultCredential: "無法確認這筆已存憑證已刪除。",
+  confirmCredentialDecision: "無法確認你的回覆。請先查看對話，再試一次。",
+  checkCredentialBindings: "無法驗證主機繫結。請重新連線後再試一次。",
+  openCredentialLink: "無法開啟憑證請求中的連結。",
+  readBotPermissions: "無法載入 Bot 權限。",
+  saveBotPermissions: "無法儲存 Bot 權限。",
+  saveBot: "無法確認儲存結果。請先查看 Bot 清單，再試一次。",
 } satisfies typeof enProblemControls;

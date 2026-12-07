@@ -71,6 +71,32 @@ export const enProblems = problemMessages({
   turn_retry_not_found: "This work is no longer available. Reopen the Conversation to see the latest activity.",
   turn_retry_not_interrupted: "This work is no longer interrupted. Check its current status in the Conversation.",
   turn_retry_desktop_required: "Confirm the retry in Conversation activity from a paired desktop. The original Target Device must be connected to approve the operation again.",
+
+  // credentials and identity (#175)
+  vault_host_invalid: "Enter a host name or a wildcard such as *.example.com. HTTP bindings require a private or loopback host.",
+  vault_hosts_required: "Add at least one host binding for this Vault Credential.",
+  vault_credential_not_found: "This Vault Credential is no longer available.",
+  vault_revision_conflict: "This Vault Credential has changed. Reload it before editing it again.",
+  vault_kind_required: "Select a credential kind.",
+  vault_kind_immutable: "To use a different kind, create a new Vault Credential.",
+  vault_name_required: "Enter a name for this Vault Credential.",
+  vault_field_name_invalid: "Use lowercase letters, digits, or underscores in the field name.",
+  vault_field_name_duplicate: "Enter a different field name. This name is already in use.",
+  vault_field_required: "Enter a value for this field.",
+  vault_metadata_too_large: "Shorten the credential name, description, host bindings, or fields visible to the Bot.",
+  credential_request_stale: "This Credential Request is no longer pending. Check the Conversation for updates.",
+  credential_request_fields_unexpected: "Submit only the fields requested by the Bot.",
+  credential_request_name_too_long: "Enter a name of up to {max_chars} characters.",
+  credential_request_selection_changed: "The saved credential changed or is no longer available. Review the list and choose again.",
+  credential_request_selection_incompatible: "Choose a Vault Credential of the requested kind with all requested fields filled.",
+  credential_request_selection_hosts_invalid: "Update this Vault Credential’s host bindings before choosing it again.",
+  credential_request_one_time_unavailable: "Start a new Turn to supply a one-time credential.",
+  permission_mode_invalid: "Choose a Bot Permission mode.",
+  permission_rules_invalid: "Enter one rule per line. Remove any empty rules.",
+  device_name_required: "Enter a device name.",
+  device_name_invalid: "Enter a device name without control characters.",
+  device_name_too_long: "Shorten the device name to {max_bytes} bytes or fewer.",
+  bot_name_required: "Enter a Bot name.",
 });
 
 export const enProblemControls = {
@@ -87,4 +113,15 @@ export const enProblemControls = {
   customProvidersUnavailable: "Update the Agent Daemon to use custom providers.",
   pairingProtocolMismatch: "This Agent Daemon uses a different protocol version. Update Metheus or the Agent Daemon before pairing.",
   retryTurn: "Could not confirm the retry. Check the Conversation before trying again.",
+
+  // credentials and identity (#175)
+  readVaultCredentials: "Could not load Vault Credentials from the Agent Daemon.",
+  saveVaultCredential: "Could not confirm the save. Check the Credential Vault before trying again.",
+  deleteVaultCredential: "Could not confirm deletion of the Vault Credential.",
+  confirmCredentialDecision: "Could not confirm your response. Check the Conversation before trying again.",
+  checkCredentialBindings: "Could not verify host bindings. Reconnect and try again.",
+  openCredentialLink: "Could not open the Credential Request link.",
+  readBotPermissions: "Could not load Bot Permissions.",
+  saveBotPermissions: "Could not save Bot Permissions.",
+  saveBot: "Could not confirm the save. Check the Bot list before trying again.",
 };

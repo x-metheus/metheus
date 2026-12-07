@@ -10,9 +10,9 @@ use tokio::time::{self, Instant};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::credential_requests::{Fulfillment, Persistence, Request};
+use crate::credential_requests::{CaptureError, Fulfillment, Persistence, Request};
 use crate::store::vault::{
-    References, ResolvedCredential, ResolvedField, VaultStore, WriteError, normalize_allowed_hosts,
+    References, ResolvedCredential, ResolvedField, VaultStore, normalize_allowed_hosts,
 };
 
 const TTL: Duration = Duration::from_secs(10 * 60);
@@ -76,10 +76,7 @@ impl CredentialScope {
         let entries = scope
             .as_mut()
             .filter(|_| Instant::now() < capture.entry.deadline)
-            .ok_or(WriteError::Invalid(
-                "ephemeral_scope_unavailable",
-                "This work can no longer accept a one-time credential.",
-            ))?;
+            .ok_or(CaptureError::ScopeUnavailable)?;
         commit()?;
         let deadline = capture.entry.deadline;
         let handle = capture.handle;
@@ -153,7 +150,7 @@ impl OneTimeCapture {
         allowed_hosts: Vec<String>,
         values: BTreeMap<String, SecretValue>,
         submitted: Instant,
-    ) -> Result<(Self, Fulfillment), WriteError> {
+    ) -> anyhow::Result<(Self, Fulfillment)> {
         let allowed_hosts = normalize_allowed_hosts(allowed_hosts)?;
         request.validate_capture_fields(&values)?;
         let mut visible = BTreeMap::new();

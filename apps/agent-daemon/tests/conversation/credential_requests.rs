@@ -378,20 +378,19 @@ async fn credential_requests_save_once_and_reuse_only_the_reviewed_entry() {
     bad_binding["persistence"] = json!("ephemeral");
     bad_binding["allowedHosts"] = json!(["*.com"]);
     let rejected = chat.resolve(id, &token, bad_binding).await;
-    assert_eq!(
-        settings_json(rejected, StatusCode::BAD_REQUEST).await["code"],
-        "invalid_vault_host"
-    );
+    let problem = settings_json(rejected, StatusCode::BAD_REQUEST).await;
+    assert_eq!(problem["code"], "vault_host_invalid");
+    assert_eq!(problem["field"], "allowedHosts");
     let mut missing = body.clone();
     missing["fields"]
         .as_object_mut()
         .unwrap()
         .remove("password");
     let rejected = chat.resolve(id, &token, missing).await;
-    assert_eq!(
-        settings_json(rejected, StatusCode::BAD_REQUEST).await["code"],
-        "credential_request_fields_required"
-    );
+    let problem = settings_json(rejected, StatusCode::BAD_REQUEST).await;
+    assert_eq!(problem["code"], "vault_field_required");
+    assert_eq!(problem["field"], "fields.password");
+    assert!(problem.get("output").is_none());
     assert_eq!(chat.vault().await, json!([]));
     let (left, right) = tokio::join!(
         chat.resolve(id, &token, body),
@@ -449,9 +448,10 @@ async fn credential_requests_save_once_and_reuse_only_the_reviewed_entry() {
     );
     let mut widened = selection.clone();
     widened["allowedHosts"] = json!(["unrelated.example"]);
+    let rejected = chat.resolve(&select["id"], &token, widened).await;
     assert_eq!(
-        chat.resolve(&select["id"], &token, widened).await.status(),
-        StatusCode::UNPROCESSABLE_ENTITY
+        settings_json(rejected, StatusCode::UNPROCESSABLE_ENTITY).await,
+        json!({"code": "invalid_credential_resolution", "message": "Expected a valid credential request decision."})
     );
     assert_eq!(
         chat.resolve(&select["id"], &token, selection)
@@ -483,10 +483,9 @@ async fn credential_requests_save_once_and_reuse_only_the_reviewed_entry() {
             }),
         )
         .await;
-    assert_eq!(
-        settings_json(rejected, StatusCode::BAD_REQUEST).await["code"],
-        "incompatible_vault_credential"
-    );
+    let problem = settings_json(rejected, StatusCode::BAD_REQUEST).await;
+    assert_eq!(problem["code"], "credential_request_selection_incompatible");
+    assert_eq!(problem["field"], "handle");
     assert_eq!(
         chat.resolve(&needs_totp["id"], &token, json!({"decision":"decline"}))
             .await

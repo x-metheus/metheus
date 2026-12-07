@@ -11,12 +11,10 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::{
-    Store, events, notifications,
-    vault::{VaultStore, WriteError},
-};
+use super::{Store, events, notifications, vault::VaultStore};
 use crate::credential_requests::{
-    Admission, Answer, EVENT, Event, FulfillmentMetadata, Persistence, Request, Resolution, Status,
+    Admission, Answer, CaptureError, EVENT, Event, FulfillmentMetadata, Persistence, Request,
+    Resolution, Status,
 };
 use crate::ephemeral_credentials::{CredentialScope, OneTimeCapture};
 
@@ -242,10 +240,7 @@ impl Store {
                     fields,
                     ..
                 } => {
-                    let scope = live.scope.as_ref().ok_or(WriteError::Invalid(
-                        "ephemeral_scope_unavailable",
-                        "Start a new Turn to request a one-time credential.",
-                    ))?;
+                    let scope = live.scope.as_ref().ok_or(CaptureError::ScopeUnavailable)?;
                     let (capture, fulfilled) =
                         OneTimeCapture::prepare(&request, allowed_hosts, fields, submitted)?;
                     ephemeral = Some((scope, capture));

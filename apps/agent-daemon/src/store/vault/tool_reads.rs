@@ -135,10 +135,7 @@ impl Credential {
             .oversized_bot_entry_size()?
             .is_some_and(|size| size > previous_size.unwrap_or_default())
         {
-            return Err(WriteError::Invalid(
-                "vault_metadata_too_large",
-                "Shorten the credential metadata or public field values so the entry fits in a 24 KiB Vault list response.",
-            ).into());
+            return Err(WriteError::MetadataTooLarge.into());
         }
         Ok(())
     }
