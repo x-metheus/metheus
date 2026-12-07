@@ -209,8 +209,10 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use rig_basics::subagents::SpawnSubagent;
+
     use super::*;
-    use crate::store::{ReplyOrigin, settle_reply};
+    use crate::store::{ReplyOrigin, SubagentFailure, settle_reply, tools};
 
     #[tokio::test]
     async fn only_detached_delegated_replies_notify_as_background_results() {
@@ -297,13 +299,13 @@ mod tests {
                     ReplyOrigin::ScheduledTask,
                     None,
                 )?;
-                settle_reply(
-                    &tx,
-                    bot,
-                    &"Run needs attention".into(),
-                    ReplyOrigin::BackgroundFailure,
+                let failure = SubagentFailure::new(
+                    SpawnSubagent::task("Watch releases", "Check for a new release."),
+                    "The model did not answer.".to_owned(),
+                    false,
                     None,
-                )?;
+                );
+                tools::settle_action_failure(&tx, bot, failure)?;
                 tx.commit()?;
                 Ok(())
             })

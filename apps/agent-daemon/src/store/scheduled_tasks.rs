@@ -1158,7 +1158,7 @@ fn publish(
             reply
         }
         Report::Failed(failure) => {
-            tools::settle_action_failure(tx, bot, None, *failure)?;
+            tools::settle_action_failure(tx, bot, *failure)?;
             return Ok(None);
         }
         Report::InvalidFindings(scope) => {
@@ -1169,7 +1169,7 @@ fn publish(
                 Some(scope),
             )
             .with_problem(Problem::ScheduledActionInvalidFindings);
-            tools::settle_action_failure(tx, bot, None, failure)?;
+            tools::settle_action_failure(tx, bot, failure)?;
             return Ok(None);
         }
     };

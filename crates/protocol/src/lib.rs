@@ -459,6 +459,12 @@ pub enum Problem {
     WebhookBodyTimeout,
     /// The sender did not supply a valid JSON body for this webhook.
     WebhookBodyInvalid,
+
+    // Scheduled Action failures (#167 follow-up)
+    /// The Scheduled Action could not start or complete and can be retried from activity.
+    ScheduledActionFailed,
+    /// The model provider needs configuration or valid authentication before retrying.
+    ScheduledActionProviderSetupRequired,
 }
 
 /// Stable problem codes returned by the desktop shell.

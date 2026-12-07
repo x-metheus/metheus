@@ -768,8 +768,6 @@ enum ReplyOrigin {
     DelegatedReport(Uuid),
     ScheduledTask,
     SubagentRetry,
-    BackgroundFailure,
-    CredentialFailure(Uuid),
 }
 
 fn settle_reply(
@@ -836,12 +834,6 @@ fn settle_reply(
         | ReplyOrigin::SubagentRetry
         | ReplyOrigin::DelegatedReport(_) => {
             notifications::append_background_result(tx, bot, reply.parts.background_summary())?;
-        }
-        ReplyOrigin::BackgroundFailure => {
-            notifications::append(tx, bot, notifications::Kind::ActionableFailure)?;
-        }
-        ReplyOrigin::CredentialFailure(tool) => {
-            notifications::append_credential_failure(tx, bot, tool)?;
         }
     }
     Ok(Some((event, id)))

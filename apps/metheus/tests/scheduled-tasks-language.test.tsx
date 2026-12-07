@@ -7,6 +7,7 @@ import { ToolActivity } from "../src/components/AgentConversation.tsx";
 import { ScheduledTasks, scheduledTasksKey } from "../src/components/ScheduledTasks.tsx";
 import type { ScheduledTask, ScheduleRecurrence, ToolProgress } from "../src/lib/agentDaemon.ts";
 import { DisplayLanguageProvider, useDisplayLanguage } from "../src/lib/i18n/displayLanguage.tsx";
+import { decodeProblem } from "../src/lib/problems.ts";
 import type { Shell } from "../src/lib/shell.ts";
 
 const baseUrl = "https://daemon.example";
@@ -155,6 +156,40 @@ test("Conversation activity localizes failed Actions and interrupted Runs", asyn
     <ToolActivity tool={failed} disabled={false} retry={async () => {}} />
     <ToolActivity tool={interrupted} disabled={false} retry={async () => {}} />
   </>);
+});
+
+test.each([
+  { code: "scheduled_action_failed", opensProviders: false },
+  { code: "scheduled_action_provider_setup_required", opensProviders: true },
+])("$code shows the Scheduled Action's remedy", async ({ code, opensProviders }) => {
+  const problem = decodeProblem({ code, message: "Private operator diagnostic" });
+  expect(problem).toBeDefined();
+  const failed: ToolProgress = {
+    id: "failed-action", kind: "scheduled_task", name: "Review reports", status: "failed", subagent: true,
+    problem: problem!, retry: { desktop: false, outcomeUnknown: false },
+  };
+  await withPanel(undefined, async browser => {
+    const activity = browser.document.getElementById("tool-failed-action")!;
+    expect(activity.textContent).toContain("Retry in Conversation activity");
+    expect(activity.textContent).not.toContain("Private operator diagnostic");
+    expect(Boolean(activity.querySelector('a[href="#/settings/providers"]'))).toBe(opensProviders);
+    expect(activity.querySelector("button")?.textContent).toBe("Retry");
+  }, <ToolActivity tool={failed} disabled={false} retry={async () => {}} />);
+});
+
+test("the Scheduled Action Retry dialog describes the task in the current Display Language", async () => {
+  const failed: ToolProgress = {
+    id: "failed-action", kind: "scheduled_task", name: "Review reports", status: "failed", subagent: true,
+    retry: { desktop: false, outcomeUnknown: false },
+  };
+  await withPanel(undefined, async browser => {
+    await act(async () => browser.document.querySelector<BrowserButton>("#tool-failed-action button")!.click());
+    const dialog = browser.document.querySelector('[role="alertdialog"]')!;
+    expect(dialog.textContent).toContain("This retries the Scheduled Task’s Action using the instructions in effect when it failed.");
+
+    await act(async () => browser.document.querySelector("button")!.click());
+    expect(dialog.textContent).toContain("失敗した時点の指示で、スケジュールタスクの処理をやり直します。");
+  }, <ToolActivity tool={failed} disabled={false} retry={async () => {}} />);
 });
 
 const occurrence = "2025-01-15T02:30:00.000Z";

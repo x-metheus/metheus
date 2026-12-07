@@ -40,15 +40,21 @@ async fn delegate(provider: &mut Provider, prompt: &str) -> (ProviderCall, Provi
             json!({"description": "Read first swatch", "prompt": prompt}),
         )])
         .await;
-    let first = provider.next().await;
-    let second = provider.next().await;
-    let (root, child) = if first.last_message()["role"] == "tool" {
-        (first, second)
-    } else {
-        (second, first)
-    };
-    assert!(child.last_message().to_string().contains(prompt));
-    (root, child)
+    provider.delegated_calls(prompt).await
+}
+
+impl Provider {
+    pub(super) async fn delegated_calls(&mut self, prompt: &str) -> (ProviderCall, ProviderCall) {
+        let first = self.next().await;
+        let second = self.next().await;
+        let (root, child) = if first.last_message()["role"] == "tool" {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        assert!(child.last_message().to_string().contains(prompt));
+        (root, child)
+    }
 }
 
 #[tokio::test]

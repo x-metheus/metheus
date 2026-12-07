@@ -347,7 +347,10 @@ async fn no_model_settles_the_failed_precheck_report_as_a_failed_action() {
     let action = offer(&mut events).await;
     assert_eq!(action["kind"], "scheduled_task");
     assert_eq!(action["status"], "failed");
-    assert_eq!(action["problem"]["code"], "provider_unconfigured");
+    assert_eq!(
+        action["problem"]["code"],
+        "scheduled_action_provider_setup_required"
+    );
     let notice = alerts.expect("device_notification").await;
     assert_eq!(notice["kind"], "actionable_failure");
     assert_eq!(notice["bot"], check.bot);

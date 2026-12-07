@@ -181,6 +181,7 @@ export const en = {
   "conversation.activity.openCredentialVault": "Open Credential Vault Settings",
   "conversation.activity.retryPrompt": "Retry {label}?",
   "conversation.activity.retryCredentialHint": "This starts a fresh attempt with the original Run permissions and looks up the current Vault Credential.",
+  "conversation.activity.retryScheduledActionHint": "This retries the Scheduled Task’s Action using the instructions in effect when it failed.",
   "conversation.activity.retrySubagentHint": "This starts a fresh Subagent using the instructions in effect when the previous attempt failed.",
   "conversation.activity.retryToolHint": "This requests another attempt with the original inputs.",
   "conversation.activity.retryUnknownOutcome": "The previous attempt may have already changed something outside the Conversation. Retrying may repeat those changes.",

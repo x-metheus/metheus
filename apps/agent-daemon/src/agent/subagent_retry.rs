@@ -41,6 +41,12 @@ struct RetryAttempt(ToolProgress);
 pub(super) struct CommittedReport(pub(super) i64);
 
 #[derive(Component)]
+struct TransientFailureReport;
+
+#[derive(Component, Default)]
+struct TransientFailureEntries(Vec<MessageId>);
+
+#[derive(Component)]
 pub(super) struct Work {
     spawn: SpawnSubagent,
     execution: Option<ExecutionScope>,
@@ -62,7 +68,9 @@ pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<Conversatio
         .add_observer(on_credential_failure)
         .add_observer(on_spawn_settled)
         .add_observer(on_report)
-        .add_observer(record_delivery);
+        .add_observer(record_delivery)
+        .add_observer(track_failure_delivery)
+        .add_observer(retire_failure_reports);
 }
 
 pub(super) fn spawn(world: &mut World, root: Entity, input: SubagentInput, event: ToolProgress) {
@@ -107,7 +115,7 @@ pub(super) enum FailureOrigin {
 struct ModelFailure {
     turn_index: u64,
     reason: String,
-    code: Problem,
+    action_problem: Problem,
 }
 
 impl Work {
@@ -151,7 +159,9 @@ impl Work {
         let failure = self.failed(reason);
         Some(match origin {
             FailureOrigin::ScheduledAction => failure.with_problem(
-                model_failure.map_or(Problem::TurnReplyIncomplete, |failure| failure.code.clone()),
+                model_failure.map_or(Problem::ScheduledActionFailed, |failure| {
+                    failure.action_problem.clone()
+                }),
             ),
             FailureOrigin::Subagent => failure,
         })
@@ -405,11 +415,11 @@ fn on_model_failure(
     };
     if let (Ok(turn), Ok(mut work)) = (turns.get(turn), work.get_mut(agent)) {
         work.model_failure = outcome.0.as_ref().err().map(|error| {
-            let (reason, code) = model_failure(error);
+            let (reason, action_problem) = model_failure(error);
             ModelFailure {
                 turn_index: turn.index,
                 reason,
-                code,
+                action_problem,
             }
         });
     }
@@ -423,32 +433,42 @@ fn model_failure(error: &ErrorReport) -> (String, Problem) {
         );
     }
     if let Some(status) = error.http_status {
-        let failure =
-            TurnFailure::from_provider_status(Some(status)).unwrap_or(TurnFailure::IncompleteReply);
+        let problem = match TurnFailure::from_provider_status(Some(status)) {
+            Some(TurnFailure::ProviderAuthentication) => {
+                Problem::ScheduledActionProviderSetupRequired
+            }
+            _ => Problem::ScheduledActionFailed,
+        };
         return (
             format!("The model provider returned HTTP {status}."),
-            failure.code(),
+            problem,
         );
     }
     // Provider diagnostics may contain raw response bodies or credentials.
-    let incomplete = Problem::TurnReplyIncomplete;
-    let (reason, code) = match error.kind {
-        ErrorKind::Http => (
-            "The model provider could not be reached",
-            Problem::ToolNetworkFailed,
-        ),
-        ErrorKind::Timeout => ("The model request timed out", Problem::ToolTimedOut),
-        ErrorKind::Response | ErrorKind::Json => (
-            "The model provider returned an invalid response",
-            incomplete,
-        ),
+    let reason = match error.kind {
+        ErrorKind::Http => "The model provider could not be reached.",
+        ErrorKind::Timeout => "The model request timed out.",
+        ErrorKind::Response | ErrorKind::Json => "The model provider returned an invalid response.",
         ErrorKind::Provider | ErrorKind::ProviderResponse => {
-            ("The model provider rejected the request", incomplete)
+            "The model provider rejected the request."
         }
-        ErrorKind::HandlerUnavailable => ("The model connection was unavailable", incomplete),
-        _ => ("Rig could not complete the model request", incomplete),
+        ErrorKind::HandlerUnavailable => "The model connection was unavailable.",
+        _ => "Rig could not complete the model request.",
     };
-    (format!("{reason}."), code)
+    (reason.to_owned(), Problem::ScheduledActionFailed)
+}
+
+pub(super) fn action_spawn_failure(
+    spawn: &SpawnSubagent,
+    scope: Option<ExecutionScope>,
+) -> SubagentFailure {
+    SubagentFailure::new(
+        spawn.clone(),
+        "The Agent Daemon could not start the Scheduled Action.".to_owned(),
+        false,
+        scope,
+    )
+    .with_problem(Problem::ScheduledActionFailed)
 }
 
 fn on_spawn_settled(
@@ -472,8 +492,16 @@ fn on_spawn_settled(
     let Ok(&BotAgent(bot)) = roots.get(root) else {
         return;
     };
-    let reason = "Rig could not start the Subagent.".to_owned();
-    let failure = SubagentFailure::new(spawn.clone(), reason, false, scope.copied());
+    let failure = if attempt.0.is_scheduled_action() {
+        action_spawn_failure(spawn, scope.copied())
+    } else {
+        SubagentFailure::new(
+            spawn.clone(),
+            "Rig could not start the Subagent.".to_owned(),
+            false,
+            scope.copied(),
+        )
+    };
     if writer
         .finish(
             bot,
@@ -578,10 +606,12 @@ fn on_report(
     let Some(bot) = owning_bot(recipient, &owners) else {
         return;
     };
+    let failed_retry = !ordinary && failure.is_some();
     let report = match failure {
         Some(failure) => {
-            if !scheduled_retry {
-                *incoming.text_mut() = failure.reply_text();
+            if ordinary {
+                *incoming.text_mut() = failure.report_text();
+                commands.entity(added.entity).insert(TransientFailureReport);
             }
             SubagentReport::Failed(Box::new(failure))
         }
@@ -597,7 +627,7 @@ fn on_report(
                 .entity(added.entity)
                 .insert(CommittedReport(published.message));
         }
-        Ok(None) if scheduled_retry || findings_retry => {
+        Ok(None) if failed_retry || scheduled_retry || findings_retry => {
             discard_report(&mut commands, recipient, added.entity, sender)
         }
         Ok(None) => {}
@@ -640,5 +670,36 @@ fn record_delivery(
         && let Ok(mut history) = histories.get_mut(agent.0)
     {
         history.committed(entry.0, report.0);
+    }
+}
+
+fn track_failure_delivery(
+    delivered: On<Add<DeliveredAs>>,
+    reports: Query<(&DeliveredAs, &DeliveredIn, &ForAgent), With<TransientFailureReport>>,
+    histories: Query<(), With<LiveSources>>,
+    mut commands: Commands,
+) {
+    if let Ok((&DeliveredAs(entry), &DeliveredIn(turn), &ForAgent(agent))) =
+        reports.get(delivered.entity)
+        && histories.contains(agent)
+    {
+        commands
+            .entity(turn)
+            .entry::<TransientFailureEntries>()
+            .or_default()
+            .and_modify(move |mut reports| reports.0.push(entry));
+    }
+}
+
+fn retire_failure_reports(
+    settled: On<Add<Settled>>,
+    turns: Query<(&ForAgent, &TransientFailureEntries), With<Turn>>,
+    mut histories: Query<&mut LiveSources>,
+) {
+    if let Ok((&ForAgent(agent), reports)) = turns.get(settled.entity)
+        && let Ok(mut history) = histories.get_mut(agent)
+    {
+        // The live report is input for this Turn. Later Turns use the Bot's own reply.
+        history.retire(reports.0.iter().copied());
     }
 }
