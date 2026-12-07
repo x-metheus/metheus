@@ -70,8 +70,8 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
   const picker = useRef<HTMLInputElement>(null);
   const composerId = useId();
   const composerProblem = typeof session.error === "object" ? session.error : undefined;
-  const messageProblem = problemField(composerProblem, "text", `${composerId}-message`);
-  const attachmentProblem = problemField(composerProblem, "attachments", `${composerId}-attachments`);
+  const messageProblem = problemField(composerProblem, "text", composerId);
+  const attachmentProblem = problemField(composerProblem, "attachments", composerId);
   const lastScrollTop = useRef(0);
   const { timeline, provisional, connection, composerDisabled, attachments, loadingEarlier, loadEarlier } = session;
   const working = [...session.work.values()].some(work => work.status === "running");
@@ -221,8 +221,7 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
         session.attach(Array.from(event.currentTarget.files ?? []));
         event.currentTarget.value = "";
       }} />
-      {session.error && <ProblemDisplay problem={session.error}
-        id={messageProblem.error ? messageProblem.id : attachmentProblem.error ? attachmentProblem.id : undefined} />}
+      {session.error && <ProblemDisplay problem={session.error} id={messageProblem.id} />}
       <InputGroup className="overflow-hidden">
         {attachments.length > 0 && <InputGroupAddon align="block-start" className="min-w-0">
           <AttachmentGroup role="group" className="w-full" aria-label={translate(locale, "conversation.draftAttachments")}>
