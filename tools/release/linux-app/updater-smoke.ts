@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import type { commands } from "../../../apps/metheus/src/lib/generated/bindings.ts";
+
+type UpdaterCommand = "bootstrap" | "checkUpdate" | "installUpdate";
 
 // Exercise the shipped shell in real WebKit, including the native signature verifier.
 const run = process.env.METHEUS_SMOKE_DIR;
@@ -39,7 +40,7 @@ async function wd(method: string, route: string, body?: unknown): Promise<unknow
   assert.ok(response.ok, JSON.stringify(result));
   return result.value;
 }
-async function invoke(method: keyof Pick<typeof commands, "bootstrap" | "checkUpdate" | "installUpdate">): Promise<unknown> {
+async function invoke(method: UpdaterCommand): Promise<unknown> {
   return wd("POST", `/session/${session}/execute/async`, {
     script: `
       const done = arguments[arguments.length - 1];
