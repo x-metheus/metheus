@@ -21,6 +21,7 @@ use crate::connection_ipc::{
 };
 use crate::{shell_error::ShellError, Connection};
 
+pub(super) mod attachments;
 pub(super) mod sse;
 
 pub(super) struct Proxy {
@@ -66,7 +67,7 @@ impl Proxy {
 
     /// Stop in-flight requests when the legacy pairing flow commits a change and restarts.
     pub(super) fn retire(&self) {
-        // Serialize retirement with the final scope check and Channel send.
+        // Serialize retirement with Channel delivery and download writes.
         let _requests = self.requests.lock();
         self.retired.cancel();
     }
@@ -144,18 +145,35 @@ impl Proxy {
         cancellation_id: Option<CancellationId>,
         operation: impl Future<Output = Result<T, ShellError>>,
     ) -> Result<T, ShellError> {
+        let cancellation = self.start_cancellation(scope, cancellation_id)?;
+        let token = cancellation
+            .as_ref()
+            .map_or(&self.retired, |request| &request.token);
+        self.run_until_cancelled(scope, token, operation).await
+    }
+
+    fn start_cancellation(
+        &self,
+        scope: &ConnectionScope,
+        cancellation_id: Option<CancellationId>,
+    ) -> Result<Option<ActiveCancellation<'_>>, ShellError> {
         self.require_current(Some(scope))?;
-        let cancellation = cancellation_id
+        cancellation_id
             .map(|cancellation_id| {
                 self.start(CancellationHandle {
                     scope: scope.clone(),
                     cancellation_id,
                 })
             })
-            .transpose()?;
-        let token = cancellation
-            .as_ref()
-            .map_or(&self.retired, |request| &request.token);
+            .transpose()
+    }
+
+    async fn run_until_cancelled<T>(
+        &self,
+        scope: &ConnectionScope,
+        token: &CancellationToken,
+        operation: impl Future<Output = Result<T, ShellError>>,
+    ) -> Result<T, ShellError> {
         let result = tokio::select! {
             biased;
             () = token.cancelled() => Err(request_cancelled()),

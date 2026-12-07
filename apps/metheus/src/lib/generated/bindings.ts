@@ -11,6 +11,10 @@ export const commands = {
 	bootstrap: (options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("bootstrap", undefined, options)),
 	/**  Send a permitted JSON request to the currently paired Agent Daemon. */
 	daemonJsonRequest: (scope: ConnectionScope, request: JsonRequest, cancellationId: CancellationId | null, options?: InvokeOptions) => typedError<JsonResponse, ShellError>(__TAURI_INVOKE("daemon_json_request", { scope, request, cancellationId }, options)),
+	/**  Load a bounded attachment preview from the currently paired Agent Daemon. */
+	previewDaemonAttachment: (scope: ConnectionScope, path: string, cancellationId: CancellationId | null, options?: InvokeOptions) => typedError<AttachmentResponse<AttachmentPreview>, ShellError>(__TAURI_INVOKE("preview_daemon_attachment", { scope, path, cancellationId }, options)),
+	/**  Download a complete attachment in Rust and save it to Downloads. */
+	downloadDaemonAttachment: (scope: ConnectionScope, request: AttachmentDownload, cancellationId: CancellationId | null, options?: InvokeOptions) => typedError<AttachmentResponse<string>, ShellError>(__TAURI_INVOKE("download_daemon_attachment", { scope, request, cancellationId }, options)),
 	/**  Stream Conversation or Conversation Sync events for a registered request. */
 	streamDaemonEvents: (handle: CancellationHandle, request: StreamRequest, frames: Channel<StreamFrame>, options?: InvokeOptions) => typedError<JsonResponse, ShellError>(__TAURI_INVOKE("stream_daemon_events", { handle, request, frames }, options)),
 	/**  Release the next frame only after the WebView has processed this delivery. */
@@ -29,6 +33,27 @@ export const events = {
 };
 
 /* Types */
+/**  The allowed attachment route and the requested Downloads filename. */
+export type AttachmentDownload = {
+	path: string,
+	filename: string,
+};
+
+export type AttachmentOutcome<T> = { kind: "success"; value: T } | { kind: "problem"; problem: ProblemBody } | { kind: "protocol_mismatch"; protocolVersion: number };
+
+/**  The original attachment MIME type and bounded binary data. */
+export type AttachmentPreview = {
+	contentType: string,
+	bytes: number[],
+};
+
+/**  An attachment result from the requested connection generation. */
+export type AttachmentResponse<T> = {
+	connectionGeneration: ConnectionGeneration,
+	status: number,
+	outcome: AttachmentOutcome<T>,
+};
+
 /**  Connection metadata shared with the main WebView. */
 export type BootstrapState = {
 	paired: boolean,
@@ -548,7 +573,11 @@ export type ProtocolMismatchCode = "protocol_version_mismatch";
 export type ShellError = ProblemBody | { code: ProtocolMismatchCode; protocolVersion: number; baseUrl: string };
 
 /**  Stable problem codes returned by the desktop shell. */
-export type ShellProblem = { code: "shell_command_failed" } | { code: "shell_keychain_unavailable" } | { code: "shell_saved_connection_invalid" } | { code: "shell_pairing_save_failed" } | { code: "shell_daemon_address_invalid" } | { code: "shell_pairing_link_required" } | { code: "shell_local_pairing_required" } | { code: "shell_pairing_code_invalid" } | { code: "shell_pairing_code_unavailable" } | { code: "shell_local_daemon_changed" } | { code: "shell_local_daemon_unverified" } | { code: "shell_local_daemon_config_invalid" } | { code: "shell_local_daemon_port_required" } | { code: "shell_local_daemon_missing" } | { code: "shell_local_daemon_start_failed" } | { code: "shell_local_autostart_failed" } | { code: "shell_daemon_unreachable" } | { code: "shell_daemon_response_invalid" } | { code: "shell_daemon_certificate_untrusted" } | { code: "shell_connection_changed" } | { code: "shell_daemon_request_denied" } | { code: "shell_daemon_request_cancelled" } | { code: "shell_browser_url_invalid" } | { code: "shell_browser_link_authenticated" } | { code: "shell_browser_open_failed" } | { code: "shell_attachment_source_invalid" } | { code: "shell_attachment_download_failed" } | { code: "shell_filename_invalid" } | { code: "shell_download_save_failed" } | { code: "shell_image_source_invalid" } | { code: "shell_image_download_failed" } | { code: "shell_image_format_unsupported" } | { code: "shell_image_too_large"; params: {
+export type ShellProblem = { code: "shell_command_failed" } | { code: "shell_keychain_unavailable" } | { code: "shell_saved_connection_invalid" } | { code: "shell_pairing_save_failed" } | { code: "shell_daemon_address_invalid" } | { code: "shell_pairing_link_required" } | { code: "shell_local_pairing_required" } | { code: "shell_pairing_code_invalid" } | { code: "shell_pairing_code_unavailable" } | { code: "shell_local_daemon_changed" } | { code: "shell_local_daemon_unverified" } | { code: "shell_local_daemon_config_invalid" } | { code: "shell_local_daemon_port_required" } | { code: "shell_local_daemon_missing" } | { code: "shell_local_daemon_start_failed" } | { code: "shell_local_autostart_failed" } | { code: "shell_daemon_unreachable" } | { code: "shell_daemon_response_invalid" } | { code: "shell_daemon_certificate_untrusted" } | { code: "shell_connection_changed" } | { code: "shell_daemon_request_denied" } | { code: "shell_daemon_request_cancelled" } | { code: "shell_browser_url_invalid" } | { code: "shell_browser_link_authenticated" } | { code: "shell_browser_open_failed" } | { code: "shell_attachment_source_invalid" } | { code: "shell_attachment_download_failed" } |
+/**  An Agent Daemon attachment exceeded the native transfer limit. */
+{ code: "shell_attachment_too_large"; params: {
+	max_kib: number,
+} } | { code: "shell_filename_invalid" } | { code: "shell_download_save_failed" } | { code: "shell_image_source_invalid" } | { code: "shell_image_download_failed" } | { code: "shell_image_format_unsupported" } | { code: "shell_image_too_large"; params: {
 	max_mib: number,
 } } | { code: "shell_update_check_failed" } | { code: "shell_update_unavailable" } | { code: "shell_update_install_failed" } | { code: "shell_mcp_callback_failed" } | { code: "shell_mcp_callback_limit" } | { code: "shell_notification_failed" } | { code: "shell_application_menu_failed" };
 

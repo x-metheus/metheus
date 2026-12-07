@@ -144,6 +144,8 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
         .commands(tauri_specta::collect_commands![
             bootstrap::<tauri::Wry>,
             daemon_proxy::daemon_json_request::<tauri::Wry>,
+            daemon_proxy::attachments::preview_daemon_attachment::<tauri::Wry>,
+            daemon_proxy::attachments::download_daemon_attachment::<tauri::Wry>,
             daemon_proxy::sse::stream_daemon_events::<tauri::Wry>,
             daemon_proxy::sse::acknowledge_daemon_stream::<tauri::Wry>,
             daemon_proxy::probe_daemon_protocol::<tauri::Wry>,

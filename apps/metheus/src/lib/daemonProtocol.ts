@@ -1,7 +1,6 @@
-import { connectionChanged, daemonBootstrap, withDaemonCancellation } from "./daemonIpc.ts";
+import { connectionChanged, daemonBootstrap, DaemonError, withDaemonCancellation } from "./daemonIpc.ts";
 import { commands, type ConnectionScope } from "./generated/bindings.ts";
 import { problemFromError } from "./problems.ts";
-import { DaemonError } from "./serviceFetch.ts";
 import { getShell } from "./shell.ts";
 
 export const protocolMismatchCode = "protocol_version_mismatch";

@@ -1,8 +1,16 @@
 import { commands, type CancellationHandle, type CancellationId, type ConnectionScope, type ShellError } from "./generated/bindings.ts";
-import { problemFromError, shellNotice } from "./problems.ts";
-import { DaemonError } from "./serviceFetch.ts";
+import type { DisplayProblem } from "./i18n/problems/types.ts";
+import { problemFromError, ProblemError, shellNotice } from "./problems.ts";
 
-type NativeResult<T> = { status: "ok"; data: T } | { status: "error"; error: ShellError };
+export class DaemonError extends ProblemError {
+  constructor(readonly status: number | undefined, problem: DisplayProblem & { message?: string }, options?: ErrorOptions) {
+    super(problem, problem.message, options);
+  }
+
+  get code() { return this.problem.code; }
+}
+
+export type NativeResult<T> = { status: "ok"; data: T } | { status: "error"; error: ShellError };
 
 export async function resultOf<T>(call: Promise<NativeResult<T>>): Promise<T> {
   const result = await call.catch((cause: unknown) => {

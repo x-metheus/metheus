@@ -424,19 +424,6 @@ async fn certificate_untrusted(
 }
 
 #[tauri::command]
-fn save_attachment(
-    app: tauri::AppHandle,
-    filename: String,
-    bytes: Vec<u8>,
-) -> Result<String, ShellError> {
-    let directory = app.path().download_dir().map_err(|error| {
-        ShellError::new(ShellDownloadSaveFailed, "Could not locate Downloads").detail(error)
-    })?;
-    attachments::write_attachment(&directory, &filename, &bytes)
-        .map(|path| path.display().to_string())
-}
-
-#[tauri::command]
 async fn save_remote_image(
     app: tauri::AppHandle,
     url: String,
@@ -621,7 +608,7 @@ fn main() {
         connection.local_instance_id.map(|id| (id, connection.base_url.clone()))
     });
     let mut policy = context.config().app.security.csp.clone().expect("CSP configured").to_string();
-    // The paired origin is still used by the legacy attachment transport.
+    // The legacy shell's startup CSP will be retired with its injection.
     if let Some(origin) = &origin {
         policy = policy.replace("connect-src 'self' ipc: http://ipc.localhost", &format!("connect-src 'self' ipc: http://ipc.localhost {origin}"));
         policy = policy.replace("img-src 'self' data: blob:", &format!("img-src 'self' data: blob: {origin}"));
@@ -655,6 +642,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             connection_ipc::bootstrap,
             daemon_proxy::daemon_json_request,
+            daemon_proxy::attachments::preview_daemon_attachment,
+            daemon_proxy::attachments::download_daemon_attachment,
             daemon_proxy::sse::stream_daemon_events,
             daemon_proxy::sse::acknowledge_daemon_stream,
             daemon_proxy::probe_daemon_protocol,
@@ -667,7 +656,6 @@ fn main() {
             certificate_untrusted,
             restart_app,
             take_pairing_request,
-            save_attachment,
             save_remote_image,
             check_update,
             install_update,

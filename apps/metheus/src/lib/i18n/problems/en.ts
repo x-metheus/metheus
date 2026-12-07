@@ -48,6 +48,7 @@ export const enProblems = problemMessages({
   shell_browser_open_failed: "Could not open the link in the system browser.",
   shell_attachment_source_invalid: "You can only save attachments from the paired Agent Daemon.",
   shell_attachment_download_failed: "Could not download the attachment. Check the Agent Daemon connection and try again.",
+  shell_attachment_too_large: "This attachment exceeds the {max_kib} KiB limit.",
   shell_filename_invalid: "The file name is invalid. Use a name without a path or control characters.",
   shell_download_save_failed: "Could not save the file. Check that Metheus can write to Downloads and try again.",
   shell_image_source_invalid: "Use an image link that leads to a public HTTPS address.",

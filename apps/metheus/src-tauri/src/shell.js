@@ -3,7 +3,6 @@ function installNativeShell(initial) {
   const problem = (code, message, field) => ({ code, message, ...(field ? { field } : {}) });
   const hasProblemShape = value => typeof value?.code === "string" && typeof value.message === "string";
   const isRequestOrStorageProblem = value => hasProblemShape(value) && /^(request|storage)_/.test(value.code);
-  const attachmentProblems = new Set(["attachment_not_found", "attachment_unavailable", "device_pairing_required"]);
   async function invoke(command, args) {
     try {
       return await window.__TAURI_INTERNALS__.invoke(command, args);
@@ -95,35 +94,7 @@ function installNativeShell(initial) {
     applicationMenu: initial.macos ? {
       setLabels: labels => invoke("set_application_menu_labels", { labels }),
     } : undefined,
-    attachments: { async save(value, filename) {
-      const invalid = () => problem("shell_attachment_source_invalid", "Attachments must come from the paired Agent Daemon", "url");
-      const downloadFailed = () => problem("shell_attachment_download_failed", "Could not download the attachment");
-      let url;
-      try { url = new URL(value, connection?.baseUrl ?? initial.localDaemon.baseUrl); } catch { throw invalid(); }
-      const allowedPath = /^\/bots\/[0-9a-f-]{36}\/attachments\/[0-9a-f-]{36}$/;
-      if (!connection?.token || url.origin !== connection.baseUrl || !allowedPath.test(url.pathname) || url.search || url.hash || url.username || url.password) {
-        throw invalid();
-      }
-      let response;
-      try {
-        response = await window.fetch(url.href, {
-          headers: { authorization: `Bearer ${connection.token}`, [protocol.header]: String(protocol.version) },
-          redirect: "error",
-          cache: "no-store",
-        });
-      } catch { throw downloadFailed(); }
-      if (!response.ok) {
-        const problem = await response.json().catch(() => null);
-        if (response.status === 409 && problem?.code === "protocol_version_mismatch" && Number.isInteger(problem.protocolVersion)) {
-          throw { code: problem.code, protocolVersion: problem.protocolVersion, baseUrl: url.origin };
-        }
-        if (isRequestOrStorageProblem(problem) || (hasProblemShape(problem) && attachmentProblems.has(problem.code))) throw problem;
-        throw downloadFailed();
-      }
-      let bytes;
-      try { bytes = Array.from(new Uint8Array(await response.arrayBuffer())); } catch { throw downloadFailed(); }
-      return invoke("save_attachment", { filename, bytes });
-    }, saveRemoteImage: (url, name) => invoke("save_remote_image", { url, name }) },
+    attachments: { saveRemoteImage: (url, name) => invoke("save_remote_image", { url, name }) },
     updates: {
       async check() {
         const version = await invoke("check_update");

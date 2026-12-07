@@ -13,7 +13,7 @@ pub fn write_attachment(
     if filename.is_empty()
         || filename == "."
         || filename == ".."
-        || filename.contains(['/', '\\'])
+        || filename.contains(['<', '>', ':', '"', '/', '\\', '|', '?', '*'])
         || filename.chars().any(char::is_control)
     {
         return Err(
@@ -28,6 +28,7 @@ pub fn write_attachment(
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&target) {
             Ok(mut file) => {
                 if let Err(error) = file.write_all(bytes) {
+                    drop(file);
                     let _ = std::fs::remove_file(&target);
                     return Err(ShellError::new(
                         ShellDownloadSaveFailed,

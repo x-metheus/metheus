@@ -14,7 +14,6 @@ export function install(initial: Record<string, unknown> = {}, fetcher: (input: 
         calls.push({ command, args });
         if (Object.hasOwn(failures, command)) throw failures[command];
         if (command === "take_pairing_request") return null;
-        if (command === "save_attachment") return "/home/test/Downloads/1-report.txt";
         if (command === "save_remote_image") return "/home/test/Downloads/chart.png";
         if (command === "open_browser") return;
         if (command === "certificate_untrusted") return true;

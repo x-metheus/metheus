@@ -493,6 +493,8 @@ pub enum ShellProblem {
     ShellBrowserOpenFailed,
     ShellAttachmentSourceInvalid,
     ShellAttachmentDownloadFailed,
+    /// An Agent Daemon attachment exceeded the native transfer limit.
+    ShellAttachmentTooLarge { max_kib: u32 },
     ShellFilenameInvalid,
     ShellDownloadSaveFailed,
     ShellImageSourceInvalid,
