@@ -16,7 +16,8 @@ const official: McpApp = {
   account: null, authentication: "oauth", hasCredential: false, status: "unavailable", tools: [],
   official: {
     serviceId: "asana", documentationUrl: "https://developers.asana.com/docs/integrating-with-asanas-mcp-server",
-    category: "Project management", setupReason: "Authorization for this service is unavailable in Metheus.",
+    category: "Project management",
+    setupProblem: { code: "mcp_oauth_unconfigured", message: "OAuth is unconfigured." },
   },
   connections: [{ id: "account/fixture", account: "Design", status: "unavailable", tools: [] }],
 };

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
+use metheus_protocol::{Problem, ProblemBody};
 use ring::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -44,7 +45,7 @@ pub(super) struct CatalogInfo {
     category: String,
     documentation_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    setup_reason: Option<&'static str>,
+    setup_problem: Option<ProblemBody>,
     #[serde(skip_serializing_if = "Option::is_none")]
     authorization_mode: Option<AuthorizationMode>,
 }
@@ -98,7 +99,12 @@ impl CatalogEntry {
             service_id: self.service.id.clone(),
             category: self.service.category.clone(),
             documentation_url: self.documentation_url.clone(),
-            setup_reason: authorization_mode.is_none().then_some("Set up this provider's OAuth registration on the Agent Daemon to validate a connection."),
+            setup_problem: authorization_mode.is_none().then(|| {
+                ProblemBody::new(
+                    Problem::McpOauthUnconfigured,
+                    "Set up OAuth for this app on the Agent Daemon before connecting.".into(),
+                )
+            }),
             authorization_mode,
         }
     }

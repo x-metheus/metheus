@@ -312,7 +312,80 @@ export type Problem =
 /**  The Precheck timed out while reading its input. */
 { code: "precheck_timed_out" } |
 /**  The Agent Daemon restarted before the Precheck finished. */
-{ code: "precheck_interrupted_by_restart" };
+{ code: "precheck_interrupted_by_restart" } |
+/**  The MCP settings request could not be decoded. */
+{ code: "mcp_request_invalid" } |
+/**  The requested MCP App Store entry does not exist. */
+{ code: "mcp_app_not_found" } |
+/**  The requested account connection does not exist. */
+{ code: "mcp_connection_not_found" } |
+/**  The authorization attempt is missing or no longer available to the device. */
+{ code: "mcp_authorization_attempt_not_found" } |
+/**  The Custom MCP name is empty, too long, or contains control characters. */
+{ code: "mcp_name_invalid"; params: {
+	/**  Maximum size in UTF-8 bytes. */
+	max_bytes: number,
+} } |
+/**  The Custom MCP description is too long. */
+{ code: "mcp_description_too_long"; params: {
+	/**  Maximum size in UTF-8 bytes. */
+	max_bytes: number,
+} } |
+/**  The account name is too long or contains control characters. */
+{ code: "mcp_account_invalid"; params: {
+	/**  Maximum size in UTF-8 bytes. */
+	max_bytes: number,
+} } |
+/**  The Custom MCP endpoint is malformed or too long. */
+{ code: "mcp_endpoint_invalid"; params: {
+	/**  Maximum size of the normalized URL in bytes. */
+	max_bytes: number,
+} } |
+/**  The request used OAuth on a Custom MCP. */
+{ code: "mcp_custom_oauth_unsupported" } |
+/**  The bearer token is malformed. */
+{ code: "mcp_bearer_token_invalid"; params: {
+	/**  Maximum size of the token in bytes. */
+	max_bytes: number,
+} } |
+/**  The request supplied a bearer token while using no authentication. */
+{ code: "mcp_bearer_token_must_be_omitted" } |
+/**  The tool permission selection could not be decoded. */
+{ code: "mcp_permission_invalid" } |
+/**  The request tried to edit settings managed by an official app. */
+{ code: "mcp_official_settings_managed" } |
+/**  Authorization requires a paired desktop. */
+{ code: "mcp_paired_device_required" } |
+/**  The Agent Daemon host has no OAuth configuration for the official app. */
+{ code: "mcp_oauth_unconfigured" } |
+/**  The OAuth configuration on the Agent Daemon host is invalid. */
+{ code: "mcp_oauth_configuration_invalid" } |
+/**  This account connection is tied to an obsolete MCP endpoint. */
+{ code: "mcp_connection_endpoint_changed" } |
+/**  The desktop's OAuth callback address cannot be used. */
+{ code: "mcp_callback_address_invalid" } |
+/**  The OAuth response is invalid or expired. */
+{ code: "mcp_callback_invalid" } |
+/**  An authorization for the same target is already in progress. */
+{ code: "mcp_authorization_in_progress" } |
+/**  The Agent Daemon is starting another authorization or is at capacity. */
+{ code: "mcp_authorization_busy" } |
+/**  The MCP service could not start authorization. */
+{ code: "mcp_authorization_start_failed" } |
+/**  The MCP service denied access. */
+{ code: "mcp_authorization_denied" } |
+/**  The MCP service could not complete authorization. */
+{ code: "mcp_authorization_failed" } |
+/**  The authorization expired before it completed. */
+{ code: "mcp_authorization_expired" } |
+/**  The authorization target changed during the attempt. */
+{ code: "mcp_authorization_target_changed" } |
+/**  The MCP service did not supply a verifiable account identity. */
+{ code: "mcp_authorization_identity_missing" } |
+/**  Authorization returned a different account or workspace. */
+{ code: "mcp_authorization_identity_changed" } |
+/**  The authorized MCP did not respond with its tools. */
+{ code: "mcp_authorized_endpoint_unavailable" };
 
 /**  The wire body for a coded problem returned by the Agent Daemon or the desktop shell. */
 export type ProblemBody = {

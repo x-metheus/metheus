@@ -210,7 +210,6 @@ export const en = {
 
   "mcpStore.addCustomMcp": "Add Custom MCP",
   "mcpStore.loadingApps": "Loading apps…",
-  "mcpStore.tryAgain": "Try again",
   "mcpStore.searchApps": "Search apps",
   "mcpStore.category": "Category",
   "mcpStore.allCategories": "All categories",
@@ -263,7 +262,6 @@ export const en = {
   "mcpStore.noAuthentication": "None",
   "mcpStore.bearerTokenSaved": "Bearer token saved",
   "mcpStore.bearerTokenMissing": "Bearer token missing",
-  "mcpStore.editConnectionTokenHelp": "Edit this connection to supply a bearer token for this endpoint and account.",
   "mcpStore.permissions": "Permissions",
   "mcpStore.permission.automatic_review": "Automatic review",
   "mcpStore.permission.always_allow": "Always allow",

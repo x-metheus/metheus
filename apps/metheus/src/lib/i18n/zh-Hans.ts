@@ -212,7 +212,6 @@ export const zhHans = {
 
   "mcpStore.addCustomMcp": "添加自定义 MCP",
   "mcpStore.loadingApps": "正在加载应用…",
-  "mcpStore.tryAgain": "重试",
   "mcpStore.searchApps": "搜索应用",
   "mcpStore.category": "类别",
   "mcpStore.allCategories": "所有类别",
@@ -265,7 +264,6 @@ export const zhHans = {
   "mcpStore.noAuthentication": "无",
   "mcpStore.bearerTokenSaved": "已保存 Bearer 令牌",
   "mcpStore.bearerTokenMissing": "缺少 Bearer 令牌",
-  "mcpStore.editConnectionTokenHelp": "编辑此连接，为该端点和账户提供 Bearer 令牌。",
   "mcpStore.permissions": "权限",
   "mcpStore.permission.automatic_review": "自动审查",
   "mcpStore.permission.always_allow": "始终允许",

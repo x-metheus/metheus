@@ -2,12 +2,13 @@
 
 use std::collections::HashMap;
 
+use metheus_protocol::{Problem, ProblemBody};
 use serde::Serialize;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use crate::mcp::Binding;
+use crate::mcp::{Binding, SettingsError};
 
 use super::{Callback, CallbackSource, Flow, Target};
 
@@ -28,13 +29,21 @@ pub(crate) struct AuthorizationStart {
     pub(super) authorization_url: String,
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub(crate) enum AuthorizationStatus {
     Pending,
     Connected,
-    Denied { message: &'static str },
-    Failed { message: &'static str },
+    Denied { problem: ProblemBody },
+    Failed { problem: ProblemBody },
+}
+
+impl AuthorizationStatus {
+    pub(super) fn failed(problem: Problem, message: &'static str) -> Self {
+        Self::Failed {
+            problem: ProblemBody::new(problem, message.into()),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -81,7 +90,10 @@ pub(in crate::mcp) struct AuthorizationAttempts {
 }
 
 impl AuthorizationAttempts {
-    pub(super) async fn can_start(&self, target: &AuthorizationTarget) -> bool {
+    pub(super) async fn check_start(
+        &self,
+        target: &AuthorizationTarget,
+    ) -> Result<(), SettingsError> {
         let mut attempts = self.attempts.lock().await;
         let now = Instant::now();
         attempts.retain(|_, attempt| attempt.expires > now);
@@ -90,12 +102,17 @@ impl AuthorizationAttempts {
                 .values()
                 .filter(|attempt| !matches!(attempt.completion, Completion::Finished(_)))
         };
-        active().count() < MAX_ATTEMPTS
-            && !active().any(|attempt| {
-                attempt.target.flow_target.app == target.flow_target.app
-                    && attempt.target.existing == target.existing
-                    && attempt.target.device == target.device
-            })
+        if active().any(|attempt| {
+            attempt.target.flow_target.app == target.flow_target.app
+                && attempt.target.existing == target.existing
+                && attempt.target.device == target.device
+        }) {
+            return Err(SettingsError::AuthorizationInProgress);
+        }
+        if active().count() >= MAX_ATTEMPTS {
+            return Err(SettingsError::AuthorizationBusy);
+        }
+        Ok(())
     }
 
     pub(super) async fn insert(&self, target: AuthorizationTarget, flow: Flow) -> Uuid {
@@ -132,12 +149,13 @@ impl AuthorizationAttempts {
         if !matches!(attempt.completion, Completion::Finished(_))
             && attempt.expires <= Instant::now()
         {
-            attempt.completion = Completion::Finished(AuthorizationStatus::Failed {
-                message: "Authorization expired. Start again from Connect Apps.",
-            });
+            attempt.completion = Completion::Finished(AuthorizationStatus::failed(
+                Problem::McpAuthorizationExpired,
+                "Authorization expired. Start again from the MCP App Store.",
+            ));
         }
         Some(match &attempt.completion {
-            Completion::Finished(status) => *status,
+            Completion::Finished(status) => status.clone(),
             _ => AuthorizationStatus::Pending,
         })
     }

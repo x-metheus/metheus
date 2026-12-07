@@ -6,6 +6,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, ensure};
 use bevy_ecs::resource::Resource;
 use metheus_daemon_instance::{McpOAuthConfig, McpReadTool};
+use metheus_protocol::Problem;
 use rig_core::wire::Secret;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -199,21 +200,57 @@ struct ToolInfo {
 
 #[derive(Debug)]
 pub(crate) enum SettingsError {
-    Invalid(&'static str),
-    Storage,
-    Missing,
+    Invalid {
+        problem: Problem,
+        field: &'static str,
+        message: &'static str,
+    },
+    AppNotFound,
+    ConnectionNotFound,
+    AttemptNotFound,
+    OfficialSettingsManaged,
+    PairedDeviceRequired,
+    OauthUnconfigured,
+    OauthConfigurationInvalid(&'static str),
+    ConnectionEndpointChanged,
+    CallbackInvalid,
+    AuthorizationInProgress,
+    AuthorizationBusy,
+    AuthorizationStartFailed,
+    Storage(anyhow::Error),
+}
+
+impl SettingsError {
+    pub(super) const fn invalid(
+        problem: Problem,
+        field: &'static str,
+        message: &'static str,
+    ) -> Self {
+        Self::Invalid {
+            problem,
+            field,
+            message,
+        }
+    }
 }
 
 impl From<anyhow::Error> for SettingsError {
-    fn from(_: anyhow::Error) -> Self {
-        Self::Storage
+    fn from(error: anyhow::Error) -> Self {
+        Self::Storage(error)
     }
 }
 
 impl SaveInput {
     pub(super) fn validate(self) -> Result<(Configuration, Option<Secret>), SettingsError> {
+        const MAX_NAME_BYTES: u32 = 120;
+        const MAX_DESCRIPTION_BYTES: u32 = 2048;
+        const MAX_ENDPOINT_BYTES: u32 = 4096;
+        const MAX_TOKEN_BYTES: u32 = 8192;
+
         if self.authentication == Authentication::OAuth {
-            return Err(SettingsError::Invalid(
+            return Err(SettingsError::invalid(
+                Problem::McpCustomOauthUnsupported,
+                "authentication",
                 "Use the official app's authorization flow.",
             ));
         }
@@ -224,37 +261,69 @@ impl SaveInput {
             .as_deref()
             .map(str::trim)
             .filter(|account| !account.is_empty());
-        if name.is_empty() || name.len() > 120 || name.chars().any(char::is_control) {
-            return Err(SettingsError::Invalid(
+        if name.is_empty()
+            || name.len() > MAX_NAME_BYTES as usize
+            || name.chars().any(char::is_control)
+        {
+            return Err(SettingsError::invalid(
+                Problem::McpNameInvalid {
+                    max_bytes: MAX_NAME_BYTES,
+                },
+                "name",
                 "Enter an app name of up to 120 bytes.",
             ));
         }
-        if description.len() > 2048 {
-            return Err(SettingsError::Invalid(
+        if description.len() > MAX_DESCRIPTION_BYTES as usize {
+            return Err(SettingsError::invalid(
+                Problem::McpDescriptionTooLong {
+                    max_bytes: MAX_DESCRIPTION_BYTES,
+                },
+                "description",
                 "Enter a description of up to 2048 bytes.",
             ));
         }
-        if account
-            .is_some_and(|account| account.len() > 120 || account.chars().any(char::is_control))
-        {
-            return Err(SettingsError::Invalid(
+        if account.is_some_and(|account| {
+            account.len() > MAX_NAME_BYTES as usize || account.chars().any(char::is_control)
+        }) {
+            return Err(SettingsError::invalid(
+                Problem::McpAccountInvalid {
+                    max_bytes: MAX_NAME_BYTES,
+                },
+                "account",
                 "Enter an account name of up to 120 bytes.",
             ));
         }
         let endpoint = endpoint(&self.endpoint)
             .map(String::from)
-            .filter(|url| url.len() <= 4096)
-            .ok_or(SettingsError::Invalid(
+            .filter(|url| url.len() <= MAX_ENDPOINT_BYTES as usize)
+            .ok_or(SettingsError::invalid(
+                Problem::McpEndpointInvalid {
+                    max_bytes: MAX_ENDPOINT_BYTES,
+                },
+                "endpoint",
                 "Enter an HTTP or HTTPS endpoint without URL credentials or a fragment.",
             ))?;
-        if self.credential.as_ref().is_some_and(|key| {
+        if let Some(key) = &self.credential {
+            if self.authentication != Authentication::Bearer {
+                return Err(SettingsError::invalid(
+                    Problem::McpBearerTokenMustBeOmitted,
+                    "credential",
+                    "Omit the bearer token when using no authentication.",
+                ));
+            }
             let key = key.expose();
-            self.authentication != Authentication::Bearer
-                || key.is_empty()
-                || key.len() > 8192
+            if key.is_empty()
+                || key.len() > MAX_TOKEN_BYTES as usize
                 || !key.bytes().all(|byte| byte.is_ascii_graphic())
-        }) {
-            return Err(SettingsError::Invalid("Enter a valid bearer token."));
+            {
+                return Err(SettingsError::invalid(
+                    Problem::McpBearerTokenInvalid {
+                        max_bytes: MAX_TOKEN_BYTES,
+                    },
+                    "credential",
+                    "Enter a valid bearer token.",
+                ));
+            }
         }
         Ok((
             Configuration {
@@ -359,9 +428,7 @@ impl Registry {
         input: SaveInput,
     ) -> Result<AppDetail, SettingsError> {
         if id.is_some_and(|id| self.0.official.app(id).is_some()) {
-            return Err(SettingsError::Invalid(
-                "Official apps manage their own endpoint and credentials.",
-            ));
+            return Err(SettingsError::OfficialSettingsManaged);
         }
         let (configuration, credential) = input.validate()?;
         self.save_configuration(id, configuration, credential).await
@@ -378,7 +445,7 @@ impl Registry {
             .store
             .save_mcp(id, configuration, credential)
             .await?
-            .ok_or(SettingsError::Missing)?;
+            .ok_or(SettingsError::AppNotFound)?;
         if let Some(old) = old {
             self.0
                 .sessions
@@ -392,7 +459,7 @@ impl Registry {
         id: Uuid,
         permission: Permission,
     ) -> Result<AppDetail, SettingsError> {
-        let service = self.0.official.app(id).ok_or(SettingsError::Missing)?;
+        let service = self.0.official.app(id).ok_or(SettingsError::AppNotFound)?;
         self.0
             .store
             .save_mcp_app_permissions(service.default_entry(), permission)
@@ -406,7 +473,7 @@ impl Registry {
             .store
             .delete_mcp(id, None)
             .await?
-            .ok_or(SettingsError::Missing)?;
+            .ok_or(SettingsError::AppNotFound)?;
         self.0
             .sessions
             .discard(old.connection, old.connection_revision);
@@ -423,8 +490,11 @@ impl Registry {
             .mcp_entry(id)
             .await?
             .filter(|entry| entry.configuration.authentication != Authentication::OAuth)
-            .ok_or(SettingsError::Missing)?;
-        let (entry, _, _) = self.discover(&entry).await?.ok_or(SettingsError::Missing)?;
+            .ok_or(SettingsError::AppNotFound)?;
+        let (entry, _, _) = self
+            .discover(&entry)
+            .await?
+            .ok_or(SettingsError::AppNotFound)?;
         Ok(self.summary(entry))
     }
 
@@ -447,13 +517,13 @@ impl Registry {
         app: Uuid,
         connection: Uuid,
     ) -> Result<(), SettingsError> {
-        let service = self.0.official.app(app).ok_or(SettingsError::Missing)?;
+        let service = self.0.official.app(app).ok_or(SettingsError::AppNotFound)?;
         let old = self
             .0
             .store
             .delete_mcp(connection, Some(service.default_entry()))
             .await?
-            .ok_or(SettingsError::Missing)?;
+            .ok_or(SettingsError::ConnectionNotFound)?;
         self.0
             .sessions
             .discard(old.connection, old.connection_revision);

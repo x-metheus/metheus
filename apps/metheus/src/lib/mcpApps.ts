@@ -1,7 +1,7 @@
 import { agentDaemon, type McpApp, type McpAppUpdate } from "./agentDaemon.ts";
 import { catalogs, translate } from "./i18n/catalogs.ts";
 import type { Locale } from "./i18n/locale.ts";
-import type { ShellProblemBody } from "./problems.ts";
+import type { DisplayProblem } from "./i18n/problems/types.ts";
 import { getShell } from "./shell.ts";
 
 type Connection = Pick<McpAppUpdate, "endpoint" | "authentication"> & { account: string };
@@ -20,13 +20,11 @@ export function mcpAppUpdate({ name, description, endpoint, account, authenticat
   };
 }
 
-export async function authorizeMcpApp(daemon: string, app: McpApp, connection: string | undefined, signal: AbortSignal): Promise<void> {
+export async function authorizeMcpApp(daemon: string, app: McpApp, connection: string | undefined, signal: AbortSignal): Promise<DisplayProblem | undefined> {
   const shell = getShell();
   const usesRelay = app.official?.authorizationMode === "loopback" && new URL(daemon).protocol === "https:";
   const relay = usesRelay ? shell.mcpOAuth : undefined;
-  if (usesRelay && !relay) {
-    throw { code: "shell_mcp_callback_failed", message: "The desktop authorization callback is unavailable" } satisfies ShellProblemBody;
-  }
+  if (usesRelay && !relay) return { code: "mcp_desktop_callback_unavailable" };
   let listener: Awaited<ReturnType<NonNullable<typeof relay>["prepare"]>> | undefined;
   let attempt: string | undefined;
   let complete = false;
@@ -49,7 +47,7 @@ export async function authorizeMcpApp(daemon: string, app: McpApp, connection: s
         complete = true;
         return;
       }
-      if (result.status !== "pending") throw new Error(result.message ?? "Authorization did not complete.");
+      if (result.status !== "pending") return result.problem;
       await new Promise(resolve => setTimeout(resolve, 1000));
       signal.throwIfAborted();
     }
