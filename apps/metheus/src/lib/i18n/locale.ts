@@ -20,10 +20,13 @@ export function resolveSystemLanguage(preferredLanguages: readonly string[]): { 
     } catch {
       continue;
     }
+    const { script } = locale.maximize();
+    if (script === "Hant") return { locale: "zh-Hant", isFallback: false };
+    if (script === "Hans") return { locale: "zh-Hans", isFallback: false };
     switch (locale.language) {
       case "zh":
       case "yue":
-        return { locale: locale.maximize().script === "Hant" ? "zh-Hant" : "zh-Hans", isFallback: false };
+        return { locale: "zh-Hans", isFallback: false };
       case "ja":
       case "en":
         return { locale: locale.language, isFallback: false };

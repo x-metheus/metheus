@@ -1,11 +1,12 @@
-import { en } from "./en.ts";
-import type { Catalog } from "./en.ts";
+import { en, type Catalog } from "./en.ts";
 import { ja } from "./ja.ts";
 import type { Locale } from "./locale.ts";
 import { zhHans } from "./zh-Hans.ts";
 import { zhHant } from "./zh-Hant.ts";
 
 export const catalogs = { en, "zh-Hans": zhHans, "zh-Hant": zhHant, ja } satisfies Record<Locale, Catalog>;
+
+export const placeholderPattern = /\{([^{}]+)\}/g;
 
 type MessageKey = keyof Catalog;
 type PlaceholderNames<Message> = Message extends `${string}{${infer Name}}${infer Rest}`
@@ -18,5 +19,5 @@ type MessageArgs<Key extends MessageKey> = [PlaceholderNames<typeof en[Key]>] ex
 export function translate<Key extends MessageKey>(locale: Locale, key: Key, ...args: MessageArgs<Key>): string {
   const message = catalogs[locale][key];
   const values: Readonly<Record<string, string>> | undefined = args[0];
-  return values ? message.replace(/\{(\w+)\}/g, (placeholder, name: string) => values[name] ?? placeholder) : message;
+  return values ? message.replace(placeholderPattern, (placeholder, name: string) => values[name] ?? placeholder) : message;
 }

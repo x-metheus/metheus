@@ -82,5 +82,8 @@ test("General labels the System option when unsupported OS languages fall back t
     expect(browser.document.documentElement.lang).toBe("en");
     expect(languageButtons(browser).map(button => button.textContent))
       .toEqual(["System (English)", "English", "简体中文", "繁體中文", "日本語"]);
+
+    await chooseLanguage(browser, "日本語");
+    expect(languageButtons(browser)[0]?.textContent).toBe("システム (English)");
   });
 });

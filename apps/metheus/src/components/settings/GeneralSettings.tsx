@@ -53,7 +53,7 @@ export function GeneralSettings({ local }: { local: LocalDaemonController }) {
           if (isLanguagePreference(value)) setPreference(value);
         }}>
         {Object.entries(languageOptions).map(([value, label]) =>
-          <ToggleGroupItem key={value} value={value} lang={value === "system" ? undefined : value} className="font-sans">{label}</ToggleGroupItem>,
+          <ToggleGroupItem key={value} value={value} lang={value === "system" ? undefined : value}>{label}</ToggleGroupItem>,
         )}
       </ToggleGroup>
     </Field>

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { catalogs, translate } from "../src/lib/i18n/catalogs.ts";
+import { catalogs, placeholderPattern, translate } from "../src/lib/i18n/catalogs.ts";
 import { languageNames } from "../src/lib/i18n/locale.ts";
 
 test("there is a catalog for every Display Language", () => {
@@ -12,7 +12,7 @@ const keptInEnglish = new Set<keyof typeof english>();
 const identicalToEnglishCap = 0.1;
 
 function placeholders(message: string): string[] {
-  return [...new Set(Array.from(message.matchAll(/\{(\w+)\}/g), match => match[1]!))].sort();
+  return [...new Set(Array.from(message.matchAll(placeholderPattern), match => match[1]!))].sort();
 }
 
 for (const [locale, catalog] of Object.entries(translations)) {
