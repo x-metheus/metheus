@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use regex::{Regex, RegexBuilder};
@@ -169,17 +170,36 @@ fn portable_pattern(mut rest: &str) -> Option<String> {
     (class_size == 0 && groups.len() == 1).then_some(pattern)
 }
 
-pub(super) fn validate_response(component: &Value, data: DataScope<'_>) -> Result<(), String> {
-    for rule in conditions(component) {
-        if !condition(&rule["condition"], data) {
-            let id = component["id"].as_str().unwrap_or_default();
-            let message = rule["message"]
-                .as_str()
-                .unwrap_or("The value failed a form check.");
-            return Err(format!("{id}: {message}"));
+pub(super) fn failed_response_check<'card>(
+    component: &'card Value,
+    data: DataScope<'_>,
+) -> Option<(usize, Option<&'card str>)> {
+    let (index, expression) = conditions(component)
+        .map(|rule| &rule["condition"])
+        .enumerate()
+        .find(|(_, expression)| !condition(expression, data))?;
+    let mut bindings = BTreeSet::new();
+    collect_bindings(expression, &mut bindings);
+    let binding = if bindings.len() == 1 {
+        bindings.pop_first()
+    } else {
+        None
+    };
+    Some((index + 1, binding))
+}
+
+fn collect_bindings<'a>(expression: &'a Value, paths: &mut BTreeSet<&'a str>) {
+    if let Some(path) = expression["@path"].as_str() {
+        paths.insert(path);
+    } else if let Some(fields) = expression.as_object() {
+        for value in fields.values() {
+            collect_bindings(value, paths);
+        }
+    } else if let Some(items) = expression.as_array() {
+        for value in items {
+            collect_bindings(value, paths);
         }
     }
-    Ok(())
 }
 
 fn resolve<'a>(value: &'a Value, data: DataScope<'a>) -> &'a Value {

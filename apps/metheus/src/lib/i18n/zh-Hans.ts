@@ -201,7 +201,6 @@ export const zhHans = {
   "conversation.question.retryAnswer": "重新提交回答",
   "conversation.question.submit": "提交",
   "conversation.question.optional": "{prompt}（选填）",
-  "conversation.question.answerLimit": "最多可输入 {count} 个字符。",
   "conversation.question.searchFor": "搜索“{prompt}”的选项",
   "conversation.question.searchOptions": "搜索选项",
   "conversation.question.noMatchingOptions": "没有匹配的选项。",

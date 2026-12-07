@@ -205,6 +205,47 @@ test.each(["before", "after"])("a per-Bot Card Response item reconciles a submis
   expect(rendered).not.toContain(answer.text);
 });
 
+test("a rejected Bot Question answer shows the localized problem on that question", async () => {
+  const feed = createConversationFeed();
+  reconcileConversationSnapshot(feed, messageSnapshot([question]));
+  const originalShell = globalThis.__METHEUS_SHELL__;
+  globalThis.__METHEUS_SHELL__ = {
+    protocol, service: { baseUrl: () => "https://daemon.example", deviceToken: () => "fixture-pairing" },
+  } as Shell;
+  const fetcher = spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({
+    code: "question_option_unavailable", field: "selection.optionId", message: "Operator diagnostic only",
+  }, { status: 400 }));
+  const browser = new Window();
+  try {
+    await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request));
+    browser.document.body.innerHTML = renderToStaticMarkup(createElement(DisplayLanguageProvider, {
+      preferredLanguages: ["ja"], children: createElement(AgentConversationView, {
+        bot, feed, onMissing: () => {}, onScheduledTasksChanged: () => {}, target: undefined,
+      }),
+    }));
+    const group = browser.document.querySelector('[role="group"][aria-describedby]');
+    expect(group?.textContent).toContain("提示された選択肢から選んでください。");
+    expect(group?.textContent).toContain(card.question.prompt);
+    expect(browser.document.body.textContent).not.toContain("Operator diagnostic only");
+
+    fetcher.mockResolvedValueOnce(Response.json({ code: "question_unknown_fixture", message: "Operator diagnostic only" }, { status: 400 }));
+    await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request));
+    expect(conversationMarkup(feed)).not.toContain("Operator diagnostic only");
+    expect(conversationMarkup(feed)).not.toContain("Could not send this Card Response");
+
+    fetcher.mockResolvedValueOnce(Response.json({ code: "invalid_card_response", message: "Operator diagnostic only" }, { status: 422 }));
+    await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request));
+    const rejected = conversationMarkup(feed);
+    expect(rejected).toContain("Could not send this Card Response");
+    expect(rejected).toContain(">Try again</button>");
+    expect(rejected).not.toContain("Operator diagnostic only");
+  } finally {
+    fetcher.mockRestore();
+    globalThis.__METHEUS_SHELL__ = originalShell;
+    await browser.happyDOM.close();
+  }
+});
+
 test("a Card Response rejected for missing provider settings keeps the answer editable", async () => {
   const feed = createConversationFeed();
   reconcileConversationSnapshot(feed, messageSnapshot([question]));
@@ -213,7 +254,8 @@ test("a Card Response rejected for missing provider settings keeps the answer ed
     throw new DaemonError(503, problem.message, problem.code, problem);
   });
   expect(feed.cardSubmission).toBeUndefined();
-  expect(feed.failure).toEqual(problem);
+  expect(conversationMarkup(feed)).toContain("Open Provider settings");
+  expect(conversationMarkup(feed)).not.toContain(problem.message);
 });
 
 test("tapping a Bot Question submits immediately and retrying a lost acknowledgment keeps the original choice", async () => {
@@ -238,6 +280,7 @@ test("tapping a Bot Question submits immediately and retrying a lost acknowledgm
   const renderQuestion = () => act(async () => root.render(inEnglish(createElement(BotQuestionCard, {
     question: { card, messageId: question.id, outcome: "pending" },
     disabled: Boolean(feed.cardSubmission?.submitting), attempt: feed.cardSubmission?.request,
+    feedback: feed.cardResponseFeedback,
     respond: input => submitCardResponse(feed, input, request => agentDaemon.respondToCard(bot.id, request)),
   }))));
   const button = (label: string) => [...element.querySelectorAll("button")].find(button => button.textContent === label)!;
@@ -255,7 +298,7 @@ test("tapping a Bot Question submits immediately and retrying a lost acknowledgm
     expect(button("Casual").disabled).toBe(true);
     await act(async () => button("Casual").click());
     expect(fetcher).toHaveBeenCalledTimes(1);
-    await act(async () => button("Retry Formal").click());
+    await act(async () => button("Try again").click());
 
     const requests = fetcher.mock.calls.map(([url, options]) => {
       expect(url).toBe("https://daemon.example/bots/bot/card-responses");
@@ -850,11 +893,20 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
     const { summary, components, data } = vector.card;
     const surfaceId = `fixture-${vector.name.replaceAll(" ", "-")}`;
     const dataModel = { ...data, largeNumber: 1e20, padding: "" };
+    let displayComponents = components.map(({ id, component, properties }) => ({ id, component, ...properties }));
+    if (vector.name === "batch form") {
+      displayComponents = displayComponents.map(component => component.id === "root"
+        ? { ...component, children: ["details", "notify", "items", "priority", "date", "confirm", "cancel"] } : component);
+      displayComponents.push(
+        { id: "details", component: "Tabs", tabs: [{ title: "Note tab", child: "note" }, { title: "Other tab", child: "info" }] },
+        { id: "info", component: "Text", text: "More details" },
+      );
+    }
     const displayCard: BotCardPart = {
       kind: "bot_card", id: surfaceId, summary, catalogVersion: 1,
       messages: [
         { version: "1.0", createSurface: { surfaceId, catalogId: "https://metheus.app/bot-card/v1" } },
-        { version: "1.0", updateComponents: { surfaceId, components: components.map(({ id, component, properties }) => ({ id, component, ...properties })) } },
+        { version: "1.0", updateComponents: { surfaceId, components: displayComponents } },
         { version: "1.0", updateDataModel: { surfaceId, path: "/", value: dataModel } },
       ],
     };
@@ -877,6 +929,7 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
           part.cards?.map(({ card, messageId, outcome }) => card.kind === "bot_card" && createElement(BotCard, {
             key: card.id, card, messageId, outcome,
             disabled: Boolean(feed.cardSubmission?.submitting), attempt: feed.cardSubmission?.request,
+            feedback: feed.cardResponseFeedback,
             respond: input => submitCardResponse(feed, input, request => { submitted.push(request); return receipt.promise; }),
           })));
       })))));
@@ -909,6 +962,21 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
           fields[index]!.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
         }
       });
+      const problem = {
+        code: "card_text_too_long", field: "action.values.note", params: { limit: 1024 }, message: "Operator diagnostic only",
+      } as const;
+      await act(async () => buttons[1]!.click());
+      await act(async () => receipt.reject(new DaemonError(400, problem.message, problem.code, problem)));
+      await render();
+      expect(rows[0]?.textContent).not.toContain("Use up to 1,024 characters.");
+      expect(rows[1]?.textContent).toContain("Use up to 1,024 characters.");
+      expect(fields[1]?.getAttribute("aria-invalid")).toBe("true");
+      expect(fields[1]?.closest('[data-slot="field"]')?.getAttribute("data-invalid")).toBe("true");
+      expect(before?.textContent).not.toContain(problem.message);
+      expect(fields[1]?.disabled).toBe(false);
+
+      receipt = Promise.withResolvers<AgentMessage>();
+      submitted.length = 0;
       await act(async () => { buttons[1]!.click(); buttons[0]!.click(); });
       expect(submitted.map(request => request.action)).toEqual([action]);
       await render();
@@ -918,8 +986,9 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
       await render();
       expect(buttons[0]?.disabled).toBe(true);
       expect(buttons[1]?.textContent).toBe(`Retry ${label}`);
+      const retry = [...before!.querySelectorAll("button")].find(button => button.textContent === "Try again")!;
       receipt = Promise.withResolvers<AgentMessage>();
-      await act(async () => buttons[1]!.click());
+      await act(async () => retry.click());
       expect(submitted).toHaveLength(2);
       expect(submitted[1]).toEqual(submitted[0]!);
       const { values: _, ...selection } = action;
@@ -973,11 +1042,26 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
       return;
     }
     if (vector.name === "batch form") {
-      const field = before!.querySelector<HTMLInputElement>('input[value="Quarterly review"]')!;
+      const noteField = () => before!.querySelector<HTMLInputElement>('input[value="Quarterly review"]')!;
       const controls = [...before!.querySelectorAll("button")];
       const confirm = controls.find(button => button.textContent === "Confirm all")!;
       const cancel = controls.find(button => button.textContent === "Cancel")!;
-      expect(field.value).toBe("Quarterly review");
+      const tab = (label: string) => controls.find(button => button.textContent === label)!;
+      expect(noteField().value).toBe("Quarterly review");
+
+      await act(async () => tab("Other tab").click());
+      expect(noteField()).toBeNull();
+      await act(async () => confirm.click());
+      const rejected = { code: "card_text_invalid", field: "action.values.note", message: "Operator diagnostic only" } as const;
+      await act(async () => receipt.reject(new DaemonError(400, rejected.message, rejected.code, rejected)));
+      await render();
+      expect(before!.querySelector('[data-slot="alert"]')?.textContent).toContain("Enter text in this field.");
+      await act(async () => tab("Note tab").click());
+      const field = noteField();
+      expect(field.getAttribute("aria-invalid")).toBe("true");
+      expect(before!.querySelector('[data-slot="alert"]') === null).toBe(true);
+      receipt = Promise.withResolvers<AgentMessage>();
+      submitted.length = 0;
       expect(before!.querySelectorAll('[role="checkbox"][aria-checked="true"]')).toHaveLength(3);
       expect(before!.querySelector<HTMLInputElement>('input[type="range"]')?.value).toBe("3");
       expect(before!.querySelector<HTMLInputElement>('input[type="date"]')?.value).toBe("2027-03-15");

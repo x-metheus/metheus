@@ -292,24 +292,29 @@ async fn a_bot_question_commits_once_and_answers_follow_admission_order() {
 
         let mut invalid = response.clone();
         invalid["selection"]["optionId"] = json!("unoffered");
-        assert_eq!(
-            answer(&client, &daemon, id, &first_device, &invalid)
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::BAD_REQUEST
-        );
+        let rejected = answer(&client, &daemon, id, &first_device, &invalid)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST, "{invalid}");
+        let problem: Value = rejected.json().await.unwrap();
+        assert_eq!(problem["code"], "question_option_unavailable", "{problem}");
+        assert_eq!(problem["field"], "selection.optionId", "{problem}");
+        assert!(problem.get("output").is_none(), "{problem}");
         invalid = response.clone();
         invalid["botAuthored"] = json!({"optionLabel": "Forged label"});
-        assert!(
-            !answer(&client, &daemon, id, &first_device, &invalid)
-                .send()
-                .await
-                .unwrap()
-                .status()
-                .is_success()
+        let rejected = answer(&client, &daemon, id, &first_device, &invalid)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            rejected.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{invalid}"
         );
+        let problem: Value = rejected.json().await.unwrap();
+        assert_eq!(problem["code"], "invalid_card_response", "{problem}");
+        assert!(!problem.to_string().contains("Forged label"), "{problem}");
 
         let plain = if answer_first {
             let snapshot = daemon.snapshot(&client, id).await;
@@ -431,62 +436,77 @@ async fn submit_form(
     let invalid = [
         (
             json!([{"questionId": "draft", "optionIds": ["first", "second"]}]),
-            "at most one",
+            "question_single_answer_required",
+            "answers.0",
         ),
         (
             json!([{"questionId": "draft", "optionIds": ["first"], "other": "Another"}]),
-            "at most one",
+            "question_single_answer_required",
+            "answers.0",
         ),
         (
             json!([{"questionId": "draft", "other": " \t "}]),
-            "cannot be blank",
+            "question_other_blank",
+            "answers.0.other",
         ),
         (
             json!([{"questionId": "draft", "other": "é".repeat(1025)}]),
-            "1024 characters",
+            "card_text_too_long",
+            "answers.0.other",
         ),
         (
             json!([{"questionId": "draft", "optionIds": ["unoffered"]}]),
-            "offered option",
+            "question_option_unavailable",
+            "answers.0.optionIds",
         ),
         (
             json!([{"questionId": "draft", "optionIds": ["digital"]}]),
-            "offered option",
+            "question_option_unavailable",
+            "answers.0.optionIds",
         ),
         (
             json!([{"questionId": "absent", "text": "Answer"}]),
-            "unknown question",
+            "question_response_mismatch",
+            "answers.0.questionId",
         ),
         (
             json!([{"questionId": "draft", "optionIds": ["first"]}, {"questionId": "draft", "other": "Another"}]),
-            "more than once",
+            "question_answer_duplicate",
+            "answers.1.questionId",
         ),
         (
             json!([{"questionId": "draft", "optionIds": ["first"]}, {"questionId": "copies", "other": "Digital"}, {"questionId": "title", "text": "Title"}, {"questionId": "formats", "other": "Other format"}]),
-            "does not offer Other",
+            "question_other_unavailable",
+            "answers.3.other",
         ),
         (
             json!([{"questionId": "draft", "text": "A title"}]),
-            "accepts options",
+            "question_choice_required",
+            "answers.0.text",
         ),
         (
             json!([{"questionId": "draft", "optionIds": ["first"]}, {"questionId": "copies", "optionIds": ["print", "print"]}]),
-            "more than once",
+            "question_option_duplicate",
+            "answers.1.optionIds",
         ),
         (
             json!([{"questionId": "draft", "optionIds": ["first"]}, {"questionId": "copies", "other": "Digital"}, {"questionId": "title", "text": " \t "}]),
-            "required answer",
+            "question_answer_required",
+            "answers.2",
         ),
         (
             json!([{"questionId": "draft", "optionIds": ["first"]}, {"questionId": "copies", "other": "Digital"}, {"questionId": "title", "text": "é".repeat(1025)}]),
-            "1024 characters",
+            "card_text_too_long",
+            "answers.2.text",
         ),
         (
             json!([{"questionId": "draft", "optionIds": ["first"]}, {"questionId": "copies", "other": "Digital"}, {"questionId": "title", "optionIds": ["first"]}]),
-            "accepts text only",
+            "question_text_required",
+            "answers.2.optionIds",
         ),
+        (json!([]), "question_answer_required", "answers"),
     ];
-    for (answers, reason) in invalid {
+    for (answers, code, field) in invalid {
         let request = json!({"requestId": Uuid::new_v4(), "card": card, "answers": answers});
         let response = answer(client, daemon, bot, SETTINGS_TOKEN, &request)
             .send()
@@ -494,10 +514,25 @@ async fn submit_form(
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{request}");
         let problem: Value = response.json().await.unwrap();
-        assert!(
-            problem["message"].as_str().unwrap().contains(reason),
-            "expected {reason:?} for {request}: {problem}"
-        );
+        assert_eq!(problem["code"], code, "{request}");
+        assert_eq!(problem["field"], field, "{request}");
+        assert!(problem.get("output").is_none(), "{problem}");
+        match (code, field) {
+            ("card_text_too_long", _) => {
+                assert_eq!(problem["params"], json!({"limit": 1024}), "{problem}")
+            }
+            ("question_answer_required", "answers.2") => {
+                assert_eq!(
+                    problem["params"],
+                    json!({"prompt": "What title?"}),
+                    "{problem}"
+                )
+            }
+            ("question_answer_required", "answers") => {
+                assert_eq!(problem["params"], json!({"prompt": PROMPT}), "{problem}")
+            }
+            _ => assert!(problem.get("params").is_none(), "{problem}"),
+        }
     }
     let long_answer = "é".repeat(1024);
     let request = json!({

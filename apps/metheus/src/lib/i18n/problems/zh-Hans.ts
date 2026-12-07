@@ -98,6 +98,34 @@ export const zhHansProblems = problemMessages({
   device_name_invalid: "请输入不含控制字符的设备名称。",
   device_name_too_long: "请将设备名称缩短至 {max_bytes} 字节以内。",
   bot_name_required: "请输入 Bot 名称。",
+  // Card Responses (#176)
+  card_not_found: "这张 Bot 卡片或这条 Bot 提问已不可用。请重新加载对话。",
+  card_closed: "这张 Bot 卡片或这条 Bot 提问已关闭。请重新加载对话以查看最新内容。",
+  card_action_unavailable: "请选择这张 Bot 卡片提供的操作。",
+  card_item_unavailable: "请从可用项目中选择一个项目的操作。",
+  card_definition_invalid: "这张 Bot 卡片无法接收回复。请让 Bot 发送一张新卡片。",
+  card_field_unknown: "这条卡片回复包含不可用的字段。请重新加载对话后再试。",
+  card_text_invalid: "请在此字段输入文字。",
+  card_text_too_long: "最多可输入 {limit} 个字符。",
+  card_number_invalid: "请在此字段输入数字。",
+  card_checkbox_invalid: "请勾选或取消勾选此复选框。",
+  card_choices_invalid: "请从所列选项中选择，每个选项只能选一次。",
+  card_choice_single_required: "最多只能选择一个选项。",
+  card_number_out_of_range: "请选择显示范围内的数字。",
+  card_number_step_invalid: "请选择滑块上可选的数值。",
+  card_date_time_invalid: "请使用显示的控件输入有效的日期或时间。",
+  card_date_time_out_of_range: "请选择允许范围内的日期或时间。",
+  card_check_failed: "请检查这张 Bot 卡片中的填写内容，然后重试。",
+  question_response_mismatch: "此回答与 Bot 提问不符。请重新加载对话后再回答。",
+  question_answer_duplicate: "每个问题只能提交一个回答。",
+  question_text_required: "请输入文字回答。",
+  question_choice_required: "请选择一个选项，或在提供“其他”时填写。",
+  question_other_unavailable: "此问题没有“其他”选项。请从所列选项中选择。",
+  question_other_blank: "请在“其他”中填写回答，或清除此选项。",
+  question_single_answer_required: "最多只能选择一个答案。",
+  question_answer_required: "请回答“{prompt}”后继续。",
+  question_option_duplicate: "每个选项只能选择一次。",
+  question_option_unavailable: "请从所列选项中选择。",
 });
 
 export const zhHansProblemControls = {
@@ -125,4 +153,7 @@ export const zhHansProblemControls = {
   readBotPermissions: "无法加载 Bot 权限。",
   saveBotPermissions: "无法保存 Bot 权限。",
   saveBot: "无法确认保存结果。请先查看 Bot 列表再重试。",
+  // Card Responses (#176)
+  cardResponseRejected: "无法发送这条卡片回复。请检查后再试。",
+  cardResponseUnconfirmed: "无法确认回复是否已送达。请重试发送相同的回复，或查看对话。",
 } satisfies typeof enProblemControls;

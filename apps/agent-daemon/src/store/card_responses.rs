@@ -1,11 +1,13 @@
 //! Admission and persistence for Card Responses.
 
+use metheus_protocol::Problem;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use super::{Message, Role, Store};
+use crate::cards::response::ValidationError;
 use crate::cards::{CardLink, CardPart, CardResponse, QuestionAnswer, SingleSelection, actions};
 
 #[derive(Deserialize)]
@@ -21,7 +23,7 @@ pub(crate) struct Submission {
 pub(crate) enum Rejection {
     NotFound,
     Closed,
-    InvalidSelection(String),
+    InvalidSelection(ValidationError),
 }
 
 pub(super) fn read_json<T: DeserializeOwned>(
@@ -140,16 +142,23 @@ pub(super) fn resolve(
         submitted.answers,
         submitted.action,
     ) {
-        (CardPart::Question { form, .. }, Some(selection), None, None) => form
-            .respond_to_single(submitted.card, selection)
-            .map_err(str::to_owned),
+        (CardPart::Question { form, .. }, Some(selection), None, None) => {
+            form.respond_to_single(submitted.card, selection)
+        }
         (CardPart::Question { form, .. }, None, Some(answers), None) => {
-            form.respond(submitted.card, answers).map_err(str::to_owned)
+            form.respond(submitted.card, answers)
         }
         (CardPart::BotCard { messages, .. }, None, None, Some(action)) => {
             actions::respond(submitted.card, action, &messages)
         }
-        _ => Err("Provide the response offered by the card.".into()),
+        (CardPart::Question { .. }, ..) => Err(ValidationError::new(
+            Problem::QuestionResponseMismatch,
+            "Provide an answer in the format offered by the Bot Question.",
+        )),
+        (CardPart::BotCard { .. }, ..) => Err(ValidationError::new(
+            Problem::CardActionUnavailable,
+            "Provide the action offered by the Bot Card.",
+        )),
     };
     Ok(response.map_err(Rejection::InvalidSelection))
 }

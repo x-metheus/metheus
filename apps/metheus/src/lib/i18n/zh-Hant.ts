@@ -201,7 +201,6 @@ export const zhHant = {
   "conversation.question.retryAnswer": "重新送出回答",
   "conversation.question.submit": "送出",
   "conversation.question.optional": "{prompt}（選填）",
-  "conversation.question.answerLimit": "最多可輸入 {count} 個字元。",
   "conversation.question.searchFor": "搜尋「{prompt}」的選項",
   "conversation.question.searchOptions": "搜尋選項",
   "conversation.question.noMatchingOptions": "找不到符合的選項。",

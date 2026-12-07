@@ -98,6 +98,34 @@ export const jaProblems = problemMessages({
   device_name_invalid: "制御文字を含まないデバイス名を入力してください。",
   device_name_too_long: "デバイス名を {max_bytes} バイト以内に短くしてください。",
   bot_name_required: "Bot の名前を入力してください。",
+  // Card Responses (#176)
+  card_not_found: "この Bot カードまたは Bot の質問は利用できなくなりました。会話を再読み込みしてください。",
+  card_closed: "この Bot カードまたは Bot の質問は締め切られています。会話を再読み込みして最新の内容を確認してください。",
+  card_action_unavailable: "この Bot カードで利用できる操作を選んでください。",
+  card_item_unavailable: "利用できる項目の操作を選んでください。",
+  card_definition_invalid: "この Bot カードには応答できません。Bot に新しいカードを送るよう頼んでください。",
+  card_field_unknown: "カードへの応答に利用できない項目があります。会話を再読み込みしてからもう一度お試しください。",
+  card_text_invalid: "この欄には文字を入力してください。",
+  card_text_too_long: "{limit} 文字以内で入力してください。",
+  card_number_invalid: "この欄には数値を入力してください。",
+  card_checkbox_invalid: "このチェックボックスをオンまたはオフにしてください。",
+  card_choices_invalid: "表示された選択肢から選んでください。同じ選択肢は一度だけ選べます。",
+  card_choice_single_required: "選択肢は 1 つまで選べます。",
+  card_number_out_of_range: "表示された範囲内の数値を選んでください。",
+  card_number_step_invalid: "スライダーで選べる値を指定してください。",
+  card_date_time_invalid: "表示された入力欄で有効な日付または時刻を指定してください。",
+  card_date_time_out_of_range: "指定できる範囲内の日付または時刻を選んでください。",
+  card_check_failed: "この Bot カードに入力した内容を確認してからもう一度お試しください。",
+  question_response_mismatch: "この回答は Bot の質問に対応していません。会話を再読み込みしてから回答し直してください。",
+  question_answer_duplicate: "各質問への回答は 1 件ずつ送信してください。",
+  question_text_required: "回答をテキストで入力してください。",
+  question_choice_required: "選択肢を選ぶか、「その他」がある場合は入力してください。",
+  question_other_unavailable: "この質問には「その他」がありません。表示された選択肢から選んでください。",
+  question_other_blank: "「その他」に回答を入力するか、選択を解除してください。",
+  question_single_answer_required: "回答は 1 つまで選べます。",
+  question_answer_required: "「{prompt}」に回答してから続けてください。",
+  question_option_duplicate: "同じ選択肢は一度だけ選んでください。",
+  question_option_unavailable: "提示された選択肢から選んでください。",
 });
 
 export const jaProblemControls = {
@@ -125,4 +153,7 @@ export const jaProblemControls = {
   readBotPermissions: "Bot の権限を読み込めませんでした。",
   saveBotPermissions: "Bot の権限を保存できませんでした。",
   saveBot: "保存できたか確認できませんでした。再試行する前に Bot の一覧を確認してください。",
+  // Card Responses (#176)
+  cardResponseRejected: "カードへの応答を送信できませんでした。内容を確認してからもう一度お試しください。",
+  cardResponseUnconfirmed: "回答が届いたか確認できませんでした。同じ回答を再送信するか、会話を確認してください。",
 } satisfies typeof enProblemControls;

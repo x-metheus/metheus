@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 
+use metheus_protocol::Problem;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::graph::{DataScope, Graph};
+use super::response::ValidationError;
 use super::{BotAuthored, CardLink, CardResponse, Selection};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,7 +146,14 @@ pub(crate) fn respond(
     card: CardLink,
     submission: ActionSubmission,
     messages: &[Value; 3],
-) -> Result<CardResponse, String> {
+) -> Result<CardResponse, ValidationError> {
+    let unavailable = || {
+        ValidationError::new(
+            Problem::CardActionUnavailable,
+            "Select a response button offered by this Bot Card.",
+        )
+        .at("action.componentId")
+    };
     let ActionSubmission {
         component_id,
         item_index,
@@ -154,22 +163,36 @@ pub(crate) fn respond(
     let button = components
         .iter()
         .find(|component| component["id"] == component_id && is_response_button(component))
-        .ok_or("Select a response button offered by this Bot Card.")?;
+        .ok_or_else(unavailable)?;
     let data = &messages[2]["updateDataModel"]["value"];
-    let graph = Graph::build(components, data)?;
+    let graph = Graph::build(components, data)
+        .map_err(|reason| ValidationError::new(Problem::CardDefinitionInvalid, reason))?;
     let placement = graph.placement(&component_id);
     let item = match item_index {
         Some(index) => Some(
             placement
                 .items()
                 .and_then(|items| items.get(index))
-                .ok_or("Select a valid Bot Card item index for this response button.")?,
+                .ok_or_else(|| {
+                    ValidationError::new(
+                        Problem::CardItemUnavailable,
+                        "Select a valid Bot Card item index for this response button.",
+                    )
+                    .at("action.itemIndex")
+                })?,
         ),
         None if placement.outside => None,
-        None => return Err("This response button requires a Bot Card item index.".into()),
+        None => {
+            return Err(ValidationError::new(
+                Problem::CardItemUnavailable,
+                "This response button requires a Bot Card item index.",
+            )
+            .at("action.itemIndex"));
+        }
     };
-    let mut context = resolve(button, components, DataScope::new(data, item))?
-        .ok_or("Select a response button offered by this Bot Card.")?;
+    let mut context = resolve(button, components, DataScope::new(data, item))
+        .map_err(|reason| ValidationError::new(Problem::CardDefinitionInvalid, reason))?
+        .ok_or_else(unavailable)?;
     let form = super::forms::submit(components, button, data, &graph, item_index, &values)?;
     context.prefilled_values = form.prefilled;
     context.fields = form.fields;

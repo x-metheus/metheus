@@ -79,6 +79,11 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   vault_credential_not_found: "reload",
   vault_revision_conflict: "reload",
   credential_request_selection_hosts_invalid: "openCredentialVault",
+  // Card Responses (#176)
+  card_not_found: "reload",
+  card_closed: "reload",
+  card_field_unknown: "reload",
+  question_response_mismatch: "reload",
 };
 
 export type ProblemFallback = Exclude<keyof typeof enProblemControls, NextAction | "details">;

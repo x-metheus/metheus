@@ -55,14 +55,14 @@ export function BotCardField({ id, itemIndex, kind, props, properties, errorId }
   switch (kind) {
     case "TextField": {
       const input = { ...common, value: text, placeholder: typeof props.placeholder === "string" ? props.placeholder : undefined };
-      return <Field>
+      return <Field data-invalid={validation["aria-invalid"]}>
         <FieldLabel htmlFor={inputId}>{label ?? translate(locale, "conversation.card.text")}</FieldLabel>
         {props.variant === "longText" ? <Textarea {...input} onInput={event => change(event.currentTarget.value)} />
           : <Input {...input} inputMode={props.variant === "number" ? "decimal" : undefined} onInput={event => change(event.currentTarget.value)} />}
       </Field>;
     }
     case "CheckBox":
-      return <Field orientation="horizontal">
+      return <Field orientation="horizontal" data-invalid={validation["aria-invalid"]}>
         <Checkbox {...common} checked={value === true} onCheckedChange={change} />
         <FieldLabel htmlFor={inputId}>{label ?? translate(locale, "conversation.card.checkBox")}</FieldLabel>
       </Field>;
@@ -75,7 +75,7 @@ export function BotCardField({ id, itemIndex, kind, props, properties, errorId }
       // Base UI uses a step for pointer and keyboard interaction, including continuous sliders.
       const step = (max - min) / (typeof props.steps === "number" ? props.steps : 1000);
       const thumbLabel = label ?? translate(locale, "conversation.card.value");
-      return <Field>
+      return <Field data-invalid={validation["aria-invalid"]}>
         <FieldLabel>{thumbLabel}{typeof value === "number" ? ` (${value})` : ""}</FieldLabel>
         <Slider {...validation} thumbLabel={thumbLabel} locale={locale} disabled={disabled} min={min} max={max} step={step}
           value={[typeof value === "number" ? value : min]} onValueChange={next => {
@@ -91,7 +91,7 @@ export function BotCardField({ id, itemIndex, kind, props, properties, errorId }
       const formatted = formatDateField(locale, text, type);
       const dateId = `${inputId}-formatted`;
       const labelKey = type === "time" ? "conversation.card.time" : type === "date" ? "conversation.card.date" : "conversation.card.dateTime";
-      return <Field>
+      return <Field data-invalid={validation["aria-invalid"]}>
         <FieldLabel htmlFor={inputId}>{label ?? translate(locale, labelKey)}</FieldLabel>
         <Input {...common} type={type} min={min} max={max} step={type === "date" ? undefined : "any"}
           lang={locale} aria-describedby={formatted ? [dateId, errorId].filter(Boolean).join(" ") : errorId}
@@ -120,7 +120,7 @@ function CardChoices({ id, label, disabled, validation, props, selected, change 
   const toggle = (value: string, checked: boolean) => {
     change(checked ? (multiple ? [...selected, value] : [value]) : selected.filter(option => option !== value));
   };
-  return <FieldSet disabled={disabled} {...validation}>
+  return <FieldSet disabled={disabled} data-invalid={validation["aria-invalid"]} {...validation}>
     <FieldLegend id={id} variant="label">{label}</FieldLegend>
     {props.filterable === true && <Input type="search" aria-label={translate(locale, "conversation.card.filter", { label })} value={query}
       onInput={event => setQuery(event.currentTarget.value)} />}

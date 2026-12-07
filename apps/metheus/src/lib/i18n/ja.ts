@@ -201,7 +201,6 @@ export const ja = {
   "conversation.question.retryAnswer": "回答を再送信",
   "conversation.question.submit": "送信",
   "conversation.question.optional": "{prompt}（任意）",
-  "conversation.question.answerLimit": "{count} 文字以内で入力してください。",
   "conversation.question.searchFor": "「{prompt}」の選択肢を検索",
   "conversation.question.searchOptions": "選択肢を検索",
   "conversation.question.noMatchingOptions": "一致する選択肢がありません。",

@@ -1087,26 +1087,7 @@ pub(crate) async fn run_conversations(
                     Ok(Admission::AttachmentNotFound) => Err(ATTACHMENT_NOT_FOUND),
                     Ok(Admission::Unconfigured) => Err(UNCONFIGURED),
                     Ok(Admission::Replay(receipt)) => Ok(Some(receipt)),
-                    Ok(Admission::CardRejected(reason)) => Err(match reason {
-                        CardRejection::NotFound => ApiError(
-                            StatusCode::NOT_FOUND,
-                            Problem::new(
-                                "card_not_found",
-                                "The card is unavailable for a response.",
-                            ),
-                        ),
-                        CardRejection::Closed => ApiError(
-                            StatusCode::CONFLICT,
-                            Problem::new("card_closed", "This card is already closed."),
-                        ),
-                        CardRejection::InvalidSelection(reason) => ApiError(
-                            StatusCode::BAD_REQUEST,
-                            Problem::Legacy {
-                                code: "invalid_card_selection",
-                                message: reason.into(),
-                            },
-                        ),
-                    }),
+                    Ok(Admission::CardRejected(reason)) => Err(reason.into()),
                     Err(error) => Err(store_error(error)),
                 };
                 let _ = accepted.send(admission);
@@ -1341,6 +1322,31 @@ impl ApiError {
         let mut body = ProblemBody::new(problem, Cow::Borrowed(message));
         body.field = Some(field.to_owned());
         Self(status, Problem::Coded(body))
+    }
+}
+
+impl From<CardRejection> for ApiError {
+    fn from(rejection: CardRejection) -> Self {
+        match rejection {
+            CardRejection::NotFound => Self::coded(
+                StatusCode::NOT_FOUND,
+                DaemonProblem::CardNotFound,
+                "The card is unavailable for a response.",
+            ),
+            CardRejection::Closed => Self::coded(
+                StatusCode::CONFLICT,
+                DaemonProblem::CardClosed,
+                "This card is already closed.",
+            ),
+            CardRejection::InvalidSelection(error) => {
+                let status = if error.is_invalid_definition() {
+                    StatusCode::CONFLICT
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                Self(status, Problem::Coded(error.into()))
+            }
+        }
     }
 }
 

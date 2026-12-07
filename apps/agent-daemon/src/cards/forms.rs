@@ -7,13 +7,15 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::LazyLock;
 
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+use metheus_protocol::Problem;
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::actions::resolve_text;
 use super::graph::{DataScope, Graph};
-use super::trimmed_answer;
+use super::response::ValidationError;
+use super::{MAX_ANSWER, trimmed_answer};
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,7 +72,7 @@ pub(crate) fn validate_card(
     let mut paths = BTreeSet::new();
     let mut has_fields = false;
     for component in components {
-        let result = (|| {
+        let result = (|| -> Result<(), Cow<'static, str>> {
             checks::validate_definitions(component)?;
             let Some(id) = field_id(component) else {
                 return Ok(());
@@ -80,7 +82,9 @@ pub(crate) fn validate_card(
             has_fields |= scopes.peek().is_some();
             if let Some(path) = binding(component) {
                 if graph.frozen_binding(path, placement) {
-                    return Err("Input bindings cannot change a frozen List template collection.");
+                    return Err(
+                        "Input bindings cannot change a frozen List template collection.".into(),
+                    );
                 }
                 let writable = parent_and_key(path).is_some_and(|(parent, _)| {
                     data.pointer(parent).is_some_and(Value::is_object)
@@ -88,22 +92,24 @@ pub(crate) fn validate_card(
                 });
                 if !writable {
                     return Err(
-                        "The value binding needs a writable JSON Pointer into the data model.",
+                        "The value binding needs a writable JSON Pointer into the data model."
+                            .into(),
                     );
                 }
                 // A single form value must own each writable slot, including parent slots.
                 if !paths.insert(path) {
-                    return Err("Each field needs a distinct value binding.");
+                    return Err("Each field needs a distinct value binding.".into());
                 }
             }
             if component["component"] == "ChoicePicker" {
                 let mut offered = HashSet::new();
                 if !choice_options(component).all(|option| offered.insert(&option["value"])) {
-                    return Err("ChoicePicker option values must be unique.");
+                    return Err("ChoicePicker option values must be unique.".into());
                 }
             }
             for scope in scopes {
-                validate_value(component, initial_value(component, data), scope)?;
+                validate_value(component, initial_value(component, data), scope)
+                    .map_err(ValidationError::into_message)?;
             }
             Ok(())
         })();
@@ -133,7 +139,7 @@ pub(super) fn submit(
     graph: &Graph<'_>,
     item_index: Option<usize>,
     submitted: &BTreeMap<String, Value>,
-) -> Result<Provenance, String> {
+) -> Result<Provenance, ValidationError> {
     let button_placement = graph.placement(button["id"].as_str().expect("validated button ID"));
     let fields: BTreeMap<_, _> = components
         .iter()
@@ -147,7 +153,11 @@ pub(super) fn submit(
         })
         .collect();
     if submitted.keys().any(|id| !fields.contains_key(id.as_str())) {
-        return Err("The response contains an unknown Bot Card field.".into());
+        return Err(ValidationError::new(
+            Problem::CardFieldUnknown,
+            "The response contains an unknown Bot Card field.",
+        )
+        .at("action.values"));
     }
     let mut provenance = Provenance::default();
     let mut filled = data.clone();
@@ -164,24 +174,37 @@ pub(super) fn submit(
             None
         };
         let initial = stored.or(default.as_ref());
+        let field = || format!("action.values.{id}");
         let edit = submitted
             .get(id)
-            .map(|value| -> Result<_, &'static str> {
+            .map(|value| -> Result<_, ValidationError> {
                 if component["component"] == "TextField"
                     && let Some(text) = value.as_str()
                 {
-                    let trimmed = trimmed_answer(Some(text))?.unwrap_or_default();
+                    let trimmed = trimmed_answer(Some(text))
+                        .map_err(|reason| {
+                            ValidationError::new(
+                                Problem::CardTextTooLong { limit: MAX_ANSWER },
+                                reason,
+                            )
+                            .at(field())
+                        })?
+                        .unwrap_or_default();
                     if trimmed != text {
                         return Ok(Cow::Owned(Value::String(trimmed.to_owned())));
                     }
                 }
                 Ok(Cow::Borrowed(value))
             })
-            .transpose()
-            .map_err(|reason| format!("{id}: {reason}"))?;
+            .transpose()?;
         let edit = edit.as_deref();
-        validate_value(component, edit.or(initial), scope)
-            .map_err(|reason| format!("{id}: {reason}"))?;
+        validate_value(component, edit.or(initial), scope).map_err(|error| {
+            if error.is_invalid_definition() {
+                error
+            } else {
+                error.at(field())
+            }
+        })?;
         if let Some(value) = edit.or(default.as_ref())
             && let Some(path) = binding(component)
         {
@@ -192,13 +215,35 @@ pub(super) fn submit(
             {
                 object.insert(key, value.clone());
             } else {
-                return Err(format!("{id}: The value binding could not be updated."));
+                return Err(ValidationError::new(
+                    Problem::CardDefinitionInvalid,
+                    format!("{id}: The value binding could not be updated."),
+                ));
             }
         }
         record_provenance(&mut provenance, id, component, initial, edit, scope);
     }
     let item = item_index.and_then(|index| button_placement.items()?.get(index));
-    checks::validate_response(button, DataScope::new(&filled, item))?;
+    if let Some((check, path)) =
+        checks::failed_response_check(button, DataScope::new(&filled, item))
+    {
+        let field = path.and_then(|path| {
+            fields.iter().find_map(|(&id, &(component, _))| {
+                let binding = binding(component)?;
+                (path == binding
+                    || path
+                        .strip_prefix(binding)
+                        .is_some_and(|suffix| suffix.starts_with('/')))
+                .then(|| format!("action.values.{id}"))
+            })
+        });
+        let id = button["id"].as_str().unwrap_or_default();
+        return Err(ValidationError::new(
+            Problem::CardCheckFailed,
+            format!("Bot Card response button {id} failed check {check}."),
+        )
+        .at(field.unwrap_or_else(|| "action.values".to_owned())));
+    }
     Ok(provenance)
 }
 
@@ -278,27 +323,41 @@ fn validate_value(
     component: &Value,
     value: Option<&Value>,
     data: DataScope<'_>,
-) -> Result<(), &'static str> {
+) -> Result<(), ValidationError> {
     match component["component"].as_str() {
         Some("TextField") => {
             if let Some(value) = value {
-                let text = value.as_str().ok_or("TextField needs a string value.")?;
+                let text = value.as_str().ok_or_else(|| {
+                    ValidationError::new(
+                        Problem::CardTextInvalid,
+                        "TextField needs a string value.",
+                    )
+                })?;
                 if component["variant"] == "number"
                     && !text.trim().is_empty()
                     && checks::number(value).is_none()
                 {
-                    return Err("Enter a number.");
+                    return Err(ValidationError::new(
+                        Problem::CardNumberInvalid,
+                        "Enter a number.",
+                    ));
                 }
             }
         }
         Some("CheckBox") if value.is_some_and(|value| !value.is_boolean()) => {
-            return Err("CheckBox needs a boolean value.");
+            return Err(ValidationError::new(
+                Problem::CardCheckboxInvalid,
+                "CheckBox needs a boolean value.",
+            ));
         }
         Some("ChoicePicker") => {
             if let Some(value) = value {
-                let values = value
-                    .as_array()
-                    .ok_or("ChoicePicker needs a list of options.")?;
+                let values = value.as_array().ok_or_else(|| {
+                    ValidationError::new(
+                        Problem::CardChoicesInvalid,
+                        "ChoicePicker needs a list of options.",
+                    )
+                })?;
                 let offered: HashSet<_> = choice_options(component)
                     .map(|option| &option["value"])
                     .collect();
@@ -307,10 +366,16 @@ fn validate_value(
                     .iter()
                     .all(|item| offered.contains(item) && seen.insert(item))
                 {
-                    return Err("Choose distinct options offered by this ChoicePicker.");
+                    return Err(ValidationError::new(
+                        Problem::CardChoicesInvalid,
+                        "Choose distinct options offered by this ChoicePicker.",
+                    ));
                 }
                 if component["variant"] != "multipleSelection" && values.len() > 1 {
-                    return Err("Choose at most one option.");
+                    return Err(ValidationError::new(
+                        Problem::CardChoiceSingleRequired,
+                        "Choose at most one option.",
+                    ));
                 }
             }
         }
@@ -321,22 +386,35 @@ fn validate_value(
     Ok(())
 }
 
-fn validate_slider(component: &Value, value: Option<&Value>) -> Result<(), &'static str> {
+fn validate_slider(component: &Value, value: Option<&Value>) -> Result<(), ValidationError> {
     let min = component["min"].as_f64().unwrap_or(0.0);
-    let max = component["max"].as_f64().ok_or("Slider needs a maximum.")?;
+    let max = component["max"].as_f64().ok_or_else(|| {
+        ValidationError::new(Problem::CardDefinitionInvalid, "Slider needs a maximum.")
+    })?;
     let span = max - min;
     if span <= 0.0 || !span.is_finite() {
-        return Err("Slider maximum must exceed its minimum over a finite range.");
+        return Err(ValidationError::new(
+            Problem::CardDefinitionInvalid,
+            "Slider maximum must exceed its minimum over a finite range.",
+        ));
     }
     if let Some(value) = value {
-        let number = value.as_f64().ok_or("Slider needs a number.")?;
+        let number = value.as_f64().ok_or_else(|| {
+            ValidationError::new(Problem::CardNumberInvalid, "Slider needs a number.")
+        })?;
         if !(min..=max).contains(&number) {
-            return Err("Slider value is outside its range.");
+            return Err(ValidationError::new(
+                Problem::CardNumberOutOfRange,
+                "Slider value is outside its range.",
+            ));
         }
         if let Some(steps) = component["steps"].as_f64() {
             let position = (number - min) / span * steps;
             if (position - position.round()).abs() > 1e-9 {
-                return Err("Choose a value on a Slider step.");
+                return Err(ValidationError::new(
+                    Problem::CardNumberStepInvalid,
+                    "Choose a value on a Slider step.",
+                ));
             }
         }
     }
@@ -360,7 +438,7 @@ fn validate_date(
     component: &Value,
     value: Option<&Value>,
     data: DataScope<'_>,
-) -> Result<(), &'static str> {
+) -> Result<(), ValidationError> {
     let date = component["enableDate"] == true;
     let time = component["enableTime"] == true;
     let midnight = NaiveTime::default();
@@ -386,24 +464,42 @@ fn validate_date(
         component
             .get(name)
             .map(|value| {
-                resolve_text(value, data)
-                    .and_then(parse)
-                    .ok_or("DateTimeInput bounds must be ISO values matching the enabled controls.")
+                resolve_text(value, data).and_then(parse).ok_or_else(|| {
+                    ValidationError::new(
+                        Problem::CardDefinitionInvalid,
+                        "DateTimeInput bounds must be ISO values matching the enabled controls.",
+                    )
+                })
             })
             .transpose()
     };
     let min = bound("min")?;
     let max = bound("max")?;
     if min.zip(max).is_some_and(|(min, max)| min > max) {
-        return Err("DateTimeInput maximum precedes its minimum.");
+        return Err(ValidationError::new(
+            Problem::CardDefinitionInvalid,
+            "DateTimeInput maximum precedes its minimum.",
+        ));
     }
     if let Some(value) = value {
-        let text = value.as_str().ok_or("DateTimeInput needs an ISO string.")?;
+        let text = value.as_str().ok_or_else(|| {
+            ValidationError::new(
+                Problem::CardDateTimeInvalid,
+                "DateTimeInput needs an ISO string.",
+            )
+        })?;
         if !text.is_empty() {
-            let value =
-                parse(text).ok_or("Enter an ISO date or time matching the enabled controls.")?;
+            let value = parse(text).ok_or_else(|| {
+                ValidationError::new(
+                    Problem::CardDateTimeInvalid,
+                    "Enter an ISO date or time matching the enabled controls.",
+                )
+            })?;
             if min.is_some_and(|min| value < min) || max.is_some_and(|max| value > max) {
-                return Err("DateTimeInput value is outside its range.");
+                return Err(ValidationError::new(
+                    Problem::CardDateTimeOutOfRange,
+                    "DateTimeInput value is outside its range.",
+                ));
             }
         }
     }
