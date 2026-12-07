@@ -137,7 +137,7 @@ async fn a_webhook_above_the_pending_byte_limit_gets_a_retryable_error() {
     let problem: Value = malformed.json().await.expect("coded JSON problem");
     assert_eq!(problem["code"], "webhook_body_invalid");
     assert_eq!(problem["field"], "body");
-    assert!(problem["message"].as_str().unwrap().contains("16 KiB"));
+    assert!(problem["message"].as_str().unwrap().contains("valid JSON"));
 
     webhook.accept(&daemon, &client, &json!({"build":1})).await;
     let active = provider.next().await;

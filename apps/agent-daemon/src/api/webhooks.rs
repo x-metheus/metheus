@@ -156,17 +156,24 @@ async fn receive(
             })?
             .map_err(|error| {
                 let status = error.status();
-                let field = if status == StatusCode::UNSUPPORTED_MEDIA_TYPE {
-                    "Content-Type"
-                } else {
-                    "body"
+                let (problem, message, field) = match status {
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE => (
+                        DaemonProblem::RequestJsonContentTypeRequired,
+                        "set Content-Type to application/json for this webhook",
+                        "Content-Type",
+                    ),
+                    StatusCode::PAYLOAD_TOO_LARGE => (
+                        DaemonProblem::RequestBodyTooLarge,
+                        "the webhook body exceeds the 16 KiB size limit",
+                        "body",
+                    ),
+                    _ => (
+                        DaemonProblem::WebhookBodyInvalid,
+                        "send a valid JSON body for this webhook",
+                        "body",
+                    ),
                 };
-                ApiError::field(
-                    status,
-                    DaemonProblem::WebhookBodyInvalid,
-                    "send a valid JSON body of up to 16 KiB with Content-Type: application/json",
-                    field,
-                )
+                ApiError::field(status, problem, message, field)
             })?;
     let (reply, admission) = oneshot::channel();
     daemon

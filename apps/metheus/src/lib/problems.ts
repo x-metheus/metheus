@@ -64,7 +64,6 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   shell_keychain_unavailable: "reload",
   shell_pairing_save_failed: "pairAgain",
   shell_pairing_code_invalid: "pairAgain",
-  shell_pairing_code_rejected: "pairAgain",
   shell_pairing_code_unavailable: "retry",
   shell_local_daemon_changed: "pairAgain",
   shell_local_daemon_unverified: "retry",

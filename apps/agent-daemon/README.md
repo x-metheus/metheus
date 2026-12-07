@@ -376,7 +376,7 @@ Send `POST /webhooks/{bot}/{task}` with `Authorization: Bearer <webhook-token>` 
 
 A delivery returns `202` when the daemon starts a Run or saves the payload as pending during an active Run. The next Run receives all pending payloads in arrival order and runs its Precheck once if configured. The task's current saved instructions, permissions, and reporting policy apply. The Action can use the JSON as evidence. Send only data the Bot needs for the task.
 
-A malformed or oversized delivery, or one without the JSON content type, returns `webhook_body_invalid` with an English diagnostic message.
+A delivery with malformed JSON returns `webhook_body_invalid`. An oversized body returns `request_body_too_large`, and a missing or unsupported JSON content type returns `request_json_content_type_required`. Each response includes an English diagnostic message.
 
 Each task can hold up to 64 KiB of pending payloads, measured in stored JSON bytes. A delivery that would exceed the limit returns `429 webhook_pending_full` with a `Retry-After` header of 60 seconds. The rejected delivery is discarded. At startup, an interrupted Run reruns with its original payloads before the task handles pending payloads. An enabled task with pending payloads and no rerun starts one Run for those payloads.
 

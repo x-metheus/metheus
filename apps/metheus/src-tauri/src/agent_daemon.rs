@@ -502,8 +502,8 @@ impl LocalDaemon {
         let paired: Paired = request_json(
             request,
             ShellError::new(
-                ShellPairingCodeRejected,
-                "The local Agent Daemon refused the pairing code",
+                ShellDaemonResponseInvalid,
+                "The local Agent Daemon sent an invalid pairing response",
             ),
         )
         .await?;
@@ -603,16 +603,11 @@ async fn exchange_remote_code(
         .await
         .map_err(|error| match error {
             JsonResponseError::Daemon(problem) => ShellError::Problem(problem),
-            JsonResponseError::Refused => ShellError::new(
-                ShellPairingCodeRejected,
-                "The remote Agent Daemon refused to pair this device",
-            )
-            .field("code"),
             JsonResponseError::TimedOut => ShellError::new(
                 ShellDaemonUnreachable,
                 "The remote Agent Daemon pairing response timed out",
             ),
-            JsonResponseError::Invalid => ShellError::new(
+            JsonResponseError::Refused | JsonResponseError::Invalid => ShellError::new(
                 ShellDaemonResponseInvalid,
                 "Invalid remote Agent Daemon pairing response",
             ),
@@ -832,6 +827,7 @@ async fn read_pairing_json<T: DeserializeOwned>(response: Response) -> Result<T,
         Ok(problem) if matches!(problem.problem, ProblemKind::Daemon(_)) => {
             Err(JsonResponseError::Daemon(problem))
         }
+        Err(JsonResponseError::TimedOut) => Err(JsonResponseError::TimedOut),
         _ => Err(JsonResponseError::Refused),
     }
 }

@@ -159,37 +159,48 @@ async fn remote_pairing_rejects_an_incompatible_daemon_before_exchanging_the_cod
 }
 
 #[tokio::test]
-async fn pairing_passes_a_coded_daemon_failure_to_the_desktop() {
+async fn pairing_distinguishes_a_rejected_code_from_an_invalid_daemon_response() {
     tokio::time::timeout(REQUEST_TIMEOUT * 2, async {
         let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let origin = local_origin(listener.local_addr().unwrap());
-        let problem = serde_json::json!({
+        let rejection = serde_json::json!({
             "code": "pairing_code_rejected",
             "message": "the pairing code is invalid or expired",
             "field": "code",
         });
         let client = local_client().unwrap();
-        let (paired, ()) = tokio::join!(
-            exchange_remote_code(&client, origin, "fixture-code"),
-            async {
-                report_health(&listener, SERVICE, Uuid::new_v4()).await;
-                let (stream, _) = listener.accept().await.unwrap();
-                let mut reader = BufReader::new(stream);
-                let mut line = String::new();
-                reader.read_line(&mut line).await.unwrap();
-                assert!(line.starts_with("POST /api/pairing/exchange "));
-                let body = problem.to_string();
-                let response = format!(
-                    "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
-                    body.len(),
-                );
-                reader.get_mut().write_all(response.as_bytes()).await.unwrap();
-            },
-        );
-        let Err(error) = paired else {
-            panic!("remote pairing unexpectedly succeeded");
-        };
-        assert_eq!(serde_json::to_value(error).unwrap(), problem);
+        for (status, body, expected) in [
+            ("401 Unauthorized", rejection.to_string(), rejection),
+            (
+                "502 Bad Gateway",
+                "<html>Proxy error</html>".to_owned(),
+                serde_json::json!({
+                    "code": "shell_daemon_response_invalid",
+                    "message": "Invalid remote Agent Daemon pairing response",
+                }),
+            ),
+        ] {
+            let (paired, ()) = tokio::join!(
+                exchange_remote_code(&client, origin.clone(), "fixture-code"),
+                async {
+                    report_health(&listener, SERVICE, Uuid::new_v4()).await;
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut reader = BufReader::new(stream);
+                    let mut line = String::new();
+                    reader.read_line(&mut line).await.unwrap();
+                    assert!(line.starts_with("POST /api/pairing/exchange "));
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len(),
+                    );
+                    reader.get_mut().write_all(response.as_bytes()).await.unwrap();
+                },
+            );
+            let Err(error) = paired else {
+                panic!("remote pairing unexpectedly succeeded");
+            };
+            assert_eq!(serde_json::to_value(error).unwrap(), expected);
+        }
     })
     .await
     .expect("the loopback fixture should finish without a timeout");

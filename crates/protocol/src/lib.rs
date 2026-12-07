@@ -457,7 +457,7 @@ pub enum Problem {
     WebhookIngressBusy,
     /// The sender did not finish uploading the webhook body in time.
     WebhookBodyTimeout,
-    /// The sender did not supply a valid JSON body within the webhook size limit.
+    /// The sender did not supply a valid JSON body for this webhook.
     WebhookBodyInvalid,
 }
 
@@ -474,7 +474,6 @@ pub enum ShellProblem {
     ShellPairingLinkRequired,
     ShellLocalPairingRequired,
     ShellPairingCodeInvalid,
-    ShellPairingCodeRejected,
     ShellPairingCodeUnavailable,
     ShellLocalDaemonChanged,
     ShellLocalDaemonUnverified,

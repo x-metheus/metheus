@@ -110,6 +110,41 @@ test("the open Conversation and composer follow a language change", async () => 
   });
 });
 
+test("a rejected message identifies the composer field in the Display Language", async () => {
+  const serviceUrl = "https://composer.example";
+  const originalShell = globalThis.__METHEUS_SHELL__;
+  globalThis.__METHEUS_SHELL__ = {
+    protocol: { version: 6, header: "x-metheus-protocol-version" },
+    service: { baseUrl: () => serviceUrl, deviceToken: () => "fixture-pairing" },
+  } as Shell;
+  const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
+  const message = "message text must be nonempty";
+  const fetcher = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ service: "metheus-agent-daemon", protocolVersion: 6 }))
+    .mockResolvedValueOnce(Response.json({ bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [] }))
+    .mockResolvedValueOnce(new Response(new ReadableStream(), { headers: { "Content-Type": "text/event-stream" } }))
+    .mockResolvedValueOnce(Response.json({ code: "message_text_required", field: "text", message }, { status: 400 }));
+  try {
+    await withDesktop(async (browser, start) => {
+      const feed = createConversationFeed();
+      feed.draft = "Check this file.";
+      await start(["ja"], <AgentConversationView bot={bot} feed={feed} target={undefined}
+        onMissing={() => {}} onScheduledTasksChanged={() => {}} />);
+      const { document } = browser;
+      const composer = document.querySelector('form[aria-label="メッセージ作成"]')!;
+      await act(async () => composer.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true })));
+      const textarea = composer.querySelector("textarea")!;
+      expect(textarea.getAttribute("aria-invalid")).toBe("true");
+      const description = document.getElementById(textarea.getAttribute("aria-describedby")!);
+      expect(description?.textContent).toBe("メッセージを入力してから送信してください。");
+      expect(composer.textContent).not.toContain(message);
+    });
+  } finally {
+    fetcher.mockRestore();
+    globalThis.__METHEUS_SHELL__ = originalShell;
+  }
+});
+
 test("Conversation translates attachment, activity, and card controls while preserving their content", async () => {
   await withDesktop(async (browser, start) => {
     const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };

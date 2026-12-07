@@ -30,7 +30,6 @@ export const zhHansProblems = problemMessages({
   shell_pairing_link_required: "要切换连接，请打开新 Agent Daemon 提供的配对链接。",
   shell_local_pairing_required: "请使用配对码通过 HTTP 连接本地 Agent Daemon。",
   shell_pairing_code_invalid: "请输入 Agent Daemon 提供的有效配对码。",
-  shell_pairing_code_rejected: "Agent Daemon 拒绝了配对码。请检查配对码，或获取新码。",
   shell_pairing_code_unavailable: "无法从本地 Agent Daemon 获取配对码。请重试，或手动输入配对码。",
   shell_local_daemon_changed: "本地 Agent Daemon 已更改。请重新配对此设备。",
   shell_local_daemon_unverified: "无法验证本地 Agent Daemon。请确认正确的 Agent Daemon 正在已配置的地址上运行。",
@@ -250,7 +249,7 @@ export const zhHansProblems = problemMessages({
   attachment_metadata_invalid: "有一个附件的名称或文件类型无效。请移除该附件，再重新添加文件。",
   attachment_not_found: "此附件在当前对话中不可用。",
   attachment_unavailable: "此附件的内容已不可用。如果你还有原文件，请重新添加。",
-  turn_runtime_unavailable: "Agent Daemon 无法开始此次工作。请重启 Agent Daemon 后重试。",
+  turn_runtime_unavailable: "Agent Daemon 无法开始此次工作。请重启 Agent Daemon，查看对话后再重试。",
   event_cursor_invalid: "无法从上次更新的位置继续对话。请重新加载对话。",
   pairing_code_rejected: "配对码不正确或已过期。请检查配对码，或从 Agent Daemon 获取新码。",
   device_pairing_required: "此设备需要重新配对。请从 Agent Daemon 获取新的配对码。",
@@ -262,7 +261,7 @@ export const zhHansProblems = problemMessages({
   webhook_pending_full: "此定时任务的 Webhook 队列已满。请等待一分钟再发送。",
   webhook_ingress_busy: "Agent Daemon 正忙于接收 Webhook。请稍后重试。",
   webhook_body_timeout: "接收 Webhook 请求正文超时。请重新发送。",
-  webhook_body_invalid: "请发送不超过 16 KiB 的有效 JSON，并将 Content-Type 请求头设为 application/json。",
+  webhook_body_invalid: "请为此 Webhook 发送有效的 JSON 正文。",
 });
 
 export const zhHansProblemControls = {

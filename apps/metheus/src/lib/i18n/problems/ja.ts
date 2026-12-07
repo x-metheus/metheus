@@ -30,7 +30,6 @@ export const jaProblems = problemMessages({
   shell_pairing_link_required: "接続先を変更するには、新しい Agent Daemon のペアリングリンクを開いてください。",
   shell_local_pairing_required: "HTTP でローカルの Agent Daemon に接続するには、ペアリングコードを使用してください。",
   shell_pairing_code_invalid: "Agent Daemon が発行した有効なペアリングコードを入力してください。",
-  shell_pairing_code_rejected: "Agent Daemon がペアリングコードを拒否しました。コードを確認するか、新しいコードを取得してください。",
   shell_pairing_code_unavailable: "ローカルの Agent Daemon からペアリングコードを取得できませんでした。再試行するか、コードを手動で入力してください。",
   shell_local_daemon_changed: "ローカルの Agent Daemon が変更されました。このデバイスを再度ペアリングしてください。",
   shell_local_daemon_unverified: "ローカルの Agent Daemon を確認できませんでした。設定したアドレスで正しい Agent Daemon が動作していることを確認してください。",
@@ -250,7 +249,7 @@ export const jaProblems = problemMessages({
   attachment_metadata_invalid: "添付ファイルの名前または形式が無効です。該当するファイルを削除し、添付し直してください。",
   attachment_not_found: "この会話ではこの添付ファイルを利用できません。",
   attachment_unavailable: "この添付ファイルの内容は利用できなくなりました。元のファイルがある場合は、添付し直してください。",
-  turn_runtime_unavailable: "Agent Daemon がこの処理を開始できませんでした。Agent Daemon を再起動してから、もう一度お試しください。",
+  turn_runtime_unavailable: "Agent Daemon がこの処理を開始できませんでした。Agent Daemon を再起動し、会話を確認してから、もう一度お試しください。",
   event_cursor_invalid: "会話を前回の更新位置から再開できません。会話を再読み込みしてください。",
   pairing_code_rejected: "ペアリングコードが正しくないか、有効期限が切れています。コードを確認するか、Agent Daemon から新しいコードを取得してください。",
   device_pairing_required: "このデバイスを再度ペアリングする必要があります。Agent Daemon から新しいペアリングコードを取得してください。",
@@ -262,7 +261,7 @@ export const jaProblems = problemMessages({
   webhook_pending_full: "このスケジュールタスクの Webhook キューがいっぱいです。1 分待ってから送信し直してください。",
   webhook_ingress_busy: "Agent Daemon は現在 Webhook の受信で混み合っています。少し待ってから、もう一度お試しください。",
   webhook_body_timeout: "Webhook の本文を受信するのに時間がかかりすぎました。もう一度送信してください。",
-  webhook_body_invalid: "16 KiB 以下の有効な JSON を本文に指定し、Content-Type ヘッダーを application/json に設定してください。",
+  webhook_body_invalid: "この Webhook の本文には有効な JSON を指定してください。",
 });
 
 export const jaProblemControls = {

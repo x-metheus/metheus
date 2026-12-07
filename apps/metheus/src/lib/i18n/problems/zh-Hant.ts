@@ -30,7 +30,6 @@ export const zhHantProblems = problemMessages({
   shell_pairing_link_required: "若要切換連線，請開啟新的 Agent Daemon 提供的配對連結。",
   shell_local_pairing_required: "請使用配對碼透過 HTTP 連線至本機 Agent Daemon。",
   shell_pairing_code_invalid: "請輸入 Agent Daemon 提供的有效配對碼。",
-  shell_pairing_code_rejected: "Agent Daemon 拒絕了配對碼。請檢查配對碼，或取得新的配對碼。",
   shell_pairing_code_unavailable: "無法從本機 Agent Daemon 取得配對碼。請重試，或手動輸入配對碼。",
   shell_local_daemon_changed: "本機 Agent Daemon 已變更。請重新配對這個裝置。",
   shell_local_daemon_unverified: "無法驗證本機 Agent Daemon。請確認正確的 Agent Daemon 正在已設定的位址上執行。",
@@ -250,7 +249,7 @@ export const zhHantProblems = problemMessages({
   attachment_metadata_invalid: "有一個附件的名稱或檔案類型無效。請移除該附件，再重新附加檔案。",
   attachment_not_found: "這個附件在目前的對話中無法使用。",
   attachment_unavailable: "這個附件的內容已無法取得。如果你還有原始檔案，請重新附加。",
-  turn_runtime_unavailable: "Agent Daemon 無法開始這項工作。請重新啟動 Agent Daemon 後再試一次。",
+  turn_runtime_unavailable: "Agent Daemon 無法開始這項工作。請重新啟動 Agent Daemon，查看對話後再試一次。",
   event_cursor_invalid: "無法從上次更新的位置繼續對話。請重新載入對話。",
   pairing_code_rejected: "配對碼不正確或已過期。請檢查配對碼，或向 Agent Daemon 取得新的配對碼。",
   device_pairing_required: "這個裝置需要重新配對。請向 Agent Daemon 取得新的配對碼。",
@@ -262,7 +261,7 @@ export const zhHantProblems = problemMessages({
   webhook_pending_full: "這項排程任務的 Webhook 佇列已滿。請等候一分鐘後再傳送。",
   webhook_ingress_busy: "Agent Daemon 正忙著接收 Webhook。請稍候再試。",
   webhook_body_timeout: "接收 Webhook 請求本文逾時。請重新傳送。",
-  webhook_body_invalid: "請傳送不超過 16 KiB 的有效 JSON，並將 Content-Type 標頭設為 application/json。",
+  webhook_body_invalid: "請為這個 Webhook 傳送有效的 JSON 本文。",
 });
 
 export const zhHantProblemControls = {
