@@ -26,6 +26,7 @@ import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
 import { BotCardField, BotCardForm } from "./BotCardForm.tsx";
 import { BotCardIcon } from "./BotCardIcon.tsx";
+import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { RemoteImageElement } from "./RemoteImageElement.tsx";
 
 const schema = Catalog.fromJson({ ...definition, functions: {} });
@@ -94,7 +95,11 @@ function CardTabTitle({ title, index }: { title: unknown; index: number }) {
 
 type BotCardProps = ConversationCard<BotCardPart> & CardControls;
 type CardModel = NonNullable<ReturnType<typeof cardSurface>>;
-const CardActions = createContext<(BotCardProps & { model: CardModel; noticeId: string | undefined }) | null>(null);
+const CardActions = createContext<(BotCardProps & {
+  model: CardModel;
+  noticeId: string | undefined;
+  invalidField: { id: string; itemIndex: number | undefined } | undefined;
+}) | null>(null);
 const buttonVariants = { default: "outline", primary: "default", borderless: "link" } as const;
 const buttonLayout = "h-auto min-h-7 whitespace-normal wrap-anywhere";
 
@@ -153,12 +158,18 @@ function field(kind: BotCardFieldKind) {
 
 function ValidatedField({ id, itemIndex, kind, props, properties }: Omit<Parameters<typeof BotCardField>[0], "errorId">) {
   const form = useContext(BotCardForm);
+  const controls = useContext(CardActions);
   const errorId = useId();
   const errors = !form?.disabled && Array.isArray(props.validationErrors) ? props.validationErrors as string[] : [];
-  const invalid = errors.length > 0;
+  const problem = controls?.invalidField?.id === id && controls.invalidField.itemIndex === itemIndex
+    ? controls.feedback?.problem : undefined;
+  const invalid = errors.length > 0 || Boolean(problem);
   return <div data-invalid={invalid || undefined} className="flex flex-col gap-1">
     <BotCardField id={id} itemIndex={itemIndex} kind={kind} props={props} properties={properties} errorId={invalid ? errorId : undefined} />
-    {invalid && <FieldError id={errorId} errors={errors.map(message => ({ message }))} />}
+    {invalid && <div id={errorId}>
+      {errors.length > 0 && <FieldError errors={errors.map(message => ({ message }))} />}
+      {problem && <ProblemDisplay problem={problem} variant="field" />}
+    </div>}
   </div>;
 }
 
@@ -446,12 +457,20 @@ function CurrentBotCard(props: BotCardProps) {
   if (!model) return null;
   const skipped = outcome === "skipped";
   const noticeId = outcome === "pending" && model.graph.interactive ? descriptionId : undefined;
+  const feedback = outcome === "pending" ? props.feedback : undefined;
+  const fieldId = feedback?.problem.field?.match(/^action\.values\.(.+)$/)?.[1];
+  const action = feedback?.input.action;
+  const placement = fieldId && model.graph.placements.get(fieldId);
+  const invalidField = fieldId && model.fields.has(fieldId) && placement ? {
+    id: fieldId,
+    itemIndex: action && placement.template === model.graph.placements.get(action.componentId)?.template ? action.itemIndex : undefined,
+  } : undefined;
   // Bound fields share their root data slot. Literal fields have a separate value per row.
   const fieldKey = (id: string, index?: number) => instanceKey(id, model.fields.get(id)?.path === undefined ? index : undefined);
   return <section aria-label={card.summary} data-skipped={skipped ? "" : undefined}
     className="flex w-full max-w-full min-w-0 flex-col gap-2 data-[skipped]:opacity-60">
     {skipped && <Badge variant="secondary">{translate(locale, "conversation.card.skipped")}</Badge>}
-    <CardActions.Provider value={{ ...props, model, noticeId }}>
+    <CardActions.Provider value={{ ...props, feedback, model, noticeId, invalidField }}>
       <BotCardForm.Provider value={{ data: model.data,
         value: (id, index) => skipped ? undefined : values.get(fieldKey(id, index)),
         disabled: props.disabled || Boolean(props.attempt) || outcome !== "pending",
@@ -460,6 +479,8 @@ function CurrentBotCard(props: BotCardProps) {
         <A2uiSurface surface={model.surface} />
       </BotCardForm.Provider>
     </CardActions.Provider>
+    {feedback && !invalidField && <ProblemDisplay problem={feedback.problem}
+      actions={props.reload ? { reload: props.reload } : {}} busy={props.disabled} />}
     {noticeId && <CardDescription id={noticeId}>{translate(locale, "conversation.card.answerNotice")}</CardDescription>}
   </section>;
 }

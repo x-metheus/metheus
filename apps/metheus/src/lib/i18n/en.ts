@@ -199,7 +199,6 @@ export const en = {
   "conversation.question.retryAnswer": "Retry answer",
   "conversation.question.submit": "Submit",
   "conversation.question.optional": "{prompt} (optional)",
-  "conversation.question.answerLimit": "Use up to {count} characters.",
   "conversation.question.searchFor": "Search options for {prompt}",
   "conversation.question.searchOptions": "Search options",
   "conversation.question.noMatchingOptions": "No matching options.",

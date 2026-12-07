@@ -116,7 +116,74 @@ export type Problem =
 	max_bytes: number,
 } } |
 /**  A Bot name cannot be blank. */
-{ code: "bot_name_required" };
+{ code: "bot_name_required" } |
+/**  The Card Response request could not be decoded. */
+{ code: "card_response_invalid" } |
+/**  The card is unavailable for a response. */
+{ code: "card_not_found" } |
+/**  The card no longer accepts responses. */
+{ code: "card_closed" } |
+/**  The response does not use the interaction offered by the Bot Card. */
+{ code: "card_action_unavailable" } |
+/**  The Bot Card item is missing or is unavailable for the selected action. */
+{ code: "card_item_unavailable" } |
+/**  The stored Bot Card has an invalid definition. */
+{ code: "card_definition_invalid" } |
+/**  The response includes a value for a field outside the selected action. */
+{ code: "card_field_unknown" } |
+/**  A text field needs a text value. */
+{ code: "card_text_invalid" } |
+/**  A text value exceeds the supported length. */
+{ code: "card_text_too_long"; params: {
+	/**  Maximum number of characters in the text value. */
+	limit: number,
+} } |
+/**  A numeric field needs a number. */
+{ code: "card_number_invalid" } |
+/**  A checkbox needs a boolean value. */
+{ code: "card_checkbox_invalid" } |
+/**  The selection must contain distinct options offered by the Bot Card. */
+{ code: "card_choices_invalid" } |
+/**  The field accepts at most one option. */
+{ code: "card_choice_single_required" } |
+/**  The number is outside the range offered by the Bot Card. */
+{ code: "card_number_out_of_range" } |
+/**  The number does not match an available slider step. */
+{ code: "card_number_step_invalid" } |
+/**  The date or time does not match the available input. */
+{ code: "card_date_time_invalid" } |
+/**  The date or time is outside the range offered by the Bot Card. */
+{ code: "card_date_time_out_of_range" } |
+/**  One or more values failed a check on the Bot Card. */
+{ code: "card_check_failed" } |
+/**  The response does not match the Bot Question that was offered. */
+{ code: "question_response_mismatch" } |
+/**  An answer was supplied more than once for the same question. */
+{ code: "question_answer_duplicate" } |
+/**  The question requires a text answer. */
+{ code: "question_text_required" } |
+/**  The question requires an offered choice. */
+{ code: "question_choice_required" } |
+/**  This question does not offer an Other answer. */
+{ code: "question_other_unavailable" } |
+/**  The Other answer is blank. */
+{ code: "question_other_blank" } |
+/**  The question accepts at most one answer. */
+{ code: "question_single_answer_required" } |
+/**  The response is missing a required answer. */
+{ code: "question_answer_required"; params: {
+	/**  Prompt of the unanswered Bot Question. */
+	prompt: string,
+} } |
+/**  An option was selected more than once for the same answer. */
+{ code: "question_option_duplicate" } |
+/**  The selected option was not offered for this Bot Question. */
+{ code: "question_option_unavailable" } |
+/**  A text or Other answer exceeds the supported length. */
+{ code: "question_answer_too_long"; params: {
+	/**  Maximum number of characters in the answer. */
+	limit: number,
+} };
 
 /**  The wire body for a coded problem returned by the Agent Daemon or the desktop shell. */
 export type ProblemBody = {

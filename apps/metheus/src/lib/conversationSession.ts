@@ -27,6 +27,7 @@ import { upsertCredentialRequest, type CredentialRequest } from "./credentialReq
 import { probeDaemonProtocol, ProtocolMismatch } from "./daemonProtocol.ts";
 import type { ProblemBody } from "./generated/problems.ts";
 import { decodeProblem, type ProblemNotice } from "./problems.ts";
+import type { DisplayProblem } from "./i18n/problems/types.ts";
 import { getShell } from "./shell.ts";
 import type { CachedConversationTimeline } from "./timelineCache.ts";
 
@@ -41,13 +42,19 @@ export interface ConversationCard<T extends ReplyCard = ReplyCard> {
 
 export type ConversationQuestion = ConversationCard<BotQuestion>;
 
+export interface CardResponseFeedback {
+  input: CardResponseInput;
+  problem: DisplayProblem;
+}
+
 export interface CardControls {
   disabled: boolean;
   attempt: CardResponseInput | undefined;
+  feedback?: CardResponseFeedback | undefined;
+  reload?: () => void;
   respond: (input: CardResponseInput) => Promise<void>;
 }
 
-const uncertainCardResponse = "Could not confirm the answer. Retry the same answer or check the Conversation.";
 const timelinePageSize = 30;
 
 type ConversationTimelinePart =
@@ -82,6 +89,7 @@ export interface ConversationFeed {
   failure: string | ProblemNotice;
   submitting: boolean;
   cardSubmission?: { request: CardResponseRequest; submitting: boolean };
+  cardResponseFeedback?: CardResponseFeedback;
   version: number;
   listeners: Set<() => void>;
 }
@@ -145,10 +153,9 @@ function notifyConversationFeed(feed: ConversationFeed): void {
 }
 
 function reconcileCardSubmission(feed: ConversationFeed, message: AgentMessage): void {
-  if (feed.cardSubmission && message.role === "user" && message.id > feed.cardSubmission.request.card.messageId) {
-    delete feed.cardSubmission;
-    if (feed.failure === uncertainCardResponse) feed.failure = "";
-  }
+  if (message.role !== "user") return;
+  if (feed.cardSubmission && message.id > feed.cardSubmission.request.card.messageId) delete feed.cardSubmission;
+  if (feed.cardResponseFeedback && message.id > feed.cardResponseFeedback.input.card.messageId) delete feed.cardResponseFeedback;
 }
 
 /** Merge a paired-client update and report whether the request is still pending. */
@@ -415,7 +422,7 @@ export async function submitCardResponse(
 
   const attempt = { request: previous?.request ?? { ...input, requestId: crypto.randomUUID() }, submitting: true };
   feed.cardSubmission = attempt;
-  feed.failure = "";
+  delete feed.cardResponseFeedback;
   notifyConversationFeed(feed);
   try {
     const message = await submit(attempt.request);
@@ -423,13 +430,15 @@ export async function submitCardResponse(
     reconcileCardSubmission(feed, message);
   } catch (error) {
     if (feed.cardSubmission !== attempt) return;
-    if (error instanceof DaemonError && (error.problem?.code === "provider_unconfigured" ||
+    if (error instanceof ProtocolMismatch || (error instanceof DaemonError && error.status === 401)) {
+      delete feed.cardSubmission;
+    } else if (error instanceof DaemonError && (error.problem?.code === "provider_unconfigured" ||
       (error.status < 500 && error.status !== 408))) {
       delete feed.cardSubmission;
-      feed.failure = error.problem ?? error.message;
+      feed.cardResponseFeedback = { input, problem: error.problem ?? { code: "card_response_rejected" } };
     } else {
       attempt.submitting = false;
-      feed.failure = uncertainCardResponse;
+      feed.cardResponseFeedback = { input, problem: { code: "card_response_unconfirmed" } };
     }
   } finally {
     notifyConversationFeed(feed);
@@ -499,6 +508,7 @@ export function useConversationSession(
   },
 ) {
   const [connection, setConnection] = useState<ConversationConnection>("connecting");
+  const [reloadCount, setReloadCount] = useState(0);
   const [defaultTransport] = useState(() => transport ?? createDaemonConversationTransport());
   const activeTransport = transport ?? defaultTransport;
 
@@ -572,7 +582,13 @@ export function useConversationSession(
       controller.abort();
       feed.timelineRequest?.controller.abort();
     };
-  }, [activeTransport, botId, cache, feed, notify, onBotChanged, onMissing, onScheduledTasksChanged, reconnectDelayMs]);
+  }, [activeTransport, botId, cache, feed, notify, onBotChanged, onMissing, onScheduledTasksChanged, reconnectDelayMs, reloadCount]);
+
+  const reloadCard = useCallback(() => {
+    delete feed.cardResponseFeedback;
+    setConnection("connecting");
+    setReloadCount(count => count + 1);
+  }, [feed]);
 
   const loadEarlier = useCallback(() => {
     if (connection !== "connected") return;
@@ -693,6 +709,8 @@ export function useConversationSession(
     connection,
     submitting: feed.submitting,
     cardSubmission: feed.cardSubmission,
+    cardResponseFeedback: feed.cardResponseFeedback,
+    reloadCard,
     hasHistory: feed.bot !== undefined,
     composerDisabled,
     draft: feed.draft,

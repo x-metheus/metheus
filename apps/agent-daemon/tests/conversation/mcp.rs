@@ -729,21 +729,85 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
                 .send()
         };
         if index == 0 {
-            for (field, value) in [
-                ("unknown", json!(true)),
-                ("note", json!(false)),
-                ("notify", json!("yes")),
-                ("items", json!(["unoffered"])),
-                ("priority", json!(2.5)),
-                ("date", json!("2027-03-32")),
-                ("note", json!("")),
-                ("note", json!("é".repeat(1025))),
-                ("items", json!([])),
+            for (field, value, code, problem_field) in [
+                (
+                    "unknown",
+                    json!(true),
+                    "card_field_unknown",
+                    "action.values",
+                ),
+                (
+                    "note",
+                    json!(false),
+                    "card_text_invalid",
+                    "action.values.note",
+                ),
+                (
+                    "notify",
+                    json!("yes"),
+                    "card_checkbox_invalid",
+                    "action.values.notify",
+                ),
+                (
+                    "items",
+                    json!(["unoffered"]),
+                    "card_choices_invalid",
+                    "action.values.items",
+                ),
+                (
+                    "priority",
+                    json!(2.5),
+                    "card_number_step_invalid",
+                    "action.values.priority",
+                ),
+                (
+                    "priority",
+                    json!(6),
+                    "card_number_out_of_range",
+                    "action.values.priority",
+                ),
+                (
+                    "date",
+                    json!("2027-03-32"),
+                    "card_date_time_invalid",
+                    "action.values.date",
+                ),
+                (
+                    "date",
+                    json!("2027-05-01"),
+                    "card_date_time_out_of_range",
+                    "action.values.date",
+                ),
+                ("note", json!(""), "card_check_failed", "action.values"),
+                (
+                    "note",
+                    json!("é".repeat(1025)),
+                    "card_text_too_long",
+                    "action.values.note",
+                ),
+                ("items", json!([]), "card_check_failed", "action.values"),
             ] {
                 let mut invalid = request.clone();
                 invalid["action"]["values"][field] = value;
                 let rejected = submit(&invalid).await.unwrap();
                 assert_eq!(rejected.status(), StatusCode::BAD_REQUEST, "{invalid}");
+                let problem: Value = rejected.json().await.unwrap();
+                assert_eq!(problem["code"], code, "{invalid}");
+                assert_eq!(problem["field"], problem_field, "{invalid}");
+                assert!(problem.get("output").is_none(), "{problem}");
+                if code == "card_text_too_long" {
+                    assert_eq!(problem["params"], json!({"limit": 1024}));
+                } else {
+                    assert!(problem.get("params").is_none(), "{problem}");
+                }
+                if code == "card_check_failed" {
+                    let body = problem.to_string();
+                    assert!(
+                        !body.contains("Enter a note using letters and spaces."),
+                        "{body}"
+                    );
+                    assert!(!body.contains("Choose an inventory item."), "{body}");
+                }
             }
             let snapshot = daemon.snapshot(&client, id).await;
             assert!(snapshot["items"].as_array().unwrap().iter().any(|item| {

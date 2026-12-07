@@ -205,6 +205,35 @@ test.each(["before", "after"])("a per-Bot Card Response item reconciles a submis
   expect(rendered).not.toContain(answer.text);
 });
 
+test("a rejected Bot Question answer shows the localized problem on that question", async () => {
+  const feed = createConversationFeed();
+  reconcileConversationSnapshot(feed, messageSnapshot([question]));
+  const originalShell = globalThis.__METHEUS_SHELL__;
+  globalThis.__METHEUS_SHELL__ = {
+    protocol, service: { baseUrl: () => "https://daemon.example", deviceToken: () => "fixture-pairing" },
+  } as Shell;
+  const fetcher = spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({
+    code: "question_option_unavailable", field: "selection.optionId", message: "Operator diagnostic only",
+  }, { status: 400 }));
+  const browser = new Window();
+  try {
+    await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request));
+    browser.document.body.innerHTML = renderToStaticMarkup(createElement(DisplayLanguageProvider, {
+      preferredLanguages: ["ja"], children: createElement(AgentConversationView, {
+        bot, feed, onMissing: () => {}, onScheduledTasksChanged: () => {}, target: undefined,
+      }),
+    }));
+    const group = browser.document.querySelector('[role="group"][aria-describedby]');
+    expect(group?.textContent).toContain("提示された選択肢から選んでください。");
+    expect(group?.textContent).toContain(card.question.prompt);
+    expect(browser.document.body.textContent).not.toContain("Operator diagnostic only");
+  } finally {
+    fetcher.mockRestore();
+    globalThis.__METHEUS_SHELL__ = originalShell;
+    await browser.happyDOM.close();
+  }
+});
+
 test("a Card Response rejected for missing provider settings keeps the answer editable", async () => {
   const feed = createConversationFeed();
   reconcileConversationSnapshot(feed, messageSnapshot([question]));
@@ -213,7 +242,8 @@ test("a Card Response rejected for missing provider settings keeps the answer ed
     throw new DaemonError(503, problem.message, problem.code, problem);
   });
   expect(feed.cardSubmission).toBeUndefined();
-  expect(feed.failure).toEqual(problem);
+  expect(conversationMarkup(feed)).toContain("Open Provider settings");
+  expect(conversationMarkup(feed)).not.toContain(problem.message);
 });
 
 test("tapping a Bot Question submits immediately and retrying a lost acknowledgment keeps the original choice", async () => {
@@ -877,6 +907,7 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
           part.cards?.map(({ card, messageId, outcome }) => card.kind === "bot_card" && createElement(BotCard, {
             key: card.id, card, messageId, outcome,
             disabled: Boolean(feed.cardSubmission?.submitting), attempt: feed.cardSubmission?.request,
+            feedback: feed.cardResponseFeedback,
             respond: input => submitCardResponse(feed, input, request => { submitted.push(request); return receipt.promise; }),
           })));
       })))));
@@ -909,6 +940,20 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
           fields[index]!.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
         }
       });
+      const problem = {
+        code: "card_text_too_long", field: "action.values.note", params: { limit: 1024 }, message: "Operator diagnostic only",
+      } as const;
+      await act(async () => buttons[1]!.click());
+      await act(async () => receipt.reject(new DaemonError(400, problem.message, problem.code, problem)));
+      await render();
+      expect(rows[0]?.textContent).not.toContain("Use up to 1,024 characters.");
+      expect(rows[1]?.textContent).toContain("Use up to 1,024 characters.");
+      expect(fields[1]?.getAttribute("aria-invalid")).toBe("true");
+      expect(before?.textContent).not.toContain(problem.message);
+      expect(fields[1]?.disabled).toBe(false);
+
+      receipt = Promise.withResolvers<AgentMessage>();
+      submitted.length = 0;
       await act(async () => { buttons[1]!.click(); buttons[0]!.click(); });
       expect(submitted.map(request => request.action)).toEqual([action]);
       await render();

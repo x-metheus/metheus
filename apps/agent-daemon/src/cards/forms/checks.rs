@@ -1,9 +1,11 @@
 use std::sync::LazyLock;
 
+use metheus_protocol::Problem;
 use regex::{Regex, RegexBuilder};
 use serde_json::Value;
 
 use crate::cards::graph::DataScope;
+use crate::cards::response::ResponseError;
 
 const EMAIL_PATTERN: &str = r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$";
 static EMAIL: LazyLock<Regex> =
@@ -169,14 +171,18 @@ fn portable_pattern(mut rest: &str) -> Option<String> {
     (class_size == 0 && groups.len() == 1).then_some(pattern)
 }
 
-pub(super) fn validate_response(component: &Value, data: DataScope<'_>) -> Result<(), String> {
-    for rule in conditions(component) {
+pub(super) fn validate_response(
+    component: &Value,
+    data: DataScope<'_>,
+) -> Result<(), ResponseError> {
+    for (index, rule) in conditions(component).enumerate() {
         if !condition(&rule["condition"], data) {
             let id = component["id"].as_str().unwrap_or_default();
-            let message = rule["message"]
-                .as_str()
-                .unwrap_or("The value failed a form check.");
-            return Err(format!("{id}: {message}"));
+            return Err(ResponseError::new(
+                Problem::CardCheckFailed,
+                format!("Bot Card response button {id} failed check {}.", index + 1),
+            )
+            .at("action.values"));
         }
     }
     Ok(())

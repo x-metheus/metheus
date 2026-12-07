@@ -128,6 +128,75 @@ pub enum Problem {
     },
     /// A Bot name cannot be blank.
     BotNameRequired,
+
+    // Card Responses (#176)
+    /// The Card Response request could not be decoded.
+    CardResponseInvalid,
+    /// The card is unavailable for a response.
+    CardNotFound,
+    /// The card no longer accepts responses.
+    CardClosed,
+    /// The response does not use the interaction offered by the Bot Card.
+    CardActionUnavailable,
+    /// The Bot Card item is missing or is unavailable for the selected action.
+    CardItemUnavailable,
+    /// The stored Bot Card has an invalid definition.
+    CardDefinitionInvalid,
+    /// The response includes a value for a field outside the selected action.
+    CardFieldUnknown,
+    /// A text field needs a text value.
+    CardTextInvalid,
+    /// A text value exceeds the supported length.
+    CardTextTooLong {
+        /// Maximum number of characters in the text value.
+        limit: u32,
+    },
+    /// A numeric field needs a number.
+    CardNumberInvalid,
+    /// A checkbox needs a boolean value.
+    CardCheckboxInvalid,
+    /// The selection must contain distinct options offered by the Bot Card.
+    CardChoicesInvalid,
+    /// The field accepts at most one option.
+    CardChoiceSingleRequired,
+    /// The number is outside the range offered by the Bot Card.
+    CardNumberOutOfRange,
+    /// The number does not match an available slider step.
+    CardNumberStepInvalid,
+    /// The date or time does not match the available input.
+    CardDateTimeInvalid,
+    /// The date or time is outside the range offered by the Bot Card.
+    CardDateTimeOutOfRange,
+    /// One or more values failed a check on the Bot Card.
+    CardCheckFailed,
+    /// The response does not match the Bot Question that was offered.
+    QuestionResponseMismatch,
+    /// An answer was supplied more than once for the same question.
+    QuestionAnswerDuplicate,
+    /// The question requires a text answer.
+    QuestionTextRequired,
+    /// The question requires an offered choice.
+    QuestionChoiceRequired,
+    /// This question does not offer an Other answer.
+    QuestionOtherUnavailable,
+    /// The Other answer is blank.
+    QuestionOtherBlank,
+    /// The question accepts at most one answer.
+    QuestionSingleAnswerRequired,
+    /// The response is missing a required answer.
+    QuestionAnswerRequired {
+        /// Prompt of the unanswered Bot Question.
+        prompt: String,
+    },
+    /// An option was selected more than once for the same answer.
+    QuestionOptionDuplicate,
+    /// The selected option was not offered for this Bot Question.
+    QuestionOptionUnavailable,
+    /// A text or Other answer exceeds the supported length.
+    QuestionAnswerTooLong {
+        /// Maximum number of characters in the answer.
+        limit: u32,
+    },
 }
 
 /// Stable problem codes returned by the desktop shell.

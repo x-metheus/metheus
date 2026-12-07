@@ -435,12 +435,10 @@ async fn respond_to_card(
     input: Result<Json<CardSubmission>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
     let Json(input) = input.map_err(|error| {
-        ApiError(
+        ApiError::coded(
             error.status(),
-            Problem::new(
-                "invalid_card_response",
-                "expected a request ID, card link, and answers or a single selection",
-            ),
+            DaemonProblem::CardResponseInvalid,
+            "expected a request ID, card link, and a Bot Card action or Bot Question answer",
         )
     })?;
     let receipt = admit_message(&daemon, bot, device, MessageInput::Card(input), None)
@@ -1087,26 +1085,7 @@ pub(crate) async fn run_conversations(
                     Ok(Admission::AttachmentNotFound) => Err(ATTACHMENT_NOT_FOUND),
                     Ok(Admission::Unconfigured) => Err(UNCONFIGURED),
                     Ok(Admission::Replay(receipt)) => Ok(Some(receipt)),
-                    Ok(Admission::CardRejected(reason)) => Err(match reason {
-                        CardRejection::NotFound => ApiError(
-                            StatusCode::NOT_FOUND,
-                            Problem::new(
-                                "card_not_found",
-                                "The card is unavailable for a response.",
-                            ),
-                        ),
-                        CardRejection::Closed => ApiError(
-                            StatusCode::CONFLICT,
-                            Problem::new("card_closed", "This card is already closed."),
-                        ),
-                        CardRejection::InvalidSelection(reason) => ApiError(
-                            StatusCode::BAD_REQUEST,
-                            Problem::Legacy {
-                                code: "invalid_card_selection",
-                                message: reason.into(),
-                            },
-                        ),
-                    }),
+                    Ok(Admission::CardRejected(reason)) => Err(reason.into()),
                     Err(error) => Err(store_error(error)),
                 };
                 let _ = accepted.send(admission);
@@ -1341,6 +1320,32 @@ impl ApiError {
         let mut body = ProblemBody::new(problem, Cow::Borrowed(message));
         body.field = Some(field.to_owned());
         Self(status, Problem::Coded(body))
+    }
+}
+
+impl From<CardRejection> for ApiError {
+    fn from(rejection: CardRejection) -> Self {
+        match rejection {
+            CardRejection::NotFound => Self::coded(
+                StatusCode::NOT_FOUND,
+                DaemonProblem::CardNotFound,
+                "The card is unavailable for a response.",
+            ),
+            CardRejection::Closed => Self::coded(
+                StatusCode::CONFLICT,
+                DaemonProblem::CardClosed,
+                "This card is already closed.",
+            ),
+            CardRejection::InvalidSelection(error) => {
+                let body = ProblemBody::from(error);
+                let status = if body.problem == DaemonProblem::CardDefinitionInvalid {
+                    StatusCode::CONFLICT
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                Self(status, Problem::Coded(body))
+            }
+        }
     }
 }
 

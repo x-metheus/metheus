@@ -122,9 +122,13 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
             botId: bot.id, connected: connection === "connected", reuseDisabled: composerDisabled, onReuse: session.attach,
           }}>
             {part.cards?.map(({ card, messageId, outcome }) => {
+              const feedback = session.cardResponseFeedback;
+              const target = feedback?.input.card;
               const controls = {
                 disabled: composerDisabled || Boolean(session.cardSubmission?.submitting),
                 attempt: session.cardSubmission?.request,
+                feedback: target?.messageId === messageId && target.cardId === card.id ? feedback : undefined,
+                reload: session.reloadCard,
                 respond: session.respondToCard,
               };
               if (card.kind === "bot_card") return <BotCard key={card.id} card={card} messageId={messageId} outcome={outcome} {...controls} />;

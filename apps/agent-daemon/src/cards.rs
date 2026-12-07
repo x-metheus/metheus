@@ -1,10 +1,13 @@
 pub(crate) mod actions;
 pub(crate) mod forms;
 pub(crate) mod graph;
+pub(crate) mod response;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
 
+use metheus_protocol::Problem;
+use response::ResponseError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -14,7 +17,7 @@ const MAX_PROMPT: usize = 1024;
 const MAX_LABEL: usize = 256;
 const MAX_OPTIONS: usize = 10;
 const MAX_QUESTIONS: usize = 10;
-const MAX_ANSWER: usize = 1024;
+const MAX_ANSWER: u32 = 1024;
 
 pub(crate) const CATALOG_JSON: &str = include_str!("agent/bot-card-v1.json");
 
@@ -158,18 +161,32 @@ impl QuestionForm {
         self,
         card: CardLink,
         selection: SingleSelection,
-    ) -> Result<CardResponse, &'static str> {
+    ) -> Result<CardResponse, ResponseError> {
         let Self::Single { question } = self else {
-            return Err("Submit answers for the Bot Question form.");
+            return Err(ResponseError::new(
+                Problem::QuestionResponseMismatch,
+                "Submit answers for the Bot Question form.",
+            )
+            .at("selection"));
         };
         if question.id != selection.question_id {
-            return Err("The response contains an unknown question ID.");
+            return Err(ResponseError::new(
+                Problem::QuestionResponseMismatch,
+                "The response contains an unknown question ID.",
+            )
+            .at("selection.questionId"));
         }
         let option = question
             .options
             .into_iter()
             .find(|option| option.id == selection.option_id)
-            .ok_or("Select an offered option for this question.")?;
+            .ok_or_else(|| {
+                ResponseError::new(
+                    Problem::QuestionOptionUnavailable,
+                    "Select an offered option for this question.",
+                )
+                .at("selection.optionId")
+            })?;
         Ok(CardResponse {
             card,
             selection: Selection::Single(selection),
@@ -185,24 +202,32 @@ impl QuestionForm {
         self,
         card: CardLink,
         answers: Vec<QuestionAnswer>,
-    ) -> Result<CardResponse, &'static str> {
+    ) -> Result<CardResponse, ResponseError> {
         let questions = match self {
             Self::Single { question } => vec![question],
             Self::Form { questions } => questions,
         };
         let mut by_question = HashMap::new();
-        for answer in answers {
+        for (index, answer) in answers.into_iter().enumerate() {
             if !questions
                 .iter()
                 .any(|question| question.id == answer.question_id)
             {
-                return Err("The response contains an unknown question ID.");
+                return Err(ResponseError::new(
+                    Problem::QuestionResponseMismatch,
+                    "The response contains an unknown question ID.",
+                )
+                .at(format!("answers.{index}.questionId")));
             }
             if by_question
-                .insert(answer.question_id.clone(), answer)
+                .insert(answer.question_id.clone(), (index, answer))
                 .is_some()
             {
-                return Err("A question ID cannot be submitted more than once.");
+                return Err(ResponseError::new(
+                    Problem::QuestionAnswerDuplicate,
+                    "A question ID cannot be submitted more than once.",
+                )
+                .at(format!("answers.{index}.questionId")));
             }
         }
 
@@ -210,8 +235,18 @@ impl QuestionForm {
         let mut entered_values = BTreeMap::new();
         let mut bot_authored = Vec::new();
         for question in questions {
-            let answer = by_question.remove(&question.id).unwrap_or_default();
-            let (option_labels, entered) = question.resolve_answer(&answer)?;
+            let submitted = by_question.remove(&question.id);
+            let (index, answer) = submitted.map_or_else(
+                || (None, QuestionAnswer::default()),
+                |(index, answer)| (Some(index), answer),
+            );
+            let (option_labels, entered) =
+                question
+                    .resolve_answer(&answer)
+                    .map_err(|error| match index {
+                        Some(index) => error.within(&format!("answers.{index}")),
+                        None => error.at("answers"),
+                    })?;
             if !answer.option_ids.is_empty() || entered.is_some() {
                 selection.push(QuestionSelection {
                     question_id: question.id.clone(),
@@ -276,35 +311,74 @@ impl Question {
     fn resolve_answer(
         &self,
         answer: &QuestionAnswer,
-    ) -> Result<(Vec<String>, Option<Value>), &'static str> {
+    ) -> Result<(Vec<String>, Option<Value>), ResponseError> {
+        let too_long = |message, field| {
+            ResponseError::new(
+                Problem::QuestionAnswerTooLong { limit: MAX_ANSWER },
+                message,
+            )
+            .at(field)
+        };
         let entered = match self.kind {
             QuestionKind::Text => {
                 if !answer.option_ids.is_empty() || answer.other.is_some() {
-                    return Err("A text question accepts text only.");
+                    let field = if answer.option_ids.is_empty() {
+                        "other"
+                    } else {
+                        "optionIds"
+                    };
+                    return Err(ResponseError::new(
+                        Problem::QuestionTextRequired,
+                        "A text question accepts text only.",
+                    )
+                    .at(field));
                 }
-                trimmed_answer(answer.text.as_deref())?.map(|text| json!({ "text": text }))
+                trimmed_answer(answer.text.as_deref())
+                    .map_err(|message| too_long(message, "text"))?
+                    .map(|text| json!({ "text": text }))
             }
             QuestionKind::Single | QuestionKind::Multiple => {
                 if answer.text.is_some() {
-                    return Err("A choice question accepts options or an offered Other value.");
+                    return Err(ResponseError::new(
+                        Problem::QuestionChoiceRequired,
+                        "A choice question accepts options or an offered Other value.",
+                    )
+                    .at("text"));
                 }
                 if answer.other.is_some() && !self.other {
-                    return Err("This question does not offer Other.");
+                    return Err(ResponseError::new(
+                        Problem::QuestionOtherUnavailable,
+                        "This question does not offer Other.",
+                    )
+                    .at("other"));
                 }
-                let other = trimmed_answer(answer.other.as_deref())?;
+                let other = trimmed_answer(answer.other.as_deref())
+                    .map_err(|message| too_long(message, "other"))?;
                 if answer.other.is_some() && other.is_none() {
-                    return Err("An Other value cannot be blank.");
+                    return Err(ResponseError::new(
+                        Problem::QuestionOtherBlank,
+                        "An Other value cannot be blank.",
+                    )
+                    .at("other"));
                 }
                 if self.kind == QuestionKind::Single
                     && answer.option_ids.len() + usize::from(other.is_some()) > 1
                 {
-                    return Err("A single-choice question accepts at most one answer.");
+                    return Err(ResponseError::new(
+                        Problem::QuestionSingleAnswerRequired,
+                        "A single-choice question accepts at most one answer.",
+                    ));
                 }
                 other.map(|other| json!({ "other": other }))
             }
         };
         if self.required && answer.option_ids.is_empty() && entered.is_none() {
-            return Err("The response is missing a required answer.");
+            return Err(ResponseError::new(
+                Problem::QuestionAnswerRequired {
+                    prompt: self.prompt.clone(),
+                },
+                "The response is missing a required answer.",
+            ));
         }
         let mut seen = HashSet::new();
         let labels = answer
@@ -312,13 +386,23 @@ impl Question {
             .iter()
             .map(|id| {
                 if !seen.insert(id) {
-                    return Err("An option ID cannot be selected more than once.");
+                    return Err(ResponseError::new(
+                        Problem::QuestionOptionDuplicate,
+                        "An option ID cannot be selected more than once.",
+                    )
+                    .at("optionIds"));
                 }
                 self.options
                     .iter()
                     .find(|option| option.id == *id)
                     .map(|option| option.label.clone())
-                    .ok_or("Select an offered option for this question.")
+                    .ok_or_else(|| {
+                        ResponseError::new(
+                            Problem::QuestionOptionUnavailable,
+                            "Select an offered option for this question.",
+                        )
+                        .at("optionIds")
+                    })
             })
             .collect::<Result<_, _>>()?;
         Ok((labels, entered))
@@ -326,7 +410,7 @@ impl Question {
 }
 
 fn trimmed_answer(value: Option<&str>) -> Result<Option<&str>, &'static str> {
-    if value.is_some_and(|value| value.chars().count() > MAX_ANSWER) {
+    if value.is_some_and(|value| value.chars().count() > MAX_ANSWER as usize) {
         return Err("Text and Other answers can contain at most 1024 characters.");
     }
     Ok(value.map(str::trim).filter(|value| !value.is_empty()))
