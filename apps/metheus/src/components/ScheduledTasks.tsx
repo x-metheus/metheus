@@ -6,6 +6,9 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { agentDaemon, DaemonError, type ScheduledTask, type ScheduleRecurrence, type WebhookSetup } from "../lib/agentDaemon.ts";
+import { translate } from "../lib/i18n/catalogs.ts";
+import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
+import type { Locale } from "../lib/i18n/locale.ts";
 
 export const scheduledTasksKey = (baseUrl: string, botId: string) => ["scheduled-tasks", baseUrl, botId];
 
@@ -14,6 +17,7 @@ export function ScheduledTasks({ baseUrl, botId, close }: {
   botId: string;
   close: () => void;
 }) {
+  const { locale } = useDisplayLanguage();
   const queryClient = useQueryClient();
   const queryKey = scheduledTasksKey(baseUrl, botId);
   const plans = useQuery({ queryKey, queryFn: ({ signal }) => agentDaemon.scheduledTasks(botId, signal) });
@@ -36,37 +40,44 @@ export function ScheduledTasks({ baseUrl, botId, close }: {
   return <aside id="scheduled-tasks" aria-labelledby="scheduled-tasks-title"
     className="flex w-72 max-w-[52%] shrink-0 flex-col border-l bg-background">
     <div className="flex items-center justify-between gap-2 border-b px-3 py-2 sm:px-4">
-      <h2 id="scheduled-tasks-title" className="text-sm font-semibold">Scheduled Tasks</h2>
-      <Button variant="ghost" size="icon-sm" aria-label="Close Scheduled Tasks" onClick={close}><XIcon /></Button>
+      <h2 id="scheduled-tasks-title" className="text-sm font-semibold">{translate(locale, "scheduledTasks.title")}</h2>
+      <Button variant="ghost" size="icon-sm" aria-label={translate(locale, "scheduledTasks.close")} onClick={close}><XIcon /></Button>
     </div>
     <div className="min-h-0 flex-1 overflow-auto p-3 sm:p-4">
-      {plans.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> Loading tasks…</p>}
+      {plans.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+        <Spinner aria-hidden /> {translate(locale, "scheduledTasks.loading")}
+      </p>}
       {(plans.isError || update.isError) && <Alert variant="destructive" className="mb-3">
         <CircleAlertIcon />
         <AlertDescription>{plans.isError ? "Could not load Scheduled Tasks." : "Could not update the Scheduled Task."}</AlertDescription>
       </Alert>}
-      {plans.isError && <Button size="sm" variant="outline" onClick={() => void plans.refetch()}>Try again</Button>}
-      {plans.data?.length === 0 && <p className="text-sm text-muted-foreground">No scheduled tasks. Ask this Bot in chat to schedule work.</p>}
+      {plans.isError && <Button size="sm" variant="outline" onClick={() => void plans.refetch()}>
+        {translate(locale, "scheduledTasks.tryAgain")}
+      </Button>}
+      {plans.data?.length === 0 && <p className="text-sm text-muted-foreground">{translate(locale, "scheduledTasks.empty")}</p>}
       {!!plans.data?.length && <ul className="flex flex-col gap-3">
         {plans.data.map(plan => {
           const ongoing = Boolean(plan.recurrence || plan.trigger);
-          const removeLabel = ongoing ? "Delete" : "Cancel";
+          const removeAction = ongoing ? "delete" : "cancel";
           return <li key={plan.id} className="flex flex-col items-start gap-1 rounded-md border p-3">
             <h3 className="w-full wrap-break-word text-sm font-medium">{plan.name}</h3>
-            <TriggerDetails plan={plan} />
-            {plan.trigger?.kind === "webhook" && <WebhookDetails baseUrl={baseUrl} botId={botId} taskId={plan.id} />}
-            {plan.running && <p className="text-xs text-muted-foreground">Running</p>}
+            <TriggerDetails plan={plan} locale={locale} />
+            {plan.trigger?.kind === "webhook" && <WebhookDetails baseUrl={baseUrl} botId={botId} taskId={plan.id} locale={locale} />}
+            {plan.running && <p className="text-xs text-muted-foreground">{translate(locale, "scheduledTasks.running")}</p>}
             {ongoing && <div className="mt-2 flex w-full items-center justify-between gap-2">
-              <label className="text-xs" htmlFor={`schedule-${plan.id}`}>{plan.enabled ? "Enabled" : "Disabled"}</label>
-              <Switch size="sm" id={`schedule-${plan.id}`} aria-label={`Enable ${plan.name}`}
+              <label className="text-xs" htmlFor={`schedule-${plan.id}`}>
+                {translate(locale, plan.enabled ? "scheduledTasks.enabled" : "scheduledTasks.disabled")}
+              </label>
+              <Switch size="sm" id={`schedule-${plan.id}`} aria-label={translate(locale, "scheduledTasks.enableTask", { name: plan.name })}
                 checked={plan.enabled === true} disabled={update.isPending}
                 onCheckedChange={enabled => update.mutate({ id: plan.id, enabled })} />
             </div>}
-            <Button size="sm" variant="outline" className="mt-2" aria-label={`${removeLabel} ${plan.name}`}
+            <Button size="sm" variant="outline" className="mt-2"
+              aria-label={translate(locale, `scheduledTasks.${removeAction}Task`, { name: plan.name })}
               disabled={update.isPending} onClick={() => update.mutate({ id: plan.id })}>
               {update.isPending && update.variables.id === plan.id && update.variables.enabled === undefined &&
-                <Spinner data-icon="inline-start" />}
-              {removeLabel}
+                <Spinner data-icon="inline-start" aria-label={translate(locale, "scheduledTasks.updating")} />}
+              {translate(locale, `scheduledTasks.${removeAction}`)}
             </Button>
           </li>;
         })}
@@ -75,30 +86,32 @@ export function ScheduledTasks({ baseUrl, botId, close }: {
   </aside>;
 }
 
-function TriggerDetails({ plan }: { plan: ScheduledTask }) {
+function TriggerDetails({ plan, locale }: { plan: ScheduledTask; locale: Locale }) {
   if (plan.trigger?.kind === "file_change") {
     return <p className="w-full wrap-break-word text-xs text-muted-foreground">
-      When a workspace file changes<br /><span className="font-mono">{plan.trigger.path}</span>
+      {translate(locale, "scheduledTasks.fileChange")}<br /><span className="font-mono">{plan.trigger.path}</span>
     </p>;
   }
   if (plan.trigger?.kind === "webhook") {
-    return <p className="text-xs text-muted-foreground">When a webhook arrives</p>;
+    return <p className="text-xs text-muted-foreground">{translate(locale, "scheduledTasks.webhook")}</p>;
   }
   if (plan.trigger?.kind === "mcp_resource") {
     return <p className="w-full wrap-break-word text-xs text-muted-foreground">
-      When an MCP resource updates<br /><span className="font-mono">{plan.trigger.uri}</span>
+      {translate(locale, "scheduledTasks.mcpResource")}<br /><span className="font-mono">{plan.trigger.uri}</span>
     </p>;
   }
   return <>
-    {plan.recurrence && <p className="text-xs text-muted-foreground">{formatRecurrence(plan.recurrence)}</p>}
+    {plan.recurrence && <p className="text-xs text-muted-foreground">{formatRecurrence(plan.recurrence, locale)}</p>}
     {plan.timeZone && (plan.nextOccurrence === null ? <p className="text-xs text-muted-foreground">{plan.timeZone}</p> : <>
-      {(!plan.running || plan.recurrence) && <p className="text-xs text-muted-foreground">Next occurrence</p>}
-      <TaskTime occurrence={plan.nextOccurrence} zone={plan.timeZone} />
+      {(!plan.running || plan.recurrence) && <p className="text-xs text-muted-foreground">
+        {translate(locale, "scheduledTasks.nextOccurrence")}
+      </p>}
+      <TaskTime occurrence={plan.nextOccurrence} zone={plan.timeZone} locale={locale} />
     </>)}
   </>;
 }
 
-function WebhookDetails({ baseUrl, botId, taskId }: { baseUrl: string; botId: string; taskId: string }) {
+function WebhookDetails({ baseUrl, botId, taskId, locale }: { baseUrl: string; botId: string; taskId: string; locale: Locale }) {
   const [setup, setSetup] = useState<WebhookSetup | "loading" | "error" | null>(null);
   const visible = setup !== null && typeof setup === "object";
   const detailsId = `webhook-${taskId}`;
@@ -117,8 +130,8 @@ function WebhookDetails({ baseUrl, botId, taskId }: { baseUrl: string; botId: st
   return <div className="flex w-full flex-col items-start gap-2">
     <Button size="xs" variant="outline" onClick={() => void toggleSetup()}
       disabled={setup === "loading"} aria-expanded={visible} aria-controls={detailsId}>
-      {setup === "loading" && <Spinner data-icon="inline-start" />}
-      {visible ? "Hide webhook setup" : "Webhook setup"}
+      {setup === "loading" && <Spinner data-icon="inline-start" aria-label={translate(locale, "scheduledTasks.loadingWebhookSetup")} />}
+      {translate(locale, visible ? "scheduledTasks.hideWebhookSetup" : "scheduledTasks.showWebhookSetup")}
     </Button>
     {setup === "error" && <Alert variant="destructive">
       <AlertDescription>Could not load webhook setup.</AlertDescription>
@@ -126,15 +139,15 @@ function WebhookDetails({ baseUrl, botId, taskId }: { baseUrl: string; botId: st
     <div id={detailsId} className="w-full" hidden={!visible}>
       {visible && <dl className="flex flex-col gap-2 text-xs">
         <div>
-          <dt className="text-muted-foreground">POST URL</dt>
+          <dt className="text-muted-foreground">{translate(locale, "scheduledTasks.webhookPostUrl")}</dt>
           <dd><code className="select-all wrap-anywhere">{baseUrl}{setup.path}</code></dd>
         </div>
         <div>
-          <dt className="text-muted-foreground">Authorization header</dt>
+          <dt className="text-muted-foreground">{translate(locale, "scheduledTasks.webhookAuthorizationHeader")}</dt>
           <dd><code className="select-all wrap-anywhere">Bearer {setup.token}</code></dd>
         </div>
         <div>
-          <dt className="text-muted-foreground">Content-Type header</dt>
+          <dt className="text-muted-foreground">{translate(locale, "scheduledTasks.webhookContentTypeHeader")}</dt>
           <dd><code className="select-all wrap-anywhere">application/json</code></dd>
         </div>
       </dl>}
@@ -142,33 +155,54 @@ function WebhookDetails({ baseUrl, botId, taskId }: { baseUrl: string; botId: st
   </div>;
 }
 
-const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+function formatWallTime(time: string, locale: Locale) {
+  // Use a UTC anchor to format the clock time without shifting it to another time zone.
+  const date = new Date(`2000-01-01T${time}Z`);
+  if (!Number.isFinite(date.getTime())) return time;
+  return new Intl.DateTimeFormat(locale, {
+    hour: "numeric", minute: "numeric", second: time.length > 5 ? "numeric" : undefined, timeZone: "UTC",
+  }).format(date);
+}
 
-function formatRecurrence(rule: ScheduleRecurrence) {
+function formatRecurrence(rule: ScheduleRecurrence, locale: Locale) {
   switch (rule.kind) {
-    case "daily": return `Daily at ${rule.time}`;
-    case "weekdays": return `${weekdays.filter((_, index) => rule.days.includes(index + 1)).join(", ")} at ${rule.time}`;
-    case "monthly": return `Day ${rule.day} of the month at ${rule.time}`;
+    case "daily":
+      return translate(locale, "scheduledTasks.daily", { time: formatWallTime(rule.time, locale) });
+    case "weekdays": {
+      const weekday = new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" });
+      // January 1, 2024 was a Monday, matching the schedule's ISO weekday numbers.
+      const names = [1, 2, 3, 4, 5, 6, 7].filter(day => rule.days.includes(day))
+        .map(day => weekday.format(Date.UTC(2024, 0, day)));
+      return translate(locale, "scheduledTasks.weekdays", {
+        days: new Intl.ListFormat(locale).format(names), time: formatWallTime(rule.time, locale),
+      });
+    }
+    case "monthly":
+      return translate(locale, "scheduledTasks.monthly", {
+        day: new Intl.NumberFormat(locale).format(rule.day), time: formatWallTime(rule.time, locale),
+      });
     case "interval": {
-      const [value, unit] = rule.seconds % 3600 === 0 ? [rule.seconds / 3600, "hour"]
-        : rule.seconds % 60 === 0 ? [rule.seconds / 60, "minute"] : [rule.seconds, "second"];
-      return `Every ${new Intl.NumberFormat(undefined, { style: "unit", unit, unitDisplay: "long" }).format(value)}`;
+      const [value, unit] = rule.seconds % 3600 === 0 ? [rule.seconds / 3600, "hour"] as const
+        : rule.seconds % 60 === 0 ? [rule.seconds / 60, "minute"] as const : [rule.seconds, "second"] as const;
+      const plural = new Intl.PluralRules(locale).select(value) === "one" ? "one" : "other";
+      return translate(locale, `scheduledTasks.interval.${unit}.${plural}`, { count: new Intl.NumberFormat(locale).format(value) });
     }
   }
 }
 
-function TaskTime({ occurrence, zone }: { occurrence: number; zone: string }) {
+function TaskTime({ occurrence, zone, locale }: { occurrence: number; zone: string; locale: Locale }) {
   const date = new Date(occurrence * 1000);
-  let local: string;
+  const format = (timeZone: string) => new Intl.DateTimeFormat(locale, {
+    dateStyle: "medium", timeStyle: "long", timeZone,
+  }).format(date);
+  let formatted: string;
   try {
-    local = new Intl.DateTimeFormat(undefined, {
-      dateStyle: "medium", timeStyle: "long", timeZone: zone,
-    }).format(date);
+    formatted = format(zone);
   } catch {
     // Older desktop WebViews can have an older IANA database than the daemon.
-    local = date.toUTCString();
+    formatted = format("UTC");
   }
   return <time dateTime={date.toISOString()} className="wrap-break-word text-xs">
-    {local}<br /><span className="text-muted-foreground">{zone}</span>
+    {formatted}<br /><span className="text-muted-foreground">{zone}</span>
   </time>;
 }

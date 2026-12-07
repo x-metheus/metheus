@@ -1,0 +1,113 @@
+import { expect, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Window } from "happy-dom";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { ScheduledTasks, scheduledTasksKey } from "../src/components/ScheduledTasks.tsx";
+import type { ScheduledTask, ScheduleRecurrence } from "../src/lib/agentDaemon.ts";
+import { DisplayLanguageProvider, useDisplayLanguage } from "../src/lib/i18n/displayLanguage.tsx";
+
+const baseUrl = "https://daemon.example";
+const botId = "fixture-bot";
+
+function ChooseJapanese() {
+  const { setPreference } = useDisplayLanguage();
+  return <button onClick={() => setPreference("ja")}>日本語</button>;
+}
+
+async function withPanel(tasks: ScheduledTask[] | undefined, run: (browser: Window) => Promise<void>) {
+  const browser = new Window({ url: "http://127.0.0.1:7322" });
+  const element = browser.document.createElement("div");
+  browser.document.body.append(element);
+  const globals = {
+    window: browser, document: browser.document, localStorage: browser.localStorage,
+    HTMLElement: browser.HTMLElement, Element: browser.Element, Node: browser.Node,
+    MutationObserver: browser.MutationObserver, ResizeObserver: browser.ResizeObserver,
+    requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
+    cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)]));
+  Object.assign(globalThis, globals);
+  const query = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, enabled: tasks !== undefined } } });
+  if (tasks) query.setQueryData(scheduledTasksKey(baseUrl, botId), tasks);
+  const root = createRoot(element as unknown as HTMLElement);
+  try {
+    await act(async () => root.render(
+      <QueryClientProvider client={query}>
+        <DisplayLanguageProvider preferredLanguages={["en"]}>
+          <ChooseJapanese />
+          <ScheduledTasks baseUrl={baseUrl} botId={botId} close={() => {}} />
+        </DisplayLanguageProvider>
+      </QueryClientProvider>,
+    ));
+    await run(browser);
+  } finally {
+    await act(async () => root.unmount());
+    query.clear();
+    Object.assign(globalThis, previous);
+    await browser.close();
+  }
+}
+
+test("the open Scheduled Tasks panel updates its text and accessible names when Display Language changes", async () => {
+  await withPanel([], async browser => {
+    const panel = browser.document.querySelector("aside")!;
+    expect(panel.querySelector("h2")?.textContent).toBe("Scheduled Tasks");
+    expect(panel.textContent).toContain("No scheduled tasks.");
+
+    await act(async () => browser.document.querySelector("button")!.click());
+    expect(panel.querySelector("h2")?.textContent).toBe("スケジュールタスク");
+    expect(panel.querySelector("button")?.getAttribute("aria-label")).toBe("スケジュールタスクを閉じる");
+    expect(panel.textContent).toContain("スケジュールタスクはありません。");
+  });
+});
+
+test("the pending panel exposes a localized loading status", async () => {
+  await withPanel(undefined, async browser => {
+    await act(async () => browser.document.querySelector("button")!.click());
+
+    expect(browser.document.querySelector("aside [role=status]")?.textContent).toContain("スケジュールタスクを読み込み中…");
+    expect(Boolean(browser.document.querySelector('aside [aria-label="Loading"]:not([aria-hidden="true"])'))).toBe(false);
+  });
+});
+
+const task: ScheduledTask = {
+  id: "fixture-task", name: "Review reports", instructions: "Read the reports", nextOccurrence: null, running: false,
+};
+
+const recurrenceExamples: { rule: ScheduleRecurrence; english: string; japanese: string }[] = [
+  { rule: { kind: "daily", time: "14:05" }, english: "Daily at 2:05 PM", japanese: "毎日 14:05" },
+  { rule: { kind: "weekdays", days: [7, 1], time: "14:05" }, english: "Mon and Sun at 2:05 PM", japanese: "月、日 14:05" },
+  { rule: { kind: "monthly", day: 3, time: "14:05:09" }, english: "Day 3 of the month at 2:05:09 PM", japanese: "毎月 3 日 14:05:09" },
+  { rule: { kind: "interval", seconds: 3600 }, english: "Every 1 hour", japanese: "1 時間ごと" },
+  { rule: { kind: "interval", seconds: 120 }, english: "Every 2 minutes", japanese: "2 分ごと" },
+  { rule: { kind: "interval", seconds: 45 }, english: "Every 45 seconds", japanese: "45 秒ごと" },
+];
+
+test.each(recurrenceExamples)("recurrence $english follows the Display Language", async ({ rule, english, japanese }) => {
+  await withPanel([{ ...task, recurrence: rule, enabled: true }], async browser => {
+    const row = browser.document.querySelector("aside li")!;
+    expect(row.textContent.replace(/\s+/g, " ")).toContain(english);
+
+    await act(async () => browser.document.querySelector("button")!.click());
+    expect(row.textContent).toContain(japanese);
+    expect(row.querySelector("h3")?.textContent).toBe("Review reports");
+  });
+});
+
+const occurrence = "2025-01-15T02:30:00.000Z";
+
+test.each([
+  { timeZone: "America/New_York", expected: "2025/01/14 21:30:00" },
+  { timeZone: "Etc/Unrecognized", expected: "2025/01/15 2:30:00 UTC" },
+])("the next occurrence for $timeZone uses the Display Language", async ({ timeZone, expected }) => {
+  await withPanel([{ ...task, nextOccurrence: Date.parse(occurrence) / 1000, timeZone }], async browser => {
+    const time = browser.document.querySelector("time")!;
+    await act(async () => browser.document.querySelector("button")!.click());
+
+    expect(time.textContent).toContain(expected);
+    expect(time.textContent).toContain(timeZone);
+    expect(time.getAttribute("datetime")).toBe(occurrence);
+  });
+});
