@@ -435,10 +435,12 @@ async fn respond_to_card(
     input: Result<Json<CardSubmission>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
     let Json(input) = input.map_err(|error| {
-        ApiError::coded(
+        ApiError(
             error.status(),
-            DaemonProblem::CardResponseInvalid,
-            "expected a request ID, card link, and a Bot Card action or Bot Question answer",
+            Problem::new(
+                "invalid_card_response",
+                "expected a request ID, card link, and answers or a single selection",
+            ),
         )
     })?;
     let receipt = admit_message(&daemon, bot, device, MessageInput::Card(input), None)

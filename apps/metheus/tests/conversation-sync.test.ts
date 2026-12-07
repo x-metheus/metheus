@@ -228,14 +228,17 @@ test("a rejected Bot Question answer shows the localized problem on that questio
     expect(group?.textContent).toContain(card.question.prompt);
     expect(browser.document.body.textContent).not.toContain("Operator diagnostic only");
 
-    for (const code of ["question_unknown_fixture", "card_response_unconfirmed"]) {
-      fetcher.mockResolvedValueOnce(Response.json({ code, message: "Operator diagnostic only" }, { status: 400 }));
-      await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request));
-      const rendered = conversationMarkup(feed);
-      expect(rendered).not.toContain("Operator diagnostic only");
-      expect(rendered).not.toContain("Could not confirm the answer");
-      expect(rendered).not.toContain("Could not send this Card Response");
-    }
+    fetcher.mockResolvedValueOnce(Response.json({ code: "question_unknown_fixture", message: "Operator diagnostic only" }, { status: 400 }));
+    await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request));
+    expect(conversationMarkup(feed)).not.toContain("Operator diagnostic only");
+    expect(conversationMarkup(feed)).not.toContain("Could not send this Card Response");
+
+    fetcher.mockResolvedValueOnce(Response.json({ code: "invalid_card_response", message: "Operator diagnostic only" }, { status: 422 }));
+    await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request));
+    const rejected = conversationMarkup(feed);
+    expect(rejected).toContain("Could not send this Card Response");
+    expect(rejected).toContain(">Try again</button>");
+    expect(rejected).not.toContain("Operator diagnostic only");
   } finally {
     fetcher.mockRestore();
     globalThis.__METHEUS_SHELL__ = originalShell;
@@ -277,6 +280,7 @@ test("tapping a Bot Question submits immediately and retrying a lost acknowledgm
   const renderQuestion = () => act(async () => root.render(inEnglish(createElement(BotQuestionCard, {
     question: { card, messageId: question.id, outcome: "pending" },
     disabled: Boolean(feed.cardSubmission?.submitting), attempt: feed.cardSubmission?.request,
+    feedback: feed.cardResponseFeedback,
     respond: input => submitCardResponse(feed, input, request => agentDaemon.respondToCard(bot.id, request)),
   }))));
   const button = (label: string) => [...element.querySelectorAll("button")].find(button => button.textContent === label)!;
@@ -294,7 +298,7 @@ test("tapping a Bot Question submits immediately and retrying a lost acknowledgm
     expect(button("Casual").disabled).toBe(true);
     await act(async () => button("Casual").click());
     expect(fetcher).toHaveBeenCalledTimes(1);
-    await act(async () => button("Retry Formal").click());
+    await act(async () => button("Try again").click());
 
     const requests = fetcher.mock.calls.map(([url, options]) => {
       expect(url).toBe("https://daemon.example/bots/bot/card-responses");
@@ -982,8 +986,9 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
       await render();
       expect(buttons[0]?.disabled).toBe(true);
       expect(buttons[1]?.textContent).toBe(`Retry ${label}`);
+      const retry = [...before!.querySelectorAll("button")].find(button => button.textContent === "Try again")!;
       receipt = Promise.withResolvers<AgentMessage>();
-      await act(async () => buttons[1]!.click());
+      await act(async () => retry.click());
       expect(submitted).toHaveLength(2);
       expect(submitted[1]).toEqual(submitted[0]!);
       const { values: _, ...selection } = action;

@@ -1,11 +1,8 @@
 import type { ProblemKind } from "../../generated/problems.ts";
 import type { PlaceholderNames } from "../catalogs.ts";
 
-export const desktopCardResponseCodes = { card_response_rejected: true, card_response_unconfirmed: true };
-type CardResponseCode = keyof typeof desktopCardResponseCodes;
-type CardResponseProblem = { [Code in CardResponseCode]: { code: Code } }[CardResponseCode];
-
-export type DesktopProblem = ProblemKind | CardResponseProblem;
+// Desktop-local variants can join this union without changing the renderer.
+export type DesktopProblem = ProblemKind;
 export type DisplayProblem = DesktopProblem & { field?: string; output?: string };
 
 type ParamNames<Problem> = Problem extends { params: infer Params } ? keyof Params : never;

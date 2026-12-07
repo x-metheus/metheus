@@ -313,7 +313,7 @@ async fn a_bot_question_commits_once_and_answers_follow_admission_order() {
             "{invalid}"
         );
         let problem: Value = rejected.json().await.unwrap();
-        assert_eq!(problem["code"], "card_response_invalid", "{problem}");
+        assert_eq!(problem["code"], "invalid_card_response", "{problem}");
         assert!(!problem.to_string().contains("Forged label"), "{problem}");
 
         let plain = if answer_first {
@@ -451,7 +451,7 @@ async fn submit_form(
         ),
         (
             json!([{"questionId": "draft", "other": "é".repeat(1025)}]),
-            "question_answer_too_long",
+            "card_text_too_long",
             "answers.0.other",
         ),
         (
@@ -496,7 +496,7 @@ async fn submit_form(
         ),
         (
             json!([{"questionId": "draft", "optionIds": ["first"]}, {"questionId": "copies", "other": "Digital"}, {"questionId": "title", "text": "é".repeat(1025)}]),
-            "question_answer_too_long",
+            "card_text_too_long",
             "answers.2.text",
         ),
         (
@@ -518,7 +518,7 @@ async fn submit_form(
         assert_eq!(problem["field"], field, "{request}");
         assert!(problem.get("output").is_none(), "{problem}");
         match (code, field) {
-            ("question_answer_too_long", _) => {
+            ("card_text_too_long", _) => {
                 assert_eq!(problem["params"], json!({"limit": 1024}), "{problem}")
             }
             ("question_answer_required", "answers.2") => {

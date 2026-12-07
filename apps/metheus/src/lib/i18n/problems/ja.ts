@@ -99,7 +99,6 @@ export const jaProblems = problemMessages({
   device_name_too_long: "デバイス名を {max_bytes} バイト以内に短くしてください。",
   bot_name_required: "Bot の名前を入力してください。",
   // Card Responses (#176)
-  card_response_invalid: "Agent Daemon はカードへの応答を読み取れませんでした。会話を再読み込みしてからもう一度お試しください。",
   card_not_found: "この Bot カードまたは Bot の質問は利用できなくなりました。会話を再読み込みしてください。",
   card_closed: "この Bot カードまたは Bot の質問は締め切られています。会話を再読み込みして最新の内容を確認してください。",
   card_action_unavailable: "この Bot カードで利用できる操作を選んでください。",
@@ -127,9 +126,6 @@ export const jaProblems = problemMessages({
   question_answer_required: "「{prompt}」に回答してから続けてください。",
   question_option_duplicate: "同じ選択肢は一度だけ選んでください。",
   question_option_unavailable: "提示された選択肢から選んでください。",
-  question_answer_too_long: "{limit} 文字以内で入力してください。",
-  card_response_rejected: "カードへの応答を送信できませんでした。内容を確認してからもう一度お試しください。",
-  card_response_unconfirmed: "回答が届いたか確認できませんでした。同じ回答を再送信するか、会話を確認してください。",
 });
 
 export const jaProblemControls = {
@@ -157,4 +153,7 @@ export const jaProblemControls = {
   readBotPermissions: "Bot の権限を読み込めませんでした。",
   saveBotPermissions: "Bot の権限を保存できませんでした。",
   saveBot: "保存できたか確認できませんでした。再試行する前に Bot の一覧を確認してください。",
+  // Card Responses (#176)
+  cardResponseRejected: "カードへの応答を送信できませんでした。内容を確認してからもう一度お試しください。",
+  cardResponseUnconfirmed: "回答が届いたか確認できませんでした。同じ回答を再送信するか、会話を確認してください。",
 } satisfies typeof enProblemControls;

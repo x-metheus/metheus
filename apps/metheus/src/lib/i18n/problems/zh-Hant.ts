@@ -99,7 +99,6 @@ export const zhHantProblems = problemMessages({
   device_name_too_long: "請將裝置名稱縮短至 {max_bytes} 位元組以內。",
   bot_name_required: "請輸入 Bot 名稱。",
   // Card Responses (#176)
-  card_response_invalid: "Agent Daemon 無法讀取這則卡片回覆。請重新載入對話後再試一次。",
   card_not_found: "這張 Bot 卡片或這則 Bot 提問已無法使用。請重新載入對話。",
   card_closed: "這張 Bot 卡片或這則 Bot 提問已關閉。請重新載入對話以查看最新內容。",
   card_action_unavailable: "請選擇這張 Bot 卡片提供的操作。",
@@ -127,9 +126,6 @@ export const zhHantProblems = problemMessages({
   question_answer_required: "請回答「{prompt}」後繼續。",
   question_option_duplicate: "每個選項只能選擇一次。",
   question_option_unavailable: "請從列出的選項中選擇。",
-  question_answer_too_long: "最多可輸入 {limit} 個字元。",
-  card_response_rejected: "無法傳送這則卡片回覆。請檢查後再試一次。",
-  card_response_unconfirmed: "無法確認回覆是否已送達。請重新傳送相同的回覆，或查看對話。",
 });
 
 export const zhHantProblemControls = {
@@ -157,4 +153,7 @@ export const zhHantProblemControls = {
   readBotPermissions: "無法載入 Bot 權限。",
   saveBotPermissions: "無法儲存 Bot 權限。",
   saveBot: "無法確認儲存結果。請先查看 Bot 清單，再試一次。",
+  // Card Responses (#176)
+  cardResponseRejected: "無法傳送這則卡片回覆。請檢查後再試一次。",
+  cardResponseUnconfirmed: "無法確認回覆是否已送達。請重新傳送相同的回覆，或查看對話。",
 } satisfies typeof enProblemControls;

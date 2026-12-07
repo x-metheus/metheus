@@ -19,11 +19,9 @@ import type { CardControls, ConversationCard } from "../lib/conversationSession.
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { Locale } from "../lib/i18n/locale.ts";
-import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
+import { shellNotice, type ProblemNotice, type ShellNotice } from "../lib/problems.ts";
 import { parseHttpsImageUrl } from "../lib/remoteImageUrl.ts";
-import { shellNotice, type ShellNotice } from "../lib/problems.ts";
 import { getShell } from "../lib/shell.ts";
-import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
 import { BotCardField, BotCardForm } from "./BotCardForm.tsx";
 import { BotCardIcon } from "./BotCardIcon.tsx";
@@ -100,7 +98,7 @@ const CardActions = createContext<(BotCardProps & {
   model: CardModel;
   noticeId: string | undefined;
   invalidField: { id: string; itemIndex: number | undefined } | undefined;
-  reportVisibleProblem: (problem: DisplayProblem | undefined) => void;
+  reportVisibleProblem: (problem: ProblemNotice | undefined) => void;
 }) | null>(null);
 const buttonVariants = { default: "outline", primary: "default", borderless: "link" } as const;
 const buttonLayout = "h-auto min-h-7 whitespace-normal wrap-anywhere";
@@ -442,7 +440,7 @@ function CurrentBotCard(props: BotCardProps) {
   const model = useMemo(() => cardSurface(card), [card]);
   const descriptionId = useId();
   const [values, setValues] = useState<ReadonlyMap<string, BotCardValue>>(() => new Map());
-  const [visibleFieldProblem, reportVisibleProblem] = useState<DisplayProblem>();
+  const [visibleFieldProblem, reportVisibleProblem] = useState<ProblemNotice>();
   useEffect(() => {
     if (!model || model.fields.size === 0) return;
     const filled = structuredClone(model.data);
@@ -467,7 +465,8 @@ function CurrentBotCard(props: BotCardProps) {
   const skipped = outcome === "skipped";
   const noticeId = outcome === "pending" && model.graph.interactive ? descriptionId : undefined;
   const feedback = outcome === "pending" ? props.feedback : undefined;
-  const fieldId = feedback?.problem.field?.match(/^action\.values\.(.+)$/)?.[1];
+  const problem = feedback?.problem;
+  const fieldId = problem && "code" in problem ? problem.field?.match(/^action\.values\.(.+)$/)?.[1] : undefined;
   const action = feedback?.input.action;
   const placement = fieldId && model.graph.placements.get(fieldId);
   const invalidField = fieldId && model.fields.has(fieldId) && placement ? {
@@ -489,7 +488,7 @@ function CurrentBotCard(props: BotCardProps) {
       </BotCardForm.Provider>
     </CardActions.Provider>
     {feedback && feedback.problem !== visibleFieldProblem && <ProblemDisplay problem={feedback.problem}
-      actions={props.reload ? { reload: props.reload } : {}} busy={props.disabled} />}
+      actions={{ ...(props.reload && { reload: props.reload }), retry: () => void props.respond(feedback.input) }} busy={props.disabled} />}
     {noticeId && <CardDescription id={noticeId}>{translate(locale, "conversation.card.answerNotice")}</CardDescription>}
   </section>;
 }

@@ -10,6 +10,7 @@ import type { CardControls, CardResponseFeedback, ConversationQuestion } from ".
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
+import type { NextAction } from "../lib/problems.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 const maxAnswerLength = 1024;
@@ -27,14 +28,15 @@ export function BotQuestionCard({ question: { card, messageId, outcome }, disabl
   const skipped = outcome === "skipped";
   const noticeId = `question-${card.id}-notice`;
   const problem = skipped ? undefined : feedback?.problem;
+  const actions = { ...(reload && { reload }), ...(feedback && { retry: () => void respond(feedback.input) }) };
   const locked = disabled || skipped || (Boolean(attempt) && !retry);
   if ("questions" in card) return <QuestionForm questions={card.questions} disabled={locked} skipped={skipped}
-    noticeId={noticeId} retry={retry?.answers} feedback={skipped ? undefined : feedback} reload={reload}
+    noticeId={noticeId} retry={retry?.answers} feedback={skipped ? undefined : feedback} actions={actions}
     respond={answers => respond({ card: link, answers })} />;
 
   const { question } = card;
   const promptId = `question-${card.id}`;
-  const optionErrorId = problem?.field === "selection.optionId" ? `${promptId}-error` : undefined;
+  const optionErrorId = problem && "code" in problem && problem.field === "selection.optionId" ? `${promptId}-error` : undefined;
   const renderOptions = (options: ChoiceQuestion["options"]) => <Field data-invalid={optionErrorId ? true : undefined}>
     <div role="group" aria-labelledby={promptId} aria-describedby={optionErrorId}
       aria-invalid={optionErrorId ? true : undefined} className="flex min-w-0 flex-wrap gap-2">
@@ -59,7 +61,7 @@ export function BotQuestionCard({ question: { card, messageId, outcome }, disabl
         ? <SearchableOptions question={question} disabled={locked}>{renderOptions}</SearchableOptions>
         : renderOptions(question.options)}
       {problem && <ProblemDisplay problem={problem} {...(optionErrorId ? { id: optionErrorId, variant: "field" } : {})}
-        actions={reload ? { reload } : {}} busy={disabled} />}
+        actions={actions} busy={locked} />}
     </CardContent>
     {!skipped && <CardFooter><CardDescription id={noticeId}>{translate(locale, "conversation.card.answerNotice")}</CardDescription></CardFooter>}
   </Card>;
@@ -98,14 +100,16 @@ function isTooLong(value: string | undefined): boolean {
   return value !== undefined && [...value].length > maxAnswerLength;
 }
 
-function QuestionForm({ questions, disabled, skipped, noticeId, retry, feedback, reload, respond }: {
+type QuestionProblemActions = Partial<Record<NextAction, () => void>>;
+
+function QuestionForm({ questions, disabled, skipped, noticeId, retry, feedback, actions, respond }: {
   questions: readonly BotQuestionPrompt[];
   disabled: boolean;
   skipped: boolean;
   noticeId: string;
   retry: QuestionAnswer[] | undefined;
   feedback: CardResponseFeedback | undefined;
-  reload: (() => void) | undefined;
+  actions: QuestionProblemActions;
   respond: (answers: QuestionAnswer[]) => Promise<void>;
 }) {
   const { locale } = useDisplayLanguage();
@@ -123,9 +127,11 @@ function QuestionForm({ questions, disabled, skipped, noticeId, retry, feedback,
     return { question, value, answer, valid };
   });
   const canSubmit = !disabled && prompts.every(prompt => prompt.valid);
-  const fieldMatch = feedback?.problem.field?.match(/^answers\.(\d+)(?:\.(\w+))?$/);
+  const problem = feedback?.problem;
+  const fieldProblem = problem && "code" in problem ? problem : undefined;
+  const fieldMatch = fieldProblem?.field?.match(/^answers\.(\d+)(?:\.(\w+))?$/);
   const questionId = fieldMatch && feedback?.input.answers?.[Number(fieldMatch[1])]?.questionId;
-  const fieldProblem = questionId && prompts.some(({ question }) => question.id === questionId) ? feedback?.problem : undefined;
+  const hasField = questionId && prompts.some(({ question }) => question.id === questionId);
 
   return <Card size="sm" className="w-full max-w-lg data-[skipped]:opacity-60" data-skipped={skipped ? "" : undefined}>
     {skipped && <CardHeader><Badge variant="secondary">{translate(locale, "conversation.card.skipped")}</Badge></CardHeader>}
@@ -138,9 +144,9 @@ function QuestionForm({ questions, disabled, skipped, noticeId, retry, feedback,
         <FieldGroup className="gap-5">
           {prompts.map(({ question, value }) => <QuestionField key={question.id} question={question} value={value}
             disabled={disabled || retry !== undefined} problem={question.id === questionId ? fieldProblem : undefined}
-            problemField={fieldMatch?.[2]} reload={reload}
+            problemField={fieldMatch?.[2]} actions={actions}
             onChange={answer => setDraft(current => new Map(current).set(question.id, answer))} />)}
-          {feedback && !fieldProblem && <ProblemDisplay problem={feedback.problem} actions={reload ? { reload } : {}} busy={disabled} />}
+          {problem && !hasField && <ProblemDisplay problem={problem} actions={actions} busy={disabled} />}
         </FieldGroup>
       </CardContent>
       {!skipped && <CardFooter className="flex-wrap justify-between gap-3">
@@ -151,13 +157,13 @@ function QuestionForm({ questions, disabled, skipped, noticeId, retry, feedback,
   </Card>;
 }
 
-function QuestionField({ question, value, disabled, problem, problemField, reload, onChange }: {
+function QuestionField({ question, value, disabled, problem, problemField, actions, onChange }: {
   question: BotQuestionPrompt;
   value: DraftAnswer;
   disabled: boolean;
   problem: DisplayProblem | undefined;
   problemField: string | undefined;
-  reload: (() => void) | undefined;
+  actions: QuestionProblemActions;
   onChange: (value: DraftAnswer) => void;
 }) {
   const { locale } = useDisplayLanguage();
@@ -165,11 +171,10 @@ function QuestionField({ question, value, disabled, problem, problemField, reloa
   const inputValue = question.kind === "text" ? value.text : value.other;
   const tooLong = isTooLong(trimAnswer(inputValue));
   const textProblem = question.kind === "text" || (question.other && problemField === "other") ? problem : undefined;
-  const inputProblem = tooLong ? { code: "question_answer_too_long", params: { limit: maxAnswerLength } } as const : textProblem;
+  const inputProblem = tooLong ? { code: "card_text_too_long", params: { limit: maxAnswerLength } } as const : textProblem;
   const groupProblem = textProblem ? undefined : problem;
   const inputErrorId = `${id}-input-error`;
   const groupErrorId = `${id}-group-error`;
-  const actions = reload ? { reload } : {};
   const textInput = <Field data-invalid={Boolean(inputProblem) || undefined} data-disabled={disabled || undefined}>
     <FieldLabel htmlFor={`${id}-answer`} className={question.kind === "text" ? "sr-only" : undefined}>
       {question.kind === "text" ? question.prompt : translate(locale, "conversation.question.other")}

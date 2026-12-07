@@ -313,11 +313,7 @@ impl Question {
         answer: &QuestionAnswer,
     ) -> Result<(Vec<String>, Option<Value>), ValidationError> {
         let too_long = |message, field| {
-            ValidationError::new(
-                Problem::QuestionAnswerTooLong { limit: MAX_ANSWER },
-                message,
-            )
-            .at(field)
+            ValidationError::new(Problem::CardTextTooLong { limit: MAX_ANSWER }, message).at(field)
         };
         let entered = match self.kind {
             QuestionKind::Text => {

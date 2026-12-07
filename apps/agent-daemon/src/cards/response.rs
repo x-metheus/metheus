@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use metheus_protocol::{Problem, ProblemBody};
+use metheus_protocol::{Problem, ProblemBody, ProblemKind};
 
 /// A validation failure while resolving a Card Response against the stored card.
 #[derive(Debug)]
@@ -22,7 +22,10 @@ impl ValidationError {
     }
 
     pub(crate) fn is_invalid_definition(&self) -> bool {
-        self.0.problem == Problem::CardDefinitionInvalid
+        matches!(
+            self.0.problem,
+            ProblemKind::Daemon(Problem::CardDefinitionInvalid)
+        )
     }
 
     pub(super) fn within(mut self, parent: &str) -> Self {

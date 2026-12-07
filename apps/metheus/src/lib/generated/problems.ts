@@ -117,8 +117,6 @@ export type Problem =
 } } |
 /**  A Bot name cannot be blank. */
 { code: "bot_name_required" } |
-/**  The Card Response request could not be decoded. */
-{ code: "card_response_invalid" } |
 /**  The card is unavailable for a response. */
 { code: "card_not_found" } |
 /**  The card no longer accepts responses. */
@@ -133,9 +131,9 @@ export type Problem =
 { code: "card_field_unknown" } |
 /**  A text field needs a text value. */
 { code: "card_text_invalid" } |
-/**  A text value exceeds the supported length. */
+/**  Text submitted with a Card Response exceeds the supported length. */
 { code: "card_text_too_long"; params: {
-	/**  Maximum number of characters in the text value. */
+	/**  Maximum number of characters in the submitted text. */
 	limit: number,
 } } |
 /**  A numeric field needs a number. */
@@ -178,12 +176,7 @@ export type Problem =
 /**  An option was selected more than once for the same answer. */
 { code: "question_option_duplicate" } |
 /**  The selected option was not offered for this Bot Question. */
-{ code: "question_option_unavailable" } |
-/**  A text or Other answer exceeds the supported length. */
-{ code: "question_answer_too_long"; params: {
-	/**  Maximum number of characters in the answer. */
-	limit: number,
-} };
+{ code: "question_option_unavailable" };
 
 /**  The wire body for a coded problem returned by the Agent Daemon or the desktop shell. */
 export type ProblemBody = {

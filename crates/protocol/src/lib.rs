@@ -130,8 +130,6 @@ pub enum Problem {
     BotNameRequired,
 
     // Card Responses (#176)
-    /// The Card Response request could not be decoded.
-    CardResponseInvalid,
     /// The card is unavailable for a response.
     CardNotFound,
     /// The card no longer accepts responses.
@@ -146,9 +144,9 @@ pub enum Problem {
     CardFieldUnknown,
     /// A text field needs a text value.
     CardTextInvalid,
-    /// A text value exceeds the supported length.
+    /// Text submitted with a Card Response exceeds the supported length.
     CardTextTooLong {
-        /// Maximum number of characters in the text value.
+        /// Maximum number of characters in the submitted text.
         limit: u32,
     },
     /// A numeric field needs a number.
@@ -192,11 +190,6 @@ pub enum Problem {
     QuestionOptionDuplicate,
     /// The selected option was not offered for this Bot Question.
     QuestionOptionUnavailable,
-    /// A text or Other answer exceeds the supported length.
-    QuestionAnswerTooLong {
-        /// Maximum number of characters in the answer.
-        limit: u32,
-    },
 }
 
 /// Stable problem codes returned by the desktop shell.

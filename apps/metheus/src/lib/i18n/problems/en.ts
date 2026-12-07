@@ -98,7 +98,6 @@ export const enProblems = problemMessages({
   device_name_too_long: "Shorten the device name to {max_bytes} bytes or fewer.",
   bot_name_required: "Enter a Bot name.",
   // Card Responses (#176)
-  card_response_invalid: "The Agent Daemon could not read this Card Response. Reload the Conversation and try again.",
   card_not_found: "This Bot Card or Bot Question is no longer available. Reload the Conversation.",
   card_closed: "This Bot Card or Bot Question is closed. Reload the Conversation to see the latest updates.",
   card_action_unavailable: "Choose an action offered by this Bot Card.",
@@ -126,9 +125,6 @@ export const enProblems = problemMessages({
   question_answer_required: "Answer “{prompt}” to continue.",
   question_option_duplicate: "Select each option only once.",
   question_option_unavailable: "Choose from the options shown.",
-  question_answer_too_long: "Use up to {limit} characters.",
-  card_response_rejected: "Could not send this Card Response. Review it and try again.",
-  card_response_unconfirmed: "Could not confirm the answer. Retry the same answer or check the Conversation.",
 });
 
 export const enProblemControls = {
@@ -156,4 +152,7 @@ export const enProblemControls = {
   readBotPermissions: "Could not load Bot Permissions.",
   saveBotPermissions: "Could not save Bot Permissions.",
   saveBot: "Could not confirm the save. Check the Bot list before trying again.",
+  // Card Responses (#176)
+  cardResponseRejected: "Could not send this Card Response. Review it and try again.",
+  cardResponseUnconfirmed: "Could not confirm the answer. Retry the same answer or check the Conversation.",
 };

@@ -3,7 +3,7 @@ import { fillPlaceholders } from "./i18n/catalogs.ts";
 import type { Locale } from "./i18n/locale.ts";
 import { enProblemControls, enProblems } from "./i18n/problems/en.ts";
 import { jaProblemControls, jaProblems } from "./i18n/problems/ja.ts";
-import { desktopCardResponseCodes, type DesktopProblem, type DisplayProblem } from "./i18n/problems/types.ts";
+import type { DesktopProblem, DisplayProblem } from "./i18n/problems/types.ts";
 import { zhHansProblemControls, zhHansProblems } from "./i18n/problems/zh-Hans.ts";
 import { zhHantProblemControls, zhHantProblems } from "./i18n/problems/zh-Hant.ts";
 
@@ -15,8 +15,7 @@ export const problemControls = {
 export function decodeProblem(body: Record<string, unknown> | undefined): ProblemBody | undefined {
   if (!body) return;
   const { code, message, field, output } = body;
-  if (typeof code !== "string" || !Object.hasOwn(enProblems, code) || Object.hasOwn(desktopCardResponseCodes, code)
-    || typeof message !== "string") return;
+  if (typeof code !== "string" || !Object.hasOwn(enProblems, code) || typeof message !== "string") return;
   if ((field !== undefined && typeof field !== "string") || (output !== undefined && typeof output !== "string")) return;
   // The protocol version was matched before decoding. The code identifies its wire params.
   return body as ProblemBody;
@@ -81,7 +80,6 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   vault_revision_conflict: "reload",
   credential_request_selection_hosts_invalid: "openCredentialVault",
   // Card Responses (#176)
-  card_response_invalid: "reload",
   card_not_found: "reload",
   card_closed: "reload",
   card_field_unknown: "reload",

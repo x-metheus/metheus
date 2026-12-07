@@ -27,7 +27,6 @@ import { upsertCredentialRequest, type CredentialRequest } from "./credentialReq
 import { probeDaemonProtocol, ProtocolMismatch } from "./daemonProtocol.ts";
 import type { ProblemBody } from "./generated/problems.ts";
 import { decodeProblem, type ProblemNotice } from "./problems.ts";
-import type { DisplayProblem } from "./i18n/problems/types.ts";
 import { getShell } from "./shell.ts";
 import type { CachedConversationTimeline } from "./timelineCache.ts";
 
@@ -44,7 +43,7 @@ export type ConversationQuestion = ConversationCard<BotQuestion>;
 
 export interface CardResponseFeedback {
   input: CardResponseInput;
-  problem: DisplayProblem;
+  problem: ProblemNotice;
 }
 
 export interface CardControls {
@@ -438,12 +437,12 @@ export async function submitCardResponse(
       if (error.problem) {
         const { message: _diagnostic, ...problem } = error.problem;
         feed.cardResponseFeedback = { input, problem };
-      } else if (error.code === undefined) {
-        feed.cardResponseFeedback = { input, problem: { code: "card_response_rejected" } };
+      } else if (error.code === undefined || error.code === "invalid_card_response") {
+        feed.cardResponseFeedback = { input, problem: { fallback: "cardResponseRejected" } };
       }
     } else {
       attempt.submitting = false;
-      feed.cardResponseFeedback = { input, problem: { code: "card_response_unconfirmed" } };
+      feed.cardResponseFeedback = { input, problem: { fallback: "cardResponseUnconfirmed" } };
     }
   } finally {
     notifyConversationFeed(feed);
