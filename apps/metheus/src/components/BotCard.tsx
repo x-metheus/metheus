@@ -74,7 +74,7 @@ function BotCardImage({ src, alt, className }: { src: string; alt: string; class
   const { locale } = useDisplayLanguage();
   const [failed, setFailed] = useState(false);
   const unavailable = translate(locale, "conversation.contentUnavailable");
-  if (failed) return <span role="status" className="text-sm text-muted-foreground">{unavailable}</span>;
+  if (failed) return <span role="status" className="text-sm text-muted-foreground">Content unavailable</span>;
   return <RemoteImageElement src={src} alt={alt} className={className} loading="lazy"
     onError={() => setFailed(true)}
     fallback={<span className="text-sm text-muted-foreground">{alt || unavailable}</span>} />;

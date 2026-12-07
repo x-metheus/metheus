@@ -129,7 +129,7 @@ function RemoteImagePreview({ url, name }: RemoteImage) {
 
   return <>
     <div className={galleryImageFrame}>
-      {load === "error" ? <span role="status">{translate(locale, "conversation.contentUnavailable")}</span> :
+      {load === "error" ? <span role="status">Content unavailable</span> :
         <RemoteImageElement src={url} alt={name || translate(locale, "conversation.attachment.image")}
           className={cn("max-h-full max-w-full object-contain", load !== "loaded" && "invisible")}
           onLoad={() => setLoad("loaded")} onError={() => setLoad("error")} />}

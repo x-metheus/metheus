@@ -121,7 +121,7 @@ test("Conversation translates attachment, activity, and card controls while pres
       { kind: "message", position: "1", settled: true, message: { id: 1, role: "user", text: "Check this file.", attachments: [
         { id: "draft", name: "draft.txt", mediaType: "text/plain", available: true },
       ] } },
-      { kind: "tool", position: "2", settled: true, tool: { id: "review", name: "review_draft", status: "completed" } },
+      { kind: "tool", position: "2", settled: true, tool: { id: "review", name: "review_draft", status: "failed", reason: "The draft was unavailable." } },
       { kind: "message", position: "3", settled: false, message: { id: 3, role: "assistant", text: "Looks good to me.", cards: [card] },
         cardStates: [{ cardId: card.id, outcome: "pending" }] },
       { kind: "message", position: "4", settled: false, message: { id: 4, role: "assistant", text: "One last question.", cards: [
@@ -136,7 +136,7 @@ test("Conversation translates attachment, activity, and card controls while pres
 
     await chooseLanguage(browser, "日本語");
     expect(document.querySelector('button[aria-label="draft.txt を表示"]') !== null).toBe(true);
-    expect(document.querySelector('[aria-label="ツールのアクティビティ"]')?.textContent).toBe("review_draft完了");
+    expect(document.querySelector('[aria-label="ツールのアクティビティ"]')?.textContent).toBe("review_draft失敗The draft was unavailable.");
     expect(document.querySelector('form[aria-label="Bot の質問"]')?.textContent).toContain("Any notes?（任意）");
     expect(document.body.textContent).toContain("Looks good to me.");
     expect(document.querySelector('[aria-label="Schedule proofing"] button')?.textContent).toBe("Confirm proofing");
