@@ -7,9 +7,10 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Sidebar, SidebarContent, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
-import { translate } from "../../lib/i18n/catalogs.ts";
+import { catalogs, translate } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
-import { en } from "../../lib/i18n/en.ts";
+import type { Catalog } from "../../lib/i18n/en.ts";
+import type { Locale } from "../../lib/i18n/locale.ts";
 import type { LocalDaemonController } from "../../lib/localDaemon.ts";
 import { BotPermissions } from "./BotPermissions.tsx";
 import { ConnectApps } from "./ConnectApps.tsx";
@@ -18,45 +19,45 @@ import { GeneralSettings } from "./GeneralSettings.tsx";
 import { ProviderSettings } from "./ProviderSettings.tsx";
 
 type SettingsProps = { baseUrl: string; local: LocalDaemonController };
-type SettingsItem = { id: string; title: string; keywords: string };
+type SettingsItem = { id: string; titleKey: keyof Catalog; keywordsKey: keyof Catalog };
 type SettingsSection = {
   id: string;
-  title: string;
+  titleKey: keyof Catalog;
   Icon: typeof SettingsIcon;
   View: ComponentType<SettingsProps>;
   items: readonly SettingsItem[];
 };
-type SettingsMatch = { section: SettingsSection; item: SettingsItem };
+type SettingsMatch = { section: SettingsSection; item: SettingsItem; sectionTitle: string; itemTitle: string };
 
 const general: SettingsSection = {
-  id: "general", title: en["general.title"], Icon: SettingsIcon, View: GeneralSettings,
+  id: "general", titleKey: "general.title", Icon: SettingsIcon, View: GeneralSettings,
   items: [
-    { id: "autostart", title: en["general.autostart"], keywords: "startup autostart" },
-    { id: "appearance-label", title: en["general.appearance"], keywords: "theme system light dark" },
-    { id: "display-language-label", title: en["general.language"], keywords: "display language locale" },
+    { id: "autostart", titleKey: "general.autostart", keywordsKey: "settings.keywords.autostart" },
+    { id: "appearance-label", titleKey: "general.appearance", keywordsKey: "settings.keywords.appearance" },
+    { id: "display-language-label", titleKey: "general.language", keywordsKey: "settings.keywords.language" },
   ],
 };
 const sections: readonly SettingsSection[] = [
   general,
   {
-    id: "providers", title: "Providers", Icon: CpuIcon, View: ProviderSettings,
-    items: [{ id: "settings-providers", title: "Provider configurations", keywords: "model OpenAI Anthropic custom API key" }],
+    id: "providers", titleKey: "settings.provider.title", Icon: CpuIcon, View: ProviderSettings,
+    items: [{ id: "settings-providers", titleKey: "settings.provider.configurations", keywordsKey: "settings.keywords.provider" }],
   },
   {
-    id: "connect-apps", title: "Connect Apps", Icon: LinkIcon, View: ConnectApps,
-    items: [{ id: "settings-connect-apps", title: "MCP App Store", keywords: "official custom connections accounts" }],
+    id: "connect-apps", titleKey: "settings.mcpStore.title", Icon: LinkIcon, View: ConnectApps,
+    items: [{ id: "settings-connect-apps", titleKey: "settings.mcpStore.title", keywordsKey: "settings.keywords.mcpStore" }],
   },
   {
-    id: "credential-vault", title: "Credential Vault", Icon: KeyRoundIcon,
+    id: "credential-vault", titleKey: "settings.vault.title", Icon: KeyRoundIcon,
     View: ({ baseUrl }) => <CredentialVault key={baseUrl} baseUrl={baseUrl} />,
-    items: [{ id: "settings-credential-vault", title: "Credential Vault", keywords: "rotate login API token password secrets host binding" }],
+    items: [{ id: "settings-credential-vault", titleKey: "settings.vault.title", keywordsKey: "settings.keywords.vault" }],
   },
   {
-    id: "bot", title: "Bot permissions", Icon: KeyRoundIcon, View: BotPermissions,
+    id: "bot", titleKey: "settings.bot.title", Icon: KeyRoundIcon, View: BotPermissions,
     items: [
-      { id: "bot-approval-mode", title: "Daemon-host tools", keywords: "automatic review run all approvals" },
-      { id: "rules-always-ask", title: "Always ask", keywords: "approval rules" },
-      { id: "rules-allow", title: "Allow without asking", keywords: "approval rules" },
+      { id: "bot-approval-mode", titleKey: "settings.bot.hostTools", keywordsKey: "settings.keywords.botMode" },
+      { id: "rules-always-ask", titleKey: "settings.bot.alwaysAsk", keywordsKey: "settings.keywords.botRules" },
+      { id: "rules-allow", titleKey: "settings.bot.allowWithoutAsking", keywordsKey: "settings.keywords.botRules" },
     ],
   },
 ];
@@ -69,13 +70,22 @@ export function resolveSettingsSection(hash: string) {
   return sections.find(section => section.id === segment) ?? general;
 }
 
-export function searchSettingsItems(query: string): SettingsMatch[] {
+export function searchSettingsItems(query: string, locale: Locale = "en"): SettingsMatch[] {
   const terms = query.toLowerCase().match(/\S+/g);
   if (!terms) return [];
-  return sections.flatMap(section => section.items.filter(item => {
-    const text = `${item.title} ${section.title} ${item.keywords}`.toLowerCase();
-    return terms.every(term => text.includes(term));
-  }).map(item => ({ section, item })));
+  const catalog = catalogs[locale];
+  const matches: SettingsMatch[] = [];
+  for (const section of sections) {
+    const sectionTitle = catalog[section.titleKey];
+    for (const item of section.items) {
+      const itemTitle = catalog[item.titleKey];
+      const keywords = catalog[item.keywordsKey];
+      const englishKeywords = catalogs.en[item.keywordsKey];
+      const text = `${itemTitle} ${sectionTitle} ${keywords} ${englishKeywords}`.toLowerCase();
+      if (terms.every(term => text.includes(term))) matches.push({ section, item, sectionTitle, itemTitle });
+    }
+  }
+  return matches;
 }
 
 // Old Settings links can still open a section. Dialog navigation stays local to the workspace.
@@ -118,7 +128,8 @@ export function SettingsDialog({ baseUrl, local, settings, returnFocus }: Settin
 }) {
   const { open, section, close, select } = settings;
   const { locale } = useDisplayLanguage();
-  const sectionTitle = (entry: SettingsSection) => entry === general ? translate(locale, "general.title") : entry.title;
+  const catalog = catalogs[locale];
+  const searchLabel = translate(locale, "settings.search");
   const searchInput = useRef<HTMLInputElement>(null);
   const searchTrigger = useRef<HTMLButtonElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -126,7 +137,7 @@ export function SettingsDialog({ baseUrl, local, settings, returnFocus }: Settin
   const [searchExpanded, setSearchExpanded] = useState(false);
   const [pendingItem, setPendingItem] = useState<SettingsItem>();
   const searching = Boolean(query.trim());
-  const results = searchSettingsItems(query);
+  const results = searchSettingsItems(query, locale);
   const { View } = section;
 
   function searchControl() {
@@ -196,7 +207,7 @@ export function SettingsDialog({ baseUrl, local, settings, returnFocus }: Settin
         "min-[900px]:grid-cols-[clamp(10rem,24%,13.5rem)_minmax(0,1fr)]",
       )}
     >
-      <DialogTitle className="sr-only">Settings</DialogTitle>
+      <DialogTitle className="sr-only">{translate(locale, "settings.title")}</DialogTitle>
       <Sidebar collapsible="none" className={cn(
         "col-start-1 row-start-1 h-full min-h-0 w-full border-r border-sidebar-border",
         searchExpanded && [
@@ -206,11 +217,11 @@ export function SettingsDialog({ baseUrl, local, settings, returnFocus }: Settin
       )}>
         <SidebarHeader className="h-14 shrink-0 flex-row items-center justify-center gap-1 p-2 min-[900px]:px-3">
           {!searchExpanded && <Button ref={searchTrigger} type="button" variant="ghost" size="icon-sm"
-            className="min-[900px]:hidden" aria-label="Search settings" onClick={() => setSearchExpanded(true)}>
+            className="min-[900px]:hidden" aria-label={searchLabel} onClick={() => setSearchExpanded(true)}>
             <SearchIcon />
           </Button>}
           {searchExpanded && <Button type="button" variant="ghost" size="icon-sm"
-            className="min-[900px]:hidden" aria-label="Back to settings navigation" onClick={dismissSearch}>
+            className="min-[900px]:hidden" aria-label={translate(locale, "settings.backToSections")} onClick={dismissSearch}>
             <ArrowLeftIcon />
           </Button>}
           <form role="search" className={cn("min-w-0 flex-1", !searchExpanded && "max-[900px]:hidden")} onSubmit={event => {
@@ -219,7 +230,7 @@ export function SettingsDialog({ baseUrl, local, settings, returnFocus }: Settin
             if (first) choose(first.section, first.item);
           }}>
             <InputGroup>
-              <InputGroupInput ref={searchInput} type="search" aria-label="Search settings" placeholder="Search settings"
+              <InputGroupInput ref={searchInput} type="search" aria-label={searchLabel} placeholder={searchLabel}
                 autoComplete="off" spellCheck={false} className="[&::-webkit-search-cancel-button]:hidden"
                 value={query} onChange={event => {
                   setSearchExpanded(true);
@@ -227,7 +238,7 @@ export function SettingsDialog({ baseUrl, local, settings, returnFocus }: Settin
                 }} />
               <InputGroupAddon><SearchIcon aria-hidden="true" /></InputGroupAddon>
               {query && <InputGroupAddon align="inline-end">
-                <InputGroupButton size="icon-xs" aria-label="Clear search" onClick={() => {
+                <InputGroupButton size="icon-xs" aria-label={translate(locale, "settings.clearSearch")} onClick={() => {
                   setQuery("");
                   searchInput.current?.focus();
                 }}><XIcon /></InputGroupButton>
@@ -236,25 +247,26 @@ export function SettingsDialog({ baseUrl, local, settings, returnFocus }: Settin
           </form>
         </SidebarHeader>
         <SidebarContent className="px-2 pb-2">
-          {searching ? <nav aria-label="Settings search results">
+          {searching ? <nav aria-label={translate(locale, "settings.searchResults")}>
             {results.length ? <SidebarMenu>{results.map((match, index) => <SidebarMenuItem key={match.item.id}>
               <SidebarMenuButton type="button" isActive={index === 0} className="h-auto items-start py-2"
-                aria-label={`${match.item.title}, ${match.section.title}`} onClick={() => choose(match.section, match.item)}>
+                aria-label={translate(locale, "settings.searchResultLabel", { item: match.itemTitle, section: match.sectionTitle })}
+                onClick={() => choose(match.section, match.item)}>
                 <match.section.Icon />
                 <span className="flex min-w-0 flex-col">
-                  <span className="truncate">{match.item.title}</span>
-                  <span className="truncate text-xs text-muted-foreground">{match.section.title}</span>
+                  <span className="truncate">{match.itemTitle}</span>
+                  <span className="truncate text-xs text-muted-foreground">{match.sectionTitle}</span>
                 </span>
               </SidebarMenuButton>
             </SidebarMenuItem>)}</SidebarMenu> : <Empty role="status" className="p-3">
-              <EmptyHeader><EmptyDescription>No matching settings</EmptyDescription></EmptyHeader>
+              <EmptyHeader><EmptyDescription>{translate(locale, "settings.noMatchingSettings")}</EmptyDescription></EmptyHeader>
             </Empty>}
-          </nav> : <nav aria-label="Settings sections">
+          </nav> : <nav aria-label={translate(locale, "settings.sections")}>
             <SidebarMenu>{sections.map(next => <SidebarMenuItem key={next.id}>
               <SidebarMenuButton type="button" isActive={next === section} aria-current={next === section ? "true" : undefined}
-                title={sectionTitle(next)} className={cn(!searchExpanded && "max-[900px]:justify-center max-[900px]:px-0!")}
+                title={catalog[next.titleKey]} className={cn(!searchExpanded && "max-[900px]:justify-center max-[900px]:px-0!")}
                 onClick={() => choose(next)}>
-                <next.Icon /><span className={cn(!searchExpanded && "max-[900px]:sr-only")}>{sectionTitle(next)}</span>
+                <next.Icon /><span className={cn(!searchExpanded && "max-[900px]:sr-only")}>{catalog[next.titleKey]}</span>
               </SidebarMenuButton>
             </SidebarMenuItem>)}</SidebarMenu>
           </nav>}
@@ -262,9 +274,9 @@ export function SettingsDialog({ baseUrl, local, settings, returnFocus }: Settin
       </Sidebar>
       <div className="col-start-2 row-start-1 grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)]">
         <div className="flex h-14 items-center justify-end px-3">
-          <DialogClose render={<Button variant="ghost" size="icon-sm" />} aria-label="Close Settings"><XIcon /></DialogClose>
+          <DialogClose render={<Button variant="ghost" size="icon-sm" />} aria-label={translate(locale, "settings.closeSettings")}><XIcon /></DialogClose>
         </div>
-        <div ref={content} key={section.id} role="region" aria-label={sectionTitle(section)} tabIndex={-1}
+        <div ref={content} key={section.id} role="region" aria-label={catalog[section.titleKey]} tabIndex={-1}
           className="min-h-0 min-w-0 overflow-y-auto overscroll-contain outline-none">
           <div className="mx-auto max-w-3xl px-4 pt-2 pb-6 sm:px-6 min-[900px]:px-8">
             <View baseUrl={baseUrl} local={local} />

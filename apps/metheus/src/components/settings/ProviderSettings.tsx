@@ -15,6 +15,8 @@ import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
+import { translate } from "../../lib/i18n/catalogs.ts";
+import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
 import { useProviderModelDiscovery, type ProviderConnectionDraft } from "../../lib/providerDiscovery.ts";
 import {
   agentDaemon, DaemonError, type Provider, type ProviderConfiguration, type ProviderConfigurations, type ProviderConnection,
@@ -23,11 +25,13 @@ import {
 const builtInProviders = { openai: "OpenAI", anthropic: "Anthropic" } satisfies Record<Provider, string>;
 const builtInProviderIds = Object.keys(builtInProviders) as Provider[];
 
-type Feedback = { status: "success" | "error"; message: string };
+type ProviderSuccess = "settings.provider.currentUpdated" | "settings.provider.daemonSettingsSaved" | "settings.provider.configurationSaved";
+type Feedback = { status: "success"; messageKey: ProviderSuccess } | { status: "error"; message: string };
 type ProviderUpdate = (confirmed: boolean) => Promise<void>;
 type ProviderEditor = { kind: "built-in"; provider: Provider } | { kind: "custom"; configuration?: ProviderConfiguration };
 
 export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
+  const { locale } = useDisplayLanguage();
   const queryClient = useQueryClient();
   const settingsKey = ["agent-settings", baseUrl];
   const providersKey = ["provider-configurations", baseUrl];
@@ -41,7 +45,7 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
   const [editor, setEditor] = useState<ProviderEditor>();
   const [feedback, setFeedback] = useState<Feedback>();
   const [busy, setBusy] = useState(false);
-  const [pendingSwitch, setPendingSwitch] = useState<{ action: ProviderUpdate; message: string }>();
+  const [pendingSwitch, setPendingSwitch] = useState<{ action: ProviderUpdate; messageKey: ProviderSuccess }>();
 
   const active = settings?.active;
   const configurations = providers.data?.configurations ?? [];
@@ -71,17 +75,17 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
     await queryClient.invalidateQueries({ queryKey: settingsKey });
   }
 
-  async function update(action: ProviderUpdate, message: string, confirmed = false) {
+  async function update(action: ProviderUpdate, messageKey: ProviderSuccess, confirmed = false) {
     if (disabled) return;
     setBusy(true);
     setFeedback(undefined);
     try {
       await action(confirmed);
       setEditor(undefined);
-      setFeedback({ status: "success", message });
+      setFeedback({ status: "success", messageKey });
     } catch (error) {
       if (!confirmed && error instanceof DaemonError && error.code === "provider_switch_confirmation_required") {
-        setPendingSwitch({ action, message });
+        setPendingSwitch({ action, messageKey });
       } else if (error instanceof DaemonError && error.status === 409) {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: providersKey }),
@@ -99,30 +103,30 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
   const confirmation = pendingSwitch && <AlertDialog open onOpenChange={open => { if (!open) setPendingSwitch(undefined); }}>
     <AlertDialogContent>
       <AlertDialogHeader>
-        <AlertDialogTitle>Switch the active provider or model?</AlertDialogTitle>
-        <AlertDialogDescription>
-          Bots are working on this Agent Daemon. Switching can interrupt their work.
-        </AlertDialogDescription>
+        <AlertDialogTitle>{translate(locale, "settings.provider.switchTitle")}</AlertDialogTitle>
+        <AlertDialogDescription>{translate(locale, "settings.provider.switchWarning")}</AlertDialogDescription>
       </AlertDialogHeader>
       <AlertDialogFooter>
-        <AlertDialogCancel>Cancel</AlertDialogCancel>
+        <AlertDialogCancel>{translate(locale, "settings.common.cancel")}</AlertDialogCancel>
         <AlertDialogAction onClick={() => {
           setPendingSwitch(undefined);
-          void update(pendingSwitch.action, pendingSwitch.message, true);
-        }}>Switch</AlertDialogAction>
+          void update(pendingSwitch.action, pendingSwitch.messageKey, true);
+        }}>{translate(locale, "settings.provider.switch")}</AlertDialogAction>
       </AlertDialogFooter>
     </AlertDialogContent>
   </AlertDialog>;
 
   const notice = feedback && <Alert variant={feedback.status === "error" ? "destructive" : "default"} role={feedback.status === "error" ? "alert" : "status"}>
-    {feedback.status === "error" ? <CircleAlertIcon /> : <CheckIcon />}<AlertDescription>{feedback.message}</AlertDescription>
+    {feedback.status === "error" ? <CircleAlertIcon /> : <CheckIcon />}
+    <AlertDescription>{feedback.status === "error" ? feedback.message : translate(locale, feedback.messageKey)}</AlertDescription>
   </Alert>;
 
   return <section aria-labelledby="settings-providers" className="flex flex-col gap-3">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 id="settings-providers" tabIndex={-1} className="text-lg font-semibold tracking-tight">Provider configurations</h2>
+      <h2 id="settings-providers" tabIndex={-1} className="text-lg font-semibold tracking-tight">{translate(locale, "settings.provider.configurations")}</h2>
       {writable && (canAddCustom || addableBuiltIns.length > 0) && <DropdownMenu>
-        <DropdownMenuTrigger disabled={busy} render={<Button variant="outline" size="icon-sm" aria-label="Add provider" title="Add provider" />}>
+        <DropdownMenuTrigger disabled={busy} render={<Button variant="outline" size="icon-sm"
+          aria-label={translate(locale, "settings.provider.add")} title={translate(locale, "settings.provider.add")} />}>
           <PlusIcon />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-44">
@@ -130,62 +134,72 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
             {addableBuiltIns.map(provider => <DropdownMenuItem key={provider} onClick={() => openEditor({ kind: "built-in", provider })}>
               {builtInProviders[provider]}
             </DropdownMenuItem>)}
-            {canAddCustom && <DropdownMenuItem onClick={() => openEditor({ kind: "custom" })}>Custom provider</DropdownMenuItem>}
+            {canAddCustom && <DropdownMenuItem onClick={() => openEditor({ kind: "custom" })}>{translate(locale, "settings.provider.custom")}</DropdownMenuItem>}
           </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>}
     </div>
-    {settingsQuery.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> Loading daemon Settings…</p>}
+    {settingsQuery.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> {translate(locale, "settings.provider.loadingSettings")}</p>}
     {settingsQuery.isError && <>
       <Alert variant="destructive" role="alert"><CircleAlertIcon /><AlertDescription>Could not read daemon Settings.</AlertDescription></Alert>
       <Button variant="outline" className="self-start" disabled={settingsQuery.isFetching} onClick={() => void settingsQuery.refetch()}>
-        <RefreshCwIcon data-icon="inline-start" /> Try again
+        <RefreshCwIcon data-icon="inline-start" /> {translate(locale, "settings.common.tryAgain")}
       </Button>
     </>}
     {settings && <>
-      {!writable && <Alert><CircleAlertIcon /><AlertDescription>The daemon operator must enable writable Settings.</AlertDescription></Alert>}
+      {!writable && <Alert><CircleAlertIcon /><AlertDescription>{translate(locale, "settings.provider.readOnly")}</AlertDescription></Alert>}
       {!editor && notice}
       {hasProviders ? <ul role="list" className="divide-y divide-border rounded-xl border">
         {configuredBuiltIns.map(provider => {
           const name = builtInProviders[provider];
           const current = !currentCustomId && active?.provider === provider;
-          const action = current ? "Edit" : "Configure";
           return <ProviderRow key={provider} name={name} model={current ? active.model : undefined} current={current}>
-            {writable && <Button variant="ghost" size="sm" disabled={busy} aria-label={`${action} ${name}`}
-              onClick={() => openEditor({ kind: "built-in", provider })}>{action}</Button>}
+            {writable && <Button variant="ghost" size="sm" disabled={busy}
+              aria-label={translate(locale, current ? "settings.common.editNamed" : "settings.provider.configureNamed", { name })}
+              onClick={() => openEditor({ kind: "built-in", provider })}>
+              {translate(locale, current ? "settings.common.edit" : "settings.provider.configure")}
+            </Button>}
           </ProviderRow>;
         })}
-        {showCurrentCustomSummary && <ProviderRow name={active.name ?? "Custom OpenAI-compatible"} model={active.model} current />}
+        {showCurrentCustomSummary && <ProviderRow name={active.name ?? translate(locale, "settings.provider.customSummary")} model={active.model} current />}
         {configurations.map(configuration => {
+          const { name } = configuration;
           const current = configuration.id === currentCustomId;
-          return <ProviderRow key={configuration.id} name={configuration.name} model={configuration.model} current={current}>
-            <Button variant="ghost" size="sm" disabled={busy} aria-label={`${writable ? "Edit" : "Details for"} ${configuration.name}`}
-              onClick={() => openEditor({ kind: "custom", configuration })}>{writable ? "Edit" : "Details"}</Button>
-            {!current && writable && <Button variant="outline" size="sm" disabled={busy} aria-label={`Set as current (${configuration.name})`}
+          return <ProviderRow key={configuration.id} name={name} model={configuration.model} current={current}>
+            <Button variant="ghost" size="sm" disabled={busy}
+              aria-label={translate(locale, writable ? "settings.common.editNamed" : "settings.provider.detailsFor", { name })}
+              onClick={() => openEditor({ kind: "custom", configuration })}>
+              {translate(locale, writable ? "settings.common.edit" : "settings.provider.details")}
+            </Button>
+            {!current && writable && <Button variant="outline" size="sm" disabled={busy}
+              aria-label={translate(locale, "settings.provider.setCurrentNamed", { name })}
               onClick={() => void update(async confirmed => {
                 await applyConfigurations(await agentDaemon.activateProviderConfiguration(configuration.id, confirmed));
-              }, "Current Provider Configuration updated.")}>Set as current</Button>}
+              }, "settings.provider.currentUpdated")}>
+              {translate(locale, "settings.provider.setCurrent")}
+            </Button>}
           </ProviderRow>;
         })}
       </ul> : providers.isSuccess && <Empty className="rounded-xl border p-4">
-        <EmptyHeader><EmptyDescription>No providers configured.</EmptyDescription></EmptyHeader>
+        <EmptyHeader><EmptyDescription>{translate(locale, "settings.provider.empty")}</EmptyDescription></EmptyHeader>
       </Empty>}
-      {providers.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> Loading Provider Configurations…</p>}
+      {providers.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> {translate(locale, "settings.provider.loadingConfigurations")}</p>}
       {providers.isError && <>
         <Alert variant="destructive" role="alert"><CircleAlertIcon /><AlertDescription>{providers.error instanceof DaemonError && providers.error.status === 404
           ? "Update the Agent Daemon to use custom providers."
           : "Could not load saved Provider Configurations."}</AlertDescription></Alert>
         <Button variant="outline" className="self-start" disabled={providers.isFetching} onClick={() => void providers.refetch()}>
-          <RefreshCwIcon data-icon="inline-start" /> Retry loading providers
+          <RefreshCwIcon data-icon="inline-start" /> {translate(locale, "settings.provider.retryLoading")}
         </Button>
       </>}
       {editor && <Dialog open onOpenChange={open => { if (!open) closeEditor(); }}>
-        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg" showCloseButton={!busy}>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg" showCloseButton={!busy}
+          closeLabel={translate(locale, "settings.common.close")}>
           <DialogHeader className="pr-7">
             <DialogTitle className="wrap-anywhere">{editor.kind === "built-in" ? builtInProviders[editor.provider]
-              : editor.configuration ? editor.configuration.name : "Add custom provider"}</DialogTitle>
+              : editor.configuration?.name ?? translate(locale, "settings.provider.addCustom")}</DialogTitle>
             {editor.kind === "built-in" && active?.provider !== editor.provider && <DialogDescription>
-              Saving makes this the current provider for all Bots on this Agent Daemon.
+              {translate(locale, "settings.provider.makeCurrentHelp")}
             </DialogDescription>}
           </DialogHeader>
           {notice}
@@ -201,14 +215,15 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
               queryClient.setQueryData(settingsKey, saved);
               queryClient.setQueryData<ProviderConfigurations>(providersKey, previous => previous && { ...previous, currentId: null });
               void queryClient.invalidateQueries({ queryKey: providersKey });
-            }, "Daemon Settings saved.")} /> : writable ? <ProviderForm
+            }, "settings.provider.daemonSettingsSaved")} /> : writable ? <ProviderForm
             configuration={editor.configuration} disabled={disabled} saving={busy} close={closeEditor}
             save={(connection, name, model) => void update(async confirmed => {
               const saved = await agentDaemon.saveProviderConfiguration({ ...connection, name, model }, editor.configuration, confirmed);
               await applyConfigurations(saved);
-            }, "Provider Configuration saved.")} /> : editor.configuration && <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-2">
-              <dt className="text-muted-foreground">Base URL</dt><dd className="wrap-anywhere">{editor.configuration.baseUrl}</dd>
-              <dt className="text-muted-foreground">API key</dt><dd>{editor.configuration.hasApiKey ? "Configured" : "None"}</dd>
+            }, "settings.provider.configurationSaved")} /> : editor.configuration && <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-2">
+              <dt className="text-muted-foreground">{translate(locale, "settings.provider.baseUrl")}</dt><dd className="wrap-anywhere">{editor.configuration.baseUrl}</dd>
+              <dt className="text-muted-foreground">{translate(locale, "settings.provider.apiKey")}</dt>
+              <dd>{translate(locale, editor.configuration.hasApiKey ? "settings.provider.configured" : "settings.provider.none")}</dd>
             </dl>}
           {confirmation}
         </DialogContent>
@@ -219,11 +234,12 @@ export function ProviderSettings({ baseUrl }: { baseUrl: string }) {
 }
 
 function ProviderRow({ name, model, current, children }: { name: string; model: string | undefined; current: boolean; children?: ReactNode }) {
+  const { locale } = useDisplayLanguage();
   return <li className="flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2.5 text-sm sm:px-4">
     <div className="min-w-0 flex-[1_1_10rem]">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="min-w-0 font-medium wrap-anywhere">{name}</span>
-        {current && <Badge variant="secondary">Current</Badge>}
+        {current && <Badge variant="secondary">{translate(locale, "settings.provider.current")}</Badge>}
       </div>
       {model && <p className="text-xs text-muted-foreground wrap-anywhere">{model}</p>}
     </div>
@@ -239,6 +255,7 @@ function ModelForm({ modelId, keyStored, disabled, saving, close, save }: {
   close: () => void;
   save: (model: string, apiKey: string) => void;
 }) {
+  const { locale } = useDisplayLanguage();
   const [model, setModel] = useState(modelId);
   const [apiKey, setApiKey] = useState("");
   const canSave = !disabled && !!model.trim() && (keyStored || !!apiKey);
@@ -249,19 +266,21 @@ function ModelForm({ modelId, keyStored, disabled, saving, close, save }: {
   }}>
     <FieldGroup className="gap-4">
       <Field data-disabled={disabled}>
-        <FieldLabel htmlFor="builtin-model">Model ID</FieldLabel>
+        <FieldLabel htmlFor="builtin-model">{translate(locale, "settings.provider.modelId")}</FieldLabel>
         <Input id="builtin-model" value={model} onChange={event => setModel(event.target.value)} required disabled={disabled} />
       </Field>
       <Field data-disabled={disabled}>
-        <FieldLabel htmlFor="builtin-key">{keyStored ? "Replacement API key" : "API key"}</FieldLabel>
+        <FieldLabel htmlFor="builtin-key">{translate(locale, keyStored ? "settings.provider.replacementKey" : "settings.provider.apiKey")}</FieldLabel>
         <Input id="builtin-key" type="password" autoComplete="new-password" aria-describedby="builtin-key-help"
           value={apiKey} onChange={event => setApiKey(event.target.value)} required={!keyStored} disabled={disabled} />
-        <FieldDescription id="builtin-key-help">{keyStored ? "Leave blank to use the stored key." : "The Agent Daemon stores this key."}</FieldDescription>
+        <FieldDescription id="builtin-key-help">
+          {translate(locale, keyStored ? "settings.provider.keepStoredKey" : "settings.provider.daemonStoresKey")}
+        </FieldDescription>
       </Field>
       <DialogFooter>
-        <Button variant="outline" disabled={saving} onClick={close}>Cancel</Button>
+        <Button variant="outline" disabled={saving} onClick={close}>{translate(locale, "settings.common.cancel")}</Button>
         <Button type="submit" disabled={!canSave}>
-          {saving ? <Spinner data-icon="inline-start" /> : <SaveIcon data-icon="inline-start" />} Save daemon Settings
+          {saving ? <Spinner data-icon="inline-start" /> : <SaveIcon data-icon="inline-start" />} {translate(locale, "settings.provider.saveDaemonSettings")}
         </Button>
       </DialogFooter>
     </FieldGroup>
@@ -275,6 +294,7 @@ function ProviderForm({ configuration, disabled, saving, close, save }: {
   close: () => void;
   save: (connection: ProviderConnection, name: string, model: string) => void;
 }) {
+  const { locale } = useDisplayLanguage();
   const [name, setName] = useState(configuration?.name ?? "");
   const [connection, setConnection] = useState<ProviderConnectionDraft>({ baseUrl: configuration?.baseUrl ?? "", apiKey: "" });
   const [model, setModel] = useState<string | null>(configuration?.model ?? null);
@@ -296,47 +316,50 @@ function ProviderForm({ configuration, disabled, saving, close, save }: {
   }}>
     <FieldGroup className="gap-4">
       <Field data-disabled={disabled}>
-        <FieldLabel htmlFor="custom-name">Provider name</FieldLabel>
+        <FieldLabel htmlFor="custom-name">{translate(locale, "settings.provider.name")}</FieldLabel>
         <Input id="custom-name" value={name} onChange={event => setName(event.target.value)} required disabled={disabled} />
       </Field>
       <Field data-disabled={disabled}>
-        <FieldLabel htmlFor="custom-base-url">Base URL</FieldLabel>
+        <FieldLabel htmlFor="custom-base-url">{translate(locale, "settings.provider.baseUrl")}</FieldLabel>
         <Input id="custom-base-url" value={connection.baseUrl} required disabled={disabled} aria-describedby="custom-base-url-help"
           placeholder="https://example.com/v1" onChange={event => changeConnection({ baseUrl: event.target.value, apiKey: "" })} />
-        <FieldDescription id="custom-base-url-help">Use the API root reachable from the Agent Daemon, including any prefix such as /v1.</FieldDescription>
+        <FieldDescription id="custom-base-url-help">{translate(locale, "settings.provider.baseUrlHelp")}</FieldDescription>
       </Field>
       <Field data-disabled={disabled}>
-        <FieldLabel htmlFor="custom-key">API key</FieldLabel>
+        <FieldLabel htmlFor="custom-key">{translate(locale, "settings.provider.apiKey")}</FieldLabel>
         <Input id="custom-key" type="password" autoComplete="new-password" disabled={disabled} aria-describedby="custom-key-help"
           value={apiKey} onChange={event => changeConnection({ ...connection, apiKey: event.target.value })} />
-        <FieldDescription id="custom-key-help">{keyStored && !omitStoredKey ? "Leave blank to use the saved API key." : "Leave blank for anonymous access."}</FieldDescription>
+        <FieldDescription id="custom-key-help">
+          {translate(locale, keyStored && !omitStoredKey ? "settings.provider.keepSavedKey" : "settings.provider.anonymousAccess")}
+        </FieldDescription>
         {keyStored && !apiKey && <Button variant="outline" size="sm" className="self-start" disabled={disabled}
           onClick={() => changeConnection({ ...connection, omitStoredKey: !omitStoredKey })}>
-          <KeyRoundIcon data-icon="inline-start" /> {omitStoredKey ? "Use saved API key" : "Remove saved API key"}
+          <KeyRoundIcon data-icon="inline-start" /> {translate(locale, omitStoredKey ? "settings.provider.useSavedKey" : "settings.provider.removeSavedKey")}
         </Button>}
       </Field>
       <Field data-disabled={disabled || models.length === 0}>
-        <FieldLabel htmlFor="custom-model">Provider Model</FieldLabel>
+        <FieldLabel htmlFor="custom-model">{translate(locale, "settings.provider.model")}</FieldLabel>
         <Combobox items={models} value={modelSelected ? model : null} onValueChange={setModel} disabled={disabled || models.length === 0}>
-          <ComboboxInput id="custom-model" placeholder="Search models" showClear disabled={disabled || models.length === 0} />
+          <ComboboxInput id="custom-model" placeholder={translate(locale, "settings.provider.searchModels")}
+            showClear clearLabel={translate(locale, "settings.provider.clearModel")} disabled={disabled || models.length === 0} />
           <ComboboxContent>
-            <ComboboxEmpty>No matching models.</ComboboxEmpty>
+            <ComboboxEmpty>{translate(locale, "settings.provider.noMatchingModels")}</ComboboxEmpty>
             <ComboboxList>
               {(model: string) => <ComboboxItem key={model} value={model}>{model}</ComboboxItem>}
             </ComboboxList>
           </ComboboxContent>
         </Combobox>
-        {loading && <FieldDescription role="status" className="flex items-center gap-2"><Spinner /> Loading models…</FieldDescription>}
-        {result && "models" in result && models.length === 0 && <FieldDescription role="status">No models were returned by the provider.</FieldDescription>}
+        {loading && <FieldDescription role="status" className="flex items-center gap-2"><Spinner /> {translate(locale, "settings.provider.loadingModels")}</FieldDescription>}
+        {result && "models" in result && models.length === 0 && <FieldDescription role="status">{translate(locale, "settings.provider.noReturnedModels")}</FieldDescription>}
         <Button variant="outline" size="sm" className="self-start" disabled={disabled || !ready || loading} onClick={() => setConnection(previous => ({ ...previous }))}>
-          <RefreshCwIcon data-icon="inline-start" /> Refresh models
+          <RefreshCwIcon data-icon="inline-start" /> {translate(locale, "settings.provider.refreshModels")}
         </Button>
       </Field>
       {error && <Alert variant="destructive" role="alert"><CircleAlertIcon /><AlertDescription>{error}</AlertDescription></Alert>}
       <DialogFooter>
-        <Button variant="outline" disabled={saving} onClick={close}>Cancel</Button>
+        <Button variant="outline" disabled={saving} onClick={close}>{translate(locale, "settings.common.cancel")}</Button>
         <Button type="submit" disabled={!canSave}>
-          {saving ? <Spinner data-icon="inline-start" /> : <SaveIcon data-icon="inline-start" />} Save Provider Configuration
+          {saving ? <Spinner data-icon="inline-start" /> : <SaveIcon data-icon="inline-start" />} {translate(locale, "settings.provider.saveConfiguration")}
         </Button>
       </DialogFooter>
     </FieldGroup>

@@ -1,15 +1,25 @@
 import type { VaultCredential, VaultCredentialKind, VaultCredentialUpdate, VaultField } from "./agentDaemon.ts";
+import { translate } from "./i18n/catalogs.ts";
+import { en } from "./i18n/en.ts";
+import type { Locale } from "./i18n/locale.ts";
+
+export const vaultKindLabelKeys = {
+  api_token: "settings.vault.kind.apiToken",
+  login: "settings.vault.kind.login",
+  custom: "settings.vault.kind.custom",
+} as const satisfies Record<VaultCredentialKind, keyof typeof en>;
 
 export const vaultKindLabels = {
-  api_token: "API Token",
-  login: "Login",
-  custom: "Custom Key-Value",
-} satisfies Record<VaultCredentialKind, string>;
+  api_token: en[vaultKindLabelKeys.api_token],
+  login: en[vaultKindLabelKeys.login],
+  custom: en[vaultKindLabelKeys.custom],
+};
 
-export function filterVaultCredentials(credentials: VaultCredential[], query: string) {
+export function filterVaultCredentials(credentials: VaultCredential[], query: string, locale: Locale = "en") {
   const term = query.trim().toLowerCase();
   return term ? credentials.filter(({ name, description, kind, allowedHosts }) =>
-    [name, description ?? "", vaultKindLabels[kind], ...allowedHosts].some(value => value.toLowerCase().includes(term)),
+    [name, description ?? "", vaultKindLabels[kind], translate(locale, vaultKindLabelKeys[kind]), ...allowedHosts]
+      .some(value => value.toLowerCase().includes(term)),
   ) : credentials;
 }
 

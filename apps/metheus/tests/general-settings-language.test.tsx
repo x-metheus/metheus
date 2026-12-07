@@ -9,6 +9,10 @@ import { TooltipProvider } from "../src/components/ui/tooltip.tsx";
 import type { BotCardPart } from "../src/lib/agentDaemon.ts";
 import { createConversationFeed, reconcileConversationSnapshot } from "../src/lib/conversationSession.ts";
 import { GeneralSettings } from "../src/components/settings/GeneralSettings.tsx";
+import { BotPermissions } from "../src/components/settings/BotPermissions.tsx";
+import { CredentialVault } from "../src/components/settings/CredentialVault.tsx";
+import { ProviderSettings } from "../src/components/settings/ProviderSettings.tsx";
+import type { BotPermissionSettings, VaultCredential } from "../src/lib/agentDaemon.ts";
 import { AppearanceProvider } from "../src/lib/appearance.tsx";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import type { LocalDaemonController } from "../src/lib/localDaemon.ts";
@@ -20,7 +24,10 @@ const local: LocalDaemonController = {
   check: unexpectedDaemonCall, pairLocal: unexpectedDaemonCall, setAutostart: unexpectedDaemonCall,
 };
 
-async function withGeneralSettings(run: (browser: Window, start: (languages: string[], content?: ReactNode) => Promise<void>) => Promise<void>) {
+async function withDesktop(
+  run: (browser: Window, start: (languages: string[], content?: ReactNode) => Promise<void>) => Promise<void>,
+  view: ReactNode = <GeneralSettings local={local} />,
+) {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
   const element = browser.document.createElement("div");
   browser.document.body.append(element);
@@ -41,7 +48,7 @@ async function withGeneralSettings(run: (browser: Window, start: (languages: str
     root = nextRoot;
     await act(async () => nextRoot.render(
       <DisplayLanguageProvider preferredLanguages={languages}>
-        <AppearanceProvider><GeneralSettings local={local} /></AppearanceProvider>
+        <AppearanceProvider>{view}</AppearanceProvider>
         {content}
       </DisplayLanguageProvider>,
     ));
@@ -64,7 +71,7 @@ async function chooseLanguage(browser: Window, label: string) {
 }
 
 test("General applies a chosen language immediately and remembers it on the next launch", async () => {
-  await withGeneralSettings(async (browser, start) => {
+  await withDesktop(async (browser, start) => {
     await start(["fr-FR", "zh-HK"]);
     expect(browser.document.documentElement.lang).toBe("zh-Hant");
     expect(browser.document.body.textContent).toContain("開啟 Metheus 時啟動本機 Agent Daemon");
@@ -85,7 +92,7 @@ test("General applies a chosen language immediately and remembers it on the next
 });
 
 test("the open Conversation and composer follow a language change", async () => {
-  await withGeneralSettings(async (browser, start) => {
+  await withDesktop(async (browser, start) => {
     const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
     await start(["en"], <AgentConversationView bot={bot} feed={createConversationFeed()} target={undefined}
       onMissing={() => {}} onScheduledTasksChanged={() => {}} />);
@@ -103,7 +110,7 @@ test("the open Conversation and composer follow a language change", async () => 
 });
 
 test("Conversation translates attachment, activity, and card controls while preserving their content", async () => {
-  await withGeneralSettings(async (browser, start) => {
+  await withDesktop(async (browser, start) => {
     const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
     const card: BotCardPart = { kind: "bot_card", id: "date_card", summary: "Schedule proofing", catalogVersion: 1, messages: [
       { version: "1.0", createSurface: { surfaceId: "date_card", catalogId: "https://metheus.app/bot-card/v1" } },
@@ -172,7 +179,7 @@ test("Conversation navigation follows the Display Language", async () => {
   globalThis.__METHEUS_SHELL__ = shell;
   const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Offline"));
   try {
-    await withGeneralSettings(async (browser, start) => {
+    await withDesktop(async (browser, start) => {
       await start(["en"], <QueryClientProvider client={client}><TooltipProvider>
         <AgentDesktop daemon={daemon} paired baseUrl={baseUrl} />
       </TooltipProvider></QueryClientProvider>);
@@ -191,7 +198,7 @@ test("Conversation navigation follows the Display Language", async () => {
 });
 
 test("General labels the System option when unsupported OS languages fall back to English", async () => {
-  await withGeneralSettings(async (browser, start) => {
+  await withDesktop(async (browser, start) => {
     await start(["fr-FR"]);
     expect(browser.document.documentElement.lang).toBe("en");
     expect(languageButtons(browser).map(button => button.textContent))
@@ -200,4 +207,39 @@ test("General labels the System option when unsupported OS languages fall back t
     await chooseLanguage(browser, "日本語");
     expect(languageButtons(browser)[0]?.textContent).toBe("システム (English)");
   });
+});
+
+test("the Credential Vault formats the last-used date in the Display Language", async () => {
+  const baseUrl = "http://127.0.0.1:7322";
+  const lastUsedAt = new Date(2026, 10, 23, 13, 14, 15).toISOString();
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } });
+  client.setQueryData<VaultCredential[]>(["credential-vault", baseUrl], [{
+    handle: "vault:login", name: "Work account", description: null, kind: "login", revision: 1, allowedHosts: ["work.example"],
+    requireApprovalOnUse: false, allowInQuery: false, fields: [], createdAt: lastUsedAt, updatedAt: lastUsedAt, lastUsedAt,
+  }]);
+  await withDesktop(async (browser, start) => {
+    await start(["ja-JP"]);
+    const time = browser.document.querySelector("time")!;
+    expect(time.getAttribute("datetime")).toBe(lastUsedAt);
+    expect(time.textContent).toBe("最終使用日時 2026/11/23 13:14:15");
+    expect(browser.document.querySelector("h2")?.textContent).toBe("認証情報保管庫");
+    expect(browser.document.body.textContent).toContain("Work account");
+  }, <QueryClientProvider client={client}><CredentialVault baseUrl={baseUrl} /></QueryClientProvider>);
+});
+
+test("Provider and Bot Permissions settings render localized labels alongside saved rules", async () => {
+  const baseUrl = "http://127.0.0.1:7322";
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } });
+  client.setQueryData<BotPermissionSettings>(["bot-permissions", baseUrl], {
+    mode: "automatic_review", alwaysAsk: ["Ask before sending email"], allowWithoutAsking: [],
+  });
+  await withDesktop(async (browser, start) => {
+    await start(["zh-TW"]);
+    expect(browser.document.querySelector("h2")?.textContent).toBe("模型供應商設定");
+    expect(browser.document.querySelector("form")?.getAttribute("aria-label")).toBe("Bot 權限");
+    expect(browser.document.querySelector('label[for="rules-always-ask"]')?.textContent).toBe("一律詢問");
+    expect(browser.document.querySelector("textarea")?.value).toBe("Ask before sending email");
+  }, <QueryClientProvider client={client}>
+    <ProviderSettings baseUrl={baseUrl} /><BotPermissions baseUrl={baseUrl} />
+  </QueryClientProvider>);
 });
