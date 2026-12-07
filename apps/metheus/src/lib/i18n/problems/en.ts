@@ -229,6 +229,7 @@ export const enProblems = problemMessages({
   storage_writer_unavailable: "The Agent Daemon could not confirm the change. Reload to check whether it was saved.",
 
   // desktop-local (#182)
+  desktop_remote_daemon_address_invalid: "Enter the Agent Daemon’s HTTPS address. Leave out paths and credentials.",
   desktop_not_agent_daemon: "This address does not point to an Agent Daemon. Use the address provided by your Agent Daemon.",
   desktop_pairing_protocol_mismatch: "This Agent Daemon uses a different protocol version. Update Metheus or the Agent Daemon before pairing.",
   desktop_connection_changed: "The Agent Daemon connection changed. Reopen this screen and try again.",

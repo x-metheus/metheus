@@ -12,6 +12,9 @@ self.onmessage = async ({ data: error }) => {
   Object.assign(globalThis, {
     window: browser, document: browser.document, localStorage: browser.localStorage,
     HTMLElement: browser.HTMLElement, Element: browser.Element, Node: browser.Node,
+    requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
+    cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
+    MutationObserver: browser.MutationObserver,
     IS_REACT_ACT_ENVIRONMENT: true,
   });
   mockWindows("main");
