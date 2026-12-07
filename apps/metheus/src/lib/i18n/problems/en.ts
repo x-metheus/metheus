@@ -37,6 +37,7 @@ export const enProblems = problemMessages({
   shell_local_daemon_missing: "Install the Agent Daemon or enter the address of one that is already running.",
   shell_local_daemon_start_failed: "Could not start the local Agent Daemon. Check its configuration and try again.",
   shell_local_autostart_failed: "Could not save or read the local Agent Daemon launch setting. Check that Metheus can access its settings.",
+  shell_local_login_autostart_failed: "Could not update whether the local Agent Daemon starts when you sign in. Try again.",
   shell_daemon_unreachable: "Could not reach the Agent Daemon. Check its address and your connection.",
   shell_daemon_response_invalid: "The address did not return a valid Agent Daemon response. Check the address and try again.",
   shell_daemon_certificate_untrusted: "This device does not trust the Agent Daemon’s TLS certificate. Configure a trusted certificate on the computer running the Agent Daemon, then try again.",

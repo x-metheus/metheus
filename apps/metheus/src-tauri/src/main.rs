@@ -17,7 +17,7 @@ use agent_daemon::LocalDaemon;
 #[cfg(target_os = "linux")]
 use gio::prelude::*;
 use metheus_credential_redaction::Scrubber;
-use metheus_daemon_instance::{DaemonHome, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
+use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use metheus_protocol::ShellProblem::*;
 use serde::{Deserialize, Serialize};
 use shell_error::ShellError;
@@ -45,6 +45,10 @@ struct Connection {
 }
 
 impl Connection {
+    fn saved_local_instance(&self) -> Option<(uuid::Uuid, String)> {
+        self.local_instance_id.map(|id| (id, self.base_url.clone()))
+    }
+
     fn webview_connection(&self) -> serde_json::Value {
         serde_json::json!({"baseUrl": self.base_url, "token": self.token})
     }
@@ -150,7 +154,9 @@ fn decode_connection(secret: &str) -> Result<Connection, ShellError> {
     let mut connection: Connection =
         serde_json::from_str(secret).map_err(|_| invalid_saved_connection())?;
     let origin = service_origin(&connection.base_url).map_err(|_| invalid_saved_connection())?;
-    if origin.scheme() == "http" && connection.local_instance_id.is_none() {
+    if origin.scheme() == "https" {
+        connection.local_instance_id = None;
+    } else if connection.local_instance_id.is_none() {
         return Err(invalid_saved_connection());
     }
     if connection.token.is_empty() {
@@ -592,7 +598,46 @@ fn restart_process(environment: &tauri::Env) -> ! {
     tauri::process::restart(environment)
 }
 
+#[cfg(desktop)]
+fn run_daemon_only(context: &tauri::Context<tauri::Wry>) -> Result<(), ShellError> {
+    // Resolve the same desktop local-data directory as interactive startup without a Tauri runtime.
+    let config = context.config();
+    let directory_override = config
+        .app
+        .app_directories_override
+        .as_ref()
+        .and_then(|paths| {
+            use tauri::utils::config::AppDirectoriesOverride;
+            match paths {
+                AppDirectoriesOverride::Root(path) => Some(path),
+                AppDirectoriesOverride::Directories(paths) => paths.local_data.as_ref(),
+            }
+        });
+    let directory = directory_override
+        .cloned()
+        .or_else(|| dirs::data_local_dir().map(|directory| directory.join(&config.identifier)))
+        .ok_or_else(|| {
+            agent_daemon::lifecycle_failed("Desktop local data directory is unavailable")
+        })?;
+    let profile = directory.join(agent_daemon::PROFILE_DIRECTORY);
+    if !agent_daemon::login_mode_enabled(&profile)? {
+        return Ok(());
+    }
+    let Some(saved) = read_connection()?.and_then(|connection| connection.saved_local_instance())
+    else {
+        return Ok(());
+    };
+    let resources =
+        tauri::utils::platform::resource_dir(context.package_info(), &tauri::Env::default()).ok();
+    let daemon = LocalDaemon::for_desktop(profile, resources, Some(saved));
+    tauri::async_runtime::block_on(daemon.start_at_login())
+}
+
 fn main() {
+    #[cfg(desktop)]
+    let daemon_only = std::env::args_os()
+        .skip(1)
+        .any(|arg| arg == agent_daemon::DAEMON_ONLY_ARG);
     logging::install_panic_hook();
     let mut context = tauri::generate_context!();
     #[cfg(windows)]
@@ -601,8 +646,19 @@ fn main() {
     }
     let log_directory = logging::directory(&context.config().identifier);
     let close_log_file = logging::init(log_directory.as_deref());
+    #[cfg(desktop)]
+    if daemon_only {
+        let result = run_daemon_only(&context);
+        if let Err(error) = &result {
+            tracing::error!(?error, "Could not start the local Agent Daemon at sign-in");
+        }
+        close_log_file();
+        if result.is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     tracing::info!(pid = std::process::id(), "startup");
-    let home = DaemonHome::default_home();
     let incoming = std::env::args_os()
         .skip(1)
         .find_map(|argument| pairing_request(argument.to_str()?));
@@ -616,10 +672,12 @@ fn main() {
     }
     let connection = loaded.ok().flatten();
     let pairing_origin = incoming.as_ref().map(|request| request.service_url.clone());
-    let origin = connection.as_ref().map(|connection| connection.base_url.clone());
-    let saved_instance = connection.as_ref().and_then(|connection| {
-        connection.local_instance_id.map(|id| (id, connection.base_url.clone()))
-    });
+    let origin = connection
+        .as_ref()
+        .map(|connection| connection.base_url.clone());
+    let saved_instance = connection
+        .as_ref()
+        .and_then(Connection::saved_local_instance);
     let mut policy = context.config().app.security.csp.clone().expect("CSP configured").to_string();
     // The paired origin is still used by the legacy attachment transport.
     if let Some(origin) = &origin {
@@ -641,7 +699,14 @@ fn main() {
         for link in arguments.iter().skip(1) { receive_link(app, link); }
     }));
     #[cfg(desktop)]
-    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    let builder = {
+        let autostart = tauri_plugin_autostart::Builder::new().arg(agent_daemon::DAEMON_ONLY_ARG);
+        #[cfg(dev)]
+        let autostart = autostart.app_name("Metheus Development");
+        builder
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .plugin(autostart.build())
+    };
     let connection_bindings = connection_ipc::bindings();
     let application = builder
         .plugin(tauri_plugin_deep_link::init())
@@ -672,7 +737,10 @@ fn main() {
             check_update,
             install_update,
             agent_daemon::ensure_local_daemon,
+            #[cfg(desktop)]
             agent_daemon::set_daemon_autostart,
+            #[cfg(desktop)]
+            agent_daemon::set_daemon_lifecycle_mode,
             desktop_tools::set_desktop_tools_enabled,
             agent_daemon::local_daemon_pairing_code,
             mcp_oauth_callback::prepare_mcp_oauth_callback,
@@ -688,19 +756,18 @@ fn main() {
             app.manage(desktop_tools::credentials::CredentialFiles::start(
                 app.path().app_local_data_dir()?.join("credential-executions"),
             ));
-            let daemon = LocalDaemon::new(
-                app.path().app_local_data_dir()?.join("agent-daemon"),
+            let daemon = LocalDaemon::for_desktop(
+                app.path().app_local_data_dir()?.join(agent_daemon::PROFILE_DIRECTORY),
                 app.path().resource_dir().ok(),
-                home,
                 saved_instance.clone(),
             );
-            let local_origin = match &connection {
-                Some(stored) if stored.local_instance_id.is_none() => LocalDaemon::default_origin(),
-                _ => daemon.origin(),
-            };
+            let autostart = daemon.autostart().unwrap_or_else(|error| {
+                tracing::warn!(?error, "Could not load the local Agent Daemon lifecycle mode");
+                false
+            });
             let local = connection_ipc::LocalDaemonInfo {
-                base_url: local_origin,
-                autostart: daemon.autostart().unwrap_or(false),
+                base_url: daemon.origin(),
+                autostart,
                 paired: saved_instance.is_some(),
             };
             app.manage(daemon);
@@ -786,8 +853,11 @@ fn saved_local_pairing_requires_a_daemon_identity() {
     assert!(decode_connection(unverified).is_err());
     let verified = r#"{"baseUrl":"http://127.0.0.1:8765","token":"fixture-token","localInstanceId":"36a5fcd7-34b8-41f5-9487-82aff9ad6469"}"#;
     assert!(decode_connection(verified).is_ok());
-    let https = r#"{"baseUrl":"https://daemon.example","token":"fixture-token"}"#;
-    assert!(decode_connection(https).is_ok());
+    let https = r#"{"baseUrl":"https://daemon.example","token":"fixture-token","localInstanceId":"36a5fcd7-34b8-41f5-9487-82aff9ad6469"}"#;
+    assert!(decode_connection(https)
+        .unwrap()
+        .saved_local_instance()
+        .is_none());
     assert!(decode_connection("{invalid").is_err());
 }
 

@@ -482,6 +482,7 @@ pub enum ShellProblem {
     ShellLocalDaemonMissing,
     ShellLocalDaemonStartFailed,
     ShellLocalAutostartFailed,
+    ShellLocalLoginAutostartFailed,
     ShellDaemonUnreachable,
     ShellDaemonResponseInvalid,
     ShellDaemonCertificateUntrusted,

@@ -38,6 +38,7 @@ export const jaProblems = problemMessages({
   shell_local_daemon_missing: "Agent Daemon をインストールするか、起動済みの Agent Daemon のアドレスを入力してください。",
   shell_local_daemon_start_failed: "ローカルの Agent Daemon を起動できませんでした。設定を確認して再試行してください。",
   shell_local_autostart_failed: "ローカルの Agent Daemon の起動設定を保存または読み取りできませんでした。Metheus が設定にアクセスできるか確認してください。",
+  shell_local_login_autostart_failed: "サインイン時にローカルの Agent Daemon を起動する設定を更新できませんでした。もう一度お試しください。",
   shell_daemon_unreachable: "Agent Daemon に接続できませんでした。アドレスとネットワーク接続を確認してください。",
   shell_daemon_response_invalid: "指定のアドレスから有効な Agent Daemon の応答がありませんでした。アドレスを確認して再試行してください。",
   shell_daemon_certificate_untrusted: "このデバイスは Agent Daemon の TLS 証明書を信頼していません。Agent Daemon を実行するコンピューターで信頼できる証明書を設定し、再試行してください。",

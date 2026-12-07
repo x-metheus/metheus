@@ -3,9 +3,9 @@
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Seek};
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
@@ -21,6 +21,8 @@ use reqwest::{Client, ClientBuilder, RequestBuilder, Response};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tauri::Manager;
+#[cfg(desktop)]
+use tauri_plugin_autostart::ManagerExt as _;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -29,12 +31,92 @@ use crate::shell_error::ShellError;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const READINESS_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RESPONSE_BYTES: usize = 16 * 1024;
+pub(super) const PROFILE_DIRECTORY: &str = "agent-daemon";
+pub(super) const DAEMON_ONLY_ARG: &str = "--start-daemon-only";
 const NO_AUTOSTART: &str = "disable-autostart";
+const LIFECYCLE_MODE_FILE: &str = "lifecycle-mode.json";
 const DAEMON_BINARY: &str = if cfg!(windows) {
     "metheus-agent-daemon.exe"
 } else {
     "metheus-agent-daemon"
 };
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum LocalLifecycleMode {
+    Background,
+    AppBound,
+    Manual,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum EffectiveLifecycleMode {
+    Configured(LocalLifecycleMode),
+    Legacy,
+}
+
+impl EffectiveLifecycleMode {
+    fn starts_with_app(self) -> bool {
+        self != Self::Configured(LocalLifecycleMode::Manual)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum LoginStartup {
+    Enabled,
+    Disabled,
+}
+
+pub(super) trait AutostartRegistrar {
+    type Error: std::fmt::Display;
+
+    fn update(&self, startup: LoginStartup) -> Result<(), Self::Error>;
+}
+
+#[cfg(desktop)]
+impl AutostartRegistrar for tauri_plugin_autostart::AutoLaunchManager {
+    type Error = tauri_plugin_autostart::Error;
+
+    fn update(&self, startup: LoginStartup) -> Result<(), Self::Error> {
+        match startup {
+            LoginStartup::Enabled => self.enable(),
+            LoginStartup::Disabled if self.is_enabled()? => self.disable(),
+            LoginStartup::Disabled => Ok(()),
+        }
+    }
+}
+
+fn read_lifecycle_mode(directory: &Path) -> Result<EffectiveLifecycleMode, ShellError> {
+    match fs::read(directory.join(LIFECYCLE_MODE_FILE)) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(EffectiveLifecycleMode::Configured)
+            .map_err(lifecycle_failed),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(EffectiveLifecycleMode::Legacy),
+        Err(error) => Err(lifecycle_failed(error)),
+    }
+}
+
+pub(super) fn login_mode_enabled(directory: &Path) -> Result<bool, ShellError> {
+    Ok(read_lifecycle_mode(directory)?
+        == EffectiveLifecycleMode::Configured(LocalLifecycleMode::Background))
+}
+
+pub(super) fn lifecycle_failed(detail: impl std::fmt::Display) -> ShellError {
+    ShellError::new(
+        ShellLocalAutostartFailed,
+        "Could not read or save the local Agent Daemon lifecycle mode",
+    )
+    .detail(detail)
+}
+
+fn login_autostart_failed(detail: impl std::fmt::Display) -> ShellError {
+    ShellError::new(
+        ShellLocalLoginAutostartFailed,
+        "Could not update local Agent Daemon startup at sign-in",
+    )
+    .detail(detail)
+}
+
 fn unverified() -> ShellError {
     ShellError::new(
         ShellLocalDaemonUnverified,
@@ -69,7 +151,8 @@ fn config_failed(error: &DaemonHomeError) -> ShellError {
 
 pub(super) struct LocalDaemon {
     profile_directory: PathBuf,
-    home: Result<DaemonHome, DaemonHomeError>,
+    lifecycle: Mutex<()>,
+    home: OnceLock<Result<DaemonHome, DaemonHomeError>>,
     recall_bundle: Option<PathBuf>,
     saved_instance: Option<(Uuid, String)>,
     child: Mutex<Option<LocalChild>>,
@@ -82,15 +165,15 @@ struct LocalChild {
 }
 
 impl LocalDaemon {
-    pub(super) fn new(
+    pub(super) fn for_desktop(
         profile_directory: PathBuf,
         resource_directory: Option<PathBuf>,
-        home: Result<DaemonHome, DaemonHomeError>,
         saved_instance: Option<(Uuid, String)>,
     ) -> Self {
         Self {
             profile_directory,
-            home,
+            lifecycle: Mutex::new(()),
+            home: OnceLock::new(),
             recall_bundle: resource_directory.map(|directory| directory.join("recall-model")),
             saved_instance,
             child: Mutex::new(None),
@@ -98,11 +181,29 @@ impl LocalDaemon {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn new(
+        profile_directory: PathBuf,
+        resource_directory: Option<PathBuf>,
+        home: Result<DaemonHome, DaemonHomeError>,
+        saved_instance: Option<(Uuid, String)>,
+    ) -> Self {
+        let mut daemon = Self::for_desktop(profile_directory, resource_directory, saved_instance);
+        daemon.home = OnceLock::from(home);
+        daemon
+    }
+
     fn home(&self) -> Result<&DaemonHome, ShellError> {
-        self.home.as_ref().map_err(config_failed)
+        self.home
+            .get_or_init(DaemonHome::default_home)
+            .as_ref()
+            .map_err(config_failed)
     }
 
     pub(super) fn origin(&self) -> String {
+        if self.saved_instance.is_none() {
+            return Self::default_origin();
+        }
         self.home()
             .ok()
             .and_then(|home| home.config().ok())
@@ -116,37 +217,82 @@ impl LocalDaemon {
     }
 
     pub(super) fn autostart(&self) -> Result<bool, ShellError> {
-        self.profile_directory
-            .join(NO_AUTOSTART)
-            .try_exists()
-            .map(|disabled| !disabled)
-            .map_err(|error| {
-                ShellError::new(
-                    ShellLocalAutostartFailed,
-                    "Could not read the local launch setting",
-                )
-                .detail(error)
-            })
+        Ok(self.effective_lifecycle_mode()?.starts_with_app())
     }
 
-    fn set_autostart(&self, enabled: bool) -> Result<(), ShellError> {
-        let setting = self.profile_directory.join(NO_AUTOSTART);
-        if enabled {
-            match fs::remove_file(setting) {
-                Ok(()) => Ok(()),
-                Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(error),
-            }
-        } else {
-            fs::create_dir_all(&self.profile_directory).and_then(|()| fs::write(setting, []))
+    pub(super) fn effective_lifecycle_mode(&self) -> Result<EffectiveLifecycleMode, ShellError> {
+        let _guard = self.lock_lifecycle()?;
+        self.lifecycle_mode()
+    }
+
+    fn lock_lifecycle(&self) -> Result<std::sync::MutexGuard<'_, ()>, ShellError> {
+        self.lifecycle.lock().map_err(lifecycle_failed)
+    }
+
+    fn lifecycle_mode(&self) -> Result<EffectiveLifecycleMode, ShellError> {
+        let persisted = read_lifecycle_mode(&self.profile_directory)?;
+        let marker = self.profile_directory.join(NO_AUTOSTART);
+        if !marker.try_exists().map_err(lifecycle_failed)? {
+            return Ok(persisted);
         }
-        .map_err(|error| {
-            ShellError::new(
-                ShellLocalAutostartFailed,
-                "Could not save the local launch setting",
-            )
-            .detail(error)
-        })
+        let mode = match persisted {
+            EffectiveLifecycleMode::Legacy => {
+                self.write_lifecycle_mode(LocalLifecycleMode::Manual)?;
+                EffectiveLifecycleMode::Configured(LocalLifecycleMode::Manual)
+            }
+            mode => mode,
+        };
+        self.remove_legacy_marker()?;
+        Ok(mode)
+    }
+
+    fn write_lifecycle_mode(&self, mode: LocalLifecycleMode) -> Result<(), ShellError> {
+        fs::create_dir_all(&self.profile_directory).map_err(lifecycle_failed)?;
+        let file =
+            tempfile::NamedTempFile::new_in(&self.profile_directory).map_err(lifecycle_failed)?;
+        serde_json::to_writer(file.as_file(), &mode).map_err(lifecycle_failed)?;
+        file.as_file().sync_all().map_err(lifecycle_failed)?;
+        file.persist(self.profile_directory.join(LIFECYCLE_MODE_FILE))
+            .map_err(|failure| lifecycle_failed(failure.error))?;
+        Ok(())
+    }
+
+    fn remove_legacy_marker(&self) -> Result<(), ShellError> {
+        match fs::remove_file(self.profile_directory.join(NO_AUTOSTART)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(lifecycle_failed(error)),
+        }
+    }
+
+    pub(super) fn set_lifecycle_mode(
+        &self,
+        mode: LocalLifecycleMode,
+        registrar: &impl AutostartRegistrar,
+    ) -> Result<(), ShellError> {
+        let _guard = self.lock_lifecycle()?;
+        // Commit the policy first so a stale login entry observes the new mode even if removal fails.
+        self.write_lifecycle_mode(mode)?;
+        self.remove_legacy_marker()?;
+        let startup = match mode {
+            LocalLifecycleMode::Background => LoginStartup::Enabled,
+            LocalLifecycleMode::AppBound | LocalLifecycleMode::Manual => LoginStartup::Disabled,
+        };
+        registrar.update(startup).map_err(login_autostart_failed)
+    }
+
+    fn set_app_launch(
+        &self,
+        enabled: bool,
+        registrar: &impl AutostartRegistrar,
+    ) -> Result<(), ShellError> {
+        // The existing switch only asks whether the daemon starts when Metheus opens.
+        let mode = if enabled {
+            LocalLifecycleMode::AppBound
+        } else {
+            LocalLifecycleMode::Manual
+        };
+        self.set_lifecycle_mode(mode, registrar)
     }
 
     fn start_if_needed(
@@ -155,12 +301,15 @@ impl LocalDaemon {
         mode: LaunchMode,
     ) -> Result<Option<SocketAddr>, ShellError> {
         let saved = match intent {
-            LaunchIntent::Reconnect => match &self.saved_instance {
+            LaunchIntent::Reconnect | LaunchIntent::Login => match &self.saved_instance {
                 Some(saved) => Some(saved),
                 None => return Ok(None),
             },
             LaunchIntent::Pair => None,
         };
+        if intent == LaunchIntent::Login && !login_mode_enabled(&self.profile_directory)? {
+            return Ok(None);
+        }
         let home = self.home()?;
         let address = configured_address(home)?;
         if let Some((saved_id, saved_origin)) = saved {
@@ -183,6 +332,11 @@ impl LocalDaemon {
                 "The local Agent Daemon launcher is unavailable",
             )
         })?;
+        let _lifecycle = self.lock_lifecycle()?;
+        let allowed = match intent {
+            LaunchIntent::Login => login_mode_enabled(&self.profile_directory)?,
+            _ => self.lifecycle_mode()?.starts_with_app(),
+        };
         if std::net::TcpStream::connect_timeout(&address, REQUEST_TIMEOUT).is_ok() {
             return Ok(Some(address));
         }
@@ -192,7 +346,7 @@ impl LocalDaemon {
             }
             *child = None;
         }
-        if mode != LaunchMode::Retry && !self.autostart()? {
+        if !allowed {
             return Ok(None);
         }
         *child = Some(self.spawn_child(daemon_binary(mode)?, mode == LaunchMode::Normal)?);
@@ -277,6 +431,10 @@ impl LocalDaemon {
             std::thread::sleep(Duration::from_millis(50));
         }
 
+        let _lifecycle = self.lock_lifecycle()?;
+        if !self.lifecycle_mode()?.starts_with_app() {
+            return Ok(false);
+        }
         let bundled = bundled_daemon_binary().ok_or_else(|| {
             ShellError::new(
                 ShellLocalDaemonMissing,
@@ -291,7 +449,11 @@ impl LocalDaemon {
         Ok(true)
     }
 
-    async fn wait_for_daemon(&self, address: SocketAddr) -> Result<Option<Health>, ShellError> {
+    async fn wait_for_daemon(
+        &self,
+        address: SocketAddr,
+        intent: LaunchIntent,
+    ) -> Result<Option<Health>, ShellError> {
         let client = local_client()?;
         let deadline = tokio::time::Instant::now() + READINESS_TIMEOUT;
         let mut child_exit = None;
@@ -312,14 +474,15 @@ impl LocalDaemon {
                         "The local Agent Daemon launcher is unavailable",
                     )
                 })?;
-                let Some(process) = child.as_mut() else {
+                if let Some(process) = child.as_mut() {
+                    // A standalone daemon may hold daemon.lock and still be initializing.
+                    child_exit = process.process.try_wait().map_err(launch_failed)?;
+                } else if intent != LaunchIntent::Login {
                     return match probe {
                         HealthProbe::NotListening => Ok(None),
                         _ => Err(unverified()),
                     };
-                };
-                // A standalone daemon may hold daemon.lock and still be initializing.
-                child_exit = process.process.try_wait().map_err(launch_failed)?;
+                }
             }
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
@@ -345,7 +508,7 @@ impl LocalDaemon {
         address: SocketAddr,
         intent: LaunchIntent,
     ) -> Result<Option<LocalReadiness>, ShellError> {
-        let Some(health) = self.wait_for_daemon(address).await? else {
+        let Some(health) = self.wait_for_daemon(address, intent).await? else {
             return Ok(None);
         };
         let attached = self
@@ -354,7 +517,7 @@ impl LocalDaemon {
             .is_some_and(|(saved, origin)| {
                 *saved == health.instance_id && *origin == local_origin(address)
             });
-        if intent == LaunchIntent::Reconnect && !attached {
+        if intent != LaunchIntent::Pair && !attached {
             return Err(ShellError::new(
                 ShellLocalDaemonChanged,
                 "The local Agent Daemon identity changed",
@@ -365,6 +528,21 @@ impl LocalDaemon {
             protocol_version: (health.protocol_version != PROTOCOL_VERSION)
                 .then_some(health.protocol_version),
         }))
+    }
+
+    pub(super) async fn start_at_login(&self) -> Result<(), ShellError> {
+        let intent = LaunchIntent::Login;
+        let Some(address) = self.start_if_needed(intent, LaunchMode::Recover)? else {
+            return Ok(());
+        };
+        let readiness = self
+            .readiness(address, intent)
+            .await?
+            .ok_or_else(unverified)?;
+        if let Some(version) = readiness.protocol_version {
+            check_pairing_protocol(version, &local_origin(address))?;
+        }
+        Ok(())
     }
 
     /// Checks the saved origin and instance ID before the client can send device credentials.
@@ -892,6 +1070,7 @@ async fn read_json_body<T: DeserializeOwned>(mut response: Response) -> Result<T
 enum LaunchIntent {
     Reconnect,
     Pair,
+    Login,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -978,12 +1157,26 @@ pub(super) async fn ensure_local_daemon(
     Ok(Some(readiness))
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub(super) fn set_daemon_autostart(
+    app: tauri::AppHandle,
     state: tauri::State<'_, LocalDaemon>,
     enabled: bool,
 ) -> Result<(), ShellError> {
-    state.set_autostart(enabled)
+    state.set_app_launch(enabled, &*app.autolaunch())
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub(super) fn set_daemon_lifecycle_mode(
+    webview: tauri::Webview,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, LocalDaemon>,
+    mode: LocalLifecycleMode,
+) -> Result<(), ShellError> {
+    crate::daemon_proxy::require_main(&webview)?;
+    state.set_lifecycle_mode(mode, &*app.autolaunch())
 }
 
 #[tauri::command]
