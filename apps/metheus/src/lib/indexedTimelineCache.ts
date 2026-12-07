@@ -1,3 +1,4 @@
+import { getShell } from "./shell.ts";
 import { TimelineCache, type CachedTimelineItem, type PositionRange, type TimelineCacheKey, type TimelineCacheStore } from "./timelineCache.ts";
 
 const itemsStore = "items";
@@ -134,4 +135,4 @@ function indexedTimelineCacheStore(): TimelineCacheStore {
   };
 }
 
-export const desktopTimelineCache = new TimelineCache(indexedTimelineCacheStore());
+export const desktopTimelineCache = new TimelineCache(indexedTimelineCacheStore(), () => getShell().protocol.version);

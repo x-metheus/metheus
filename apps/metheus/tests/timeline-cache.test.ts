@@ -4,13 +4,14 @@ import { TimelineCache } from "../src/lib/timelineCache.ts";
 import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
 
 const key = { daemon: "https://daemon.example", bot: "bot" };
+const protocolVersion = () => 6;
 
 function message(position: number, settled = true): ConversationItem {
   return { kind: "message", position: String(position), settled, message: { id: position, role: "user", text: String(position) } };
 }
 
 test("overlapping and touching Timeline pages merge when the gap is filled", async () => {
-  const cache = new TimelineCache(memoryTimelineCacheStore());
+  const cache = new TimelineCache(memoryTimelineCacheStore(), protocolVersion);
   const timeline = cache.forBot(key);
   const first = message(2);
   const middle = message(8);
@@ -25,7 +26,7 @@ test("overlapping and touching Timeline pages merge when the gap is filled", asy
 });
 
 test("live items extend coverage through skipped positions and leave a hole for unsettled items", async () => {
-  const timeline = new TimelineCache(memoryTimelineCacheStore()).forBot(key);
+  const timeline = new TimelineCache(memoryTimelineCacheStore(), protocolVersion).forBot(key);
   const first = message(5);
   const pending = message(9, false);
   const final = message(15);
@@ -44,17 +45,17 @@ test("live items extend coverage through skipped positions and leave a hole for 
 
 test("startup and Bot list cleanup remove history for missing pairings and Bots", async () => {
   const store = memoryTimelineCacheStore();
-  const cache = new TimelineCache(store);
+  const cache = new TimelineCache(store, protocolVersion);
   const current = cache.forBot(key);
   const deleted = cache.forBot({ ...key, bot: "deleted" });
   const disconnected = cache.forBot({ ...key, daemon: "https://old.example" });
   const page = { items: [message(7)], unsettled: [], hasEarlier: false };
   await Promise.all([current.saveSnapshot(page), deleted.saveSnapshot(page), disconnected.saveSnapshot(page)]);
 
-  const failing = new TimelineCache({ ...store, remove: async () => { throw new Error("storage unavailable"); } });
+  const failing = new TimelineCache({ ...store, remove: async () => { throw new Error("storage unavailable"); } }, protocolVersion);
   await expect(failing.remove("https://old.example")).rejects.toThrow("storage unavailable");
 
-  const reopened = new TimelineCache(store);
+  const reopened = new TimelineCache(store, protocolVersion);
   await reopened.removeUnpairedDaemons(key.daemon);
   await reopened.removeMissingBots(key.daemon, new Set([key.bot]));
   expect(await disconnected.readBefore("8", 30)).toBeUndefined();
@@ -68,7 +69,7 @@ test("startup and Bot list cleanup remove history for missing pairings and Bots"
 test("cleanup removes the newest expired item and all earlier items from coverage", async () => {
   const week = 7 * 24 * 60 * 60 * 1000;
   let now = 0;
-  const cache = new TimelineCache(memoryTimelineCacheStore(), () => now);
+  const cache = new TimelineCache(memoryTimelineCacheStore(), protocolVersion, () => now);
   const timeline = cache.forBot(key);
   const expired = message(7);
   await timeline.saveSnapshot({ items: [expired], unsettled: [], hasEarlier: true });

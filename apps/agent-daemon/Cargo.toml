@@ -35,6 +35,7 @@ image = { version = "0.25.10", default-features = false, features = ["gif", "jpe
 metheus-credential-redaction.workspace = true
 metheus-daemon-instance.workspace = true
 metheus-logging.workspace = true
+metheus-protocol.workspace = true
 mime = "0.3"
 oauth2 = { version = "5", default-features = false }
 ort = { version = "=2.0.0-rc.9", default-features = false, optional = true }

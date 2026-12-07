@@ -4,6 +4,7 @@ import {
   isProtocolVersion, nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, protocolMismatchCode,
   reportProtocolMismatch,
 } from "./daemonProtocol.ts";
+import type { ProblemBody } from "./generated/problems.ts";
 import { deviceRevoked } from "./pairing.ts";
 import { getShell } from "./shell.ts";
 
@@ -245,7 +246,16 @@ export type VaultCredentialUpdate = Pick<VaultCredential,
 };
 
 export class DaemonError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly code?: string, readonly problem?: ProblemBody) {
+    super(message);
+  }
+}
+
+function decodeProblem(body: Record<string, unknown> | undefined): ProblemBody | undefined {
+  if (body?.code !== "bot_not_found" || typeof body.message !== "string") return;
+  const { code, message, field, output } = body;
+  if ((field !== undefined && typeof field !== "string") || (output !== undefined && typeof output !== "string")) return;
+  return { code, message, ...(field === undefined ? {} : { field }), ...(output === undefined ? {} : { output }) };
 }
 
 export class MessageSendUnconfirmed extends Error {
@@ -279,12 +289,17 @@ async function request(path: string, options: RequestInit = {}, daemon?: string)
   if (response.status === 401 && (daemon === undefined || (service.baseUrl() === baseUrl && service.deviceToken() === token))) {
     deviceRevoked();
   }
-  const problem: { code?: string; message?: string; protocolVersion?: unknown } | undefined = await response.json().catch(() => undefined);
-  if (response.status === 409 && problem?.code === protocolMismatchCode && isProtocolVersion(problem.protocolVersion)
+  const json: unknown = await response.json().catch(() => undefined);
+  const body = typeof json === "object" && json !== null ? json as Record<string, unknown> : undefined;
+  if (response.status === 409 && body?.code === protocolMismatchCode && isProtocolVersion(body.protocolVersion)
     && !options.signal?.aborted && service.baseUrl() === baseUrl && service.deviceToken() === token) {
-    throw reportProtocolMismatch(baseUrl, problem.protocolVersion);
+    throw reportProtocolMismatch(baseUrl, body.protocolVersion);
   }
-  throw new DaemonError(response.status, problem?.message ?? `Agent Daemon request failed (${response.status}).`, problem?.code);
+  const problem = decodeProblem(body);
+  if (problem) throw new DaemonError(response.status, problem.message, problem.code, problem);
+  const message = typeof body?.message === "string" ? body.message : `Agent Daemon request failed (${response.status}).`;
+  const code = typeof body?.code === "string" ? body.code : undefined;
+  throw new DaemonError(response.status, message, code);
 }
 
 async function json<T>(path: string, options?: RequestInit, daemon?: string): Promise<T> {

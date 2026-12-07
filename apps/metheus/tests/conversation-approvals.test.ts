@@ -22,9 +22,13 @@ test("an older pending approval stays visible without being cached and reflects 
   };
   const store = memoryTimelineCacheStore();
   const key = { daemon: "https://daemon.example", bot: bot.id };
-  const cache = new TimelineCache(store).forBot(key);
-  const cachedItems = () => store.withBot(key, "readonly", async tx =>
-    (await tx.newestItems({ start: 0n, end: 41n }, 30)).map(record => record.item));
+  const cache = new TimelineCache(store, () => 6).forBot(key);
+  const cachedItems = async () => {
+    const [daemon] = await store.daemons();
+    if (daemon === undefined) return [];
+    return store.withBot({ daemon, bot: key.bot }, "readonly", async tx =>
+      (await tx.newestItems({ start: 0n, end: 41n }, 30)).map(record => record.item));
+  };
   reconcileConversationSnapshot(feed, {
     bot, cursor: "10", items: [latest], unsettled: [item], hasEarlier: true, work: [], provisional: [],
   }, cache);

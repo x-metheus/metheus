@@ -33,7 +33,7 @@ import type { Shell } from "../src/lib/shell.ts";
 import { TimelineCache, type CachedConversationTimeline } from "../src/lib/timelineCache.ts";
 import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
 
-const protocol = { version: 5, header: "x-metheus-protocol-version" };
+const protocol = { version: 6, header: "x-metheus-protocol-version" };
 const service = "metheus-agent-daemon";
 const bot: AgentBot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
 const user: AgentMessage = { id: 5, role: "user", text: "Check the draft." };
@@ -509,9 +509,36 @@ function visibleMessages(session: Session): AgentMessage[] {
   return session.timeline.flatMap(part => part.kind === "message" ? [part.message] : []);
 }
 
+test("the Conversation refetches pages cached under protocol 5", async () => {
+  const store = memoryTimelineCacheStore();
+  const oldCache = new TimelineCache(store, () => 5).forBot(cacheKey);
+  const oldPage = { items: [timelineMessage(1)], hasEarlier: false };
+  await oldCache.savePage("3", oldPage);
+  expect(await oldCache.readBefore("3", 30)).toEqual(oldPage);
+
+  const upgraded = new TimelineCache(store, () => 6);
+  const cache = upgraded.forBot(cacheKey);
+  const history = timelineMessage(2);
+  const latest = timelineMessage(3);
+  await withConversationSession(async open => {
+    const { session, scrollEarlier } = await open(timelineSnapshot([latest], true), {
+      cache,
+      timelinePage: async (_botId, before) => {
+        expect(before).toBe("3");
+        return { items: [history], hasEarlier: false };
+      },
+    });
+    await scrollEarlier();
+    expect(visibleMessages(session())).toEqual([history.message, latest.message]);
+  });
+  await upgraded.removeUnpairedDaemons(cacheKey.daemon);
+  expect(await oldCache.readBefore("3", 30)).toBeUndefined();
+  expect(await cache.readBefore("3", 30)).toEqual({ items: [history], hasEarlier: false });
+});
+
 test("scrolling fills the first-to-fifth gap before showing cached history", async () => {
   let now = day;
-  const cache = new TimelineCache(memoryTimelineCacheStore(), () => now).forBot(cacheKey);
+  const cache = new TimelineCache(memoryTimelineCacheStore(), () => protocol.version, () => now).forBot(cacheKey);
   const history = Array.from({ length: 120 }, (_, index) => timelineMessage(index + 1));
   const oldest = history.slice(0, 30);
   const newest = history.slice(90);
@@ -560,7 +587,7 @@ test("scrolling fills the first-to-fifth gap before showing cached history", asy
 });
 
 test("a credential recovery target pages past the gap into cached history and stops at the tool", async () => {
-  const cache = new TimelineCache(memoryTimelineCacheStore()).forBot(cacheKey);
+  const cache = new TimelineCache(memoryTimelineCacheStore(), () => protocol.version).forBot(cacheKey);
   const tool = { id: "needs-credential", name: "http_request", status: "failed", credentialRecovery: true } as const;
   const targetItem = { position: "30", kind: "tool", tool, settled: true } as const;
   await cache.savePage("61", { items: [targetItem], hasEarlier: true });
@@ -581,7 +608,7 @@ test("a credential recovery target pages past the gap into cached history and st
 
 test("live Timeline items extend cache coverage, expired items refetch, and a lower position discards history", async () => {
   let now = day;
-  const cacheStore = new TimelineCache(memoryTimelineCacheStore(), () => now);
+  const cacheStore = new TimelineCache(memoryTimelineCacheStore(), () => protocol.version, () => now);
   const cache = cacheStore.forBot(cacheKey);
   const [first, oldestCached, recent, live, latest] = [
     timelineMessage(2), timelineMessage(7), timelineMessage(9), timelineMessage(12), timelineMessage(13),
@@ -1101,9 +1128,9 @@ test("startup and reconnect request a live stream without a cursor", async () =>
 });
 
 test.each([
-  { name: "previous-version remote on first stream connection", local: false, reconnect: false, health: { protocolVersion: 2 }, version: 2, guidance: "on the host" },
+  { name: "protocol-5 remote on first stream connection", local: false, reconnect: false, health: { protocolVersion: 5 }, version: 5, guidance: "on the host" },
   { name: "version-0 local on first stream connection", local: true, reconnect: false, health: {}, version: 0, guidance: "Stop the running Agent Daemon" },
-  { name: "newer daemon on reconnect", local: false, reconnect: true, health: { protocolVersion: 6 }, version: 6, guidance: "Check for updates" },
+  { name: "newer daemon on reconnect", local: false, reconnect: true, health: { protocolVersion: 7 }, version: 7, guidance: "Check for updates" },
 ])("$name blocks the desktop", async ({ local, reconnect, health, version, guidance }) => {
   const baseUrl = local ? "http://127.0.0.1:8765" : "https://daemon.example";
   const daemon = { baseUrl: "http://127.0.0.1:8765", paired: local, autostart: true } as Shell["agentDaemon"];

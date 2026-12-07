@@ -1,0 +1,17 @@
+[package]
+name = "metheus-protocol"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+specta = { version = "=2.0.0-rc.28", features = ["derive"] }
+
+[dev-dependencies]
+specta-serde = "=0.0.15"
+specta-typescript = "=0.0.15"
+
+[lints]
+workspace = true

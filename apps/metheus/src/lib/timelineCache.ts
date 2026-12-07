@@ -61,9 +61,18 @@ function pageRange(page: ConversationTimelinePage, end: bigint): PositionRange |
 export class TimelineCache {
   private failed = false;
 
-  constructor(private readonly store: TimelineCacheStore, private readonly now = Date.now) {}
+  constructor(
+    private readonly store: TimelineCacheStore,
+    private readonly protocolVersion: () => number,
+    private readonly now = Date.now,
+  ) {}
 
-  forBot(key: TimelineCacheKey, isCurrent = () => true): CachedConversationTimeline {
+  private daemonKey(daemon: string): string {
+    return `${this.protocolVersion()}:${daemon}`;
+  }
+
+  forBot({ daemon, bot }: TimelineCacheKey, isCurrent = () => true): CachedConversationTimeline {
+    const key = { daemon: this.daemonKey(daemon), bot };
     return {
       saveSnapshot: page => {
         const latest = BigInt(page.items.at(-1)?.position ?? "0");
@@ -96,10 +105,11 @@ export class TimelineCache {
   }
 
   async cleanup(daemon: string): Promise<void> {
+    const key = this.daemonKey(daemon);
     const cutoff = this.now() - retentionMs;
     await this.use(async () => {
-      for (const bot of await this.store.bots(daemon)) {
-        await this.store.withBot({ daemon, bot }, "readwrite", async tx => {
+      for (const bot of await this.store.bots(key)) {
+        await this.store.withBot({ daemon: key, bot }, "readwrite", async tx => {
           const expired = await tx.newestExpired(cutoff);
           if (expired === undefined) return;
           const ranges = await tx.ranges();
@@ -113,21 +123,23 @@ export class TimelineCache {
   }
 
   async removeUnpairedDaemons(paired: string | undefined): Promise<void> {
+    const keep = paired === undefined ? undefined : this.daemonKey(paired);
     await this.purge(async () => {
       const daemons = await this.store.daemons();
-      await Promise.all(daemons.filter(daemon => daemon !== paired).map(daemon => this.store.remove(daemon)));
+      await Promise.all(daemons.filter(daemon => daemon !== keep).map(daemon => this.store.remove(daemon)));
     });
   }
 
   async removeMissingBots(daemon: string, current: ReadonlySet<string>): Promise<void> {
+    const key = this.daemonKey(daemon);
     await this.purge(async () => {
-      const bots = await this.store.bots(daemon);
-      await Promise.all(bots.filter(bot => !current.has(bot)).map(bot => this.store.remove(daemon, bot)));
+      const bots = await this.store.bots(key);
+      await Promise.all(bots.filter(bot => !current.has(bot)).map(bot => this.store.remove(key, bot)));
     });
   }
 
   remove(daemon: string, bot?: string): Promise<void> {
-    return this.purge(() => this.store.remove(daemon, bot));
+    return this.purge(() => this.store.remove(this.daemonKey(daemon), bot));
   }
 
   private async purge(run: () => Promise<void>): Promise<void> {
