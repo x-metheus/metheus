@@ -230,8 +230,8 @@ test("a rejected Bot Question answer shows the localized problem on that questio
 
     fetcher.mockResolvedValueOnce(Response.json({ code: "question_unknown_fixture", message: "Operator diagnostic only" }, { status: 400 }));
     await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request));
+    expect(conversationMarkup(feed)).toContain("The address did not return a valid Agent Daemon response.");
     expect(conversationMarkup(feed)).not.toContain("Operator diagnostic only");
-    expect(conversationMarkup(feed)).not.toContain("Could not send this Card Response");
 
     fetcher.mockResolvedValueOnce(Response.json({ code: "request_invalid", message: "Operator diagnostic only" }, { status: 422 }));
     await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request));
@@ -1035,7 +1035,7 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
         code: "card_text_too_long", field: "action.values.note", params: { limit: 1024 }, message: "Operator diagnostic only",
       } as const;
       await act(async () => buttons[1]!.click());
-      await act(async () => receipt.reject(new DaemonError(400, problem.message, problem.code, problem)));
+      await act(async () => receipt.reject(new DaemonError(400, problem)));
       await render();
       expect(rows[0]?.textContent).not.toContain("Use up to 1,024 characters.");
       expect(rows[1]?.textContent).toContain("Use up to 1,024 characters.");
@@ -1122,7 +1122,7 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
       expect(noteField()).toBeNull();
       await act(async () => confirm.click());
       const rejected = { code: "card_text_invalid", field: "action.values.note", message: "Operator diagnostic only" } as const;
-      await act(async () => receipt.reject(new DaemonError(400, rejected.message, rejected.code, rejected)));
+      await act(async () => receipt.reject(new DaemonError(400, rejected)));
       await render();
       expect(before!.querySelector('[data-slot="alert"]')?.textContent).toContain("Enter text in this field.");
       await act(async () => tab("Note tab").click());

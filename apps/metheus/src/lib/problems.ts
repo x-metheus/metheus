@@ -123,6 +123,7 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   // desktop-local (#182)
   desktop_not_agent_daemon: "retry",
   desktop_pairing_revoked: "pairAgain",
+  desktop_card_response_unconfirmed: "retry",
 };
 
 export function problemField(problem: DisplayProblem | undefined, field: string, inputId: string, helpId?: string) {
