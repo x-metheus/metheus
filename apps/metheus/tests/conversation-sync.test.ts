@@ -227,6 +227,15 @@ test("a rejected Bot Question answer shows the localized problem on that questio
     expect(group?.textContent).toContain("提示された選択肢から選んでください。");
     expect(group?.textContent).toContain(card.question.prompt);
     expect(browser.document.body.textContent).not.toContain("Operator diagnostic only");
+
+    for (const code of ["question_unknown_fixture", "card_response_unconfirmed"]) {
+      fetcher.mockResolvedValueOnce(Response.json({ code, message: "Operator diagnostic only" }, { status: 400 }));
+      await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request));
+      const rendered = conversationMarkup(feed);
+      expect(rendered).not.toContain("Operator diagnostic only");
+      expect(rendered).not.toContain("Could not confirm the answer");
+      expect(rendered).not.toContain("Could not send this Card Response");
+    }
   } finally {
     fetcher.mockRestore();
     globalThis.__METHEUS_SHELL__ = originalShell;
@@ -880,11 +889,20 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
     const { summary, components, data } = vector.card;
     const surfaceId = `fixture-${vector.name.replaceAll(" ", "-")}`;
     const dataModel = { ...data, largeNumber: 1e20, padding: "" };
+    let displayComponents = components.map(({ id, component, properties }) => ({ id, component, ...properties }));
+    if (vector.name === "batch form") {
+      displayComponents = displayComponents.map(component => component.id === "root"
+        ? { ...component, children: ["details", "notify", "items", "priority", "date", "confirm", "cancel"] } : component);
+      displayComponents.push(
+        { id: "details", component: "Tabs", tabs: [{ title: "Note tab", child: "note" }, { title: "Other tab", child: "info" }] },
+        { id: "info", component: "Text", text: "More details" },
+      );
+    }
     const displayCard: BotCardPart = {
       kind: "bot_card", id: surfaceId, summary, catalogVersion: 1,
       messages: [
         { version: "1.0", createSurface: { surfaceId, catalogId: "https://metheus.app/bot-card/v1" } },
-        { version: "1.0", updateComponents: { surfaceId, components: components.map(({ id, component, properties }) => ({ id, component, ...properties })) } },
+        { version: "1.0", updateComponents: { surfaceId, components: displayComponents } },
         { version: "1.0", updateDataModel: { surfaceId, path: "/", value: dataModel } },
       ],
     };
@@ -949,6 +967,7 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
       expect(rows[0]?.textContent).not.toContain("Use up to 1,024 characters.");
       expect(rows[1]?.textContent).toContain("Use up to 1,024 characters.");
       expect(fields[1]?.getAttribute("aria-invalid")).toBe("true");
+      expect(fields[1]?.closest('[data-slot="field"]')?.getAttribute("data-invalid")).toBe("true");
       expect(before?.textContent).not.toContain(problem.message);
       expect(fields[1]?.disabled).toBe(false);
 
@@ -1018,11 +1037,26 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
       return;
     }
     if (vector.name === "batch form") {
-      const field = before!.querySelector<HTMLInputElement>('input[value="Quarterly review"]')!;
+      const noteField = () => before!.querySelector<HTMLInputElement>('input[value="Quarterly review"]')!;
       const controls = [...before!.querySelectorAll("button")];
       const confirm = controls.find(button => button.textContent === "Confirm all")!;
       const cancel = controls.find(button => button.textContent === "Cancel")!;
-      expect(field.value).toBe("Quarterly review");
+      const tab = (label: string) => controls.find(button => button.textContent === label)!;
+      expect(noteField().value).toBe("Quarterly review");
+
+      await act(async () => tab("Other tab").click());
+      expect(noteField()).toBeNull();
+      await act(async () => confirm.click());
+      const rejected = { code: "card_text_invalid", field: "action.values.note", message: "Operator diagnostic only" } as const;
+      await act(async () => receipt.reject(new DaemonError(400, rejected.message, rejected.code, rejected)));
+      await render();
+      expect(before!.querySelector('[data-slot="alert"]')?.textContent).toContain("Enter text in this field.");
+      await act(async () => tab("Note tab").click());
+      const field = noteField();
+      expect(field.getAttribute("aria-invalid")).toBe("true");
+      expect(before!.querySelector('[data-slot="alert"]') === null).toBe(true);
+      receipt = Promise.withResolvers<AgentMessage>();
+      submitted.length = 0;
       expect(before!.querySelectorAll('[role="checkbox"][aria-checked="true"]')).toHaveLength(3);
       expect(before!.querySelector<HTMLInputElement>('input[type="range"]')?.value).toBe("3");
       expect(before!.querySelector<HTMLInputElement>('input[type="date"]')?.value).toBe("2027-03-15");

@@ -296,21 +296,25 @@ async fn a_bot_question_commits_once_and_answers_follow_admission_order() {
             .send()
             .await
             .unwrap();
-        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST, "{invalid}");
         let problem: Value = rejected.json().await.unwrap();
-        assert_eq!(problem["code"], "question_option_unavailable");
-        assert_eq!(problem["field"], "selection.optionId");
-        assert!(problem.get("output").is_none());
+        assert_eq!(problem["code"], "question_option_unavailable", "{problem}");
+        assert_eq!(problem["field"], "selection.optionId", "{problem}");
+        assert!(problem.get("output").is_none(), "{problem}");
         invalid = response.clone();
         invalid["botAuthored"] = json!({"optionLabel": "Forged label"});
         let rejected = answer(&client, &daemon, id, &first_device, &invalid)
             .send()
             .await
             .unwrap();
-        assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            rejected.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{invalid}"
+        );
         let problem: Value = rejected.json().await.unwrap();
-        assert_eq!(problem["code"], "card_response_invalid");
-        assert!(!problem.to_string().contains("Forged label"));
+        assert_eq!(problem["code"], "card_response_invalid", "{problem}");
+        assert!(!problem.to_string().contains("Forged label"), "{problem}");
 
         let plain = if answer_first {
             let snapshot = daemon.snapshot(&client, id).await;
@@ -515,13 +519,17 @@ async fn submit_form(
         assert!(problem.get("output").is_none(), "{problem}");
         match (code, field) {
             ("question_answer_too_long", _) => {
-                assert_eq!(problem["params"], json!({"limit": 1024}))
+                assert_eq!(problem["params"], json!({"limit": 1024}), "{problem}")
             }
             ("question_answer_required", "answers.2") => {
-                assert_eq!(problem["params"], json!({"prompt": "What title?"}))
+                assert_eq!(
+                    problem["params"],
+                    json!({"prompt": "What title?"}),
+                    "{problem}"
+                )
             }
             ("question_answer_required", "answers") => {
-                assert_eq!(problem["params"], json!({"prompt": PROMPT}))
+                assert_eq!(problem["params"], json!({"prompt": PROMPT}), "{problem}")
             }
             _ => assert!(problem.get("params").is_none(), "{problem}"),
         }

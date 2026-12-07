@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use metheus_protocol::Problem;
-use response::ResponseError;
+use response::ValidationError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -161,16 +161,16 @@ impl QuestionForm {
         self,
         card: CardLink,
         selection: SingleSelection,
-    ) -> Result<CardResponse, ResponseError> {
+    ) -> Result<CardResponse, ValidationError> {
         let Self::Single { question } = self else {
-            return Err(ResponseError::new(
+            return Err(ValidationError::new(
                 Problem::QuestionResponseMismatch,
                 "Submit answers for the Bot Question form.",
             )
             .at("selection"));
         };
         if question.id != selection.question_id {
-            return Err(ResponseError::new(
+            return Err(ValidationError::new(
                 Problem::QuestionResponseMismatch,
                 "The response contains an unknown question ID.",
             )
@@ -181,7 +181,7 @@ impl QuestionForm {
             .into_iter()
             .find(|option| option.id == selection.option_id)
             .ok_or_else(|| {
-                ResponseError::new(
+                ValidationError::new(
                     Problem::QuestionOptionUnavailable,
                     "Select an offered option for this question.",
                 )
@@ -202,7 +202,7 @@ impl QuestionForm {
         self,
         card: CardLink,
         answers: Vec<QuestionAnswer>,
-    ) -> Result<CardResponse, ResponseError> {
+    ) -> Result<CardResponse, ValidationError> {
         let questions = match self {
             Self::Single { question } => vec![question],
             Self::Form { questions } => questions,
@@ -213,7 +213,7 @@ impl QuestionForm {
                 .iter()
                 .any(|question| question.id == answer.question_id)
             {
-                return Err(ResponseError::new(
+                return Err(ValidationError::new(
                     Problem::QuestionResponseMismatch,
                     "The response contains an unknown question ID.",
                 )
@@ -223,7 +223,7 @@ impl QuestionForm {
                 .insert(answer.question_id.clone(), (index, answer))
                 .is_some()
             {
-                return Err(ResponseError::new(
+                return Err(ValidationError::new(
                     Problem::QuestionAnswerDuplicate,
                     "A question ID cannot be submitted more than once.",
                 )
@@ -311,9 +311,9 @@ impl Question {
     fn resolve_answer(
         &self,
         answer: &QuestionAnswer,
-    ) -> Result<(Vec<String>, Option<Value>), ResponseError> {
+    ) -> Result<(Vec<String>, Option<Value>), ValidationError> {
         let too_long = |message, field| {
-            ResponseError::new(
+            ValidationError::new(
                 Problem::QuestionAnswerTooLong { limit: MAX_ANSWER },
                 message,
             )
@@ -327,7 +327,7 @@ impl Question {
                     } else {
                         "optionIds"
                     };
-                    return Err(ResponseError::new(
+                    return Err(ValidationError::new(
                         Problem::QuestionTextRequired,
                         "A text question accepts text only.",
                     )
@@ -339,14 +339,14 @@ impl Question {
             }
             QuestionKind::Single | QuestionKind::Multiple => {
                 if answer.text.is_some() {
-                    return Err(ResponseError::new(
+                    return Err(ValidationError::new(
                         Problem::QuestionChoiceRequired,
                         "A choice question accepts options or an offered Other value.",
                     )
                     .at("text"));
                 }
                 if answer.other.is_some() && !self.other {
-                    return Err(ResponseError::new(
+                    return Err(ValidationError::new(
                         Problem::QuestionOtherUnavailable,
                         "This question does not offer Other.",
                     )
@@ -355,7 +355,7 @@ impl Question {
                 let other = trimmed_answer(answer.other.as_deref())
                     .map_err(|message| too_long(message, "other"))?;
                 if answer.other.is_some() && other.is_none() {
-                    return Err(ResponseError::new(
+                    return Err(ValidationError::new(
                         Problem::QuestionOtherBlank,
                         "An Other value cannot be blank.",
                     )
@@ -364,7 +364,7 @@ impl Question {
                 if self.kind == QuestionKind::Single
                     && answer.option_ids.len() + usize::from(other.is_some()) > 1
                 {
-                    return Err(ResponseError::new(
+                    return Err(ValidationError::new(
                         Problem::QuestionSingleAnswerRequired,
                         "A single-choice question accepts at most one answer.",
                     ));
@@ -373,7 +373,7 @@ impl Question {
             }
         };
         if self.required && answer.option_ids.is_empty() && entered.is_none() {
-            return Err(ResponseError::new(
+            return Err(ValidationError::new(
                 Problem::QuestionAnswerRequired {
                     prompt: self.prompt.clone(),
                 },
@@ -386,7 +386,7 @@ impl Question {
             .iter()
             .map(|id| {
                 if !seen.insert(id) {
-                    return Err(ResponseError::new(
+                    return Err(ValidationError::new(
                         Problem::QuestionOptionDuplicate,
                         "An option ID cannot be selected more than once.",
                     )
@@ -397,7 +397,7 @@ impl Question {
                     .find(|option| option.id == *id)
                     .map(|option| option.label.clone())
                     .ok_or_else(|| {
-                        ResponseError::new(
+                        ValidationError::new(
                             Problem::QuestionOptionUnavailable,
                             "Select an offered option for this question.",
                         )

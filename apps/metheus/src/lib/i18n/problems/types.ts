@@ -1,7 +1,9 @@
 import type { ProblemKind } from "../../generated/problems.ts";
 import type { PlaceholderNames } from "../catalogs.ts";
 
-type CardResponseProblem = { code: "card_response_rejected" } | { code: "card_response_unconfirmed" };
+export const desktopCardResponseCodes = { card_response_rejected: true, card_response_unconfirmed: true };
+type CardResponseCode = keyof typeof desktopCardResponseCodes;
+type CardResponseProblem = { [Code in CardResponseCode]: { code: Code } }[CardResponseCode];
 
 export type DesktopProblem = ProblemKind | CardResponseProblem;
 export type DisplayProblem = DesktopProblem & { field?: string; output?: string };

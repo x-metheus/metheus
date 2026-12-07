@@ -778,14 +778,14 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
                     "card_date_time_out_of_range",
                     "action.values.date",
                 ),
-                ("note", json!(""), "card_check_failed", "action.values"),
+                ("note", json!(""), "card_check_failed", "action.values.note"),
                 (
                     "note",
                     json!("é".repeat(1025)),
                     "card_text_too_long",
                     "action.values.note",
                 ),
-                ("items", json!([]), "card_check_failed", "action.values"),
+                ("items", json!([]), "card_check_failed", "action.values.items"),
             ] {
                 let mut invalid = request.clone();
                 invalid["action"]["values"][field] = value;
@@ -796,7 +796,7 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
                 assert_eq!(problem["field"], problem_field, "{invalid}");
                 assert!(problem.get("output").is_none(), "{problem}");
                 if code == "card_text_too_long" {
-                    assert_eq!(problem["params"], json!({"limit": 1024}));
+                    assert_eq!(problem["params"], json!({"limit": 1024}), "{problem}");
                 } else {
                     assert!(problem.get("params").is_none(), "{problem}");
                 }

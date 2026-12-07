@@ -4,14 +4,15 @@ use metheus_protocol::{Problem, ProblemBody};
 
 /// A validation failure while resolving a Card Response against the stored card.
 #[derive(Debug)]
-pub(crate) struct ResponseError(ProblemBody);
+#[must_use]
+pub(crate) struct ValidationError(ProblemBody);
 
-impl ResponseError {
+impl ValidationError {
     pub(crate) fn new(problem: Problem, message: impl Into<Cow<'static, str>>) -> Self {
         Self(ProblemBody::new(problem, message.into()))
     }
 
-    pub(crate) fn at(mut self, field: impl Into<String>) -> Self {
+    pub(super) fn at(mut self, field: impl Into<String>) -> Self {
         self.0.field = Some(field.into());
         self
     }
@@ -20,7 +21,7 @@ impl ResponseError {
         self.0.message
     }
 
-    pub(super) fn is_invalid_definition(&self) -> bool {
+    pub(crate) fn is_invalid_definition(&self) -> bool {
         self.0.problem == Problem::CardDefinitionInvalid
     }
 
@@ -33,16 +34,16 @@ impl ResponseError {
     }
 }
 
-impl std::fmt::Display for ResponseError {
+impl std::fmt::Display for ValidationError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(&self.0.message)
     }
 }
 
-impl std::error::Error for ResponseError {}
+impl std::error::Error for ValidationError {}
 
-impl From<ResponseError> for ProblemBody {
-    fn from(error: ResponseError) -> Self {
+impl From<ValidationError> for ProblemBody {
+    fn from(error: ValidationError) -> Self {
         error.0
     }
 }

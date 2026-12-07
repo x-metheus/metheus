@@ -1337,13 +1337,12 @@ impl From<CardRejection> for ApiError {
                 "This card is already closed.",
             ),
             CardRejection::InvalidSelection(error) => {
-                let body = ProblemBody::from(error);
-                let status = if body.problem == DaemonProblem::CardDefinitionInvalid {
+                let status = if error.is_invalid_definition() {
                     StatusCode::CONFLICT
                 } else {
                     StatusCode::BAD_REQUEST
                 };
-                Self(status, Problem::Coded(body))
+                Self(status, Problem::Coded(error.into()))
             }
         }
     }

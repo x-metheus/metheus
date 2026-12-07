@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use super::{Message, Role, Store};
-use crate::cards::response::ResponseError;
+use crate::cards::response::ValidationError;
 use crate::cards::{CardLink, CardPart, CardResponse, QuestionAnswer, SingleSelection, actions};
 
 #[derive(Deserialize)]
@@ -23,7 +23,7 @@ pub(crate) struct Submission {
 pub(crate) enum Rejection {
     NotFound,
     Closed,
-    InvalidSelection(ResponseError),
+    InvalidSelection(ValidationError),
 }
 
 pub(super) fn read_json<T: DeserializeOwned>(
@@ -151,11 +151,11 @@ pub(super) fn resolve(
         (CardPart::BotCard { messages, .. }, None, None, Some(action)) => {
             actions::respond(submitted.card, action, &messages)
         }
-        (CardPart::Question { .. }, ..) => Err(ResponseError::new(
+        (CardPart::Question { .. }, ..) => Err(ValidationError::new(
             Problem::QuestionResponseMismatch,
             "Provide an answer in the format offered by the Bot Question.",
         )),
-        (CardPart::BotCard { .. }, ..) => Err(ResponseError::new(
+        (CardPart::BotCard { .. }, ..) => Err(ValidationError::new(
             Problem::CardActionUnavailable,
             "Provide the action offered by the Bot Card.",
         )),

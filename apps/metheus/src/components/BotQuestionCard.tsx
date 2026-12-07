@@ -35,8 +35,9 @@ export function BotQuestionCard({ question: { card, messageId, outcome }, disabl
   const { question } = card;
   const promptId = `question-${card.id}`;
   const optionErrorId = problem?.field === "selection.optionId" ? `${promptId}-error` : undefined;
-  const renderOptions = (options: ChoiceQuestion["options"]) => <div role="group" aria-labelledby={promptId}
-    aria-describedby={optionErrorId} aria-invalid={optionErrorId ? true : undefined} className="flex min-w-0 flex-wrap gap-2">
+  const renderOptions = (options: ChoiceQuestion["options"]) => <Field data-invalid={optionErrorId ? true : undefined}>
+    <div role="group" aria-labelledby={promptId} aria-describedby={optionErrorId}
+      aria-invalid={optionErrorId ? true : undefined} className="flex min-w-0 flex-wrap gap-2">
     {options.map(option => {
       const retryOption = retry?.selection?.optionId === option.id;
       return <Button key={option.id} type="button" variant="outline" size="sm" className={optionLayout}
@@ -45,7 +46,8 @@ export function BotQuestionCard({ question: { card, messageId, outcome }, disabl
         {retryOption ? translate(locale, "conversation.retryAction", { label: option.label }) : option.label}
       </Button>;
     })}
-  </div>;
+    </div>
+  </Field>;
   return <Card size="sm" role="group" aria-labelledby={promptId} aria-describedby={skipped ? undefined : noticeId}
     data-skipped={skipped ? "" : undefined} className="w-fit max-w-full data-[skipped]:opacity-60">
     <CardHeader>
@@ -162,7 +164,7 @@ function QuestionField({ question, value, disabled, problem, problemField, reloa
   const id = useId();
   const inputValue = question.kind === "text" ? value.text : value.other;
   const tooLong = isTooLong(trimAnswer(inputValue));
-  const textProblem = (question.kind === "text" ? problemField === "text" : question.other && problemField === "other") ? problem : undefined;
+  const textProblem = question.kind === "text" || (question.other && problemField === "other") ? problem : undefined;
   const inputProblem = tooLong ? { code: "question_answer_too_long", params: { limit: maxAnswerLength } } as const : textProblem;
   const groupProblem = textProblem ? undefined : problem;
   const inputErrorId = `${id}-input-error`;
@@ -193,14 +195,16 @@ function QuestionField({ question, value, disabled, problem, problemField, reloa
     <FieldLegend id={id} className="wrap-anywhere">{question.required ? question.prompt : translate(locale, "conversation.question.optional", { prompt: question.prompt })}</FieldLegend>
     {question.kind === "text" ? textInput : <>
       <SearchableOptions question={question} disabled={disabled}>{options =>
-        <ToggleGroup variant="outline" size="sm" className="max-w-full flex-wrap" aria-labelledby={id}
-          aria-invalid={groupProblem ? true : undefined} aria-describedby={groupProblem ? groupErrorId : undefined}
-          multiple={question.kind === "multiple"} value={value.optionIds ?? []} disabled={disabled}
-          onValueChange={optionIds => onChange(question.kind === "single" && optionIds.length ? { optionIds } : { ...value, optionIds })}>
-          {options.map(option => <ToggleGroupItem key={option.id} value={option.id} className={`max-w-full ${optionLayout}`}>
-            {option.label}
-          </ToggleGroupItem>)}
-        </ToggleGroup>
+        <Field data-invalid={groupProblem ? true : undefined}>
+          <ToggleGroup variant="outline" size="sm" className="max-w-full flex-wrap" aria-labelledby={id}
+            aria-invalid={groupProblem ? true : undefined} aria-describedby={groupProblem ? groupErrorId : undefined}
+            multiple={question.kind === "multiple"} value={value.optionIds ?? []} disabled={disabled}
+            onValueChange={optionIds => onChange(question.kind === "single" && optionIds.length ? { optionIds } : { ...value, optionIds })}>
+            {options.map(option => <ToggleGroupItem key={option.id} value={option.id} className={`max-w-full ${optionLayout}`}>
+              {option.label}
+            </ToggleGroupItem>)}
+          </ToggleGroup>
+        </Field>
       }</SearchableOptions>
       {question.other && textInput}
     </>}

@@ -435,7 +435,12 @@ export async function submitCardResponse(
     } else if (error instanceof DaemonError && (error.problem?.code === "provider_unconfigured" ||
       (error.status < 500 && error.status !== 408))) {
       delete feed.cardSubmission;
-      feed.cardResponseFeedback = { input, problem: error.problem ?? { code: "card_response_rejected" } };
+      if (error.problem) {
+        const { message: _diagnostic, ...problem } = error.problem;
+        feed.cardResponseFeedback = { input, problem };
+      } else if (error.code === undefined) {
+        feed.cardResponseFeedback = { input, problem: { code: "card_response_rejected" } };
+      }
     } else {
       attempt.submitting = false;
       feed.cardResponseFeedback = { input, problem: { code: "card_response_unconfirmed" } };
@@ -584,7 +589,7 @@ export function useConversationSession(
     };
   }, [activeTransport, botId, cache, feed, notify, onBotChanged, onMissing, onScheduledTasksChanged, reconnectDelayMs, reloadCount]);
 
-  const reloadCard = useCallback(() => {
+  const reloadConversation = useCallback(() => {
     delete feed.cardResponseFeedback;
     setConnection("connecting");
     setReloadCount(count => count + 1);
@@ -710,7 +715,7 @@ export function useConversationSession(
     submitting: feed.submitting,
     cardSubmission: feed.cardSubmission,
     cardResponseFeedback: feed.cardResponseFeedback,
-    reloadCard,
+    reloadConversation,
     hasHistory: feed.bot !== undefined,
     composerDisabled,
     draft: feed.draft,

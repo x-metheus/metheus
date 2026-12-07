@@ -128,7 +128,7 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
                 disabled: composerDisabled || Boolean(session.cardSubmission?.submitting),
                 attempt: session.cardSubmission?.request,
                 feedback: target?.messageId === messageId && target.cardId === card.id ? feedback : undefined,
-                reload: session.reloadCard,
+                reload: session.reloadConversation,
                 respond: session.respondToCard,
               };
               if (card.kind === "bot_card") return <BotCard key={card.id} card={card} messageId={messageId} outcome={outcome} {...controls} />;

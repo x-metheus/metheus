@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::graph::{DataScope, Graph};
-use super::response::ResponseError;
+use super::response::ValidationError;
 use super::{BotAuthored, CardLink, CardResponse, Selection};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,9 +146,9 @@ pub(crate) fn respond(
     card: CardLink,
     submission: ActionSubmission,
     messages: &[Value; 3],
-) -> Result<CardResponse, ResponseError> {
+) -> Result<CardResponse, ValidationError> {
     let unavailable = || {
-        ResponseError::new(
+        ValidationError::new(
             Problem::CardActionUnavailable,
             "Select a response button offered by this Bot Card.",
         )
@@ -166,7 +166,7 @@ pub(crate) fn respond(
         .ok_or_else(unavailable)?;
     let data = &messages[2]["updateDataModel"]["value"];
     let graph = Graph::build(components, data)
-        .map_err(|reason| ResponseError::new(Problem::CardDefinitionInvalid, reason))?;
+        .map_err(|reason| ValidationError::new(Problem::CardDefinitionInvalid, reason))?;
     let placement = graph.placement(&component_id);
     let item = match item_index {
         Some(index) => Some(
@@ -174,7 +174,7 @@ pub(crate) fn respond(
                 .items()
                 .and_then(|items| items.get(index))
                 .ok_or_else(|| {
-                    ResponseError::new(
+                    ValidationError::new(
                         Problem::CardItemUnavailable,
                         "Select a valid Bot Card item index for this response button.",
                     )
@@ -183,7 +183,7 @@ pub(crate) fn respond(
         ),
         None if placement.outside => None,
         None => {
-            return Err(ResponseError::new(
+            return Err(ValidationError::new(
                 Problem::CardItemUnavailable,
                 "This response button requires a Bot Card item index.",
             )
@@ -191,7 +191,7 @@ pub(crate) fn respond(
         }
     };
     let mut context = resolve(button, components, DataScope::new(data, item))
-        .map_err(|reason| ResponseError::new(Problem::CardDefinitionInvalid, reason))?
+        .map_err(|reason| ValidationError::new(Problem::CardDefinitionInvalid, reason))?
         .ok_or_else(unavailable)?;
     let form = super::forms::submit(components, button, data, &graph, item_index, &values)?;
     context.prefilled_values = form.prefilled;
