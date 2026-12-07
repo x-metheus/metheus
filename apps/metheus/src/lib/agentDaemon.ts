@@ -374,7 +374,9 @@ export const agentDaemon = {
       return await shell.attachments.save(`${baseUrl}${attachmentPath(botId, id)}`, filename);
     } catch (error) {
       if (shell.service.baseUrl() === baseUrl && shell.service.deviceToken() === token) {
-        throw nativeProtocolMismatch(error, baseUrl) ?? error;
+        const mismatch = nativeProtocolMismatch(error, baseUrl);
+        if (mismatch) throw mismatch;
+        if (decodeProblem(error)?.code === "device_pairing_required") deviceRevoked();
       }
       throw error;
     }

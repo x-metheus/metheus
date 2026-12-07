@@ -73,8 +73,10 @@ test("HTTPS pairing stays in the native shell", async () => {
   expect(shell.service.deviceToken()).toBeUndefined();
 });
 
-test("native pairing forwards a coded failure from the Agent Daemon", async () => {
-  const problem = { code: "request_pairing_secret_failed", message: "English operator diagnostic" };
+test.each([
+  { code: "request_pairing_secret_failed", message: "English operator diagnostic" },
+  { code: "pairing_code_rejected", message: "The pairing code is invalid or expired", field: "code" },
+])("native pairing forwards $code from the Agent Daemon", async problem => {
   const { shell } = install({}, undefined, { pair_remote_connection: problem });
   await expect(shell.service.pair!("https://service.example", "fixture-code")).rejects.toEqual(problem);
 });
@@ -385,12 +387,17 @@ test("native shell rejects failed or unpaired attachment downloads before writin
   expect(calls.some(call => call.command === "save_attachment")).toBe(false);
 });
 
-test("native attachment downloads pass through the daemon storage problem", async () => {
+test.each([
+  [500, "storage_failed"],
+  [404, "attachment_not_found"],
+  [410, "attachment_unavailable"],
+  [401, "device_pairing_required"],
+] as const)("native attachment downloads forward HTTP %d %s from the daemon", async (status, code) => {
   const attachment = "/bots/ab193370-7814-45b9-9f33-6af3cf97818b/attachments/e30e61e5-aaea-4840-a622-ebe5167d4df5";
-  const problem = { code: "storage_failed", message: "English operator diagnostic" };
+  const problem = { code, message: "English operator diagnostic" };
   const { shell, calls } = install(
     { connection: { baseUrl: "https://service.example", token: "private-token" } },
-    async () => Response.json(problem, { status: 500 }),
+    async () => Response.json(problem, { status }),
   );
   await expect(shell.attachments.save(attachment, "report.txt")).rejects.toMatchObject(problem);
   expect(calls).toEqual([]);

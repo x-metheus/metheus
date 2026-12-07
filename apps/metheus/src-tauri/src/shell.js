@@ -1,14 +1,15 @@
 function installNativeShell(initial) {
   if (typeof window.__TAURI_INTERNALS__?.invoke !== "function") return;
   const problem = (code, message, field) => ({ code, message, ...(field ? { field } : {}) });
-  const isRequestOrStorageProblem = value => typeof value?.code === "string"
-    && /^(request|storage)_/.test(value.code) && typeof value.message === "string";
+  const hasProblemShape = value => typeof value?.code === "string" && typeof value.message === "string";
+  const isRequestOrStorageProblem = value => hasProblemShape(value) && /^(request|storage)_/.test(value.code);
+  const attachmentProblems = new Set(["attachment_not_found", "attachment_unavailable", "device_pairing_required"]);
   async function invoke(command, args) {
     try {
       return await window.__TAURI_INTERNALS__.invoke(command, args);
     } catch (error) {
       if (error?.code === "protocol_version_mismatch"
-        || (typeof error?.code === "string" && error.code.startsWith("shell_") && typeof error.message === "string")
+        || (hasProblemShape(error) && (error.code.startsWith("shell_") || error.code === "pairing_code_rejected"))
         || isRequestOrStorageProblem(error)) throw error;
       // Tauri can reject before reaching the command, for example when decoding IPC arguments.
       throw problem("shell_command_failed", `Native command failed: ${command}`);
@@ -120,7 +121,7 @@ function installNativeShell(initial) {
         if (response.status === 409 && problem?.code === "protocol_version_mismatch" && Number.isInteger(problem.protocolVersion)) {
           throw { code: problem.code, protocolVersion: problem.protocolVersion, baseUrl: url.origin };
         }
-        if (isRequestOrStorageProblem(problem)) throw problem;
+        if (isRequestOrStorageProblem(problem) || (hasProblemShape(problem) && attachmentProblems.has(problem.code))) throw problem;
         throw downloadFailed();
       }
       let bytes;
