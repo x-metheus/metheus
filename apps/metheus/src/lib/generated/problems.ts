@@ -8,10 +8,6 @@ export type Problem =
 { code: "provider_unconfigured" } |
 /**  Switching providers or models needs confirmation because work is active. */
 { code: "provider_switch_confirmation_required" } |
-/**  The Agent Daemon could not read or save settings. */
-{ code: "settings_storage_failed" } |
-/**  The settings request could not be decoded. */
-{ code: "settings_request_invalid" } |
 /**  The requested Provider Configuration is no longer available. */
 { code: "provider_configuration_not_found" } |
 /**  The saved Provider Configuration changed since the editor loaded it. */
@@ -383,7 +379,17 @@ export type Problem =
 /**  Authorization returned a different account or workspace. */
 { code: "mcp_authorization_identity_changed" } |
 /**  The authorized MCP did not respond with its tools. */
-{ code: "mcp_authorized_endpoint_unavailable" };
+{ code: "mcp_authorized_endpoint_unavailable" } |
+/**  The request body, path, or query could not be decoded. */
+{ code: "request_invalid" } |
+/**  The request body exceeded the endpoint's size limit. */
+{ code: "request_body_too_large" } |
+/**  The system could not generate a secret for pairing. */
+{ code: "request_pairing_secret_failed" } |
+/**  The Agent Daemon could not read or save data. */
+{ code: "storage_failed" } |
+/**  The writer could not accept or acknowledge an operation. */
+{ code: "storage_writer_unavailable" };
 
 /**  The wire body for a coded problem returned by the Agent Daemon or the desktop shell. */
 export type ProblemBody = {

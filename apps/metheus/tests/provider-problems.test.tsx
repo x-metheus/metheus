@@ -152,6 +152,27 @@ test("renders Bot not found from the selected catalog and opens Provider setting
   }, "zh-Hant", notices);
 });
 
+test.each([
+  ["request_invalid", "Agent Daemon はこのリクエストを読み取れませんでした。", "再試行"],
+  ["request_body_too_large", "送信する内容を減らしてください。", undefined],
+  ["request_pairing_secret_failed", "ペアリングに必要な認証情報を作成できませんでした。", "再試行"],
+  ["storage_failed", "Agent Daemon はデータを読み込み、または保存できませんでした。", "再試行"],
+  ["storage_writer_unavailable", "Agent Daemon は変更を確認できませんでした。", "再読み込み"],
+] as const)("renders %s with its remedy in the Display Language", async (code, text, action) => {
+  const invoked = spyOn({ run() {} }, "run");
+  const problem = { code, message: diagnostic } satisfies ProblemBody;
+  await withDesktop(async browser => {
+    expect(browser.document.body.textContent).toContain(text);
+    expect(browser.document.body.textContent).not.toContain(diagnostic);
+    const button = browser.document.querySelector<BrowserButton>("button");
+    expect(button?.textContent).toBe(action);
+    if (button) {
+      await act(async () => button.click());
+      expect(invoked).toHaveBeenCalledTimes(1);
+    }
+  }, "ja", <ProblemDisplay problem={problem} actions={{ retry: invoked, reload: invoked }} />);
+});
+
 test("asks for confirmation in the Display Language before switching providers", async () => {
   const code = "provider_switch_confirmation_required";
   const save = spyOn(agentDaemon, "saveSettings").mockRejectedValueOnce(daemonError({ code, message: diagnostic }, 409));

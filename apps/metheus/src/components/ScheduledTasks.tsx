@@ -1,7 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { XIcon } from "@/components/icons";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
@@ -9,6 +8,7 @@ import { agentDaemon, DaemonError, type ScheduledTask, type ScheduleRecurrence, 
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { Locale } from "../lib/i18n/locale.ts";
+import type { ProblemNotice } from "../lib/problems.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 export const scheduledTasksKey = (baseUrl: string, botId: string) => ["scheduled-tasks", baseUrl, botId];
@@ -51,10 +51,11 @@ export function ScheduledTasks({ baseUrl, botId, close }: {
       {plans.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
         <Spinner aria-hidden /> {translate(locale, "scheduledTasks.loading")}
       </p>}
-      {error && <ProblemDisplay className="mb-3" problem={problem || (plans.isError ? "Could not load Scheduled Tasks." : "Could not update the Scheduled Task.")} />}
-      {plans.isError && !problem && <Button size="sm" variant="outline" onClick={() => void plans.refetch()}>
-        {translate(locale, "scheduledTasks.tryAgain")}
-      </Button>}
+      {error && <ProblemDisplay className="mb-3" problem={problem ?? { fallback: "requestFailed" }}
+        actions={{
+          ...(plans.isError ? { retry: () => void plans.refetch() } : {}),
+          reload: () => { update.reset(); void plans.refetch(); },
+        }} busy={plans.isFetching} />}
       {plans.data?.length === 0 && <p className="text-sm text-muted-foreground">{translate(locale, "scheduledTasks.empty")}</p>}
       {!!plans.data?.length && <ul className="flex flex-col gap-3">
         {plans.data.map(plan => {
@@ -113,7 +114,8 @@ function TriggerDetails({ plan, locale }: { plan: ScheduledTask; locale: Locale 
 }
 
 function WebhookDetails({ baseUrl, botId, taskId, locale }: { baseUrl: string; botId: string; taskId: string; locale: Locale }) {
-  const [setup, setSetup] = useState<WebhookSetup | "loading" | "error" | null>(null);
+  const [setup, setSetup] = useState<WebhookSetup | "loading" | null>(null);
+  const [problem, setProblem] = useState<ProblemNotice>();
   const visible = setup !== null && typeof setup === "object";
   const detailsId = `webhook-${taskId}`;
   async function toggleSetup() {
@@ -121,11 +123,13 @@ function WebhookDetails({ baseUrl, botId, taskId, locale }: { baseUrl: string; b
       setSetup(null);
       return;
     }
+    setProblem(undefined);
     setSetup("loading");
     try {
       setSetup(await agentDaemon.webhookSetup(baseUrl, botId, taskId));
-    } catch {
-      setSetup("error");
+    } catch (error) {
+      setSetup(null);
+      setProblem(error instanceof DaemonError && error.problem || { fallback: "requestFailed" });
     }
   }
   return <div className="flex w-full flex-col items-start gap-2">
@@ -134,9 +138,7 @@ function WebhookDetails({ baseUrl, botId, taskId, locale }: { baseUrl: string; b
       {setup === "loading" && <Spinner data-icon="inline-start" aria-label={translate(locale, "scheduledTasks.loadingWebhookSetup")} />}
       {translate(locale, visible ? "scheduledTasks.hideWebhookSetup" : "scheduledTasks.showWebhookSetup")}
     </Button>
-    {setup === "error" && <Alert variant="destructive">
-      <AlertDescription>Could not load webhook setup.</AlertDescription>
-    </Alert>}
+    {problem && <ProblemDisplay problem={problem} actions={{ retry: () => void toggleSetup() }} />}
     <div id={detailsId} className="w-full" hidden={!visible}>
       {visible && <dl className="flex flex-col gap-2 text-xs">
         <div>

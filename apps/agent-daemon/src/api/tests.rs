@@ -172,6 +172,39 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn a_closed_writer_returns_the_same_problem_across_endpoints() {
+    let mut fixture = Fixture::start().await;
+    let settings = fixture
+        .client
+        .put(format!("{}/settings", fixture.url))
+        .bearer_auth(&fixture.operator)
+        .json(&json!({"provider":"openai", "model":"gpt-4.1-mini"}));
+    let delete = fixture
+        .client
+        .delete(format!("{}/bots/{}", fixture.url, fixture.bot))
+        .bearer_auth(&fixture.operator);
+    let mut writer = fixture.commands.take().expect("take the writer receiver");
+    let queued = tokio::spawn(settings.send());
+    let command = timeout(DEADLINE, writer.recv())
+        .await
+        .expect("writer received the settings command in time")
+        .expect("settings command was queued");
+    drop(command);
+    drop(writer);
+    for response in [
+        queued
+            .await
+            .expect("settings request task")
+            .expect("settings response"),
+        delete.send().await.expect("delete response"),
+    ] {
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body: Value = response.json().await.expect("coded JSON problem");
+        assert_eq!(body["code"], "storage_writer_unavailable");
+    }
+}
+
+#[tokio::test]
 async fn revoked_device_cannot_consume_a_queued_workspace_retry() {
     let mut fixture = Fixture::start().await;
     let call = fixture

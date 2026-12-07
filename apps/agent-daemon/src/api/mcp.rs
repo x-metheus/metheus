@@ -1,5 +1,4 @@
-use axum::extract::rejection::JsonRejection;
-use axum::extract::{DefaultBodyLimit, Path, RawQuery};
+use axum::extract::{DefaultBodyLimit, RawQuery};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Html;
 use axum::routing::{get, post};
@@ -7,7 +6,8 @@ use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{ApiError, Daemon, DaemonProblem, PairedDevice, Problem, settings_storage_error};
+use super::request::{RequestJson, RequestPath};
+use super::{ApiError, Daemon, DaemonProblem, PairedDevice, Problem, store_error};
 use crate::mcp::{
     AppDetail, AuthorizationStart, AuthorizationStatus, AuthorizationUnavailable, Permission,
     Registry, SaveInput, SettingsError,
@@ -58,11 +58,9 @@ struct StartAuthorization {
 async fn start_authorization(
     Extension(registry): Extension<Registry>,
     device: Option<Extension<PairedDevice>>,
-    Path(app): Path<Uuid>,
-    input: Result<Json<StartAuthorization>, JsonRejection>,
+    RequestPath(app): RequestPath<Uuid>,
+    RequestJson(input): RequestJson<StartAuthorization>,
 ) -> Result<Json<AuthorizationStart>, ApiError> {
-    let Json(input) =
-        input.map_err(|_| SettingsError::Invalid("Invalid MCP authorization request."))?;
     Ok(Json(
         registry
             .start_authorization(app, input.connection, device_id(device), input.redirect_uri)
@@ -73,7 +71,7 @@ async fn start_authorization(
 async fn authorization_status(
     Extension(registry): Extension<Registry>,
     device: Option<Extension<PairedDevice>>,
-    Path(attempt): Path<Uuid>,
+    RequestPath(attempt): RequestPath<Uuid>,
 ) -> Result<Json<AuthorizationStatus>, ApiError> {
     Ok(Json(
         registry
@@ -85,7 +83,7 @@ async fn authorization_status(
 async fn cancel_authorization(
     Extension(registry): Extension<Registry>,
     device: Option<Extension<PairedDevice>>,
-    Path(attempt): Path<Uuid>,
+    RequestPath(attempt): RequestPath<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     registry
         .cancel_authorization(attempt, device_id(device))
@@ -102,11 +100,9 @@ struct RelayCallback {
 async fn relay_callback(
     Extension(registry): Extension<Registry>,
     device: Option<Extension<PairedDevice>>,
-    Path(attempt): Path<Uuid>,
-    input: Result<Json<RelayCallback>, JsonRejection>,
+    RequestPath(attempt): RequestPath<Uuid>,
+    RequestJson(input): RequestJson<RelayCallback>,
 ) -> Result<StatusCode, ApiError> {
-    let Json(input) =
-        input.map_err(|_| SettingsError::Invalid("Invalid MCP authorization response."))?;
     let device = device_id(device).ok_or(SettingsError::PairedDeviceRequired)?;
     registry
         .relay_callback(attempt, device, input.query)
@@ -171,10 +167,9 @@ struct Permissions {
 
 async fn permissions(
     Extension(registry): Extension<Registry>,
-    Path(id): Path<Uuid>,
-    input: Result<Json<Permissions>, JsonRejection>,
+    RequestPath(id): RequestPath<Uuid>,
+    RequestJson(input): RequestJson<Permissions>,
 ) -> Result<Json<AppDetail>, ApiError> {
-    let Json(input) = input.map_err(|_| SettingsError::Invalid("Invalid MCP tool permissions."))?;
     Ok(Json(
         registry
             .official_permissions(id, input.permission)
@@ -184,7 +179,7 @@ async fn permissions(
 
 async fn remove_connection(
     Extension(registry): Extension<Registry>,
-    Path((app, connection)): Path<(Uuid, Uuid)>,
+    RequestPath((app, connection)): RequestPath<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
     registry.remove_official_connection(app, connection).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -196,31 +191,29 @@ async fn list(Extension(registry): Extension<Registry>) -> Result<Json<Vec<AppDe
 
 async fn detail(
     Extension(registry): Extension<Registry>,
-    Path(id): Path<Uuid>,
+    RequestPath(id): RequestPath<Uuid>,
 ) -> Result<Json<AppDetail>, ApiError> {
     Ok(Json(registry.detail(id).await?))
 }
 
 async fn create(
     Extension(registry): Extension<Registry>,
-    input: Result<Json<SaveInput>, JsonRejection>,
+    RequestJson(input): RequestJson<SaveInput>,
 ) -> Result<(StatusCode, Json<AppDetail>), ApiError> {
-    let Json(input) = input.map_err(|_| SettingsError::Invalid("Invalid Custom MCP settings."))?;
     Ok((StatusCode::CREATED, Json(registry.save(None, input).await?)))
 }
 
 async fn update(
     Extension(registry): Extension<Registry>,
-    Path(id): Path<Uuid>,
-    input: Result<Json<SaveInput>, JsonRejection>,
+    RequestPath(id): RequestPath<Uuid>,
+    RequestJson(input): RequestJson<SaveInput>,
 ) -> Result<Json<AppDetail>, ApiError> {
-    let Json(input) = input.map_err(|_| SettingsError::Invalid("Invalid Custom MCP settings."))?;
     Ok(Json(registry.save(Some(id), input).await?))
 }
 
 async fn remove(
     Extension(registry): Extension<Registry>,
-    Path(id): Path<Uuid>,
+    RequestPath(id): RequestPath<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     registry.delete(id).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -239,13 +232,7 @@ impl From<SettingsError> for ApiError {
             } => {
                 return Self::field(StatusCode::BAD_REQUEST, problem, message, field);
             }
-            Error::Invalid(message) => {
-                return Self(
-                    StatusCode::BAD_REQUEST,
-                    Problem::new("invalid_mcp_settings", message),
-                );
-            }
-            Error::Storage(error) => return settings_storage_error(&error),
+            Error::Storage(error) => return store_error(error),
             Error::AppNotFound => (
                 StatusCode::NOT_FOUND,
                 Code::McpAppNotFound,

@@ -1,10 +1,10 @@
 //! Paired desktop transport. A connection ID is only valid for its own device.
 
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
-use axum::{Extension, Json, Router};
+use axum::{Extension, Router};
 use ring::digest::Digest;
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use super::Daemon;
 use super::pairing::PairedDevice;
+use super::request::{RequestJson, RequestPath, RequestQuery};
 use crate::desktop_tools::{AuthorizeError, Execution, Platform};
 
 pub(super) fn routes() -> Router<Daemon> {
@@ -80,7 +81,7 @@ async fn native_consent(
 async fn connect(
     State(daemon): State<Daemon>,
     Extension(PairedDevice(device)): Extension<PairedDevice>,
-    Query(presence): Query<Presence>,
+    RequestQuery(presence): RequestQuery<Presence>,
     ingress: Option<Extension<Digest>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
@@ -94,7 +95,7 @@ async fn connect(
 async fn disconnect(
     State(daemon): State<Daemon>,
     Extension(PairedDevice(device)): Extension<PairedDevice>,
-    Path(session): Path<Uuid>,
+    RequestPath(session): RequestPath<Uuid>,
 ) -> StatusCode {
     status(daemon.desktops.disconnect(device, session))
 }
@@ -102,7 +103,7 @@ async fn disconnect(
 async fn authorize(
     State(daemon): State<Daemon>,
     Extension(PairedDevice(device)): Extension<PairedDevice>,
-    Path((session, call)): Path<(Uuid, Uuid)>,
+    RequestPath((session, call)): RequestPath<(Uuid, Uuid)>,
     ingress: Option<Extension<Digest>>,
     headers: HeaderMap,
 ) -> Response {
@@ -124,8 +125,8 @@ async fn authorize(
 async fn result(
     State(daemon): State<Daemon>,
     Extension(PairedDevice(device)): Extension<PairedDevice>,
-    Path((session, call)): Path<(Uuid, Uuid)>,
-    Json(execution): Json<Execution>,
+    RequestPath((session, call)): RequestPath<(Uuid, Uuid)>,
+    RequestJson(execution): RequestJson<Execution>,
 ) -> StatusCode {
     status(daemon.desktops.result(device, session, call, execution))
 }

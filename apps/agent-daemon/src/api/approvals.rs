@@ -1,13 +1,13 @@
-use axum::extract::{Path, State, rejection::JsonRejection};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
+use super::request::{RequestJson, RequestPath};
 use super::{
-    ApiError, Daemon, DaemonProblem, Problem, pairing::PairedDevice, settings_storage_error,
-    store_error,
+    ApiError, Daemon, DaemonProblem, pairing::PairedDevice, store_error,
 };
 use crate::approvals::{Decision, Mode, Settings};
 
@@ -17,7 +17,7 @@ pub(super) async fn read(State(daemon): State<Daemon>) -> Result<Json<Settings>,
         .bot_permissions()
         .await
         .map(Json)
-        .map_err(|error| settings_storage_error(&error))
+        .map_err(store_error)
 }
 
 #[derive(Deserialize)]
@@ -33,17 +33,8 @@ pub(super) struct PermissionInput {
 
 pub(super) async fn write(
     State(daemon): State<Daemon>,
-    input: Result<Json<PermissionInput>, JsonRejection>,
+    RequestJson(input): RequestJson<PermissionInput>,
 ) -> Result<Json<Settings>, ApiError> {
-    let Json(input) = input.map_err(|_| {
-        ApiError(
-            StatusCode::BAD_REQUEST,
-            Problem::new(
-                "invalid_bot_permissions",
-                "Provide a mode and nonempty rules in each list.",
-            ),
-        )
-    })?;
     let mode: Mode = serde_json::from_value(input.mode).map_err(|_| {
         ApiError::field(
             StatusCode::BAD_REQUEST,
@@ -59,7 +50,7 @@ pub(super) async fn write(
         .save_bot_permissions(Settings::new(mode, always_ask, allow_without_asking))
         .await
         .map(Json)
-        .map_err(|error| settings_storage_error(&error))
+        .map_err(store_error)
 }
 
 fn permission_rules(value: Value, field: &'static str) -> Result<Vec<String>, ApiError> {
@@ -84,9 +75,9 @@ pub(super) struct Response {
 
 pub(super) async fn respond(
     State(daemon): State<Daemon>,
-    Path((bot, id)): Path<(Uuid, Uuid)>,
+    RequestPath((bot, id)): RequestPath<(Uuid, Uuid)>,
     device: Option<Extension<PairedDevice>>,
-    Json(response): Json<Response>,
+    RequestJson(response): RequestJson<Response>,
 ) -> Result<StatusCode, ApiError> {
     let device = device.map(|Extension(PairedDevice(id))| id);
     if daemon

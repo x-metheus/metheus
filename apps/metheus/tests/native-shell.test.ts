@@ -299,6 +299,17 @@ test("native shell rejects failed or unpaired attachment downloads before writin
   expect(calls.some(call => call.command === "save_attachment")).toBe(false);
 });
 
+test("native attachment downloads pass through the daemon storage problem", async () => {
+  const attachment = "/bots/ab193370-7814-45b9-9f33-6af3cf97818b/attachments/e30e61e5-aaea-4840-a622-ebe5167d4df5";
+  const problem = { code: "storage_failed", message: "English operator diagnostic" };
+  const { shell, calls } = install(
+    { connection: { baseUrl: "https://service.example", token: "private-token" } },
+    async () => Response.json(problem, { status: 500 }),
+  );
+  await expect(shell.attachments.save(attachment, "report.txt")).rejects.toMatchObject(problem);
+  expect(calls).toEqual([]);
+});
+
 test.each(["HTTP request", "native attachment bridge"])("a protocol-5 mismatch from the %s opens the upgrade screen", async path => {
   const baseUrl = "https://protocol-five.example";
   const respondWithMismatch: Parameters<typeof install>[1] = async (_url, options) => {

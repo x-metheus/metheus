@@ -1,13 +1,14 @@
 //! Paired Settings routes for write-only Vault Credentials.
 
-use axum::extract::{Path, State, rejection::JsonRejection};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 
 use crate::store::vault::{Credential, Input, WriteError};
 
-use super::{ApiError, Daemon, DaemonProblem, Problem, settings_storage_error};
+use super::request::{RequestJson, RequestPath};
+use super::{ApiError, Daemon, DaemonProblem, store_error};
 
 pub(super) fn routes() -> Router<Daemon> {
     Router::new()
@@ -30,7 +31,7 @@ async fn list(State(daemon): State<Daemon>) -> Result<Json<Vec<Credential>>, Api
 
 async fn read(
     State(daemon): State<Daemon>,
-    Path(handle): Path<String>,
+    RequestPath(handle): RequestPath<String>,
 ) -> Result<Json<Credential>, ApiError> {
     daemon
         .store
@@ -43,9 +44,8 @@ async fn read(
 
 async fn create(
     State(daemon): State<Daemon>,
-    input: Result<Json<Input>, JsonRejection>,
+    RequestJson(input): RequestJson<Input>,
 ) -> Result<(StatusCode, Json<Credential>), ApiError> {
-    let Json(input) = input.map_err(invalid_input)?;
     let saved = daemon
         .store
         .vault()
@@ -57,10 +57,9 @@ async fn create(
 
 async fn update(
     State(daemon): State<Daemon>,
-    Path(handle): Path<String>,
-    input: Result<Json<Input>, JsonRejection>,
+    RequestPath(handle): RequestPath<String>,
+    RequestJson(input): RequestJson<Input>,
 ) -> Result<Json<Credential>, ApiError> {
-    let Json(input) = input.map_err(invalid_input)?;
     daemon
         .store
         .vault()
@@ -72,7 +71,7 @@ async fn update(
 
 async fn remove(
     State(daemon): State<Daemon>,
-    Path(handle): Path<String>,
+    RequestPath(handle): RequestPath<String>,
 ) -> Result<StatusCode, ApiError> {
     daemon
         .store
@@ -83,20 +82,10 @@ async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn invalid_input(error: JsonRejection) -> ApiError {
-    ApiError(
-        error.status(),
-        Problem::new(
-            "invalid_vault_input",
-            "Expected a valid Vault Credential Settings object.",
-        ),
-    )
-}
-
 pub(super) fn vault_error(error: anyhow::Error) -> ApiError {
     match error.downcast::<WriteError>() {
         Ok(error) => error.into(),
-        Err(error) => settings_storage_error(&error),
+        Err(error) => store_error(error),
     }
 }
 

@@ -5,8 +5,6 @@ export const jaProblems = problemMessages({
   bot_not_found: "この Bot は見つかりませんでした。",
   provider_unconfigured: "続行するには、プロバイダーを設定してモデルを選択してください。",
   provider_switch_confirmation_required: "プロバイダーやモデルを切り替えると、この Agent Daemon で作業中の Bot が中断される場合があります。続行するには切り替えを確認してください。",
-  settings_storage_failed: "Agent Daemon は設定を読み込み、または保存できませんでした。",
-  settings_request_invalid: "Agent Daemon は設定のリクエストを読み取れませんでした。",
   provider_configuration_not_found: "このプロバイダー設定は利用できなくなりました。プロバイダーの一覧を再読み込みしてください。",
   provider_configuration_changed: "プロバイダー設定が変更されました。再読み込みしてから編集してください。",
   provider_revision_invalid: "プロバイダー設定を再読み込みしてから保存してください。",
@@ -218,6 +216,12 @@ export const jaProblems = problemMessages({
   mcp_authorization_identity_missing: "MCP サービスからアカウントの確認に必要な情報を取得できませんでした。MCP サービスに確認してから再接続してください。",
   mcp_authorization_identity_changed: "MCP サービスから別のアカウントまたはワークスペースが返されました。元のアカウントまたはワークスペースで再接続してください。",
   mcp_authorized_endpoint_unavailable: "Agent Daemon は認可済みの MCP からツールを読み込めませんでした。MCP サービスが利用可能になってから再試行してください。",
+  // request and storage (#173)
+  request_invalid: "Agent Daemon はこのリクエストを読み取れませんでした。",
+  request_body_too_large: "リクエストが大きすぎます。送信する内容を減らしてください。",
+  request_pairing_secret_failed: "Agent Daemon はペアリングに必要な認証情報を作成できませんでした。",
+  storage_failed: "Agent Daemon はデータを読み込み、または保存できませんでした。",
+  storage_writer_unavailable: "Agent Daemon は変更を確認できませんでした。再読み込みして、変更が保存されたか確認してください。",
 });
 
 export const jaProblemControls = {
@@ -232,6 +236,7 @@ export const jaProblemControls = {
   updateProviders: "プロバイダー設定を更新できませんでした。",
   discoverModels: "プロバイダーのモデル一覧を取得できませんでした。",
   customProvidersUnavailable: "カスタムプロバイダーを使用するには、Agent Daemon を更新してください。",
+  requestFailed: "Agent Daemon へのリクエストを完了できませんでした。",
   pairingProtocolMismatch: "この Agent Daemon は異なるプロトコルバージョンを使用しています。ペアリングする前に Metheus または Agent Daemon を更新してください。",
   retryTurn: "再試行できたか確認できませんでした。もう一度試す前に、会話を確認してください。",
 

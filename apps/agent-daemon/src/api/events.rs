@@ -5,7 +5,7 @@ use std::time::Duration;
 use std::vec::IntoIter;
 
 use axum::Extension;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive};
 use axum::response::{IntoResponse, Sse};
@@ -15,6 +15,7 @@ use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
 use super::pairing::PairedDevice;
+use super::request::RequestPath;
 use super::{ApiError, BOT_NOT_FOUND, Daemon, Problem, event, store_error};
 use crate::store::{ConversationEvent, LiveEvent, LiveReply, ReplyFragment, Store};
 
@@ -24,7 +25,7 @@ const BURST_FLUSH_DELAY: Duration = Duration::from_millis(100);
 
 pub(super) async fn read(
     State(daemon): State<Daemon>,
-    Path(bot): Path<Uuid>,
+    RequestPath(bot): RequestPath<Uuid>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
     let after = event_cursor(&headers)?;

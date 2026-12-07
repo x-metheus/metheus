@@ -16,10 +16,6 @@ pub enum Problem {
     ProviderUnconfigured,
     /// Switching providers or models needs confirmation because work is active.
     ProviderSwitchConfirmationRequired,
-    /// The Agent Daemon could not read or save settings.
-    SettingsStorageFailed,
-    /// The settings request could not be decoded.
-    SettingsRequestInvalid,
     /// The requested Provider Configuration is no longer available.
     ProviderConfigurationNotFound,
     /// The saved Provider Configuration changed since the editor loaded it.
@@ -401,6 +397,17 @@ pub enum Problem {
     McpAuthorizationIdentityChanged,
     /// The authorized MCP did not respond with its tools.
     McpAuthorizedEndpointUnavailable,
+    // request and storage (#173)
+    /// The request body, path, or query could not be decoded.
+    RequestInvalid,
+    /// The request body exceeded the endpoint's size limit.
+    RequestBodyTooLarge,
+    /// The system could not generate a secret for pairing.
+    RequestPairingSecretFailed,
+    /// The Agent Daemon could not read or save data.
+    StorageFailed,
+    /// The writer could not accept or acknowledge an operation.
+    StorageWriterUnavailable,
 }
 
 /// Stable problem codes returned by the desktop shell.

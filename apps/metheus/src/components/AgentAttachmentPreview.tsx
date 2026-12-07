@@ -9,14 +9,14 @@ import { Spinner } from "@/components/ui/spinner";
 import { isAttachmentImage, type AgentAttachment } from "../lib/agentAttachments.ts";
 import { agentDaemon, DaemonError } from "../lib/agentDaemon.ts";
 import { ProtocolMismatch } from "../lib/daemonProtocol.ts";
-import { shellNotice, type ShellNotice } from "../lib/problems.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
+import { decodeProblem, shellNotice, type ProblemNotice, type ShellNotice } from "../lib/problems.ts";
 import { getShell } from "../lib/shell.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { RemoteImageElement } from "./RemoteImageElement.tsx";
 
-type Preview = { kind: "text" | "image" | "unavailable" | "error"; value: string };
+type Preview = { kind: "text" | "image" | "unavailable"; value: string } | { kind: "error"; problem: ProblemNotice };
 
 export type RemoteImage = { url: string; name: string };
 export type AttachmentSource = { botId: string; attachment: AgentAttachment; connected: boolean };
@@ -55,10 +55,12 @@ export function useAttachmentPreview(botId: string, { id, mediaType }: AgentAtta
           show({ kind: "image", value: url });
         }
       } catch (error) {
-        if (error instanceof DaemonError && (error.status === 404 || error.status === 410)) {
+        if (error instanceof DaemonError && error.problem) {
+          show({ kind: "error", problem: error.problem });
+        } else if (error instanceof DaemonError && (error.status === 404 || error.status === 410)) {
           show({ kind: "unavailable", value: "Submitted content is unavailable." });
         } else {
-          show({ kind: "error", value: "Could not load the submitted content. Check the connection and reopen the attachment." });
+          show({ kind: "error", problem: { fallback: "requestFailed" } });
         }
       }
     }
@@ -155,7 +157,7 @@ function AttachmentPreviewDetails({ botId, attachment, connected, gallery }: {
   gallery: ImageGallery | undefined;
 }) {
   const { locale } = useDisplayLanguage();
-  const [saveError, setSaveError] = useState<ShellNotice>();
+  const [saveError, setSaveError] = useState<ProblemNotice>();
   const [saving, setSaving] = useState(false);
   const isText = attachment.mediaType === "text/plain";
   const canPreview = attachment.available && (isText || isAttachmentImage(attachment.mediaType));
@@ -171,7 +173,9 @@ function AttachmentPreviewDetails({ botId, attachment, connected, gallery }: {
     const hasExtension = lower.endsWith(`.${extension}`) || (extension === "jpeg" && lower.endsWith(".jpg"));
     try { await agentDaemon.saveAttachment(botId, attachment.id, hasExtension ? name : `${name}.${extension}`); }
     catch (error) {
-      if (!(error instanceof ProtocolMismatch)) setSaveError(shellNotice(error, { code: "shell_download_save_failed" }));
+      if (!(error instanceof ProtocolMismatch)) {
+        setSaveError(decodeProblem(error) ?? shellNotice(error, { code: "shell_download_save_failed" }));
+      }
     }
     finally { setSaving(false); }
   }
@@ -183,7 +187,8 @@ function AttachmentPreviewDetails({ botId, attachment, connected, gallery }: {
         !preview ? <p role="status" className="flex items-center gap-2"><Spinner /> {translate(locale, "conversation.attachment.loadingPreview")}</p> :
         preview.kind === "text" ? <CodeBlock><CodeBlockContent wrap className="max-h-[45dvh]">{preview.value}</CodeBlockContent></CodeBlock> :
         preview.kind === "image" ? <img src={preview.value} alt={attachment.name} className={cn("max-w-full object-contain", gallery ? "max-h-full" : "max-h-[45dvh]")} /> :
-        <Alert variant={preview.kind === "error" ? "destructive" : "default"}><CircleAlertIcon /><AlertDescription>{preview.value}</AlertDescription></Alert>}
+        preview.kind === "error" ? <ProblemDisplay problem={preview.problem} /> :
+        <Alert><CircleAlertIcon /><AlertDescription>{preview.value}</AlertDescription></Alert>}
     </div>
     {saveError && <ProblemDisplay problem={saveError} actions={{ retry: () => void save() }} busy={saving || !canSave} />}
     <DialogFooter showCloseButton={!gallery} closeLabel={translate(locale, "conversation.close")}>

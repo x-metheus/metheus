@@ -14,7 +14,7 @@ use super::memory::{IncompleteContext, LiveSources};
 use super::recovery::{DeliveredReports, Journal};
 use super::scheduled_tasks::{self, Alarm};
 use super::staged_reply::StagedReply;
-use crate::api::{ApiError, ConversationCommand, UNAVAILABLE};
+use crate::api::{ApiError, ConversationCommand, writer_unavailable};
 use crate::attachments::Stored as StoredAttachment;
 use crate::cards::CardResponse;
 use crate::desktop_tools::{DESKTOP_SHELL, DesktopSource};
@@ -274,8 +274,8 @@ fn delete_bot(
     conversations
         .outgoing
         .send(ConversationCommand::DeleteBotData { bot, committed })
-        .map_err(|_| UNAVAILABLE)?;
-    if !agent_wait("delete_bot", || result.recv()).map_err(|_| UNAVAILABLE)?? {
+        .map_err(writer_unavailable)?;
+    if !agent_wait("delete_bot", || result.recv()).map_err(writer_unavailable)?? {
         return Ok(false);
     }
     if let Some(root) = conversations.roots.remove(&bot) {

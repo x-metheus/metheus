@@ -12,9 +12,9 @@ export const problemControls = {
   en: enProblemControls, "zh-Hans": zhHansProblemControls, "zh-Hant": zhHantProblemControls, ja: jaProblemControls,
 } satisfies Record<Locale, typeof enProblemControls>;
 
-export function decodeProblem(body: Record<string, unknown> | undefined): ProblemBody | undefined {
-  if (!body) return;
-  const { code, message, field, output } = body;
+export function decodeProblem(body: unknown): ProblemBody | undefined {
+  if (typeof body !== "object" || body === null) return;
+  const { code, message, field, output } = body as Record<string, unknown>;
   if (typeof code !== "string" || !Object.hasOwn(enProblems, code) || typeof message !== "string") return;
   if ((field !== undefined && typeof field !== "string") || (output !== undefined && typeof output !== "string")) return;
   // The protocol version was matched before decoding. The code identifies its wire params.
@@ -38,8 +38,6 @@ export type NextAction = "openProviders" | "openCredentialVault" | "retry" | "re
 
 const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   provider_unconfigured: "openProviders",
-  settings_storage_failed: "retry",
-  settings_request_invalid: "retry",
   provider_configuration_changed: "reload",
   provider_configuration_not_found: "reload",
   provider_revision_invalid: "reload",
@@ -101,6 +99,11 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   mcp_authorization_target_changed: "reload",
   mcp_authorization_identity_changed: "retry",
   mcp_authorized_endpoint_unavailable: "retry",
+  // request and storage (#173)
+  request_invalid: "retry",
+  request_pairing_secret_failed: "retry",
+  storage_failed: "retry",
+  storage_writer_unavailable: "reload",
 };
 
 export type ProblemFallback = Exclude<keyof typeof enProblemControls, NextAction | "details">;

@@ -158,6 +158,41 @@ async fn remote_pairing_rejects_an_incompatible_daemon_before_exchanging_the_cod
     .expect("the loopback fixture should finish without a timeout");
 }
 
+#[tokio::test]
+async fn pairing_passes_a_coded_daemon_failure_to_the_desktop() {
+    tokio::time::timeout(REQUEST_TIMEOUT * 2, async {
+        let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let origin = local_origin(listener.local_addr().unwrap());
+        let problem = serde_json::json!({
+            "code": "request_pairing_secret_failed",
+            "message": "could not generate a secure secret for pairing",
+        });
+        let (paired, ()) = tokio::join!(
+            exchange_remote_code(&local_client().unwrap(), origin, "fixture-code"),
+            async {
+                report_health(&listener, SERVICE, Uuid::new_v4()).await;
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                assert!(line.starts_with("POST /api/pairing/exchange "));
+                let body = problem.to_string();
+                let response = format!(
+                    "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len(),
+                );
+                reader.get_mut().write_all(response.as_bytes()).await.unwrap();
+            },
+        );
+        let Err(error) = paired else {
+            panic!("remote pairing unexpectedly succeeded");
+        };
+        assert_eq!(serde_json::to_value(error).unwrap(), problem);
+    })
+    .await
+    .expect("the loopback fixture should finish without a timeout");
+}
+
 #[test]
 fn readiness_retries_when_the_health_body_stalls() {
     const WAIT_FOR_STDIN: &str = "METHEUS_TEST_DAEMON_WAIT_FOR_STDIN";

@@ -4,8 +4,6 @@ export const enProblems = problemMessages({
   bot_not_found: "This Bot could not be found.",
   provider_unconfigured: "Set up a provider and choose a model to continue.",
   provider_switch_confirmation_required: "Switching providers or models can interrupt Bots working on this Agent Daemon. Confirm the switch to continue.",
-  settings_storage_failed: "The Agent Daemon could not read or save these settings.",
-  settings_request_invalid: "The Agent Daemon could not read the settings request.",
   provider_configuration_not_found: "This Provider Configuration is no longer available. Reload the provider list.",
   provider_configuration_changed: "This Provider Configuration changed. Reload it before editing again.",
   provider_revision_invalid: "Reload the Provider Configuration before saving it again.",
@@ -217,6 +215,12 @@ export const enProblems = problemMessages({
   mcp_authorization_identity_missing: "The MCP service did not provide enough information to verify your account. Check with the MCP service before reconnecting.",
   mcp_authorization_identity_changed: "The MCP service returned a different account or workspace. Reconnect with the original one.",
   mcp_authorized_endpoint_unavailable: "The Agent Daemon could not load tools from the authorized MCP. Try again when the MCP service is available.",
+  // request and storage (#173)
+  request_invalid: "The Agent Daemon could not read this request.",
+  request_body_too_large: "This request is too large. Reduce the amount you’re sending and try again.",
+  request_pairing_secret_failed: "The Agent Daemon could not create the credential needed for pairing.",
+  storage_failed: "The Agent Daemon could not read or save data.",
+  storage_writer_unavailable: "The Agent Daemon could not confirm the change. Reload to check whether it was saved.",
 });
 
 export const enProblemControls = {
@@ -231,6 +235,7 @@ export const enProblemControls = {
   updateProviders: "Could not update the Provider Configuration.",
   discoverModels: "Could not load models from the provider.",
   customProvidersUnavailable: "Update the Agent Daemon to use custom providers.",
+  requestFailed: "Could not complete the Agent Daemon request.",
   pairingProtocolMismatch: "This Agent Daemon uses a different protocol version. Update Metheus or the Agent Daemon before pairing.",
   retryTurn: "Could not confirm the retry. Check the Conversation before trying again.",
 

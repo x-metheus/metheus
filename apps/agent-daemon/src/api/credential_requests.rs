@@ -1,14 +1,15 @@
 //! Write-only capture for authenticated paired clients.
 
-use axum::extract::{Path, Query, State, rejection::JsonRejection};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use uuid::Uuid;
 
+use super::request::{RequestJson, RequestPath, RequestQuery};
 use super::{
-    ApiError, BOT_NOT_FOUND, Daemon, DaemonProblem, Problem, pairing::PairedDevice, store_error,
+    ApiError, BOT_NOT_FOUND, Daemon, DaemonProblem, pairing::PairedDevice, store_error,
     vault::vault_error,
 };
 use crate::credential_requests::{CAPTURE_NAME_LIMIT, CaptureError, Event, Resolution};
@@ -40,16 +41,16 @@ enum RequestFilter {
 }
 
 #[derive(Deserialize)]
-struct RequestQuery {
+struct PendingQuery {
     status: RequestFilter,
 }
 
 async fn pending(
     State(daemon): State<Daemon>,
-    Path(bot): Path<Uuid>,
-    Query(RequestQuery {
+    RequestPath(bot): RequestPath<Uuid>,
+    RequestQuery(PendingQuery {
         status: RequestFilter::Pending,
-    }): Query<RequestQuery>,
+    }): RequestQuery<PendingQuery>,
 ) -> Result<Json<Vec<Event>>, ApiError> {
     daemon
         .store
@@ -61,36 +62,17 @@ async fn pending(
 }
 
 async fn host_bindings(
-    input: Result<Json<Vec<String>>, JsonRejection>,
+    RequestJson(hosts): RequestJson<Vec<String>>,
 ) -> Result<Json<Vec<String>>, ApiError> {
-    let Json(hosts) = input.map_err(|error| {
-        ApiError(
-            error.status(),
-            Problem::new(
-                "invalid_credential_bindings",
-                "Expected a list of host bindings.",
-            ),
-        )
-    })?;
     Ok(Json(normalize_allowed_hosts(hosts)?))
 }
 
 async fn resolve(
     State(daemon): State<Daemon>,
-    Path((bot, id)): Path<(Uuid, Uuid)>,
+    RequestPath((bot, id)): RequestPath<(Uuid, Uuid)>,
     Extension(PairedDevice(device)): Extension<PairedDevice>,
-    input: Result<Json<Resolution>, JsonRejection>,
+    RequestJson(resolution): RequestJson<Resolution>,
 ) -> Result<StatusCode, ApiError> {
-    // A deserialization error can quote submitted secret values.
-    let Json(resolution) = input.map_err(|error| {
-        ApiError(
-            error.status(),
-            Problem::new(
-                "invalid_credential_resolution",
-                "Expected a valid credential request decision.",
-            ),
-        )
-    })?;
     if daemon
         .store
         .resolve_credential_request(bot, id, device, resolution)
