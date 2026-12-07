@@ -2,15 +2,18 @@ import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { createElement } from "react";
+import { Window, type HTMLButtonElement } from "happy-dom";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
 import { agentDaemon, type DeviceNotification } from "../src/lib/agentDaemon.ts";
 import { clearProtocolMismatch, ProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
 import { composeDeviceNotification } from "../src/lib/deviceNotifications.ts";
+import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import type { Shell } from "../src/lib/shell.ts";
 
-function install(initial: Record<string, unknown> = {}, fetcher: (input: string | URL | Request, options?: RequestInit) => Promise<Response> = globalThis.fetch) {
+function install(initial: Record<string, unknown> = {}, fetcher: (input: string | URL | Request, options?: RequestInit) => Promise<Response> = globalThis.fetch, failures: Record<string, unknown> = {}) {
   const calls: { command: string; args: unknown }[] = [];
   const window = new EventTarget();
   const context = vm.createContext({
@@ -18,6 +21,7 @@ function install(initial: Record<string, unknown> = {}, fetcher: (input: string 
       fetch: fetcher,
       __TAURI_INTERNALS__: { async invoke(command: string, args: unknown) {
         calls.push({ command, args });
+        if (Object.hasOwn(failures, command)) throw failures[command];
         if (command === "take_pairing_request") return null;
         if (command === "save_attachment") return "/home/test/Downloads/1-report.txt";
         if (command === "save_remote_image") return "/home/test/Downloads/chart.png";
@@ -112,25 +116,106 @@ test("native attachment saves authenticated bytes and returns the Downloads coll
   ];
   for (const path of paths) {
     expect(await shell.attachments.save(path, "report.txt")).toBe("/home/test/Downloads/1-report.txt");
-    await expect(shell.attachments.save(`https://foreign.example${path}`, "report.txt")).rejects.toThrow("paired Service");
+    await expect(shell.attachments.save(`https://foreign.example${path}`, "report.txt")).rejects.toMatchObject({ code: "shell_attachment_source_invalid", message: expect.any(String) });
   }
-  await expect(shell.attachments.save("/api/attachments/att_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "report.txt")).rejects.toThrow("paired Service");
+  await expect(shell.attachments.save("/api/attachments/att_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "report.txt")).rejects.toMatchObject({ code: "shell_attachment_source_invalid", message: expect.any(String) });
   expect(requests).toEqual(paths.map(path => ({ url: `https://service.example${path}`,
     options: { headers: { authorization: "Bearer private-token", "x-metheus-protocol-version": "1" }, redirect: "error", cache: "no-store" },
   })));
   expect(calls.filter(call => call.command === "save_attachment").map(call => call.args)).toEqual(paths.map(() => ({
     filename: "report.txt", bytes: Array.from(new TextEncoder().encode("report bytes")),
   })));
-  await expect(shell.browser.open("https://service.example/file?access_token=private-token")).rejects.toThrow("authenticated Service link");
+  await expect(shell.browser.open("https://service.example/file?access_token=private-token")).rejects.toMatchObject({ code: "shell_browser_link_authenticated", message: expect.any(String) });
   expect(calls.filter(call => call.command === "open_browser")).toEqual([]);
   await shell.browser.open("https://example.com/docs");
   expect(calls.filter(call => call.command === "open_browser")).toEqual([{ command: "open_browser", args: { value: "https://example.com/docs" } }]);
 });
 
-test("native shell exposes startup notices and certificate diagnosis through the connection capability", async () => {
-  const { shell } = install({ error: "The OS keychain is unavailable.", revoked: "https://service.example" });
-  expect(shell.service.status()).toEqual({ error: "The OS keychain is unavailable.", revoked: true });
+test("native shell carries a startup keychain problem through storage and certificate diagnosis", async () => {
+  const error = { code: "shell_keychain_unavailable" as const, message: "Keychain load failed", output: "Secret Service is locked" };
+  const { shell } = install({ error, revoked: "https://service.example" });
+  expect(shell.service.status()).toEqual({ error, revoked: true });
+  await expect(shell.service.store("https://service.example", "fixture-token")).rejects.toEqual(error);
   expect(await shell.service.certificateUntrusted("https://service.example")).toBe(true);
+});
+
+test("the pairing screen renders a startup keychain problem in the Display Language", () => {
+  const error = { code: "shell_keychain_unavailable" as const, message: "Keychain load failed", output: "Secret Service is locked" };
+  const { shell } = install({ error, preferredLanguages: ["ja"] });
+  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() },
+    createElement(DisplayLanguageProvider, { preferredLanguages: shell.preferredLanguages, children:
+      createElement(AgentDesktop, { daemon: shell.agentDaemon, paired: false, baseUrl: shell.service.baseUrl(), pairingError: shell.service.status().error }),
+    })));
+  expect(html).toContain("キーチェーンを開けませんでした");
+  expect(html).toContain("<blockquote");
+  expect(html).toContain(error.output);
+  expect(html).not.toContain(error.message);
+});
+
+test("a local launch failure renders system detail and a working retry in the app", async () => {
+  const problem = { code: "shell_local_daemon_start_failed", message: "OS launch failed", output: "Permission denied" };
+  const baseUrl = "http://127.0.0.1:8765";
+  const failures: Record<string, unknown> = {
+    ensure_local_daemon: problem,
+    local_daemon_pairing_code: { code: "protocol_version_mismatch", protocolVersion: 5, baseUrl },
+  };
+  const { shell, calls } = install({ protocolVersion: 6, preferredLanguages: ["ja"] }, undefined, failures);
+  const browser = new Window({ url: "http://127.0.0.1:7322" });
+  const globals = {
+    window: browser, document: browser.document, localStorage: browser.localStorage,
+    IS_REACT_ACT_ENVIRONMENT: true, __METHEUS_SHELL__: shell,
+  };
+  const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)]));
+  Object.assign(globalThis, globals);
+  const client = new QueryClient();
+  const root = createRoot(browser.document.body as unknown as HTMLElement);
+  try {
+    await act(async () => root.render(createElement(QueryClientProvider, { client },
+      createElement(DisplayLanguageProvider, { preferredLanguages: shell.preferredLanguages, children:
+        createElement(AgentDesktop, { daemon: shell.agentDaemon, paired: false, baseUrl: shell.service.baseUrl() }),
+      }))));
+    const click = async (label: string) => {
+      const button = [...browser.document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === label);
+      expect(button).toBeDefined();
+      await act(async () => button!.click());
+    };
+    await click("Check local daemon");
+    expect(browser.document.body.textContent).toContain("ローカルの Agent Daemon を起動できませんでした");
+    expect(browser.document.querySelector("details blockquote")?.textContent).toBe(problem.output);
+    expect(browser.document.body.textContent).not.toContain(problem.message);
+    delete failures.ensure_local_daemon;
+    await click("再試行");
+    expect(calls.filter(call => call.command === "ensure_local_daemon")).toEqual([
+      { command: "ensure_local_daemon", args: { initialize: true } },
+      { command: "ensure_local_daemon", args: { initialize: true, retry: true } },
+    ]);
+    expect(browser.document.querySelector("details blockquote")).toBeNull();
+    await click("Pair local daemon");
+    expect(browser.document.body.textContent).toContain("Update the Agent Daemon");
+    expect(browser.document.body.textContent).toContain("Protocol 5");
+  } finally {
+    await act(async () => root.unmount());
+    const mismatch = protocolMismatch(baseUrl);
+    if (mismatch) clearProtocolMismatch(mismatch);
+    client.clear();
+    Object.assign(globalThis, previous);
+    await browser.close();
+  }
+});
+
+test("native attachment command failures reach the desktop with their code and system detail", async () => {
+  const baseUrl = "https://attachment.example";
+  const problem = { code: "shell_download_save_failed", message: "Could not write the download", output: "Permission denied" };
+  const { shell } = install({ connection: { baseUrl, token: "fixture-token" } },
+    async () => new Response("attachment"), { save_attachment: problem });
+  const previous = globalThis.__METHEUS_SHELL__;
+  globalThis.__METHEUS_SHELL__ = shell;
+  try {
+    await expect(agentDaemon.saveAttachment("ab193370-7814-45b9-9f33-6af3cf97818b", "e30e61e5-aaea-4840-a622-ebe5167d4df5", "report.txt"))
+      .rejects.toEqual(problem);
+  } finally {
+    globalThis.__METHEUS_SHELL__ = previous;
+  }
 });
 
 test("credential notifications send an address and route their native activation", async () => {
@@ -201,9 +286,9 @@ test("background result notifications pass the Bot summary through verbatim", as
 test("native shell rejects failed or unpaired attachment downloads before writing", async () => {
   const attachment = "/bots/ab193370-7814-45b9-9f33-6af3cf97818b/attachments/e30e61e5-aaea-4840-a622-ebe5167d4df5";
   const unpaired = install();
-  await expect(unpaired.shell.attachments.save(attachment, "report.txt")).rejects.toThrow("paired Service");
+  await expect(unpaired.shell.attachments.save(attachment, "report.txt")).rejects.toMatchObject({ code: "shell_attachment_source_invalid", message: expect.any(String) });
   const { shell, calls } = install({ connection: { baseUrl: "https://service.example", token: "private-token" } }, (async (_input: string | URL | Request, _options?: RequestInit) => new Response("revoked", { status: 401 })) as typeof fetch);
-  await expect(shell.attachments.save(attachment, "report.txt")).rejects.toThrow("downloaded");
+  await expect(shell.attachments.save(attachment, "report.txt")).rejects.toMatchObject({ code: "shell_attachment_download_failed", message: expect.any(String) });
   expect(calls.some(call => call.command === "save_attachment")).toBe(false);
 });
 

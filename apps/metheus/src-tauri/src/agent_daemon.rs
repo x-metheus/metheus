@@ -15,12 +15,15 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use metheus_daemon_instance::{
     Config, DaemonHome, DaemonHomeError, Health, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, SERVICE,
 };
+use metheus_protocol::ShellProblem::*;
 use reqwest::{Client, ClientBuilder, RequestBuilder, Response};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tauri::Manager;
 use uuid::Uuid;
 use zeroize::Zeroizing;
+
+use crate::shell_error::ShellError;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const READINESS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -31,14 +34,37 @@ const DAEMON_BINARY: &str = if cfg!(windows) {
 } else {
     "metheus-agent-daemon"
 };
-const UNVERIFIED: &str = "The listener could not be verified as the local Agent Daemon.";
-const INVALID_RESPONSE: &str = "The Agent Daemon sent an invalid response.";
-const NO_RESPONSE: &str = "The local Agent Daemon did not respond.";
-const REMOTE_UNREACHABLE: &str = "Could not reach the Service. Check the address and connection.";
-const LOCAL_PAIRING_ORIGIN: &str = concat!(
-    "Use 127.0.0.1 or localhost and the local Agent Daemon's port in ~/.metheus/config.toml. ",
-    "Remote Daemons, including through an SSH tunnel, require HTTPS.",
-);
+fn unverified() -> ShellError {
+    ShellError::new(
+        ShellLocalDaemonUnverified,
+        "Could not verify the local Agent Daemon",
+    )
+}
+
+fn launch_failed(detail: impl std::fmt::Display) -> ShellError {
+    ShellError::new(
+        ShellLocalDaemonStartFailed,
+        "Could not start the local Agent Daemon",
+    )
+    .detail(detail)
+}
+
+fn config_failed(error: &DaemonHomeError) -> ShellError {
+    use std::error::Error as _;
+
+    let problem = ShellError::new(
+        ShellLocalDaemonConfigInvalid,
+        "Could not load the local Agent Daemon configuration",
+    );
+    // A parse error can quote the configuration. Only forward an underlying OS error.
+    match error
+        .source()
+        .and_then(|cause| cause.downcast_ref::<std::io::Error>())
+    {
+        Some(cause) => problem.detail(cause),
+        None => problem.detail(error),
+    }
+}
 
 pub(super) struct LocalDaemon {
     profile_directory: PathBuf,
@@ -71,8 +97,8 @@ impl LocalDaemon {
         }
     }
 
-    fn home(&self) -> Result<&DaemonHome, String> {
-        self.home.as_ref().map_err(ToString::to_string)
+    fn home(&self) -> Result<&DaemonHome, ShellError> {
+        self.home.as_ref().map_err(config_failed)
     }
 
     pub(super) fn origin(&self) -> String {
@@ -88,15 +114,21 @@ impl LocalDaemon {
         local_origin(address(&Config::default()))
     }
 
-    pub(super) fn autostart(&self) -> Result<bool, String> {
+    pub(super) fn autostart(&self) -> Result<bool, ShellError> {
         self.profile_directory
             .join(NO_AUTOSTART)
             .try_exists()
             .map(|disabled| !disabled)
-            .map_err(|error| error.to_string())
+            .map_err(|error| {
+                ShellError::new(
+                    ShellLocalAutostartFailed,
+                    "Could not read the local launch setting",
+                )
+                .detail(error)
+            })
     }
 
-    fn set_autostart(&self, enabled: bool) -> Result<(), String> {
+    fn set_autostart(&self, enabled: bool) -> Result<(), ShellError> {
         let setting = self.profile_directory.join(NO_AUTOSTART);
         if enabled {
             match fs::remove_file(setting) {
@@ -107,14 +139,20 @@ impl LocalDaemon {
         } else {
             fs::create_dir_all(&self.profile_directory).and_then(|()| fs::write(setting, []))
         }
-        .map_err(|error| format!("Could not save the local launch setting: {error}"))
+        .map_err(|error| {
+            ShellError::new(
+                ShellLocalAutostartFailed,
+                "Could not save the local launch setting",
+            )
+            .detail(error)
+        })
     }
 
     fn start_if_needed(
         &self,
         intent: LaunchIntent,
         mode: LaunchMode,
-    ) -> Result<Option<SocketAddr>, String> {
+    ) -> Result<Option<SocketAddr>, ShellError> {
         let saved = match intent {
             LaunchIntent::Reconnect => match &self.saved_instance {
                 Some(saved) => Some(saved),
@@ -126,28 +164,29 @@ impl LocalDaemon {
         let address = configured_address(home)?;
         if let Some((saved_id, saved_origin)) = saved {
             if saved_origin != &local_origin(address) {
-                return Err(
-                    "The local Agent Daemon address has changed. Pair this desktop again.".into(),
-                );
+                return Err(ShellError::new(
+                    ShellLocalDaemonChanged,
+                    "The local Agent Daemon address changed",
+                ));
             }
             if home.instance_id().is_ok_and(|id| id != *saved_id) {
-                return Err("The local Agent Daemon has changed. Pair this desktop again.".into());
+                return Err(ShellError::new(
+                    ShellLocalDaemonChanged,
+                    "The local Agent Daemon identity changed",
+                ));
             }
         }
-        let mut child = self
-            .child
-            .lock()
-            .map_err(|_| "Local launch is unavailable.")?;
+        let mut child = self.child.lock().map_err(|_| {
+            ShellError::new(
+                ShellCommandFailed,
+                "The local Agent Daemon launcher is unavailable",
+            )
+        })?;
         if std::net::TcpStream::connect_timeout(&address, REQUEST_TIMEOUT).is_ok() {
             return Ok(Some(address));
         }
         if let Some(local) = child.as_mut() {
-            if local
-                .process
-                .try_wait()
-                .map_err(|error| error.to_string())?
-                .is_none()
-            {
+            if local.process.try_wait().map_err(launch_failed)?.is_none() {
                 return Ok(Some(address));
             }
             *child = None;
@@ -159,13 +198,17 @@ impl LocalDaemon {
         Ok(Some(address))
     }
 
-    fn spawn_child(&self, binary: PathBuf, capture_readiness: bool) -> Result<LocalChild, String> {
+    fn spawn_child(
+        &self,
+        binary: PathBuf,
+        capture_readiness: bool,
+    ) -> Result<LocalChild, ShellError> {
         let mut command = Self::command(binary);
         command.arg("--file-logs");
         // The daemon can finish startup after the desktop exits, so stdout must outlive a pipe reader.
         let readiness = if capture_readiness {
-            let output = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
-            let reader = output.reopen().map_err(|error| error.to_string())?;
+            let output = tempfile::NamedTempFile::new().map_err(launch_failed)?;
+            let reader = output.reopen().map_err(launch_failed)?;
             command.stdout(output.into_file());
             Some(reader)
         } else {
@@ -177,9 +220,7 @@ impl LocalDaemon {
                 command.env("METHEUS_AGENT_RECALL_DOWNLOAD", "1");
             }
         }
-        let process = command
-            .spawn()
-            .map_err(|error| format!("Could not start the local Agent Daemon: {error}"))?;
+        let process = command.spawn().map_err(launch_failed)?;
         tracing::info!(pid = process.id(), "Local Agent Daemon spawned");
         Ok(LocalChild { process, readiness })
     }
@@ -195,11 +236,13 @@ impl LocalDaemon {
         command
     }
 
-    fn replace_outdated_child(&self, address: SocketAddr) -> Result<bool, String> {
-        let mut child = self
-            .child
-            .lock()
-            .map_err(|_| "Local launch is unavailable.")?;
+    fn replace_outdated_child(&self, address: SocketAddr) -> Result<bool, ShellError> {
+        let mut child = self.child.lock().map_err(|_| {
+            ShellError::new(
+                ShellCommandFailed,
+                "The local Agent Daemon launcher is unavailable",
+            )
+        })?;
         let Some(LocalChild {
             process,
             readiness: Some(output),
@@ -213,18 +256,14 @@ impl LocalDaemon {
         let deadline = Instant::now() + READINESS_TIMEOUT;
         let mut line = String::new();
         loop {
-            if process
-                .try_wait()
-                .map_err(|error| error.to_string())?
-                .is_some()
-            {
+            if process.try_wait().map_err(launch_failed)?.is_some() {
                 return Ok(false);
             }
-            output.rewind().map_err(|error| error.to_string())?;
+            output.rewind().map_err(launch_failed)?;
             line.clear();
             BufReader::new((&mut *output).take(128))
                 .read_line(&mut line)
-                .map_err(|error| error.to_string())?;
+                .map_err(launch_failed)?;
             if line.ends_with('\n') {
                 if line.trim_end() != expected {
                     return Ok(false);
@@ -237,17 +276,21 @@ impl LocalDaemon {
             std::thread::sleep(Duration::from_millis(50));
         }
 
-        let bundled = bundled_daemon_binary()
-            .ok_or("The bundled Agent Daemon executable could not be found.")?;
+        let bundled = bundled_daemon_binary().ok_or_else(|| {
+            ShellError::new(
+                ShellLocalDaemonMissing,
+                "The bundled Agent Daemon executable was not found",
+            )
+        })?;
         process
             .kill()
             .and_then(|()| process.wait())
-            .map_err(|error| error.to_string())?;
+            .map_err(launch_failed)?;
         *child = Some(self.spawn_child(bundled, false)?);
         Ok(true)
     }
 
-    async fn wait_for_daemon(&self, address: SocketAddr) -> Result<Option<Health>, String> {
+    async fn wait_for_daemon(&self, address: SocketAddr) -> Result<Option<Health>, ShellError> {
         let client = local_client()?;
         let deadline = tokio::time::Instant::now() + READINESS_TIMEOUT;
         let mut child_exit = None;
@@ -262,18 +305,20 @@ impl LocalDaemon {
                 return Ok(Some(health));
             }
             if child_exit.is_none() {
-                let mut child = self
-                    .child
-                    .lock()
-                    .map_err(|_| "Local launch is unavailable.")?;
+                let mut child = self.child.lock().map_err(|_| {
+                    ShellError::new(
+                        ShellCommandFailed,
+                        "The local Agent Daemon launcher is unavailable",
+                    )
+                })?;
                 let Some(process) = child.as_mut() else {
                     return match probe {
                         HealthProbe::NotListening => Ok(None),
-                        _ => Err(UNVERIFIED.into()),
+                        _ => Err(unverified()),
                     };
                 };
                 // A standalone daemon may hold daemon.lock and still be initializing.
-                child_exit = process.process.try_wait().map_err(|error| error.to_string())?;
+                child_exit = process.process.try_wait().map_err(launch_failed)?;
             }
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
@@ -282,18 +327,23 @@ impl LocalDaemon {
             tokio::time::sleep(remaining.min(Duration::from_millis(50))).await;
         }
         if let Some(exit) = child_exit {
-            return Err(format!(
-                "The local Agent Daemon exited before becoming ready ({exit})."
-            ));
+            return Err(ShellError::new(
+                ShellLocalDaemonStartFailed,
+                "The local Agent Daemon exited before becoming ready",
+            )
+            .detail(exit));
         }
-        Err("The local Agent Daemon did not become ready.".into())
+        Err(ShellError::new(
+            ShellLocalDaemonStartFailed,
+            "The local Agent Daemon did not become ready",
+        ))
     }
 
     async fn readiness(
         &self,
         address: SocketAddr,
         intent: LaunchIntent,
-    ) -> Result<Option<LocalReadiness>, String> {
+    ) -> Result<Option<LocalReadiness>, ShellError> {
         let Some(health) = self.wait_for_daemon(address).await? else {
             return Ok(None);
         };
@@ -304,7 +354,10 @@ impl LocalDaemon {
                 *saved == health.instance_id && *origin == local_origin(address)
             });
         if intent == LaunchIntent::Reconnect && !attached {
-            return Err("The local Agent Daemon has changed. Pair this desktop again.".into());
+            return Err(ShellError::new(
+                ShellLocalDaemonChanged,
+                "The local Agent Daemon identity changed",
+            ));
         }
         Ok(Some(LocalReadiness {
             attached,
@@ -314,26 +367,30 @@ impl LocalDaemon {
     }
 
     /// Checks the saved origin and instance ID before the client can send device credentials.
-    pub(super) async fn verified_client(&self, id: Uuid, origin: &str) -> Result<Client, String> {
+    pub(super) async fn verified_client(
+        &self,
+        id: Uuid,
+        origin: &str,
+    ) -> Result<Client, ShellError> {
         let address = configured_address(self.home()?)?;
         if origin != local_origin(address) {
-            return Err(UNVERIFIED.into());
+            return Err(unverified());
         }
         let (client, health) = self.verified_instance(address).await?;
         if health.instance_id != id || health.protocol_version != PROTOCOL_VERSION {
-            return Err(UNVERIFIED.into());
+            return Err(unverified());
         }
         Ok(client)
     }
 
-    async fn verified_instance(&self, address: SocketAddr) -> Result<(Client, Health), String> {
+    async fn verified_instance(&self, address: SocketAddr) -> Result<(Client, Health), ShellError> {
         let client = local_client()?;
         match self
             .live_instance(address, &client, REQUEST_TIMEOUT)
             .await?
         {
             HealthProbe::Ready(health) => Ok((client, health)),
-            HealthProbe::NotListening | HealthProbe::TimedOut => Err(UNVERIFIED.into()),
+            HealthProbe::NotListening | HealthProbe::TimedOut => Err(unverified()),
         }
     }
 
@@ -342,9 +399,9 @@ impl LocalDaemon {
         address: SocketAddr,
         client: &Client,
         timeout: Duration,
-    ) -> Result<HealthProbe, String> {
+    ) -> Result<HealthProbe, ShellError> {
         if !address.ip().is_loopback() {
-            return Err(UNVERIFIED.into());
+            return Err(unverified());
         }
         let probe = probe_health(client, &local_origin(address), timeout).await?;
         let HealthProbe::Ready(health) = probe else {
@@ -353,14 +410,14 @@ impl LocalDaemon {
         let home = self.home()?;
         let id = home
             .instance_id()
-            .map_err(|error| format!("Could not read the local Agent Daemon identity: {error}"))?;
+            .map_err(|error| unverified().detail(error))?;
         if health.instance_id != id || configured_address(home)? != address {
-            return Err(UNVERIFIED.into());
+            return Err(unverified());
         }
         Ok(HealthProbe::Ready(health))
     }
 
-    async fn pairing_code(&self, app_name: &str) -> Result<super::PairingRequest, PairingError> {
+    async fn pairing_code(&self, app_name: &str) -> Result<super::PairingRequest, ShellError> {
         let home = self.home()?;
         let address = configured_address(home)?;
         let origin = local_origin(address);
@@ -368,7 +425,11 @@ impl LocalDaemon {
         check_pairing_protocol(&health, &origin)?;
         let id = health.instance_id;
         let token = home.settings_token_for(id).map_err(|error| {
-            format!("Could not read the verified local Agent Daemon settings token: {error}")
+            ShellError::new(
+                ShellPairingCodeUnavailable,
+                "Could not read the verified local Agent Daemon settings token",
+            )
+            .detail(error)
         })?;
         let input = serde_json::json!({"name": format!("{app_name} ({})", std::env::consts::OS)});
         #[derive(Deserialize)]
@@ -382,7 +443,10 @@ impl LocalDaemon {
             .json(&input);
         let result: Code = request_json(
             request,
-            "The local Agent Daemon refused to issue a pairing code.",
+            ShellError::new(
+                ShellPairingCodeUnavailable,
+                "The local Agent Daemon refused to issue a pairing code",
+            ),
         )
         .await?;
         Ok(super::PairingRequest {
@@ -398,24 +462,33 @@ impl LocalDaemon {
         origin: &str,
         code: &str,
         expected_id: Option<Uuid>,
-    ) -> Result<super::Connection, PairingError> {
+    ) -> Result<super::Connection, ShellError> {
         let code = code.trim();
         if code.is_empty() || code.len() > 256 || code.chars().any(char::is_control) {
-            return Err("Enter a valid pairing code from the Agent Daemon.".into());
+            return Err(
+                ShellError::new(ShellPairingCodeInvalid, "Invalid pairing code").field("code"),
+            );
         }
         let origin = super::service_origin(origin)?;
-        let address = configured_address(self.home()?).map_err(|_| LOCAL_PAIRING_ORIGIN)?;
+        let address = configured_address(self.home()?)?;
         if origin.scheme() != "http"
             || !matches!(origin.host_str(), Some("127.0.0.1" | "localhost"))
             || origin.port_or_known_default() != Some(address.port())
         {
-            return Err(LOCAL_PAIRING_ORIGIN.into());
+            return Err(ShellError::new(
+                ShellDaemonAddressInvalid,
+                "Address does not match the local Agent Daemon",
+            )
+            .field("baseUrl"));
         }
         let origin = local_origin(address);
         let (client, health) = self.verified_instance(address).await?;
         let id = health.instance_id;
         if expected_id.is_some_and(|expected| expected != id) {
-            return Err("The local Agent Daemon changed while pairing.".into());
+            return Err(ShellError::new(
+                ShellLocalDaemonChanged,
+                "The local Agent Daemon changed while pairing",
+            ));
         }
         check_pairing_protocol(&health, &origin)?;
         #[derive(Deserialize)]
@@ -427,7 +500,10 @@ impl LocalDaemon {
             .json(&serde_json::json!({"code": code}));
         let paired: Paired = request_json(
             request,
-            "The local Agent Daemon refused the pairing code. Check the code or ask for a new one.",
+            ShellError::new(
+                ShellPairingCodeRejected,
+                "The local Agent Daemon refused the pairing code",
+            ),
         )
         .await?;
         Ok(super::Connection {
@@ -442,15 +518,24 @@ impl LocalDaemon {
 pub(super) async fn exchange_remote_pairing_code(
     origin: &url::Url,
     code: &str,
-) -> Result<super::Connection, PairingError> {
+) -> Result<super::Connection, ShellError> {
     if origin.scheme() != "https" {
-        return Err("Use an HTTPS Service address.".into());
+        return Err(
+            ShellError::new(ShellDaemonAddressInvalid, "Remote pairing requires HTTPS")
+                .field("baseUrl"),
+        );
     }
     let code = code.trim();
     if code.is_empty() || code.len() > 256 || code.chars().any(char::is_control) {
-        return Err("Enter a valid pairing code from the Agent Daemon.".into());
+        return Err(ShellError::new(ShellPairingCodeInvalid, "Invalid pairing code").field("code"));
     }
-    let client = https_client(Duration::from_secs(5)).map_err(|_| REMOTE_UNREACHABLE)?;
+    let client = https_client(Duration::from_secs(5)).map_err(|error| {
+        ShellError::new(
+            ShellDaemonUnreachable,
+            "Could not create the remote pairing client",
+        )
+        .detail(error)
+    })?;
     exchange_remote_code(&client, origin.origin().ascii_serialization(), code).await
 }
 
@@ -458,28 +543,35 @@ async fn exchange_remote_code(
     client: &Client,
     base_url: String,
     code: &str,
-) -> Result<super::Connection, PairingError> {
-    const REFUSED: &str =
-        "The Service could not pair this device. Ask the Service Host for a new code.";
+) -> Result<super::Connection, ShellError> {
     let response = client
         .get(format!("{base_url}/health"))
         .timeout(REQUEST_TIMEOUT)
         .send()
         .await
         .map_err(remote_pairing_request_error)?;
-    let health: Health = read_json(response)
-        .await
-        .map_err(|_| "Could not check the Agent Daemon protocol version.")?;
+    let health: Health = read_json(response).await.map_err(|_| {
+        ShellError::new(
+            ShellDaemonResponseInvalid,
+            "Could not read the Agent Daemon health response",
+        )
+    })?;
     if health.service != SERVICE {
-        return Err("This address did not respond as an Agent Daemon.".into());
+        return Err(ShellError::new(
+            ShellDaemonResponseInvalid,
+            "This address did not respond as an Agent Daemon",
+        ));
     }
     check_pairing_protocol(&health, &base_url)?;
 
     // The pairing API only receives the verifier, even when the pairing code came from the WebView.
     let mut bytes = Zeroizing::new([0; 32]);
-    SystemRandom::new()
-        .fill(bytes.as_mut())
-        .map_err(|_| "Could not create a native device credential.")?;
+    SystemRandom::new().fill(bytes.as_mut()).map_err(|_| {
+        ShellError::new(
+            ShellCommandFailed,
+            "Could not create a native device credential",
+        )
+    })?;
     let native_credential = URL_SAFE_NO_PAD.encode(bytes.as_ref());
     let digest = ring::digest::digest(&ring::digest::SHA256, native_credential.as_bytes());
     let response = client
@@ -490,10 +582,11 @@ async fn exchange_remote_code(
         .await
         .map_err(remote_pairing_request_error)?;
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(
-            "This pairing code is invalid or has expired. Ask the Service Host for a new code."
-                .into(),
-        );
+        return Err(ShellError::new(
+            ShellPairingCodeRejected,
+            "The remote Agent Daemon rejected the pairing code",
+        )
+        .field("code"));
     }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -502,7 +595,20 @@ async fn exchange_remote_code(
         #[serde(default)]
         native_credential_enrolled: bool,
     }
-    let paired: Paired = read_json(response).await.map_err(|_| REFUSED)?;
+    let paired: Paired = read_json(response).await.map_err(|error| match error {
+        JsonResponseError::Refused => ShellError::new(
+            ShellPairingCodeRejected,
+            "The remote Agent Daemon refused to pair this device",
+        ),
+        JsonResponseError::TimedOut => ShellError::new(
+            ShellDaemonUnreachable,
+            "The remote Agent Daemon pairing response timed out",
+        ),
+        JsonResponseError::Invalid => ShellError::new(
+            ShellDaemonResponseInvalid,
+            "Invalid remote Agent Daemon pairing response",
+        ),
+    })?;
     Ok(super::Connection {
         base_url,
         token: paired.token,
@@ -513,18 +619,26 @@ async fn exchange_remote_code(
     })
 }
 
-fn remote_pairing_request_error(error: reqwest::Error) -> &'static str {
+fn remote_pairing_request_error(error: reqwest::Error) -> ShellError {
     let mut source = std::error::Error::source(&error);
     while let Some(cause) = source {
         if matches!(
             cause.downcast_ref::<rustls::Error>(),
             Some(rustls::Error::InvalidCertificate(_))
         ) {
-            return "The Service TLS certificate is not trusted. Install a trusted certificate for the Service.";
+            return ShellError::new(
+                ShellDaemonCertificateUntrusted,
+                "The Agent Daemon certificate is not trusted",
+            )
+            .detail(cause);
         }
         source = cause.source();
     }
-    REMOTE_UNREACHABLE
+    ShellError::new(
+        ShellDaemonUnreachable,
+        "Could not reach the remote Agent Daemon",
+    )
+    .detail(error.without_url())
 }
 
 fn address(config: &Config) -> SocketAddr {
@@ -539,14 +653,13 @@ fn local_origin(address: SocketAddr) -> String {
     }
 }
 
-fn configured_address(home: &DaemonHome) -> Result<SocketAddr, String> {
-    let config = home
-        .config()
-        .map_err(|error| format!("Could not load the local Agent Daemon configuration: {error}"))?;
+fn configured_address(home: &DaemonHome) -> Result<SocketAddr, ShellError> {
+    let config = home.config().map_err(|error| config_failed(&error))?;
     if config.listen_port == 0 {
-        return Err(
-            "Set a fixed listen_port in ~/.metheus/config.toml to attach from the desktop.".into(),
-        );
+        return Err(ShellError::new(
+            ShellLocalDaemonPortRequired,
+            "A fixed listen port is required for local attachment",
+        ));
     }
     Ok(address(&config))
 }
@@ -558,7 +671,7 @@ fn bundled_daemon_binary() -> Option<PathBuf> {
         .filter(|path| path.is_file())
 }
 
-fn daemon_binary(mode: LaunchMode) -> Result<PathBuf, String> {
+fn daemon_binary(mode: LaunchMode) -> Result<PathBuf, ShellError> {
     let mut bundled = bundled_daemon_binary();
     if mode != LaunchMode::Normal {
         if let Some(path) = bundled.take() {
@@ -569,9 +682,10 @@ fn daemon_binary(mode: LaunchMode) -> Result<PathBuf, String> {
         if path.is_absolute() && path.is_file() {
             return Ok(path);
         }
-        return Err(
-            "METHEUS_AGENT_DAEMON_BIN must point to an installed Agent Daemon executable.".into(),
-        );
+        return Err(ShellError::new(
+            ShellLocalDaemonMissing,
+            "METHEUS_AGENT_DAEMON_BIN must point to an installed Agent Daemon executable",
+        ));
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
     bundled
@@ -582,16 +696,20 @@ fn daemon_binary(mode: LaunchMode) -> Result<PathBuf, String> {
                 .map(|dir| dir.join(DAEMON_BINARY)),
         )
         .find(|path| path.is_file())
-        .ok_or_else(|| "Install the Agent Daemon or enter the address of a running daemon.".into())
+        .ok_or_else(|| {
+            ShellError::new(
+                ShellLocalDaemonMissing,
+                "No installed Agent Daemon executable was found",
+            )
+        })
 }
 
-fn local_client() -> Result<Client, String> {
-    const ERROR: &str = "Could not create the local Agent Daemon HTTP client.";
+fn local_client() -> Result<Client, ShellError> {
     http_client_builder(rustls::RootCertStore::empty())
-        .map_err(|_| ERROR)?
+        .map_err(launch_failed)?
         .connect_timeout(REQUEST_TIMEOUT)
         .build()
-        .map_err(|_| ERROR.into())
+        .map_err(launch_failed)
 }
 
 pub(super) fn http_client_builder(
@@ -632,48 +750,30 @@ async fn probe_health(
     client: &Client,
     origin: &str,
     timeout: Duration,
-) -> Result<HealthProbe, String> {
-    let response = match client.get(format!("{origin}/health")).timeout(timeout).send().await {
+) -> Result<HealthProbe, ShellError> {
+    let response = match client
+        .get(format!("{origin}/health"))
+        .timeout(timeout)
+        .send()
+        .await
+    {
         Ok(response) => response,
         Err(error) if error.is_connect() => return Ok(HealthProbe::NotListening),
         Err(error) if error.is_timeout() => return Ok(HealthProbe::TimedOut),
-        Err(_) => return Err(UNVERIFIED.into()),
+        Err(error) => return Err(unverified().detail(error.without_url())),
     };
     match read_json::<Health>(response).await {
         Ok(health) if health.service == SERVICE => Ok(HealthProbe::Ready(health)),
         Err(JsonResponseError::TimedOut) => Ok(HealthProbe::TimedOut),
-        _ => Err(UNVERIFIED.into()),
+        _ => Err(unverified()),
     }
 }
 
-#[derive(Debug, Serialize)]
-#[serde(untagged, rename_all_fields = "camelCase")]
-pub(super) enum PairingError {
-    Message(String),
-    ProtocolMismatch {
-        code: &'static str,
-        protocol_version: u32,
-        base_url: String,
-    },
-}
-
-impl From<String> for PairingError {
-    fn from(message: String) -> Self {
-        Self::Message(message)
-    }
-}
-
-impl From<&str> for PairingError {
-    fn from(message: &str) -> Self {
-        Self::Message(message.into())
-    }
-}
-
-fn check_pairing_protocol(health: &Health, origin: &str) -> Result<(), PairingError> {
+fn check_pairing_protocol(health: &Health, origin: &str) -> Result<(), ShellError> {
     if health.protocol_version == PROTOCOL_VERSION {
         return Ok(());
     }
-    Err(PairingError::ProtocolMismatch {
+    Err(ShellError::ProtocolMismatch {
         code: "protocol_version_mismatch",
         protocol_version: health.protocol_version,
         base_url: origin.into(),
@@ -682,23 +782,29 @@ fn check_pairing_protocol(health: &Health, origin: &str) -> Result<(), PairingEr
 
 async fn request_json<T: DeserializeOwned>(
     request: RequestBuilder,
-    refused: &'static str,
-) -> Result<T, String> {
+    refused: ShellError,
+) -> Result<T, ShellError> {
     let response = request
         .timeout(REQUEST_TIMEOUT)
         .send()
         .await
         .map_err(|error| {
-            if error.is_timeout() {
-                NO_RESPONSE
-            } else {
-                "Could not reach the local Agent Daemon."
-            }
+            ShellError::new(
+                ShellDaemonUnreachable,
+                "Could not reach the local Agent Daemon",
+            )
+            .detail(error.without_url())
         })?;
     read_json(response).await.map_err(|error| match error {
-        JsonResponseError::Refused => refused.into(),
-        JsonResponseError::TimedOut => NO_RESPONSE.into(),
-        JsonResponseError::Invalid => INVALID_RESPONSE.into(),
+        JsonResponseError::Refused => refused,
+        JsonResponseError::TimedOut => ShellError::new(
+            ShellDaemonUnreachable,
+            "The local Agent Daemon did not respond",
+        ),
+        JsonResponseError::Invalid => ShellError::new(
+            ShellDaemonResponseInvalid,
+            "The local Agent Daemon sent an invalid response",
+        ),
     })
 }
 
@@ -761,7 +867,7 @@ pub(super) async fn ensure_local_daemon(
     state: tauri::State<'_, LocalDaemon>,
     initialize: bool,
     retry: Option<bool>,
-) -> Result<Option<LocalReadiness>, String> {
+) -> Result<Option<LocalReadiness>, ShellError> {
     let intent = if initialize {
         LaunchIntent::Pair
     } else {
@@ -781,7 +887,12 @@ pub(super) async fn ensure_local_daemon(
         launcher.state::<LocalDaemon>().start_if_needed(intent, mode)
     })
     .await
-    .map_err(|_| "Local launch is unavailable.")??;
+    .map_err(|_| {
+        ShellError::new(
+            ShellCommandFailed,
+            "The local Agent Daemon launcher is unavailable",
+        )
+    })??;
     let Some(address) = address else {
         return Ok(None);
     };
@@ -817,7 +928,7 @@ pub(super) async fn ensure_local_daemon(
 pub(super) fn set_daemon_autostart(
     state: tauri::State<'_, LocalDaemon>,
     enabled: bool,
-) -> Result<(), String> {
+) -> Result<(), ShellError> {
     state.set_autostart(enabled)
 }
 
@@ -825,7 +936,7 @@ pub(super) fn set_daemon_autostart(
 pub(super) async fn local_daemon_pairing_code(
     app: tauri::AppHandle,
     state: tauri::State<'_, LocalDaemon>,
-) -> Result<super::PairingRequest, PairingError> {
+) -> Result<super::PairingRequest, ShellError> {
     state.pairing_code(&app.package_info().name).await
 }
 

@@ -1,5 +1,4 @@
 import { Children, isValidElement, useEffect, useRef, useState, type ReactNode } from "react";
-import { CircleAlertIcon } from "@/components/icons";
 import type { Element, Root, RootContent } from "hast";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -10,8 +9,10 @@ import { isAttachmentImage } from "../lib/agentAttachments.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { remoteImageUrl } from "../lib/remoteImageUrl.ts";
+import { shellNotice, type ShellNotice } from "../lib/problems.ts";
 import { getShell } from "../lib/shell.ts";
 import { AgentMessageAttachments, type MessageAttachmentContext } from "./AgentMessageAttachments.tsx";
+import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import type { RemoteImage } from "./AgentAttachmentPreview.tsx";
 
 function FencedCode({ code, language }: { code: string; language: string }) {
@@ -30,18 +31,16 @@ function FencedCode({ code, language }: { code: string; language: string }) {
 }
 
 function ExternalLink({ href, children }: { href?: string | undefined; children?: ReactNode }) {
-  const [failed, setFailed] = useState(false);
+  const [problem, setProblem] = useState<ShellNotice>();
   // Only absolute web links leave the app. Relative URLs never navigate the WebView.
   if (!href || !/^https?:\/\//i.test(href)) return <>{children}</>;
   return <>
     <a href={href} onAuxClick={event => event.preventDefault()} onClick={event => {
       event.preventDefault();
-      setFailed(false);
-      void getShell().browser.open(href).catch(() => setFailed(true));
+      setProblem(undefined);
+      void getShell().browser.open(href).catch(error => setProblem(shellNotice(error, { code: "shell_browser_open_failed" })));
     }}>{children}</a>
-    {failed && <span role="alert" className="ml-2 inline-flex items-center gap-1 text-destructive">
-      <CircleAlertIcon className="size-3" aria-hidden="true" /> Could not open link.
-    </span>}
+    {problem && <ProblemDisplay problem={problem} variant="inline" className="ml-2 text-destructive" />}
   </>;
 }
 

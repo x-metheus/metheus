@@ -9,12 +9,16 @@ mod logging;
 mod mcp_oauth_callback;
 mod notifications;
 mod remote_images;
+mod shell_error;
 
+use agent_daemon::LocalDaemon;
 #[cfg(target_os = "linux")]
 use gio::prelude::*;
-use agent_daemon::{LocalDaemon, PairingError};
+use metheus_credential_redaction::Scrubber;
 use metheus_daemon_instance::{DaemonHome, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
+use metheus_protocol::ShellProblem::*;
 use serde::{Deserialize, Serialize};
+use shell_error::ShellError;
 use std::sync::Mutex;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
@@ -61,14 +65,22 @@ struct ShellState {
     restart_link: Mutex<Option<String>>,
 }
 
-fn service_origin(value: &str) -> Result<Url, String> {
-    let url = Url::parse(value).map_err(|_| "Enter a valid Service origin.")?;
+fn service_origin(value: &str) -> Result<Url, ShellError> {
+    let url = Url::parse(value).map_err(|error| {
+        ShellError::new(ShellDaemonAddressInvalid, "Invalid Agent Daemon origin")
+            .detail(error)
+            .field("baseUrl")
+    })?;
     let loopback = is_loopback_service(&url);
     if !(url.scheme() == "https" || (url.scheme() == "http" && loopback))
         || !url.username().is_empty() || url.password().is_some()
         || url.path() != "/" || url.query().is_some() || url.fragment().is_some()
     {
-        return Err("Use HTTPS, or HTTP through a loopback address, without a path or credentials.".into());
+        return Err(ShellError::new(
+            ShellDaemonAddressInvalid,
+            "Agent Daemon origin is not allowed",
+        )
+        .field("baseUrl"));
     }
     Ok(url)
 }
@@ -104,16 +116,26 @@ fn pairing_request(value: &str) -> Option<PairingRequest> {
     Some(PairingRequest { service_url: service.origin().ascii_serialization(), code, local_instance_id: None })
 }
 
-fn keychain_error(error: keyring::Error) -> String {
-    let recovery = if cfg!(windows) { "Check Windows Credential Manager and try again" } else if cfg!(target_os = "macos") { "Unlock your OS keychain and try again" } else { "Unlock your Secret Service keyring and try again" };
-    format!("Could not access the OS keychain: {error}. {recovery}; credentials were not discarded.")
+fn keychain_error(error: keyring::Error) -> ShellError {
+    match error {
+        keyring::Error::BadEncoding(_) => invalid_saved_connection().detail(error),
+        _ => ShellError::new(ShellKeychainUnavailable, "Could not access the OS keychain")
+            .detail(error),
+    }
 }
 
-fn keychain() -> Result<keyring::Entry, String> {
+fn invalid_saved_connection() -> ShellError {
+    ShellError::new(
+        ShellSavedConnectionInvalid,
+        "The saved Agent Daemon connection is invalid",
+    )
+}
+
+fn keychain() -> Result<keyring::Entry, ShellError> {
     keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_USER).map_err(keychain_error)
 }
 
-fn read_connection() -> Result<Option<Connection>, String> {
+fn read_connection() -> Result<Option<Connection>, ShellError> {
     let secret = match keychain()?.get_password() {
         Ok(secret) => secret,
         Err(keyring::Error::NoEntry) => return Ok(None),
@@ -122,28 +144,42 @@ fn read_connection() -> Result<Option<Connection>, String> {
     decode_connection(&Zeroizing::new(secret)).map(Some)
 }
 
-fn decode_connection(secret: &str) -> Result<Connection, String> {
-    let connection: Connection = serde_json::from_str(secret)
-        .map_err(|_| "The OS keychain connection is invalid. Remove the com.metheus.desktop / agent-daemon-connection entry to pair again.".to_string())?;
-    let origin = service_origin(&connection.base_url)?;
+fn decode_connection(secret: &str) -> Result<Connection, ShellError> {
+    let connection: Connection =
+        serde_json::from_str(secret).map_err(|_| invalid_saved_connection())?;
+    let origin = service_origin(&connection.base_url).map_err(|_| invalid_saved_connection())?;
     if origin.scheme() == "http" && connection.local_instance_id.is_none() {
-        return Err("The saved local connection is missing its daemon identity. Remove its agent-daemon-connection entry to pair again.".into());
+        return Err(invalid_saved_connection());
     }
-    if connection.token.is_empty() { return Err("The OS keychain device token is empty. Remove its agent-daemon-connection entry to pair again.".into()); }
+    if connection.token.is_empty() {
+        return Err(invalid_saved_connection());
+    }
     Ok(connection)
 }
 
 #[tauri::command]
-fn store_connection(app: tauri::AppHandle, state: tauri::State<ShellState>, base_url: String, token: String) -> Result<(), String> {
+fn store_connection(
+    app: tauri::AppHandle,
+    state: tauri::State<ShellState>,
+    base_url: String,
+    token: String,
+) -> Result<(), ShellError> {
     let url = service_origin(&base_url)?;
     if url.scheme() != "https" {
-        return Err("Pair a local HTTP connection using its pairing code in Metheus.".into());
+        return Err(ShellError::new(
+            ShellLocalPairingRequired,
+            "Local HTTP requires native pairing",
+        )
+        .field("baseUrl"));
     }
     let origin = url.origin().ascii_serialization();
     if state.origin.as_ref().is_some_and(|paired| paired != &origin)
         && state.pairing_origin.as_ref() != Some(&origin)
     {
-        return Err("Open a pairing deep link for the new Service before changing this connection.".into());
+        return Err(ShellError::new(
+            ShellPairingLinkRequired,
+            "A pairing link is required to change the Agent Daemon",
+        ));
     }
     save_connection(&app, &state, Connection { base_url: origin, token, local_instance_id: None, native_credential: None })
 }
@@ -156,8 +192,10 @@ async fn pair_local_connection(
     base_url: String,
     code: String,
     local_instance_id: Option<uuid::Uuid>,
-) -> Result<(), PairingError> {
-    let connection = daemon.exchange_pairing_code(&base_url, &code, local_instance_id).await?;
+) -> Result<(), ShellError> {
+    let connection = daemon
+        .exchange_pairing_code(&base_url, &code, local_instance_id)
+        .await?;
     save_paired_connection(&app, &state, connection)
 }
 
@@ -167,28 +205,51 @@ async fn pair_remote_connection(
     state: tauri::State<'_, ShellState>,
     base_url: String,
     code: String,
-) -> Result<(), PairingError> {
+) -> Result<(), ShellError> {
     let origin = service_origin(&base_url)?;
     let base_url = origin.origin().ascii_serialization();
     if state.origin.as_ref().is_some_and(|paired| paired != &base_url)
         && state.pairing_origin.as_ref() != Some(&base_url)
     {
-        return Err("Open a pairing deep link for the new Service before changing this connection.".into());
+        return Err(ShellError::new(
+            ShellPairingLinkRequired,
+            "A pairing link is required to change the Agent Daemon",
+        ));
     }
     let connection = agent_daemon::exchange_remote_pairing_code(&origin, &code).await?;
     save_paired_connection(&app, &state, connection)
 }
 
-fn save_paired_connection(app: &tauri::AppHandle, state: &ShellState, connection: Connection) -> Result<(), PairingError> {
-    save_connection(app, state, connection).map_err(|error| {
-        format!("The code was used, but this device could not store its token. {error} Ask the Service Host for a new code.").into()
-    })
+fn save_paired_connection(
+    app: &tauri::AppHandle,
+    state: &ShellState,
+    connection: Connection,
+) -> Result<(), ShellError> {
+    save_connection(app, state, connection).map_err(ShellError::pairing_save)
 }
 
-fn save_connection(app: &tauri::AppHandle, state: &ShellState, connection: Connection) -> Result<(), String> {
-    if connection.token.is_empty() || connection.token.len() > 4096 { return Err("The Service returned an invalid device token.".into()); }
-    let _guard = state.keychain.lock().map_err(|_| "The OS keychain is busy. Restart the app.")?;
-    let secret = Zeroizing::new(serde_json::to_string(&connection).map_err(|_| "Could not encode the Service connection.")?);
+fn save_connection(
+    app: &tauri::AppHandle,
+    state: &ShellState,
+    connection: Connection,
+) -> Result<(), ShellError> {
+    if connection.token.is_empty() || connection.token.len() > 4096 {
+        return Err(ShellError::new(
+            ShellPairingCodeRejected,
+            "Pairing returned an invalid device token",
+        ));
+    }
+    let _guard = state
+        .keychain
+        .lock()
+        .map_err(|_| ShellError::new(ShellCommandFailed, "The keychain lock is unavailable"))?;
+    let secret = Zeroizing::new(serde_json::to_string(&connection).map_err(|error| {
+        ShellError::new(
+            ShellCommandFailed,
+            "Could not encode the Agent Daemon connection",
+        )
+        .detail(error)
+    })?);
     keychain()?.set_password(&secret).map_err(keychain_error)?;
     if let Ok(directory) = app.path().app_config_dir() { let _ = std::fs::remove_file(directory.join("revoked-agent-daemon")); }
     app.exit(RESTART_EXIT_CODE);
@@ -196,8 +257,15 @@ fn save_connection(app: &tauri::AppHandle, state: &ShellState, connection: Conne
 }
 
 #[tauri::command]
-fn clear_connection(app: tauri::AppHandle, state: tauri::State<ShellState>, revoked: Option<bool>) -> Result<(), String> {
-    let _guard = state.keychain.lock().map_err(|_| "The OS keychain is busy. Restart the app.")?;
+fn clear_connection(
+    app: tauri::AppHandle,
+    state: tauri::State<ShellState>,
+    revoked: Option<bool>,
+) -> Result<(), ShellError> {
+    let _guard = state
+        .keychain
+        .lock()
+        .map_err(|_| ShellError::new(ShellCommandFailed, "The keychain lock is unavailable"))?;
     // A restart notice is optional; it must never prevent credential removal.
     match keychain()?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => {},
@@ -219,19 +287,37 @@ fn clear_connection(app: tauri::AppHandle, state: tauri::State<ShellState>, revo
 }
 
 #[tauri::command]
-fn open_browser(app: tauri::AppHandle, value: String) -> Result<(), String> {
-    let url = Url::parse(&value).map_err(|_| "Invalid browser URL.")?;
-    if !matches!(url.scheme(), "https" | "http") || url.host().is_none()
-        || !url.username().is_empty() || url.password().is_some()
-    { return Err("Only HTTP or HTTPS browser URLs without credentials are allowed.".into()); }
-    if url.query_pairs().any(|(key, _)| key == "access_token") {
-        return Err("An authenticated Service link cannot be opened in the system browser.".into());
+fn open_browser(app: tauri::AppHandle, value: String) -> Result<(), ShellError> {
+    let invalid = || ShellError::new(ShellBrowserUrlInvalid, "Invalid browser URL").field("value");
+    let url = Url::parse(&value).map_err(|error| invalid().detail(error))?;
+    if !matches!(url.scheme(), "https" | "http")
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(invalid());
     }
-    app.opener().open_url(url.as_str(), None::<&str>).map_err(|error| format!("Could not open the system browser: {error}"))
+    if url.query_pairs().any(|(key, _)| key == "access_token") {
+        return Err(ShellError::new(
+            ShellBrowserLinkAuthenticated,
+            "Browser URL contains an access token",
+        )
+        .field("value"));
+    }
+    app.opener()
+        .open_url(url.as_str(), None::<&str>)
+        .map_err(|error| {
+            let secrets = url
+                .query_pairs()
+                .map(|(_, value)| Zeroizing::new(value.into_owned()));
+            let scrubber = Scrubber::for_lines(secrets, [value, url.to_string()]);
+            ShellError::new(ShellBrowserOpenFailed, "Could not open the system browser")
+                .redacted_detail(error, &scrubber)
+        })
 }
 
 #[cfg(target_os = "linux")]
-fn probe_certificate(url: &Url) -> Result<bool, String> {
+fn probe_certificate(url: &Url) -> Result<bool, ShellError> {
     let client = gio::SocketClient::new();
     client.set_tls(true);
     client.set_timeout(10);
@@ -242,8 +328,11 @@ fn probe_certificate(url: &Url) -> Result<bool, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn probe_certificate(url: &Url) -> Result<bool, String> {
-    use security_framework::{policy::SecPolicy, secure_transport::{HandshakeError, SslConnectionType, SslContext, SslProtocolSide}};
+fn probe_certificate(url: &Url) -> Result<bool, ShellError> {
+    use security_framework::{
+        policy::SecPolicy,
+        secure_transport::{HandshakeError, SslConnectionType, SslContext, SslProtocolSide},
+    };
     use std::net::{TcpStream, ToSocketAddrs};
     let Some(host) = url.host() else { return Ok(false); };
     let host = match host {
@@ -266,8 +355,11 @@ fn probe_certificate(url: &Url) -> Result<bool, String> {
 }
 
 #[cfg(windows)]
-fn probe_certificate(url: &Url) -> Result<bool, String> {
-    use schannel::{schannel_cred::{Direction, SchannelCred}, tls_stream};
+fn probe_certificate(url: &Url) -> Result<bool, ShellError> {
+    use schannel::{
+        schannel_cred::{Direction, SchannelCred},
+        tls_stream,
+    };
     use std::net::TcpStream;
     use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
     use std::time::Duration;
@@ -277,11 +369,31 @@ fn probe_certificate(url: &Url) -> Result<bool, String> {
         Ok(addresses) => addresses,
         Err(_) => return Ok(false),
     };
-    let Some(stream) = addresses.iter().find_map(|address| TcpStream::connect_timeout(address, timeout).ok()) else { return Ok(false); };
-    stream.set_read_timeout(Some(timeout)).and_then(|_| stream.set_write_timeout(Some(timeout)))
-        .map_err(|_| "Could not configure the TLS certificate check.")?;
-    let credentials = SchannelCred::builder().acquire(Direction::Outbound)
-        .map_err(|_| "Could not initialize Windows TLS certificate validation.")?;
+    let Some(stream) = addresses
+        .iter()
+        .find_map(|address| TcpStream::connect_timeout(address, timeout).ok())
+    else {
+        return Ok(false);
+    };
+    stream
+        .set_read_timeout(Some(timeout))
+        .and_then(|_| stream.set_write_timeout(Some(timeout)))
+        .map_err(|error| {
+            ShellError::new(
+                ShellCommandFailed,
+                "Could not configure the TLS certificate check",
+            )
+            .detail(error)
+        })?;
+    let credentials = SchannelCred::builder()
+        .acquire(Direction::Outbound)
+        .map_err(|error| {
+            ShellError::new(
+                ShellCommandFailed,
+                "Could not initialize Windows TLS certificate validation",
+            )
+            .detail(error)
+        })?;
     let untrusted = Arc::new(AtomicBool::new(false));
     let validation_failed = Arc::clone(&untrusted);
     let host = url.host_str().expect("validated Service host").trim_start_matches('[').trim_end_matches(']');
@@ -293,23 +405,42 @@ fn probe_certificate(url: &Url) -> Result<bool, String> {
 }
 
 #[tauri::command]
-async fn certificate_untrusted(state: tauri::State<'_, ShellState>, origin: String) -> Result<bool, String> {
-    let url = service_origin(&origin)?;
-    if url.scheme() != "https" { return Ok(false); }
+async fn certificate_untrusted(
+    state: tauri::State<'_, ShellState>,
+    origin: String,
+) -> Result<bool, ShellError> {
+    let url = service_origin(&origin).map_err(|error| error.field("origin"))?;
+    if url.scheme() != "https" {
+        return Ok(false);
+    }
     let origin = url.origin().ascii_serialization();
     if state.origin.as_ref().is_some_and(|paired| paired != &origin)
         && state.pairing_origin.as_ref() != Some(&origin)
     {
-        return Err("The certificate probe is restricted to the paired Service.".into());
+        return Err(ShellError::new(
+            ShellPairingLinkRequired,
+            "Certificate probe is restricted to the paired Agent Daemon",
+        )
+        .field("origin"));
     }
     tauri::async_runtime::spawn_blocking(move || probe_certificate(&url))
-        .await.map_err(|_| "The TLS certificate check failed.")?
+        .await
+        .map_err(|error| {
+            ShellError::new(ShellCommandFailed, "The TLS certificate check failed").detail(error)
+        })?
 }
 
 #[tauri::command]
-fn save_attachment(app: tauri::AppHandle, filename: String, bytes: Vec<u8>) -> Result<String, String> {
-    let directory = app.path().download_dir().map_err(|error| format!("Could not locate Downloads: {error}"))?;
-    attachments::write_attachment(&directory, &filename, &bytes).map(|path| path.display().to_string())
+fn save_attachment(
+    app: tauri::AppHandle,
+    filename: String,
+    bytes: Vec<u8>,
+) -> Result<String, ShellError> {
+    let directory = app.path().download_dir().map_err(|error| {
+        ShellError::new(ShellDownloadSaveFailed, "Could not locate Downloads").detail(error)
+    })?;
+    attachments::write_attachment(&directory, &filename, &bytes)
+        .map(|path| path.display().to_string())
 }
 
 #[tauri::command]
@@ -317,16 +448,17 @@ async fn save_remote_image(
     app: tauri::AppHandle,
     url: String,
     name: String,
-) -> Result<String, String> {
+) -> Result<String, ShellError> {
     if name.contains(['<', '>', ':', '"', '/', '\\', '|', '?', '*'])
         || name.chars().any(char::is_control)
     {
-        return Err("The remote image has an invalid filename.".into());
+        return Err(
+            ShellError::new(ShellFilenameInvalid, "Invalid remote image filename").field("name"),
+        );
     }
-    let directory = app
-        .path()
-        .download_dir()
-        .map_err(|error| format!("Could not locate Downloads: {error}"))?;
+    let directory = app.path().download_dir().map_err(|error| {
+        ShellError::new(ShellDownloadSaveFailed, "Could not locate Downloads").detail(error)
+    })?;
     let (extension, bytes) = remote_images::download(&url).await?;
     let name = name.trim().trim_end_matches(['.', ' ']);
     let name = if name.is_empty() { "image" } else { name };
@@ -341,41 +473,65 @@ async fn save_remote_image(
     };
     tauri::async_runtime::spawn_blocking(move || {
         attachments::write_attachment(&directory, &filename, &bytes)
-            .map_err(|error| {
-                error.replacen("Could not save the attachment:", "Could not save the remote image:", 1)
-            })
             .map(|path| path.display().to_string())
     })
     .await
-    .map_err(|_| "Could not save the remote image.")?
+    .map_err(|error| {
+        ShellError::new(ShellDownloadSaveFailed, "Could not save the remote image").detail(error)
+    })?
 }
 
 #[tauri::command]
-fn restart_app(app: tauri::AppHandle) { app.exit(RESTART_EXIT_CODE); }
+fn restart_app(app: tauri::AppHandle) -> Result<(), ShellError> {
+    app.exit(RESTART_EXIT_CODE);
+    Ok(())
+}
 
 #[cfg(desktop)]
-async fn available_update(app: &tauri::AppHandle) -> Result<Option<tauri_plugin_updater::Update>, String> {
-    app.updater().map_err(|error| error.to_string())?
-        .check().await.map_err(|error| format!("Could not check for app updates: {error}"))
+async fn available_update(
+    app: &tauri::AppHandle,
+) -> Result<Option<tauri_plugin_updater::Update>, ShellError> {
+    let failed = |error| {
+        ShellError::new(ShellUpdateCheckFailed, "Could not check for app updates").detail(error)
+    };
+    app.updater().map_err(failed)?.check().await.map_err(failed)
 }
 
 #[cfg(desktop)]
 #[tauri::command]
-async fn check_update(app: tauri::AppHandle) -> Result<Option<String>, String> {
+async fn check_update(app: tauri::AppHandle) -> Result<Option<String>, ShellError> {
     Ok(available_update(&app).await?.map(|update| update.version))
 }
 
 #[cfg(desktop)]
 #[tauri::command]
-async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
-    let update = available_update(&app).await?.ok_or("No newer app release is available.")?;
-    update.download_and_install(|_, _| {}, || {}).await
-        .map_err(|error| format!("Could not verify and install the app update: {error}"))
+async fn install_update(app: tauri::AppHandle) -> Result<(), ShellError> {
+    let update = available_update(&app).await?.ok_or_else(|| {
+        ShellError::new(ShellUpdateUnavailable, "No newer app release is available")
+    })?;
+    update
+        .download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|error| {
+            ShellError::new(
+                ShellUpdateInstallFailed,
+                "Could not verify and install the app update",
+            )
+            .detail(error)
+        })
 }
 
 #[tauri::command]
-fn take_pairing_request(state: tauri::State<ShellState>) -> Option<PairingRequest> {
-    state.pending_pairing.lock().ok()?.take()
+fn take_pairing_request(
+    state: tauri::State<ShellState>,
+) -> Result<Option<PairingRequest>, ShellError> {
+    let mut pending = state.pending_pairing.lock().map_err(|_| {
+        ShellError::new(
+            ShellCommandFailed,
+            "The pending pairing request is unavailable",
+        )
+    })?;
+    Ok(pending.take())
 }
 
 

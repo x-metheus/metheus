@@ -30,6 +30,7 @@ rig-core.workspace = true
 rig-tools = "=0.47.1"
 ring = "0.17"
 metheus-logging.workspace = true
+metheus-protocol.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rustls-native-certs = "0.8"
 tempfile.workspace = true

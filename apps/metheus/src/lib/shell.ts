@@ -1,3 +1,4 @@
+import type { ShellProblemBody } from "./problems.ts";
 import type { ApplicationMenuLabels } from "./applicationMenu.ts";
 
 export interface PairingRequest { serviceUrl: string; code: string; localInstanceId?: string }
@@ -33,13 +34,13 @@ export interface Shell {
   readonly service: {
     baseUrl(): string;
     deviceToken(): string | undefined;
-    status(): { error?: string | undefined; revoked: boolean };
+    status(): { error?: ShellProblemBody | undefined; revoked: boolean };
     certificateUntrusted(origin: string): Promise<boolean>;
     pair?(baseUrl: string, code: string): Promise<void>;
     store(baseUrl: string, token: string): Promise<void>;
     clear(revoked?: boolean): Promise<void>;
   };
-  readonly pairing: { onRequest(listener: (request: PairingRequest) => void): () => void };
+  readonly pairing: { onRequest(listener: (request: PairingRequest) => void, onError?: (error: unknown) => void): () => void };
   readonly browser: { open(url: string): Promise<void> };
   readonly mcpOAuth?: {
     prepare(): Promise<{ id: string; redirectUri: string }>;

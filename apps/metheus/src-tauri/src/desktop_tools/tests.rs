@@ -382,11 +382,13 @@ async fn manual_pairing_requires_the_selected_local_origin() {
             .local
             .exchange_pairing_code(&origin, "fixture-code", None)
             .await;
-        let Err(crate::agent_daemon::PairingError::Message(error)) = pairing else {
+        let Err(error) = pairing else {
             panic!("unrelated origin accepted: {origin}")
         };
-        assert!(error.contains("~/.metheus/config.toml"));
-        assert!(error.contains("HTTPS"));
+        assert_eq!(
+            serde_json::to_value(error).unwrap()["code"],
+            "shell_daemon_address_invalid"
+        );
     }
     assert!(
         matches!(unrelated.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)

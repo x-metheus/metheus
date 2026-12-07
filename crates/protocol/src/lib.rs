@@ -55,13 +55,67 @@ pub enum Problem {
     WebSearchDefaultProviderUnconfigured,
 }
 
-/// The wire body for a coded problem returned by the Agent Daemon.
+/// Stable problem codes returned by the desktop shell.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "code", content = "params", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ShellProblem {
+    ShellCommandFailed,
+    ShellKeychainUnavailable,
+    ShellSavedConnectionInvalid,
+    ShellPairingSaveFailed,
+    ShellDaemonAddressInvalid,
+    ShellPairingLinkRequired,
+    ShellLocalPairingRequired,
+    ShellPairingCodeInvalid,
+    ShellPairingCodeRejected,
+    ShellPairingCodeUnavailable,
+    ShellLocalDaemonChanged,
+    ShellLocalDaemonUnverified,
+    ShellLocalDaemonConfigInvalid,
+    ShellLocalDaemonPortRequired,
+    ShellLocalDaemonMissing,
+    ShellLocalDaemonStartFailed,
+    ShellLocalAutostartFailed,
+    ShellDaemonUnreachable,
+    ShellDaemonResponseInvalid,
+    ShellDaemonCertificateUntrusted,
+    ShellBrowserUrlInvalid,
+    ShellBrowserLinkAuthenticated,
+    ShellBrowserOpenFailed,
+    ShellAttachmentSourceInvalid,
+    ShellAttachmentDownloadFailed,
+    ShellFilenameInvalid,
+    ShellDownloadSaveFailed,
+    ShellImageSourceInvalid,
+    ShellImageDownloadFailed,
+    ShellImageFormatUnsupported,
+    ShellImageTooLarge { max_mib: u32 },
+    ShellUpdateCheckFailed,
+    ShellUpdateUnavailable,
+    ShellUpdateInstallFailed,
+    ShellMcpCallbackFailed,
+    ShellMcpCallbackLimit,
+    ShellNotificationFailed,
+    ShellApplicationMenuFailed,
+}
+
+/// The source of a coded problem. Both variants flatten into the same wire fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(untagged)]
+#[non_exhaustive]
+pub enum ProblemKind {
+    Daemon(Problem),
+    Shell(ShellProblem),
+}
+
+/// The wire body for a coded problem returned by the Agent Daemon or the desktop shell.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[non_exhaustive]
 pub struct ProblemBody {
     /// Stable code and any typed display values for that code.
     #[serde(flatten)]
-    pub problem: Problem,
+    pub problem: ProblemKind,
     /// English diagnostic message for operators.
     pub message: Cow<'static, str>,
     /// Request field that failed validation, when applicable.
@@ -83,7 +137,18 @@ impl ProblemBody {
     #[must_use]
     pub const fn new(problem: Problem, message: Cow<'static, str>) -> Self {
         Self {
-            problem,
+            problem: ProblemKind::Daemon(problem),
+            message,
+            field: None,
+            output: None,
+        }
+    }
+
+    /// Creates a desktop-shell problem with an English diagnostic message.
+    #[must_use]
+    pub const fn shell(problem: ShellProblem, message: Cow<'static, str>) -> Self {
+        Self {
+            problem: ProblemKind::Shell(problem),
             message,
             field: None,
             output: None,

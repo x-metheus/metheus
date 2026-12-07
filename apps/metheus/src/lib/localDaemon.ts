@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { clearProtocolMismatch, nativeProtocolMismatch, protocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
 import { pairService } from "./pairing.ts";
+import { shellNotice, type ShellNotice } from "./problems.ts";
 import type { LocalAgentDaemon } from "./shell.ts";
 
 export interface LocalDaemonController {
@@ -9,7 +10,7 @@ export interface LocalDaemonController {
   attached: boolean;
   checking: boolean;
   pairing: boolean;
-  error: string;
+  error: ShellNotice | undefined;
   check: (initialize?: boolean, retry?: true) => Promise<void>;
   pairLocal: () => Promise<void>;
   setAutostart: (enabled: boolean) => Promise<void>;
@@ -22,7 +23,7 @@ export function useLocalDaemon(
   const [autostart, setAutostartState] = useState(daemon.autostart);
   const [ready, setReady] = useState(false);
   const [attached, setAttached] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<ShellNotice>();
   const [checking, setChecking] = useState(paired && daemon.paired);
   const [pairing, setPairing] = useState(false);
 
@@ -31,7 +32,7 @@ export function useLocalDaemon(
     setChecking(true);
     try {
       const readiness = await daemon.ensure(initialize, retry);
-      setError("");
+      setError(undefined);
       const version = readiness?.protocolVersion;
       if (version !== undefined) reportProtocolMismatch(daemon.baseUrl, version);
       setReady(readiness !== null && version === undefined);
@@ -42,7 +43,7 @@ export function useLocalDaemon(
     } catch (cause) {
       setReady(false);
       setAttached(false);
-      setError(typeof cause === "string" ? cause : "Could not reach the local Agent Daemon.");
+      if (!nativeProtocolMismatch(cause, daemon.baseUrl)) setError(shellNotice(cause, { code: "shell_local_daemon_start_failed" }));
     } finally {
       setChecking(false);
     }
@@ -59,12 +60,12 @@ export function useLocalDaemon(
 
   const pairLocal = useCallback(async () => {
     setPairing(true);
-    setError("");
+    setError(undefined);
     try {
       await pairService(await daemon.pairingCode());
     } catch (cause) {
       if (!nativeProtocolMismatch(cause, daemon.baseUrl)) {
-        setError(typeof cause === "string" ? cause : "Could not pair the local Agent Daemon.");
+        setError(shellNotice(cause, { code: "shell_pairing_code_unavailable" }));
       }
     } finally {
       setPairing(false);

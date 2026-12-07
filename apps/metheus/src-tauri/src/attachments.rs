@@ -1,23 +1,51 @@
 use std::io::Write;
+
+use metheus_protocol::ShellProblem::{ShellDownloadSaveFailed, ShellFilenameInvalid};
+
+use crate::shell_error::ShellError;
 use std::path::{Path, PathBuf};
 
-pub fn write_attachment(directory: &Path, filename: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-    if filename.is_empty() || filename == "." || filename == ".." || filename.contains(['/', '\\']) || filename.chars().any(char::is_control) {
-        return Err("The attachment has an invalid filename.".into());
+pub fn write_attachment(
+    directory: &Path,
+    filename: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, ShellError> {
+    if filename.is_empty()
+        || filename == "."
+        || filename == ".."
+        || filename.contains(['/', '\\'])
+        || filename.chars().any(char::is_control)
+    {
+        return Err(
+            ShellError::new(ShellFilenameInvalid, "Invalid download filename").field("filename"),
+        );
     }
-    std::fs::create_dir_all(directory).map_err(|error| format!("Could not create Downloads: {error}"))?;
+    std::fs::create_dir_all(directory).map_err(|error| {
+        ShellError::new(ShellDownloadSaveFailed, "Could not create Downloads").detail(error)
+    })?;
     let mut target = directory.join(filename);
     for suffix in 1.. {
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&target) {
             Ok(mut file) => {
                 if let Err(error) = file.write_all(bytes) {
                     let _ = std::fs::remove_file(&target);
-                    return Err(format!("Could not save the attachment: {error}"));
+                    return Err(ShellError::new(
+                        ShellDownloadSaveFailed,
+                        "Could not save the download",
+                    )
+                    .detail(error));
                 }
                 return Ok(target);
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => target = directory.join(format!("{suffix}-{filename}")),
-            Err(error) => return Err(format!("Could not save the attachment: {error}")),
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                target = directory.join(format!("{suffix}-{filename}"))
+            }
+            Err(error) => {
+                return Err(
+                    ShellError::new(ShellDownloadSaveFailed, "Could not save the download")
+                        .detail(error),
+                )
+            }
         }
     }
     unreachable!()
@@ -26,6 +54,23 @@ pub fn write_attachment(directory: &Path, filename: &str, bytes: &[u8]) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_download_write_failure_keeps_the_os_error_in_output() {
+        let fixture = tempfile::NamedTempFile::new().unwrap();
+        let directory = fixture.path().join("Downloads");
+        let error = std::fs::create_dir_all(&directory).unwrap_err();
+        let failed = write_attachment(&directory, "report.txt", b"data").unwrap_err();
+
+        assert_eq!(
+            serde_json::to_value(failed).unwrap(),
+            serde_json::json!({
+                "code": "shell_download_save_failed",
+                "message": "Could not create Downloads",
+                "output": error.to_string(),
+            })
+        );
+    }
 
     #[test]
     fn downloads_preserve_bytes_and_filenames_without_overwriting_collisions() {

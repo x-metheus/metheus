@@ -46,7 +46,7 @@ export type Problem =
 /**  The selected default Web Search provider has no saved API key. */
 { code: "web_search_default_provider_unconfigured" };
 
-/**  The wire body for a coded problem returned by the Agent Daemon. */
+/**  The wire body for a coded problem returned by the Agent Daemon or the desktop shell. */
 export type ProblemBody = {
 	/**  English diagnostic message for operators. */
 	message: string,
@@ -54,4 +54,12 @@ export type ProblemBody = {
 	field?: string,
 	/**  Bounded, credential-scrubbed external detail supplied by the caller. */
 	output?: string,
-} & Problem;
+} & ProblemKind;
+
+/**  The source of a coded problem. Both variants flatten into the same wire fields. */
+export type ProblemKind = Problem | ShellProblem;
+
+/**  Stable problem codes returned by the desktop shell. */
+export type ShellProblem = { code: "shell_command_failed" } | { code: "shell_keychain_unavailable" } | { code: "shell_saved_connection_invalid" } | { code: "shell_pairing_save_failed" } | { code: "shell_daemon_address_invalid" } | { code: "shell_pairing_link_required" } | { code: "shell_local_pairing_required" } | { code: "shell_pairing_code_invalid" } | { code: "shell_pairing_code_rejected" } | { code: "shell_pairing_code_unavailable" } | { code: "shell_local_daemon_changed" } | { code: "shell_local_daemon_unverified" } | { code: "shell_local_daemon_config_invalid" } | { code: "shell_local_daemon_port_required" } | { code: "shell_local_daemon_missing" } | { code: "shell_local_daemon_start_failed" } | { code: "shell_local_autostart_failed" } | { code: "shell_daemon_unreachable" } | { code: "shell_daemon_response_invalid" } | { code: "shell_daemon_certificate_untrusted" } | { code: "shell_browser_url_invalid" } | { code: "shell_browser_link_authenticated" } | { code: "shell_browser_open_failed" } | { code: "shell_attachment_source_invalid" } | { code: "shell_attachment_download_failed" } | { code: "shell_filename_invalid" } | { code: "shell_download_save_failed" } | { code: "shell_image_source_invalid" } | { code: "shell_image_download_failed" } | { code: "shell_image_format_unsupported" } | { code: "shell_image_too_large"; params: {
+	max_mib: number,
+} } | { code: "shell_update_check_failed" } | { code: "shell_update_unavailable" } | { code: "shell_update_install_failed" } | { code: "shell_mcp_callback_failed" } | { code: "shell_mcp_callback_limit" } | { code: "shell_notification_failed" } | { code: "shell_application_menu_failed" };

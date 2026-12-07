@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { cn } from "cn";
 import { CircleAlertIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -25,20 +27,28 @@ export function ProblemDisplay({ problem, ...props }: Props) {
 
 function LocalizedProblemDisplay({ problem, actions, variant = "banner", id, busy, className }: Omit<Props, "problem"> & { problem: ProblemNotice }) {
   const { locale } = useDisplayLanguage();
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const { text, action, output } = renderProblem(locale, problem);
   const labels = problemControls[locale];
   const run = action && actions?.[action];
   const href = action === "openProviders" || action === "openCredentialVault" ? settingsLinks[action] : undefined;
+  const actionButton = action && (run ? <Button type="button" variant="outline" size="sm" onClick={run} disabled={busy}>{labels[action]}</Button>
+    : href && <Button nativeButton={false} render={<a href={href} />} variant="outline" size="sm">{labels[action]}</Button>);
+  if (variant === "inline") return <span role="alert" className={cn("inline-flex min-w-0 flex-wrap items-center gap-2", className)}>
+    <span id={id}>{text}</span>
+    {output && <Button type="button" variant="link" size="sm" aria-expanded={detailsOpen}
+      onClick={() => setDetailsOpen(open => !open)}>{labels.details}</Button>}
+    {output && detailsOpen && <q className="whitespace-pre-wrap wrap-anywhere">{output}</q>}
+    {actionButton}
+  </span>;
   const content = <div className="flex min-w-0 flex-col items-start gap-2">
     <span id={id}>{text}</span>
     {output && <details className="min-w-0 max-w-full">
       <summary className="cursor-pointer">{labels.details}</summary>
       <blockquote className="border-s ps-3 whitespace-pre-wrap wrap-anywhere">{output}</blockquote>
     </details>}
-    {action && (run ? <Button type="button" variant="outline" size="sm" onClick={run} disabled={busy}>{labels[action]}</Button>
-      : href && <Button nativeButton={false} render={<a href={href} />} variant="outline" size="sm">{labels[action]}</Button>)}
+    {actionButton}
   </div>;
   if (variant === "field") return <FieldError>{content}</FieldError>;
-  if (variant === "inline") return content;
   return <Alert variant="destructive" className={className}><CircleAlertIcon /><AlertDescription>{content}</AlertDescription></Alert>;
 }

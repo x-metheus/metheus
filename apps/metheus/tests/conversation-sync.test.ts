@@ -1106,7 +1106,7 @@ test("startup and reconnect request a live stream without a cursor", async () =>
     globalThis.__METHEUS_SHELL__ = { ...shell, service: { ...shell.service, pair } };
     await pairService({ serviceUrl: otherUrl, code: " pairing-code " });
     expect(connectionState()).toMatchObject({ paired: true, pending: false, serviceUrl: baseUrl });
-    expect(connectionState().message).toContain("different protocol versions");
+    expect(connectionState().problem).toEqual({ fallback: "pairingProtocolMismatch" });
     expect(fetcher).not.toHaveBeenCalled();
     globalThis.__METHEUS_SHELL__ = shell;
 

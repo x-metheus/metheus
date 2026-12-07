@@ -1,15 +1,29 @@
 function installNativeShell(initial) {
   if (typeof window.__TAURI_INTERNALS__?.invoke !== "function") return;
-  const invoke = (command, args) => window.__TAURI_INTERNALS__.invoke(command, args);
+  const problem = (code, message, field) => ({ code, message, ...(field ? { field } : {}) });
+  async function invoke(command, args) {
+    try {
+      return await window.__TAURI_INTERNALS__.invoke(command, args);
+    } catch (error) {
+      if (error?.code === "protocol_version_mismatch"
+        || (typeof error?.code === "string" && error.code.startsWith("shell_") && typeof error.message === "string")) throw error;
+      // Tauri can reject before reaching the command, for example when decoding IPC arguments.
+      throw problem("shell_command_failed", `Native command failed: ${command}`);
+    }
+  }
   let connection = initial.connection;
   let pending = initial.pairing;
-  const listeners = new Set();
+  const listeners = new Map();
   const protocol = { version: initial.protocolVersion, header: initial.protocolVersionHeader };
   async function receivePairing() {
-    const request = await invoke("take_pairing_request");
+    let request;
+    try { request = await invoke("take_pairing_request"); } catch (error) {
+      for (const onError of listeners.values()) onError?.(error);
+      return;
+    }
     if (!request) return;
     if (listeners.size === 0) pending = request;
-    else for (const listener of listeners) listener(request);
+    else for (const listener of listeners.keys()) listener(request);
   }
   window.addEventListener("metheus-pair", () => { void receivePairing(); });
 
@@ -24,7 +38,7 @@ function installNativeShell(initial) {
       certificateUntrusted: origin => invoke("certificate_untrusted", { origin }),
       pair: (baseUrl, code) => invoke("pair_remote_connection", { baseUrl, code }),
       async store(baseUrl, token) {
-        if (initial.error) throw new Error(initial.error);
+        if (initial.error) throw initial.error;
         await invoke("store_connection", { baseUrl, token });
         connection = { baseUrl, token };
       },
@@ -43,8 +57,8 @@ function installNativeShell(initial) {
       pair: (baseUrl, code, localInstanceId) => invoke("pair_local_connection", { baseUrl, code, localInstanceId }),
     },
     pairing: {
-      onRequest(listener) {
-        listeners.add(listener);
+      onRequest(listener, onError) {
+        listeners.set(listener, onError);
         void receivePairing();
         queueMicrotask(() => {
           if (!pending || !listeners.has(listener)) return;
@@ -56,7 +70,13 @@ function installNativeShell(initial) {
       },
     },
     browser: { async open(value) {
-      if (new URL(value).searchParams.has("access_token")) throw new Error("An authenticated Service link cannot be opened in the system browser.");
+      let url;
+      try { url = new URL(value); } catch {
+        throw problem("shell_browser_url_invalid", "Invalid browser URL", "value");
+      }
+      if (url.searchParams.has("access_token")) {
+        throw problem("shell_browser_link_authenticated", "Browser URL contains an access token", "value");
+      }
       await invoke("open_browser", { value });
     } },
     mcpOAuth: {
@@ -76,24 +96,32 @@ function installNativeShell(initial) {
       setLabels: labels => invoke("set_application_menu_labels", { labels }),
     } : undefined,
     attachments: { async save(value, filename) {
-      const url = new URL(value, connection?.baseUrl ?? initial.localDaemon.baseUrl);
+      const invalid = () => problem("shell_attachment_source_invalid", "Attachments must come from the paired Agent Daemon", "url");
+      const downloadFailed = () => problem("shell_attachment_download_failed", "Could not download the attachment");
+      let url;
+      try { url = new URL(value, connection?.baseUrl ?? initial.localDaemon.baseUrl); } catch { throw invalid(); }
       const allowedPath = /^\/bots\/[0-9a-f-]{36}\/attachments\/[0-9a-f-]{36}$/;
       if (!connection?.token || url.origin !== connection.baseUrl || !allowedPath.test(url.pathname) || url.search || url.hash || url.username || url.password) {
-        throw new Error("Attachments must come from the paired Service.");
+        throw invalid();
       }
-      const response = await window.fetch(url.href, {
-        headers: { authorization: `Bearer ${connection.token}`, [protocol.header]: String(protocol.version) },
-        redirect: "error",
-        cache: "no-store",
-      });
+      let response;
+      try {
+        response = await window.fetch(url.href, {
+          headers: { authorization: `Bearer ${connection.token}`, [protocol.header]: String(protocol.version) },
+          redirect: "error",
+          cache: "no-store",
+        });
+      } catch { throw downloadFailed(); }
       if (response.status === 409) {
         const problem = await response.json().catch(() => null);
         if (problem?.code === "protocol_version_mismatch" && Number.isInteger(problem.protocolVersion)) {
           throw { code: problem.code, protocolVersion: problem.protocolVersion, baseUrl: url.origin };
         }
       }
-      if (!response.ok) throw new Error("The attachment could not be downloaded. Check the Service connection and try again.");
-      return invoke("save_attachment", { filename, bytes: Array.from(new Uint8Array(await response.arrayBuffer())) });
+      if (!response.ok) throw downloadFailed();
+      let bytes;
+      try { bytes = Array.from(new Uint8Array(await response.arrayBuffer())); } catch { throw downloadFailed(); }
+      return invoke("save_attachment", { filename, bytes });
     }, saveRemoteImage: (url, name) => invoke("save_remote_image", { url, name }) },
     updates: {
       async check() {

@@ -1,6 +1,7 @@
 import { clearProtocolMismatch, nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, ProtocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
 import { desktopTimelineCache } from "./indexedTimelineCache.ts";
 import { getShell, type PairingRequest } from "./shell.ts";
+import { decodeShellProblem, type ProblemNotice } from "./problems.ts";
 import { serviceFetch } from "./serviceFetch.ts";
 
 interface ConnectionState {
@@ -8,6 +9,7 @@ interface ConnectionState {
   pending: boolean;
   serviceUrl: string;
   message?: string;
+  problem?: ProblemNotice;
 }
 
 let state: ConnectionState | undefined;
@@ -16,12 +18,13 @@ export function connectionState(): ConnectionState {
   if (state) return state;
   const service = getShell().service;
   const startupStatus = service.status();
-  const message = startupStatus.error ?? (startupStatus.revoked ? "This app's pairing was revoked. Pair again with a new code from the Service Host." : undefined);
+  const message = !startupStatus.error && startupStatus.revoked ? "This app's pairing was revoked. Pair again with a new code from the Service Host." : undefined;
   return state = {
     paired: Boolean(service.deviceToken()),
     pending: false,
     serviceUrl: service.baseUrl(),
     ...(message === undefined ? {} : { message }),
+    ...(startupStatus.error ? { problem: startupStatus.error } : {}),
   };
 }
 export function subscribeConnection(listener: () => void): () => void {
@@ -45,7 +48,7 @@ export async function pairService({ serviceUrl, code, localInstanceId }: Pairing
   publish(current.paired ? { paired: true, pending: true, serviceUrl: current.serviceUrl } : { paired: false, pending: true, serviceUrl });
   try {
     const startupError = getShell().service.status().error;
-    if (startupError) throw new Error(startupError);
+    if (startupError) throw startupError;
     let address: URL;
     try { address = new URL(serviceUrl.trim()); } catch { throw new Error("Enter a valid HTTP or HTTPS Service address."); }
     if (!/^https?:$/.test(address.protocol) || address.username || address.password || address.pathname !== "/" || address.search || address.hash) {
@@ -79,17 +82,24 @@ export async function pairService({ serviceUrl, code, localInstanceId }: Pairing
     const body: { token?: unknown } = await response.json();
     if (!response.ok || typeof body.token !== "string" || body.token.length === 0) throw new Error("The Service could not pair this device. Ask the Service Host for a new code.");
     await service.store(address.origin, body.token).catch((error: unknown) => {
+      if (decodeShellProblem(error)) throw error;
       const reason = error instanceof Error ? ` ${error.message}` : typeof error === "string" ? ` ${error}` : "";
       throw new Error(`The code was used, but this device could not store its token.${reason} Ask the Service Host for a new code.`);
     });
     publish({ paired: true, pending: false, serviceUrl: address.origin });
   } catch (error) {
-    const mismatch = error instanceof ProtocolMismatch ? error : nativeProtocolMismatch(error, undefined, false);
+    const nativeMismatch = nativeProtocolMismatch(error, undefined, false);
+    const mismatch = nativeMismatch ?? (error instanceof ProtocolMismatch ? error : undefined);
     const active = connectionState();
     const result = { paired: active.paired, pending: false, serviceUrl: active.paired ? active.serviceUrl : serviceUrl };
-    if (mismatch && active.paired && mismatch.baseUrl === active.serviceUrl) {
+    if (mismatch && (active.paired ? mismatch.baseUrl === active.serviceUrl : nativeMismatch !== undefined)) {
       reportProtocolMismatch(mismatch.baseUrl, mismatch.daemonVersion);
-      publish(result);
+      publish({ ...result, serviceUrl: mismatch.baseUrl });
+      return;
+    }
+    const problem = decodeShellProblem(error) ?? (nativeMismatch ? { fallback: "pairingProtocolMismatch" as const } : undefined);
+    if (problem) {
+      publish({ ...result, problem });
       return;
     }
     const message = mismatch?.message ?? (error instanceof Error ? error.message : typeof error === "string" ? error : "Pairing failed.");
@@ -119,6 +129,12 @@ export function deviceRevoked(): void {
   publish({ paired: false, pending: true, serviceUrl, message: "This app's pairing was revoked. Pair again with a new code from the Service Host." });
   void removeDaemonCache(serviceUrl).then(() => getShell().service.clear()).then(
     () => publish({ ...connectionState(), pending: false }),
-    () => publish({ ...connectionState(), pending: false, message: "This app's pairing was revoked, but its stored token could not be cleared. Close the app and clear its connection before pairing again." }),
+    error => {
+      const problem = decodeShellProblem(error);
+      const { serviceUrl } = connectionState();
+      publish({ paired: false, pending: false, serviceUrl, ...(problem ? { problem } : {
+        message: "This app's pairing was revoked, but its stored token could not be cleared. Close the app and clear its connection before pairing again.",
+      }) });
+    },
   );
 }

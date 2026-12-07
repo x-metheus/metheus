@@ -1,8 +1,8 @@
-import type { Problem as DaemonProblem } from "../../generated/problems.ts";
+import type { ProblemKind } from "../../generated/problems.ts";
 import type { PlaceholderNames } from "../catalogs.ts";
 
 // Desktop-local variants can join this union without changing the renderer.
-export type DesktopProblem = DaemonProblem;
+export type DesktopProblem = ProblemKind;
 export type DisplayProblem = DesktopProblem & { field?: string; output?: string };
 
 type ParamNames<Problem> = Problem extends { params: infer Params } ? keyof Params : never;
