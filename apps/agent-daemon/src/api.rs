@@ -294,12 +294,10 @@ async fn read_attachment(
         .await
         .map_err(store_error)?
         .ok_or(ATTACHMENT_NOT_FOUND)?;
-    let content = attachment.content.ok_or(ApiError(
+    let content = attachment.content.ok_or(ApiError::coded(
         StatusCode::GONE,
-        Problem::new(
-            "attachment_unavailable",
-            "attachment content is unavailable",
-        ),
+        DaemonProblem::AttachmentUnavailable,
+        "attachment content is unavailable",
     ))?;
     let media_type = match attachment.metadata.media_type.as_str() {
         "text/plain" => "text/plain; charset=utf-8",
@@ -328,20 +326,29 @@ struct SendMessage {
 impl SendMessage {
     fn validate(&self) -> Result<(), ApiError> {
         if self.text.trim().is_empty() {
-            return Err(ApiError(
+            return Err(ApiError::field(
                 StatusCode::BAD_REQUEST,
-                Problem::new("empty_message", "message text must be nonempty"),
+                DaemonProblem::MessageTextRequired,
+                "message text must be nonempty",
+                "text",
             ));
         }
-        if self.attachments.len() > MAX_ATTACHMENTS
-            || !self.attachments.iter().all(AttachmentInput::valid_metadata)
-        {
-            return Err(ApiError(
+        if self.attachments.len() > MAX_ATTACHMENTS as usize {
+            return Err(ApiError::field(
                 StatusCode::BAD_REQUEST,
-                Problem::new(
-                    "invalid_attachments",
-                    "expected at most eight attachments with valid metadata",
-                ),
+                DaemonProblem::AttachmentCountExceeded {
+                    max_count: MAX_ATTACHMENTS,
+                },
+                "too many attachments in this message",
+                "attachments",
+            ));
+        }
+        if !self.attachments.iter().all(AttachmentInput::valid_metadata) {
+            return Err(ApiError::field(
+                StatusCode::BAD_REQUEST,
+                DaemonProblem::AttachmentMetadataInvalid,
+                "an attachment has an invalid name or media type",
+                "attachments",
             ));
         }
         Ok(())
@@ -1048,7 +1055,12 @@ pub(crate) async fn run_conversations(
                             })
                     }
                     Ok(Admission::BotNotFound) => Err(BOT_NOT_FOUND),
-                    Ok(Admission::AttachmentNotFound) => Err(ATTACHMENT_NOT_FOUND),
+                    Ok(Admission::AttachmentNotFound) => Err(ApiError::field(
+                        StatusCode::NOT_FOUND,
+                        DaemonProblem::AttachmentNotFound,
+                        "a referenced attachment is unavailable to this Conversation",
+                        "attachments",
+                    )),
                     Ok(Admission::Unconfigured) => Err(UNCONFIGURED),
                     Ok(Admission::Replay(receipt)) => Ok(Some(receipt)),
                     Ok(Admission::CardRejected(reason)) => Err(reason.into()),
@@ -1244,33 +1256,11 @@ fn event(name: &'static str, value: impl Serialize) -> Event {
         .expect("serialize reply event")
 }
 
-#[derive(Clone, Serialize)]
-#[serde(untagged)]
-enum Problem {
-    Legacy {
-        code: &'static str,
-        message: Cow<'static, str>,
-    },
-    Coded(ProblemBody),
-}
-
-impl Problem {
-    const fn new(code: &'static str, message: &'static str) -> Self {
-        Self::Legacy {
-            code,
-            message: Cow::Borrowed(message),
-        }
-    }
-}
-
-pub(crate) struct ApiError(StatusCode, Problem);
+pub(crate) struct ApiError(StatusCode, ProblemBody);
 
 impl ApiError {
     const fn coded(status: StatusCode, problem: DaemonProblem, message: &'static str) -> Self {
-        Self(
-            status,
-            Problem::Coded(ProblemBody::new(problem, Cow::Borrowed(message))),
-        )
+        Self(status, ProblemBody::new(problem, Cow::Borrowed(message)))
     }
 
     fn field(
@@ -1281,7 +1271,7 @@ impl ApiError {
     ) -> Self {
         let mut body = ProblemBody::new(problem, Cow::Borrowed(message));
         body.field = Some(field.to_owned());
-        Self(status, Problem::Coded(body))
+        Self(status, body)
     }
 }
 
@@ -1304,7 +1294,7 @@ impl From<CardRejection> for ApiError {
                 } else {
                     StatusCode::BAD_REQUEST
                 };
-                Self(status, Problem::Coded(error.into()))
+                Self(status, error.into())
             }
         }
     }
@@ -1321,16 +1311,15 @@ const BOT_NOT_FOUND: ApiError = ApiError::coded(
     DaemonProblem::BotNotFound,
     "Bot not found",
 );
-const ATTACHMENT_NOT_FOUND: ApiError = ApiError(
+const ATTACHMENT_NOT_FOUND: ApiError = ApiError::coded(
     StatusCode::NOT_FOUND,
-    Problem::new(
-        "attachment_not_found",
-        "attachment is unavailable to this Conversation",
-    ),
+    DaemonProblem::AttachmentNotFound,
+    "attachment is unavailable to this Conversation",
 );
-pub(crate) const UNAVAILABLE: ApiError = ApiError(
+const UNAVAILABLE: ApiError = ApiError::coded(
     StatusCode::SERVICE_UNAVAILABLE,
-    Problem::new("agent_unavailable", "the Rig runtime is unavailable"),
+    DaemonProblem::TurnRuntimeUnavailable,
+    "the Agent Daemon could not hand off work for execution",
 );
 const UNCONFIGURED: ApiError = ApiError::coded(
     StatusCode::SERVICE_UNAVAILABLE,

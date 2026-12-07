@@ -122,8 +122,18 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
 
   // desktop-local (#182)
   desktop_not_agent_daemon: "retry",
-  desktop_pairing_revoked: "pairAgain",
   desktop_card_response_unconfirmed: "retry",
+
+  // remaining legacy codes (#205)
+  event_cursor_invalid: "reload",
+  pairing_code_rejected: "pairAgain",
+  device_pairing_required: "pairAgain",
+  device_not_found: "reload",
+  scheduled_task_not_found: "reload",
+  webhook_not_found: "reload",
+  webhook_pending_full: "retry",
+  webhook_ingress_busy: "retry",
+  webhook_body_timeout: "retry",
 };
 
 export function problemField(problem: DisplayProblem | undefined, field: string, inputId: string, helpId?: string) {

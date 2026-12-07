@@ -15,7 +15,7 @@ use tokio::sync::{Semaphore, oneshot};
 use uuid::Uuid;
 
 use super::{
-    ApiError, ConversationCommand, Daemon, Problem, request::RequestPath, store_error,
+    ApiError, ConversationCommand, Daemon, DaemonProblem, request::RequestPath, store_error,
     writer_unavailable,
 };
 use crate::store::scheduled_tasks::events::{Event, EventData};
@@ -28,18 +28,19 @@ static IN_FLIGHT: Semaphore = Semaphore::const_new(16);
 /// Seconds a sender is asked to wait after hitting the persistent pending limit.
 const PENDING_RETRY_AFTER: &str = "60";
 
-const WEBHOOK_NOT_FOUND: ApiError = ApiError(
+const WEBHOOK_NOT_FOUND: ApiError = ApiError::coded(
     StatusCode::NOT_FOUND,
-    Problem::new("webhook_not_found", "Scheduled Task webhook not found"),
+    DaemonProblem::WebhookNotFound,
+    "Scheduled Task webhook not found",
 );
 fn unauthorized() -> Response {
     (
-        StatusCode::UNAUTHORIZED,
         [(header::WWW_AUTHENTICATE, "Bearer")],
-        Json(Problem::new(
-            "webhook_unauthorized",
+        ApiError::coded(
+            StatusCode::UNAUTHORIZED,
+            DaemonProblem::WebhookUnauthorized,
             "a valid webhook bearer token is required",
-        )),
+        ),
     )
         .into_response()
 }
@@ -124,9 +125,10 @@ async fn receive(
         return Ok(unauthorized());
     };
     let permit = IN_FLIGHT.try_acquire().map_err(|_| {
-        ApiError(
+        ApiError::coded(
             StatusCode::SERVICE_UNAVAILABLE,
-            Problem::new("webhook_ingress_busy", "webhook ingress is busy"),
+            DaemonProblem::WebhookIngressBusy,
+            "webhook ingress is busy, try again shortly",
         )
     })?;
     let target = daemon
@@ -146,15 +148,24 @@ async fn receive(
         tokio::time::timeout(BODY_TIMEOUT, Json::<Value>::from_request(request, &daemon))
             .await
             .map_err(|_| {
-                ApiError(
+                ApiError::coded(
                     StatusCode::REQUEST_TIMEOUT,
-                    Problem::new("webhook_body_timeout", "timed out reading the webhook body"),
+                    DaemonProblem::WebhookBodyTimeout,
+                    "timed out reading the webhook body",
                 )
             })?
             .map_err(|error| {
-                ApiError(
-                    error.status(),
-                    Problem::new("invalid_webhook_body", "send a JSON body of up to 16 KiB"),
+                let status = error.status();
+                let field = if status == StatusCode::UNSUPPORTED_MEDIA_TYPE {
+                    "Content-Type"
+                } else {
+                    "body"
+                };
+                ApiError::field(
+                    status,
+                    DaemonProblem::WebhookBodyInvalid,
+                    "send a valid JSON body of up to 16 KiB with Content-Type: application/json",
+                    field,
                 )
             })?;
     let (reply, admission) = oneshot::channel();
@@ -178,12 +189,12 @@ async fn receive(
     .map_err(writer_unavailable)??;
     if status == StatusCode::TOO_MANY_REQUESTS {
         return Ok((
-            status,
             [(header::RETRY_AFTER, PENDING_RETRY_AFTER)],
-            Json(Problem::new(
-                "webhook_pending_full",
+            ApiError::coded(
+                status,
+                DaemonProblem::WebhookPendingFull,
                 "this Scheduled Task has reached its pending webhook payload limit",
-            )),
+            ),
         )
             .into_response());
     }

@@ -125,6 +125,20 @@ async fn a_webhook_above_the_pending_byte_limit_gets_a_retryable_error() {
     let webhook = Webhook::create(&daemon, &client, id, &mut provider).await;
     let mut events = daemon.events(&client, id, 0).await;
 
+    let malformed = client
+        .post(format!("{}{}", daemon.url, webhook.path))
+        .bearer_auth(&webhook.token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body("{")
+        .send()
+        .await
+        .expect("deliver malformed webhook JSON");
+    assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+    let problem: Value = malformed.json().await.expect("coded JSON problem");
+    assert_eq!(problem["code"], "webhook_body_invalid");
+    assert_eq!(problem["field"], "body");
+    assert!(problem["message"].as_str().unwrap().contains("16 KiB"));
+
     webhook.accept(&daemon, &client, &json!({"build":1})).await;
     let active = provider.next().await;
     // The JSON quotes make each delivery exactly 16 KiB, filling 64 KiB in four requests.

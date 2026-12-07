@@ -376,6 +376,8 @@ Send `POST /webhooks/{bot}/{task}` with `Authorization: Bearer <webhook-token>` 
 
 A delivery returns `202` when the daemon starts a Run or saves the payload as pending during an active Run. The next Run receives all pending payloads in arrival order and runs its Precheck once if configured. The task's current saved instructions, permissions, and reporting policy apply. The Action can use the JSON as evidence. Send only data the Bot needs for the task.
 
+A malformed or oversized delivery, or one without the JSON content type, returns `webhook_body_invalid` with an English diagnostic message.
+
 Each task can hold up to 64 KiB of pending payloads, measured in stored JSON bytes. A delivery that would exceed the limit returns `429 webhook_pending_full` with a `Retry-After` header of 60 seconds. The rejected delivery is discarded. At startup, an interrupted Run reruns with its original payloads before the task handles pending payloads. An enabled task with pending payloads and no rerun starts one Run for those payloads.
 
 An authenticated delivery returns `204` if the task is disabled or its Trigger registration changes before admission. The daemon records no delivery in either case. The webhook token stays valid across enablement changes and normal restarts. Deleting the Trigger invalidates its token, and rotating the operator token invalidates all webhook tokens.
@@ -450,7 +452,7 @@ The daemon sends the selected search provider the query after **Automatic review
 
 ## Daemon-host tools
 
-Set `host_tools_enabled = true` in `config.toml` and restart to enable `read`, `edit`, `write`, and `shell` on the daemon host. All Bots share the Agent Workspace. Use `workspace = "workspace"` for the default directory, or specify an existing absolute directory disjoint from the Daemon Home. Every Bot, Conversation, attachment, and message request requires an operator or paired-device `Authorization: Bearer <token>` header. The daemon returns `401 conversation_unauthorized` before admitting unauthorized work.
+Set `host_tools_enabled = true` in `config.toml` and restart to enable `read`, `edit`, `write`, and `shell` on the daemon host. All Bots share the Agent Workspace. Use `workspace = "workspace"` for the default directory, or specify an existing absolute directory disjoint from the Daemon Home. Every Bot, Conversation, attachment, and message request requires an operator or paired-device `Authorization: Bearer <token>` header. The daemon returns `401 device_pairing_required` before admitting unauthorized work.
 
 Describe the file or directory in Chat. **Settings → Bot → Permissions** saves the approval mode and the **Always ask** and **Allow without asking** rules for this Daemon. New Daemon Homes use **Automatic review**. A separate request to the configured model checks each proposed call against the user's request and the saved rules. An unmatched `read` can proceed. Other unmatched calls, conflicting rules, and inconclusive reviews ask for approval in the originating Conversation. Any paired client can answer once, and the decision and reason appear in Conversation activity. **Run all** lets authenticated Daemon-host calls proceed under the same Workspace and OS checks.
 

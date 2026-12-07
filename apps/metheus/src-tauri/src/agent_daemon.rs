@@ -592,13 +592,6 @@ async fn exchange_remote_code(
         .send()
         .await
         .map_err(remote_pairing_request_error)?;
-    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(ShellError::new(
-            ShellPairingCodeRejected,
-            "The remote Agent Daemon rejected the pairing code",
-        )
-        .field("code"));
-    }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Paired {
@@ -606,21 +599,24 @@ async fn exchange_remote_code(
         #[serde(default)]
         native_credential_enrolled: bool,
     }
-    let paired: Paired = read_pairing_json(response).await.map_err(|error| match error {
-        JsonResponseError::Daemon(problem) => ShellError::Problem(problem),
-        JsonResponseError::Refused => ShellError::new(
-            ShellPairingCodeRejected,
-            "The remote Agent Daemon refused to pair this device",
-        ),
-        JsonResponseError::TimedOut => ShellError::new(
-            ShellDaemonUnreachable,
-            "The remote Agent Daemon pairing response timed out",
-        ),
-        JsonResponseError::Invalid => ShellError::new(
-            ShellDaemonResponseInvalid,
-            "Invalid remote Agent Daemon pairing response",
-        ),
-    })?;
+    let paired: Paired = read_pairing_json(response)
+        .await
+        .map_err(|error| match error {
+            JsonResponseError::Daemon(problem) => ShellError::Problem(problem),
+            JsonResponseError::Refused => ShellError::new(
+                ShellPairingCodeRejected,
+                "The remote Agent Daemon refused to pair this device",
+            )
+            .field("code"),
+            JsonResponseError::TimedOut => ShellError::new(
+                ShellDaemonUnreachable,
+                "The remote Agent Daemon pairing response timed out",
+            ),
+            JsonResponseError::Invalid => ShellError::new(
+                ShellDaemonResponseInvalid,
+                "Invalid remote Agent Daemon pairing response",
+            ),
+        })?;
     Ok(super::Connection {
         base_url,
         token: paired.token,

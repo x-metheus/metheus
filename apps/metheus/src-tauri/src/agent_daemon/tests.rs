@@ -164,8 +164,9 @@ async fn pairing_passes_a_coded_daemon_failure_to_the_desktop() {
         let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let origin = local_origin(listener.local_addr().unwrap());
         let problem = serde_json::json!({
-            "code": "request_pairing_secret_failed",
-            "message": "could not generate a secure secret for pairing",
+            "code": "pairing_code_rejected",
+            "message": "the pairing code is invalid or expired",
+            "field": "code",
         });
         let client = local_client().unwrap();
         let (paired, ()) = tokio::join!(
@@ -179,7 +180,7 @@ async fn pairing_passes_a_coded_daemon_failure_to_the_desktop() {
                 assert!(line.starts_with("POST /api/pairing/exchange "));
                 let body = problem.to_string();
                 let response = format!(
-                    "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
                     body.len(),
                 );
                 reader.get_mut().write_all(response.as_bytes()).await.unwrap();

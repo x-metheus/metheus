@@ -470,7 +470,7 @@ export function appendDraftAttachments(
   if (current.length + incoming.length > maxAttachments) {
     return {
       next: [...current],
-      error: { code: "desktop_attachment_count_exceeded", params: { max_count: maxAttachments } },
+      error: { code: "attachment_count_exceeded", params: { max_count: maxAttachments }, field: "attachments" },
     };
   }
   return { next: [...current, ...incoming] };

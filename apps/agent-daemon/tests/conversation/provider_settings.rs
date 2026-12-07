@@ -296,7 +296,7 @@ async fn saves_and_switches_custom_providers_across_restart_and_turns() {
     let denied = discovery.try_clone().unwrap().send().await.unwrap();
     assert_eq!(
         settings_json(denied, StatusCode::UNAUTHORIZED).await["code"],
-        "settings_unauthorized"
+        "device_pairing_required"
     );
     upstream.assert_no_discovery();
     let discovery = discovery

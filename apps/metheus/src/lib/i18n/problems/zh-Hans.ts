@@ -227,9 +227,7 @@ export const zhHansProblems = problemMessages({
   // desktop-local (#182)
   desktop_not_agent_daemon: "此地址不是 Agent Daemon 的地址。请使用 Agent Daemon 提供的地址。",
   desktop_pairing_protocol_mismatch: "此 Agent Daemon 使用不同的协议版本。请更新 Metheus 或 Agent Daemon 后再配对。",
-  desktop_pairing_revoked: "此设备的配对已撤销。请从 Agent Daemon 获取新的配对码。",
   desktop_connection_changed: "Agent Daemon 连接已更改。请重新打开此界面后重试。",
-  desktop_attachment_count_exceeded: "一条消息最多可包含 {max_count} 个附件。请先移除一个附件，再添加新的附件。",
   desktop_attachment_filename_too_long: "文件名「{name}」太长。请缩短文件名，然后重新选择文件。",
   desktop_attachment_format_unsupported: "「{name}」必须是 UTF-8 文本，或 PNG、JPEG、GIF 或 WebP 图片。",
   desktop_attachment_empty: "「{name}」为空。请选择有内容的文件。",
@@ -245,6 +243,26 @@ export const zhHansProblems = problemMessages({
   scheduled_action_invalid_findings: "Bot 返回的发现报告格式有误。请检查定时任务的指令。",
   scheduled_action_budget_exceeded: "此定时任务已达到自主运行的模型用量上限。",
   scheduled_run_interrupted: "运行尚未完成，Agent Daemon 已重启。此次运行无法自动重新执行。",
+
+  // remaining legacy codes (#205)
+  message_text_required: "请输入消息后再发送。",
+  attachment_count_exceeded: "一条消息最多可包含 {max_count} 个附件。请先移除一个附件，再添加新的附件。",
+  attachment_metadata_invalid: "有一个附件的名称或文件类型无效。请移除该附件，再重新添加文件。",
+  attachment_not_found: "此附件在当前对话中不可用。",
+  attachment_unavailable: "此附件的内容已不可用。如果你还有原文件，请重新添加。",
+  turn_runtime_unavailable: "Agent Daemon 无法开始此次工作。请重启 Agent Daemon 后重试。",
+  event_cursor_invalid: "无法从上次更新的位置继续对话。请重新加载对话。",
+  pairing_code_rejected: "配对码不正确或已过期。请检查配对码，或从 Agent Daemon 获取新码。",
+  device_pairing_required: "此设备需要重新配对。请从 Agent Daemon 获取新的配对码。",
+  device_operator_token_required: "管理已配对设备需要 Agent Daemon 的操作员令牌。",
+  device_not_found: "此设备已不在配对列表中。请刷新已配对设备列表。",
+  scheduled_task_not_found: "此定时任务已不可用。请重新加载定时任务列表。",
+  webhook_not_found: "此定时任务的 Webhook 已不可用。请重新加载定时任务列表。",
+  webhook_unauthorized: "Webhook 令牌缺失或不正确。请在 Webhook 设置中检查令牌。",
+  webhook_pending_full: "此定时任务的 Webhook 队列已满。请等待一分钟再发送。",
+  webhook_ingress_busy: "Agent Daemon 正忙于接收 Webhook。请稍后重试。",
+  webhook_body_timeout: "接收 Webhook 请求正文超时。请重新发送。",
+  webhook_body_invalid: "请发送不超过 16 KiB 的有效 JSON，并将 Content-Type 请求头设为 application/json。",
 });
 
 export const zhHansProblemControls = {

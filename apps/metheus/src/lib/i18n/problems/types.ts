@@ -4,9 +4,7 @@ import type { PlaceholderNames } from "../catalogs.ts";
 type DesktopLocalProblem =
   | { code: "desktop_not_agent_daemon" }
   | { code: "desktop_pairing_protocol_mismatch" }
-  | { code: "desktop_pairing_revoked" }
   | { code: "desktop_connection_changed" }
-  | { code: "desktop_attachment_count_exceeded"; params: { max_count: number } }
   | { code: "desktop_attachment_filename_too_long"; params: { name: string } }
   | { code: "desktop_attachment_format_unsupported"; params: { name: string } }
   | { code: "desktop_attachment_empty"; params: { name: string } }

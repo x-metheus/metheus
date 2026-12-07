@@ -8,7 +8,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::{
-    ApiError, BOT_NOT_FOUND, ConversationCommand, Daemon, Problem,
+    ApiError, BOT_NOT_FOUND, ConversationCommand, Daemon, DaemonProblem,
     request::{RequestJson, RequestPath},
     store_error, writer_unavailable,
 };
@@ -78,9 +78,10 @@ fn status(found: bool) -> Result<StatusCode, ApiError> {
     if found {
         Ok(StatusCode::NO_CONTENT)
     } else {
-        Err(ApiError(
+        Err(ApiError::coded(
             StatusCode::NOT_FOUND,
-            Problem::new("scheduled_task_not_found", "Scheduled Task not found"),
+            DaemonProblem::ScheduledTaskNotFound,
+            "Scheduled Task not found",
         ))
     }
 }

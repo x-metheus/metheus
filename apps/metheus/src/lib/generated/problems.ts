@@ -397,7 +397,46 @@ export type Problem =
 /**  The Action reached its autonomous model budget. */
 { code: "scheduled_action_budget_exceeded" } |
 /**  The Agent Daemon restarted and the Run could not rerun. */
-{ code: "scheduled_run_interrupted" };
+{ code: "scheduled_run_interrupted" } |
+/**  A Conversation message needs nonblank text. */
+{ code: "message_text_required" } |
+/**  A message includes too many attachments. */
+{ code: "attachment_count_exceeded"; params: {
+	/**  Maximum number of attachments per message. */
+	max_count: number,
+} } |
+/**  An attachment name or media type is invalid. */
+{ code: "attachment_metadata_invalid" } |
+/**  The attachment is not linked to this Conversation. */
+{ code: "attachment_not_found" } |
+/**  The linked attachment has no downloadable content. */
+{ code: "attachment_unavailable" } |
+/**  The Agent Daemon could not hand off work for execution. */
+{ code: "turn_runtime_unavailable" } |
+/**  The Last-Event-ID header is not a nonnegative event ID. */
+{ code: "event_cursor_invalid" } |
+/**  The supplied pairing code is invalid, expired, or already used. */
+{ code: "pairing_code_rejected" } |
+/**  The request lacks a valid device pairing token. */
+{ code: "device_pairing_required" } |
+/**  The request lacks a valid operator token for device management. */
+{ code: "device_operator_token_required" } |
+/**  The device selected for revocation is missing or already revoked. */
+{ code: "device_not_found" } |
+/**  The requested Scheduled Task no longer exists for this Bot. */
+{ code: "scheduled_task_not_found" } |
+/**  There is no webhook Trigger for the selected Scheduled Task. */
+{ code: "webhook_not_found" } |
+/**  The sender did not supply the correct token for this webhook. */
+{ code: "webhook_unauthorized" } |
+/**  The Scheduled Task cannot queue another webhook payload yet. */
+{ code: "webhook_pending_full" } |
+/**  The Agent Daemon cannot admit more webhook requests right now. */
+{ code: "webhook_ingress_busy" } |
+/**  The sender did not finish uploading the webhook body in time. */
+{ code: "webhook_body_timeout" } |
+/**  The sender did not supply a valid JSON body within the webhook size limit. */
+{ code: "webhook_body_invalid" };
 
 /**  The wire body for a coded problem returned by the Agent Daemon or the desktop shell. */
 export type ProblemBody = {

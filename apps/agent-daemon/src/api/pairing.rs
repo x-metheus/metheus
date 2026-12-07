@@ -20,7 +20,7 @@ use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
 
 use super::{
-    ApiError, Daemon, DaemonProblem, Problem,
+    ApiError, Daemon, DaemonProblem,
     request::{RequestJson, RequestPath},
     store_error,
 };
@@ -105,10 +105,8 @@ async fn authorize(
                             (
                                 StatusCode::CONFLICT,
                                 Json(ProtocolMismatch {
-                                    problem: Problem::new(
-                                        "protocol_version_mismatch",
-                                        "the desktop and Agent Daemon protocol versions must match",
-                                    ),
+                                    code: "protocol_version_mismatch",
+                                    message: "the desktop and Agent Daemon protocol versions must match",
                                     protocol_version: PROTOCOL_VERSION,
                                 }),
                             )
@@ -163,17 +161,17 @@ fn bearer(headers: &HeaderMap) -> Option<Digest> {
 }
 
 fn denied(access: Access) -> Response {
-    let code = match access {
-        Access::Conversation => "conversation_unauthorized",
-        Access::Settings => "settings_unauthorized",
-        Access::Device => "device_unauthorized",
-        Access::Operator => "operator_unauthorized",
+    let (code, message) = match access {
+        Access::Conversation | Access::Settings | Access::Device => (
+            DaemonProblem::DevicePairingRequired,
+            "a valid paired device bearer token is required",
+        ),
+        Access::Operator => (
+            DaemonProblem::DeviceOperatorTokenRequired,
+            "a valid Agent Daemon operator bearer token is required",
+        ),
     };
-    let mut response = ApiError(
-        StatusCode::UNAUTHORIZED,
-        Problem::new(code, "a valid bearer token is required"),
-    )
-    .into_response();
+    let mut response = ApiError::coded(StatusCode::UNAUTHORIZED, code, message).into_response();
     response
         .headers_mut()
         .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
@@ -193,8 +191,8 @@ async fn no_store(request: Request, next: Next) -> Response {
 
 #[derive(Serialize)]
 struct ProtocolMismatch {
-    #[serde(flatten)]
-    problem: Problem,
+    code: &'static str,
+    message: &'static str,
     #[serde(rename = "protocolVersion")]
     protocol_version: u32,
 }
@@ -294,13 +292,14 @@ async fn exchange(
         )
         .await
         .map_err(store_error)?;
-    let device = device.ok_or(ApiError(
-        StatusCode::UNAUTHORIZED,
-        Problem::new(
-            "invalid_pairing_code",
+    let device = device.ok_or_else(|| {
+        ApiError::field(
+            StatusCode::UNAUTHORIZED,
+            DaemonProblem::PairingCodeRejected,
             "the pairing code is invalid or expired",
-        ),
-    ))?;
+            "code",
+        )
+    })?;
     Ok(Json(Paired {
         token,
         device,
@@ -332,9 +331,10 @@ async fn revoke(
     if revoked {
         Ok(StatusCode::NO_CONTENT)
     } else {
-        Err(ApiError(
+        Err(ApiError::coded(
             StatusCode::NOT_FOUND,
-            Problem::new("device_not_found", "active paired device not found"),
+            DaemonProblem::DeviceNotFound,
+            "active paired device not found",
         ))
     }
 }

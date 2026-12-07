@@ -43,7 +43,7 @@ async fn web_search_settings_are_authenticated_atomic_and_durable() {
             .unwrap();
         assert_eq!(
             read(response, StatusCode::UNAUTHORIZED).await["code"],
-            "settings_unauthorized"
+            "device_pairing_required"
         );
     }
     assert_eq!(get(&daemon, &client).await, environment);
