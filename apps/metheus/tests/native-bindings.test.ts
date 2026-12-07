@@ -92,7 +92,7 @@ async function withNativeDesktop(
   }
 }
 
-async function exerciseConnectionSwap(mode: "re-pair" | "switch" | "notification" | "onboarding-link" | "onboarding-local" | "onboarding-live-link"): Promise<unknown> {
+async function exerciseConnectionSwap(mode: "re-pair" | "switch" | "notification" | "onboarding-link" | "onboarding-local" | "onboarding-live-link" | "onboarding-live-exchange"): Promise<unknown> {
   const worker = new Worker(new URL("./helpers/connection-hotswap.ts", import.meta.url));
   try {
     return await new Promise((resolve, reject) => {
@@ -122,6 +122,18 @@ test("a live pairing link takes over while local setup is waiting for a pairing 
     localCommands: ["set_local_daemon_mode", "ensure_local_daemon", "local_daemon_pairing_code"],
     decisions: [{ id: "live-link", decision: "pair" }],
     error: expect.stringContaining("The pairing code is incorrect or has expired."),
+  });
+});
+
+test("a live pairing link takes precedence during the Step 1 pairing exchange", async () => {
+  expect(await exerciseConnectionSwap("onboarding-live-exchange")).toEqual({
+    exchangeStarted: true,
+    decisionsBeforeExchange: [],
+    decisions: [{ id: "mid-exchange-link", decision: "pair" }],
+    progress: "Pairing from link…",
+    workspace: "Replacement Bot",
+    pairedHost: true,
+    pairingProblem: undefined,
   });
 });
 

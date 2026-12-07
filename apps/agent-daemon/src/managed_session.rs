@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use metheus_daemon_instance::{
-    LockedDaemonHome, MANAGED_SESSION_PATH_ENV, MANAGED_SHUTDOWN_TOKEN_ENV,
+    LockedDaemonHome, MANAGED_SESSION_PATH_ENV, MANAGED_SHUTDOWN_TOKEN_ENV, ManagedSessionIdentity,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -22,8 +22,8 @@ pub(crate) fn shutdown_token() -> Result<Option<Zeroizing<String>>> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionFile<'a> {
-    instance_id: Uuid,
-    boot_id: Uuid,
+    #[serde(flatten)]
+    identity: ManagedSessionIdentity,
     token: &'a str,
 }
 
@@ -33,12 +33,9 @@ struct SessionBoot {
     boot_id: Uuid,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct ManagedBootId(pub(crate) Uuid);
-
 pub(crate) struct ManagedSession<'home> {
-    path: PathBuf,
-    pub(crate) boot_id: ManagedBootId,
+    path: Option<PathBuf>,
+    pub(crate) identity: ManagedSessionIdentity,
     _home: &'home LockedDaemonHome,
 }
 
@@ -52,11 +49,11 @@ impl<'home> ManagedSession<'home> {
         let Some(path) = env::var_os(MANAGED_SESSION_PATH_ENV).map(PathBuf::from) else {
             return Ok(None);
         };
-        let session = SessionFile {
+        let identity = ManagedSessionIdentity {
             instance_id,
             boot_id: Uuid::new_v4(),
-            token,
         };
+        let session = SessionFile { identity, token };
         let parent = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -79,25 +76,37 @@ impl<'home> ManagedSession<'home> {
             .map_err(|failure| failure.error)
             .context("managed_session_write_failed")?;
         Ok(Some(Self {
-            path,
-            boot_id: ManagedBootId(session.boot_id),
+            path: Some(path),
+            identity,
             _home: home,
         }))
+    }
+
+    /// Removes the session while the Daemon Home still belongs to this boot.
+    pub(crate) fn cleanup(mut self) {
+        self.remove_file();
+    }
+
+    fn remove_file(&mut self) {
+        let Some(path) = self.path.take() else {
+            return;
+        };
+        let Ok(file) = File::open(&path) else {
+            return;
+        };
+        let belongs_to_this_boot = serde_json::from_reader::<_, SessionBoot>(BufReader::new(file))
+            .is_ok_and(|session| session.boot_id == self.identity.boot_id);
+        if belongs_to_this_boot
+            && let Err(error) = fs::remove_file(&path)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, "Could not remove the managed session file");
+        }
     }
 }
 
 impl Drop for ManagedSession<'_> {
     fn drop(&mut self) {
-        let Ok(file) = File::open(&self.path) else {
-            return;
-        };
-        let belongs_to_this_boot = serde_json::from_reader::<_, SessionBoot>(BufReader::new(file))
-            .is_ok_and(|session| session.boot_id == self.boot_id.0);
-        if belongs_to_this_boot
-            && let Err(error) = fs::remove_file(&self.path)
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            tracing::warn!(%error, "Could not remove the managed session file");
-        }
+        self.remove_file();
     }
 }

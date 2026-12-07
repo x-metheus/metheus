@@ -31,7 +31,7 @@ import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { desktopTimelineCache } from "../lib/indexedTimelineCache.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
-import { disconnectService, isCurrentConnection } from "../lib/pairing.ts";
+import { disconnectService, isCurrentConnection, retryDisableLocalLoginStartup } from "../lib/pairing.ts";
 import { problemField, problemFromError, shellNotice, type ShellNotice } from "../lib/problems.ts";
 import { useAgentSettings } from "../lib/useAgentSettings.ts";
 import { AddService } from "./AddService.tsx";
@@ -126,10 +126,11 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
     {toolsProblem && <ProblemDisplay problem={toolsProblem} />}
     {notificationOpenProblem && <ProblemDisplay problem={notificationOpenProblem} />}
   </>;
+  const pairingProblem = pairingError && <PairingProblem problem={pairingError} />;
   if (mismatch) return <ProtocolUpgrade key={mismatch.baseUrl} mismatch={mismatch} local={localMismatch}
     actions={paired ? <DisconnectService scope={scope} /> : <Button variant="outline" disabled={checking}
-      onClick={() => clearProtocolMismatch(mismatch)}>{translate(locale, "connection.chooseAnother")}</Button>} pairingError={pairingError}
-    shellProblems={shellProblems}
+      onClick={() => clearProtocolMismatch(mismatch)}>{translate(locale, "connection.chooseAnother")}</Button>}
+    shellProblems={<>{pairingProblem}{shellProblems}</>}
     checking={localMismatch && checking} localError={localMismatch ? local.error : undefined} retry={async () => {
       if (localMismatch) {
         await check(!paired, true);
@@ -151,7 +152,7 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
           {daemon.paired ? <ProblemDisplay problem={local.error ?? { code: "shell_daemon_unreachable" }}
             actions={{ retry: () => void check(false, true) }} /> :
             <ProblemDisplay problem={problemFromError(compatibility.error)} actions={{ retry: () => void compatibility.refetch() }} />}
-          {pairingError && <ProblemDisplay problem={pairingError} />}
+          {pairingProblem}
           {shellProblems}
           <DisconnectService scope={scope} />
         </div>
@@ -162,13 +163,29 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
   if (phase === "pairing") return <AddService local={local} baseUrl={baseUrl} connectionGeneration={connectionGeneration}
     pairingError={pairingError} pairingPending={pairingPending} shellProblems={shellProblems} />;
   if (phase === "workspace") return <AgentWorkspace scope={scope} cacheAvailable={cacheAvailable} local={local} feeds={feeds}
-    unconfiguredSettings={settings.isSuccess && settings.data.active === null ? settings.data : undefined}
-    pairingError={pairingError} shellProblems={shellProblems} />;
+    unconfiguredSettings={settings.data !== undefined && settings.data.active === null ? settings.data : undefined}
+    pairingProblem={pairingProblem} shellProblems={shellProblems} />;
 
   return <ProviderOnboarding phase={phase} scope={scope} local={daemon.paired} settings={settings} disconnect={<DisconnectService scope={scope} />}>
-    {pairingError && <ProblemDisplay problem={pairingError} />}
+    {pairingProblem}
     {shellProblems}
   </ProviderOnboarding>;
+}
+
+function PairingProblem({ problem }: { problem: DisplayProblem }) {
+  const [retryProblem, setRetryProblem] = useState<ShellNotice>();
+  const [busy, setBusy] = useState(false);
+  if (problem.code !== "shell_local_login_autostart_failed") return <ProblemDisplay problem={problem} />;
+
+  async function retry() {
+    setBusy(true);
+    setRetryProblem(undefined);
+    try { await retryDisableLocalLoginStartup(); }
+    catch (error) { setRetryProblem(shellNotice(error, { code: "shell_local_login_autostart_failed" })); }
+    finally { setBusy(false); }
+  }
+
+  return <ProblemDisplay problem={retryProblem ?? problem} actions={{ retry: () => void retry() }} busy={busy} />;
 }
 
 function DisconnectService({ scope }: { scope: ConnectionScope }) {
@@ -209,13 +226,13 @@ function DisconnectService({ scope }: { scope: ConnectionScope }) {
   </>;
 }
 
-function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSettings, pairingError, shellProblems }: {
+function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSettings, pairingProblem, shellProblems }: {
   scope: ConnectionScope;
   cacheAvailable: boolean;
   local: LocalDaemonController;
   feeds: Map<string, ConversationFeed>;
   unconfiguredSettings: AgentSettings | undefined;
-  pairingError?: DisplayProblem | undefined;
+  pairingProblem: ReactNode;
   shellProblems: ReactNode;
 }) {
   const { locale } = useDisplayLanguage();
@@ -382,7 +399,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
           }}>{translate(locale, "conversation.activity.view")}</Button>
         </AlertDescription>
       </Alert>}
-      {pairingError && <ProblemDisplay problem={pairingError} />}
+      {pairingProblem}
       {shellProblems}
       {notificationProblem && <ProblemDisplay problem={notificationProblem} />}
       {missingBot && <ProblemDisplay problem={missingBot} />}

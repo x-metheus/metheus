@@ -19,6 +19,7 @@ use daemon_proxy::{connection_changed, CurrentProxy, Proxy};
 use gio::prelude::*;
 use metheus_credential_redaction::Scrubber;
 use metheus_protocol::ShellProblem::*;
+use metheus_protocol::{ProblemBody, ProblemKind};
 use serde::{Deserialize, Serialize};
 use shell_error::ShellError;
 use specta::Type;
@@ -113,6 +114,19 @@ enum PairingDecision {
     Cancel,
 }
 
+#[derive(Clone, Copy)]
+enum PairingSource {
+    Manual,
+    Link,
+}
+
+#[derive(Debug, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+enum ClearConnectionReason {
+    Disconnect,
+    Revoked,
+}
+
 impl ShellState {
     fn new(bootstrap: BootstrapState, incoming: Option<PairingLink>) -> Self {
         let mut state = ConnectionState {
@@ -168,9 +182,7 @@ impl ConnectionState {
         generation: ConnectionGeneration,
         origin: &Url,
     ) -> Result<(), ShellError> {
-        if self.bootstrap.connection_generation != generation {
-            return Err(connection_changed());
-        }
+        self.check_pairing_commit(generation, PairingSource::Manual)?;
         if self
             .bootstrap
             .base_url
@@ -178,6 +190,21 @@ impl ConnectionState {
             .is_some_and(|active| *active != origin.origin().ascii_serialization())
         {
             return Err(pairing_link_required());
+        }
+        Ok(())
+    }
+
+    fn check_pairing_commit(
+        &self,
+        generation: ConnectionGeneration,
+        source: PairingSource,
+    ) -> Result<(), ShellError> {
+        if self.bootstrap.connection_generation != generation
+            || (matches!(source, PairingSource::Manual)
+                && self.bootstrap.base_url.is_none()
+                && self.pending_pairing.is_some())
+        {
+            return Err(connection_changed());
         }
         Ok(())
     }
@@ -326,6 +353,7 @@ async fn pair_local_connection(
         &app,
         &state,
         connection_generation,
+        PairingSource::Manual,
         connection,
         &*app.autolaunch(),
         persist_connection,
@@ -355,6 +383,7 @@ async fn pair_remote_connection(
         &app,
         &state,
         connection_generation,
+        PairingSource::Manual,
         connection,
         &*app.autolaunch(),
         persist_connection,
@@ -381,14 +410,13 @@ async fn save_connection<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &ShellState,
     generation: ConnectionGeneration,
+    source: PairingSource,
     connection: Result<Connection, ShellError>,
     registrar: &impl AutostartRegistrar,
     persist: impl FnOnce(Zeroizing<String>) -> Result<(), ShellError> + Send + 'static,
 ) -> Result<BootstrapState, ShellError> {
     let mut state = state.commit.lock().await;
-    if state.bootstrap.connection_generation != generation {
-        return Err(connection_changed());
-    }
+    state.check_pairing_commit(generation, source)?;
     let connection = connection?;
     if connection.token.is_empty() || connection.token.len() > 4096 {
         return Err(ShellError::new(
@@ -406,7 +434,16 @@ async fn save_connection<R: tauri::Runtime>(
     keychain_task(move || persist(secret))
         .await
         .map_err(ShellError::pairing_save)?;
-    Ok(publish_connection(app, &mut state, Some(connection), None, registrar).await)
+    let next_link = match source {
+        PairingSource::Link => state.pending_pairing.take().map(|pending| pending.link),
+        PairingSource::Manual => None,
+    };
+    let bootstrap = publish_connection(app, &mut state, Some(connection), None, registrar).await;
+    if let Some(link) = next_link {
+        state.queue_pairing(link);
+        let _ = PairingRequestAvailable.emit_to(app, EventTarget::webview("main"));
+    }
+    Ok(bootstrap)
 }
 
 #[tauri::command]
@@ -415,7 +452,7 @@ async fn clear_connection(
     webview: tauri::Webview,
     app: tauri::AppHandle,
     state: tauri::State<'_, ShellState>,
-    revoked: bool,
+    reason: ClearConnectionReason,
     scope: ConnectionScope,
 ) -> Result<BootstrapState, ShellError> {
     daemon_proxy::require_main(&webview)?;
@@ -428,7 +465,10 @@ async fn clear_connection(
         Err(error) => Err(keychain_error(error)),
     })
     .await?;
-    let revoked_origin = revoked.then_some(scope.expected_origin);
+    let revoked_origin = match reason {
+        ClearConnectionReason::Disconnect => None,
+        ClearConnectionReason::Revoked => Some(scope.expected_origin),
+    };
     Ok(publish_connection(&app, &mut state, None, revoked_origin, &*app.autolaunch()).await)
 }
 
@@ -449,6 +489,37 @@ async fn retry_connection_load(
     }
     let connection = keychain_task(read_connection).await?;
     Ok(publish_connection(&app, &mut state, connection, None, &*app.autolaunch()).await)
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn retry_disable_local_login_startup(
+    webview: tauri::Webview,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, ShellState>,
+) -> Result<BootstrapState, ShellError> {
+    daemon_proxy::require_main(&webview)?;
+    let mut state = state.commit.lock().await;
+    retry_login_startup_removal(&app, &mut state.bootstrap, &*app.autolaunch())
+}
+
+fn retry_login_startup_removal<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    bootstrap: &mut BootstrapState,
+    registrar: &impl AutostartRegistrar,
+) -> Result<BootstrapState, ShellError> {
+    if matches!(
+        bootstrap.problem,
+        Some(ShellError::Problem(ProblemBody {
+            problem: ProblemKind::Shell(ShellLocalLoginAutostartFailed),
+            ..
+        }))
+    ) {
+        agent_daemon::disable_login_startup(registrar)?;
+        bootstrap.problem = None;
+        let _ = ConnectionChanged(bootstrap.clone()).emit_to(app, EventTarget::webview("main"));
+    }
+    Ok(bootstrap.clone())
 }
 
 /// Called after the keychain operation succeeds, with the connection commit lock held.
@@ -809,6 +880,7 @@ async fn resolve_pairing_request(
         &app,
         &state,
         pending.info.connection_generation,
+        PairingSource::Link,
         connection,
         &*app.autolaunch(),
         persist_connection,
@@ -821,14 +893,10 @@ fn receive_link(app: &tauri::AppHandle, link: &str) {
     let Some(request) = pairing_request(link) else {
         return;
     };
-    let generation = app.state::<CurrentProxy>().get().generation;
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let shell = app.state::<ShellState>();
         let mut state = shell.commit.lock().await;
-        if state.bootstrap.connection_generation != generation {
-            return;
-        }
         state.queue_pairing(request);
         let _ = PairingRequestAvailable.emit_to(&app, EventTarget::webview("main"));
         if let Some(window) = app.get_webview_window("main") {

@@ -2,7 +2,7 @@
 
 use std::collections::{hash_map::Entry, BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
-use std::{future::Future, time::Duration};
+use std::{fmt, future::Future, time::Duration};
 
 use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use metheus_protocol::{Problem, ProblemBody, ProblemKind, ShellProblem};
@@ -23,6 +23,8 @@ use crate::{shell_error::ShellError, Connection};
 
 pub(super) mod attachments;
 pub(super) mod sse;
+
+const MAX_PROBLEM_BYTES: usize = 64 * 1024;
 
 /// In-flight commands keep the exact proxy they started with, even after publication.
 pub(super) struct CurrentProxy(RwLock<Arc<Proxy>>);
@@ -278,13 +280,52 @@ pub(super) fn require_main<R: Runtime>(webview: &Webview<R>) -> Result<(), Shell
     }
 }
 
-#[derive(Debug, Deserialize, Type)]
+#[derive(Deserialize, Type)]
 pub(super) struct JsonRequest {
     method: String,
     path: String,
     #[serde(default)]
     headers: BTreeMap<String, String>,
     body: Option<String>,
+}
+
+impl fmt::Debug for JsonRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("JsonRequest")
+            .field("method", &self.method)
+            .field("path", &self.path)
+            .field("header_names", &self.headers.keys())
+            .field(
+                "body",
+                &self
+                    .body
+                    .as_ref()
+                    .map(|body| format!("<redacted {} bytes>", body.len())),
+            )
+            .finish()
+    }
+}
+
+async fn read_body(
+    mut response: Response,
+    limit: usize,
+    too_large: impl FnOnce() -> ShellError,
+) -> Result<Vec<u8>, ShellError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(daemon_request_error)? {
+        if chunk.len() > limit - bytes.len() {
+            return Err(too_large());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 impl JsonRequest {

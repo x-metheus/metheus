@@ -89,7 +89,7 @@ export const en = {
   "onboarding.provider.recheck": "Re-check",
   "onboarding.provider.continue": "Continue",
   "connection.title": "Connect to an Agent Daemon",
-  "connection.startAndPair": "Start and pair local daemon",
+  "connection.startAndPair": "Start and pair local Agent Daemon",
   "connection.startAndPairPending": "Starting and pairing the local Agent Daemon…",
   "connection.localTab": "Local",
   "connection.remoteTab": "Remote",

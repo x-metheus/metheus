@@ -324,6 +324,108 @@ fn attachment_download_rechecks_the_connection_after_the_complete_body() {
     server.join().expect("serve complete attachment");
 }
 
+#[test]
+fn downloads_stage_outside_the_requests_lock_and_cancel_before_publication() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let directory = tempfile::tempdir().expect("create Downloads");
+    let path = directory.path().to_owned();
+    let server = fixture.serve_request(ATTACHMENT_GET, |request| {
+        write_response(&mut request.wire, "200 OK", "complete body");
+    });
+    let handle: CancellationHandle = serde_json::from_value(json!({
+        "expectedOrigin": fixture.origin, "connectionGeneration": "0", "cancellationId": uuid::Uuid::new_v4(),
+    })).expect("valid cancellation handle");
+    let scope = handle.scope.clone();
+    let cancellation_id = handle.cancellation_id;
+    let proxy = window.state::<CurrentProxy>().get();
+    proxy
+        .register(handle.clone())
+        .expect("register the download");
+    let (locating, location_requested) = mpsc::channel();
+    let (proceed, ready) = mpsc::channel();
+    let download = thread::spawn(move || {
+        let request =
+            serde_json::from_value(json!({"path": ATTACHMENT_PATH, "filename": "report.txt"}))
+                .expect("valid download request");
+        tauri::async_runtime::block_on(attachments::download_to(
+            window.as_ref(),
+            scope,
+            request,
+            Some(cancellation_id),
+            move || {
+                locating
+                    .send(())
+                    .expect("signal the download body was received");
+                ready
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("allow staging once the lock is held");
+                Ok(path)
+            },
+        ))
+    });
+    location_requested
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the download reaches filesystem staging");
+    {
+        let requests = proxy.requests().expect("hold the final publication lock");
+        proceed.send(()).expect("allow filesystem staging");
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let staged = std::fs::read_dir(directory.path())
+                .unwrap()
+                .flatten()
+                .any(|entry| {
+                    std::fs::read(entry.path()).is_ok_and(|bytes| bytes == b"complete body")
+                });
+            if staged {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "staging must finish while the requests lock is held"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            !directory.path().join("report.txt").exists(),
+            "the final filename remains unpublished"
+        );
+        requests
+            .get(&handle)
+            .expect("download is still active")
+            .token
+            .cancel();
+    }
+    let error = download
+        .join()
+        .expect("download task finished")
+        .expect_err("a staged download can still be cancelled");
+    assert_eq!(
+        serde_json::to_value(error).unwrap()["code"],
+        "shell_daemon_request_cancelled"
+    );
+    assert!(
+        std::fs::read_dir(directory.path())
+            .unwrap()
+            .next()
+            .is_none(),
+        "cancellation removes the temporary file"
+    );
+    server.join().expect("serve complete attachment");
+}
+
+#[test]
+fn json_request_debug_omits_request_body_and_header_values() {
+    let request: JsonRequest = serde_json::from_value(json!({
+        "method": "POST", "path": "/settings", "headers": {"Authorization": "private-token"}, "body": "private-key",
+    })).expect("decode request before validation");
+    let debug = format!("{request:?}");
+    assert!(debug.contains("<redacted 11 bytes>"));
+    assert!(!debug.contains("private-key"));
+    assert!(!debug.contains("private-token"));
+}
+
 fn download_into(
     window: &WebviewWindow<MockRuntime>,
     origin: &str,

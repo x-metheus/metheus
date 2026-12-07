@@ -33,13 +33,15 @@ self.onmessage = async ({ data: mode }) => {
   const streams = new Map<string, () => void>();
   const decisions: unknown[] = [];
   const candidate = "https://candidate.example";
-  const pairingReady = Promise.withResolvers<null>();
+  const pairingReady = Promise.withResolvers<BootstrapState | null>();
+  const localExchangeReady = Promise.withResolvers<void>();
   const localReady = Promise.withResolvers<{ attached: true; managed: true }>();
   const localCodeReady = Promise.withResolvers<void>();
   const localCalls: { command: string; args: unknown }[] = [];
   const liveLink = mode === "onboarding-live-link";
+  const liveExchange = mode === "onboarding-live-exchange";
   let pending: PendingPairingInfo | undefined;
-  if (liveLink || mode === "onboarding-link" || mode === "onboarding-local") current = { ...current, paired: false, baseUrl: null };
+  if (liveLink || liveExchange || mode === "onboarding-link" || mode === "onboarding-local") current = { ...current, paired: false, baseUrl: null };
   if (mode === "onboarding-link") {
     pending = { id: "startup-link", serviceUrl: candidate, connectionGeneration: "0", requiresConfirmation: false };
   }
@@ -54,14 +56,14 @@ self.onmessage = async ({ data: mode }) => {
         if (args.id !== pending?.id) throw new Error("Stale pending id");
         pending = undefined;
         if (args.decision === "cancel") return null;
-        if ((mode === "onboarding-link" || liveLink) && args.decision === "pair") return pairingReady.promise;
+        if ((mode === "onboarding-link" || liveLink || liveExchange) && args.decision === "pair") return pairingReady.promise;
         if (args.decision !== "confirm_switch") throw new Error("Expected explicit confirmation");
         current = { ...current, baseUrl: candidate, connectionGeneration: "1" };
         return current;
       }
       case "set_local_daemon_mode": {
         localCalls.push({ command, args });
-        if (liveLink) return null;
+        if (liveLink || liveExchange) return null;
         if (mode !== "onboarding-local" || args.mode !== "app-bound") throw new Error("Unexpected mode write");
         current = { ...current, localDaemon: { ...current.localDaemon, mode: "app-bound" } };
         if (localCalls.length === 1) throw { code: "shell_local_login_autostart_failed", message: "Native autostart diagnostic" };
@@ -69,7 +71,7 @@ self.onmessage = async ({ data: mode }) => {
       }
       case "ensure_local_daemon":
         if (args.connectionGeneration === "0") localCalls.push({ command, args });
-        if (liveLink) return { attached: false, managed: true };
+        if (liveLink || liveExchange) return { attached: false, managed: true };
         if (mode !== "onboarding-local") throw new Error("Unexpected daemon check");
         return localReady.promise;
       case "local_daemon_pairing_code": {
@@ -79,6 +81,10 @@ self.onmessage = async ({ data: mode }) => {
       }
       case "pair_local_connection":
         localCalls.push({ command, args });
+        if (liveExchange) return localExchangeReady.promise.then(() => {
+          if (pending) throw { code: "shell_connection_changed", message: "Live link took precedence" };
+          throw new Error("Expected a live link before completing the manual exchange");
+        });
         current = { ...current, paired: true, baseUrl: current.localDaemon.baseUrl, connectionGeneration: "1",
           localDaemon: { ...current.localDaemon, paired: true, managed: true } };
         return current;
@@ -124,7 +130,29 @@ self.onmessage = async ({ data: mode }) => {
     }
     return root.querySelector("nav")?.textContent;
   }
-  const start = () => [...root.querySelectorAll("button")].find(button => button.textContent?.trim() === "Start and pair local daemon");
+  const start = () => [...root.querySelectorAll("button")].find(button => button.textContent?.trim() === "Start and pair local Agent Daemon");
+  if (liveExchange) {
+    await act(async () => start()?.click());
+    const exchangeStarted = localCalls.some(call => call.command === "pair_local_connection");
+    await act(async () => {
+      pending = { id: "mid-exchange-link", serviceUrl: candidate, connectionGeneration: "0", requiresConfirmation: false };
+      await emit("pairing-request-available");
+    });
+    const decisionsBeforeExchange = decisions.slice();
+    await act(async () => localExchangeReady.resolve());
+    const progress = root.querySelector('[role="status"]')?.textContent?.trim();
+    await act(async () => {
+      current = { ...current, paired: true, baseUrl: candidate, connectionGeneration: "1" };
+      pairingReady.resolve(current);
+    });
+    const workspace = await waitForWorkspace("1");
+    const { connectionState } = await import("../../src/lib/pairing.ts");
+    postMessage({ exchangeStarted, decisionsBeforeExchange, decisions, progress, workspace,
+      pairedHost: root.textContent?.includes(new URL(candidate).host),
+      pairingProblem: connectionState().problem,
+    });
+    return;
+  }
   if (liveLink) {
     await act(async () => start()?.click());
     await act(async () => {

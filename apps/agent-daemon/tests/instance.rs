@@ -570,11 +570,12 @@ async fn managed_daemon_atomically_publishes_its_private_session() {
     let (mut daemon, endpoint) =
         listening(managed_daemon(profile.path(), &path, "managed-token")).await;
     let session: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let health: Value = Client::builder()
+    let client = Client::builder()
         .no_proxy()
         .timeout(DEADLINE)
         .build()
-        .unwrap()
+        .unwrap();
+    let health: Value = client
         .get(format!("{endpoint}/health"))
         .send()
         .await
@@ -584,8 +585,29 @@ async fn managed_daemon_atomically_publishes_its_private_session() {
         .json()
         .await
         .unwrap();
-    assert_eq!(health["managedBootId"], session["bootId"]);
-    assert!(!health.to_string().contains("managed-token"));
+    assert_eq!(
+        health,
+        json!({
+            "service": "metheus-agent-daemon",
+            "instanceId": session["instanceId"],
+            "protocolVersion": metheus_daemon_instance::PROTOCOL_VERSION,
+        })
+    );
+    let active: Value = client
+        .get(format!("{endpoint}/internal/managed-session"))
+        .header("X-Metheus-Shutdown-Token", "managed-token")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        active,
+        json!({"instanceId": session["instanceId"], "bootId": session["bootId"]})
+    );
     let boot_id = session["bootId"].as_str().expect("session bootId");
     assert_eq!(uuid::Uuid::parse_str(boot_id).unwrap().get_version_num(), 4);
     assert_eq!(
@@ -718,47 +740,66 @@ async fn shutdown_requires_a_managed_launch_and_its_unforwarded_boot_token() {
         .build()
         .unwrap();
     let (mut standalone, endpoint) = listening(daemon(profile.path())).await;
-    assert_eq!(
-        client
-            .post(format!("{endpoint}/internal/shutdown"))
-            .header("X-Metheus-Shutdown-Token", "managed-token")
-            .header("Forwarded", "for=192.0.2.1")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    standalone.kill().unwrap();
-
-    let (mut managed, endpoint) =
-        listening(managed_daemon(profile.path(), &path, "managed-token")).await;
-    let shutdown = || client.post(format!("{endpoint}/internal/shutdown"));
-    assert_eq!(
-        shutdown().send().await.unwrap().status(),
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        shutdown()
-            .header("X-Metheus-Shutdown-Token", "old-boot-token")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::UNAUTHORIZED
-    );
-    for name in ["Forwarded", "X-Forwarded-For", "X-Forwarded-Custom"] {
+    let routes = [
+        (reqwest::Method::POST, "/internal/shutdown"),
+        (reqwest::Method::GET, "/internal/managed-session"),
+    ];
+    for (method, path) in &routes {
         assert_eq!(
-            shutdown()
+            client
+                .request(method.clone(), format!("{endpoint}{path}"))
                 .header("X-Metheus-Shutdown-Token", "managed-token")
-                .header(name, "for=192.0.2.1")
+                .header("Forwarded", "for=192.0.2.1")
                 .send()
                 .await
                 .unwrap()
                 .status(),
-            StatusCode::FORBIDDEN,
-            "forwarding header {name}"
+            StatusCode::NOT_FOUND
         );
+    }
+    standalone.kill().unwrap();
+
+    let (mut managed, endpoint) =
+        listening(managed_daemon(profile.path(), &path, "managed-token")).await;
+    for (method, path) in routes {
+        let request = || client.request(method.clone(), format!("{endpoint}{path}"));
+        let header = "X-Metheus-Shutdown-Token";
+        assert_eq!(
+            request().send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            request()
+                .header(header, "old-boot-token")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            request()
+                .header(header, "managed-token")
+                .header(header, "managed-token")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        for name in ["Forwarded", "X-Forwarded-For", "X-Forwarded-Custom"] {
+            assert_eq!(
+                request()
+                    .header(header, "managed-token")
+                    .header(name, "for=192.0.2.1")
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::FORBIDDEN,
+                "forwarding header {name} on {path}"
+            );
+        }
     }
     assert!(managed.0.try_wait().unwrap().is_none());
 }

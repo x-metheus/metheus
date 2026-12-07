@@ -493,7 +493,7 @@ test.each(providerSettingsAccess)("an empty workspace requires a Provider Config
   }, workspace());
 });
 
-test("pending and failed Agent Settings refreshes do not imply a missing provider in the workspace", async () => {
+test("pending and failed Agent Settings refreshes preserve the last confirmed provider state", async () => {
   const refreshedSettings = Promise.withResolvers<AgentSettings>();
   const responses: Record<string, unknown> = {
     "/health": { service: "metheus-agent-daemon", protocolVersion: 1 },
@@ -513,9 +513,10 @@ test("pending and failed Agent Settings refreshes do not imply a missing provide
 
     responses["/settings"] = new Response(null, { status: 503 });
     await act(async () => { await client.invalidateQueries({ queryKey: agentSettingsKey(baseUrl, "0") }); });
-    await waitForSettingsElement(browser, 'button[aria-label="New Bot"]:not([disabled])');
+    expect(client.getQueryState(agentSettingsKey(baseUrl, "0"))?.status).toBe("error");
+    expect(newBot.disabled).toBe(true);
     expect(browser.document.querySelector('main [data-slot="empty-description"]')?.textContent)
-      .toBe("Each Bot has an ongoing job and its own Conversation.");
+      .toBe("Set up a Provider Configuration before creating a Bot.");
   }, workspace());
 });
 

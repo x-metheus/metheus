@@ -33,20 +33,23 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     IS_REACT_ACT_ENVIRONMENT: true,
   });
   const paired = scenario !== "save";
+  const loginAutostartRetry = scenario === "login-autostart-retry";
   const local = scenario === "local-custom";
   let current: BootstrapState = {
     paired, baseUrl: paired ? (local ? localUrl : remoteUrl) : null, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: localUrl, mode: "manual", managed: false, paired: local },
-    preferredLanguages: ["en"], macos: false, protocol: { version: 6, header: "x-metheus-protocol-version" }, problem: null,
+    preferredLanguages: ["en"], macos: false, protocol: { version: 6, header: "x-metheus-protocol-version" },
+    problem: loginAutostartRetry ? { code: "shell_local_login_autostart_failed", message: "Native login error" } : null,
   };
   let settings = scenario === "auto-skip" ? { ...savedSettings, active: { ...savedSettings.active!, source: "environment" as const } }
-    : scenario === "provider-removal" ? savedSettings : { ...emptySettings, writable: scenario !== "read-only" };
+    : scenario === "provider-removal" || loginAutostartRetry ? savedSettings : { ...emptySettings, writable: scenario !== "read-only" };
   const initialSettings = Promise.withResolvers<void>();
   let settingsReads = 0;
   let settingsFailed = scenario === "retry" || scenario === "error-disconnect";
   const saved: unknown[] = [];
   const discoveries: unknown[] = [];
-  const bots = scenario === "skip" ? [otherBot, notifiedBot] : scenario === "provider-removal" ? [otherBot] : [];
+  const bots = scenario === "skip" ? [otherBot, notifiedBot] : ["provider-removal", "provider-refetch-error"].includes(scenario) ? [otherBot] : [];
+  let loginRetries = 0;
   mockWindows("main");
   mockIPC(async (command, payload) => {
     const args = payload as Record<string, unknown>;
@@ -60,7 +63,15 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       case "pair_remote_connection":
         current = { ...current, paired: true, baseUrl: String(args.baseUrl), connectionGeneration: "1" };
         return current;
+      case "retry_disable_local_login_startup":
+        assert.ok(loginAutostartRetry);
+        loginRetries++;
+        if (loginRetries === 1) throw { code: "shell_local_login_autostart_failed", message: "Registry still unavailable" };
+        current = { ...current, problem: null };
+        await emit("connection-changed", current);
+        return current;
       case "clear_connection":
+        assert.equal(args.reason, "disconnect");
         assert.deepEqual(args.scope, { expectedOrigin: current.baseUrl, connectionGeneration: current.connectionGeneration });
         current = { ...current, paired: false, baseUrl: null, connectionGeneration: "1" };
         return current;
@@ -87,6 +98,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
           discoveries.push(JSON.parse(body!));
           return reply({ models: ["discovered-model"] });
         }
+        if (path === "/settings/providers" && method === "GET") return reply({ configurations: [], currentId: null });
         if (path === "/settings/providers" && method === "POST") {
           const configured = JSON.parse(body!) as Pick<ProviderConfiguration, "name" | "model" | "baseUrl" | "authentication">;
           saved.push(configured);
@@ -119,7 +131,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   await act(async () => startApp());
 
   async function until<T>(find: () => T | null | undefined, description: string): Promise<T> {
-    for (let attempt = 0; attempt < 100; attempt++) {
+    for (let attempt = 0; attempt < 200; attempt++) {
       const result = find();
       if (result) return result;
       await act(async () => Bun.sleep(10));
@@ -285,6 +297,40 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.equal(root.querySelector(message), draft);
       assert.equal(draft.value, "Unsent plan");
       assert.match(text(), /Set up a Provider Configuration before sending messages/);
+      break;
+    }
+    case "provider-refetch-error": {
+      const message = 'textarea[aria-label="Message"]';
+      await element("#builtin-model");
+      await click("Skip for now");
+      await element(`${newBot}[disabled]`);
+      await element(`${message}[disabled]`);
+      // Observe the refetch's final error through the shared query in Providers settings.
+      const { openSettings } = await import("../../src/lib/appUiStore.ts");
+      await act(async () => openSettings("providers", null));
+      await element("#settings-providers");
+      settingsFailed = true;
+      const now = Date.now;
+      const stale = now() + 6000;
+      Date.now = () => stale;
+      try { await act(async () => browser.dispatchEvent(new browser.Event("visibilitychange"))); }
+      finally { Date.now = now; }
+      await until(() => document.querySelector('[role="dialog"]')?.textContent?.includes("Could not reach the Agent Daemon."), "failed background settings refetch");
+      assert.equal(root.querySelector(`${newBot}[disabled]`) !== null, true, "Bot creation must remain blocked");
+      assert.equal(root.querySelector(`${message}[disabled]`) !== null, true, "the composer must remain blocked");
+      assert.match(text(), /Set up a Provider Configuration before sending messages/);
+      break;
+    }
+    case "login-autostart-retry": {
+      const create = await element(`${newBot}:not([disabled])`);
+      const warning = "Could not update whether the local Agent Daemon starts when you sign in.";
+      assert.ok(text().includes(warning));
+      await click("Try again");
+      assert.ok(text().includes(warning), "a failed retry must leave the warning available");
+      await click("Try again");
+      await until(() => !text().includes(warning), "the successful retry clears the warning");
+      assert.equal(loginRetries, 2);
+      assert.equal(root.querySelector(newBot), create, "the retry keeps the current workspace mounted");
       break;
     }
     default: throw new Error(`Unknown onboarding scenario ${scenario}`);

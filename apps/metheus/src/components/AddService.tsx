@@ -5,7 +5,6 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { setOnboardingConnectionTab, useAppUi } from "../lib/appUiStore.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
@@ -14,6 +13,7 @@ import type { ConnectionGeneration } from "../lib/generated/bindings.ts";
 import type { LocalDaemonController } from "../lib/localDaemon.ts";
 import { pairRemoteService, retryConnectionLoad } from "../lib/pairing.ts";
 import { problemField, shellNotice, type ShellNotice } from "../lib/problems.ts";
+import { LocalLifecycleOptions } from "./LocalLifecycleOptions.tsx";
 import { OnboardingShell } from "./OnboardingShell.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
@@ -94,16 +94,8 @@ export function AddService({ local, baseUrl, connectionGeneration, pairingError,
         <FieldGroup>
           <Field data-disabled={pending}>
             <FieldLabel id="local-mode-label">{translate(locale, "general.autostart")}</FieldLabel>
-            <ToggleGroup aria-labelledby="local-mode-label" orientation="vertical" variant="outline" className="w-full"
-              disabled={pending} value={[mode]} onValueChange={([value]) => {
-                if (value === "background" || value === "app-bound") setMode(value);
-              }}>
-              {localModes.map(option => <ToggleGroupItem key={option} value={option}
-                className="h-auto flex-col items-start gap-0.5 px-3 py-2 text-start whitespace-normal">
-                <span>{translate(locale, `general.localMode.${option}`)}</span>
-                <span className="font-normal text-muted-foreground">{translate(locale, `general.localMode.${option}.description`)}</span>
-              </ToggleGroupItem>)}
-            </ToggleGroup>
+            <LocalLifecycleOptions labelledBy="local-mode-label" options={localModes} mode={mode}
+              disabled={pending} onChange={setMode} />
           </Field>
           {modeError && <ProblemDisplay problem={modeError} />}
           {!modeError && local.error && <ProblemDisplay problem={local.error} />}

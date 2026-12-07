@@ -2,21 +2,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use bevy_ecs::resource::Resource;
 use futures::StreamExt;
+use metheus_daemon_instance::{MANAGED_SHUTDOWN_TOKEN_HEADER, ManagedSessionIdentity};
 use ring::digest::{self, Digest};
 use subtle::ConstantTimeEq;
 use tokio::sync::{Notify, RwLock, watch};
 use tokio::time::Instant;
 
-const TOKEN_HEADER: &str = "x-metheus-shutdown-token";
 const BUDGET: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Resource)]
@@ -45,15 +45,25 @@ impl Shutdown {
         }))
     }
 
-    pub(crate) fn mount(&self, router: Router, token: Digest) -> Router {
-        // Both routers are only served by the daemon's loopback listener.
+    pub(crate) fn mount(
+        &self,
+        router: Router,
+        token: Digest,
+        session: Option<ManagedSessionIdentity>,
+    ) -> Router {
+        // These routes are served by the loopback listener and reject forwarding headers.
+        let mut internal = Router::new()
+            .route("/internal/shutdown", post(request_shutdown))
+            .with_state(self.clone());
+        if let Some(identity) = session {
+            internal = internal.route(
+                "/internal/managed-session",
+                get(move || async move { ([(header::CACHE_CONTROL, "no-store")], Json(identity)) }),
+            );
+        }
         router
             .layer(middleware::from_fn_with_state(self.clone(), requests))
-            .merge(
-                Router::new()
-                    .route("/internal/shutdown", post(request_shutdown))
-                    .with_state((self.clone(), token)),
-            )
+            .merge(internal.route_layer(middleware::from_fn_with_state(token, authenticate)))
     }
 
     pub(crate) fn requested(&self) -> bool {
@@ -154,24 +164,32 @@ async fn requests(State(shutdown): State<Shutdown>, request: Request, next: Next
     response
 }
 
-async fn request_shutdown(
-    State((shutdown, expected)): State<(Shutdown, Digest)>,
-    headers: HeaderMap,
-) -> StatusCode {
+async fn authenticate(
+    State(expected): State<Digest>,
+    request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    check_token(&expected, request.headers())?;
+    Ok(next.run(request).await)
+}
+
+fn check_token(expected: &Digest, headers: &HeaderMap) -> Result<(), StatusCode> {
     if headers.keys().any(|name| {
         let name = name.as_str();
         name == "forwarded" || name.starts_with("x-forwarded-")
     }) {
-        return StatusCode::FORBIDDEN;
+        return Err(StatusCode::FORBIDDEN);
     }
-    let mut tokens = headers.get_all(TOKEN_HEADER).iter();
-    let Some(token) = tokens.next() else {
-        return StatusCode::UNAUTHORIZED;
-    };
+    let mut tokens = headers.get_all(MANAGED_SHUTDOWN_TOKEN_HEADER).iter();
+    let token = tokens.next().ok_or(StatusCode::UNAUTHORIZED)?;
     let actual = digest::digest(&digest::SHA256, token.as_bytes());
     if tokens.next().is_some() || !bool::from(expected.as_ref().ct_eq(actual.as_ref())) {
-        return StatusCode::UNAUTHORIZED;
+        return Err(StatusCode::UNAUTHORIZED);
     }
+    Ok(())
+}
+
+async fn request_shutdown(State(shutdown): State<Shutdown>) -> StatusCode {
     shutdown.0.deadline.send_if_modified(|deadline| {
         if deadline.is_some() {
             return false;

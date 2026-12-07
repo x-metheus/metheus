@@ -180,6 +180,7 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
             crate::open_browser::<tauri::Wry>,
             crate::certificate_untrusted,
             crate::retry_connection_load,
+            crate::retry_disable_local_login_startup,
             crate::pending_pairing_request::<tauri::Wry>,
             crate::resolve_pairing_request,
             crate::save_remote_image,

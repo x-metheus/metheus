@@ -50,3 +50,11 @@ test("an environment-configured provider bypasses the setup form", async () => {
 test("provider removal during a background refetch guards the Conversation and preserves its draft", async () => {
   await exerciseOnboarding("provider-removal");
 });
+
+test("a settings refetch failure preserves the confirmed no-provider guards", async () => {
+  await exerciseOnboarding("provider-refetch-error");
+});
+
+test("retry clears the remote-switch login startup warning without leaving the workspace", async () => {
+  await exerciseOnboarding("login-autostart-retry");
+});

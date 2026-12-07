@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { BotIcon } from "@/components/icons";
-import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 
@@ -21,7 +21,7 @@ export function OnboardingShell({ step, title, children }: {
       <Card aria-labelledby="onboarding-title">
         <CardHeader>
           <CardDescription>{translate(locale, "onboarding.step", { step: step.toLocaleString(locale) })}</CardDescription>
-          <h1 id="onboarding-title" className="text-2xl font-semibold tracking-tight">{title}</h1>
+          <CardTitle className="text-2xl font-semibold tracking-tight"><h1 id="onboarding-title">{title}</h1></CardTitle>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">{children}</CardContent>
       </Card>

@@ -14,12 +14,12 @@ import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
 import { translate } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
-import { agentDaemon, DaemonError, type Provider, type ProviderConfiguration } from "../../lib/agentDaemon.ts";
+import { agentDaemon, type Provider, type ProviderConfiguration } from "../../lib/agentDaemon.ts";
 import type { ConnectionGeneration } from "../../lib/generated/bindings.ts";
 import type { DisplayProblem } from "../../lib/i18n/problems/types.ts";
 import { problemFromError } from "../../lib/problems.ts";
 import { agentSettingsKey, useAgentSettings } from "../../lib/useAgentSettings.ts";
-import { providerConfigurationsKey, useProviderWrites } from "../../lib/useProviderWrites.ts";
+import { providerConfigurationsKey, providerWriteFailure, useProviderWrites } from "../../lib/useProviderWrites.ts";
 import { ProblemDisplay } from "../ProblemDisplay.tsx";
 import { builtInProviders, ModelForm, ProviderForm } from "./ProviderForms.tsx";
 
@@ -47,7 +47,7 @@ export function ProviderSettings({ baseUrl, connectionGeneration }: { baseUrl: s
   const [editor, setEditor] = useState<ProviderEditor>();
   const [feedback, setFeedback] = useState<Feedback>();
   const [busy, setBusy] = useState(false);
-  const [pendingSwitch, setPendingSwitch] = useState<{ action: ProviderUpdate; messageKey: ProviderSuccess; problem: DisplayProblem }>();
+  const [pendingSwitch, setPendingSwitch] = useState<{ confirm: () => void; problem: DisplayProblem }>();
 
   const active = settings?.active;
   const configurations = providers.data?.configurations ?? [];
@@ -90,15 +90,9 @@ export function ProviderSettings({ baseUrl, connectionGeneration }: { baseUrl: s
       setEditor(undefined);
       setFeedback({ status: "success", messageKey });
     } catch (error) {
-      if (!confirmed && error instanceof DaemonError && error.code === "provider_switch_confirmation_required") {
-        setPendingSwitch({ action, messageKey, problem: error.problem });
-      } else {
-        setFeedback({
-          status: "error",
-          problem: problemFromError(error),
-          retry: () => void update(action, messageKey, confirmed),
-        });
-      }
+      const { problem, retry, confirm } = providerWriteFailure(error, confirmed, next => void update(action, messageKey, next));
+      if (confirm) setPendingSwitch({ problem, confirm });
+      else setFeedback({ status: "error", problem, retry });
     } finally {
       setBusy(false);
     }
@@ -121,7 +115,7 @@ export function ProviderSettings({ baseUrl, connectionGeneration }: { baseUrl: s
         <AlertDialogCancel>{translate(locale, "settings.common.cancel")}</AlertDialogCancel>
         <AlertDialogAction onClick={() => {
           setPendingSwitch(undefined);
-          void update(pendingSwitch.action, pendingSwitch.messageKey, true);
+          pendingSwitch.confirm();
         }}>{translate(locale, "settings.provider.switch")}</AlertDialogAction>
       </AlertDialogFooter>
     </AlertDialogContent>

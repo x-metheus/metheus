@@ -10,6 +10,7 @@ import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
 import { isLanguagePreference, languageNames } from "../../lib/i18n/locale.ts";
 import type { LocalDaemonController } from "../../lib/localDaemon.ts";
 import { shellNotice, type ShellNotice } from "../../lib/problems.ts";
+import { LocalLifecycleOptions } from "../LocalLifecycleOptions.tsx";
 import { ProblemDisplay } from "../ProblemDisplay.tsx";
 
 const localModes = ["background", "app-bound", "manual"] as const satisfies readonly LocalLifecycleMode[];
@@ -36,17 +37,8 @@ export function GeneralSettings({ local }: { local: LocalDaemonController }) {
     {local.canSetMode && <Field data-disabled={saving}>
       <FieldLabel id="autostart" tabIndex={-1}>{translate(locale, "general.autostart")}</FieldLabel>
       {local.mode === null && <FieldDescription>{translate(locale, "general.localMode.legacy")}</FieldDescription>}
-      <ToggleGroup aria-labelledby="autostart" orientation="vertical" variant="outline" className="w-full"
-        disabled={saving} value={local.mode ? [local.mode] : []} onValueChange={([value]) => {
-          const next = localModes.find(candidate => candidate === value);
-          if (next) void changeMode(next);
-        }}>
-        {localModes.map(option => <ToggleGroupItem key={option} value={option}
-          className="h-auto flex-col items-start gap-0.5 px-3 py-2 text-start whitespace-normal">
-          <span>{translate(locale, `general.localMode.${option}`)}</span>
-          <span className="font-normal text-muted-foreground">{translate(locale, `general.localMode.${option}.description`)}</span>
-        </ToggleGroupItem>)}
-      </ToggleGroup>
+      <LocalLifecycleOptions labelledBy="autostart" options={localModes} mode={local.mode}
+        disabled={saving} onChange={next => void changeMode(next)} />
       {local.mode === "app-bound" && local.attached && !local.managed && <Alert role="status">
         <AlertDescription>{translate(locale, "general.localMode.unmanaged")}</AlertDescription>
       </Alert>}

@@ -9,7 +9,7 @@ use tauri::test::{
 use tauri::webview::InvokeRequest;
 use tauri::{App, WebviewWindow, WebviewWindowBuilder};
 
-use crate::{connection_ipc, decode_connection, PairingDecision, ShellState};
+use crate::{connection_ipc, decode_connection, BootstrapState, PairingDecision, ShellState};
 
 #[test]
 fn bootstrap_returns_only_public_connection_metadata() {
@@ -260,6 +260,7 @@ async fn concurrent_pairing_commits_publish_only_the_persisted_generation() {
             app.handle(),
             &shell,
             ConnectionGeneration::INITIAL,
+            crate::PairingSource::Manual,
             Ok(replacement.clone()),
             &registrar,
             move |secret| {
@@ -286,6 +287,7 @@ async fn concurrent_pairing_commits_publish_only_the_persisted_generation() {
                 app.handle(),
                 &shell,
                 ConnectionGeneration::INITIAL,
+                crate::PairingSource::Manual,
                 Ok(replacement),
                 &registrar,
                 |_| panic!("stale generation reached the keychain"),
@@ -320,14 +322,144 @@ async fn concurrent_pairing_commits_publish_only_the_persisted_generation() {
         .await;
 }
 
+#[tokio::test]
+async fn live_pairing_links_take_precedence_over_an_in_flight_manual_exchange() {
+    use crate::{save_connection, PairingSource};
+    use connection_ipc::ConnectionGeneration;
+    use tauri::Manager;
+
+    let generation = ConnectionGeneration::INITIAL;
+    let initial = BootstrapState::initial(None, fixture_local(), None, None);
+    let directory = tempfile::tempdir().expect("temporary desktop profile");
+    let mut context = mock_context(noop_assets());
+    context.config_mut().app.app_directories_override = Some(
+        tauri::utils::config::AppDirectoriesOverride::Root(directory.path().into()),
+    );
+    let app = mock_builder()
+        .manage(ShellState::new(initial, None))
+        .manage(crate::CurrentProxy::new(crate::Proxy::new(
+            None, generation,
+        )))
+        .manage(crate::LocalDaemon::for_desktop(
+            directory.path().into(),
+            None,
+            None,
+        ))
+        .manage(crate::desktop_tools::DesktopTools::default())
+        .build(context)
+        .expect("mock desktop app");
+    tauri_specta::Builder::<MockRuntime>::new()
+        .events(tauri_specta::collect_events![
+            connection_ipc::ConnectionChanged,
+            crate::PairingRequestAvailable
+        ])
+        .mount_events(&app);
+    let shell = app.state::<ShellState>();
+    let registrar = TestLoginStartup::default();
+    let manual = crate::Connection {
+        base_url: "http://127.0.0.1:7321".into(),
+        token: "local-device-token".into(),
+        local_instance_id: Some(uuid::Uuid::new_v4()),
+        native_credential: None,
+    };
+    shell
+        .commit
+        .lock()
+        .await
+        .authorize_manual_pairing(
+            generation,
+            &crate::service_origin(&manual.base_url).unwrap(),
+        )
+        .unwrap();
+
+    // The link arrives after the local exchange is authorized and before its result is committed.
+    let link_id = {
+        let mut state = shell.commit.lock().await;
+        state.queue_pairing(crate::PairingLink {
+            service_url: "https://first.example".into(),
+            code: zeroize::Zeroizing::new("first-code".into()),
+        });
+        state.pending_pairing.as_ref().unwrap().info.id
+    };
+    let error = save_connection(
+        app.handle(),
+        &shell,
+        generation,
+        PairingSource::Manual,
+        Ok(manual),
+        &registrar,
+        |_| panic!("the queued link must take precedence before persisting the manual pairing"),
+    )
+    .await
+    .expect_err("manual pairing is superseded");
+    assert_eq!(
+        serde_json::to_value(error).unwrap()["code"],
+        "shell_connection_changed"
+    );
+
+    let next_id = {
+        let mut state = shell.commit.lock().await;
+        assert!(state.bootstrap.base_url.is_none());
+        let first = state
+            .decide_pairing(link_id, PairingDecision::Pair)
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.link.service_url, "https://first.example");
+        state.queue_pairing(crate::PairingLink {
+            service_url: "https://next.example".into(),
+            code: zeroize::Zeroizing::new("next-code".into()),
+        });
+        state.pending_pairing.as_ref().unwrap().info.id
+    };
+    let first =
+        decode_connection(r#"{"baseUrl":"https://first.example","token":"device-token"}"#).unwrap();
+    let committed = save_connection(
+        app.handle(),
+        &shell,
+        generation,
+        PairingSource::Link,
+        Ok(first),
+        &registrar,
+        |_| Ok(()),
+    )
+    .await
+    .unwrap();
+    let mut state = shell.commit.lock().await;
+    let pending = state
+        .pending_pairing
+        .as_ref()
+        .expect("keep the next link after the first commit");
+    assert_eq!(
+        pending.info.connection_generation,
+        committed.connection_generation
+    );
+    assert_eq!(pending.info.service_url, "https://next.example");
+    assert!(pending.info.requires_confirmation);
+    assert_ne!(
+        pending.info.id, next_id,
+        "reconfirm the link against the newly paired origin"
+    );
+    crate::publish_connection(app.handle(), &mut state, None, None, &registrar).await;
+    assert!(
+        state.pending_pairing.is_none(),
+        "disconnect clears the superseded prompt"
+    );
+}
+
 #[derive(Default)]
-struct TestLoginStartup(std::cell::RefCell<Vec<crate::agent_daemon::LoginStartup>>);
+struct TestLoginStartup(
+    std::cell::RefCell<Vec<crate::agent_daemon::LoginStartup>>,
+    std::cell::Cell<bool>,
+);
 
 impl crate::agent_daemon::AutostartRegistrar for TestLoginStartup {
-    type Error = std::convert::Infallible;
+    type Error = std::io::Error;
 
     fn update(&self, startup: crate::agent_daemon::LoginStartup) -> Result<(), Self::Error> {
         self.0.borrow_mut().push(startup);
+        if self.1.get() {
+            return Err(std::io::Error::other("login registry unavailable"));
+        }
         Ok(())
     }
 }
@@ -379,18 +511,33 @@ async fn switching_remote_disables_login_startup_while_leaving_the_local_daemon_
         ])
         .mount_events(&app);
     let mut state = state.commit.lock().await;
+    registrar.1.set(true);
     let boot =
         crate::publish_connection(app.handle(), &mut state, Some(remote), None, &registrar).await;
     assert_eq!(boot.base_url.as_deref(), Some("https://daemon.example"));
     assert_eq!(
-        *registrar.0.borrow(),
-        [LoginStartup::Enabled, LoginStartup::Disabled]
+        serde_json::to_value(&boot.problem).unwrap()["code"],
+        "shell_local_login_autostart_failed"
     );
+    assert!(
+        crate::retry_login_startup_removal(app.handle(), &mut state.bootstrap, &registrar).is_err()
+    );
+    assert!(state.bootstrap.problem.is_some());
+    registrar.1.set(false);
+    let retried =
+        crate::retry_login_startup_removal(app.handle(), &mut state.bootstrap, &registrar).unwrap();
+    assert!(retried.problem.is_none());
+    assert_eq!(retried.connection_generation, boot.connection_generation);
     assert!(std::net::TcpStream::connect(local_address).is_ok());
     crate::publish_connection(app.handle(), &mut state, None, None, &registrar).await;
     assert_eq!(
         *registrar.0.borrow(),
-        [LoginStartup::Enabled, LoginStartup::Disabled]
+        [
+            LoginStartup::Enabled,
+            LoginStartup::Disabled,
+            LoginStartup::Disabled,
+            LoginStartup::Disabled
+        ]
     );
     assert!(std::net::TcpStream::connect(local_address).is_ok());
 }

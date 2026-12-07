@@ -204,13 +204,14 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
     }
     let managed_token = managed_session::shutdown_token()?;
     let shutdown = store.shutdown().clone();
-    let _managed_session = if let Some(token) = managed_token {
-        router = shutdown.mount(router, token_digest(&token));
-        app.insert_resource(shutdown.clone());
+    let managed_session = if let Some(token) = managed_token {
         let session = managed_session::ManagedSession::publish(&home, instance.id, &token)?;
-        if let Some(session) = &session {
-            router = router.layer(axum::Extension(session.boot_id));
-        }
+        router = shutdown.mount(
+            router,
+            token_digest(&token),
+            session.as_ref().map(|session| session.identity),
+        );
+        app.insert_resource(shutdown.clone());
         session
     } else {
         None
@@ -281,6 +282,9 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
     http_abort.abort();
     subscriptions.abort();
     writer_abort.abort();
+    if let Some(session) = managed_session {
+        session.cleanup();
+    }
     tracing::info!(?exit, "Agent Daemon exit");
     if shutdown.requested() {
         // Tokio otherwise waits indefinitely for a blocking task after the drain deadline.

@@ -13,8 +13,9 @@ use std::os::windows::process::CommandExt;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use metheus_daemon_instance::{
-    Config, DaemonHome, DaemonHomeError, Health, MANAGED_SESSION_PATH_ENV,
-    MANAGED_SHUTDOWN_TOKEN_ENV, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, SERVICE,
+    Config, DaemonHome, DaemonHomeError, Health, ManagedSessionIdentity, MANAGED_SESSION_PATH_ENV,
+    MANAGED_SHUTDOWN_TOKEN_ENV, MANAGED_SHUTDOWN_TOKEN_HEADER, PROTOCOL_VERSION,
+    PROTOCOL_VERSION_HEADER, SERVICE,
 };
 use metheus_protocol::ShellProblem::*;
 use metheus_protocol::{ProblemBody, ProblemKind};
@@ -190,6 +191,36 @@ struct ManagedSession {
     token: String,
 }
 
+impl ManagedSession {
+    fn shutdown_token(&self) -> reqwest::header::HeaderValue {
+        let mut token = reqwest::header::HeaderValue::from_str(&self.token)
+            .expect("a validated base64url shutdown token is a valid header value");
+        token.set_sensitive(true);
+        token
+    }
+
+    async fn matches(&self, client: &Client, origin: &str, health: &Health) -> bool {
+        if self.instance_id != health.instance_id {
+            return false;
+        }
+        let Ok(response) = client
+            .get(format!("{origin}/internal/managed-session"))
+            .header(MANAGED_SHUTDOWN_TOKEN_HEADER, self.shutdown_token())
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await
+        else {
+            return false;
+        };
+        response.status() == reqwest::StatusCode::OK
+            && read_json_body::<ManagedSessionIdentity>(response)
+                .await
+                .is_ok_and(|active| {
+                    active.instance_id == self.instance_id && active.boot_id == self.boot_id
+                })
+    }
+}
+
 impl Drop for ManagedSession {
     fn drop(&mut self) {
         self.token.zeroize();
@@ -268,19 +299,12 @@ impl LocalDaemon {
             return None;
         }
         let reader = File::open(path).ok()?.take(1024);
-        serde_json::from_reader(BufReader::new(reader)).ok()
-    }
-
-    fn managed_session(&self, health: &Health) -> Option<ManagedSession> {
-        let boot_id = health.managed_boot_id?;
-        let session = self.read_managed_session()?;
+        let session: ManagedSession = serde_json::from_reader(BufReader::new(reader)).ok()?;
         let mut decoded = Zeroizing::new([0; 32]);
-        (session.instance_id == health.instance_id
-            && session.boot_id == boot_id
-            && matches!(
-                URL_SAFE_NO_PAD.decode_slice(&session.token, decoded.as_mut()),
-                Ok(32)
-            ))
+        matches!(
+            URL_SAFE_NO_PAD.decode_slice(&session.token, decoded.as_mut()),
+            Ok(32)
+        )
         .then_some(session)
     }
 
@@ -301,11 +325,7 @@ impl LocalDaemon {
                 None
             }
         };
-        let managed = paired
-            && self.profile_directory.join(MANAGED_SESSION_FILE).is_file()
-            && self.attached_instance().await.is_ok_and(|active| {
-                active.is_some_and(|(_, _, health)| self.managed_session(&health).is_some())
-            });
+        let managed = paired && self.attached_managed_instance().await.unwrap_or(false);
         super::connection_ipc::LocalDaemonInfo {
             base_url: self.origin(),
             mode,
@@ -622,9 +642,16 @@ impl LocalDaemon {
                 "The local Agent Daemon identity changed",
             ));
         }
+        let managed = if let Some(session) = self.read_managed_session() {
+            session
+                .matches(&local_client()?, &local_origin(address), &health)
+                .await
+        } else {
+            false
+        };
         Ok(Some(LocalReadiness {
             attached,
-            managed: self.managed_session(&health).is_some(),
+            managed,
             protocol_version: (health.protocol_version != PROTOCOL_VERSION)
                 .then_some(health.protocol_version),
         }))
@@ -641,21 +668,39 @@ impl LocalDaemon {
         {
             return Ok(());
         }
-        let Some((client, origin, health)) = self.attached_instance().await? else {
+        let Some(session) = self.read_managed_session() else {
             return Ok(());
         };
-        let Some(session) = self.managed_session(&health) else {
+        let Ok(home) = self.home() else {
             return Ok(());
         };
-        if update.suppresses_shutdown(code) {
+        if home.instance_id().ok() != Some(session.instance_id) {
             return Ok(());
         }
-        let mut token =
-            reqwest::header::HeaderValue::from_str(&session.token).map_err(shutdown_failed)?;
-        token.set_sensitive(true);
+        let address = configured_address(home)?;
+        let origin = local_origin(address);
+        if self
+            .saved_instance
+            .lock()
+            .expect("saved daemon identity lock poisoned")
+            .as_ref()
+            .is_some_and(|(id, saved_origin)| *id != session.instance_id || *saved_origin != origin)
+        {
+            return Ok(());
+        }
+        let client = local_client()?;
+        let HealthProbe::Ready(health) = self
+            .live_instance(address, &client, REQUEST_TIMEOUT)
+            .await?
+        else {
+            return Ok(());
+        };
+        if !session.matches(&client, &origin, &health).await || update.suppresses_shutdown(code) {
+            return Ok(());
+        }
         let status = client
             .post(format!("{origin}/internal/shutdown"))
-            .header("X-Metheus-Shutdown-Token", token)
+            .header(MANAGED_SHUTDOWN_TOKEN_HEADER, session.shutdown_token())
             .timeout(REQUEST_TIMEOUT)
             .send()
             .await
@@ -678,28 +723,29 @@ impl LocalDaemon {
         .map_err(shutdown_failed)
     }
 
-    async fn attached_instance(&self) -> Result<Option<(Client, String, Health)>, ShellError> {
+    async fn attached_managed_instance(&self) -> Result<bool, ShellError> {
+        let Some(session) = self.read_managed_session() else {
+            return Ok(false);
+        };
         let saved = self
             .saved_instance
             .lock()
             .expect("saved daemon identity lock poisoned")
             .clone();
         let Some((id, origin)) = saved else {
-            return Ok(None);
+            return Ok(false);
         };
         let address = configured_address(self.home()?)?;
-        if origin != local_origin(address) {
-            return Ok(None);
+        if id != session.instance_id || origin != local_origin(address) {
+            return Ok(false);
         }
         let client = local_client()?;
         match self
             .live_instance(address, &client, REQUEST_TIMEOUT)
             .await?
         {
-            HealthProbe::Ready(health) if health.instance_id == id => {
-                Ok(Some((client, origin, health)))
-            }
-            _ => Ok(None),
+            HealthProbe::Ready(health) => Ok(session.matches(&client, &origin, &health).await),
+            _ => Ok(false),
         }
     }
 

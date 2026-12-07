@@ -1329,7 +1329,8 @@ test("startup and reconnect request a live stream without a cursor", async () =>
     baseUrl: () => paired ? baseUrl : null,
     handlers: {
       pair_remote_connection: args => pair(String(args.baseUrl), String(args.code)),
-      clear_connection: async ({ scope }) => {
+      clear_connection: async ({ reason, scope }) => {
+        expect(reason).toBe("disconnect");
         expect(scope).toEqual({ expectedOrigin: baseUrl, connectionGeneration: "0" });
         paired = false;
         return { ...await daemonBootstrap(), connectionGeneration: "1" };

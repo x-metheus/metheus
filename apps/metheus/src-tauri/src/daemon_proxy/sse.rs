@@ -6,9 +6,9 @@ use tauri::{ipc::Channel, Runtime, State, Webview};
 use tokio::sync::oneshot;
 
 use super::{
-    daemon_request_error, decode_json_outcome, immediate_outcome, paired_request,
+    daemon_request_error, decode_json_outcome, immediate_outcome, paired_request, read_body,
     request_cancelled, request_denied, require_main, valid_segment, CurrentProxy, JsonOutcome,
-    JsonResponse, Proxy,
+    JsonResponse, Proxy, MAX_PROBLEM_BYTES,
 };
 use crate::connection_ipc::{CancellationHandle, ConnectionGeneration};
 use crate::shell_error::ShellError;
@@ -17,7 +17,6 @@ use metheus_protocol::ShellProblem;
 // Bound incomplete frames as well as frames waiting to cross IPC. Leave headroom for
 // timeline items that contain full messages or Bot Cards.
 const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
-const MAX_PROBLEM_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -101,15 +100,10 @@ pub(crate) async fn stream_daemon_events<R: Runtime>(
             } else if let Some(outcome) = immediate_outcome(status, false)? {
                 outcome
             } else {
-                let mut body = Vec::new();
-                while let Some(chunk) = response.chunk().await.map_err(daemon_request_error)? {
-                    if body.len() + chunk.len() > MAX_PROBLEM_BYTES {
-                        return Err(invalid_stream(
-                            "The Agent Daemon stream error exceeded the size limit",
-                        ));
-                    }
-                    body.extend_from_slice(&chunk);
-                }
+                let body = read_body(response, MAX_PROBLEM_BYTES, || {
+                    invalid_stream("The Agent Daemon stream error exceeded the size limit")
+                })
+                .await?;
                 decode_json_outcome(status, &body)
             };
             Ok(JsonResponse {

@@ -11,14 +11,13 @@ import { resultOf } from "../lib/daemonIpc.ts";
 import { commands } from "../lib/generated/bindings.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
-export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, actions, pairingError, shellProblems }: {
+export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, actions, shellProblems }: {
   mismatch: ProtocolMismatch;
   local: boolean;
   checking: boolean;
   localError: DisplayProblem | undefined;
   retry: () => Promise<number | void>;
   actions: ReactNode;
-  pairingError?: DisplayProblem | undefined;
   shellProblems?: ReactNode;
 }) {
   const { locale } = useDisplayLanguage();
@@ -77,7 +76,6 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
           {typeof status === "number" ? translate(locale, "connection.upgrade.stillIncompatible", { version: versions.format(status) }) : translate(locale, status)}
         </p>}
         {problem && <ProblemDisplay problem={problem} />}
-        {pairingError && <ProblemDisplay problem={pairingError} />}
         {shellProblems}
       </CardContent>
       <CardFooter className="flex flex-wrap gap-2">

@@ -27,10 +27,11 @@ export const commands = {
 	cancelDaemonRequest: (handle: CancellationHandle, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("cancel_daemon_request", { handle }, options)),
 	pairLocalConnection: (baseUrl: string, code: string, localInstanceId: string | null, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("pair_local_connection", { baseUrl, code, localInstanceId, connectionGeneration }, options)),
 	pairRemoteConnection: (baseUrl: string, code: string, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("pair_remote_connection", { baseUrl, code, connectionGeneration }, options)),
-	clearConnection: (revoked: boolean, scope: ConnectionScope, options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("clear_connection", { revoked, scope }, options)),
+	clearConnection: (reason: ClearConnectionReason, scope: ConnectionScope, options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("clear_connection", { reason, scope }, options)),
 	openBrowser: (value: string, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("open_browser", { value }, options)),
 	certificateUntrusted: (origin: string, options?: InvokeOptions) => typedError<boolean, ShellError>(__TAURI_INVOKE("certificate_untrusted", { origin }, options)),
 	retryConnectionLoad: (options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("retry_connection_load", undefined, options)),
+	retryDisableLocalLoginStartup: (options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("retry_disable_local_login_startup", undefined, options)),
 	pendingPairingRequest: (options?: InvokeOptions) => typedError<PendingPairingInfo | null, ShellError>(__TAURI_INVOKE("pending_pairing_request", undefined, options)),
 	resolvePairingRequest: (id: string, decision: PairingDecision, options?: InvokeOptions) => typedError<BootstrapState | null, ShellError>(__TAURI_INVOKE("resolve_pairing_request", { id, decision }, options)),
 	saveRemoteImage: (url: string, name: string, options?: InvokeOptions) => typedError<string, ShellError>(__TAURI_INVOKE("save_remote_image", { url, name }, options)),
@@ -135,6 +136,8 @@ export type CancellationHandle = {
 
 /**  A caller-generated UUID for one cancellable request or stream. */
 export type CancellationId = string;
+
+export type ClearConnectionReason = "disconnect" | "revoked";
 
 /**  A complete connection snapshot for the new generation after pair, switch, or disconnect. */
 export type ConnectionChanged = BootstrapState;

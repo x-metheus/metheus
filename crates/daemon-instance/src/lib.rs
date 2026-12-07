@@ -131,16 +131,20 @@ pub struct Health {
     /// Zero identifies a health response from before protocol negotiation.
     #[serde(rename = "protocolVersion", default)]
     pub protocol_version: u32,
-    /// Identifies the boot that published a desktop-managed session credential.
-    #[serde(
-        rename = "managedBootId",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub managed_boot_id: Option<Uuid>,
+}
+
+/// Identity returned by the authenticated local managed-session endpoint.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedSessionIdentity {
+    pub instance_id: Uuid,
+    pub boot_id: Uuid,
 }
 
 pub const SERVICE: &str = "metheus-agent-daemon";
+
+/// Header used to authenticate desktop-managed session requests.
+pub const MANAGED_SHUTDOWN_TOKEN_HEADER: &str = "x-metheus-shutdown-token";
 
 /// Per-launch shutdown credential passed from the desktop to a local Agent Daemon.
 pub const MANAGED_SHUTDOWN_TOKEN_ENV: &str = "METHEUS_MANAGED_SHUTDOWN_TOKEN";

@@ -279,6 +279,57 @@ async fn write_health(stream: &mut tokio::net::TcpStream, body: &str) {
     stream.write_all(response.as_bytes()).await.unwrap();
 }
 
+async fn accept_authenticated_request(
+    listener: &AsyncTcpListener,
+    expected_request: &str,
+    token: &str,
+) -> tokio::net::TcpStream {
+    tokio::time::timeout(REQUEST_TIMEOUT, async {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        assert_eq!(line.trim_end(), expected_request);
+        let mut presented = None;
+        loop {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some((_, value)) = line
+                .split_once(':')
+                .filter(|(name, _)| name.eq_ignore_ascii_case(MANAGED_SHUTDOWN_TOKEN_HEADER))
+            {
+                presented = Some(value.trim().to_owned());
+            }
+        }
+        assert_eq!(presented.as_deref(), Some(token));
+        reader.into_inner()
+    })
+    .await
+    .expect("the expected authenticated request must arrive before timeout")
+}
+
+async fn report_managed_session(
+    listener: &AsyncTcpListener,
+    token: &str,
+    identity: Option<(Uuid, Uuid)>,
+) {
+    let mut stream =
+        accept_authenticated_request(listener, "GET /internal/managed-session HTTP/1.1", token)
+            .await;
+    if let Some((id, boot)) = identity {
+        let body = serde_json::json!({"instanceId": id, "bootId": boot});
+        write_health(&mut stream, &body.to_string()).await;
+    } else {
+        stream
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn reconnect_only_marks_the_active_managed_boot_as_managed() {
     let profile = tempfile::tempdir().unwrap();
@@ -298,19 +349,20 @@ async fn reconnect_only_marks_the_active_managed_boot_as_managed() {
         Some((id, local_origin(address))),
     );
     let boot = Uuid::new_v4();
+    let token = URL_SAFE_NO_PAD.encode([7; 32]);
     fs::write(
         profile.path().join("managed-session.json"),
-        serde_json::json!({"instanceId": id, "bootId": boot, "token": URL_SAFE_NO_PAD.encode([7; 32])}).to_string(),
+        serde_json::json!({"instanceId": id, "bootId": boot, "token": token}).to_string(),
     ).unwrap();
-    for (reported_boot, managed) in [
-        (Some(boot), true),
+    for (identity, managed) in [
+        (Some((id, boot)), true),
         (None, false),
-        (Some(Uuid::new_v4()), false),
+        (Some((id, Uuid::new_v4())), false),
+        (Some((Uuid::new_v4(), boot)), false),
     ] {
         let (ready, ()) = tokio::join!(daemon.readiness(address, LaunchIntent::Reconnect), async {
-            let mut stream = accept_health_request(&listener).await;
-            let body = serde_json::json!({"service": SERVICE, "instanceId": id, "protocolVersion": PROTOCOL_VERSION, "managedBootId": reported_boot});
-            write_health(&mut stream, &body.to_string()).await;
+            report_health(&listener, SERVICE, id).await;
+            report_managed_session(&listener, &token, identity).await;
         });
         let ready = serde_json::to_value(ready.unwrap().unwrap()).unwrap();
         assert_eq!(ready["attached"], true);
@@ -362,43 +414,82 @@ async fn app_bound_exit_waits_for_the_adopted_daemon_to_finish_shutdown() {
 
     // A standalone restart of the same Daemon Home may leave a stale session file.
     let normal_exit = crate::UpdateExit::default();
-    let (standalone_exit, ()) = tokio::join!(
-        daemon.shutdown_on_exit(0, &normal_exit),
-        report_health(&listener, SERVICE, id)
-    );
+    let (standalone_exit, ()) = tokio::join!(daemon.shutdown_on_exit(0, &normal_exit), async {
+        report_health(&listener, SERVICE, id).await;
+        report_managed_session(&listener, &token, None).await;
+    });
     standalone_exit.unwrap();
     assert!(session.exists());
 
+    assert_managed_shutdown(&daemon, &listener, &session, id, boot, &token).await;
+}
+
+#[tokio::test]
+async fn app_bound_exit_stops_the_managed_daemon_before_pairing_is_saved() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = profile.path().join("home");
+    fs::create_dir(&home).unwrap();
+    let id = Uuid::new_v4();
+    fs::write(home.join("instance-id"), id.to_string()).unwrap();
+    let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    configure(&home, listener.local_addr().unwrap().port());
+    let daemon = LocalDaemon::new(profile.path().into(), None, DaemonHome::at(&home), None);
+    daemon
+        .set_lifecycle_mode(LocalLifecycleMode::AppBound, &TestRegistrar::default())
+        .unwrap();
+    let boot = Uuid::new_v4();
+    let token = URL_SAFE_NO_PAD.encode([8; 32]);
+    let session = profile.path().join("managed-session.json");
+    fs::write(
+        &session,
+        serde_json::json!({"instanceId": id, "bootId": boot, "token": token}).to_string(),
+    )
+    .unwrap();
+
+    assert_managed_shutdown(&daemon, &listener, &session, id, boot, &token).await;
+}
+
+async fn assert_managed_shutdown(
+    daemon: &LocalDaemon,
+    listener: &AsyncTcpListener,
+    session: &Path,
+    id: Uuid,
+    boot: Uuid,
+    token: &str,
+) {
     tokio::time::timeout(REQUEST_TIMEOUT * 2, async {
-        let (result, ()) = tokio::join!(async {
-            daemon.shutdown_on_exit(0, &crate::UpdateExit::default()).await?;
-            assert!(!session.exists(), "the desktop exited before the daemon finished draining");
-            Ok::<_, ShellError>(())
-        }, async {
-            let mut stream = accept_health_request(&listener).await;
-            let body = serde_json::json!({"service": SERVICE, "instanceId": id, "protocolVersion": PROTOCOL_VERSION, "managedBootId": boot});
-            write_health(&mut stream, &body.to_string()).await;
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut reader = BufReader::new(stream);
-            let mut line = String::new();
-            reader.read_line(&mut line).await.unwrap();
-            assert_eq!(line.trim_end(), "POST /internal/shutdown HTTP/1.1");
-            let mut presented = None;
-            loop {
-                line.clear();
-                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
-                if line == "\r\n" { break; }
-                if let Some((name, value)) = line.split_once(':') {
-                    if name.eq_ignore_ascii_case("X-Metheus-Shutdown-Token") {
-                        presented = Some(value.trim().to_owned());
-                    }
-                }
+        let (result, ()) = tokio::join!(
+            async {
+                daemon
+                    .shutdown_on_exit(0, &crate::UpdateExit::default())
+                    .await?;
+                assert!(
+                    !session.exists(),
+                    "the desktop exited before the daemon finished draining"
+                );
+                Ok::<_, ShellError>(())
+            },
+            async {
+                report_health(listener, SERVICE, id).await;
+                report_managed_session(listener, token, Some((id, boot))).await;
+                let mut stream = accept_authenticated_request(
+                    listener,
+                    "POST /internal/shutdown HTTP/1.1",
+                    token,
+                )
+                .await;
+                stream
+                    .write_all(
+                        b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+                tokio::time::sleep(Duration::from_millis(75)).await;
+                fs::remove_file(session).unwrap();
             }
-            assert_eq!(presented.as_deref(), Some(token.as_str()));
-            reader.into_inner().write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
-            tokio::time::sleep(Duration::from_millis(75)).await;
-            fs::remove_file(&session).unwrap();
-        });
+        );
         result.unwrap();
     }).await.unwrap();
 }

@@ -1,3 +1,37 @@
 fn main() {
-    tauri_build::build()
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
+        tauri_build::AppManifest::new().commands(&[
+            "bootstrap",
+            "daemon_json_request",
+            "preview_daemon_attachment",
+            "download_daemon_attachment",
+            "stream_daemon_events",
+            "acknowledge_daemon_stream",
+            "probe_daemon_protocol",
+            "register_daemon_request",
+            "cancel_daemon_request",
+            "pair_local_connection",
+            "pair_remote_connection",
+            "clear_connection",
+            "open_browser",
+            "certificate_untrusted",
+            "retry_connection_load",
+            "retry_disable_local_login_startup",
+            "pending_pairing_request",
+            "resolve_pairing_request",
+            "save_remote_image",
+            "check_update",
+            "install_update",
+            "ensure_local_daemon",
+            "set_local_daemon_mode",
+            "set_desktop_tools_enabled",
+            "local_daemon_pairing_code",
+            "prepare_mcp_oauth_callback",
+            "receive_mcp_oauth_callback",
+            "cancel_mcp_oauth_callback",
+            "show_device_notification",
+            "set_application_menu_labels",
+        ]),
+    ))
+    .expect("generate Tauri application permissions");
 }

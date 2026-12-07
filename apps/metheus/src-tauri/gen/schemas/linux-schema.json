@@ -345,6 +345,366 @@
       "description": "Permission identifier",
       "oneOf": [
         {
+          "description": "Enables the acknowledge_daemon_stream command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-acknowledge-daemon-stream",
+          "markdownDescription": "Enables the acknowledge_daemon_stream command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the bootstrap command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-bootstrap",
+          "markdownDescription": "Enables the bootstrap command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the cancel_daemon_request command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-cancel-daemon-request",
+          "markdownDescription": "Enables the cancel_daemon_request command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the cancel_mcp_oauth_callback command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-cancel-mcp-oauth-callback",
+          "markdownDescription": "Enables the cancel_mcp_oauth_callback command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the certificate_untrusted command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-certificate-untrusted",
+          "markdownDescription": "Enables the certificate_untrusted command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the check_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-check-update",
+          "markdownDescription": "Enables the check_update command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the clear_connection command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-clear-connection",
+          "markdownDescription": "Enables the clear_connection command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the daemon_json_request command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-daemon-json-request",
+          "markdownDescription": "Enables the daemon_json_request command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the download_daemon_attachment command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-download-daemon-attachment",
+          "markdownDescription": "Enables the download_daemon_attachment command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the ensure_local_daemon command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ensure-local-daemon",
+          "markdownDescription": "Enables the ensure_local_daemon command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the install_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-install-update",
+          "markdownDescription": "Enables the install_update command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the local_daemon_pairing_code command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-local-daemon-pairing-code",
+          "markdownDescription": "Enables the local_daemon_pairing_code command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the open_browser command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-browser",
+          "markdownDescription": "Enables the open_browser command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the pair_local_connection command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-pair-local-connection",
+          "markdownDescription": "Enables the pair_local_connection command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the pair_remote_connection command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-pair-remote-connection",
+          "markdownDescription": "Enables the pair_remote_connection command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the pending_pairing_request command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-pending-pairing-request",
+          "markdownDescription": "Enables the pending_pairing_request command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the prepare_mcp_oauth_callback command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-prepare-mcp-oauth-callback",
+          "markdownDescription": "Enables the prepare_mcp_oauth_callback command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the preview_daemon_attachment command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-preview-daemon-attachment",
+          "markdownDescription": "Enables the preview_daemon_attachment command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the probe_daemon_protocol command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-probe-daemon-protocol",
+          "markdownDescription": "Enables the probe_daemon_protocol command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the receive_mcp_oauth_callback command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-receive-mcp-oauth-callback",
+          "markdownDescription": "Enables the receive_mcp_oauth_callback command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the register_daemon_request command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-register-daemon-request",
+          "markdownDescription": "Enables the register_daemon_request command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the resolve_pairing_request command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-resolve-pairing-request",
+          "markdownDescription": "Enables the resolve_pairing_request command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the retry_connection_load command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-retry-connection-load",
+          "markdownDescription": "Enables the retry_connection_load command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the retry_disable_local_login_startup command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-retry-disable-local-login-startup",
+          "markdownDescription": "Enables the retry_disable_local_login_startup command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the save_remote_image command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-save-remote-image",
+          "markdownDescription": "Enables the save_remote_image command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_application_menu_labels command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-application-menu-labels",
+          "markdownDescription": "Enables the set_application_menu_labels command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_desktop_tools_enabled command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-desktop-tools-enabled",
+          "markdownDescription": "Enables the set_desktop_tools_enabled command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_local_daemon_mode command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-local-daemon-mode",
+          "markdownDescription": "Enables the set_local_daemon_mode command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the show_device_notification command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-show-device-notification",
+          "markdownDescription": "Enables the show_device_notification command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the stream_daemon_events command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-stream-daemon-events",
+          "markdownDescription": "Enables the stream_daemon_events command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the acknowledge_daemon_stream command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-acknowledge-daemon-stream",
+          "markdownDescription": "Denies the acknowledge_daemon_stream command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the bootstrap command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-bootstrap",
+          "markdownDescription": "Denies the bootstrap command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the cancel_daemon_request command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-cancel-daemon-request",
+          "markdownDescription": "Denies the cancel_daemon_request command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the cancel_mcp_oauth_callback command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-cancel-mcp-oauth-callback",
+          "markdownDescription": "Denies the cancel_mcp_oauth_callback command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the certificate_untrusted command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-certificate-untrusted",
+          "markdownDescription": "Denies the certificate_untrusted command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the check_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-check-update",
+          "markdownDescription": "Denies the check_update command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the clear_connection command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-clear-connection",
+          "markdownDescription": "Denies the clear_connection command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the daemon_json_request command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-daemon-json-request",
+          "markdownDescription": "Denies the daemon_json_request command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the download_daemon_attachment command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-download-daemon-attachment",
+          "markdownDescription": "Denies the download_daemon_attachment command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ensure_local_daemon command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ensure-local-daemon",
+          "markdownDescription": "Denies the ensure_local_daemon command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the install_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-install-update",
+          "markdownDescription": "Denies the install_update command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the local_daemon_pairing_code command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-local-daemon-pairing-code",
+          "markdownDescription": "Denies the local_daemon_pairing_code command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_browser command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-browser",
+          "markdownDescription": "Denies the open_browser command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the pair_local_connection command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-pair-local-connection",
+          "markdownDescription": "Denies the pair_local_connection command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the pair_remote_connection command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-pair-remote-connection",
+          "markdownDescription": "Denies the pair_remote_connection command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the pending_pairing_request command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-pending-pairing-request",
+          "markdownDescription": "Denies the pending_pairing_request command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the prepare_mcp_oauth_callback command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-prepare-mcp-oauth-callback",
+          "markdownDescription": "Denies the prepare_mcp_oauth_callback command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the preview_daemon_attachment command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-preview-daemon-attachment",
+          "markdownDescription": "Denies the preview_daemon_attachment command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the probe_daemon_protocol command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-probe-daemon-protocol",
+          "markdownDescription": "Denies the probe_daemon_protocol command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the receive_mcp_oauth_callback command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-receive-mcp-oauth-callback",
+          "markdownDescription": "Denies the receive_mcp_oauth_callback command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the register_daemon_request command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-register-daemon-request",
+          "markdownDescription": "Denies the register_daemon_request command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the resolve_pairing_request command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-resolve-pairing-request",
+          "markdownDescription": "Denies the resolve_pairing_request command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the retry_connection_load command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-retry-connection-load",
+          "markdownDescription": "Denies the retry_connection_load command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the retry_disable_local_login_startup command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-retry-disable-local-login-startup",
+          "markdownDescription": "Denies the retry_disable_local_login_startup command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the save_remote_image command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-save-remote-image",
+          "markdownDescription": "Denies the save_remote_image command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_application_menu_labels command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-application-menu-labels",
+          "markdownDescription": "Denies the set_application_menu_labels command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_desktop_tools_enabled command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-desktop-tools-enabled",
+          "markdownDescription": "Denies the set_desktop_tools_enabled command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_local_daemon_mode command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-local-daemon-mode",
+          "markdownDescription": "Denies the set_local_daemon_mode command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the show_device_notification command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-show-device-notification",
+          "markdownDescription": "Denies the show_device_notification command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the stream_daemon_events command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-stream-daemon-events",
+          "markdownDescription": "Denies the stream_daemon_events command without any pre-configured scope."
+        },
+        {
           "description": "This permission set configures if your\napplication can enable or disable auto\nstarting the application on boot.\n\n#### Granted Permissions\n\nIt allows all to check, enable and\ndisable the automatic start on boot.\n\n\n#### This default permission set includes:\n\n- `allow-enable`\n- `allow-disable`\n- `allow-is-enabled`",
           "type": "string",
           "const": "autostart:default",

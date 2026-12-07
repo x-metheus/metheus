@@ -9,10 +9,11 @@ use tauri::{Manager, Runtime, Webview};
 use uuid::Uuid;
 
 use super::{
-    daemon_request_error, decode_json_outcome, immediate_outcome, paired_request,
+    daemon_request_error, decode_json_outcome, immediate_outcome, paired_request, read_body,
     request_cancelled, request_denied, require_main, valid_segment, CurrentProxy, JsonOutcome,
-    Proxy,
+    Proxy, MAX_PROBLEM_BYTES,
 };
+use crate::attachments::{persist_attachment, prepare_attachment};
 use crate::connection_ipc::{CancellationId, ConnectionGeneration, ConnectionScope};
 use crate::shell_error::ShellError;
 
@@ -125,14 +126,18 @@ pub(super) async fn download_to<R: Runtime>(
             let token = token.clone();
             let path = tauri::async_runtime::spawn_blocking(move || {
                 let directory = directory()?;
-                let proxy = writer;
-                // Serialize the last scope check and file write with retirement and cancellation.
-                let _requests = proxy.requests()?;
-                proxy.paired_connection(&write_scope)?;
+                writer.paired_connection(&write_scope)?;
                 if token.is_cancelled() {
                     return Err(request_cancelled());
                 }
-                crate::attachments::write_attachment(&directory, &request.filename, &value.bytes)
+                let file = prepare_attachment(&directory, &request.filename, &value.bytes)?;
+                // Serialize publication of the finished file with retirement and cancellation.
+                let _requests = writer.requests()?;
+                writer.paired_connection(&write_scope)?;
+                if token.is_cancelled() {
+                    return Err(request_cancelled());
+                }
+                persist_attachment(file, &directory, &request.filename)
             })
             .await
             .map_err(|error| {
@@ -210,7 +215,6 @@ async fn attachment_failure(
     let outcome = if let Some(outcome) = immediate_outcome(status, false)? {
         outcome
     } else {
-        const MAX_PROBLEM_BYTES: usize = 64 * 1024;
         let bytes = read_body(response, MAX_PROBLEM_BYTES, || {
             ShellError::new(
                 ShellProblem::ShellDaemonResponseInvalid,
@@ -277,25 +281,4 @@ fn validate_path(path: &str) -> Result<(), ShellError> {
     } else {
         Err(request_denied("path"))
     }
-}
-
-async fn read_body(
-    mut response: Response,
-    limit: usize,
-    too_large: impl Fn() -> ShellError,
-) -> Result<Vec<u8>, ShellError> {
-    if response
-        .content_length()
-        .is_some_and(|length| length > limit as u64)
-    {
-        return Err(too_large());
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(daemon_request_error)? {
-        if chunk.len() > limit - bytes.len() {
-            return Err(too_large());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
 }

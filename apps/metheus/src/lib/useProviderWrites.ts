@@ -1,10 +1,20 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { agentDaemon, type Provider, type ProviderConfigurations } from "./agentDaemon.ts";
+import { agentDaemon, DaemonError, type Provider, type ProviderConfigurations } from "./agentDaemon.ts";
 import type { ConnectionScope } from "./generated/bindings.ts";
+import { problemFromError } from "./problems.ts";
 import { agentSettingsKey } from "./useAgentSettings.ts";
 
 export function providerConfigurationsKey({ expectedOrigin, connectionGeneration }: ConnectionScope) {
   return ["provider-configurations", expectedOrigin, connectionGeneration] as const;
+}
+
+export function providerWriteFailure(error: unknown, confirmed: boolean, retry: (confirmed: boolean) => void) {
+  const requiresConfirmation = !confirmed && error instanceof DaemonError && error.code === "provider_switch_confirmation_required";
+  return {
+    problem: problemFromError(error),
+    retry: () => retry(confirmed),
+    ...(requiresConfirmation && { confirm: () => retry(true) }),
+  };
 }
 
 export function useProviderWrites(scope: ConnectionScope) {

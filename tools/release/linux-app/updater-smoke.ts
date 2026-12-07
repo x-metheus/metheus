@@ -39,7 +39,7 @@ async function wd(method: string, route: string, body?: unknown): Promise<unknow
   assert.ok(response.ok, JSON.stringify(result));
   return result.value;
 }
-async function invoke(method: keyof Pick<typeof commands, "bootstrap" | "checkUpdate" | "installUpdate" | "restartApp">): Promise<unknown> {
+async function invoke(method: keyof Pick<typeof commands, "bootstrap" | "checkUpdate" | "installUpdate">): Promise<unknown> {
   return wd("POST", `/session/${session}/execute/async`, {
     script: `
       const done = arguments[arguments.length - 1];
@@ -121,18 +121,22 @@ try {
   assert.equal(await hash(installed), original);
   checks.push("authentic artifact relabeled as a different version is refused");
   version = "0.1.1";
-  assert.deepEqual(await invoke("installUpdate"), { status: "ok", data: null });
-  assert.equal(await hash(installed), await hash(candidate));
-  checks.push("authentic newer artifact downloads, verifies, and replaces installed AppImage");
   const before = pids();
   assert.equal(before.length, 1);
   const previousExecutable = await hash(`/proc/${before[0]}/exe`);
-  await invoke("restartApp").catch(() => {}); // Native exit can close IPC before its response arrives.
+  // installUpdate requests native restart, which can close WebDriver or IPC before a response arrives.
+  const installedUpdate = await invoke("installUpdate").catch(() => undefined);
+  if (installedUpdate !== undefined && !z.object({ status: z.literal("error"), error: z.string() }).safeParse(installedUpdate).success) {
+    assert.deepEqual(installedUpdate, { status: "ok", data: null });
+  }
   const after = await until("restart into new native process", async () => {
     const current = pids();
     return current.length === 1 && current.every(pid => !before.includes(pid)) ? current : undefined;
   });
-  assert.notEqual(await hash(`/proc/${after[0]}/exe`), previousExecutable, "restart runs the replacement executable");
+  assert.equal(await hash(installed), await hash(candidate));
+  checks.push("authentic newer artifact downloads, verifies, and replaces installed AppImage");
+  const replacementExecutable = await hash(`/proc/${after[0]}/exe`);
+  assert.notEqual(replacementExecutable, previousExecutable, "restart runs the replacement executable");
   assert.equal(readCredential(), credential);
   // WebKitWebDriver owns the original process; relaunch the installed artifact to reattach.
   await wd("DELETE", `/session/${session}`).catch(() => {});

@@ -4,7 +4,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { DaemonError, type AgentSettings } from "../lib/agentDaemon.ts";
+import type { AgentSettings } from "../lib/agentDaemon.ts";
 import { skipProviderStep } from "../lib/appUiStore.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
@@ -12,7 +12,7 @@ import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { problemControls, problemFromError } from "../lib/problems.ts";
 import type { useAgentSettings } from "../lib/useAgentSettings.ts";
-import { useProviderWrites } from "../lib/useProviderWrites.ts";
+import { providerWriteFailure, useProviderWrites } from "../lib/useProviderWrites.ts";
 import { OnboardingShell } from "./OnboardingShell.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { builtInProviders, ModelForm, ProviderForm } from "./settings/ProviderForms.tsx";
@@ -89,9 +89,7 @@ function InlineProviderEditor({ scope, local, settings, recheck, skip }: {
     try {
       await action(confirmed);
     } catch (error) {
-      const needsConfirmation = !confirmed && error instanceof DaemonError && error.code === "provider_switch_confirmation_required";
-      setFeedback({ problem: problemFromError(error), retry: () => void save(action, confirmed),
-        ...(needsConfirmation && { confirm: () => void save(action, true) }) });
+      setFeedback(providerWriteFailure(error, confirmed, confirm => void save(action, confirm)));
     } finally {
       setSaving(false);
     }

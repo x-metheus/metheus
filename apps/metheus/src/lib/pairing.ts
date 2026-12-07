@@ -38,7 +38,17 @@ export function initializeConnection(bootstrap: BootstrapState, cacheReset?: Pro
 
 function applyConnectionSnapshot(bootstrap: BootstrapState): void {
   const previous = connectionState();
-  if (BigInt(bootstrap.connectionGeneration) <= BigInt(previous.connectionGeneration)) return;
+  if (bootstrap.connectionGeneration === previous.connectionGeneration) {
+    // A successful login-startup retry clears only the problem on the existing connection.
+    if (previous.problem?.code === "shell_local_login_autostart_failed" && bootstrap.problem === null) {
+      const next = { ...previous };
+      delete next.problem;
+      if (startupProblem?.code === "shell_local_login_autostart_failed") startupProblem = null;
+      publish(next);
+    }
+    return;
+  }
+  if (BigInt(bootstrap.connectionGeneration) < BigInt(previous.connectionGeneration)) return;
   const cacheReset = previous.paired
     ? (previous.cacheReset ?? Promise.resolve()).then(() => desktopTimelineCache.remove(previous.serviceUrl)).catch(error => {
       console.warn("Could not remove cached Conversations for the daemon.", error);
@@ -130,9 +140,11 @@ async function pair(
       return;
     }
     const nativeProblem = decodeShellProblem(error);
+    const failure = problemFromError(error);
+    if (failure.code === "shell_connection_changed") return;
     const problem: DisplayProblem = mismatch ? { code: "desktop_pairing_protocol_mismatch" }
       : nativeProblem?.code === "shell_daemon_response_invalid" && nativeProblem.field === "baseUrl"
-        ? { code: "desktop_not_agent_daemon", field: "baseUrl" } : problemFromError(error);
+        ? { code: "desktop_not_agent_daemon", field: "baseUrl" } : failure;
     if (onProblem && (!problem.code.startsWith("shell_") || problem.field !== undefined)) onProblem(problem);
     else result.problem = problem;
     publish(result);
@@ -182,13 +194,17 @@ export async function retryConnectionLoad(): Promise<void> {
   applyConnectionSnapshot(await resultOf(commands.retryConnectionLoad()));
 }
 
+export async function retryDisableLocalLoginStartup(): Promise<void> {
+  applyConnectionSnapshot(await resultOf(commands.retryDisableLocalLoginStartup()));
+}
+
 export async function disconnectService(scope: ConnectionScope): Promise<void> {
   const current = connectionState();
   if (!isCurrentConnection(scope) || current.pending) throw connectionChanged();
   const disconnecting = { ...current, pending: true };
   publish(disconnecting);
   try {
-    applyConnectionSnapshot(await resultOf(commands.clearConnection(false, scope)));
+    applyConnectionSnapshot(await resultOf(commands.clearConnection("disconnect", scope)));
   } finally {
     if (connectionState() === disconnecting) publish(current);
   }
@@ -199,7 +215,7 @@ let revoking: ConnectionScope | undefined;
 export function deviceRevoked(scope: ConnectionScope): void {
   if (!isCurrentConnection(scope) || revoking?.connectionGeneration === scope.connectionGeneration) return;
   revoking = scope;
-  void resultOf(commands.clearConnection(true, scope)).then(
+  void resultOf(commands.clearConnection("revoked", scope)).then(
     applyConnectionSnapshot,
     error => {
       if (isCurrentConnection(scope)) {
