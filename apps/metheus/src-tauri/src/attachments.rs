@@ -11,14 +11,14 @@ pub(super) fn write_attachment(
     filename: &str,
     bytes: &[u8],
 ) -> Result<PathBuf, ShellError> {
-    let file = prepare_attachment(directory, filename, bytes)?;
+    let mut file = prepare_attachment(directory, filename)?;
+    file.write_all(bytes).map_err(save_failed)?;
     persist_attachment(file, directory, filename)
 }
 
 pub(super) fn prepare_attachment(
     directory: &Path,
     filename: &str,
-    bytes: &[u8],
 ) -> Result<NamedTempFile, ShellError> {
     if filename.is_empty()
         || filename == "."
@@ -33,9 +33,7 @@ pub(super) fn prepare_attachment(
     std::fs::create_dir_all(directory).map_err(|error| {
         ShellError::new(ShellDownloadSaveFailed, "Could not create Downloads").detail(error)
     })?;
-    let mut file = NamedTempFile::new_in(directory).map_err(save_failed)?;
-    file.write_all(bytes).map_err(save_failed)?;
-    Ok(file)
+    NamedTempFile::new_in(directory).map_err(save_failed)
 }
 
 pub(super) fn persist_attachment(
@@ -57,7 +55,7 @@ pub(super) fn persist_attachment(
     unreachable!("there are fewer download files than available collision suffixes")
 }
 
-fn save_failed(error: io::Error) -> ShellError {
+pub(super) fn save_failed(error: io::Error) -> ShellError {
     ShellError::new(ShellDownloadSaveFailed, "Could not save the download").detail(error)
 }
 

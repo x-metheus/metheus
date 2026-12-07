@@ -174,6 +174,7 @@ pub(super) struct LocalDaemon {
     home: OnceLock<Result<DaemonHome, DaemonHomeError>>,
     recall_bundle: Option<PathBuf>,
     saved_instance: Mutex<Option<(Uuid, String)>>,
+    onboarding_boot: Mutex<Option<Uuid>>,
     child: Mutex<Option<LocalChild>>,
     recovering: tokio::sync::Mutex<bool>,
 }
@@ -239,6 +240,7 @@ impl LocalDaemon {
             home: OnceLock::new(),
             recall_bundle: resource_directory.map(|directory| directory.join("recall-model")),
             saved_instance: Mutex::new(saved_instance),
+            onboarding_boot: Mutex::new(None),
             child: Mutex::new(None),
             recovering: tokio::sync::Mutex::new(false),
         }
@@ -263,12 +265,17 @@ impl LocalDaemon {
             .map_err(config_failed)
     }
 
-    pub(super) async fn set_saved_instance(&self, saved: Option<(Uuid, String)>) {
+    pub(super) async fn set_saved_instance(&self, connection: Option<&super::Connection>) {
         let mut recovering = self.recovering.lock().await;
         *self
             .saved_instance
             .lock()
-            .expect("saved daemon identity lock poisoned") = saved;
+            .expect("saved daemon identity lock poisoned") =
+            connection.and_then(super::Connection::saved_local_instance);
+        *self
+            .onboarding_boot
+            .lock()
+            .expect("onboarding boot lock poisoned") = None;
         *recovering = false;
     }
 
@@ -314,20 +321,15 @@ impl LocalDaemon {
             .lock()
             .expect("saved daemon identity lock poisoned")
             .is_some();
-        let mode = match self.effective_lifecycle_mode() {
-            Ok(EffectiveLifecycleMode::Configured(mode)) => Some(mode),
-            Ok(EffectiveLifecycleMode::Legacy) => None,
-            Err(error) => {
-                tracing::warn!(
-                    ?error,
-                    "Could not load the local Agent Daemon lifecycle mode"
-                );
-                None
-            }
+        let (mode, problem) = match self.effective_lifecycle_mode() {
+            Ok(EffectiveLifecycleMode::Configured(mode)) => (Some(mode), None),
+            Ok(EffectiveLifecycleMode::Legacy) => (None, None),
+            Err(error) => (None, Some(error)),
         };
         let managed = paired && self.attached_managed_instance().await.unwrap_or(false);
         super::connection_ipc::LocalDaemonInfo {
             base_url: self.origin(),
+            problem,
             mode,
             paired,
             managed,
@@ -335,12 +337,8 @@ impl LocalDaemon {
     }
 
     pub(super) fn effective_lifecycle_mode(&self) -> Result<EffectiveLifecycleMode, ShellError> {
-        let _guard = self.lock_lifecycle()?;
+        let _guard = self.lifecycle.lock().expect("lifecycle lock poisoned");
         self.lifecycle_mode()
-    }
-
-    fn lock_lifecycle(&self) -> Result<std::sync::MutexGuard<'_, ()>, ShellError> {
-        self.lifecycle.lock().map_err(lifecycle_failed)
     }
 
     fn lifecycle_mode(&self) -> Result<EffectiveLifecycleMode, ShellError> {
@@ -384,7 +382,7 @@ impl LocalDaemon {
         mode: LocalLifecycleMode,
         registrar: &impl AutostartRegistrar,
     ) -> Result<(), ShellError> {
-        let _guard = self.lock_lifecycle()?;
+        let _guard = self.lifecycle.lock().expect("lifecycle lock poisoned");
         // Commit the policy first so a stale login entry observes the new mode even if removal fails.
         self.write_lifecycle_mode(mode)?;
         self.remove_legacy_marker()?;
@@ -437,7 +435,7 @@ impl LocalDaemon {
                 "The local Agent Daemon launcher is unavailable",
             )
         })?;
-        let _lifecycle = self.lock_lifecycle()?;
+        let _lifecycle = self.lifecycle.lock().expect("lifecycle lock poisoned");
         let allowed = match intent {
             LaunchIntent::Login => login_mode_enabled(&self.profile_directory)?,
             _ => self.lifecycle_mode()?.starts_with_app(),
@@ -548,7 +546,7 @@ impl LocalDaemon {
             std::thread::sleep(Duration::from_millis(50));
         }
 
-        let _lifecycle = self.lock_lifecycle()?;
+        let _lifecycle = self.lifecycle.lock().expect("lifecycle lock poisoned");
         if !self.lifecycle_mode()?.starts_with_app() {
             return Ok(false);
         }
@@ -642,16 +640,23 @@ impl LocalDaemon {
                 "The local Agent Daemon identity changed",
             ));
         }
-        let managed = if let Some(session) = self.read_managed_session() {
+        let managed_boot = if let Some(session) = self.read_managed_session() {
             session
                 .matches(&local_client()?, &local_origin(address), &health)
                 .await
+                .then_some(session.boot_id)
         } else {
-            false
+            None
         };
+        if intent == LaunchIntent::Pair {
+            *self
+                .onboarding_boot
+                .lock()
+                .expect("onboarding boot lock poisoned") = managed_boot;
+        }
         Ok(Some(LocalReadiness {
             attached,
-            managed,
+            managed: managed_boot.is_some(),
             protocol_version: (health.protocol_version != PROTOCOL_VERSION)
                 .then_some(health.protocol_version),
         }))
@@ -679,13 +684,22 @@ impl LocalDaemon {
         }
         let address = configured_address(home)?;
         let origin = local_origin(address);
-        if self
+        let owns_shutdown = match self
             .saved_instance
             .lock()
             .expect("saved daemon identity lock poisoned")
             .as_ref()
-            .is_some_and(|(id, saved_origin)| *id != session.instance_id || *saved_origin != origin)
         {
+            Some((id, saved_origin)) => *id == session.instance_id && *saved_origin == origin,
+            None => {
+                *self
+                    .onboarding_boot
+                    .lock()
+                    .expect("onboarding boot lock poisoned")
+                    == Some(session.boot_id)
+            }
+        };
+        if !owns_shutdown {
             return Ok(());
         }
         let client = local_client()?;
@@ -886,11 +900,7 @@ impl LocalDaemon {
         expected_id: Option<Uuid>,
     ) -> Result<super::Connection, ShellError> {
         let code = code.trim();
-        if code.is_empty() || code.len() > 256 || code.chars().any(char::is_control) {
-            return Err(
-                ShellError::new(ShellPairingCodeInvalid, "Invalid pairing code").field("code"),
-            );
-        }
+        validate_pairing_code(code)?;
         let origin = super::service_origin(origin)?;
         let address = configured_address(self.home()?)?;
         if origin.scheme() != "http"
@@ -937,6 +947,13 @@ impl LocalDaemon {
     }
 }
 
+fn validate_pairing_code(code: &str) -> Result<(), ShellError> {
+    if code.is_empty() || code.len() > 256 || code.chars().any(char::is_control) {
+        return Err(ShellError::new(ShellPairingCodeInvalid, "Invalid pairing code").field("code"));
+    }
+    Ok(())
+}
+
 pub(super) async fn exchange_remote_pairing_code(
     origin: &url::Url,
     code: &str,
@@ -948,9 +965,7 @@ pub(super) async fn exchange_remote_pairing_code(
         );
     }
     let code = code.trim();
-    if code.is_empty() || code.len() > 256 || code.chars().any(char::is_control) {
-        return Err(ShellError::new(ShellPairingCodeInvalid, "Invalid pairing code").field("code"));
-    }
+    validate_pairing_code(code)?;
     let client = https_client(Duration::from_secs(5)).map_err(|error| {
         ShellError::new(
             ShellDaemonUnreachable,
@@ -1423,6 +1438,7 @@ pub(super) async fn set_local_daemon_mode(
         read_lifecycle_mode(&state.profile_directory)
     {
         commit.bootstrap.local_daemon.mode = Some(effective);
+        commit.bootstrap.local_daemon.problem = None;
     }
     result
 }

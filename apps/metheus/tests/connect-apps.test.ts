@@ -62,13 +62,46 @@ test("an expired authorization explains how to start again", async () => {
     .mockResolvedValueOnce(Response.json({ status: "failed", problem: { code: "mcp_authorization_expired", message: "Operator diagnostic" } }))
     .mockResolvedValueOnce(new Response(null, { status: 204 }));
   try {
-    const problem = await authorizeMcpApp(daemon, official, undefined, new AbortController().signal);
+    const problem = await authorizeMcpApp({ expectedOrigin: daemon, connectionGeneration: "0" }, official, undefined, new AbortController().signal);
     expect(problem?.code).toBe("mcp_authorization_expired");
     expect(renderProblem("en", problem!).text).toBe("Authorization expired. Start again and finish in the browser before it expires.");
   } finally {
     fetcher.mockRestore();
     restoreNative();
   }
+});
+
+test("OAuth cleanup after a same-origin re-pair is rejected with its original generation", async () => {
+  const scope = { expectedOrigin: "https://daemon.example", connectionGeneration: "0" };
+  const bootstrap = { connectionGeneration: "0" };
+  const controller = new AbortController();
+  const cancelled = Promise.withResolvers<unknown>();
+  const contacted: string[] = [];
+  const restore = installNativeFixture({
+    baseUrl: scope.expectedOrigin, bootstrap,
+    handlers: {
+      open_browser: () => {
+        bootstrap.connectionGeneration = "1";
+        controller.abort();
+      },
+      daemon_json_request: ({ scope: sent, request }) => {
+        const { method } = request as { method: string };
+        if (method === "DELETE") cancelled.resolve(sent);
+        if ((sent as typeof scope).connectionGeneration !== bootstrap.connectionGeneration) {
+          throw { code: "shell_connection_changed", message: "Connection changed" };
+        }
+        contacted.push(method);
+        return { connectionGeneration: "0", status: 200, outcome: { kind: "json", body: {
+          id: "attempt", authorizationUrl: "https://provider.example/authorize",
+        } } };
+      },
+    },
+  });
+  try {
+    await expect(authorizeMcpApp(scope, official, undefined, controller.signal)).rejects.toThrow();
+    expect(await cancelled.promise).toEqual(scope);
+    expect(contacted).toEqual(["POST"]);
+  } finally { restore(); }
 });
 
 test("remote loopback authorization relays the callback through generated IPC", async () => {
@@ -92,7 +125,7 @@ test("remote loopback authorization relays the callback through generated IPC", 
     .mockResolvedValueOnce(Response.json({ status: "connected" }));
   try {
     const loopback = { ...official, official: { ...official.official!, authorizationMode: "loopback" as const } };
-    await expect(authorizeMcpApp(daemon, loopback, undefined, new AbortController().signal)).resolves.toBeUndefined();
+    await expect(authorizeMcpApp({ expectedOrigin: daemon, connectionGeneration: "0" }, loopback, undefined, new AbortController().signal)).resolves.toBeUndefined();
     expect(nativeCalls).toEqual(["prepare", authorizationUrl, ["receive", "listener"], ["cancel", "listener"]]);
     expect(fetcher.mock.calls.map(([url, options]) => [new URL(String(url)).pathname, options?.body])).toEqual([
       ["/settings/mcp/asana%2Ffixture/authorization", JSON.stringify({ redirectUri })],

@@ -1,3 +1,5 @@
+use crate::connection_ipc::ConnectionScope;
+use crate::daemon_proxy::{require_main, CurrentProxy};
 use crate::shell_error::ShellError;
 use metheus_protocol::ShellProblem::ShellNotificationFailed;
 
@@ -17,9 +19,12 @@ pub(super) struct NotificationTarget {
 }
 
 /// The Conversation target of an activated Device Notification.
-#[derive(Clone, Serialize, Type, Event)]
-#[serde(transparent)]
-pub(super) struct DeviceNotificationOpened(NotificationTarget);
+#[derive(Clone, Deserialize, Serialize, Type, Event)]
+pub(super) struct DeviceNotificationOpened {
+    scope: ConnectionScope,
+    #[serde(flatten)]
+    target: NotificationTarget,
+}
 
 pub(super) fn install(app: &AppHandle) -> tauri_plugin_notification::Result<()> {
     let handle = app.clone();
@@ -33,14 +38,22 @@ pub(super) fn install(app: &AppHandle) -> tauri_plugin_notification::Result<()> 
         else {
             return;
         };
-        let Ok(target) = serde_json::from_value::<NotificationTarget>(target.clone()) else {
+        let Ok(target) = serde_json::from_value::<DeviceNotificationOpened>(target.clone()) else {
             return;
         };
+        if handle
+            .state::<CurrentProxy>()
+            .get()
+            .paired_connection(&target.scope)
+            .is_err()
+        {
+            return;
+        }
         if let Some(window) = handle.get_webview_window("main") {
             let _ = window.show();
             let _ = window.unminimize();
             let _ = window.set_focus();
-            let _ = DeviceNotificationOpened(target).emit_to(&handle, EventTarget::webview("main"));
+            let _ = target.emit_to(&handle, EventTarget::webview("main"));
         }
     })
 }
@@ -48,14 +61,25 @@ pub(super) fn install(app: &AppHandle) -> tauri_plugin_notification::Result<()> 
 #[tauri::command]
 #[specta::specta]
 pub(super) fn show_device_notification(
-    app: AppHandle,
+    webview: tauri::Webview,
+    scope: ConnectionScope,
     title: String,
     body: String,
     target: Option<NotificationTarget>,
 ) -> Result<(), ShellError> {
-    let notification = app.notification().builder().title(title).body(body);
+    require_main(&webview)?;
+    webview
+        .state::<CurrentProxy>()
+        .get()
+        .paired_connection(&scope)?;
+    let notification = webview
+        .app_handle()
+        .notification()
+        .builder()
+        .title(title)
+        .body(body);
     let notification = if let Some(target) = target {
-        notification.extra("conversation", target)
+        notification.extra("conversation", DeviceNotificationOpened { scope, target })
     } else {
         notification
     };

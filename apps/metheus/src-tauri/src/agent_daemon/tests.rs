@@ -448,7 +448,59 @@ async fn app_bound_exit_stops_the_managed_daemon_before_pairing_is_saved() {
     )
     .unwrap();
 
+    let address = listener.local_addr().unwrap();
+    let step_one = async || {
+        let (ready, ()) = tokio::join!(daemon.readiness(address, LaunchIntent::Pair), async {
+            report_health(&listener, SERVICE, id).await;
+            report_managed_session(&listener, &token, Some((id, boot))).await;
+        });
+        assert!(ready.unwrap().unwrap().managed);
+    };
+    let local = crate::Connection {
+        base_url: local_origin(address),
+        token: "fixture".into(),
+        local_instance_id: Some(id),
+        native_credential: None,
+    };
+    let remote =
+        crate::decode_connection(r#"{"baseUrl":"https://remote.example","token":"fixture"}"#)
+            .unwrap();
+    for replacement in [Some(remote), None] {
+        step_one().await;
+        daemon.set_saved_instance(Some(&local)).await;
+        daemon.set_saved_instance(replacement.as_ref()).await;
+        daemon
+            .shutdown_on_exit(0, &crate::UpdateExit::default())
+            .await
+            .unwrap();
+        assert!(session.exists());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+    step_one().await;
+    assert!(daemon
+        .exchange_pairing_code(&local_origin(address), "", None)
+        .await
+        .is_err());
     assert_managed_shutdown(&daemon, &listener, &session, id, boot, &token).await;
+}
+
+#[tokio::test]
+async fn lifecycle_info_distinguishes_corruption_from_legacy_mode() {
+    let profile = tempfile::tempdir().unwrap();
+    let daemon = LocalDaemon::for_desktop(profile.path().to_owned(), None, None);
+    let legacy = daemon.info().await;
+    assert!(legacy.mode.is_none() && legacy.problem.is_none());
+    fs::write(profile.path().join(LIFECYCLE_MODE_FILE), b"invalid").unwrap();
+    let broken = daemon.info().await;
+    assert!(broken.mode.is_none());
+    assert_eq!(
+        serde_json::to_value(broken.problem.unwrap()).unwrap()["code"],
+        "shell_local_autostart_failed"
+    );
 }
 
 async fn assert_managed_shutdown(

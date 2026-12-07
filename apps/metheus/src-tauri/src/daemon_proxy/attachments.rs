@@ -1,4 +1,6 @@
+use std::future::Future;
 use std::path::PathBuf;
+use tokio::io::AsyncWriteExt;
 
 use metheus_protocol::{Problem, ProblemBody, ShellProblem};
 use reqwest::header::{CACHE_CONTROL, CONTENT_TYPE};
@@ -13,7 +15,7 @@ use super::{
     request_cancelled, request_denied, require_main, valid_segment, CurrentProxy, JsonOutcome,
     Proxy, MAX_PROBLEM_BYTES,
 };
-use crate::attachments::{persist_attachment, prepare_attachment};
+use crate::attachments::{persist_attachment, prepare_attachment, save_failed};
 use crate::connection_ipc::{CancellationId, ConnectionGeneration, ConnectionScope};
 use crate::shell_error::ShellError;
 
@@ -65,7 +67,7 @@ pub(crate) async fn preview_daemon_attachment<R: Runtime>(
         .run(
             &scope,
             cancellation_id,
-            fetch_attachment(&webview, &proxy, &scope, &path),
+            fetch_attachment(&webview, &proxy, &scope, &path, read_attachment),
         )
         .await
 }
@@ -112,64 +114,71 @@ pub(super) async fn download_to<R: Runtime>(
     let token = cancellation
         .as_ref()
         .map_or(&proxy.retired, |request| &request.token);
-    let response = proxy
+    proxy
         .run_until_cancelled(
             &scope,
             token,
-            fetch_attachment(webview, &proxy, &scope, &request.path),
-        )
-        .await?;
-    let outcome = match response.outcome {
-        AttachmentOutcome::Success { value } => {
-            let writer = proxy.clone();
-            let write_scope = scope.clone();
-            let token = token.clone();
-            let path = tauri::async_runtime::spawn_blocking(move || {
-                let directory = directory()?;
-                writer.paired_connection(&write_scope)?;
-                if token.is_cancelled() {
-                    return Err(request_cancelled());
-                }
-                let file = prepare_attachment(&directory, &request.filename, &value.bytes)?;
-                // Serialize publication of the finished file with retirement and cancellation.
-                let _requests = writer.requests()?;
-                writer.paired_connection(&write_scope)?;
-                if token.is_cancelled() {
-                    return Err(request_cancelled());
-                }
-                persist_attachment(file, &directory, &request.filename)
-            })
-            .await
-            .map_err(|error| {
-                ShellError::new(
-                    ShellProblem::ShellDownloadSaveFailed,
-                    "Could not save the download",
+            fetch_attachment(webview, &proxy, &scope, &request.path, |response| {
+                save_download(
+                    response,
+                    directory,
+                    &request.filename,
+                    &proxy,
+                    &scope,
+                    token,
                 )
-                .detail(error)
-            })??;
-            AttachmentOutcome::Success {
-                value: path.display().to_string(),
-            }
-        }
-        AttachmentOutcome::Problem { problem } => AttachmentOutcome::Problem { problem },
-        AttachmentOutcome::ProtocolMismatch { protocol_version } => {
-            AttachmentOutcome::ProtocolMismatch { protocol_version }
-        }
-    };
-    proxy.require_current(Some(&scope))?;
-    Ok(AttachmentResponse {
-        connection_generation: response.connection_generation,
-        status: response.status,
-        outcome,
-    })
+            }),
+        )
+        .await
 }
 
-async fn fetch_attachment<R: Runtime>(
+async fn save_download(
+    mut response: Response,
+    directory: impl FnOnce() -> Result<PathBuf, ShellError>,
+    filename: &str,
+    proxy: &Proxy,
+    scope: &ConnectionScope,
+    token: &tokio_util::sync::CancellationToken,
+) -> Result<String, ShellError> {
+    let (_, max_kib) = attachment_metadata(&response);
+    let mut remaining = max_kib as usize * 1024;
+    if response
+        .content_length()
+        .is_some_and(|size| size > remaining as u64)
+    {
+        return Err(too_large(max_kib));
+    }
+    let directory = directory()?;
+    proxy.paired_connection(scope)?;
+    let file = prepare_attachment(&directory, filename)?;
+    let mut writer = tokio::fs::File::from_std(file.reopen().map_err(save_failed)?);
+    while let Some(chunk) = response.chunk().await.map_err(daemon_request_error)? {
+        if token.is_cancelled() {
+            return Err(request_cancelled());
+        }
+        remaining = remaining
+            .checked_sub(chunk.len())
+            .ok_or_else(|| too_large(max_kib))?;
+        writer.write_all(&chunk).await.map_err(save_failed)?;
+    }
+    writer.flush().await.map_err(save_failed)?;
+    drop(writer);
+    let _requests = proxy.requests();
+    proxy.paired_connection(scope)?;
+    if token.is_cancelled() {
+        return Err(request_cancelled());
+    }
+    let path = persist_attachment(file, &directory, filename)?;
+    Ok(path.display().to_string())
+}
+
+async fn fetch_attachment<R: Runtime, T, F: Future<Output = Result<T, ShellError>>>(
     webview: &Webview<R>,
     proxy: &Proxy,
     scope: &ConnectionScope,
     path: &str,
-) -> Result<AttachmentResponse<AttachmentPreview>, ShellError> {
+    read: impl FnOnce(Response) -> F,
+) -> Result<AttachmentResponse<T>, ShellError> {
     let connection = proxy.paired_connection(scope)?;
     validate_path(path)?;
     let response = paired_request(webview, proxy, connection, Method::GET, path)
@@ -181,7 +190,7 @@ async fn fetch_attachment<R: Runtime>(
     let status = response.status();
     let outcome = if status == StatusCode::OK {
         AttachmentOutcome::Success {
-            value: read_attachment(response).await?,
+            value: read(response).await?,
         }
     } else {
         attachment_failure(response).await?
@@ -193,9 +202,7 @@ async fn fetch_attachment<R: Runtime>(
     })
 }
 
-async fn attachment_failure(
-    response: Response,
-) -> Result<AttachmentOutcome<AttachmentPreview>, ShellError> {
+async fn attachment_failure<T>(response: Response) -> Result<AttachmentOutcome<T>, ShellError> {
     let status = response.status();
     let terminal_problem = match status {
         StatusCode::NOT_FOUND => {
@@ -236,7 +243,7 @@ async fn attachment_failure(
     }
 }
 
-async fn read_attachment(response: Response) -> Result<AttachmentPreview, ShellError> {
+fn attachment_metadata(response: &Response) -> (String, u32) {
     let content_type = response
         .headers()
         .get(CONTENT_TYPE)
@@ -252,13 +259,19 @@ async fn read_attachment(response: Response) -> Result<AttachmentPreview, ShellE
     } else {
         MAX_ATTACHMENT_KIB
     };
-    let bytes = read_body(response, max_kib as usize * 1024, || {
-        ShellError::new(
-            ShellProblem::ShellAttachmentTooLarge { max_kib },
-            "The attachment exceeded its size limit",
-        )
-    })
-    .await?;
+    (content_type, max_kib)
+}
+
+fn too_large(max_kib: u32) -> ShellError {
+    ShellError::new(
+        ShellProblem::ShellAttachmentTooLarge { max_kib },
+        "The attachment exceeded its size limit",
+    )
+}
+
+async fn read_attachment(response: Response) -> Result<AttachmentPreview, ShellError> {
+    let (content_type, max_kib) = attachment_metadata(&response);
+    let bytes = read_body(response, max_kib as usize * 1024, || too_large(max_kib)).await?;
     Ok(AttachmentPreview {
         content_type,
         bytes,

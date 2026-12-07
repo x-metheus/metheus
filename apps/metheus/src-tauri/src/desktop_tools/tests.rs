@@ -27,6 +27,22 @@ async fn stopping_desktop_tools_awaits_teardown_and_invalidates_the_generation()
         .is_none());
 }
 
+#[tokio::test]
+async fn retired_dialog_does_not_hold_the_replacement_approval_gate() {
+    let (dialog, callback) = oneshot::channel();
+    let first = Running::spawn(|stop, approval| async move {
+        dialog.send(approval.lock_owned().await).unwrap();
+        stop.cancelled().await;
+    });
+    let _undismissed = callback.await.unwrap();
+    first.stop.cancel();
+    first.task.await.unwrap();
+    let replacement = Running::spawn(|_, approval| async move {
+        let _guard = approval.try_lock().expect("replacement has its own gate");
+    });
+    replacement.task.await.unwrap();
+}
+
 fn listen(address: SocketAddr) -> TcpListener {
     let socket = TcpSocket::new_v4().unwrap();
     socket.bind(address).unwrap();

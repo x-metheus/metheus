@@ -36,7 +36,8 @@ export function GeneralSettings({ local }: { local: LocalDaemonController }) {
   return <FieldGroup>
     {local.canSetMode && <Field data-disabled={saving}>
       <FieldLabel id="autostart" tabIndex={-1}>{translate(locale, "general.autostart")}</FieldLabel>
-      {local.mode === null && <FieldDescription>{translate(locale, "general.localMode.legacy")}</FieldDescription>}
+      {!modeError && local.modeProblem && <ProblemDisplay problem={local.modeProblem} />}
+      {local.mode === null && !local.modeProblem && <FieldDescription>{translate(locale, "general.localMode.legacy")}</FieldDescription>}
       <LocalLifecycleOptions labelledBy="autostart" options={localModes} mode={local.mode}
         disabled={saving} onChange={next => void changeMode(next)} />
       {local.mode === "app-bound" && local.attached && !local.managed && <Alert role="status">

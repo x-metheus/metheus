@@ -144,6 +144,19 @@ fn a_retired_or_cancelled_attachment_download_discards_an_in_flight_body() {
         receiving
             .recv_timeout(Duration::from_secs(2))
             .expect("transfer in progress");
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !std::fs::read_dir(&destination)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| std::fs::read(entry.path()).is_ok_and(|bytes| bytes == b"part"))
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "first chunk must reach disk before EOF"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
         if retire {
             window.state::<CurrentProxy>().get().retire();
         } else {
@@ -158,7 +171,7 @@ fn a_retired_or_cancelled_attachment_download_discards_an_in_flight_body() {
             serde_json::to_value(error).expect("coded error")["code"],
             expected
         );
-        assert!(!destination.exists());
+        assert!(destination.read_dir().unwrap().next().is_none());
         server
             .join()
             .expect("daemon observed the cancelled transfer");
@@ -206,7 +219,9 @@ fn both_attachment_commands_reject_over_limit_bodies() {
         server.join().expect("serve over-limit response");
         assert_eq!(error["code"], "shell_attachment_too_large");
         assert_eq!(error["params"], json!({"max_kib": 64}));
-        assert!(!destination.exists());
+        if command == "download_daemon_attachment" {
+            assert!(destination.read_dir().unwrap().next().is_none());
+        }
     }
 }
 
@@ -368,7 +383,7 @@ fn downloads_stage_outside_the_requests_lock_and_cancel_before_publication() {
         .recv_timeout(Duration::from_secs(2))
         .expect("the download reaches filesystem staging");
     {
-        let requests = proxy.requests().expect("hold the final publication lock");
+        let requests = proxy.requests();
         proceed.send(()).expect("allow filesystem staging");
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         loop {

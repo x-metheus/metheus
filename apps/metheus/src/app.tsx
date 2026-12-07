@@ -14,7 +14,7 @@ import { daemonBootstrap, resultOf } from "./lib/daemonIpc.ts";
 import { commands, events, type BootstrapState, type PairingDecision, type PendingPairingInfo } from "./lib/generated/bindings.ts";
 import { desktopTimelineCache } from "./lib/indexedTimelineCache.ts";
 import { subscribeNativeEvent } from "./lib/nativeEvents.ts";
-import { connectionState, initializeConnection, resolvePairingLink, subscribeConnection, subscribePairingRequests, visibleConnectionScope, watchConnection } from "./lib/pairing.ts";
+import { connectionState, initializeConnection, isCurrentConnection, resolvePairingLink, subscribeConnection, subscribePairingRequests, watchConnection } from "./lib/pairing.ts";
 import { translate } from "./lib/i18n/catalogs.ts";
 import { problemFromError, shellNotice, type ShellNotice } from "./lib/problems.ts";
 import { AppearanceProvider } from "./lib/appearance.tsx";
@@ -47,8 +47,7 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   useLayoutEffect(() => setUiConnectionGeneration(connection.connectionGeneration), [connection.connectionGeneration]);
   useEffect(() => watchConnection(error => setPairingRequestProblem(shellNotice(error))), []);
   useEffect(() => subscribeNativeEvent(events.deviceNotificationOpened, target => {
-    const scope = visibleConnectionScope();
-    if (scope) queueNotificationTarget(scope, target);
+    if (isCurrentConnection(target.scope)) queueNotificationTarget(target.scope, target);
   }, error => setNotificationOpenProblem(shellNotice(error, { code: "shell_notification_failed" }))), []);
   useEffect(() => subscribePairingRequests(request => {
     setPairingRequestProblem(undefined);

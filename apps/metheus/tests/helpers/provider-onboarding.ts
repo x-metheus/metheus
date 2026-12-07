@@ -41,14 +41,27 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     preferredLanguages: ["en"], macos: false, protocol: { version: 6, header: "x-metheus-protocol-version" },
     problem: loginAutostartRetry ? { code: "shell_local_login_autostart_failed", message: "Native login error" } : null,
   };
+  const providerRemoval = scenario.startsWith("provider-removal-");
   let settings = scenario === "auto-skip" ? { ...savedSettings, active: { ...savedSettings.active!, source: "environment" as const } }
-    : scenario === "provider-removal" || loginAutostartRetry ? savedSettings : { ...emptySettings, writable: scenario !== "read-only" };
+    : providerRemoval || loginAutostartRetry ? savedSettings : { ...emptySettings, writable: scenario !== "read-only" };
   const initialSettings = Promise.withResolvers<void>();
   let settingsReads = 0;
   let settingsFailed = scenario === "retry" || scenario === "error-disconnect";
   const saved: unknown[] = [];
   const discoveries: unknown[] = [];
-  const bots = scenario === "skip" ? [otherBot, notifiedBot] : ["provider-removal", "provider-refetch-error"].includes(scenario) ? [otherBot] : [];
+  const bots = scenario === "skip" ? [otherBot, notifiedBot] : (providerRemoval || scenario === "provider-refetch-error") ? [otherBot] : [];
+  let conversationStream: Channel<StreamFrame> | undefined;
+  let pollSettings: (() => void) | undefined;
+  if (scenario === "provider-removal-poll") {
+    const { timeoutManager } = await import("@tanstack/react-query");
+    timeoutManager.setTimeoutProvider({
+      setTimeout, clearTimeout, clearInterval,
+      setInterval(callback, delay) {
+        if (delay === 30_000) pollSettings = callback;
+        return setInterval(callback, delay);
+      },
+    });
+  }
   let loginRetries = 0;
   mockWindows("main");
   mockIPC(async (command, payload) => {
@@ -105,6 +118,8 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
           settings = { ...emptySettings, active: { provider: "custom", source: "saved", model: configured.model, name: configured.name } };
           return reply({ currentId: "custom-1", configurations: [{ ...configured, id: "custom-1", revision: 1, hasApiKey: false }] });
         }
+        if (path.endsWith("/messages") && !settings.active) return { connectionGeneration, status: 409,
+          outcome: { kind: "problem", problem: { code: "provider_unconfigured", message: "Provider removed" } } };
         if (path === "/bots" && method === "POST") {
           assert.ok(settings.active);
           const created = { ...otherBot, id: "created", name: JSON.parse(body!).name };
@@ -120,6 +135,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       case "stream_daemon_events": {
         const { connectionGeneration } = args.handle as CancellationHandle;
         assert.equal(connectionGeneration, current.connectionGeneration);
+        if ((args.request as { path: string }).path === `/bots/${otherBot.id}/events`) conversationStream = args.frames as Channel<StreamFrame>;
         (args.frames as Channel<StreamFrame>).onmessage({ connectionGeneration, sequence: 0, payload: { kind: "connected" } });
         return new Promise<JsonResponse>(() => {});
       }
@@ -257,7 +273,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     }
     case "skip": {
       await element("#builtin-model");
-      await act(async () => emit("device-notification-opened", { bot: notifiedBot.id, requestId: "request", toolId: null }));
+      await act(async () => emit("device-notification-opened", { scope: { expectedOrigin: current.baseUrl, connectionGeneration: "0" }, bot: notifiedBot.id, requestId: "request", toolId: null }));
       assert.equal(root.querySelector("nav"), null);
       await click("Skip for now");
       await element(`${newBot}[disabled]`);
@@ -269,6 +285,14 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         await emit("connection-changed", current);
       });
       await element("#builtin-model");
+      // The old notification targets the other Bot while the replacement is in Step 2.
+      const obsolete = { scope: { expectedOrigin: current.baseUrl, connectionGeneration: "0" }, bot: otherBot.id, requestId: "old", toolId: null };
+      await act(async () => emit("device-notification-opened", obsolete));
+      await click("Skip for now");
+      await element(`${newBot}[disabled]`);
+      assert.equal((await element('nav [aria-current="page"]')).textContent, notifiedBot.name);
+      await act(async () => emit("device-notification-opened", obsolete));
+      assert.equal((await element('nav [aria-current="page"]')).textContent, notifiedBot.name);
       return Array.from({ length: browser.localStorage.length }, (_, index) => {
         const key = browser.localStorage.key(index)!;
         return [key, browser.localStorage.getItem(key)!] as [string, string];
@@ -283,15 +307,27 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.equal(step(), undefined);
       assert.equal(settingsReads, 1);
       break;
-    case "provider-removal": {
+    case "provider-removal-request":
+    case "provider-removal-poll":
+    case "provider-removal-event": {
       const message = 'textarea[aria-label="Message"]';
       await element(`${message}:not([disabled])`);
       await fill(message, "Unsent plan");
       const draft = await element(message) as HTMLTextAreaElement;
       settings = emptySettings;
-      const now = Date.now();
-      Date.now = () => now + 6000; // Age the cached data before the WebView regains focus.
-      await act(async () => browser.dispatchEvent(new browser.Event("visibilitychange")));
+      if (scenario === "provider-removal-request") await click("Send message");
+      if (scenario === "provider-removal-poll") {
+        assert.ok(pollSettings, "the focused workspace schedules a 30s settings refetch");
+        await act(async () => pollSettings!());
+      }
+      if (scenario === "provider-removal-event") {
+        assert.ok(conversationStream);
+        await act(async () => conversationStream!.onmessage({ connectionGeneration: "0", sequence: 1, payload: {
+          kind: "event", id: "1", event: "item", data: JSON.stringify({ kind: "message", position: "1", settled: false,
+            message: { id: 1, role: "user", text: "Queued" }, work: { messageId: 1, status: "queued", reason: "provider_unconfigured" },
+          }),
+        } }));
+      }
       await element(`${message}[disabled]`);
       assert.equal(step(), undefined);
       assert.equal(root.querySelector(message), draft);

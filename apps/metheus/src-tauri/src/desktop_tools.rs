@@ -48,7 +48,6 @@ const CHANNEL_PATH: &str = "/api/desktop-tools";
 pub(super) struct DesktopTools {
     running: Mutex<Option<Running>>,
     enabled: watch::Sender<bool>,
-    approval: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[tauri::command]
@@ -74,13 +73,19 @@ struct Running {
     stop: CancellationToken,
     task: tauri::async_runtime::JoinHandle<()>,
 }
+impl Running {
+    fn spawn<F: std::future::Future<Output = ()> + Send + 'static>(
+        run: impl FnOnce(CancellationToken, Arc<tokio::sync::Mutex<()>>) -> F,
+    ) -> Self {
+        let stop = CancellationToken::new();
+        let task = tauri::async_runtime::spawn(run(stop.clone(), Arc::default()));
+        Self { stop, task }
+    }
+}
 impl DesktopTools {
     pub(super) fn start<R: Runtime>(&self, app: AppHandle<R>, connection: Connection) {
-        let stop = CancellationToken::new();
-        let stopped = stop.clone();
         let mut enabled = self.enabled.subscribe();
-        let approval = Arc::clone(&self.approval);
-        let task = tauri::async_runtime::spawn(async move {
+        let running = Running::spawn(move |stopped, approval| async move {
             let Ok(client) = client() else {
                 return;
             };
@@ -117,7 +122,7 @@ impl DesktopTools {
         *self
             .running
             .lock()
-            .expect("desktop connection lock poisoned") = Some(Running { stop, task });
+            .expect("desktop connection lock poisoned") = Some(running);
     }
 
     pub(super) async fn stop(&self) {

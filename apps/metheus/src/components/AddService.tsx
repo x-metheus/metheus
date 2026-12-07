@@ -98,7 +98,8 @@ export function AddService({ local, baseUrl, connectionGeneration, pairingError,
               disabled={pending} onChange={setMode} />
           </Field>
           {modeError && <ProblemDisplay problem={modeError} />}
-          {!modeError && local.error && <ProblemDisplay problem={local.error} />}
+          {!modeError && local.modeProblem && <ProblemDisplay problem={local.modeProblem} />}
+          {!modeError && !local.modeProblem && local.error && <ProblemDisplay problem={local.error} />}
           <Button className="self-start" disabled={pending} onClick={() => void startAndPair()}>
             {starting && <Spinner data-icon="inline-start" aria-hidden="true" />}
             {translate(locale, "connection.startAndPair")}

@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { agentDaemon, followConversationSync, type AgentBot, type AgentSettings, type BotUpdate, type CredentialRecovery, type DeviceNotification } from "../lib/agentDaemon.ts";
+import { agentDaemon, followConversationSync, subscribeProviderUnconfigured, type AgentBot, type AgentSettings, type BotUpdate, type CredentialRecovery, type DeviceNotification } from "../lib/agentDaemon.ts";
 import {
   consumeNotificationTarget, openSettings, restoreSelectedBot, selectBot, setBotAction, setTasksOpen, useAppUi, useNotificationTarget,
   useProviderStepSkipped, type BotAction,
@@ -33,7 +33,7 @@ import { desktopTimelineCache } from "../lib/indexedTimelineCache.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
 import { disconnectService, isCurrentConnection, retryDisableLocalLoginStartup } from "../lib/pairing.ts";
 import { problemField, problemFromError, shellNotice, type ShellNotice } from "../lib/problems.ts";
-import { useAgentSettings } from "../lib/useAgentSettings.ts";
+import { agentSettingsKey, useAgentSettings } from "../lib/useAgentSettings.ts";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
@@ -83,6 +83,12 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
   });
   const connectionReady = paired && !mismatch && (daemon.paired ? local.attached : compatibility.data === true);
   const settings = useAgentSettings(baseUrl, connectionGeneration, connectionReady);
+  const queryClient = useQueryClient();
+  useEffect(() => subscribeProviderUnconfigured(origin => {
+    if (origin.expectedOrigin === baseUrl && origin.connectionGeneration === connectionGeneration) {
+      void queryClient.invalidateQueries({ queryKey: agentSettingsKey(baseUrl, connectionGeneration) });
+    }
+  }), [baseUrl, connectionGeneration, queryClient]);
   const providerStepSkipped = useProviderStepSkipped(connectionGeneration);
   const [enteredGeneration, setEnteredGeneration] = useState<ConnectionGeneration>();
   const phase = resolveDesktopPhase(paired, connectionReady, settings.data, settings.isError,
@@ -287,7 +293,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   const showNotification = useEffectEvent((notification: DeviceNotification) => {
     if (!isCurrentConnection(scope)) return;
     const { title, body, target } = composeDeviceNotification(notification, locale);
-    void resultOf(commands.showDeviceNotification(title, body, target)).then(
+    void resultOf(commands.showDeviceNotification(scope, title, body, target)).then(
       () => setNotificationProblem(undefined),
       error => setNotificationProblem(shellNotice(error, { code: "shell_notification_failed" })),
     );

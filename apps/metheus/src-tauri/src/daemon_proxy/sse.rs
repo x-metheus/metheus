@@ -126,7 +126,7 @@ pub(crate) fn acknowledge_daemon_stream<R: Runtime>(
 ) -> Result<(), ShellError> {
     require_main(&webview)?;
     let proxy = proxy.get();
-    let mut requests = proxy.requests()?;
+    let mut requests = proxy.requests();
     proxy.paired_connection(&handle.scope)?;
     let request = requests.get_mut(&handle).ok_or_else(request_cancelled)?;
     if let Some((_, acknowledge)) = request
@@ -180,7 +180,7 @@ async fn deliver(
 ) -> Result<(), ShellError> {
     let (acknowledge, received) = oneshot::channel();
     {
-        let mut requests = proxy.requests()?;
+        let mut requests = proxy.requests();
         proxy.require_current(Some(&handle.scope))?;
         let request = requests.get_mut(handle).ok_or_else(request_cancelled)?;
         if request.token.is_cancelled() {

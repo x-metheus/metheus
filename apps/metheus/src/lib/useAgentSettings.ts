@@ -9,6 +9,8 @@ export function agentSettingsKey(baseUrl: string, connectionGeneration: Connecti
 export function agentSettingsOptions(baseUrl: string, connectionGeneration: ConnectionGeneration) {
   return queryOptions({
     queryKey: agentSettingsKey(baseUrl, connectionGeneration),
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
     queryFn: ({ signal }) => agentDaemon.settings(signal, { expectedOrigin: baseUrl, connectionGeneration }),
   });
 }

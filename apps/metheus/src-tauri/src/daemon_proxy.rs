@@ -67,9 +67,7 @@ struct ActiveCancellation<'a> {
 
 impl Drop for ActiveCancellation<'_> {
     fn drop(&mut self) {
-        if let Ok(mut requests) = self.proxy.requests.lock() {
-            requests.remove(&self.handle);
-        }
+        self.proxy.requests().remove(&self.handle);
     }
 }
 
@@ -87,7 +85,7 @@ impl Proxy {
     /// Prevent further frame delivery and file writes, and cancel outstanding transport work.
     pub(super) fn retire(&self) {
         // Serialize retirement with Channel delivery and download writes.
-        let _requests = self.requests.lock();
+        let _requests = self.requests();
         self.retired.cancel();
     }
 
@@ -113,21 +111,14 @@ impl Proxy {
         Ok(())
     }
 
-    fn requests(
-        &self,
-    ) -> Result<MutexGuard<'_, HashMap<CancellationHandle, CancellableRequest>>, ShellError> {
-        self.requests.lock().map_err(|_| {
-            ShellError::new(
-                ShellProblem::ShellCommandFailed,
-                "Agent Daemon cancellation is unavailable",
-            )
-        })
+    fn requests(&self) -> MutexGuard<'_, HashMap<CancellationHandle, CancellableRequest>> {
+        self.requests.lock().expect("proxy requests lock poisoned")
     }
 
     fn register(&self, handle: CancellationHandle) -> Result<(), ShellError> {
         // Bound registrations that haven't yet been consumed by an IPC request.
         const MAX_CANCELLABLE_REQUESTS: usize = 256;
-        let mut requests = self.requests()?;
+        let mut requests = self.requests();
         if requests.len() >= MAX_CANCELLABLE_REQUESTS {
             return Err(request_denied("cancellationId"));
         }
@@ -144,18 +135,17 @@ impl Proxy {
         }
     }
 
-    fn cancel(&self, handle: &CancellationHandle) -> Result<(), ShellError> {
-        if let Entry::Occupied(entry) = self.requests()?.entry(handle.clone()) {
+    fn cancel(&self, handle: &CancellationHandle) {
+        if let Entry::Occupied(entry) = self.requests().entry(handle.clone()) {
             entry.get().token.cancel();
             if !entry.get().started {
                 entry.remove();
             }
         }
-        Ok(())
     }
 
     fn start(&self, handle: CancellationHandle) -> Result<ActiveCancellation<'_>, ShellError> {
-        let mut requests = self.requests()?;
+        let mut requests = self.requests();
         let request = requests.get_mut(&handle).ok_or_else(request_cancelled)?;
         if request.started {
             return Err(request_denied("cancellationId"));
@@ -667,7 +657,8 @@ pub(super) fn cancel_daemon_request<R: Runtime>(
     require_main(&webview)?;
     let proxy = proxy.get();
     proxy.probe_origin(&handle.scope)?;
-    proxy.cancel(&handle)
+    proxy.cancel(&handle);
+    Ok(())
 }
 
 #[cfg(test)]

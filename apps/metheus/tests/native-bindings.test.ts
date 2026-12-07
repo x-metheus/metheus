@@ -52,9 +52,11 @@ async function bootstrapConnection() {
   return bootstrap;
 }
 
+const notificationScope: ConnectionScope = { expectedOrigin: "https://daemon.example", connectionGeneration: "0" };
+
 function showNotification(notification: DeviceNotification, locale: Parameters<typeof composeDeviceNotification>[1]) {
   const { title, body, target } = composeDeviceNotification(notification, locale);
-  return resultOf(commands.showDeviceNotification(title, body, target));
+  return resultOf(commands.showDeviceNotification(notificationScope, title, body, target));
 }
 
 async function withNativeDesktop(
@@ -476,16 +478,16 @@ test("credential notifications send an address and route their native activation
   }, "ja");
   expect(calls).toEqual([{
     command: "show_device_notification",
-    args: { title: "Reports · Metheus", body: "会話で認証情報リクエストが待機しています。", target: detail },
+    args: { scope: notificationScope, title: "Reports · Metheus", body: "会話で認証情報リクエストが待機しています。", target: detail },
   }]);
   const received: unknown[] = [];
   const listening = Promise.withResolvers<void>();
   const stop = subscribeNativeEvent(events.deviceNotificationOpened, target => received.push(target), listening.reject, listening.resolve);
   await listening.promise;
-  emitNativeEvent("device-notification-opened", detail);
+  emitNativeEvent("device-notification-opened", { ...detail, scope: notificationScope });
   stop();
-  emitNativeEvent("device-notification-opened", detail);
-  expect(received).toEqual([detail]);
+  emitNativeEvent("device-notification-opened", { ...detail, scope: notificationScope });
+  expect(received).toEqual([{ ...detail, scope: notificationScope }]);
 });
 
 const reports = { botName: "Reports", sequence: "1" };
@@ -500,7 +502,7 @@ for (const [notification, body] of localizedNotifications) {
     const calls = recordNative();
     await showNotification(notification, "ja");
     expect(calls).toEqual([{
-      command: "show_device_notification", args: { title: "Reports · Metheus", body, target: null },
+      command: "show_device_notification", args: { scope: notificationScope, title: "Reports · Metheus", body, target: null },
     }]);
   });
 }
@@ -515,8 +517,8 @@ test("failure notifications follow the Display Language and preserve the tool ta
   await showNotification(notification, "en");
   await showNotification(notification, "zh-Hant");
   expect(calls.map(call => call.args)).toEqual([
-    { title: "Reports · Metheus", body: "An operation failed. Open the Conversation for details.", target: { ...target, requestId: null } },
-    { title: "Reports · Metheus", body: "操作失敗。請開啟對話查看詳細資訊。", target: { ...target, requestId: null } },
+    { scope: notificationScope, title: "Reports · Metheus", body: "An operation failed. Open the Conversation for details.", target: { ...target, requestId: null } },
+    { scope: notificationScope, title: "Reports · Metheus", body: "操作失敗。請開啟對話查看詳細資訊。", target: { ...target, requestId: null } },
   ]);
 });
 
@@ -527,7 +529,7 @@ test("background result notifications pass the Bot summary through verbatim", as
     botName: "Reports", kind: "background_result", sequence: "1", summary,
   }, "ja");
   expect(calls).toEqual([{
-    command: "show_device_notification", args: { title: "Reports · Metheus", body: summary, target: null },
+    command: "show_device_notification", args: { scope: notificationScope, title: "Reports · Metheus", body: summary, target: null },
   }]);
 });
 

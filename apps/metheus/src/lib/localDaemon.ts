@@ -8,6 +8,7 @@ import { decodeProblem, shellNotice } from "./problems.ts";
 
 export interface LocalDaemonController {
   mode: LocalLifecycleMode | null;
+  modeProblem?: DisplayProblem | undefined;
   canSetMode: boolean;
   managed: boolean;
   attached: boolean;
@@ -24,6 +25,7 @@ export function useLocalDaemon(
   connectionGeneration: ConnectionGeneration,
 ): LocalDaemonController {
   const [mode, setModeState] = useState(daemon.mode);
+  const [modeProblem, setModeProblem] = useState(() => daemon.problem ? shellNotice(daemon.problem) : undefined);
   const [managed, setManaged] = useState(daemon.managed);
   const [attached, setAttached] = useState(false);
   const [error, setError] = useState<DisplayProblem>();
@@ -62,10 +64,14 @@ export function useLocalDaemon(
     try {
       await resultOf(commands.setLocalDaemonMode(next, connectionGeneration));
       setModeState(next);
+      setModeProblem(undefined);
     } catch (error) {
       // The mode file can be saved even if the OS login item could not be updated.
       const snapshot = await daemonBootstrap().catch(() => undefined);
-      if (snapshot?.connectionGeneration === connectionGeneration) setModeState(snapshot.localDaemon.mode);
+      if (snapshot?.connectionGeneration === connectionGeneration) {
+        setModeState(snapshot.localDaemon.mode);
+        setModeProblem(snapshot.localDaemon.problem ? shellNotice(snapshot.localDaemon.problem) : undefined);
+      }
       throw error;
     }
   }, [connectionGeneration]);
@@ -84,6 +90,7 @@ export function useLocalDaemon(
 
   return {
     mode,
+    modeProblem,
     canSetMode: !paired || daemon.paired,
     managed,
     attached,

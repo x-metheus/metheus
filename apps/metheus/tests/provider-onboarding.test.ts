@@ -47,8 +47,8 @@ test("an environment-configured provider bypasses the setup form", async () => {
   await exerciseOnboarding("auto-skip");
 });
 
-test("provider removal during a background refetch guards the Conversation and preserves its draft", async () => {
-  await exerciseOnboarding("provider-removal");
+test.each(["request", "event", "poll"])("a provider removal detected by %s guards the focused Conversation and preserves its draft", async source => {
+  await exerciseOnboarding(`provider-removal-${source}`);
 });
 
 test("a settings refetch failure preserves the confirmed no-provider guards", async () => {

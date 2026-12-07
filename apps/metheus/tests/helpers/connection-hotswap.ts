@@ -200,7 +200,7 @@ self.onmessage = async ({ data: mode }) => {
   }
   if (mode === "notification") {
     const workspaceBeforeClick = Boolean(root.querySelector("nav"));
-    await act(async () => emit("device-notification-opened", { bot: notificationBot.id, requestId: "request", toolId: null }));
+    await act(async () => emit("device-notification-opened", { scope: { expectedOrigin: baseUrl, connectionGeneration: "0" }, bot: notificationBot.id, requestId: "request", toolId: null }));
     await act(async () => protocolReady.resolve("0"));
     await waitForWorkspace("0");
     postMessage({ workspaceBeforeClick, selected: root.querySelector('nav [aria-current="page"]')?.textContent });

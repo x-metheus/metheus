@@ -19,6 +19,7 @@ fn bootstrap_returns_only_public_connection_metadata() {
     .expect("valid saved connection");
     let local = connection_ipc::LocalDaemonInfo {
         base_url: "http://127.0.0.1:8765".into(),
+        problem: None,
         mode: Some(crate::agent_daemon::LocalLifecycleMode::Background),
         paired: false,
         managed: false,
@@ -48,6 +49,7 @@ fn bootstrap_rejects_other_webviews_with_a_coded_error() {
         None,
         connection_ipc::LocalDaemonInfo {
             base_url: "http://127.0.0.1:8765".into(),
+            problem: None,
             mode: Some(crate::agent_daemon::LocalLifecycleMode::Background),
             paired: false,
             managed: false,
@@ -83,6 +85,7 @@ fn bootstrap_keeps_the_coded_startup_problem() {
         None,
         connection_ipc::LocalDaemonInfo {
             base_url: "http://127.0.0.1:8765".into(),
+            problem: None,
             mode: Some(crate::agent_daemon::LocalLifecycleMode::Background),
             paired: false,
             managed: false,
@@ -100,6 +103,7 @@ fn the_connection_changed_event_uses_the_bootstrap_wire_shape() {
         None,
         connection_ipc::LocalDaemonInfo {
             base_url: "http://127.0.0.1:8765".into(),
+            problem: None,
             mode: Some(crate::agent_daemon::LocalLifecycleMode::Background),
             paired: false,
             managed: false,
@@ -545,6 +549,7 @@ async fn switching_remote_disables_login_startup_while_leaving_the_local_daemon_
 fn fixture_local() -> connection_ipc::LocalDaemonInfo {
     connection_ipc::LocalDaemonInfo {
         base_url: "http://127.0.0.1:8765".into(),
+        problem: None,
         mode: Some(crate::agent_daemon::LocalLifecycleMode::Manual),
         paired: false,
         managed: false,

@@ -27,7 +27,7 @@ import {
 } from "../../lib/mcpApps.ts";
 import { problemField, problemFromError, shellNotice } from "../../lib/problems.ts";
 import { resultOf } from "../../lib/daemonIpc.ts";
-import { commands } from "../../lib/generated/bindings.ts";
+import { commands, type ConnectionScope, type ConnectionGeneration } from "../../lib/generated/bindings.ts";
 import { ProblemDisplay } from "../ProblemDisplay.tsx";
 
 const permissionModes = ["automatic_review", "always_allow", "requires_approval", "blocked"] as const satisfies readonly McpPermission[];
@@ -35,7 +35,7 @@ const mcpListKey = (baseUrl: string) => ["mcp-apps", baseUrl];
 
 const bearerTokenRequired = { code: "desktop_mcp_bearer_token_required", field: "credential" } as const;
 
-export function ConnectApps({ baseUrl }: { baseUrl: string }) {
+export function ConnectApps({ baseUrl, connectionGeneration }: { baseUrl: string; connectionGeneration: ConnectionGeneration }) {
   const { locale } = useDisplayLanguage();
   const appsQuery = useQuery({
     queryKey: mcpListKey(baseUrl),
@@ -127,11 +127,12 @@ export function ConnectApps({ baseUrl }: { baseUrl: string }) {
         <EmptyHeader><EmptyDescription>{translate(locale, apps.length ? "mcpStore.noMatchingApps" : "mcpStore.noApps")}</EmptyDescription></EmptyHeader>
       </Empty>}
     </>}
-    {selection && <McpAppDialog baseUrl={baseUrl} initialId={selection.id} close={() => setSelection(undefined)} />}
+    {selection && <McpAppDialog scope={{ expectedOrigin: baseUrl, connectionGeneration }} initialId={selection.id} close={() => setSelection(undefined)} />}
   </section>;
 }
 
-function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialId: string | undefined; close: () => void }) {
+function McpAppDialog({ scope, initialId, close }: { scope: ConnectionScope; initialId: string | undefined; close: () => void }) {
+  const baseUrl = scope.expectedOrigin;
   const { locale } = useDisplayLanguage();
   const client = useQueryClient();
   const listKey = mcpListKey(baseUrl);
@@ -202,7 +203,7 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
     setFeedback(undefined);
     const retry = () => void authorize(connection);
     try {
-      const problem = await authorizeMcpApp(baseUrl, app, connection, attempt.signal);
+      const problem = await authorizeMcpApp(scope, app, connection, attempt.signal);
       if (attempt.signal.aborted) return;
       if (problem) setFeedback({ problem, retry });
       else await client.invalidateQueries({ queryKey: listKey });

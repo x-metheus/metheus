@@ -538,15 +538,15 @@ async fn publish_connection<R: tauri::Runtime>(
     // Connection-dependent local lifecycle policy belongs here, while the old metadata
     // is still available and before any consumer can use the replacement connection.
     let daemon = app.state::<LocalDaemon>();
-    let saved = connection
+    let login_problem = if connection
         .as_ref()
-        .and_then(Connection::saved_local_instance);
-    let login_problem = if connection.is_some() && saved.is_none() {
+        .is_some_and(|paired| paired.local_instance_id.is_none())
+    {
         agent_daemon::disable_login_startup(registrar).err()
     } else {
         None
     };
-    daemon.set_saved_instance(saved).await;
+    daemon.set_saved_instance(connection.as_ref()).await;
     let local = daemon.info().await;
     state
         .bootstrap

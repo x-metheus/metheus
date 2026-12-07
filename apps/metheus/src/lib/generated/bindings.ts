@@ -57,7 +57,7 @@ export const commands = {
 	receiveMcpOauthCallback: (id: string, options?: InvokeOptions) => typedError<string, ShellError>(__TAURI_INVOKE("receive_mcp_oauth_callback", { id }, options)),
 	/**  Stop the listener and discard any unread response for the attempt. */
 	cancelMcpOauthCallback: (id: string, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("cancel_mcp_oauth_callback", { id }, options)),
-	showDeviceNotification: (title: string, body: string, target: NotificationTarget | null, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("show_device_notification", { title, body, target }, options)),
+	showDeviceNotification: (scope: ConnectionScope, title: string, body: string, target: NotificationTarget | null, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("show_device_notification", { scope, title, body, target }, options)),
 	/**  Set the translated native macOS menu labels. */
 	setApplicationMenuLabels: (labels: ApplicationMenuLabels, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_application_menu_labels", { labels }, options)),
 };
@@ -158,7 +158,9 @@ export type DaemonProtocol = {
 };
 
 /**  The Conversation target of an activated Device Notification. */
-export type DeviceNotificationOpened = NotificationTarget;
+export type DeviceNotificationOpened = {
+	scope: ConnectionScope,
+} & NotificationTarget;
 
 export type JsonOutcome = { kind: "json"; body: unknown } | { kind: "empty" } | { kind: "problem"; problem: ProblemBody } | { kind: "protocol_mismatch"; protocolVersion: number };
 
@@ -179,8 +181,9 @@ export type JsonResponse = {
 /**  Local Agent Daemon address, desktop lifecycle preference and attachment ownership. */
 export type LocalDaemonInfo = {
 	baseUrl: string,
-	/**  No selection means the desktop is using legacy launch-on-open behavior. */
+	/**  No mode and no problem indicate legacy launch-on-open behavior. */
 	mode: LocalLifecycleMode | null,
+	problem?: ShellError | null,
 	paired: boolean,
 	managed: boolean,
 };

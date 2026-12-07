@@ -71,8 +71,10 @@ pub(super) struct CancellationHandle {
 #[serde(rename_all = "camelCase")]
 pub(super) struct LocalDaemonInfo {
     pub(super) base_url: String,
-    /// No selection means the desktop is using legacy launch-on-open behavior.
+    /// No mode and no problem indicate legacy launch-on-open behavior.
     pub(super) mode: Option<agent_daemon::LocalLifecycleMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) problem: Option<ShellError>,
     pub(super) paired: bool,
     pub(super) managed: bool,
 }

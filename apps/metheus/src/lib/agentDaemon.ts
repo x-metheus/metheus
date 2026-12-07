@@ -304,12 +304,28 @@ async function request(path: string, options: JsonRequestOptions = {}, daemon?: 
   return checkedResponse(scope, response, signal);
 }
 
+const providerListeners = new Set<(scope: ConnectionScope) => void>();
+
+export function subscribeProviderUnconfigured(listener: (scope: ConnectionScope) => void) {
+  providerListeners.add(listener);
+  return () => { providerListeners.delete(listener); };
+}
+
+function reportProviderUnconfigured(scope: ConnectionScope) {
+  for (const listener of providerListeners) listener(scope);
+}
+
+function workNeedsProvider(work?: AgentWork) {
+  return work?.reason === "provider_unconfigured" || work?.problem?.code === "provider_unconfigured";
+}
+
 async function checkedResponse<T extends JsonResponse | AttachmentResponse<unknown>>(scope: ConnectionScope, response: T, signal?: AbortSignal): Promise<T> {
   if (response.connectionGeneration !== scope.connectionGeneration) throw connectionChanged();
   const { protocol } = await checkActiveScope(scope);
   signal?.throwIfAborted();
   const { outcome, status } = response;
   if (outcome.kind === "problem") {
+    if (outcome.problem.code === "provider_unconfigured") reportProviderUnconfigured(scope);
     if (status === 401 && outcome.problem.code === "device_pairing_required") deviceRevoked(scope);
     throw new DaemonError(status, outcome.problem);
   }
@@ -361,7 +377,12 @@ const vaultCredentialPath = (handle: string) => `${vaultPath}/${encodeURICompone
 export const agentDaemon = {
   bots: (signal?: AbortSignal, scope?: ConnectionScope) => json<AgentBot[]>("/bots", signal ? { signal } : {}, scope),
   create: (name: string, scope?: ConnectionScope) => json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name }) }, scope),
-  conversation: (id: string, signal?: AbortSignal, scope?: ConnectionScope) => json<ConversationSnapshot>(botPath(id), signal ? { signal } : {}, scope),
+  async conversation(id: string, signal?: AbortSignal, expectedScope?: ConnectionScope) {
+    const scope = expectedScope ?? await pairedScope();
+    const snapshot = await json<ConversationSnapshot>(botPath(id), signal ? { signal } : {}, scope);
+    if (snapshot.work?.some(workNeedsProvider)) reportProviderUnconfigured(scope);
+    return snapshot;
+  },
   timelinePage: (id: string, before: string, limit: number, signal: AbortSignal, scope?: ConnectionScope) =>
     json<ConversationTimelinePage>(`${botPath(id)}/timeline?${new URLSearchParams({ before, limit: String(limit) })}`, { signal }, scope),
   updateBot: (id: string, update: BotUpdate, scope?: ConnectionScope) =>
@@ -456,17 +477,17 @@ export const agentDaemon = {
     json<McpApp>(mcpAppPath(id), { method: "PUT", body: JSON.stringify(app) }, daemon),
   saveMcpPermissions: (daemon: string, id: string, permission: McpPermission) =>
     json<McpApp>(mcpAppPath(id), { method: "PATCH", body: JSON.stringify({ permission }) }, daemon),
-  startMcpAuthorization: (daemon: string, app: string, connection: string | undefined, redirectUri: string | undefined, signal: AbortSignal) =>
+  startMcpAuthorization: (scope: ConnectionScope, app: string, connection: string | undefined, redirectUri: string | undefined, signal: AbortSignal) =>
     json<{ id: string; authorizationUrl: string }>(`${mcpAppPath(app)}/authorization`, {
       method: "POST", body: JSON.stringify({ connection, redirectUri }), signal,
-    }, daemon),
-  mcpAuthorization: (daemon: string, id: string, signal: AbortSignal) =>
-    json<McpAuthorization>(mcpAuthorizationPath(id), { signal }, daemon),
-  async submitMcpAuthorizationCallback(daemon: string, id: string, query: string, signal: AbortSignal) {
-    await request(`${mcpAuthorizationPath(id)}/callback`, { method: "POST", body: JSON.stringify({ query }), signal }, daemon);
+    }, scope),
+  mcpAuthorization: (scope: ConnectionScope, id: string, signal: AbortSignal) =>
+    json<McpAuthorization>(mcpAuthorizationPath(id), { signal }, scope),
+  async submitMcpAuthorizationCallback(scope: ConnectionScope, id: string, query: string, signal: AbortSignal) {
+    await request(`${mcpAuthorizationPath(id)}/callback`, { method: "POST", body: JSON.stringify({ query }), signal }, scope);
   },
-  async cancelMcpAuthorization(daemon: string, id: string) {
-    await request(mcpAuthorizationPath(id), { method: "DELETE" }, daemon);
+  async cancelMcpAuthorization(scope: ConnectionScope, id: string) {
+    await request(mcpAuthorizationPath(id), { method: "DELETE" }, scope);
   },
   async removeMcpApp(daemon: string, id: string) {
     await request(mcpAppPath(id), { method: "DELETE" }, daemon);
@@ -527,12 +548,19 @@ export async function followConversation(
     const { id, event, data } = payload;
     if (id) {
       if (!/^\d+$/.test(id) || BigInt(id) <= BigInt(cursor)) return;
-      received({ id, event, data: readEventData(data) });
+      const payload = readEventData<unknown>(data);
+      if (event === "item") {
+        const item = payload as ConversationItem;
+        if (item?.kind === "message" && workNeedsProvider(item.work)) reportProviderUnconfigured(scope);
+      } else if (event === "error" && decodeProblem(payload)?.code === "provider_unconfigured") {
+        reportProviderUnconfigured(scope);
+      }
+      received({ id, event, data: payload });
       cursor = id;
     } else if (event === "fragment" || event === "fragment_snapshot") {
       received({ event, data: readEventData<ReplyFragment>(data) });
     } else if (event === "error") {
-      received({ event, data: readStreamError(data) });
+      received({ event, data: readStreamError(data, scope) });
     }
   });
 }
@@ -555,7 +583,7 @@ export async function followConversationSync(
     if (event === "caught_up") received({ event });
     else if (event === "device_notification") received({ event, data: readEventData<DeviceNotification>(data) });
     else if (event === "credential_request") received({ event, data: readEventData<CredentialRequest>(data) });
-    else if (event === "error") readStreamError(data);
+    else if (event === "error") readStreamError(data, scope);
   });
 }
 
@@ -564,9 +592,10 @@ function readEventData<T>(data: string): T {
   catch (cause) { throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" }, { cause }); }
 }
 
-function readStreamError(data: string): unknown {
+function readStreamError(data: string, scope: ConnectionScope): unknown {
   const payload = readEventData<unknown>(data);
   const problem = decodeProblem(payload);
+  if (problem?.code === "provider_unconfigured") reportProviderUnconfigured(scope);
   if (problem?.code === "storage_failed") throw new DaemonError(500, problem);
   return payload;
 }

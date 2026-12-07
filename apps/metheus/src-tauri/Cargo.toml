@@ -37,7 +37,7 @@ metheus-protocol.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rustls-native-certs = "0.8"
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "sync", "time"] }
 tokio-util = "0.7"
 tracing.workspace = true
 uuid.workspace = true
