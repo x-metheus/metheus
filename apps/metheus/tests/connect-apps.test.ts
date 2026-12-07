@@ -30,6 +30,9 @@ test("Connect Apps searches app metadata and filters by connection status", () =
   expect(filterMcpApps([app, official], "", false, "Project management")).toEqual([official]);
   expect(filterMcpApps([app, official], "", true, "Project management")).toEqual([]);
   expect(filterMcpApps([app, official], "Design", false)).toEqual([official]);
+  expect(filterMcpApps([app, official], "プロジェクト管理", false, "", "ja")).toEqual([official]);
+  expect(filterMcpApps([app, official], "認可時に選択したワークスペース", false, "", "ja")).toEqual([official]);
+  expect(filterMcpApps([app, official], "Project management", false, "", "ja")).toEqual([official]);
 });
 
 test("the editor sends only a bearer token entered for the current endpoint and account", () => {
