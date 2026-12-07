@@ -35,7 +35,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
     let instance_id: uuid::Uuid = serde_json::from_value(health["instanceId"].clone()).unwrap();
     assert_eq!(
         health,
-        json!({"service": "metheus-agent-daemon", "instanceId": instance_id, "protocolVersion": PROTOCOL_VERSION})
+        json!({"service": "metheus-agent-daemon", "instanceId": instance_id, "protocolVersion": 6})
     );
     let pre_negotiation: Health = serde_json::from_value(json!({
         "service": "metheus-agent-daemon",
@@ -135,7 +135,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
         (&bots, None),
         (&settings, Some("invalid")),
         (&events, Some("0")),
-        (&events, Some("1")),
+        (&events, Some("5")),
         (&desktop, None),
     ] {
         let request = unversioned.get(endpoint).bearer_auth(token);
@@ -145,8 +145,15 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
         };
         let response = request.send().await.unwrap();
         let error = settings_json(response, StatusCode::CONFLICT).await;
-        assert_eq!(error["code"], "protocol_version_mismatch", "{endpoint}");
-        assert_eq!(error["protocolVersion"], PROTOCOL_VERSION, "{endpoint}");
+        assert_eq!(
+            error,
+            json!({
+                "code": "protocol_version_mismatch",
+                "message": "the desktop and Agent Daemon protocol versions must match",
+                "protocolVersion": 6,
+            }),
+            "{endpoint}",
+        );
     }
     let list: Value = client
         .get(&bots)
@@ -161,6 +168,19 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
         .await
         .unwrap();
     assert_eq!(list, json!([created]));
+    let missing_bot = client
+        .get(format!("{bots}/{}", uuid::Uuid::nil()))
+        .bearer_auth(token)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+        .send()
+        .await
+        .unwrap();
+    let problem = settings_json(missing_bot, StatusCode::NOT_FOUND).await;
+    let desktop_fixture: Value = serde_json::from_str(include_str!(
+        "../../../../crates/protocol/tests/fixtures/bot-not-found.json"
+    ))
+    .expect("read Bot-not-found wire fixture");
+    assert_eq!(problem, desktop_fixture);
     assert_eq!(
         client
             .get(&settings)

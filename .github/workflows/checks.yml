@@ -7,6 +7,7 @@ on:
       - 'crates/credential-redaction/**'
       - 'crates/logging/**'
       - 'crates/daemon-instance/**'
+      - 'crates/protocol/**'
       - 'tools/release/**'
       - 'tools/memory-eval/**'
       - 'Cargo.toml'
@@ -34,6 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v3
+      - run: cargo test --locked -p metheus-protocol
       - run: cargo test --locked -p metheus-agent-daemon --test conversation --test instance --test logging
   tooling:
     runs-on: ubuntu-24.04

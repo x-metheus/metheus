@@ -20,11 +20,9 @@ test("an older pending approval stays visible without being cached and reflects 
     kind: "message", position: "41", settled: true,
     message: { id: 41, role: "assistant", text: "The draft is ready for review." },
   };
-  const store = memoryTimelineCacheStore();
   const key = { daemon: "https://daemon.example", bot: bot.id };
-  const cache = new TimelineCache(store).forBot(key);
-  const cachedItems = () => store.withBot(key, "readonly", async tx =>
-    (await tx.newestItems({ start: 0n, end: 41n }, 30)).map(record => record.item));
+  const cache = new TimelineCache(memoryTimelineCacheStore(), () => 6).forBot(key);
+  const cachedItems = async () => (await cache.readBefore("42", 30))?.items;
   reconcileConversationSnapshot(feed, {
     bot, cursor: "10", items: [latest], unsettled: [item], hasEarlier: true, work: [], provisional: [],
   }, cache);
@@ -40,6 +38,7 @@ test("an older pending approval stays visible without being cached and reflects 
   expect(selectConversationTimeline(feed)).toEqual([{ kind: "approval", approval: pending }, message]);
   expect(selectConversationTimeline(feed, "pending")).toEqual([]);
   expect(await cachedItems()).toEqual([latest]);
+  expect(await cache.readBefore("41", 30)).toBeUndefined();
 
   const resolved = { ...pending, status: "allowed" as const, reason: "Approved in Chat. An Always ask rule matches." };
   applyConversationFrame(feed, { id: "15", event: "item", data: { ...item, settled: true, approval: resolved } });

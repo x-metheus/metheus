@@ -1,6 +1,12 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
+import { agentDaemon } from "../src/lib/agentDaemon.ts";
+import { clearProtocolMismatch, ProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
 import type { Shell } from "../src/lib/shell.ts";
 
 function install(initial: Record<string, unknown> = {}, fetcher: (input: string | URL | Request, options?: RequestInit) => Promise<Response> = globalThis.fetch) {
@@ -158,6 +164,39 @@ test("native shell rejects failed or unpaired attachment downloads before writin
   const { shell, calls } = install({ connection: { baseUrl: "https://service.example", token: "private-token" } }, (async (_input: string | URL | Request, _options?: RequestInit) => new Response("revoked", { status: 401 })) as typeof fetch);
   await expect(shell.attachments.save(attachment, "report.txt")).rejects.toThrow("downloaded");
   expect(calls.some(call => call.command === "save_attachment")).toBe(false);
+});
+
+test.each(["HTTP request", "native attachment bridge"])("a protocol-5 mismatch from the %s opens the upgrade screen", async path => {
+  const baseUrl = "https://protocol-five.example";
+  const respondWithMismatch: Parameters<typeof install>[1] = async (_url, options) => {
+    expect(new Headers(options?.headers).get("x-metheus-protocol-version")).toBe("6");
+    return Response.json({
+      code: "protocol_version_mismatch",
+      message: "the desktop and Agent Daemon protocol versions must match",
+      protocolVersion: 5,
+    }, { status: 409 });
+  };
+  const { shell, calls } = install({ protocolVersion: 6, connection: { baseUrl, token: "fixture-pairing" } }, respondWithMismatch);
+  const originalShell = globalThis.__METHEUS_SHELL__;
+  globalThis.__METHEUS_SHELL__ = shell;
+  const fetcher = spyOn(globalThis, "fetch").mockImplementationOnce(respondWithMismatch as typeof fetch);
+  try {
+    const request = path === "HTTP request" ? agentDaemon.bots() : agentDaemon.saveAttachment(
+      "ab193370-7814-45b9-9f33-6af3cf97818b", "e30e61e5-aaea-4840-a622-ebe5167d4df5", "report.txt",
+    );
+    await expect(request).rejects.toBeInstanceOf(ProtocolMismatch);
+    expect(calls).toEqual([]);
+    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() },
+      createElement(AgentDesktop, { daemon: shell.agentDaemon, paired: true, baseUrl })));
+    expect(html).toContain("on the host");
+    expect(html).toContain(">Protocol 5<");
+    expect(html).toContain(">Protocol 6<");
+  } finally {
+    const mismatch = protocolMismatch(baseUrl);
+    if (mismatch) clearProtocolMismatch(mismatch);
+    fetcher.mockRestore();
+    globalThis.__METHEUS_SHELL__ = originalShell;
+  }
 });
 
 test("remote image saves use the native downloader without sending the paired token", async () => {

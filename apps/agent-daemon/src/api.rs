@@ -12,6 +12,7 @@ mod vault;
 mod web_search;
 mod webhooks;
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
@@ -25,6 +26,7 @@ use axum::response::sse::Event;
 use axum::response::{IntoResponse, Response, Sse};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
+use metheus_protocol::{Problem as DaemonProblem, ProblemBody};
 use rig_core::conversation::MessageId;
 use rig_harness::prelude::Wake;
 use ring::digest::Digest;
@@ -1116,7 +1118,7 @@ pub(crate) async fn run_conversations(
                         ),
                         CardRejection::InvalidSelection(reason) => ApiError(
                             StatusCode::BAD_REQUEST,
-                            Problem {
+                            Problem::Legacy {
                                 code: "invalid_card_selection",
                                 message: reason.into(),
                             },
@@ -1281,20 +1283,21 @@ pub(crate) async fn run_conversations(
                         }
                     }
                     None => {
-                        let problem = if let Some(failure) = incomplete_context {
+                        let (code, message) = if let Some(failure) = incomplete_context {
                             let help = if failure.retryable {
                                 crate::agent::memory::INCOMPLETE_CONTEXT
                             } else {
                                 "The current Turn exceeded the model context after tool execution. Check the completed tool results and continue with a shorter input or a larger model."
                             };
-                            Problem::new("incomplete_context", help)
+                            ("incomplete_context", help)
                         } else {
-                            Problem::new(
+                            (
                                 "turn_failed",
                                 "Rig did not complete a text reply; check the model and provider configuration",
                             )
                         };
-                        tracing::warn!(code = problem.code, "Agent Turn did not complete a reply");
+                        tracing::warn!(code, "Agent Turn did not complete a reply");
+                        let problem = Problem::new(code, message);
                         let retryable = incomplete_context.is_some_and(|failure| failure.retryable);
                         match store
                             .fail_work(bot, turn_id, work, problem, retryable)
@@ -1340,16 +1343,20 @@ fn event(name: &'static str, value: impl Serialize) -> Event {
 }
 
 #[derive(Clone, Serialize)]
-struct Problem {
-    code: &'static str,
-    message: std::borrow::Cow<'static, str>,
+#[serde(untagged)]
+enum Problem {
+    Legacy {
+        code: &'static str,
+        message: Cow<'static, str>,
+    },
+    Coded(ProblemBody),
 }
 
 impl Problem {
     const fn new(code: &'static str, message: &'static str) -> Self {
-        Self {
+        Self::Legacy {
             code,
-            message: std::borrow::Cow::Borrowed(message),
+            message: Cow::Borrowed(message),
         }
     }
 }
@@ -1364,7 +1371,10 @@ impl IntoResponse for ApiError {
 
 const BOT_NOT_FOUND: ApiError = ApiError(
     StatusCode::NOT_FOUND,
-    Problem::new("bot_not_found", "Bot not found"),
+    Problem::Coded(ProblemBody::new(
+        DaemonProblem::BotNotFound,
+        Cow::Borrowed("Bot not found"),
+    )),
 );
 const ATTACHMENT_NOT_FOUND: ApiError = ApiError(
     StatusCode::NOT_FOUND,
