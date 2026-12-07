@@ -65,16 +65,16 @@ function installNativeShell(initial) {
       cancel: id => invoke("cancel_mcp_oauth_callback", { id }),
     },
     notifications: {
-      show: ({ botName, kind, bot, requestId, toolId, summary }) => invoke("show_device_notification", {
-        botName, kind, ...(summary === undefined ? {} : { summary }), target: bot && (requestId || toolId)
-          ? { bot, requestId: requestId ?? null, toolId: toolId ?? null } : null,
-      }),
+      show: ({ title, body, target }) => invoke("show_device_notification", { title, body, target }),
       onOpen(listener) {
         const receive = event => listener(event.detail);
         window.addEventListener("metheus-notification-open", receive);
         return () => window.removeEventListener("metheus-notification-open", receive);
       },
     },
+    applicationMenu: initial.macos ? {
+      setLabels: labels => invoke("set_application_menu_labels", { labels }),
+    } : undefined,
     attachments: { async save(value, filename) {
       const url = new URL(value, connection?.baseUrl ?? initial.localDaemon.baseUrl);
       const allowedPath = /^\/bots\/[0-9a-f-]{36}\/attachments\/[0-9a-f-]{36}$/;

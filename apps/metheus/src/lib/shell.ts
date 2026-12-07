@@ -1,7 +1,19 @@
-import type { DeviceNotification } from "./agentDaemon.ts";
+import type { ApplicationMenuLabels } from "./applicationMenu.ts";
 
 export interface PairingRequest { serviceUrl: string; code: string; localInstanceId?: string }
 export interface UpdateStatus { available: boolean; version?: string }
+
+interface NotificationTarget {
+  bot: string;
+  requestId: string | null;
+  toolId: string | null;
+}
+
+export interface NotificationText {
+  title: string;
+  body: string;
+  target: NotificationTarget | null;
+}
 
 export interface LocalAgentDaemon {
   baseUrl: string;
@@ -35,9 +47,10 @@ export interface Shell {
     cancel(id: string): Promise<void>;
   };
   readonly notifications: {
-    show(notification: DeviceNotification): Promise<void>;
-    onOpen(listener: (target: { bot: string; requestId: string | null; toolId: string | null }) => void): () => void;
+    show(notification: NotificationText): Promise<void>;
+    onOpen(listener: (target: NotificationTarget) => void): () => void;
   };
+  readonly applicationMenu?: { setLabels(labels: ApplicationMenuLabels): Promise<void> };
   readonly attachments: {
     save(url: string, filename: string): Promise<string>;
     saveRemoteImage(url: string, name: string): Promise<string>;

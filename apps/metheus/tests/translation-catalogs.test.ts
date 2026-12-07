@@ -8,7 +8,7 @@ test("there is a catalog for every Display Language", () => {
 
 const { en: english, ...translations } = catalogs;
 const englishKeys = Object.keys(english) as (keyof typeof english)[];
-const keptInEnglish = new Set<keyof typeof english>();
+const keptInEnglish = new Set<keyof typeof english>(["native.notification.title", "native.menu.application"]);
 const identicalToEnglishCap = 0.1;
 
 function placeholders(message: string): string[] {

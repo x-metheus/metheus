@@ -5,8 +5,9 @@ import vm from "node:vm";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
-import { agentDaemon } from "../src/lib/agentDaemon.ts";
+import { agentDaemon, type DeviceNotification } from "../src/lib/agentDaemon.ts";
 import { clearProtocolMismatch, ProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
+import { composeDeviceNotification } from "../src/lib/deviceNotifications.ts";
 import type { Shell } from "../src/lib/shell.ts";
 
 function install(initial: Record<string, unknown> = {}, fetcher: (input: string | URL | Request, options?: RequestInit) => Promise<Response> = globalThis.fetch) {
@@ -136,9 +137,12 @@ test("credential notifications send an address and route their native activation
   const { shell, window, calls } = install();
   const address = { bot: "reports", requestId: "sign-in" };
   const detail = { ...address, toolId: null };
-  await shell.notifications.show({ botName: "Reports", kind: "credential_request_required", sequence: "1", ...address });
+  await shell.notifications.show(composeDeviceNotification({
+    botName: "Reports", kind: "credential_request_required", sequence: "1", ...address,
+  }, "ja"));
   expect(calls).toEqual([{
-    command: "show_device_notification", args: { botName: "Reports", kind: "credential_request_required", target: detail },
+    command: "show_device_notification",
+    args: { title: "Reports · Metheus", body: "会話で認証情報リクエストが待機しています。", target: detail },
   }]);
   const received: unknown[] = [];
   const stop = shell.notifications.onOpen(target => received.push(target));
@@ -148,12 +152,43 @@ test("credential notifications send an address and route their native activation
   expect(received).toEqual([detail]);
 });
 
-test("background result notifications pass a Bot Question summary to the native App", async () => {
+const reports = { botName: "Reports", sequence: "1" };
+const localizedNotifications = [
+  [{ ...reports, kind: "background_result" }, "バックグラウンド作業の結果を会話で確認できます。"],
+  [{ ...reports, kind: "actionable_failure" }, "操作に失敗しました。会話で詳細を確認してください。"],
+  [{ ...reports, kind: "approval_required" }, "会話で操作の承認を待っています。"],
+  [{ ...reports, kind: "desktop_approval_required" }, "対象デバイスで操作の承認を待っています。"],
+] satisfies [DeviceNotification, string][];
+for (const [notification, body] of localizedNotifications) {
+  test(`${notification.kind} notifications send app-written text in the Display Language`, async () => {
+    const { shell, calls } = install({ preferredLanguages: ["en-US"] });
+    await shell.notifications.show(composeDeviceNotification(notification, "ja"));
+    expect(calls).toEqual([{
+      command: "show_device_notification", args: { title: "Reports · Metheus", body, target: null },
+    }]);
+  });
+}
+
+test("a language switch changes notification copy and preserves the tool target", async () => {
   const { shell, calls } = install();
-  const summary = "Which build should I check?";
-  await shell.notifications.show({ botName: "Reports", kind: "background_result", sequence: "1", summary });
+  const target = { bot: "reports", toolId: "fetch-report" };
+  const notification: DeviceNotification = { botName: "Reports", sequence: "1", kind: "actionable_failure", ...target };
+  await shell.notifications.show(composeDeviceNotification(notification, "en"));
+  await shell.notifications.show(composeDeviceNotification(notification, "zh-Hant"));
+  expect(calls.map(call => call.args)).toEqual([
+    { title: "Reports · Metheus", body: "An operation failed. Open the Conversation for details.", target: { ...target, requestId: null } },
+    { title: "Reports · Metheus", body: "操作失敗。請開啟對話查看詳細資訊。", target: { ...target, requestId: null } },
+  ]);
+});
+
+test("background result notifications pass the Bot summary through verbatim", async () => {
+  const { shell, calls } = install();
+  const summary = "  Which build should I check?\n「Release」 {next}  ";
+  await shell.notifications.show(composeDeviceNotification({
+    botName: "Reports", kind: "background_result", sequence: "1", summary,
+  }, "ja"));
   expect(calls).toEqual([{
-    command: "show_device_notification", args: { botName: "Reports", kind: "background_result", summary, target: null },
+    command: "show_device_notification", args: { title: "Reports · Metheus", body: summary, target: null },
   }]);
 });
 
