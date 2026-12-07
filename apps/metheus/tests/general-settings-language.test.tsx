@@ -11,6 +11,8 @@ import { BotPermissions } from "../src/components/settings/BotPermissions.tsx";
 import { CredentialVault } from "../src/components/settings/CredentialVault.tsx";
 import { GeneralSettings } from "../src/components/settings/GeneralSettings.tsx";
 import { ProviderSettings } from "../src/components/settings/ProviderSettings.tsx";
+import { SettingsDialog, useSettingsDialog } from "../src/components/settings/Settings.tsx";
+import { SidebarProvider } from "../src/components/ui/sidebar.tsx";
 import { TooltipProvider } from "../src/components/ui/tooltip.tsx";
 import type { AgentSettings, BotCardPart, BotPermissionSettings, ProviderConfigurations, VaultCredential } from "../src/lib/agentDaemon.ts";
 import { AppearanceProvider } from "../src/lib/appearance.tsx";
@@ -143,6 +145,27 @@ test("a rejected message identifies the composer field in the Display Language",
     fetcher.mockRestore();
     globalThis.__METHEUS_SHELL__ = originalShell;
   }
+});
+
+test("a stored Turn failure follows the Display Language of the open Conversation", async () => {
+  await withDesktop(async (browser, start) => {
+    const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
+    const feed = createConversationFeed();
+    const message = { id: 1, role: "user", text: "Check this draft." } as const;
+    const problem = { code: "turn_provider_rate_limited", message: "Operator diagnostic from the stored Turn" } as const;
+    reconcileConversationSnapshot(feed, { bot, cursor: "1", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [
+      { kind: "message", position: "1", settled: true, message, work: { messageId: message.id, status: "failed", problem } },
+    ] });
+    await start(["en"], <AgentConversationView bot={bot} feed={feed} target={undefined}
+      onMissing={() => {}} onScheduledTasksChanged={() => {}} />);
+    const timeline = browser.document.querySelector('[role="region"][aria-label="Conversation Timeline"]')!;
+    const english = "The provider is receiving too many requests. Wait a moment before sending another message.";
+    expect(timeline.querySelector('[role="alert"]')?.textContent).toBe(english);
+
+    await chooseLanguage(browser, "日本語");
+    expect(timeline.querySelector('[role="alert"]')?.textContent)
+      .toBe("プロバイダーへのリクエストが多すぎます。しばらく待ってからメッセージを送信してください。");
+  });
 });
 
 test("Conversation translates attachment, activity, and card controls while preserving their content", async () => {
@@ -290,6 +313,34 @@ async function waitForSettingsElement(browser: Window, selector: string) {
   } while (performance.now() < deadline);
   throw new Error(`Settings did not render ${selector}`);
 }
+
+test("Settings search shows results for a localized section title and an English keyword", async () => {
+  function Settings() {
+    const settings = useSettingsDialog();
+    return <SidebarProvider>
+      <SettingsDialog baseUrl={baseUrl} local={local} settings={settings} returnFocus={() => null} />
+    </SidebarProvider>;
+  }
+
+  await withDesktop(async (browser, start) => {
+    browser.location.hash = "#/settings/general";
+    await start(["ja-JP"]);
+    const search = browser.document.querySelector<BrowserInput>('input[aria-label="設定を検索"]')!;
+    const setValue = Object.getOwnPropertyDescriptor(browser.HTMLInputElement.prototype, "value")!.set!;
+    const searchFor = (query: string) => act(async () => {
+      setValue.call(search, query);
+      search.dispatchEvent(new browser.Event("input", { bubbles: true }));
+    });
+    const resultLabels = () => [...browser.document.querySelectorAll('nav[aria-label="設定の検索結果"] button')]
+      .map(button => button.getAttribute("aria-label"));
+
+    await searchFor("一般");
+    expect(resultLabels()).toContain("表示言語、一般");
+
+    await searchFor("API key");
+    expect(resultLabels()).toEqual(["プロバイダー設定、プロバイダー"]);
+  }, <Settings />);
+});
 
 test("the Credential Vault formats the last-used date in the Display Language", async () => {
   const lastUsedAt = new Date(2026, 10, 23, 13, 14, 15).toISOString();
