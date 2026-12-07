@@ -7,7 +7,7 @@ use axum::{Json, Router};
 
 use crate::store::vault::{Credential, Input, WriteError};
 
-use super::{ApiError, Daemon, Problem, SETTINGS_STORAGE_FAILED};
+use super::{ApiError, Daemon, DaemonProblem, settings_storage_error};
 
 pub(super) fn routes() -> Router<Daemon> {
     Router::new()
@@ -84,37 +84,75 @@ async fn remove(
 }
 
 fn invalid_input(error: JsonRejection) -> ApiError {
-    ApiError(
+    ApiError::coded(
         error.status(),
-        Problem::new(
-            "invalid_vault_input",
-            "Expected a valid Vault Credential Settings object.",
-        ),
+        DaemonProblem::VaultRequestInvalid,
+        "Expected a valid Vault Credential Settings object.",
     )
 }
 
 pub(super) fn vault_error(error: anyhow::Error) -> ApiError {
-    match error.downcast_ref::<WriteError>() {
-        Some(WriteError::Invalid(code, message)) => {
-            ApiError(StatusCode::BAD_REQUEST, Problem::new(code, message))
-        }
-        Some(WriteError::NotFound) => ApiError(
-            StatusCode::NOT_FOUND,
-            Problem::new("vault_credential_not_found", "Vault Credential not found."),
-        ),
-        Some(WriteError::StaleRevision) => ApiError(
-            StatusCode::CONFLICT,
-            Problem::new(
-                "vault_revision_conflict",
-                "This credential changed. Reopen it to load the latest version.",
-            ),
-        ),
-        None => {
-            tracing::error!(
-                code = "settings_storage_failed",
-                "Credential Vault storage operation failed"
-            );
-            SETTINGS_STORAGE_FAILED
-        }
+    match error.downcast::<WriteError>() {
+        Ok(error) => error.into(),
+        Err(error) => settings_storage_error(&error),
+    }
+}
+
+impl From<WriteError> for ApiError {
+    fn from(error: WriteError) -> Self {
+        let message = error.message();
+        let (code, field) = match error {
+            WriteError::HostInvalid => (DaemonProblem::VaultHostInvalid, "allowedHosts"),
+            WriteError::HostsRequired => (DaemonProblem::VaultHostsRequired, "allowedHosts"),
+            WriteError::KindRequired => (DaemonProblem::VaultKindRequired, "kind"),
+            WriteError::KindImmutable => (DaemonProblem::VaultKindImmutable, "kind"),
+            WriteError::NameRequired => (DaemonProblem::VaultNameRequired, "name"),
+            WriteError::FieldNameInvalid { index } => {
+                return Self::field(
+                    StatusCode::BAD_REQUEST,
+                    DaemonProblem::VaultFieldNameInvalid,
+                    message,
+                    &format!("fields.{index}.name"),
+                );
+            }
+            WriteError::FieldNameDuplicate { index } => {
+                return Self::field(
+                    StatusCode::BAD_REQUEST,
+                    DaemonProblem::VaultFieldNameDuplicate,
+                    message,
+                    &format!("fields.{index}.name"),
+                );
+            }
+            WriteError::FieldRequired { name } => {
+                return Self::field(
+                    StatusCode::BAD_REQUEST,
+                    DaemonProblem::VaultFieldRequired,
+                    message,
+                    &format!("fields.{name}.value"),
+                );
+            }
+            WriteError::MetadataTooLarge => {
+                return Self::coded(
+                    StatusCode::BAD_REQUEST,
+                    DaemonProblem::VaultMetadataTooLarge,
+                    message,
+                );
+            }
+            WriteError::NotFound => {
+                return Self::coded(
+                    StatusCode::NOT_FOUND,
+                    DaemonProblem::VaultCredentialNotFound,
+                    message,
+                );
+            }
+            WriteError::StaleRevision => {
+                return Self::coded(
+                    StatusCode::CONFLICT,
+                    DaemonProblem::VaultRevisionConflict,
+                    message,
+                );
+            }
+        };
+        Self::field(StatusCode::BAD_REQUEST, code, message, field)
     }
 }

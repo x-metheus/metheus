@@ -11,8 +11,8 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { agentDaemon, DaemonError, type VaultCredential } from "../lib/agentDaemon.ts";
 import { compatibleVaultCredentials, takeCredentialFields, type CredentialRequest, type CredentialResolution } from "../lib/credentialRequests.ts";
-import type { ProblemBody } from "../lib/generated/problems.ts";
-import { shellNotice, type ShellNotice } from "../lib/problems.ts";
+import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
+import { problemField, shellNotice } from "../lib/problems.ts";
 import { getShell } from "../lib/shell.ts";
 import { vaultKindLabels } from "../lib/vaultCredentials.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
@@ -45,7 +45,7 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
   const [selection, setSelection] = useState<VaultCredential>();
   const [persistence, setPersistence] = useState(request.persistence);
   const [bindings, setBindings] = useState(request.allowedHosts.join("\n"));
-  const [error, setError] = useState<string | ProblemBody | ShellNotice>("");
+  const [error, setError] = useState<DisplayProblem>();
   const requestedHosts = bindings.split(/[\s,]+/).filter(Boolean);
   const enabled = !disabled && !sending;
   const vault = useQuery({
@@ -68,19 +68,36 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
   const canSubmit = enabled && !!actualHosts && (!needsHost || actualHosts.length > 0);
   const link = request.url ? URL.parse(request.url) : null;
   const safeLink = link?.protocol === "https:" && !link.username && !link.password ? link : null;
+  const canChangePersistence = !selection && !request.vaultOnly;
+  const selectionProblem = problemField(error?.field === "handle" ? error : selection && !selected
+    ? { code: "credential_request_selection_changed", field: "handle" } : undefined, "handle", `${id}-selection`);
+  const nameProblem = problemField(selection || oneTime ? undefined : error, "name", `${id}-name`);
+  const previewError = bindingsPreview.error;
+  const previewProblem: DisplayProblem | undefined = previewError ? {
+    ...(previewError instanceof DaemonError && previewError.problem || { code: "credential_request_bindings_unavailable" }),
+    field: "allowedHosts",
+  } : undefined;
+  const hostProblem = problemField(selection ? undefined : error?.field === "allowedHosts" ? error : previewProblem,
+    "allowedHosts", `${id}-hosts`);
+  const persistenceProblem = problemField(canChangePersistence ? error : undefined, "persistence", `${id}-one-time`);
+  const fieldsProblem = !selection && error?.field === "fields" ? error : undefined;
+  const valueProblem = !selection && request.fields.some(field => error?.field === `fields.${field.name}`);
+  const banner = error && selectionProblem.error !== error && !nameProblem.error
+    && hostProblem.error !== error && !persistenceProblem.error && !fieldsProblem && !valueProblem;
 
   async function resolve(resolution: CredentialResolution) {
     if (!enabled || submitLock.current) return;
     submitLock.current = true;
     setSending(true);
-    setError("");
+    setError(undefined);
     try {
       await agentDaemon.resolveCredentialRequest(daemon, request, resolution);
     } catch (failure) {
-      setError(failure instanceof DaemonError ? failure.problem ?? failure.message : "Could not confirm the decision. Check Conversation activity.");
+      const problem: DisplayProblem = failure instanceof DaemonError && failure.problem || { code: "credential_request_decision_unconfirmed" };
+      setError(problem);
       submitLock.current = false;
       setSending(false);
-      if (resolution.decision === "select" && failure instanceof DaemonError && (failure.status === 404 || failure.status === 409)) {
+      if (resolution.decision === "select" && problem.code === "credential_request_selection_changed") {
         setSelection(undefined);
         void vault.refetch();
       }
@@ -98,7 +115,7 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
           void getShell().browser.open(safeLink.href).catch(error => setError(shellNotice(error, { code: "shell_browser_open_failed" })));
         }}>{safeLink.host}</a>}
     </CardHeader>
-    <form autoComplete="off" className="flex flex-col gap-4" onSubmit={event => {
+    <form autoComplete="off" noValidate className="flex flex-col gap-4" onSubmit={event => {
       event.preventDefault();
       if (!canSubmit || submitLock.current) return;
       if (selected) {
@@ -112,12 +129,12 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
     }}>
       <CardContent>
         <FieldGroup className="gap-4">
-          {error && <ProblemDisplay problem={error} />}
-          {(choices.length > 0 || selection) && <Field>
+          {banner && <ProblemDisplay problem={error} />}
+          {(choices.length > 0 || selection || selectionProblem.error) && <Field data-invalid={selectionProblem.control["aria-invalid"]}>
             <FieldLabel htmlFor={`${id}-selection`}>Credential to supply</FieldLabel>
             <Select value={selection?.handle ?? "new"} disabled={!enabled}
-              onValueChange={handle => { setSelection(choices.find(choice => choice.handle === handle)); setError(""); }}>
-              <SelectTrigger id={`${id}-selection`} className="max-w-full">
+              onValueChange={handle => { setSelection(choices.find(choice => choice.handle === handle)); setError(undefined); }}>
+              <SelectTrigger id={`${id}-selection`} className="max-w-full" {...selectionProblem.control}>
                 <SelectValue>{selection?.name ?? "Supply a new credential"}</SelectValue>
               </SelectTrigger>
               <SelectContent><SelectGroup>
@@ -125,47 +142,57 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
                 {choices.map(choice => <SelectItem key={choice.handle} value={choice.handle}>{choice.name}</SelectItem>)}
               </SelectGroup></SelectContent>
             </Select>
+            {selectionProblem.error && <ProblemDisplay problem={selectionProblem.error} variant="field" id={selectionProblem.id} />}
           </Field>}
-          {vault.isError && <Button type="button" variant="outline" size="sm" className="self-start" disabled={!enabled || vault.isFetching}
-            onClick={() => void vault.refetch()}>Reload saved credentials</Button>}
+          {vault.isError && <ProblemDisplay problem={vault.error instanceof DaemonError && vault.error.problem || { code: "vault_load_failed" }}
+            actions={{ retry: () => void vault.refetch() }} busy={!enabled || vault.isFetching} />}
           {!selection ? <>
-            <Field hidden={oneTime}>
+            <Field hidden={oneTime} data-invalid={nameProblem.control["aria-invalid"]}>
               <FieldLabel htmlFor={`${id}-name`}>Name</FieldLabel>
-              <Input id={`${id}-name`} data-credential-name defaultValue={request.suggestedName} required={!oneTime} disabled={!enabled} />
+              <Input id={`${id}-name`} data-credential-name defaultValue={request.suggestedName} required={!oneTime} disabled={!enabled} {...nameProblem.control} />
+              {nameProblem.error && <ProblemDisplay problem={nameProblem.error} variant="field" id={nameProblem.id} />}
             </Field>
-            {request.fields.map(field => <Field key={field.name}>
-              <div className="flex flex-wrap items-center gap-2">
-                <FieldLabel htmlFor={`${id}-field-${field.name}`} className="whitespace-pre-wrap">{field.label}</FieldLabel>
-                {!field.secret && <Badge variant="secondary">Visible to Bot</Badge>}
-              </div>
-              <Input id={`${id}-field-${field.name}`} name={field.name} data-credential-field type={field.secret ? "password" : "text"}
-                placeholder={field.placeholder} autoComplete={field.secret ? "new-password" : "off"} required disabled={!enabled} spellCheck={false} />
-            </Field>)}
-            <Field data-invalid={bindingsPreview.isError || undefined}>
+            {request.fields.map(field => {
+              const inputId = `${id}-field-${field.name}`;
+              const fieldProblem = problemField(error, `fields.${field.name}`, inputId);
+              return <Field key={field.name} data-invalid={fieldProblem.control["aria-invalid"]}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <FieldLabel htmlFor={inputId} className="whitespace-pre-wrap">{field.label}</FieldLabel>
+                  {!field.secret && <Badge variant="secondary">Visible to Bot</Badge>}
+                </div>
+                <Input id={inputId} name={field.name} data-credential-field type={field.secret ? "password" : "text"}
+                  placeholder={field.placeholder} autoComplete={field.secret ? "new-password" : "off"} required disabled={!enabled}
+                  spellCheck={false} {...fieldProblem.control} />
+                {fieldProblem.error && <ProblemDisplay problem={fieldProblem.error} variant="field" id={fieldProblem.id} />}
+              </Field>;
+            })}
+            {fieldsProblem && <ProblemDisplay problem={fieldsProblem} variant="field" />}
+            <Field data-invalid={hostProblem.control["aria-invalid"]}>
               <FieldLabel htmlFor={`${id}-hosts`}>Bound hosts</FieldLabel>
-              <Textarea id={`${id}-hosts`} value={bindings} onChange={event => setBindings(event.target.value)}
-                placeholder="One binding per line" required={needsHost} disabled={!enabled}
-                autoCapitalize="none" spellCheck={false} aria-invalid={bindingsPreview.isError || undefined} />
+              <Textarea id={`${id}-hosts`} value={bindings} onChange={event => {
+                setBindings(event.target.value);
+                if (error?.field === "allowedHosts") setError(undefined);
+              }} placeholder="One binding per line" required={needsHost} disabled={!enabled}
+                autoCapitalize="none" spellCheck={false} {...hostProblem.control} />
+              {hostProblem.error && <ProblemDisplay problem={hostProblem.error} variant="field" id={hostProblem.id}
+                actions={{ retry: () => void bindingsPreview.refetch() }} busy={!enabled || bindingsPreview.isFetching} />}
             </Field>
           </> : request.fields.filter(field => !field.secret).map(field => <div key={field.name} className="flex flex-wrap items-center gap-2 text-sm">
             <span className="whitespace-pre-wrap">{field.label}</span><Badge variant="secondary">Visible to Bot</Badge>
           </div>)}
-          {!selection && !request.vaultOnly && <Field orientation="horizontal" data-disabled={!enabled || undefined}>
-            <Switch id={`${id}-one-time`} checked={oneTime} disabled={!enabled}
-              onCheckedChange={checked => { setPersistence(checked ? "ephemeral" : "vault"); setError(""); }} />
+          {canChangePersistence && <Field orientation="horizontal" data-disabled={!enabled || undefined} data-invalid={persistenceProblem.control["aria-invalid"]}>
+            <Switch id={`${id}-one-time`} checked={oneTime} disabled={!enabled} {...persistenceProblem.control}
+              onCheckedChange={checked => { setPersistence(checked ? "ephemeral" : "vault"); setError(undefined); }} />
             <FieldLabel htmlFor={`${id}-one-time`}>One-time use</FieldLabel>
+            {persistenceProblem.error && <ProblemDisplay problem={persistenceProblem.error} variant="field" id={persistenceProblem.id} />}
           </Field>}
           <Alert className="border-foreground">
             <AlertTitle>{selection ? "Will use the saved Vault Credential"
               : oneTime ? "One-time use only — expires after this task or 10 minutes"
               : "Will save to Credential Vault"}</AlertTitle>
-            <AlertDescription className="wrap-anywhere">
-              {actualHosts ? `Bound hosts: ${actualHosts.join(", ") || "None"}`
-                : selection ? "This credential changed. Select it again to review its current bindings."
-                : bindingsPreview.error instanceof DaemonError ? bindingsPreview.error.message
-                : bindingsPreview.isError ? "Could not verify host bindings. Reconnect and try again."
-                : "Checking host bindings…"}
-            </AlertDescription>
+            {(actualHosts || (!selection && !bindingsPreview.isError)) && <AlertDescription className="wrap-anywhere">
+              {actualHosts ? `Bound hosts: ${actualHosts.join(", ") || "None"}` : "Checking host bindings…"}
+            </AlertDescription>}
           </Alert>
         </FieldGroup>
       </CardContent>

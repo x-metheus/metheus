@@ -7,7 +7,9 @@ use rig_core::wire::Secret;
 use rusqlite::Transaction;
 
 use super::{Credential, FieldInput, Input, VaultStore, WriteError, normalize_allowed_hosts, read};
-use crate::credential_requests::{Fulfillment, Persistence, Request};
+use crate::credential_requests::{
+    CAPTURE_NAME_LIMIT, CaptureError, Fulfillment, Persistence, Request,
+};
 use crate::ephemeral_credentials::SecretValue;
 
 impl VaultStore {
@@ -18,12 +20,8 @@ impl VaultStore {
         allowed_hosts: Vec<String>,
         mut values: BTreeMap<String, SecretValue>,
     ) -> Result<(Fulfillment, String)> {
-        if name.chars().count() > 120 {
-            return Err(WriteError::Invalid(
-                "invalid_vault_name",
-                "Enter a credential name of up to 120 characters.",
-            )
-            .into());
+        if name.chars().count() > CAPTURE_NAME_LIMIT as usize {
+            return Err(CaptureError::NameTooLong.into());
         }
         request.validate_capture_fields(&values)?;
         let fields = request
@@ -59,9 +57,18 @@ impl VaultStore {
         handle: &str,
         revision: i64,
     ) -> Result<(Fulfillment, String)> {
-        let saved = read(tx, handle)?;
+        let saved = read(tx, handle).map_err(|error| {
+            if matches!(
+                error.downcast_ref::<WriteError>(),
+                Some(WriteError::NotFound)
+            ) {
+                CaptureError::SelectionNotFound.into()
+            } else {
+                error
+            }
+        })?;
         if saved.revision != revision {
-            return Err(WriteError::StaleRevision.into());
+            return Err(CaptureError::SelectionChanged.into());
         }
         let metadata = &saved.metadata;
         if metadata.kind != request.kind
@@ -76,20 +83,13 @@ impl VaultStore {
                 })
             })
         {
-            return Err(WriteError::Invalid(
-                "incompatible_vault_credential",
-                "Select a saved credential of the requested kind with all requested fields filled.",
-            )
-            .into());
+            return Err(CaptureError::SelectionIncompatible.into());
         }
         if (metadata.kind.requires_host_binding() && metadata.allowed_hosts.is_empty())
-            || normalize_allowed_hosts(metadata.allowed_hosts.clone())? != metadata.allowed_hosts
+            || !normalize_allowed_hosts(metadata.allowed_hosts.clone())
+                .is_ok_and(|hosts| hosts == metadata.allowed_hosts)
         {
-            return Err(WriteError::Invalid(
-                "incompatible_vault_bindings",
-                "Update the saved credential's host bindings in Settings before selecting it.",
-            )
-            .into());
+            return Err(CaptureError::SelectionHostsInvalid.into());
         }
         Ok(fulfillment(saved, request))
     }

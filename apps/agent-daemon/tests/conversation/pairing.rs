@@ -10,7 +10,9 @@ use super::{
 #[tokio::test]
 async fn device_access_survives_restart_and_revocation_closes_both_streams() {
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
     let mut provider = Provider::start().await;
     provision_settings(&db);
     let start = || {
@@ -68,8 +70,29 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
             .split(',')
             .any(|name| name.trim() == PROTOCOL_VERSION_HEADER)
     );
+    let pairing_codes = format!("{}/api/pairing/codes", daemon.url);
+    for (name, code) in [
+        ("   ".to_owned(), "device_name_required"),
+        ("Desk\nTop".to_owned(), "device_name_invalid"),
+        ("裝".repeat(41), "device_name_too_long"),
+    ] {
+        let invalid = client
+            .post(&pairing_codes)
+            .bearer_auth(SETTINGS_TOKEN)
+            .json(&json!({"name": name}))
+            .send()
+            .await
+            .unwrap();
+        let problem = settings_json(invalid, StatusCode::BAD_REQUEST).await;
+        assert_eq!(problem["code"], code);
+        assert_eq!(problem["field"], "name");
+        if code == "device_name_too_long" {
+            assert_eq!(problem["params"], json!({"max_bytes": 120}));
+        }
+    }
+
     let code: Value = client
-        .post(format!("{}/api/pairing/codes", daemon.url))
+        .post(&pairing_codes)
         .bearer_auth(SETTINGS_TOKEN)
         .json(&json!({"name":"Fixture desktop"}))
         .send()
@@ -110,7 +133,47 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
         .json()
         .await
         .unwrap();
+    for (field, invalid_value, code) in [
+        ("mode", json!("unknown"), "permission_mode_invalid"),
+        ("alwaysAsk", json!(["   "]), "permission_rules_invalid"),
+        (
+            "allowWithoutAsking",
+            json!(["   "]),
+            "permission_rules_invalid",
+        ),
+    ] {
+        let mut input = json!({"mode":"automatic_review", "alwaysAsk":[], "allowWithoutAsking":[]});
+        input[field] = invalid_value;
+        let invalid = client
+            .put(format!("{}/settings/bot-permissions", daemon.url))
+            .bearer_auth(token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+            .json(&input)
+            .send()
+            .await
+            .unwrap();
+        let problem = settings_json(invalid, StatusCode::BAD_REQUEST).await;
+        assert_eq!(problem["code"], code, "{field}");
+        assert_eq!(problem["field"], field);
+    }
+
     let bot = created["id"].as_str().unwrap();
+    for (method, url) in [
+        (Method::POST, bots.clone()),
+        (Method::PATCH, format!("{bots}/{bot}")),
+    ] {
+        let invalid = client
+            .request(method, url)
+            .bearer_auth(token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+            .json(&json!({"name":"   "}))
+            .send()
+            .await
+            .unwrap();
+        let problem = settings_json(invalid, StatusCode::BAD_REQUEST).await;
+        assert_eq!(problem["code"], "bot_name_required");
+        assert_eq!(problem["field"], "name");
+    }
     assert_eq!(
         client
             .get(format!("{}/api/devices/paired", daemon.url))

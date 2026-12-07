@@ -5,6 +5,8 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentConversationView } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
+import { CredentialRequestCard } from "../src/components/CredentialRequestCard.tsx";
+import { ProblemDisplay } from "../src/components/ProblemDisplay.tsx";
 import { BotPermissions } from "../src/components/settings/BotPermissions.tsx";
 import { CredentialVault } from "../src/components/settings/CredentialVault.tsx";
 import { GeneralSettings } from "../src/components/settings/GeneralSettings.tsx";
@@ -32,7 +34,7 @@ async function withDesktop(
   browser.document.body.append(element);
   const globals = {
     window: browser, document: browser.document, localStorage: browser.localStorage,
-    HTMLElement: browser.HTMLElement, Element: browser.Element, Node: browser.Node,
+    HTMLElement: browser.HTMLElement, Element: browser.Element, Node: browser.Node, FormData: browser.FormData,
     MutationObserver: browser.MutationObserver, ResizeObserver: browser.ResizeObserver,
     requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
     cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
@@ -188,6 +190,13 @@ test("Conversation navigation follows the Display Language", async () => {
       expect(browser.document.querySelector('nav[aria-label="Bot 清單"]') !== null).toBe(true);
       expect(browser.document.querySelector('button[aria-label="新增 Bot"]') !== null).toBe(true);
       expect(browser.document.querySelector('button[aria-label="切換側邊欄"]') !== null).toBe(true);
+
+      const newBot = await waitForSettingsElement(browser, 'button[aria-label="新增 Bot"]');
+      await act(async () => (newBot as BrowserElement).click());
+      const submit = await waitForSettingsElement(browser, '[role="dialog"] button[type="submit"]');
+      await act(async () => (submit as BrowserElement).click());
+      const name = await waitForSettingsElement(browser, '#bot-name[aria-invalid="true"]');
+      expectFieldProblem(browser, name as unknown as Element, "請輸入 Bot 名稱。");
     });
   } finally {
     fetcher.mockRestore();
@@ -220,10 +229,12 @@ async function withSettingsResponses(
     protocol: { version: 1, header: "x-metheus-protocol-version" },
     service: { baseUrl: () => baseUrl, deviceToken: () => "fixture-pairing" },
   } as Shell;
-  const fetcher = spyOn(globalThis, "fetch").mockImplementation((async input => {
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (input, options) => {
     const { pathname } = new URL(String(input));
-    if (!Object.hasOwn(responses, pathname)) throw new Error(`Unexpected daemon request ${pathname}`);
-    return Response.json(responses[pathname]);
+    const route = options?.method ? `${options.method} ${pathname}` : pathname;
+    if (!Object.hasOwn(responses, route)) throw new Error(`Unexpected daemon request ${route}`);
+    const response = responses[route];
+    return response instanceof Response ? response : Response.json(response);
   }) as typeof fetch);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
@@ -276,4 +287,75 @@ test("Settings sections render localized chrome alongside saved rules", async ()
     expect(browser.document.querySelector('label[for="rules-always-ask"]')?.textContent).toBe("一律詢問");
     expect(browser.document.querySelector("textarea")?.value).toBe("Ask before sending email");
   }, <><ProviderSettings baseUrl={baseUrl} /><BotPermissions baseUrl={baseUrl} /></>);
+});
+
+const diagnostic = "English diagnostic from the Agent Daemon";
+
+function expectFieldProblem(browser: Window, control: Element, message: string) {
+  expect(control.getAttribute("aria-invalid")).toBe("true");
+  const descriptions = control.getAttribute("aria-describedby")?.split(" ") ?? [];
+  expect(descriptions.map(id => browser.document.getElementById(id)?.textContent).join(" ")).toContain(message);
+  expect(browser.document.body.textContent).not.toContain(diagnostic);
+}
+
+test.each([
+  ["vault_host_invalid", "allowedHosts", 'textarea[name="allowedHosts"]', "ホスト名を入力してください"],
+  ["vault_field_required", "fields.token.value", 'input[name="field:token"]', "この項目の値を入力してください"],
+  ["vault_field_name_duplicate", "fields.1.name", 'input[placeholder="例 verification_code"]', "異なる項目名を入力してください"],
+])("Vault Credential problems show %s at the relevant field", async (code, field, selector, message) => {
+  await withSettingsResponses({
+    "/settings/credential-vault": [],
+    "POST /settings/credential-vault": Response.json({ code, field, message: diagnostic }, { status: 400 }),
+  }, async (browser, start) => {
+    await start(["ja"]);
+    const add = await waitForSettingsElement(browser, 'section button:not([disabled])');
+    await act(async () => (add as BrowserElement).click());
+    const form = browser.document.querySelector('[role="dialog"] form')!;
+    await act(async () => form.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true })));
+    const control = await waitForSettingsElement(browser, `${selector}[aria-invalid="true"]`);
+    expectFieldProblem(browser, control as unknown as Element, message);
+  }, <CredentialVault baseUrl={baseUrl} />);
+});
+
+test("a Credential Request shows rejected host bindings beside the host field", async () => {
+  await withSettingsResponses({
+    "/settings/credential-vault": [],
+    "POST /credential-requests/host-bindings": Response.json({
+      code: "vault_host_invalid", field: "allowedHosts", message: diagnostic,
+    }, { status: 400 }),
+  }, async (browser, start) => {
+    await start(["ja"]);
+    const control = await waitForSettingsElement(browser, 'textarea[aria-invalid="true"]');
+    expectFieldProblem(browser, control as unknown as Element, "ホスト名を入力してください");
+  }, <CredentialRequestCard daemon={baseUrl} disabled={false} request={{
+    id: "capture", bot: "bot", kind: "custom", status: "pending", persistence: "vault",
+    label: "Reports", reason: "Read reports", fields: [], allowedHosts: ["*.com"],
+  }} />);
+});
+
+test("a Bot Permissions rejection identifies the rule list to correct", async () => {
+  await withSettingsResponses({
+    "/settings/bot-permissions": { mode: "automatic_review", alwaysAsk: [], allowWithoutAsking: [] },
+    "PUT /settings/bot-permissions": Response.json({
+      code: "permission_rules_invalid", field: "allowWithoutAsking", message: diagnostic,
+    }, { status: 400 }),
+  }, async (browser, start) => {
+    await start(["ja"]);
+    const runAll = await waitForSettingsElement(browser, 'form button[aria-pressed="false"]');
+    await act(async () => (runAll as BrowserElement).click());
+    const submit = await waitForSettingsElement(browser, 'button[type="submit"]:not([disabled])');
+    await act(async () => (submit as BrowserElement).click());
+    const field = await waitForSettingsElement(browser, '#rules-allow[aria-invalid="true"]');
+    expectFieldProblem(browser, field as unknown as Element, "空白行は削除してください");
+  }, <BotPermissions baseUrl={baseUrl} />);
+});
+
+test("the saved Credential Request host remedy opens Credential Vault settings", async () => {
+  await withDesktop(async (browser, start) => {
+    await start(["ja"], <ProblemDisplay problem={{ code: "credential_request_selection_hosts_invalid" }} />);
+    const link = await waitForSettingsElement(browser, 'a[href="#/settings/credential-vault"]');
+    expect(link.textContent).toBe("認証情報保管庫の設定を開く");
+    await act(async () => (link as BrowserElement).click());
+    expect(browser.location.hash).toBe("#/settings/credential-vault");
+  });
 });

@@ -92,17 +92,27 @@ async fn paired_settings_rotate_and_clear_vault_fields_across_daemon_restart() {
     ] {
         let mut invalid = api_token.clone();
         invalid["allowedHosts"] = json!([host]);
-        assert_eq!(
-            api.create(invalid, StatusCode::BAD_REQUEST).await["code"],
-            "invalid_vault_host",
-            "{host}"
-        );
+        let problem = api.create(invalid, StatusCode::BAD_REQUEST).await;
+        assert_eq!(problem["code"], "vault_host_invalid", "{host}");
+        assert_eq!(problem["field"], "allowedHosts", "{host}");
     }
+    let mut missing = login.clone();
+    missing["fields"][1]["value"] = json!(null);
+    let problem = api.create(missing, StatusCode::BAD_REQUEST).await;
+    assert_eq!(problem["code"], "vault_field_required");
+    assert_eq!(problem["field"], "fields.password.value");
+
+    let mut duplicate = login.clone();
+    duplicate["fields"][1]["name"] = json!("username");
+    let problem = api.create(duplicate, StatusCode::BAD_REQUEST).await;
+    assert_eq!(problem["code"], "vault_field_name_duplicate");
+    assert_eq!(problem["field"], "fields.1.name");
+
     let mut spoofed = login.clone();
     spoofed["fields"][1]["secret"] = json!(false);
     assert_eq!(
         api.create(spoofed, StatusCode::UNPROCESSABLE_ENTITY).await["code"],
-        "invalid_vault_input"
+        "vault_request_invalid"
     );
 
     let saved_token = api.create(api_token, StatusCode::CREATED).await;

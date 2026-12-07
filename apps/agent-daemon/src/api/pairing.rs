@@ -19,11 +19,12 @@ use subtle::ConstantTimeEq;
 use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
 
-use super::{ApiError, Daemon, Problem, store_error};
+use super::{ApiError, Daemon, DaemonProblem, Problem, store_error};
 use crate::store::{Device, Store};
 use crate::{random_secret, token_digest as hash};
 
 const PAIRING_TTL_SECS: u64 = 600;
+const DEVICE_NAME_MAX_BYTES: u32 = 120;
 
 #[derive(Clone)]
 pub(super) struct Pairing {
@@ -219,13 +220,30 @@ async fn issue(
     Json(input): Json<Name>,
 ) -> Result<Json<Issued>, ApiError> {
     let name = input.name.trim();
-    if name.is_empty() || name.len() > 120 || name.chars().any(char::is_control) {
-        return Err(ApiError(
+    if name.is_empty() {
+        return Err(ApiError::field(
             StatusCode::BAD_REQUEST,
-            Problem::new(
-                "invalid_device_name",
-                "enter a device name of up to 120 bytes",
-            ),
+            DaemonProblem::DeviceNameRequired,
+            "Enter a device name.",
+            "name",
+        ));
+    }
+    if name.len() > DEVICE_NAME_MAX_BYTES as usize {
+        return Err(ApiError::field(
+            StatusCode::BAD_REQUEST,
+            DaemonProblem::DeviceNameTooLong {
+                max_bytes: DEVICE_NAME_MAX_BYTES,
+            },
+            "Enter a device name of up to 120 bytes.",
+            "name",
+        ));
+    }
+    if name.chars().any(char::is_control) {
+        return Err(ApiError::field(
+            StatusCode::BAD_REQUEST,
+            DaemonProblem::DeviceNameInvalid,
+            "Device names must not contain control characters.",
+            "name",
         ));
     }
     let code = secret::<16>()?;

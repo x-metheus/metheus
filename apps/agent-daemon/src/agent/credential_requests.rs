@@ -15,9 +15,11 @@ use super::credential_scopes::CredentialScopes;
 use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
 use super::tool_progress::owning_bot;
-use crate::credential_requests::{Admission, Answer, Event, Request, Status};
+use crate::credential_requests::{
+    Admission, Answer, Event, Request, RequestValidationError, Status,
+};
 use crate::ephemeral_credentials::CredentialScope;
-use crate::store::{Store, vault::WriteError};
+use crate::store::Store;
 
 pub(super) use crate::credential_requests::TOOL as NAME;
 pub(super) const UNATTENDED: &str = "credential_request_unattended";
@@ -62,10 +64,11 @@ fn called(
             "A Scheduled Task cannot ask for a credential. Add or adjust it in Desktop Settings → Credential Vault, then confirm Retry in Conversation activity.",
         ))
     } else {
-        called.args.clone().validate().map_err(|error| match error {
-            WriteError::Invalid(code, message) => refused(code, message),
-            _ => unavailable(),
-        })
+        called
+            .args
+            .clone()
+            .validate()
+            .map_err(|RequestValidationError(code, message)| refused(code, message))
     };
     let mut event = match (bot, request) {
         (Some(bot), Ok(request)) => Event {

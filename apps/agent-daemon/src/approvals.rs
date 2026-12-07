@@ -46,11 +46,16 @@ impl Settings {
             || (self.always_ask.is_empty() && self.allow_without_asking.is_empty())
     }
 
-    pub(crate) fn valid(&self) -> bool {
-        self.always_ask
-            .iter()
-            .chain(&self.allow_without_asking)
-            .all(|rule| !rule.trim().is_empty())
+    pub(crate) fn new(
+        mode: Mode,
+        always_ask: Vec<String>,
+        allow_without_asking: Vec<String>,
+    ) -> Self {
+        Self {
+            mode,
+            always_ask,
+            allow_without_asking,
+        }
     }
 }
 

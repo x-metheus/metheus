@@ -8,10 +8,10 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::{
-    ApiError, BOT_NOT_FOUND, Daemon, Problem, pairing::PairedDevice, store_error,
+    ApiError, BOT_NOT_FOUND, Daemon, DaemonProblem, pairing::PairedDevice, store_error,
     vault::vault_error,
 };
-use crate::credential_requests::{Event, Resolution};
+use crate::credential_requests::{CAPTURE_NAME_LIMIT, CaptureError, Event, Resolution};
 use crate::store::vault::normalize_allowed_hosts;
 
 pub(super) fn routes() -> Router<Daemon> {
@@ -64,17 +64,14 @@ async fn host_bindings(
     input: Result<Json<Vec<String>>, JsonRejection>,
 ) -> Result<Json<Vec<String>>, ApiError> {
     let Json(hosts) = input.map_err(|error| {
-        ApiError(
+        ApiError::field(
             error.status(),
-            Problem::new(
-                "invalid_credential_bindings",
-                "Expected a list of host bindings.",
-            ),
+            DaemonProblem::CredentialRequestBindingsInvalid,
+            "Expected a list of host bindings.",
+            "allowedHosts",
         )
     })?;
-    normalize_allowed_hosts(hosts)
-        .map(Json)
-        .map_err(|error| vault_error(error.into()))
+    Ok(Json(normalize_allowed_hosts(hosts)?))
 }
 
 async fn resolve(
@@ -85,28 +82,85 @@ async fn resolve(
 ) -> Result<StatusCode, ApiError> {
     // A deserialization error can quote submitted secret values.
     let Json(resolution) = input.map_err(|error| {
-        ApiError(
+        ApiError::coded(
             error.status(),
-            Problem::new(
-                "invalid_credential_resolution",
-                "Expected a valid credential request decision.",
-            ),
+            DaemonProblem::CredentialRequestDecisionInvalid,
+            "Expected a valid Credential Request decision.",
         )
     })?;
     if daemon
         .store
         .resolve_credential_request(bot, id, device, resolution)
         .await
-        .map_err(vault_error)?
+        .map_err(capture_error)?
     {
         Ok(StatusCode::ACCEPTED)
     } else {
-        Err(ApiError(
+        Err(ApiError::coded(
             StatusCode::CONFLICT,
-            Problem::new(
-                "credential_request_stale",
-                "This credential request is no longer pending in this Conversation.",
-            ),
+            DaemonProblem::CredentialRequestStale,
+            "This Credential Request is no longer pending in this Conversation.",
         ))
+    }
+}
+
+fn capture_error(error: anyhow::Error) -> ApiError {
+    match error.downcast::<CaptureError>() {
+        Ok(error) => error.into(),
+        Err(error) => vault_error(error),
+    }
+}
+
+impl From<CaptureError> for ApiError {
+    fn from(error: CaptureError) -> Self {
+        let message = error.message();
+        let (code, field) = match error {
+            CaptureError::FieldRequired { name } => {
+                return Self::field(
+                    StatusCode::BAD_REQUEST,
+                    DaemonProblem::CredentialRequestFieldRequired,
+                    message,
+                    &format!("fields.{name}"),
+                );
+            }
+            CaptureError::FieldsUnexpected => {
+                (DaemonProblem::CredentialRequestFieldsUnexpected, "fields")
+            }
+            CaptureError::NameTooLong => (
+                DaemonProblem::CredentialRequestNameTooLong {
+                    max_chars: CAPTURE_NAME_LIMIT,
+                },
+                "name",
+            ),
+            CaptureError::SelectionNotFound | CaptureError::SelectionChanged => {
+                let status = match error {
+                    CaptureError::SelectionNotFound => StatusCode::NOT_FOUND,
+                    _ => StatusCode::CONFLICT,
+                };
+                return Self::field(
+                    status,
+                    DaemonProblem::CredentialRequestSelectionChanged,
+                    message,
+                    "handle",
+                );
+            }
+            CaptureError::SelectionIncompatible => (
+                DaemonProblem::CredentialRequestSelectionIncompatible,
+                "handle",
+            ),
+            CaptureError::SelectionHostsInvalid => (
+                DaemonProblem::CredentialRequestSelectionHostsInvalid,
+                "handle",
+            ),
+            CaptureError::ScopeUnavailable => {
+                return Self::field(
+                    StatusCode::CONFLICT,
+                    DaemonProblem::CredentialRequestOneTimeUnavailable,
+                    message,
+                    "persistence",
+                );
+            }
+        };
+        Self::field(StatusCode::BAD_REQUEST, code, message, field)
     }
 }

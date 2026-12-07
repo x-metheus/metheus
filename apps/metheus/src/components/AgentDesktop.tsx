@@ -23,10 +23,11 @@ import { composeDeviceNotification } from "../lib/deviceNotifications.ts";
 import type { ProblemBody } from "../lib/generated/problems.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
+import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { desktopTimelineCache } from "../lib/indexedTimelineCache.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
 import { connectionState, disconnectService } from "../lib/pairing.ts";
-import { shellNotice, type ProblemNotice, type ShellNotice } from "../lib/problems.ts";
+import { problemField, shellNotice, type ProblemNotice, type ShellNotice } from "../lib/problems.ts";
 import { getShell, type LocalAgentDaemon } from "../lib/shell.ts";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
@@ -458,21 +459,28 @@ function BotDialog({ action, close, submit }: { action: BotAction; close: () => 
   const originalAllowance = action.kind === "create" ? true : (action.bot.allowAutonomousTaskCreation ?? true);
   const [allowAutonomousTaskCreation, setAllowAutonomousTaskCreation] = useState(originalAllowance);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | ProblemBody>("");
+  const [error, setError] = useState<string | DisplayProblem>();
   const cancelRef = useRef<HTMLButtonElement>(null);
   const deleting = action.kind === "delete";
+  const nameProblem = problemField(typeof error === "string" ? undefined : error, "name", "bot-name");
 
   async function save() {
-    if (busy || (!deleting && !name.trim())) return;
-    setBusy(true);
-    setError("");
+    if (busy) return;
     const trimmed = name.trim();
+    if (!deleting && !trimmed) {
+      setError({ code: "bot_name_required", field: "name" });
+      return;
+    }
+    setBusy(true);
+    setError(undefined);
     const update: BotUpdate = {};
     if (action.kind === "edit" && trimmed !== action.bot.name) update.name = trimmed;
     if (allowAutonomousTaskCreation !== originalAllowance) update.allowAutonomousTaskCreation = allowAutonomousTaskCreation;
     try { await submit(trimmed, update); }
     catch (cause) {
-      setError((cause instanceof DaemonError && cause.problem) || (cause instanceof Error ? cause.message : "The Agent Daemon request failed."));
+      if (cause instanceof DaemonError && cause.problem) setError(cause.problem);
+      else if (deleting) setError(cause instanceof Error ? cause.message : "The Agent Daemon request failed.");
+      else setError({ code: "bot_name_save_failed" });
     }
     finally { setBusy(false); }
   }
@@ -501,12 +509,16 @@ function BotDialog({ action, close, submit }: { action: BotAction; close: () => 
         <DialogTitle>{translate(locale, action.kind === "create" ? "conversation.nav.newBot" : "conversation.nav.editBot")}</DialogTitle>
         {action.kind === "create" && <DialogDescription>{translate(locale, "conversation.nav.chooseBotName")}</DialogDescription>}
       </DialogHeader>
-      <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); void save(); }}>
-        {notice}
+      <form noValidate className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); void save(); }}>
+        {!nameProblem.error && notice}
         <FieldGroup>
-          <Field data-disabled={busy}>
+          <Field data-disabled={busy} data-invalid={nameProblem.control["aria-invalid"]}>
             <FieldLabel htmlFor="bot-name">{translate(locale, "conversation.nav.botName")}</FieldLabel>
-            <Input id="bot-name" value={name} onChange={event => setName(event.target.value)} required disabled={busy} />
+            <Input id="bot-name" value={name} onChange={event => {
+              setName(event.target.value);
+              if (nameProblem.error) setError(undefined);
+            }} required disabled={busy} {...nameProblem.control} />
+            {nameProblem.error && <ProblemDisplay problem={nameProblem.error} variant="field" id={nameProblem.id} />}
           </Field>
           {action.kind === "edit" && <Field orientation="horizontal" data-disabled={busy}>
             <FieldContent>
@@ -520,7 +532,7 @@ function BotDialog({ action, close, submit }: { action: BotAction; close: () => 
         </FieldGroup>
         <DialogFooter>
           <Button variant="outline" onClick={close} disabled={busy}>{translate(locale, "conversation.cancel")}</Button>
-          <Button type="submit" disabled={busy || !name.trim()}>
+          <Button type="submit" disabled={busy}>
             {busy && <Spinner data-icon="inline-start" />}{translate(locale, action.kind === "create" ? "conversation.nav.createBot" : "conversation.nav.saveChanges")}
           </Button>
         </DialogFooter>

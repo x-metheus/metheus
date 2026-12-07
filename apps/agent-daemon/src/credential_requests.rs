@@ -1,6 +1,7 @@
 //! Metadata and write-only resolution for Conversation Credential Requests.
 
 use std::collections::{BTreeMap, HashSet};
+use std::fmt;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -9,13 +10,57 @@ use uuid::Uuid;
 
 use crate::ephemeral_credentials::SecretValue;
 use crate::store::vault::{
-    CredentialKind, WriteError, normalize_allowed_hosts, normalize_host_binding, valid_field_name,
+    CredentialKind, normalize_allowed_hosts, normalize_host_binding, valid_field_name,
 };
 
 pub(crate) const EVENT: &str = "credential_request";
 pub(crate) const TOOL: &str = "request_credential";
 const MAX_FIELDS: usize = 8;
 const LABEL_LIMIT: usize = 120;
+pub(crate) const CAPTURE_NAME_LIMIT: u32 = 120;
+
+// Tool feedback is consumed by the Bot and retains its existing codes.
+#[derive(Debug)]
+pub(crate) struct RequestValidationError(pub(crate) &'static str, pub(crate) &'static str);
+
+#[derive(Debug)]
+pub(crate) enum CaptureError {
+    FieldRequired { name: String },
+    FieldsUnexpected,
+    NameTooLong,
+    SelectionNotFound,
+    SelectionChanged,
+    SelectionIncompatible,
+    SelectionHostsInvalid,
+    ScopeUnavailable,
+}
+
+impl CaptureError {
+    pub(crate) const fn message(&self) -> &'static str {
+        match self {
+            Self::FieldRequired { .. } => "Enter a value for the requested field.",
+            Self::FieldsUnexpected => "Submit only the requested fields.",
+            Self::NameTooLong => "Enter a credential name of up to 120 characters.",
+            Self::SelectionNotFound => "The selected Vault Credential no longer exists.",
+            Self::SelectionChanged => "The selected Vault Credential has changed.",
+            Self::SelectionIncompatible => {
+                "Select a saved credential of the requested kind with all requested fields filled."
+            }
+            Self::SelectionHostsInvalid => {
+                "Update the saved credential's host bindings in Settings before selecting it."
+            }
+            Self::ScopeUnavailable => "This work can no longer accept a one-time credential.",
+        }
+    }
+}
+
+impl fmt::Display for CaptureError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl std::error::Error for CaptureError {}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,7 +104,7 @@ pub(crate) struct Field {
 
 impl Request {
     /// Classify fields and canonicalize the metadata before opening a card.
-    pub(crate) fn validate(mut self) -> Result<Self, WriteError> {
+    pub(crate) fn validate(mut self) -> Result<Self, RequestValidationError> {
         if self.label.trim().is_empty()
             || self.label.chars().count() > LABEL_LIMIT
             || self.reason.trim().is_empty()
@@ -69,19 +114,20 @@ impl Request {
                 .as_ref()
                 .is_some_and(|name| name.chars().count() > LABEL_LIMIT)
         {
-            return Err(WriteError::Invalid(
+            return Err(RequestValidationError(
                 "invalid_credential_request_text",
                 "Provide a label up to 120 characters, a reason up to 400, and an optional suggested name up to 120.",
             ));
         }
-        self.allowed_hosts = normalize_allowed_hosts(self.allowed_hosts)?;
+        self.allowed_hosts = normalize_allowed_hosts(self.allowed_hosts)
+            .map_err(|error| RequestValidationError("invalid_vault_host", error.message()))?;
         if let Some(url) = &mut self.url {
             *url = https_url(url)?.into();
         }
         let mut names = HashSet::new();
         for field in &mut self.fields {
             if !valid_field_name(&field.name) || !names.insert(field.name.as_str()) {
-                return Err(WriteError::Invalid(
+                return Err(RequestValidationError(
                     "invalid_credential_request_field",
                     "Use unique lowercase field names with letters, digits, and underscores.",
                 ));
@@ -93,7 +139,7 @@ impl Request {
                     .as_ref()
                     .is_some_and(|text| text.chars().count() > LABEL_LIMIT)
             {
-                return Err(WriteError::Invalid(
+                return Err(RequestValidationError(
                     "invalid_credential_request_field_text",
                     "Field labels and placeholders can have up to 120 characters.",
                 ));
@@ -105,7 +151,7 @@ impl Request {
                         | (CredentialKind::Login, "password" | "totp_secret")
                 )
             {
-                return Err(WriteError::Invalid(
+                return Err(RequestValidationError(
                     "invalid_credential_request_visibility",
                     "This template field must be secret.",
                 ));
@@ -125,7 +171,7 @@ impl Request {
             })
             .collect();
         if self.fields.len() + missing.len() > MAX_FIELDS {
-            return Err(WriteError::Invalid(
+            return Err(RequestValidationError(
                 "invalid_credential_request_field_count",
                 "Request at most eight fields, including required template fields.",
             ));
@@ -143,29 +189,25 @@ impl Request {
     pub(crate) fn validate_capture_fields(
         &self,
         values: &BTreeMap<String, SecretValue>,
-    ) -> Result<(), WriteError> {
-        if self.fields.iter().any(|field| {
+    ) -> Result<(), CaptureError> {
+        if let Some(field) = self.fields.iter().find(|field| {
             values
                 .get(&field.name)
                 .is_none_or(|value| value.expose().is_empty())
         }) {
-            return Err(WriteError::Invalid(
-                "credential_request_fields_required",
-                "Enter a value for each requested field.",
-            ));
+            return Err(CaptureError::FieldRequired {
+                name: field.name.clone(),
+            });
         }
         if values.len() != self.fields.len() {
-            return Err(WriteError::Invalid(
-                "unexpected_credential_request_fields",
-                "Submit only the requested fields.",
-            ));
+            return Err(CaptureError::FieldsUnexpected);
         }
         Ok(())
     }
 }
 
-fn https_url(input: &str) -> Result<Url, WriteError> {
-    const INVALID: WriteError = WriteError::Invalid(
+fn https_url(input: &str) -> Result<Url, RequestValidationError> {
+    const INVALID: RequestValidationError = RequestValidationError(
         "invalid_credential_request_url",
         "The credential link must be an absolute HTTPS URL with a valid host and no user information.",
     );
