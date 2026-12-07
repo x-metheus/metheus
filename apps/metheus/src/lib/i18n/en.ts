@@ -263,6 +263,7 @@ export const en = {
   "mcpStore.noAuthentication": "None",
   "mcpStore.bearerTokenSaved": "Bearer token saved",
   "mcpStore.bearerTokenMissing": "Bearer token missing",
+  "mcpStore.editConnectionTokenHelp": "Edit this connection to supply a bearer token for this endpoint and account.",
   "mcpStore.permissions": "Permissions",
   "mcpStore.permission.automatic_review": "Automatic review",
   "mcpStore.permission.always_allow": "Always allow",

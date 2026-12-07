@@ -221,9 +221,14 @@ function McpAppDialog({ baseUrl, initialId, close }: { baseUrl: string; initialI
 
   function removalDialog(target: Pick<McpApp, "id" | "account">, appName: string, connection?: string) {
     const name = target.account || appName;
-    const verb = translate(locale, connection ? "mcpStore.disconnect" : "mcpStore.remove");
-    const label = translate(locale, connection ? "mcpStore.disconnectAccount" : "mcpStore.removeApp", { name });
-    const title = translate(locale, connection ? "mcpStore.confirmDisconnectAccount" : "mcpStore.confirmRemoveApp", { name });
+    const messages = connection ? {
+      action: "mcpStore.disconnect", label: "mcpStore.disconnectAccount", title: "mcpStore.confirmDisconnectAccount",
+    } as const : {
+      action: "mcpStore.remove", label: "mcpStore.removeApp", title: "mcpStore.confirmRemoveApp",
+    } as const;
+    const verb = translate(locale, messages.action);
+    const label = translate(locale, messages.label, { name });
+    const title = translate(locale, messages.title, { name });
     return <AlertDialog open={removal === target.id} onOpenChange={open => {
       if (pending) return;
       setError("");
@@ -354,7 +359,7 @@ function McpAppDetails({ app, openSource }: { app: McpApp; openSource: () => Pro
     </dl>
     {app.official?.setupReason && <Alert><CircleAlertIcon /><AlertDescription>{app.official.setupReason}</AlertDescription></Alert>}
     {!app.official && app.status === "authorization_required" && <Alert><CircleAlertIcon /><AlertDescription>
-      Edit this connection to supply a bearer token for this endpoint and account.
+      {translate(locale, "mcpStore.editConnectionTokenHelp")}
     </AlertDescription></Alert>}
     <div className="flex flex-wrap items-center gap-2">
       <h3 className="font-medium">{translate(locale, "mcpStore.permissions")}</h3>

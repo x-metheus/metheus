@@ -64,19 +64,18 @@ test("changing the Display Language translates official MCP listings while prese
       </DisplayLanguageProvider>,
     ));
     await waitForText(() => browser.document.body.textContent, "Tasks and projects in the workspace selected during authorization.");
-    const rows = browser.document.querySelectorAll("section li");
-    expect(rows[0]?.textContent).toContain("Project management");
-    expect(rows[1]?.textContent).toContain(custom.description);
+    const listing = (app: McpApp) => [...browser.document.querySelectorAll("section li")]
+      .find(row => row.textContent.includes(app.name))?.textContent;
+    expect(listing(official)).toContain("Project management");
+    expect(listing(custom)).toContain(custom.description);
 
     const japanese = [...browser.document.querySelectorAll<BrowserElement>('[aria-labelledby="display-language-label"] button')]
       .find(button => button.textContent === "日本語");
     await act(async () => japanese!.click());
 
-    expect(rows[0]?.textContent).toContain("プロジェクト管理");
-    expect(rows[0]?.textContent).toContain("認可時に選択したワークスペースのタスクとプロジェクトにアクセスできます。");
-    expect(rows[0]?.textContent).toContain(official.name);
-    expect(rows[1]?.textContent).toContain(custom.name);
-    expect(rows[1]?.textContent).toContain(custom.description);
+    expect(listing(official)).toContain("プロジェクト管理");
+    expect(listing(official)).toContain("認可時に選択したワークスペースのタスクとプロジェクトにアクセスできます。");
+    expect(listing(custom)).toContain(custom.description);
     expect(browser.document.querySelector('[role="combobox"]')?.textContent).toContain("すべてのカテゴリ");
     expect(browser.document.querySelector('input[type="search"]')?.getAttribute("placeholder")).toBe("アプリを検索");
     expect(browser.document.querySelector('button[aria-label="Asana の詳細"]')).toBeTruthy();

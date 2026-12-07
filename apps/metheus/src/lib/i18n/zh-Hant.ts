@@ -265,6 +265,7 @@ export const zhHant = {
   "mcpStore.noAuthentication": "無",
   "mcpStore.bearerTokenSaved": "已儲存 Bearer 權杖",
   "mcpStore.bearerTokenMissing": "缺少 Bearer 權杖",
+  "mcpStore.editConnectionTokenHelp": "編輯這個連線，為此端點與帳號提供 Bearer 權杖。",
   "mcpStore.permissions": "權限",
   "mcpStore.permission.automatic_review": "自動審查",
   "mcpStore.permission.always_allow": "一律允許",
