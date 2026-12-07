@@ -1053,7 +1053,7 @@ async fn custom_inference_failures_log_only_safe_diagnostics() {
                 .await,
         );
         let failure = reply.expect("error").await;
-        assert_eq!(failure["code"], "turn_failed");
+        assert_eq!(failure["code"], "turn_reply_incomplete");
         assert!(!failure.to_string().contains(INFERENCE_ERROR_BODY));
         assert!(reply.next().await.is_none());
     }

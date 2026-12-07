@@ -85,6 +85,45 @@ function conversationMarkup(feed: ConversationFeed) {
   })));
 }
 
+test("a Turn failure renders the same explanation live, after reopening, and on an older page", async () => {
+  const feed = createConversationFeed();
+  const problem = { code: "turn_context_retryable", message: "Operator diagnostic" } as const;
+  const explanation = "The Conversation is too long for this model. Try again after earlier messages have been summarized, or choose a model that can handle more text.";
+  const failed: ConversationItem = {
+    kind: "message", position: "1", settled: false, message: user,
+    work: { messageId: user.id, status: "interrupted", problem },
+  };
+  const assertNotice = () => {
+    const markup = conversationMarkup(feed);
+    expect(markup).toContain(explanation);
+    expect(markup).toContain("Try again");
+    expect(markup).not.toContain(problem.message);
+  };
+
+  applyConversationFrame(feed, { id: "19", event: "error", data: { ...problem, turnId: "first" } });
+  expect(conversationMarkup(feed)).toContain(explanation);
+  expect(conversationMarkup(feed)).not.toContain(problem.message);
+  applyConversationFrame(feed, itemFrame("20", failed));
+  assertNotice();
+
+  reconcileConversationSnapshot(feed, { ...messageSnapshot([]), items: [failed] });
+  assertNotice();
+
+  const latest = messageSnapshot([reply]);
+  latest.items[0]!.position = "2";
+  reconcileConversationSnapshot(feed, { ...latest, hasEarlier: true });
+  expect(conversationMarkup(feed)).not.toContain(explanation);
+  await loadEarlierTimelinePage(feed, async () => ({ items: [failed], hasEarlier: false }));
+  assertNotice();
+});
+
+test("legacy failed work keeps its message and status text", () => {
+  const feed = createConversationFeed();
+  applyConversationFrame(feed, messageFrame("20", "1", user, { messageId: user.id, status: "failed" }));
+  expect(conversationMarkup(feed)).toContain(user.text);
+  expect(conversationMarkup(feed)).toContain("Work failed");
+});
+
 test("a committed Bot Question can be answered or skipped by the next user input", () => {
   const feed = createConversationFeed();
   applyConversationFrame(feed, messageFrame("21", "6", question));
@@ -505,10 +544,12 @@ test.each(["committed", "error", "settled"])("%s clears only its Turn and drops 
       await receive(messageFrame("23", "2", reply));
       expect(session().timeline).toContainEqual({ kind: "message", message: reply });
     } else {
-      const message = event === "error" ? "Reply failed" : undefined;
-      await receive({ id: "22", event, data: { turnId, message } });
+      const problem = event === "error" ? { code: "turn_reply_incomplete", message: "Reply failed" } : undefined;
+      const data = { turnId, ...problem };
+      await receive({ id: "22", event, data });
       expect([...session().provisional.values()]).toEqual(["Second partial reply"]);
-      expect(session().error).toBe(message);
+      if (problem) expect(session().error).toMatchObject(problem);
+      else expect(session().error).toBeUndefined();
     }
     await receive({ event: "fragment_snapshot", data: { turnId, text: "Late snapshot" } });
     await receive({ event: "fragment", data: { turnId, text: "Late text" } });

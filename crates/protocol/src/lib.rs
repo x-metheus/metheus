@@ -53,6 +53,16 @@ pub enum Problem {
     WebSearchApiKeyInvalid,
     /// The selected default Web Search provider has no saved API key.
     WebSearchDefaultProviderUnconfigured,
+
+    // Turn failures (#177)
+    /// The Turn exceeded the model context before any tool ran and can be retried.
+    TurnContextRetryable,
+    /// The Turn exceeded the model context after tool execution and should not be rerun.
+    TurnContextAfterTools,
+    /// A Turn ended without a complete reply.
+    TurnReplyIncomplete,
+    /// The Agent Daemon could not save the Turn's result.
+    TurnResultUnsaved,
 }
 
 /// Stable problem codes returned by the desktop shell.

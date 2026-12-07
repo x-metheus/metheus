@@ -283,6 +283,9 @@ export function ConversationMessage({ message, children, attachmentContext }: {
 
 function WorkNotice({ work, retry }: { work: AgentWork; retry: () => void }) {
   const { locale } = useDisplayLanguage();
+  if (work.problem) {
+    return <ProblemDisplay problem={work.problem} actions={work.status === "interrupted" ? { retry } : {}} />;
+  }
   return <Marker>
     <MarkerIcon>{work.status === "failed" || work.status === "interrupted" ? <CircleAlertIcon /> : <ClockIcon />}</MarkerIcon>
     <MarkerContent>{translate(locale, work.reason === "provider_unconfigured" ? "conversation.activity.modelUnconfigured" : workLabel[work.status])}</MarkerContent>

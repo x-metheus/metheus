@@ -32,12 +32,18 @@ async fn an_oversized_active_turn_fails_before_dispatch() {
     let bot = bot_id(&bot);
     let response = daemon.send(&client, bot, &input).await;
     let mut stream = ReplyStream::new(response);
-    tokio::select! {
-        error = stream.expect("error") => assert_eq!(error["code"], "incomplete_context"),
+    let error = tokio::select! {
+        error = stream.expect("error") => error,
         _ = provider.next() => panic!("an oversized active Turn must not reach the provider"),
-    }
-    let history = daemon.read(&client, bot).await;
-    let source = &history["messages"][0]["id"];
+    };
+    assert_eq!(error["code"], "turn_context_retryable");
+    let snapshot = daemon.snapshot(&client, bot).await;
+    assert_eq!(snapshot["items"][0]["work"]["status"], "interrupted");
+    assert_eq!(
+        snapshot["items"][0]["work"]["problem"]["code"],
+        error["code"]
+    );
+    let source = &snapshot["items"][0]["message"]["id"];
     // An independent Turn fits the 64K fallback even though it exceeds the old 8K window.
     let independent = "Independent context. ".repeat(1_000).trim_end().to_owned();
     let mut follow_up = ReplyStream::new(daemon.send(&client, bot, &independent).await);
@@ -62,6 +68,9 @@ async fn an_oversized_active_turn_fails_before_dispatch() {
     assert_eq!(retry.status(), reqwest::StatusCode::ACCEPTED);
     let call = provider.next().await;
     call.assert_request(CHAT_PATH, "gpt-4.1-mini", BOOTSTRAP_KEY);
+    let retried = daemon.snapshot(&client, bot).await;
+    assert_eq!(retried["items"][0]["work"]["status"], "running");
+    assert!(retried["items"][0]["work"].get("problem").is_none());
     let messages = call.chat_messages();
     assert_eq!(
         messages
@@ -110,10 +119,17 @@ async fn dense_tool_result_is_refused_without_replaying_a_completed_write() {
     let chat = provider.next().await;
     assert!(latest_result(&chat).contains("note.txt"));
     tool(chat, 2, "read", json!({"path":"dense.txt"})).await;
-    tokio::select! {
-        error = stream.expect("error") => assert_eq!(error["code"], "incomplete_context"),
+    let error = tokio::select! {
+        error = stream.expect("error") => error,
         _ = provider.next() => panic!("dense tool output must not reach the provider"),
-    }
+    };
+    assert_eq!(error["code"], "turn_context_after_tools");
+    let snapshot = daemon.snapshot(&client, bot).await;
+    assert_eq!(snapshot["items"][0]["work"]["status"], "failed");
+    assert_eq!(
+        snapshot["items"][0]["work"]["problem"]["code"],
+        error["code"]
+    );
     assert_eq!(
         std::fs::read_to_string(workspace.join("note.txt")).unwrap(),
         "saved"
@@ -737,7 +753,7 @@ async fn smaller_model_compacts_one_oversized_active_reflection_atomically() {
             last.frame("[DONE]").await;
             drop(last);
             tokio::select! {
-                error = stream.expect("error") => assert_eq!(error["code"], "incomplete_context"),
+                error = stream.expect("error") => assert_eq!(error["code"], "turn_context_retryable"),
                 _ = provider.next() => panic!("a failed fragment must not allow actor dispatch or retry"),
             }
             assert_eq!(active(), original);
@@ -1498,7 +1514,7 @@ async fn a_stuck_observer_cannot_extend_the_deadline_for_a_later_batch() {
         }
         _ = provider.next() => panic!("a partially covered request must not dispatch"),
     };
-    assert_eq!(error["code"], "incomplete_context");
+    assert_eq!(error["code"], "turn_context_retryable");
     assert!(started.elapsed() >= Duration::from_secs(14));
     daemon.stop().await;
 }

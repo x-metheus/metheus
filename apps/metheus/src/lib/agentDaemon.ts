@@ -113,7 +113,7 @@ export interface ScheduledTask {
 }
 export interface WebhookSetup { path: string; token: string }
 export type WorkStatus = "queued" | "running" | "waiting" | "completed" | "failed" | "interrupted";
-export interface AgentWork { messageId: number; status: WorkStatus; reason?: string }
+export interface AgentWork { messageId: number; status: WorkStatus; reason?: string; problem?: ProblemBody | null }
 export interface ToolProgress {
   id: string;
   name: string;

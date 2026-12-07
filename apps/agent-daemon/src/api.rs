@@ -1258,44 +1258,36 @@ pub(crate) async fn run_conversations(
                                 }
                                 record.sse()
                             }
-                            Err(error) => event(
-                                "error",
-                                TurnEvent {
-                                    turn_id,
-                                    data: store_error(error).1,
-                                },
-                            ),
+                            Err(error) => unsaved_turn(turn_id, &error),
                         }
                     }
                     None => {
-                        let (code, message) = if let Some(failure) = incomplete_context {
-                            let help = if failure.retryable {
-                                crate::agent::memory::INCOMPLETE_CONTEXT
-                            } else {
-                                "The current Turn exceeded the model context after tool execution. Check the completed tool results and continue with a shorter input or a larger model."
-                            };
-                            ("incomplete_context", help)
-                        } else {
-                            (
-                                "turn_failed",
-                                "Rig did not complete a text reply; check the model and provider configuration",
-                            )
-                        };
-                        tracing::warn!(code, "Agent Turn did not complete a reply");
-                        let problem = Problem::new(code, message);
                         let retryable = incomplete_context.is_some_and(|failure| failure.retryable);
+                        let problem = match incomplete_context {
+                            Some(_) if retryable => ProblemBody::new(
+                                DaemonProblem::TurnContextRetryable,
+                                Cow::Borrowed(crate::agent::memory::INCOMPLETE_CONTEXT),
+                            ),
+                            Some(_) => ProblemBody::new(
+                                DaemonProblem::TurnContextAfterTools,
+                                Cow::Borrowed(
+                                    "The current Turn exceeded the model context after tool execution",
+                                ),
+                            ),
+                            None => ProblemBody::new(
+                                DaemonProblem::TurnReplyIncomplete,
+                                Cow::Borrowed(
+                                    "Rig did not complete a reply; check the model and provider configuration",
+                                ),
+                            ),
+                        };
+                        tracing::warn!(%bot, %turn_id, problem = ?problem.problem, "Agent Turn did not complete a reply");
                         match store
                             .fail_work(bot, turn_id, work, problem, retryable)
                             .await
                         {
                             Ok(record) => record.sse(),
-                            Err(error) => event(
-                                "error",
-                                TurnEvent {
-                                    turn_id,
-                                    data: store_error(error).1,
-                                },
-                            ),
+                            Err(error) => unsaved_turn(turn_id, &error),
                         }
                     }
                 };
@@ -1318,6 +1310,24 @@ fn track_scheduled_root(live: &mut HashSet<Uuid>, run: Option<&Run>) {
     {
         live.insert(*bot);
     }
+}
+
+fn unsaved_turn(turn_id: Uuid, error: &anyhow::Error) -> Event {
+    crate::logging::failure(
+        "turn_result_unsaved",
+        "Could not save the Turn result",
+        error,
+    );
+    event(
+        "error",
+        TurnEvent {
+            turn_id,
+            data: ProblemBody::new(
+                DaemonProblem::TurnResultUnsaved,
+                Cow::Borrowed("the Agent Daemon could not store the Turn result"),
+            ),
+        },
+    )
 }
 
 fn event(name: &'static str, value: impl Serialize) -> Event {

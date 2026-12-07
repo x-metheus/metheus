@@ -621,7 +621,7 @@ impl Store {
                         serde_json::to_string(&profile.bot)?,
                     )?;
                 }
-                work::settle(&transaction, bot, work, "completed")?;
+                work::settle(&transaction, bot, work, "completed", None)?;
                 transaction.commit()?;
                 Ok((event, id))
             })

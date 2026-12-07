@@ -11,6 +11,7 @@ use tokio::time::timeout;
 
 const DEADLINE: Duration = Duration::from_secs(10);
 const METHEUS_APP_ID: i32 = 0x4D54_4853;
+const CURRENT_SCHEMA_VERSION: i32 = 2;
 
 struct ChildGuard(Child);
 
@@ -163,7 +164,8 @@ fn commit_newer_version(db: &mut rusqlite::Connection) {
     let tx = db.transaction().unwrap();
     tx.execute_batch("CREATE TABLE saved (value TEXT); INSERT INTO saved VALUES ('WAL row');")
         .unwrap();
-    tx.pragma_update(None, "user_version", 2).unwrap();
+    tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION + 1)
+        .unwrap();
     tx.commit().unwrap();
 }
 
@@ -172,8 +174,14 @@ fn assert_downgrade_diagnostic(logs: &str) {
         .lines()
         .find(|line| line.contains("database_schema_too_new"))
         .unwrap_or_else(|| panic!("missing downgrade refusal: {logs}"));
-    assert!(refusal.contains("found_version=2"), "{refusal}");
-    assert!(refusal.contains("supported_version=1"), "{refusal}");
+    assert!(
+        refusal.contains(&format!("found_version={}", CURRENT_SCHEMA_VERSION + 1)),
+        "{refusal}"
+    );
+    assert!(
+        refusal.contains(&format!("supported_version={CURRENT_SCHEMA_VERSION}")),
+        "{refusal}"
+    );
 }
 
 #[tokio::test]
@@ -236,7 +244,8 @@ async fn backup_permissions_are_tightened_after_schema_validation() {
     assert_eq!(mode(&snapshot), 0o644);
 
     let db = rusqlite::Connection::open(&database).unwrap();
-    db.pragma_update(None, "user_version", 1).unwrap();
+    db.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
+        .unwrap();
     drop(db);
     let (mut restarted, _) = listening(daemon(profile.path())).await;
     assert_eq!(mode(&backups), 0o700);
@@ -267,14 +276,14 @@ async fn assert_crash_left_wal_refused(arg: Option<&str>) {
     writer.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
     commit_newer_version(&mut writer);
     let before = database_contents(&database);
-    assert_eq!(before.marker, (METHEUS_APP_ID, 2));
+    assert_eq!(before.marker, (METHEUS_APP_ID, CURRENT_SCHEMA_VERSION + 1));
     drop(writer);
     // The daemon keeps the WAL open until it is killed. The upgrade was never checkpointed.
     running.kill().unwrap();
     let main_file = fs::read(&database).unwrap();
     assert_eq!(
         &main_file[60..64],
-        &1i32.to_be_bytes(),
+        &CURRENT_SCHEMA_VERSION.to_be_bytes(),
         "main file user_version"
     );
     assert!(
@@ -309,7 +318,10 @@ async fn occupied_port_leaves_running_conversation_work_for_the_next_start() {
 
     let db = rusqlite::Connection::open(&database).unwrap();
     // The first bind failure still initialized the schema on this fresh Daemon Home.
-    assert_eq!(database_marker(&db), (METHEUS_APP_ID, 1));
+    assert_eq!(
+        database_marker(&db),
+        (METHEUS_APP_ID, CURRENT_SCHEMA_VERSION)
+    );
     db.execute_batch(
         "INSERT INTO bots (id, name) VALUES (zeroblob(16), 'Bot');
          INSERT INTO messages (id, bot_id, role, text) VALUES (1, zeroblob(16), 0, 'Started work');
@@ -437,7 +449,10 @@ async fn ordinary_start_bootstraps_a_flat_daemon_home() {
         }
     }
     let db = rusqlite::Connection::open(&database).unwrap();
-    assert_eq!(database_marker(&db), (METHEUS_APP_ID, 1));
+    assert_eq!(
+        database_marker(&db),
+        (METHEUS_APP_ID, CURRENT_SCHEMA_VERSION)
+    );
     let schema = schema_definitions(&db);
     for name in [
         "advance_message_order",
@@ -548,7 +563,10 @@ async fn the_startup_lock_survives_until_exit_and_restart_preserves_state() {
         .unwrap();
     first.kill().unwrap();
     let db = rusqlite::Connection::open(home.join("metheus.sqlite3")).unwrap();
-    assert_eq!(database_marker(&db), (METHEUS_APP_ID, 1));
+    assert_eq!(
+        database_marker(&db),
+        (METHEUS_APP_ID, CURRENT_SCHEMA_VERSION)
+    );
     let schema_version: i32 = db
         .pragma_query_value(None, "schema_version", |row| row.get(0))
         .unwrap();
@@ -594,7 +612,10 @@ async fn the_startup_lock_survives_until_exit_and_restart_preserves_state() {
         .await
         .unwrap();
     assert_eq!(bots[0]["id"], bot["id"]);
-    assert_eq!(database_marker(&db), (METHEUS_APP_ID, 1));
+    assert_eq!(
+        database_marker(&db),
+        (METHEUS_APP_ID, CURRENT_SCHEMA_VERSION)
+    );
     assert_eq!(schema_definitions(&db), schema);
     assert_eq!(
         db.pragma_query_value(None, "schema_version", |row| row.get::<_, i32>(0))

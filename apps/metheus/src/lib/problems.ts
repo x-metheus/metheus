@@ -70,6 +70,9 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   shell_update_check_failed: "retry",
   shell_update_install_failed: "retry",
   shell_mcp_callback_failed: "retry",
+  // Turn failures (#177)
+  turn_context_retryable: "retry",
+  turn_reply_incomplete: "openProviders",
 };
 
 export type ProblemFallback = Exclude<keyof typeof enProblemControls, NextAction | "details">;

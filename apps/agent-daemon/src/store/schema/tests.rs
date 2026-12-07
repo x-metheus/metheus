@@ -78,12 +78,18 @@ fn pragma<T: rusqlite::types::FromSql>(db: &Connection, name: &str) -> T {
     db.pragma_query_value(None, name, |row| row.get(0)).unwrap()
 }
 
+fn open_v1(path: &Path) -> Connection {
+    let mut db = Connection::open(path).unwrap();
+    initialize(&mut db, Some(path), &MIGRATIONS[..1]).unwrap();
+    db
+}
+
 #[test]
 fn fresh_and_wal_upgrade_share_a_lossless_migration_sequence() {
     let directory = tempfile::tempdir().unwrap();
     let existing = directory.path().join("metheus.sqlite3");
     fs::File::create(&existing).unwrap();
-    let v1 = open(&existing).unwrap();
+    let v1 = open_v1(&existing);
     let backups = directory.path().join("backups");
     assert!(!backups.exists());
     v1.execute("INSERT INTO bots (id, name) VALUES (x'01', 'Bot')", [])
@@ -267,7 +273,7 @@ fn migration_failure(error: OpenError, versions: (i32, i32)) -> anyhow::Error {
 fn failed_rebuild(migration: Migration) -> anyhow::Error {
     let directory = tempfile::tempdir().unwrap();
     let file = NamedTempFile::new_in(directory.path()).unwrap();
-    let mut db = open(file.path()).unwrap();
+    let mut db = open_v1(file.path());
     db.execute("INSERT INTO bots (id, name) VALUES (x'01', 'Bot')", [])
         .unwrap();
     let before = schema(&db);
@@ -277,7 +283,7 @@ fn failed_rebuild(migration: Migration) -> anyhow::Error {
     assert_eq!(pragma::<i32>(&db, "foreign_keys"), 1);
     drop(db);
 
-    let reopened = open(file.path()).unwrap();
+    let reopened = open_v1(file.path());
     assert_eq!(pragma::<i32>(&reopened, "user_version"), 1);
     assert_eq!(pragma::<i32>(&reopened, "application_id"), METHEUS_APP_ID);
     assert_eq!(schema(&reopened), before);
@@ -333,7 +339,7 @@ fn foreign_key_check_query_error_rolls_back_and_restores_enforcement() {
 fn failed_upgrade_keeps_the_previous_commit_and_retries_from_that_version() {
     let directory = tempfile::tempdir().unwrap();
     let file = NamedTempFile::new_in(directory.path()).unwrap();
-    let mut db = open(file.path()).unwrap();
+    let mut db = open_v1(file.path());
     db.pragma_update(None, "journal_mode", "WAL").unwrap();
     db.execute("INSERT INTO bots (id, name) VALUES (x'01', 'Bot')", [])
         .unwrap();
@@ -420,7 +426,7 @@ fn failed_upgrade_keeps_the_previous_commit_and_retries_from_that_version() {
 fn blocked_backup_destination_leaves_the_database_unchanged() {
     let directory = tempfile::tempdir().unwrap();
     let file = NamedTempFile::new_in(directory.path()).unwrap();
-    let mut db = open(file.path()).unwrap();
+    let mut db = open_v1(file.path());
     db.execute("INSERT INTO bots (id, name) VALUES (x'01', 'Bot')", [])
         .unwrap();
     let original = fs::read(file.path()).unwrap();
@@ -448,7 +454,7 @@ fn contended_backup_times_out_and_removes_the_temporary_file() {
     let flags =
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_SHARED_CACHE;
     let mut db = Connection::open_with_flags(file.path(), flags).unwrap();
-    initialize(&mut db, Some(file.path()), MIGRATIONS).unwrap();
+    initialize(&mut db, Some(file.path()), &MIGRATIONS[..1]).unwrap();
     db.execute("INSERT INTO bots (id, name) VALUES (x'01', 'Bot')", [])
         .unwrap();
 
@@ -574,7 +580,7 @@ fn failed_backup_directory_sync_rolls_back_publication_and_logs_cleanup_failure(
 fn successful_upgrades_keep_only_the_three_newest_automatic_backups() {
     let directory = tempfile::tempdir().unwrap();
     let seed = NamedTempFile::new_in(directory.path()).unwrap();
-    drop(open(seed.path()).unwrap());
+    drop(open_v1(seed.path()));
     let database = directory.path().join("metheus.sqlite3");
     let backups = directory.path().join("backups");
     fs::create_dir(&backups).unwrap();
@@ -625,7 +631,7 @@ fn pruning_io_failure_warns_after_committing_the_upgrade() {
     let directory = tempfile::tempdir().unwrap();
     let database = directory.path().join("metheus.sqlite3");
     fs::File::create(&database).unwrap();
-    let mut db = open(&database).unwrap();
+    let mut db = open_v1(&database);
     let migration = Migration {
         apply: |tx| {
             (ADD_SETTINGS.apply)(tx)?;
@@ -683,6 +689,6 @@ fn failed_baseline_commit_rolls_back_schema_and_both_header_pragmas() {
     drop(db);
 
     let reopened = open(file.path()).unwrap();
-    assert_eq!(pragma::<i32>(&reopened, "user_version"), 1);
+    assert_eq!(pragma::<usize>(&reopened, "user_version"), MIGRATIONS.len());
     assert_eq!(pragma::<i32>(&reopened, "application_id"), METHEUS_APP_ID);
 }

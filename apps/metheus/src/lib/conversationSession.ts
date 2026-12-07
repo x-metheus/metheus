@@ -26,6 +26,7 @@ import { isInteractiveCard } from "./botCardGraph.ts";
 import { upsertCredentialRequest, type CredentialRequest } from "./credentialRequests.ts";
 import { probeDaemonProtocol, ProtocolMismatch } from "./daemonProtocol.ts";
 import type { ProblemBody } from "./generated/problems.ts";
+import { decodeProblem, type ProblemNotice } from "./problems.ts";
 import { getShell } from "./shell.ts";
 import type { CachedConversationTimeline } from "./timelineCache.ts";
 
@@ -75,10 +76,10 @@ export interface ConversationFeed {
   credentialRequests: Map<string, CredentialRequest>;
   provisional: Map<string, string>;
   settledTurns: Set<string>;
-  error: string;
+  error: string | ProblemBody;
   draft: string;
   attachments: DraftAttachment[];
-  failure: string | ProblemBody;
+  failure: string | ProblemNotice;
   submitting: boolean;
   cardSubmission?: { request: CardResponseRequest; submitting: boolean };
   version: number;
@@ -199,16 +200,17 @@ export function applyConversationFrame(
     }
     case "settled":
       return settleProvisionalReply(feed, frame.data);
-    case "error":
+    case "error": {
       settleProvisionalReply(feed, frame.data);
-      feed.error =
-        frame.data &&
-        typeof frame.data === "object" &&
-        "message" in frame.data &&
-        typeof frame.data.message === "string"
-          ? frame.data.message
-          : "The Agent could not complete the reply.";
+      const body = frame.data && typeof frame.data === "object" ? frame.data as Record<string, unknown> : undefined;
+      // Events persisted by earlier daemons can still be replayed.
+      if ((body?.code === "turn_failed" || body?.code === "incomplete_context") && typeof body.message === "string") {
+        feed.error = body.message;
+      } else {
+        feed.error = decodeProblem(body) ?? "";
+      }
       return true;
+    }
     default:
       return false;
   }
@@ -628,8 +630,7 @@ export function useConversationSession(
     try {
       await activeTransport.retry(botId, messageId);
     } catch (error) {
-      feed.failure =
-        error instanceof DaemonError ? error.problem ?? error.message : "Could not confirm retry. Check the work status.";
+      feed.failure = (error instanceof DaemonError && error.problem) || { fallback: "retryTurn" };
       notify();
     }
   }, [activeTransport, botId, feed, notify]);
