@@ -1,0 +1,142 @@
+//! Credential-free Agent Daemon connection metadata and its Tauri IPC bindings.
+
+use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
+use metheus_protocol::{Problem, ProblemBody, ShellProblem};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauri::{Runtime, State, Webview};
+
+use crate::{shell_error::ShellError, Connection};
+
+/// Monotonic within one App process. A decimal string on the wire preserves all 64 bits in JavaScript.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Type)]
+#[serde(into = "String", try_from = "String")]
+pub(super) struct ConnectionGeneration(u64);
+
+impl From<ConnectionGeneration> for String {
+    fn from(generation: ConnectionGeneration) -> Self {
+        generation.0.to_string()
+    }
+}
+
+impl TryFrom<String> for ConnectionGeneration {
+    type Error = std::num::ParseIntError;
+
+    fn try_from(generation: String) -> Result<Self, Self::Error> {
+        generation.parse().map(Self)
+    }
+}
+
+/// Pins a request to one pairing at a canonical Agent Daemon origin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ConnectionScope {
+    pub(super) expected_origin: String,
+    pub(super) connection_generation: ConnectionGeneration,
+}
+
+/// A caller-generated UUID for one cancellable request or stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub(super) struct CancellationId(#[specta(type = String)] uuid::Uuid);
+
+/// Identifies a request or stream to cancel within its original connection scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct CancellationHandle {
+    #[serde(flatten)]
+    pub(super) scope: ConnectionScope,
+    pub(super) cancellation_id: CancellationId,
+}
+
+/// Local Agent Daemon address and the current desktop launch preference.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct LocalDaemonInfo {
+    pub(super) base_url: String,
+    pub(super) autostart: bool,
+    pub(super) paired: bool,
+}
+
+/// The exact protocol version and request header used by this desktop.
+#[derive(Debug, Clone, Serialize, Type)]
+struct DaemonProtocol {
+    version: u32,
+    header: &'static str,
+}
+
+/// Connection metadata shared with the main WebView.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BootstrapState {
+    paired: bool,
+    /// Canonical active origin, with a null value when unpaired.
+    base_url: Option<String>,
+    connection_generation: ConnectionGeneration,
+    local_daemon: LocalDaemonInfo,
+    protocol: DaemonProtocol,
+    problem: Option<ShellError>,
+    revoked_origin: Option<String>,
+}
+
+impl BootstrapState {
+    pub(super) fn initial(
+        connection: Option<&Connection>,
+        local_daemon: LocalDaemonInfo,
+        problem: Option<ShellError>,
+        revoked_origin: Option<String>,
+    ) -> Self {
+        let problem = problem.or_else(|| {
+            revoked_origin.as_ref().map(|_| {
+                ShellError::Problem(ProblemBody::new(
+                    Problem::DevicePairingRequired,
+                    "This device must pair with the Agent Daemon again".into(),
+                ))
+            })
+        });
+        Self {
+            paired: connection.is_some(),
+            base_url: connection.map(|saved| saved.base_url.clone()),
+            // The legacy pairing flow restarts the App on every connection change.
+            connection_generation: ConnectionGeneration(0),
+            local_daemon,
+            protocol: DaemonProtocol {
+                version: PROTOCOL_VERSION,
+                header: PROTOCOL_VERSION_HEADER,
+            },
+            problem,
+            revoked_origin,
+        }
+    }
+}
+
+/// A complete connection snapshot for the new generation after pair, switch, or disconnect.
+#[derive(Debug, Clone, Serialize, Type, tauri_specta::Event)]
+#[serde(transparent)]
+pub(super) struct ConnectionChanged(pub(super) BootstrapState);
+
+/// Read the initial native connection metadata.
+#[tauri::command]
+#[specta::specta]
+pub(super) fn bootstrap<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, BootstrapState>,
+) -> Result<BootstrapState, ShellError> {
+    if webview.label() != "main" {
+        return Err(ShellError::new(
+            ShellProblem::ShellCommandFailed,
+            "Connection bootstrap is restricted to the main WebView",
+        ));
+    }
+    Ok(state.inner().clone())
+}
+
+pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
+    tauri_specta::Builder::new()
+        .commands(tauri_specta::collect_commands![bootstrap::<tauri::Wry>])
+        .events(tauri_specta::collect_events![ConnectionChanged])
+        .typ::<CancellationHandle>()
+        .error_handling(tauri_specta::ErrorHandlingMode::Result)
+        // Match the protocol problem snapshot's unified Serde representation.
+        .disable_serde_phases()
+}

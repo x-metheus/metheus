@@ -4,6 +4,7 @@ mod agent_daemon;
 #[cfg(target_os = "macos")]
 mod application_menu;
 mod attachments;
+mod connection_ipc;
 mod desktop_tools;
 mod logging;
 mod mcp_oauth_callback;
@@ -145,7 +146,7 @@ fn read_connection() -> Result<Option<Connection>, ShellError> {
 }
 
 fn decode_connection(secret: &str) -> Result<Connection, ShellError> {
-    let connection: Connection =
+    let mut connection: Connection =
         serde_json::from_str(secret).map_err(|_| invalid_saved_connection())?;
     let origin = service_origin(&connection.base_url).map_err(|_| invalid_saved_connection())?;
     if origin.scheme() == "http" && connection.local_instance_id.is_none() {
@@ -154,6 +155,7 @@ fn decode_connection(secret: &str) -> Result<Connection, ShellError> {
     if connection.token.is_empty() {
         return Err(invalid_saved_connection());
     }
+    connection.base_url = origin.origin().ascii_serialization();
     Ok(connection)
 }
 
@@ -653,6 +655,7 @@ fn main() {
     }));
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    let connection_bindings = connection_ipc::bindings();
     let application = builder
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
@@ -662,6 +665,7 @@ fn main() {
         .manage(mcp_oauth_callback::McpOauthCallbacks::default())
         .manage(ShellState { origin, pairing_origin, keychain: Mutex::new(()), pending_pairing: Mutex::new(None), restart_link: Mutex::new(None) })
         .invoke_handler(tauri::generate_handler![
+            connection_ipc::bootstrap,
             store_connection,
             pair_local_connection,
             pair_remote_connection,
@@ -686,6 +690,7 @@ fn main() {
             application_menu::set_application_menu_labels,
         ])
         .setup(move |app| {
+            connection_bindings.mount_events(app);
             notifications::install(app.handle())?;
             app.manage(desktop_tools::credentials::CredentialFiles::start(
                 app.path().app_local_data_dir()?.join("credential-executions"),
@@ -700,16 +705,22 @@ fn main() {
                 Some(stored) if stored.local_instance_id.is_none() => LocalDaemon::default_origin(),
                 _ => daemon.origin(),
             };
-            let local = serde_json::json!({
-                "baseUrl": local_origin,
-                "autostart": daemon.autostart().unwrap_or(false),
-                "paired": saved_instance.is_some(),
-            });
+            let local = connection_ipc::LocalDaemonInfo {
+                base_url: local_origin,
+                autostart: daemon.autostart().unwrap_or(false),
+                paired: saved_instance.is_some(),
+            };
             app.manage(daemon);
             let revoked = if connection.is_none() {
                 std::fs::read_to_string(app.path().app_config_dir()?.join("revoked-agent-daemon")).ok()
                     .and_then(|origin| service_origin(&origin).ok()).map(|url| url.origin().ascii_serialization())
             } else { None };
+            app.manage(connection_ipc::BootstrapState::initial(
+                connection.as_ref(),
+                local.clone(),
+                error.clone(),
+                revoked.clone(),
+            ));
             let webview_connection = connection.as_ref().map(Connection::webview_connection);
             let initial = serde_json::json!({
                 "connection": webview_connection, "pairing": incoming, "error": error, "revoked": revoked,
@@ -772,6 +783,9 @@ fn main() {
     }
     std::process::exit(exit);
 }
+
+#[cfg(test)]
+mod bootstrap_tests;
 
 #[test]
 fn saved_local_pairing_requires_a_daemon_identity() {

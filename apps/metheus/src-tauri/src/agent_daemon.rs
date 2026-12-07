@@ -776,11 +776,7 @@ fn check_pairing_protocol(health: &Health, origin: &str) -> Result<(), ShellErro
     if health.protocol_version == PROTOCOL_VERSION {
         return Ok(());
     }
-    Err(ShellError::ProtocolMismatch {
-        code: "protocol_version_mismatch",
-        protocol_version: health.protocol_version,
-        base_url: origin.into(),
-    })
+    Err(ShellError::protocol_mismatch(health.protocol_version, origin.into()))
 }
 
 async fn request_json<T: DeserializeOwned>(

@@ -10,6 +10,8 @@ tauri-build = { version = "=2.7.4", features = [] }
 
 [dependencies]
 tauri = { version = "=2.12.5", features = [] }
+tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
+specta = { version = "=2.0.0-rc.28", features = ["derive", "function"] }
 tauri-plugin-deep-link = "=2.6.3"
 tauri-plugin-dialog = "=2.8.4"
 tauri-plugin-notification = "=2.8.1"
@@ -41,6 +43,8 @@ zeroize.workspace = true
 
 [dev-dependencies]
 metheus-daemon-instance = { workspace = true, features = ["test-util"] }
+specta-typescript = "=0.0.15"
+tauri = { version = "=2.12.5", features = ["test"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "=3.6.3", features = ["sync-secret-service", "crypto-rust", "vendored"] }
