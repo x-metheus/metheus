@@ -10,6 +10,7 @@ use uuid::Uuid;
 use super::run_inputs::{self, Attempt, TriggerInput};
 use super::{Release, Run, Stage, Task, action_stage, activate_run, changed, find, release_plan};
 use crate::precheck::{Definition, Finding, Observation};
+use crate::shutdown::Shutdown;
 use crate::store::{Database, History, Store, ToolStatus, tools};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -327,8 +328,9 @@ impl Store {
         observation: Observation,
         history: History,
     ) -> Result<Option<Completion>> {
+        let shutdown = self.shutdown().clone();
         let completed = self
-            .run(move |db| complete(db, run, observation, history))
+            .run(move |db| complete(db, run, observation, history, &shutdown))
             .await?;
         if completed.is_some() {
             self.events_changed();
@@ -342,7 +344,11 @@ fn complete(
     run: Uuid,
     observation: Observation,
     history: History,
+    shutdown: &Shutdown,
 ) -> Result<Option<Completion>> {
+    if shutdown.requested() {
+        return Ok(None);
+    }
     let tx = db.connection.transaction()?;
     let Some((bot, mut input)) = load(&tx, run, "precheck")? else {
         return Ok(None);
@@ -397,7 +403,7 @@ fn complete(
     tools::finish_precheck_attempt(&tx, bot, run, ToolStatus::Completed)?;
     clear(&tx, run)?;
     let release = plan
-        .map(|plan| release_plan(&tx, plan, db.settings.connection()))
+        .map(|plan| release_plan(&tx, plan, db.settings.connection(), shutdown))
         .transpose()?
         .unwrap_or_default();
     changed(&tx, bot)?;

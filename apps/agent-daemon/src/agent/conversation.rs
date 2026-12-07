@@ -21,6 +21,7 @@ use crate::desktop_tools::{DESKTOP_SHELL, DesktopSource};
 use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
 use crate::logging::agent_wait;
+use crate::shutdown::Shutdown;
 use crate::store::{
     Admission, History, Reply, ReplyFragment, RestoredConversation, SubagentRetry, ToolRetry,
     scheduled_tasks::{Plan, Run, Stage, events::Event as TriggerEvent},
@@ -289,6 +290,16 @@ fn delete_bot(
 }
 
 fn deliver(world: &mut World) {
+    if let Some(shutdown) = world
+        .get_resource::<Shutdown>()
+        .filter(|shutdown| shutdown.requested())
+        .cloned()
+    {
+        if shutdown.work_cancellation_requested() {
+            deliver_during_shutdown(world, &shutdown);
+        }
+        return;
+    }
     let mut stopped = Vec::new();
     let mut event_batches = Vec::new();
     let mut first = HashSet::new();
@@ -553,6 +564,34 @@ fn deliver(world: &mut World) {
         }
         conversations.complete_prechecks(world, &mut first);
         conversations.start_due(world, &mut first);
+    });
+}
+
+fn deliver_during_shutdown(world: &mut World, shutdown: &Shutdown) {
+    let roots = {
+        let mut conversations = world.resource_mut::<Conversations>();
+        conversations.deferred.clear();
+        std::mem::take(&mut conversations.roots)
+    };
+    // Dropping the linked Rig entities cancels work without settling it as a user stop.
+    // The durable work still follows the ordinary startup recovery rules.
+    for root in roots.into_values() {
+        world.despawn(root);
+    }
+    world.despawn_all::<Or<(With<scheduled_tasks::Checking>, With<Alarm>)>>();
+    shutdown.work_cancelled();
+    if shutdown.exit_ready() {
+        world.write_message(rig_harness::AppExit::Success);
+        return;
+    }
+    // An HTTP deletion admitted earlier still needs the ordered writer handoff.
+    world.resource_scope(|world, mut conversations: Mut<Conversations>| {
+        while let Ok(command) = conversations.pending.try_recv() {
+            if let AgentCommand::DeleteBot { bot, reply } = command {
+                let result = delete_bot(world, &mut conversations, bot);
+                let _ = reply.send(result);
+            }
+        }
     });
 }
 

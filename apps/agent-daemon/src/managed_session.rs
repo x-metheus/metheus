@@ -9,8 +9,16 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-pub(crate) const TOKEN_ENV: &str = "METHEUS_MANAGED_SHUTDOWN_TOKEN";
-pub(crate) const PATH_ENV: &str = "METHEUS_MANAGED_SESSION_PATH";
+const TOKEN_ENV: &str = "METHEUS_MANAGED_SHUTDOWN_TOKEN";
+const PATH_ENV: &str = "METHEUS_MANAGED_SESSION_PATH";
+
+pub(crate) fn shutdown_token() -> Result<Option<Zeroizing<String>>> {
+    match env::var(TOKEN_ENV) {
+        Ok(token) if !token.is_empty() => Ok(Some(Zeroizing::new(token))),
+        Err(env::VarError::NotPresent) => Ok(None),
+        _ => anyhow::bail!("managed_shutdown_token_invalid"),
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,19 +45,15 @@ impl<'home> ManagedSession<'home> {
     pub(crate) fn publish(
         home: &'home LockedDaemonHome,
         instance_id: Uuid,
+        token: &str,
     ) -> Result<Option<Self>> {
         let Some(path) = env::var_os(PATH_ENV).map(PathBuf::from) else {
             return Ok(None);
         };
-        let token = match env::var(TOKEN_ENV) {
-            Ok(token) if !token.is_empty() => Zeroizing::new(token),
-            Err(env::VarError::NotPresent) => return Ok(None),
-            _ => anyhow::bail!("managed_shutdown_token_invalid"),
-        };
         let session = SessionFile {
             instance_id,
             boot_id: Uuid::new_v4(),
-            token: &token,
+            token,
         };
         let parent = path
             .parent()
