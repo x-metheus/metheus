@@ -1,4 +1,6 @@
 import { agentDaemon, type McpApp, type McpAppUpdate } from "./agentDaemon.ts";
+import { catalogs, translate } from "./i18n/catalogs.ts";
+import type { Locale } from "./i18n/locale.ts";
 import { getShell } from "./shell.ts";
 
 type Connection = Pick<McpAppUpdate, "endpoint" | "authentication"> & { account: string };
@@ -63,10 +65,33 @@ export function mcpCategory(app: McpApp): string {
   return app.official?.category ?? "Custom";
 }
 
-export function filterMcpApps(apps: McpApp[], search: string, connectedOnly: boolean, category = ""): McpApp[] {
-  const query = search.trim().toLowerCase();
+type CatalogKey = keyof typeof catalogs.en;
+type McpMetadataKey = Extract<CatalogKey, `mcpStore.category.${string}` | `mcpStore.description.${string}`>;
+
+function isMcpMetadataKey(key: `mcpStore.category.${string}` | `mcpStore.description.${string}`): key is McpMetadataKey {
+  return Object.hasOwn(catalogs.en, key);
+}
+
+export function mcpCategoryLabel(locale: Locale, category: string): string {
+  const key = `mcpStore.category.${category}` as const;
+  return isMcpMetadataKey(key) ? translate(locale, key) : category;
+}
+
+export function mcpAppDescription(locale: Locale, app: McpApp): string {
+  if (!app.official) return app.description;
+  const key = `mcpStore.description.${app.official.serviceId}` as const;
+  return isMcpMetadataKey(key) ? translate(locale, key) : app.description;
+}
+
+export function mcpAppKindKey(app: McpApp) {
+  return app.official ? "mcpStore.officialMcp" : "mcpStore.customMcp";
+}
+
+export function filterMcpApps(apps: McpApp[], search: string, connectedOnly: boolean, category = "", locale: Locale = "en"): McpApp[] {
+  const query = search.trim().toLocaleLowerCase(locale);
   return apps.filter(app => (!connectedOnly || app.status === "connected") && (!category || mcpCategory(app) === category) && [
-    app.name, app.description, app.account, app.endpoint, mcpCategory(app), app.official ? "Official MCP" : "Custom MCP",
+    app.name, app.description, app.account, app.endpoint, mcpCategory(app), translate("en", mcpAppKindKey(app)),
+    mcpAppDescription(locale, app), mcpCategoryLabel(locale, mcpCategory(app)), translate(locale, mcpAppKindKey(app)),
     ...(app.connections ?? []).map(connection => connection.account),
-  ].some(value => value?.toLowerCase().includes(query)));
+  ].some(value => value?.toLocaleLowerCase(locale).includes(query)));
 }

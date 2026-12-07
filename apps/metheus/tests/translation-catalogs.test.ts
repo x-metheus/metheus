@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import mcpCatalog from "../../agent-daemon/src/mcp/mcpCatalog.json";
 import { catalogs, placeholderPattern, translate } from "../src/lib/i18n/catalogs.ts";
 import { languageNames } from "../src/lib/i18n/locale.ts";
 
@@ -30,6 +31,21 @@ for (const [locale, catalog] of Object.entries(translations)) {
     expect(identical.length / keysToTranslate.length, identical.join(", ")).toBeLessThanOrEqual(identicalToEnglishCap);
   });
 }
+
+test("every official MCP entry and category has text in every Display Language", () => {
+  const services = Object.values(mcpCatalog).flatMap(provider => Object.values(provider.services));
+  const keys = new Set(services.flatMap(({ id, category }) => [
+    `mcpStore.description.${id}`,
+    `mcpStore.category.${category}`,
+  ]));
+
+  for (const [locale, catalog] of Object.entries(catalogs)) {
+    const messages = new Map<string, string>(Object.entries(catalog));
+    for (const key of keys) {
+      expect(messages.get(key)?.trim(), `${locale}: ${key}`).toBeTruthy();
+    }
+  }
+});
 
 test("lookup fills placeholders in the selected language", () => {
   expect(translate("ja", "general.systemFallback", { language: "English" })).toBe("システム (English)");
