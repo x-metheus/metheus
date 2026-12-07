@@ -43,6 +43,8 @@ export function AddService({ local, baseUrl, pairingError, pairingPending, shell
     void getShell().updates.restart().catch(error => setRestartError(shellNotice(error)));
   }
 
+  const retryPairing = serviceUrl.trim() && code.trim() ? () => void pairService({ serviceUrl, code }) : undefined;
+
   async function changeAutostart(enabled: boolean) {
     setSaving(true);
     setLaunchError(undefined);
@@ -63,7 +65,7 @@ export function AddService({ local, baseUrl, pairingError, pairingPending, shell
         <h1 className="text-3xl font-semibold tracking-tight">{translate(locale, "connection.title")}</h1>
       </header>
       {pairingError && !addressError && !codeError && <ProblemDisplay problem={pairingError}
-        actions={{ reload: restart, pairAgain, ...(serviceUrl && code ? { retry: () => void pairService({ serviceUrl, code }) } : {}) }}
+        actions={{ reload: restart, pairAgain, ...(retryPairing && { retry: retryPairing }) }}
         busy={pending} />}
       {shellProblems}
       {restartError && <ProblemDisplay problem={restartError} actions={{ retry: restart }} />}
@@ -102,7 +104,8 @@ export function AddService({ local, baseUrl, pairingError, pairingPending, shell
                 <FieldLabel htmlFor="daemon-address">{translate(locale, "connection.address")}</FieldLabel>
                 <Input id="daemon-address" type="url" placeholder="https://daemon.example.com" value={serviceUrl} onChange={event => setServiceUrl(event.target.value)} required disabled={pending}
                   aria-invalid={!!addressError} aria-describedby={addressError ? "daemon-address-error" : undefined} />
-                {addressError && <ProblemDisplay problem={addressError} variant="field" id="daemon-address-error" />}
+                {addressError && <ProblemDisplay problem={addressError} variant="field" id="daemon-address-error"
+                  actions={{ ...(retryPairing && { retry: retryPairing }) }} busy={pending} />}
               </Field>
               <Field data-disabled={pending} data-invalid={!!codeError}>
                 <FieldLabel htmlFor="pairing-code">{translate(locale, "connection.pairingCode")}</FieldLabel>

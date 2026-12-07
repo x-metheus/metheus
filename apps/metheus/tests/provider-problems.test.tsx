@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Window, type HTMLButtonElement as BrowserButton, type HTMLInputElement as BrowserInput } from "happy-dom";
+import { Window, type HTMLAnchorElement as BrowserLink, type HTMLButtonElement as BrowserButton, type HTMLInputElement as BrowserInput } from "happy-dom";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { ProblemDisplay } from "../src/components/ProblemDisplay.tsx";
@@ -8,6 +8,7 @@ import { ProviderSettings } from "../src/components/settings/ProviderSettings.ts
 import { agentDaemon, DaemonError, type ProviderConfiguration } from "../src/lib/agentDaemon.ts";
 import type { ProblemBody } from "../src/lib/generated/problems.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
+import type { DisplayProblem } from "../src/lib/i18n/problems/types.ts";
 
 const baseUrl = "https://daemon.example";
 const diagnostic = "English operator diagnostic";
@@ -173,6 +174,69 @@ test.each([
     }
   }, "ja", <ProblemDisplay problem={problem} actions={{ retry: invoked, reload: invoked }} />);
 });
+
+type UnparameterizedProblem = Exclude<DisplayProblem, { params: unknown }>;
+
+const recoveryCodes = {
+  "Open Provider settings": [
+    "provider_unconfigured", "turn_reply_incomplete", "turn_provider_authentication_failed",
+  ],
+  "Open Credential Vault settings": [
+    "credential_request_selection_hosts_invalid", "tool_vault_credential_missing",
+  ],
+  "Try again": [
+    "provider_discovery_failed", "turn_context_retryable",
+    "shell_command_failed", "shell_pairing_code_unavailable", "shell_local_daemon_unverified",
+    "shell_local_daemon_config_invalid", "shell_local_daemon_port_required", "shell_local_daemon_missing",
+    "shell_local_daemon_start_failed", "shell_local_autostart_failed", "shell_daemon_unreachable",
+    "shell_daemon_response_invalid", "shell_daemon_certificate_untrusted", "shell_browser_open_failed",
+    "shell_attachment_download_failed", "shell_download_save_failed", "shell_image_download_failed",
+    "shell_update_check_failed", "shell_update_install_failed", "shell_mcp_callback_failed",
+    "mcp_authorization_attempt_not_found", "mcp_callback_address_invalid", "mcp_callback_invalid",
+    "mcp_authorization_busy", "mcp_authorization_start_failed", "mcp_authorization_denied",
+    "mcp_authorization_failed", "mcp_authorization_expired", "mcp_authorization_identity_changed",
+    "mcp_authorized_endpoint_unavailable", "request_invalid", "request_pairing_secret_failed", "storage_failed",
+    "desktop_not_agent_daemon", "desktop_card_response_unconfirmed",
+    "webhook_pending_full", "webhook_ingress_busy", "webhook_body_timeout",
+  ],
+  "Reload": [
+    "provider_configuration_changed", "provider_configuration_not_found", "provider_revision_invalid", "provider_model_not_listed",
+    "shell_keychain_unavailable", "vault_credential_not_found", "vault_revision_conflict",
+    "card_not_found", "card_closed", "card_field_unknown", "question_response_mismatch",
+    "mcp_app_not_found", "mcp_connection_not_found", "mcp_official_settings_managed", "mcp_authorization_target_changed",
+    "storage_writer_unavailable", "event_cursor_invalid", "device_not_found", "scheduled_task_not_found", "webhook_not_found",
+  ],
+  "Pair again": [
+    "shell_pairing_save_failed", "shell_pairing_code_invalid", "shell_local_daemon_changed",
+    "pairing_code_rejected", "device_pairing_required",
+  ],
+} satisfies Record<string, UnparameterizedProblem["code"][]>;
+
+for (const [label, codes] of Object.entries(recoveryCodes)) {
+  test.each(codes)(`%s offers ${label}`, async code => {
+    const chosen: string[] = [];
+    const actions = {
+      retry: () => { chosen.push("Try again"); },
+      reload: () => { chosen.push("Reload"); },
+      pairAgain: () => { chosen.push("Pair again"); },
+    };
+    const problem = { code } as UnparameterizedProblem;
+    await withDesktop(async browser => {
+      const controls = browser.document.querySelectorAll<BrowserLink | BrowserButton>("a[href], button");
+      expect(controls).toHaveLength(1);
+      const [control] = controls;
+      expect(control?.textContent).toBe(label);
+      await act(async () => control!.click());
+      if (label === "Open Provider settings") {
+        expect(browser.location.hash).toBe("#/settings/providers");
+      } else if (label === "Open Credential Vault settings") {
+        expect(browser.location.hash).toBe("#/settings/credential-vault");
+      } else {
+        expect(chosen).toEqual([label]);
+      }
+    }, "en", <ProblemDisplay problem={problem} actions={actions} />);
+  });
+}
 
 test("asks for confirmation in the Display Language before switching providers", async () => {
   const code = "provider_switch_confirmation_required";
