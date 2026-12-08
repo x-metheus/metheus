@@ -168,7 +168,10 @@ async fn ordinary_subagent_retry_uses_delivered_corrections_and_selects_one_fail
     crates.expect("Crates Subagent started").finish().await;
     let report = provider.next().await;
     assert_eq!(
-        report.body["messages"].to_string().matches("Failed:").count(),
+        report.body["messages"]
+            .to_string()
+            .matches("Failed:")
+            .count(),
         1,
         "the earlier failure must not reappear in the second report's Turn"
     );

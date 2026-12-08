@@ -82,7 +82,9 @@ mod tests {
 
     #[test]
     fn downloads_preserve_bytes_and_filenames_without_overwriting_collisions() {
-        let directory = std::env::temp_dir().join(format!("metheus-attachment-test-{}", std::process::id())).join("Downloads");
+        let directory = std::env::temp_dir()
+            .join(format!("metheus-attachment-test-{}", std::process::id()))
+            .join("Downloads");
         std::fs::create_dir_all(&directory).unwrap();
         let result = std::panic::catch_unwind(|| {
             let original = write_attachment(&directory, "report.txt", b"original").unwrap();

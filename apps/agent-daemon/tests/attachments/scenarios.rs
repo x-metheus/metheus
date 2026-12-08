@@ -46,7 +46,9 @@ async fn download(daemon: &Daemon, client: &Client, bot: &str, attachment: &str)
 #[tokio::test]
 async fn forwards_text_and_image_through_chat_completions() {
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = start(&db, &provider, VISION_MODEL).await;
@@ -103,7 +105,9 @@ async fn forwards_text_and_image_through_chat_completions() {
 #[tokio::test]
 async fn restores_attachment_ownership_and_reuses_only_authorized_references() {
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = start(&db, &provider, VISION_MODEL).await;
@@ -216,7 +220,9 @@ async fn restores_attachment_ownership_and_reuses_only_authorized_references() {
 #[tokio::test]
 async fn deleting_a_bot_removes_exclusive_attachments_and_keeps_shared_content() {
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = start(&db, &provider, VISION_MODEL).await;
@@ -294,7 +300,9 @@ async fn deleting_a_bot_removes_exclusive_attachments_and_keeps_shared_content()
 #[tokio::test]
 async fn warns_about_unavailable_and_unsupported_attachments_and_keeps_the_message() {
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = start(&db, &provider, "gpt-3.5-turbo").await;
@@ -348,7 +356,9 @@ async fn warns_about_unavailable_and_unsupported_attachments_and_keeps_the_messa
 #[tokio::test]
 async fn forwards_text_and_image_through_an_unlisted_messages_alias() {
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
     let client = http_client();
     let mut provider = Provider::start().await;
     super::provision_settings(&db);

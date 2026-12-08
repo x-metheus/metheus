@@ -620,8 +620,8 @@ fn http_client() -> Client {
                     protocol_version_header(),
                 ),
             ]
-                .into_iter()
-                .collect(),
+            .into_iter()
+            .collect(),
         )
         .build()
         .unwrap()
