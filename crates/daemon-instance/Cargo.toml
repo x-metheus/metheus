@@ -10,13 +10,16 @@ test-util = []
 
 [dependencies]
 base64.workspace = true
+reqwest.workspace = true
 serde.workspace = true
+thiserror = "2"
 toml = "1"
 uuid.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt"] }
 
 [lints]
 workspace = true

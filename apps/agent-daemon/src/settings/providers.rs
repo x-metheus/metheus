@@ -26,6 +26,7 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use self::responses::ResponsesHandler;
+use crate::network;
 
 use super::{
     ConfiguredModel, ModelTokenLimits, Provider, Selection, Settings, Source, base_url,
@@ -39,7 +40,7 @@ pub(crate) const MODEL_LIST_LIMIT_MIB: u32 = 8;
 const MODEL_LIST_LIMIT: usize = MODEL_LIST_LIMIT_MIB as usize * 1024 * 1024;
 
 static HTTP: LazyLock<Result<ProviderHttp, reqwest::Error>> = LazyLock::new(|| {
-    let client = reqwest::Client::builder()
+    let client = network::public_service_client_builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(DISCOVERY_TIMEOUT)
         .build()?;

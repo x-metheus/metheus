@@ -1,9 +1,13 @@
-//! SSRF-safe address classification and hardened outbound HTTP transport.
+//! Outbound HTTP client policies and SSRF-safe address classification.
+//!
+//! Model inference through `rig_reqwest::shared()` uses Rig's own client. It keeps system
+//! proxies and reqwest's default retries. Rig follows redirects itself and only forwards
+//! allowlisted headers across origins.
 
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-pub(crate) use metheus_daemon_instance::public_ip;
+pub(crate) use metheus_daemon_instance::{ReadBoundedError, public_ip};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::{Client, Response};
 
@@ -33,13 +37,23 @@ pub(crate) fn trusted_local_ip(ip: IpAddr) -> bool {
     }
 }
 
-/// Base hardened outbound HTTP client builder with proxies, redirects, and retries disabled.
+/// Builds clients for user-directed egress with proxies, redirects, and retries disabled.
+///
+/// The builder does not validate destinations; each caller checks its target addresses.
 pub(crate) fn egress_client_builder() -> reqwest::ClientBuilder {
     Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .connect_timeout(CONNECT_TIMEOUT)
+}
+
+/// Builds clients for configured providers and fixed service endpoints.
+///
+/// Keeps reqwest's defaults for system proxies, redirects (up to 10), and retries
+/// (protocol failures known to be safe to retry). Callers can disable redirects.
+pub(crate) fn public_service_client_builder() -> reqwest::ClientBuilder {
+    Client::builder()
 }
 
 /// Hardened outbound HTTP client builder that also disables automatic decompression and referers.
@@ -63,30 +77,13 @@ impl Resolve for PinnedAddresses {
     }
 }
 
-/// Failure returned while reading a hard-bounded HTTP response body.
-pub(crate) enum ReadBoundedError {
-    Transport(reqwest::Error),
-    TooLarge,
-}
-
 /// Reads an HTTP response body up to `limit` bytes, rejecting any larger response.
 pub(crate) async fn read_bounded(
     response: &mut Response,
     limit: usize,
 ) -> Result<Vec<u8>, ReadBoundedError> {
-    if response
-        .content_length()
-        .is_some_and(|length| length > limit as u64)
-    {
-        return Err(ReadBoundedError::TooLarge);
-    }
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(ReadBoundedError::Transport)? {
-        if chunk.len() > limit.saturating_sub(body.len()) {
-            return Err(ReadBoundedError::TooLarge);
-        }
-        body.extend_from_slice(&chunk);
-    }
+    metheus_daemon_instance::read_bounded_into(response, &mut body, limit).await?;
     Ok(body)
 }
 
