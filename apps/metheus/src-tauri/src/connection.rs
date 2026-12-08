@@ -130,16 +130,12 @@ pub(super) enum ClearConnectionReason {
 }
 
 impl ShellState {
-    pub(super) fn new(bootstrap: BootstrapState, incoming: Option<PairingLink>) -> Self {
-        let mut state = ConnectionState {
-            bootstrap,
-            pending_pairing: None,
-        };
-        if let Some(link) = incoming {
-            state.queue_pairing(link);
-        }
+    pub(super) fn new(bootstrap: BootstrapState) -> Self {
         Self {
-            commit: Mutex::new(state),
+            commit: Mutex::new(ConnectionState {
+                bootstrap,
+                pending_pairing: None,
+            }),
         }
     }
 
@@ -510,21 +506,20 @@ pub(super) fn retry_login_startup_removal<R: tauri::Runtime>(
     Ok(bootstrap.clone())
 }
 
-pub(super) fn receive_link(app: &tauri::AppHandle, link: &str) {
+/// Queues a valid native pairing link and signals the main WebView when it exists.
+pub(super) async fn receive_link<R: tauri::Runtime>(app: &tauri::AppHandle<R>, link: &str) -> bool {
     let Some(request) = pairing_request(link) else {
-        return;
+        return false;
     };
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let shell = app.state::<ShellState>();
-        let mut state = shell.commit.lock().await;
-        state.queue_pairing(request);
-        let _ = PairingRequestAvailable.emit_to(&app, EventTarget::webview("main"));
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-        }
-    });
+    let shell = app.state::<ShellState>();
+    let mut state = shell.commit.lock().await;
+    state.queue_pairing(request);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = PairingRequestAvailable.emit_to(app, EventTarget::webview("main"));
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+    true
 }
 
 #[tauri::command]
