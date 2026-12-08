@@ -9,6 +9,7 @@ import type { ScheduledTask, ScheduleRecurrence, ToolProgress } from "../src/lib
 import { DisplayLanguageProvider, useDisplayLanguage } from "../src/lib/i18n/displayLanguage.tsx";
 import { decodeProblem } from "../src/lib/problems.ts";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
+import { waitForText } from "./helpers/waitForText.ts";
 
 const baseUrl = "https://daemon.example";
 const botId = "fixture-bot";
@@ -97,6 +98,7 @@ test("a missing webhook renders a localized problem with an action to reload Sch
       expect(panel.textContent).not.toContain(diagnostic);
       const reload = [...panel.querySelectorAll("button")].find(button => button.textContent === "再読み込み")!;
       await act(async () => reload.click());
+      await waitForText(() => panel.textContent, "スケジュールタスクはありません。");
       expect(fetcher.mock.calls.map(([input]) => input)).toEqual([
         `${baseUrl}/bots/${botId}/scheduled-tasks/${task.id}/webhook`,
         `${baseUrl}/bots/${botId}/scheduled-tasks`,
