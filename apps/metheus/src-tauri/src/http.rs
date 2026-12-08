@@ -3,8 +3,9 @@
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+pub(super) use metheus_daemon_instance::{read_bounded_into, ReadBoundedError};
 use metheus_protocol::ShellProblem::ShellDaemonResponseInvalid;
-use reqwest::{Client, ClientBuilder, Response};
+use reqwest::{Client, ClientBuilder};
 use rustls::RootCertStore;
 
 use crate::shell_error::ShellError;
@@ -51,33 +52,6 @@ pub(super) fn https_client(
         .https_only(true)
         .connect_timeout(connect_timeout)
         .build()?)
-}
-
-/// Failure returned while reading a size-bounded HTTP response body.
-pub(super) enum ReadBoundedError {
-    Transport(reqwest::Error),
-    TooLarge,
-}
-
-/// Streams a response body into `buffer`, rejecting bodies larger than `limit` bytes.
-pub(super) async fn read_bounded_into(
-    response: &mut Response,
-    buffer: &mut Vec<u8>,
-    limit: usize,
-) -> Result<(), ReadBoundedError> {
-    if response
-        .content_length()
-        .is_some_and(|length| length > limit as u64)
-    {
-        return Err(ReadBoundedError::TooLarge);
-    }
-    while let Some(chunk) = response.chunk().await.map_err(ReadBoundedError::Transport)? {
-        if chunk.len() > limit.saturating_sub(buffer.len()) {
-            return Err(ReadBoundedError::TooLarge);
-        }
-        buffer.extend_from_slice(&chunk);
-    }
-    Ok(())
 }
 
 /// A decoded Server-Sent Events frame or comment keepalive.

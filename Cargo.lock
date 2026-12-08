@@ -4098,8 +4098,11 @@ name = "metheus-daemon-instance"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "reqwest",
  "serde",
  "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
  "toml 1.2.3+spec-1.1.0",
  "uuid",
  "zeroize",

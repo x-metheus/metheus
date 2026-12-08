@@ -1,4 +1,4 @@
-//! Filesystem and health response contracts shared by the daemon and desktop.
+//! Filesystem, health response, and networking contracts shared by the daemon and desktop.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -10,11 +10,13 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 mod home;
+mod http;
 
 pub use home::{
     DaemonHome, DaemonHomeError, LockedDaemonHome, prepare_database_backups,
     tighten_database_backup_permissions,
 };
+pub use http::{ReadBoundedError, read_bounded_into};
 
 const WORKSPACE: &str = "workspace";
 

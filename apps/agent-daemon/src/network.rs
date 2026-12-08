@@ -3,7 +3,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-pub(crate) use metheus_daemon_instance::public_ip;
+pub(crate) use metheus_daemon_instance::{ReadBoundedError, public_ip};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::{Client, Response};
 
@@ -63,30 +63,13 @@ impl Resolve for PinnedAddresses {
     }
 }
 
-/// Failure returned while reading a hard-bounded HTTP response body.
-pub(crate) enum ReadBoundedError {
-    Transport(reqwest::Error),
-    TooLarge,
-}
-
 /// Reads an HTTP response body up to `limit` bytes, rejecting any larger response.
 pub(crate) async fn read_bounded(
     response: &mut Response,
     limit: usize,
 ) -> Result<Vec<u8>, ReadBoundedError> {
-    if response
-        .content_length()
-        .is_some_and(|length| length > limit as u64)
-    {
-        return Err(ReadBoundedError::TooLarge);
-    }
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(ReadBoundedError::Transport)? {
-        if chunk.len() > limit.saturating_sub(body.len()) {
-            return Err(ReadBoundedError::TooLarge);
-        }
-        body.extend_from_slice(&chunk);
-    }
+    metheus_daemon_instance::read_bounded_into(response, &mut body, limit).await?;
     Ok(body)
 }
 
