@@ -141,21 +141,22 @@ fn cancellation_handles_preserve_the_origin_and_exact_generation() {
 
 #[test]
 fn the_main_webview_sees_confirmation_metadata_without_exposing_the_link_code() {
-    let request = crate::pairing_request(
-        "metheus://pair?service=https%3A%2F%2Fdaemon.example&code=fixture-code",
-    )
-    .expect("valid pairing link");
     let saved =
         decode_connection(r#"{"baseUrl":"https://active.example","token":"fixture-bearer"}"#)
             .expect("valid active connection");
     let state = connection_ipc::BootstrapState::initial(Some(&saved), fixture_local(), None, None);
     let app = mock_builder()
-        .manage(crate::ShellState::new(state, Some(request)))
+        .manage(ShellState::new(state))
         .invoke_handler(tauri::generate_handler![
             crate::connection::pending_pairing_request
         ])
         .build(mock_context(noop_assets()))
         .expect("build mock App");
+    let link = "metheus://pair?service=https%3A%2F%2Fdaemon.example&code=fixture-code";
+    assert!(tauri::async_runtime::block_on(crate::receive_link(
+        app.handle(),
+        link
+    )));
     let secondary = mock_webview(&app, "secondary");
     let main = mock_webview(&app, "main");
 
@@ -182,8 +183,9 @@ async fn a_different_origin_pairing_link_requires_confirmation_and_is_single_use
             .expect("valid active connection");
     let state = connection_ipc::BootstrapState::initial(Some(&saved), fixture_local(), None, None);
     let link = "metheus://pair?service=HTTPS%3A%2F%2FCANDIDATE.EXAMPLE%3A443%2F&code=fixture-code";
-    let shell = ShellState::new(state, crate::pairing_request(link));
+    let shell = ShellState::new(state);
     let mut state = shell.commit.lock().await;
+    state.queue_pairing(crate::pairing_request(link).expect("valid pairing link"));
     let info = state
         .pending_pairing
         .as_ref()
@@ -239,7 +241,7 @@ async fn concurrent_pairing_commits_publish_only_the_persisted_generation() {
         tauri::utils::config::AppDirectoriesOverride::Root(directory.path().into()),
     );
     let app = mock_builder()
-        .manage(ShellState::new(initial, None))
+        .manage(ShellState::new(initial))
         .manage(crate::CurrentProxy::new(crate::Proxy::new(
             Some(saved),
             ConnectionGeneration::INITIAL,
@@ -342,7 +344,7 @@ async fn live_pairing_links_take_precedence_over_an_in_flight_manual_exchange() 
         tauri::utils::config::AppDirectoriesOverride::Root(directory.path().into()),
     );
     let app = mock_builder()
-        .manage(ShellState::new(initial, None))
+        .manage(ShellState::new(initial))
         .manage(crate::CurrentProxy::new(crate::Proxy::new(
             None, generation,
         )))
@@ -379,14 +381,18 @@ async fn live_pairing_links_take_precedence_over_an_in_flight_manual_exchange() 
         .unwrap();
 
     // The link arrives after the local exchange is authorized and before its result is committed.
-    let link_id = {
-        let mut state = shell.commit.lock().await;
-        state.queue_pairing(crate::connection::PairingLink {
-            service_url: "https://first.example".into(),
-            code: zeroize::Zeroizing::new("first-code".into()),
-        });
-        state.pending_pairing.as_ref().unwrap().info.id
-    };
+    let _main = mock_webview(&app, "main");
+    let link = "metheus://pair?service=https%3A%2F%2Ffirst.example&code=first-code";
+    assert!(crate::receive_link(app.handle(), link).await);
+    let link_id = shell
+        .commit
+        .lock()
+        .await
+        .pending_pairing
+        .as_ref()
+        .unwrap()
+        .info
+        .id;
     let error = save_connection(
         app.handle(),
         &shell,
@@ -498,10 +504,12 @@ async fn switching_remote_disables_login_startup_while_leaving_the_local_daemon_
     context.config_mut().app.app_directories_override = Some(
         tauri::utils::config::AppDirectoriesOverride::Root(directory.path().into()),
     );
-    let state = ShellState::new(
-        connection_ipc::BootstrapState::initial(Some(&local), fixture_local(), None, None),
+    let state = ShellState::new(connection_ipc::BootstrapState::initial(
+        Some(&local),
+        fixture_local(),
         None,
-    );
+        None,
+    ));
     let app = mock_builder()
         .manage(crate::CurrentProxy::new(crate::Proxy::new(
             Some(local),
@@ -690,7 +698,7 @@ fn health_wire_shape_stays_frozen() {
 
 fn invoke_bootstrap(state: connection_ipc::BootstrapState, label: &str) -> Result<Value, Value> {
     let app = mock_builder()
-        .manage(ShellState::new(state, None))
+        .manage(ShellState::new(state))
         .invoke_handler(tauri::generate_handler![connection_ipc::bootstrap])
         .build(mock_context(noop_assets()))
         .expect("build mock App");
