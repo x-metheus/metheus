@@ -37,7 +37,9 @@ pub(crate) fn trusted_local_ip(ip: IpAddr) -> bool {
     }
 }
 
-/// Builds clients for SSRF-guarded requests with proxies, redirects, and retries disabled.
+/// Builds clients for user-directed egress with proxies, redirects, and retries disabled.
+///
+/// The builder does not validate destinations; each caller checks its target addresses.
 pub(crate) fn egress_client_builder() -> reqwest::ClientBuilder {
     Client::builder()
         .no_proxy()
