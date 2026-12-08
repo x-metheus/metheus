@@ -485,17 +485,8 @@ async fn stopping_disabling_or_deleting_precheck_discards_late_observations() {
     }
     assert!(fixture.messages().await.is_empty());
     assert!(fixture.plans().await.iter().all(|plan| !plan.running));
-    assert!(
-        !fixture
-            .store
-            .conversation_snapshot(fixture.bot)
-            .await
-            .unwrap()
-            .unwrap()
-            .tools()
-            .next()
-            .is_some()
-    );
+    let snapshot = fixture.store.conversation_snapshot(fixture.bot).await.unwrap().unwrap();
+    assert_eq!(serde_json::to_value(snapshot).unwrap()["items"], serde_json::json!([]));
 }
 
 #[tokio::test]
@@ -549,7 +540,7 @@ async fn a_second_restart_retains_the_interrupted_run_without_timeline_activity(
     assert_eq!((failures[0].task, failures[0].run), (plan.id, rerun.id));
     assert_eq!(failures[0].problem.problem, metheus_protocol::ProblemKind::Daemon(Problem::ScheduledRunInterrupted));
     let snapshot = fixture.store.conversation_snapshot(fixture.bot).await.unwrap().unwrap();
-    assert!(snapshot.tools().next().is_none());
+    assert_eq!(serde_json::to_value(snapshot).unwrap()["items"], serde_json::json!([]));
     assert!(fixture.messages().await.is_empty());
 }
 

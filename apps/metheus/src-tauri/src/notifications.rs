@@ -14,10 +14,8 @@ use uuid::Uuid;
 #[serde(rename_all = "camelCase")]
 pub(super) struct NotificationTarget {
     bot: Uuid,
-    #[serde(default)]
     destination: NotificationDestination,
     request_id: Option<Uuid>,
-    tool_id: Option<Uuid>,
 }
 
 /// The desktop target of an activated Device Notification.
@@ -102,7 +100,7 @@ mod tests {
     #[test]
     fn native_activation_preserves_the_destination_and_connection_scope() {
         let payload = json!({
-            "bot": Uuid::nil(), "requestId": null, "toolId": null,
+            "bot": Uuid::nil(), "requestId": null,
             "scope": {"expectedOrigin": "https://daemon.example", "connectionGeneration": "2"},
             "destination": "scheduled_tasks",
         });
@@ -110,9 +108,5 @@ mod tests {
         assert_eq!(opened.target.destination, NotificationDestination::ScheduledTasks);
         assert_eq!(serde_json::to_value(opened).unwrap(), payload);
 
-        let mut legacy = payload;
-        legacy.as_object_mut().unwrap().remove("destination");
-        let opened: DeviceNotificationOpened = serde_json::from_value(legacy).unwrap();
-        assert_eq!(opened.target.destination, NotificationDestination::Conversation);
     }
 }

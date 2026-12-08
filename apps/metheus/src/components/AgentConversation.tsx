@@ -1,11 +1,10 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { ArrowDownIcon, ArrowUpIcon, BotIcon, CheckIcon, ChevronDownIcon, CircleAlertIcon, PaperclipIcon, WrenchIcon, XIcon } from "@/components/icons";
+import { ArrowDownIcon, ArrowUpIcon, BotIcon, ChevronDownIcon, CircleAlertIcon, PaperclipIcon, XIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
@@ -14,10 +13,9 @@ import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { Message, MessageContent } from "@/components/ui/message";
 import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport, useMessageScroller } from "@/components/ui/message-scroller";
 import { Spinner } from "@/components/ui/spinner";
-import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { attachmentAccept } from "../lib/agentAttachments.ts";
-import { workNeedsProvider, type AgentBot, type AgentMessage, type AgentSettings, type AgentWork, type ApprovalDecision, type BotApproval, type ToolProgress } from "../lib/agentDaemon.ts";
-import { getWorkNoticeProblem, mapToolStatusToTrace, useConversationSession, type ConversationFeed } from "../lib/conversationSession.ts";
+import { workNeedsProvider, type AgentBot, type AgentMessage, type AgentSettings, type AgentWork, type ApprovalDecision, type BotApproval } from "../lib/agentDaemon.ts";
+import { getWorkNoticeProblem, useConversationSession, type ConversationFeed } from "../lib/conversationSession.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
@@ -33,14 +31,6 @@ import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { ProviderSetupAlert } from "./ProviderSetupAction.tsx";
 
 export { BotQuestionCard } from "./BotQuestionCard.tsx";
-
-const toolLabel = {
-  running: "conversation.activity.running",
-  completed: "conversation.activity.completed",
-  failed: "conversation.activity.failed",
-  cancelled: "conversation.activity.cancelled",
-  interrupted: "conversation.activity.interrupted",
-} as const;
 
 const earlierScrollThreshold = 96;
 
@@ -84,15 +74,6 @@ export function AgentConversationView({ bot, baseUrl, scope, feed, cache, unconf
 
   function renderPart(part: (typeof timeline)[number]) {
     switch (part.kind) {
-      case "tools": {
-        const id = `tools-${part.tools[0]?.id}`;
-        return <MessageScrollerItem key={id} messageId={id}>
-          <Trace aria-label={translate(locale, "conversation.activity.tools")}>
-            {part.tools.map(tool => <ToolActivity key={tool.id} tool={tool}
-              disabled={connection !== "connected"} retry={() => session.retryTool(tool)} />)}
-          </Trace>
-        </MessageScrollerItem>;
-      }
       case "approval": {
         const { approval } = part;
         const id = `approval-${approval.id}`;
@@ -394,66 +375,4 @@ export function ApprovalPrompt({ approval, disabled, respond }: {
       <Button size="sm" disabled={disabled || sending} onClick={() => void decide("approve")}>{translate(locale, "conversation.activity.approveOnce")}</Button>
     </ItemActions>
   </Item>;
-}
-
-export function ToolActivity({ tool, disabled, retry }: {
-  tool: ToolProgress;
-  disabled: boolean;
-  retry: () => Promise<void>;
-}) {
-  const { locale } = useDisplayLanguage();
-  const [open, setOpen] = useState(false);
-  const [sending, setSending] = useState(false);
-  const cancel = useRef<HTMLButtonElement>(null);
-  const status = mapToolStatusToTrace(tool.status);
-  const kind = tool.kind === "precheck" || tool.kind === "scheduled_task" ? tool.kind
-    : tool.subagent ? "subagent" : "tool";
-  const activityIcon = kind === "subagent" || kind === "scheduled_task" ? BotIcon : WrenchIcon;
-  const Icon = tool.status === "completed" ? CheckIcon : status === "error" ? CircleAlertIcon : activityIcon;
-  const name = kind === "precheck" ? translate(locale, "conversation.activity.precheck", { name: tool.name })
-    : kind === "scheduled_task" ? translate(locale, "conversation.activity.scheduledTask", { name: tool.name })
-    : kind === "subagent" ? translate(locale, "conversation.activity.subagent", { name: tool.name }) : tool.name.replace(/^desktop_/, "");
-  const label = `${name} (${tool.id.slice(0, 8)})`;
-  const retryUsesVault = tool.credentialRecovery && (!tool.problem || tool.problem.code === "tool_vault_credential_missing"
-    || tool.problem.code === "tool_vault_approval_required");
-  return <div id={`tool-${tool.id}`} tabIndex={-1} className="flex max-w-full flex-col gap-1">
-    <div className="flex flex-wrap items-center gap-2">
-      <TraceLine {...(status ? { status } : {})}>
-        <TraceIcon>{status === "running" ? <Spinner /> : <Icon />}</TraceIcon>
-        <TraceTitle title={name}>{tool.retryOf ? translate(locale, "conversation.activity.retryOf", { name }) : name}</TraceTitle>
-        <TraceDescription>{translate(locale, toolLabel[tool.status])}{tool.device ? ` · ${tool.device}` : ""}{tool.retry ? ` · ${tool.id.slice(0, 8)}` : ""}</TraceDescription>
-      </TraceLine>
-      {!tool.problem && tool.credentialRecovery && tool.retry && <a href="#/settings/credential-vault"
-        className={buttonVariants({ variant: "outline", size: "xs" })}>{translate(locale, "conversation.activity.openCredentialVault")}</a>}
-      {tool.retry && <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogTrigger render={<Button size="xs" variant="outline" disabled={disabled || sending} />}
-          aria-label={translate(locale, "conversation.retryAction", { label })}>{translate(locale, "conversation.retry")}</AlertDialogTrigger>
-        <AlertDialogContent initialFocus={cancel}>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{translate(locale, "conversation.activity.retryPrompt", { label })}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {translate(locale, retryUsesVault ? "conversation.activity.retryCredentialHint"
-                : kind === "scheduled_task" ? "conversation.activity.retryScheduledActionHint"
-                : kind === "subagent" ? "conversation.activity.retrySubagentHint" : "conversation.activity.retryToolHint")}
-              {tool.retry.outcomeUnknown && <> {translate(locale, "conversation.activity.retryUnknownOutcome")}</>}
-              {tool.retry.desktop && <> {translate(locale, "conversation.activity.retryDesktopHint", {
-                device: tool.device ?? translate(locale, "conversation.activity.originalDesktop"),
-              })}</>}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <Button ref={cancel} variant="outline" onClick={() => setOpen(false)}>{translate(locale, "conversation.cancel")}</Button>
-            <Button disabled={disabled || sending} onClick={async () => {
-              setOpen(false);
-              setSending(true);
-              try { await retry(); } finally { setSending(false); }
-            }}>{translate(locale, "conversation.activity.confirmRetry")}</Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>}
-    </div>
-    {tool.problem ? <div className="wrap-break-word pl-6 text-sm text-muted-foreground">
-      <ProblemDisplay problem={tool.problem} variant="inline" />
-    </div> : tool.reason && <p className="wrap-break-word pl-6 text-sm text-muted-foreground">{tool.reason}</p>}
-  </div>;
 }

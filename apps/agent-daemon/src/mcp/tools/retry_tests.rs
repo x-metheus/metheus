@@ -73,7 +73,6 @@ async fn mcp_retries_only_a_verified_read_with_unchanged_authorization() {
         let call = Call {
             bot,
             source: None,
-            binding: None,
             execution: None,
             args: serde_json::from_value(arguments.clone()).unwrap(),
             owner: None,
@@ -149,7 +148,7 @@ async fn mcp_retries_only_a_verified_read_with_unchanged_authorization() {
                 Scenario::TokenRejected => first.reply(StatusCode::UNAUTHORIZED),
             }
         };
-        let (result, ()) = tokio::join!(registry.execute(call, None), replies);
+        let (result, ()) = tokio::join!(registry.execute(call), replies);
         match scenario {
             Scenario::Repeat => assert_eq!(result.unwrap()["content"], json!([])),
             Scenario::SchemaChanged

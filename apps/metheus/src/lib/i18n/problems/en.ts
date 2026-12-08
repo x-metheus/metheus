@@ -76,7 +76,6 @@ export const enProblems = problemMessages({
   turn_result_unsaved: "The Agent Daemon could not save the result. Check the Conversation before sending the message again.",
   turn_retry_not_found: "This work is no longer available. Reopen the Conversation to see the latest activity.",
   turn_retry_not_interrupted: "This work is no longer interrupted. Check its current status in the Conversation.",
-  turn_retry_desktop_required: "Reconnect the original Target Device and request the operation in Chat. The Target Device must approve it.",
 
   // credentials and identity (#175)
   vault_host_invalid: "Enter a host name or a wildcard such as *.example.com. HTTP bindings require a private or loopback host.",
@@ -144,7 +143,6 @@ export const enProblems = problemMessages({
   tool_command_failed: "The command exited with code {exit_code}.",
   tool_credential_capture_interrupted: "The Credential Request ended. The Bot can open a fresh request if needed.",
   tool_desktop_outcome_unknown: "The desktop tool was interrupted after approval. The outcome is unknown.",
-  tool_interrupted_by_restart: "The Agent Daemon restarted before the tool finished.",
   tool_mcp_failed: "The MCP server could not complete the tool call.",
   tool_mcp_connection_unavailable: "Check the MCP Connection in Settings before trying again.",
   tool_mcp_connection_changed: "The MCP Connection changed. Select its current configuration before trying again.",
@@ -160,7 +158,6 @@ export const enProblems = problemMessages({
   tool_ephemeral_credential_unavailable: "This Ephemeral Secret is no longer available. Start a new Credential Request.",
   tool_shell_credential_approval_required: "This command needs interactive approval to use credentials. Request it in the Conversation.",
   tool_credential_request_needs_conversation: "Open a Credential Request by asking the Bot in the Conversation.",
-  tool_retry_unavailable: "This operation can no longer be retried here. Check Conversation activity.",
   approval_run_all: "Bot permissions allow all operations.",
   approval_rules_conflict: "Two Bot Approval Rules apply and give different instructions.",
   approval_rules_uncertain: "Automatic review could not determine which Bot Approval Rules apply.",

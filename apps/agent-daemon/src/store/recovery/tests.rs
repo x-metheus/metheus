@@ -186,7 +186,7 @@ async fn scheduled_action_retry_and_restart_both_require_confirmation_for_a_comp
     let [LiveEvent::Notification(notification)] = events.as_slice() else { panic!("expected one Device Notification") };
     assert_eq!(notification.bot, bot);
     assert_eq!(notification.kind, Kind::ActionableFailure);
-    assert_eq!(notification.destination, Some(NotificationDestination::ScheduledTasks));
+    assert_eq!(notification.destination, NotificationDestination::ScheduledTasks);
 }
 
 #[tokio::test]

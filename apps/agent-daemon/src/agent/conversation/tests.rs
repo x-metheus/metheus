@@ -7,7 +7,6 @@ use tokio::time::timeout;
 
 use super::*;
 use crate::conversation_writer::{self, ConversationStartup, MessageOutcome};
-use crate::desktop_tools::Desktops;
 use crate::file_changes::test_support::pause_validation;
 use crate::recall::Recall;
 use crate::store::{MessageInput, Store, scheduled_tasks::Arguments};
@@ -66,7 +65,6 @@ async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
             Wake::default(),
             commands,
             Recall::start(&runtime, None, store.clone()),
-            Desktops::new(store.clone()),
             ConversationStartup::default(),
         ),
     )
@@ -162,7 +160,6 @@ async fn another_bot_can_send_a_message_during_file_trigger_validation() {
         app.world().resource::<Wake>().clone(),
         commands,
         Recall::start(&runtime, None, store.clone()),
-        Desktops::new(store),
         ConversationStartup {
             workspace: Some(workspace.clone()),
             ..Default::default()

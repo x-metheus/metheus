@@ -44,17 +44,6 @@ pub(crate) struct ConversationSnapshot {
 
 #[cfg(test)]
 impl ConversationSnapshot {
-    pub(super) fn tools(&self) -> impl Iterator<Item = &super::ToolProgress> {
-        self.page
-            .items
-            .iter()
-            .chain(&self.unsettled)
-            .filter_map(|item| match &item.content {
-                Content::Tool { tool } => Some(tool),
-                _ => None,
-            })
-    }
-
     pub(super) fn into_conversation(self) -> super::Conversation {
         super::Conversation {
             bot: self.bot,
@@ -106,9 +95,6 @@ enum Content {
     },
     CredentialRequest {
         credential_request: crate::credential_requests::Event,
-    },
-    Tool {
-        tool: super::ToolProgress,
     },
 }
 
@@ -439,9 +425,6 @@ fn read_item(db: &Connection, position: i64, configured: bool) -> Result<Item> {
         },
         ("credential_request", _, Some(data)) => Content::CredentialRequest {
             credential_request: serde_json::from_str(data)?,
-        },
-        ("tool", _, Some(data)) => Content::Tool {
-            tool: serde_json::from_str(data)?,
         },
         _ => return Err(InvalidTimelineItem { position }.into()),
     };

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ApprovalPrompt, ConversationApproval, ToolActivity } from "../src/components/AgentConversation.tsx";
+import { ApprovalPrompt, ConversationApproval } from "../src/components/AgentConversation.tsx";
 import type { BotApproval, ConversationItem } from "../src/lib/agentDaemon.ts";
 import { applyConversationFrame, createConversationFeed, loadEarlierTimelinePage, reconcileConversationSnapshot, selectConversationTimeline } from "../src/lib/conversationSession.ts";
 import outcomeUnknown from "../src/lib/i18n/outcomeUnknown.json";
@@ -199,53 +199,6 @@ test.each([
     expect(currentTrigger.getAttribute("aria-expanded")).toBe("false");
     expect(legacyTrigger.getAttribute("aria-expanded")).toBe("true");
     expect(decisions).toEqual([]);
-  } finally {
-    await act(async () => root.unmount());
-    rendered.remove();
-    Object.assign(globalThis, previous);
-  }
-});
-
-test("Precheck activity uses the Display Language and quotes external tool detail", async () => {
-  const view = createElement(DisplayLanguageProvider, {
-    preferredLanguages: ["ja"], children: [
-      createElement(ToolActivity, {
-        key: "precheck",
-        tool: { id: "precheck", name: "Release feed", kind: "precheck", status: "failed",
-          problem: { code: "precheck_timed_out", message: "English Precheck diagnostic" } },
-        disabled: false, retry: async () => {},
-      }),
-      createElement(ToolActivity, {
-        key: "mcp",
-        tool: { id: "mcp", name: "Inventory", status: "failed",
-          problem: { code: "tool_mcp_failed", message: "English MCP diagnostic", output: "External detail [redacted]" } },
-        disabled: false, retry: async () => {},
-      }),
-      createElement(ToolActivity, {
-        key: "legacy",
-        tool: { id: "legacy", name: "Read", status: "failed", reason: "Saved failure reason" },
-        disabled: false, retry: async () => {},
-      }),
-    ],
-  });
-  const rendered = document.createElement("div");
-  const globals = { window: document.defaultView, IS_REACT_ACT_ENVIRONMENT: true };
-  const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)]));
-  Object.assign(globalThis, globals);
-  document.body.append(rendered);
-  const root = createRoot(rendered);
-  try {
-    await act(async () => root.render(view));
-    expect(rendered.textContent).toContain("「Release feed」の事前チェック");
-    expect(rendered.textContent).toContain("事前チェックが入力の読み取り中にタイムアウトしました。");
-    expect(rendered.textContent).toContain("MCP サーバーがツールの呼び出しを完了できませんでした。");
-    expect(rendered.textContent).toContain("Saved failure reason");
-    expect(rendered.textContent).not.toContain("English");
-    expect(rendered.textContent).not.toContain("External detail [redacted]");
-    const details = rendered.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
-    expect(details.textContent).toBe("詳細");
-    await act(async () => details.click());
-    expect(rendered.querySelector("q")?.textContent).toBe("External detail [redacted]");
   } finally {
     await act(async () => root.unmount());
     rendered.remove();

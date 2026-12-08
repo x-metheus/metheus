@@ -17,12 +17,11 @@ use uuid::Uuid;
 use self::read_workspace::{Grant, ReadGrant, ReadWorkspace};
 use super::AbortOnDrop;
 
-use super::conversation::{BotAgent, UserMessageSource};
+use super::conversation::{BotAgent, UserMessageSource, owning_bot};
 use super::credential_scopes::CredentialScopes;
 use super::effect_owners::EffectOwners;
 use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
-use super::tool_progress::owning_bot;
 use crate::approvals::{self, Proposal, ReviewArguments, Source};
 use crate::desktop_tools::Target;
 use crate::host_tools::{
@@ -34,9 +33,6 @@ use crate::store::recovery::{EffectScope, ReceiptOwner};
 
 #[derive(Resource)]
 pub(super) struct Host(pub(super) Uuid);
-
-#[derive(Component)]
-pub(crate) struct RetryBot(pub(crate) Uuid);
 
 pub(crate) fn install(app: &mut App, instance: Uuid) {
     app.insert_resource(Host(instance))
@@ -53,7 +49,6 @@ type Calls<'w, 's> = Query<
         Option<&'static CallPlace>,
         Option<&'static CallHandler>,
         Option<&'static UserMessageSource>,
-        Option<&'static RetryBot>,
     ),
     (ToolCalls, Added<Admitted>, Without<Target>),
 >;
@@ -74,11 +69,11 @@ fn guard(
     let Some(workspace) = workspace else {
         return;
     };
-    for (entity, request, &ForAgent(agent), place, handler, source, retry) in &calls {
+    for (entity, request, &ForAgent(agent), place, handler, source) in &calls {
         if !NAMES.contains(&request.call.function.name.as_str()) {
             continue;
         }
-        let bot = owning_bot(agent, &agents).or_else(|| retry.map(|retry| retry.0));
+        let bot = owning_bot(agent, &agents);
         let (Some(bot), Some(place), Some(handler)) = (bot, place, handler) else {
             commands.entity(entity).insert(Outcome::refused(
                 "Daemon-host tools require a Bot Conversation.",

@@ -35,18 +35,9 @@ pub(crate) struct Notification {
     pub(crate) bot: Uuid,
     pub(crate) bot_name: String,
     pub(crate) kind: Kind,
-    pub(crate) destination: Option<NotificationDestination>,
+    pub(crate) destination: NotificationDestination,
     pub(crate) request_id: Option<Uuid>,
-    pub(crate) tool_id: Option<Uuid>,
     pub(crate) summary: Option<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct CredentialRecovery {
-    bot: Uuid,
-    bot_name: String,
-    tool_id: Uuid,
 }
 
 pub(crate) enum LiveEvent {
@@ -124,18 +115,18 @@ fn read_page(db: &Connection, after: i64) -> Result<Vec<LiveEvent>> {
                 match serde_json::from_str(row.get_ref(3)?.as_str()?)? {
                     StoredNotification::Kind(kind) => (
                         kind,
-                        (kind == Kind::ActionableFailure).then_some(NotificationDestination::Conversation),
+                        NotificationDestination::Conversation,
                         None,
                         None,
                     ),
                     StoredNotification::ActionableFailure { destination } => {
-                        (Kind::ActionableFailure, Some(destination), None, None)
+                        (Kind::ActionableFailure, destination, None, None)
                     }
                     StoredNotification::CredentialRequest { request_id } => {
-                        (Kind::CredentialRequestRequired, None, Some(request_id), None)
+                        (Kind::CredentialRequestRequired, NotificationDestination::Conversation, Some(request_id), None)
                     }
                     StoredNotification::BackgroundResult { summary } => {
-                        (Kind::BackgroundResult, None, None, Some(summary))
+                        (Kind::BackgroundResult, NotificationDestination::Conversation, None, Some(summary))
                     }
                 };
             LiveEvent::Notification(Notification {
@@ -145,7 +136,6 @@ fn read_page(db: &Connection, after: i64) -> Result<Vec<LiveEvent>> {
                 kind,
                 destination,
                 request_id,
-                tool_id: None,
                 summary,
             })
         } else {
@@ -174,10 +164,6 @@ impl Store {
 
     pub(crate) async fn live_events_after(&self, after: i64) -> Result<Vec<LiveEvent>> {
         self.run(move |db| read_page(&db.connection, after)).await
-    }
-
-    pub(crate) async fn pending_credential_recoveries(&self) -> Result<Vec<CredentialRecovery>> {
-        Ok(Vec::new())
     }
 
     pub(crate) fn record_desktop_approval_notification(
@@ -295,9 +281,9 @@ mod tests {
                 })
                 .collect::<Vec<_>>(),
             [
-                (Kind::BackgroundResult, None),
-                (Kind::ActionableFailure, Some(NotificationDestination::Conversation)),
-                (Kind::ActionableFailure, Some(NotificationDestination::ScheduledTasks)),
+                (Kind::BackgroundResult, NotificationDestination::Conversation),
+                (Kind::ActionableFailure, NotificationDestination::Conversation),
+                (Kind::ActionableFailure, NotificationDestination::ScheduledTasks),
             ],
         );
         assert!(

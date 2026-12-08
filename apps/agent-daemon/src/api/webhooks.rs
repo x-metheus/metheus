@@ -379,7 +379,6 @@ mod tests {
                 rig_harness::prelude::Wake::default(),
                 writer_commands,
                 Recall::start(&tokio::runtime::Handle::current(), None, store.clone()),
-                Desktops::new(store.clone()),
                 Default::default(),
             )
             .await;

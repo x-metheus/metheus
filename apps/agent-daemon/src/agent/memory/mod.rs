@@ -22,7 +22,7 @@ use crate::store::{MemorySnapshot, Store};
 use super::AbortOnDrop;
 use super::conversation::{BotAgent, ContinueWork};
 use super::redirect::SupersededEntries;
-use super::subagent_retry::CommittedReport;
+use super::subagent_reports::CommittedReport;
 use budget::{input_limit, message_tokens, output_reserve};
 use context::{Memory, Preparation, ReportSets, RequestHistory, WorkWait, observation_section};
 use job::{Job, JobState};

@@ -77,7 +77,6 @@ export const zhHantProblems = problemMessages({
   turn_result_unsaved: "Agent Daemon 無法儲存結果。請先查看對話，再重新傳送訊息。",
   turn_retry_not_found: "這項工作已無法使用。請重新開啟對話，查看最新活動。",
   turn_retry_not_interrupted: "這項工作目前已解除中斷狀態。請在對話中查看目前的狀態。",
-  turn_retry_desktop_required: "請重新連線至原目標裝置，然後在對話中要求這項操作。必須在目標裝置上核准。",
 
   // credentials and identity (#175)
   vault_host_invalid: "請輸入主機名稱或類似 *.example.com 的萬用字元。HTTP 繫結僅適用於私有網路或回送主機。",
@@ -145,7 +144,6 @@ export const zhHantProblems = problemMessages({
   tool_command_failed: "指令已結束，結束代碼為 {exit_code}。",
   tool_credential_capture_interrupted: "憑證請求已結束。如有需要，Bot 可以發起新的憑證請求。",
   tool_desktop_outcome_unknown: "桌面工具在核准後中斷，操作結果未知。",
-  tool_interrupted_by_restart: "工具尚未完成，Agent Daemon 已重新啟動。",
   tool_mcp_failed: "MCP 伺服器無法完成工具呼叫。",
   tool_mcp_connection_unavailable: "請先在設定中檢查 MCP 連線，再試一次。",
   tool_mcp_connection_changed: "MCP 連線已變更。請選擇目前的設定後再試一次。",
@@ -161,7 +159,6 @@ export const zhHantProblems = problemMessages({
   tool_ephemeral_credential_unavailable: "此臨時密鑰已無法使用。請發出新的憑證請求。",
   tool_shell_credential_approval_required: "此指令需要互動式核准才能使用憑證。請在對話中要求執行。",
   tool_credential_request_needs_conversation: "請在對話中要求 Bot 發出憑證請求。",
-  tool_retry_unavailable: "無法在這裡重試此操作。請查看對話活動。",
   approval_run_all: "Bot 權限允許執行所有操作。",
   approval_rules_conflict: "兩條適用的 Bot 核准規則有不同的要求。",
   approval_rules_uncertain: "自動審查無法判斷適用的 Bot 核准規則。",

@@ -10,11 +10,10 @@ use serde_json::json;
 use tokio::{runtime::Handle, sync::oneshot, task::AbortHandle};
 use uuid::Uuid;
 
-use super::conversation::{BotAgent, ConversationTools};
+use super::conversation::{BotAgent, ConversationTools, owning_bot};
 use super::credential_scopes::CredentialScopes;
 use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
-use super::tool_progress::owning_bot;
 use crate::credential_requests::{
     Admission, Answer, Event, Request, RequestValidationError, Status,
 };

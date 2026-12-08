@@ -26,15 +26,13 @@ use zeroize::Zeroizing;
 
 use self::template::{Prepared, Template};
 use self::transport::Destination;
-use super::conversation::{BotAgent, ConversationTools, UserMessageSource};
+use super::conversation::{BotAgent, ConversationTools, UserMessageSource, owning_bot};
 use super::credential_scopes::CredentialScopes;
 use super::effect_owners::EffectOwners;
 use super::execution_permissions::{ExecutionScopes, PermissionMode, READ_ONLY_REFUSAL};
-use super::host_approval::RetryBot;
 use super::read_retry::{ReadRetry, transient_http, transient_status};
 use super::recovery::Journal;
 use super::spawn_tool_answer;
-use super::tool_progress::owning_bot;
 use crate::activity_problems::{
     self, APPROVAL_DENIED, APPROVAL_REQUIRED, EPHEMERAL_UNAVAILABLE, MISSING_CREDENTIAL,
     READ_ONLY_CODE,
@@ -155,12 +153,11 @@ fn declare_reads(
 fn list_called(
     called: On<ToolCalled<ListArgs>>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    retries: Query<&RetryBot>,
     journal: Res<Journal>,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
-    if owning_bot(called.agent, &agents).is_none() && retries.get(called.call).is_err() {
+    if owning_bot(called.agent, &agents).is_none() {
         commands.entity(called.call).insert(Outcome::refused(
             "Vault access requires a Bot Conversation.",
         ));
@@ -179,14 +176,14 @@ fn list_called(
 fn request_called(
     called: On<ToolCalled<RequestArgs>>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    context: Query<(Option<&UserMessageSource>, Option<&RetryBot>)>,
+    sources: Query<&UserMessageSource>,
     agent_ids: Query<&AgentId>,
     (scopes, credential_scopes, owners): (ExecutionScopes, CredentialScopes, EffectOwners),
     (journal, runtime, wake): (Res<Journal>, Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
-    let (source, retry) = context.get(called.call).unwrap_or_default();
-    let Some(bot) = owning_bot(called.agent, &agents).or_else(|| retry.map(|retry| retry.0)) else {
+    let source = sources.get(called.call).ok();
+    let Some(bot) = owning_bot(called.agent, &agents) else {
         commands.entity(called.call).insert(Outcome::refused(
             "Vault access requires a Bot Conversation.",
         ));

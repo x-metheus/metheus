@@ -26,7 +26,7 @@ use crate::logging::{ActivityKind, DestinationKind, TerminalStatus, agent_wait};
 use crate::shutdown::Shutdown;
 use crate::store::{
     ActiveExecution, ActivityStart, Admission, History, Reply, ReplyFragment, ReplyParts,
-    ReplySegment, RestoredConversation, SubagentRetry, ToolRetry,
+    ReplySegment, RestoredConversation,
     scheduled_tasks::{Plan, Run, Stage, events::Event as TriggerEvent},
     work::{Continuation, Settlement, TurnFailure},
 };
@@ -60,8 +60,6 @@ pub(crate) enum AgentCommand {
         events: Vec<TriggerEvent>,
         observed: oneshot::Sender<()>,
     },
-    RetryTool(Box<ToolRetry>),
-    RetrySubagent(Box<SubagentRetry>),
     RunScheduled(Box<Run>),
     ReplyCommitted {
         bot: Uuid,
@@ -89,8 +87,6 @@ impl AgentCommand {
             | Self::ScheduledEvents { .. } => {
                 unreachable!("schedule controls are applied immediately")
             }
-            Self::RetryTool(retry) => retry.bot,
-            Self::RetrySubagent(retry) => retry.bot,
             Self::RunScheduled(run) => run.bot,
         }
     }
@@ -139,6 +135,20 @@ impl ReplySink {
 /// The Bot that owns this root Agent and its Conversation.
 #[derive(Component)]
 pub(crate) struct BotAgent(pub(crate) Uuid);
+
+/// Locate the Bot root for a Rig call or Subagent.
+pub(crate) fn owning_bot(
+    mut agent: Entity,
+    agents: &Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
+) -> Option<Uuid> {
+    loop {
+        match agents.get(agent).ok()? {
+            (Some(bot), _) => return Some(bot.0),
+            (None, Some(parent)) => agent = parent.parent(),
+            _ => return None,
+        }
+    }
+}
 
 /// Durable provenance on an HTTP Inbox delivery and the model and tool calls it informs.
 #[derive(Component, Clone, Copy, Debug)]
@@ -310,7 +320,7 @@ pub(super) fn add(app: &mut App, pending: mpsc::UnboundedReceiver<AgentCommand>)
     )
     .add_systems(
         PostUpdate,
-        (super::tool_progress::settled, finish_turns).chain(),
+        (super::tool_observability::settled, finish_turns).chain(),
     );
 }
 
@@ -331,7 +341,7 @@ fn delete_bot(
         world.despawn(root);
     }
     scheduled_tasks::discard_bot(world, bot);
-    super::tool_progress::discard_bot(world, bot);
+    super::tool_observability::discard_bot(world, bot);
     world.resource_mut::<Journal>().discard_bot(bot);
     Ok(true)
 }
@@ -469,28 +479,6 @@ fn deliver(world: &mut World) {
                         }
                     }
                 }
-                AgentCommand::RetryTool(mut retry) => {
-                    let bot = retry.bot;
-                    let mut root = conversations.roots.get(&bot).copied();
-                    if retry.capture_turn.is_some() {
-                        if root.is_some_and(|root| {
-                            blocked.contains(&bot)
-                                || first.contains(&bot)
-                                || world.get::<ActiveTurn>(root).is_some()
-                        }) {
-                            conversations
-                                .deferred
-                                .push_back(AgentCommand::RetryTool(retry));
-                            continue;
-                        }
-                        let (history, model) =
-                            retry.capture_turn.take().expect("capture admission");
-                        root = Some(conversations.root(world, bot, history, model, &mut first));
-                        blocked.insert(bot);
-                    }
-                    super::tool_progress::dispatch(world, *retry, root);
-                    continue;
-                }
                 AgentCommand::RunScheduled(run) => {
                     if matches!(run.stage, Stage::Precheck(_)) {
                         let active = agent_wait("precheck_is_active", || {
@@ -506,18 +494,6 @@ fn deliver(world: &mut World) {
                         }
                     }
                     conversations.start_scheduled(world, *run, &mut first);
-                    continue;
-                }
-                AgentCommand::RetrySubagent(retry) => {
-                    let SubagentRetry {
-                        bot,
-                        event,
-                        input,
-                        history,
-                        model,
-                    } = *retry;
-                    let root = conversations.root(world, bot, history, model, &mut first);
-                    super::subagent_retry::spawn(world, root, input, event);
                     continue;
                 }
                 AgentCommand::ReplyCommitted {

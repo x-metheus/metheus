@@ -15,9 +15,8 @@ use uuid::Uuid;
 
 use crate::agent::autonomous_tasks;
 use crate::agent::conversation::UserMessageSource;
-use crate::agent::execution_permissions::ExecutionScope;
 use crate::agent::{AgentCommand, ReplySink, TurnRequest};
-use crate::desktop_tools::{DesktopSource, Desktops};
+use crate::desktop_tools::DesktopSource;
 use crate::duties;
 use crate::file_changes::{InitialSnapshot, Watches};
 use crate::logging::agent_wait;
@@ -32,8 +31,7 @@ use crate::store::scheduled_tasks::{
 use crate::store::work::{Report, Retry, Settlement, TurnFailure};
 use crate::store::{
     ActiveExecution, Admission, CardRejection, ConversationEvent, History, Message, MessageInput,
-    Reply, ReplySegment, Store, SubagentReport, ToolConfirmation, ToolInput, ToolProgress,
-    TurnEvent,
+    Reply, ReplySegment, Store, TurnEvent,
 };
 
 /// Domain failure returned by [`ConversationWriter`] across its seam.
@@ -60,15 +58,6 @@ pub(crate) enum MessageOutcome {
     AttachmentNotFound,
     Unconfigured,
     CardRejected(CardRejection),
-}
-
-/// Outcome of confirming a tool, Subagent, or Precheck retry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ToolRetryOutcome {
-    Accepted,
-    Unconfigured,
-    DesktopRequired,
-    Unavailable,
 }
 
 /// Outcome of a finished Agent Turn ready to be persisted and broadcast.
@@ -226,29 +215,15 @@ impl ConversationWriter {
         })
     }
 
-    pub(crate) fn finish_subagent(
+    pub(crate) fn commit_subagent_report(
         &self,
         bot: Uuid,
-        attempt: Option<ToolProgress>,
-        report: SubagentReport,
-        execution: Option<ExecutionScope>,
-        source: Option<Report>,
-    ) -> Result<Option<Published>, WriterError> {
-        self.request_blocking("finish_subagent", |reply| {
-            ConversationCommand::FinishSubagent {
-                bot,
-                attempt,
-                report,
-                execution,
-                source,
-                reply,
-            }
+        answer: Reply,
+        source: Report,
+    ) -> Result<Published, WriterError> {
+        self.request_blocking("commit_subagent_report", |reply| {
+            ConversationCommand::CommitSubagentReport { bot, answer, source, reply }
         })
-    }
-
-    pub(crate) async fn delete_bot(&self, bot: Uuid) -> Result<bool, WriterError> {
-        self.request(|reply| ConversationCommand::DeleteBot { bot, reply })
-            .await
     }
 
     pub(crate) fn delete_bot_data(&self, bot: Uuid) -> Result<bool, WriterError> {
@@ -338,43 +313,6 @@ impl ConversationWriter {
         .await
     }
 
-    pub(crate) fn record_tool(&self, bot: Uuid, event: ToolProgress, input: Option<ToolInput>) {
-        let _ = self.0.send(ConversationCommand::Tool {
-            bot,
-            event,
-            input,
-            committed: None,
-        });
-    }
-
-    pub(crate) fn record_tool_sync(
-        &self,
-        bot: Uuid,
-        event: ToolProgress,
-        input: Option<ToolInput>,
-    ) -> bool {
-        self.commit_blocking("start_tool", |committed| ConversationCommand::Tool {
-            bot,
-            event,
-            input,
-            committed: Some(committed),
-        })
-    }
-
-    pub(crate) async fn retry_tool(
-        &self,
-        bot: Uuid,
-        call: Uuid,
-        caller: Option<Uuid>,
-    ) -> Result<ToolRetryOutcome, WriterError> {
-        self.request(|reply| ConversationCommand::RetryTool {
-            bot,
-            call,
-            caller,
-            reply,
-        })
-        .await
-    }
 
     pub(crate) fn record_event(
         &self,
@@ -502,13 +440,11 @@ pub(crate) enum ConversationCommand {
         report: ScheduledReport,
         reply: sync::SyncSender<Result<Option<Published>, WriterError>>,
     },
-    FinishSubagent {
+    CommitSubagentReport {
         bot: Uuid,
-        attempt: Option<ToolProgress>,
-        report: SubagentReport,
-        execution: Option<ExecutionScope>,
-        source: Option<Report>,
-        reply: sync::SyncSender<Result<Option<Published>, WriterError>>,
+        answer: Reply,
+        source: Report,
+        reply: sync::SyncSender<Result<Published, WriterError>>,
     },
     DeleteBot {
         bot: Uuid,
@@ -556,18 +492,6 @@ pub(crate) enum ConversationCommand {
         stream: Option<ReplySink>,
         accepted: oneshot::Sender<Result<MessageOutcome, WriterError>>,
     },
-    Tool {
-        bot: Uuid,
-        event: ToolProgress,
-        input: Option<ToolInput>,
-        committed: Option<sync::SyncSender<bool>>,
-    },
-    RetryTool {
-        bot: Uuid,
-        call: Uuid,
-        caller: Option<Uuid>,
-        reply: oneshot::Sender<Result<ToolRetryOutcome, WriterError>>,
-    },
     Event {
         bot: Uuid,
         name: &'static str,
@@ -601,7 +525,6 @@ pub(crate) async fn run(
     wake: Wake,
     mut commands: mpsc::UnboundedReceiver<ConversationCommand>,
     recall: Recall,
-    desktops: Desktops,
     startup: ConversationStartup,
 ) {
     let watches = Watches::new(startup.workspace, turns.clone(), wake.clone());
@@ -838,19 +761,12 @@ pub(crate) async fn run(
                     });
                 let _ = reply.send(message);
             }
-            ConversationCommand::FinishSubagent {
-                bot,
-                attempt,
-                report,
-                execution,
-                source,
-                reply,
-            } => {
+            ConversationCommand::CommitSubagentReport { bot, answer, source, reply } => {
                 let message = store
-                    .finish_subagent(bot, attempt, report, execution, source)
+                    .commit_subagent_report(bot, answer, source)
                     .await
                     .map_err(log_storage_error);
-                if matches!(message, Ok(Some(_))) {
+                if message.is_ok() {
                     recall.history_changed();
                 }
                 let _ = reply.send(message);
@@ -987,67 +903,6 @@ pub(crate) async fn run(
                     Err(error) => Err(log_storage_error(error)),
                 };
                 let _ = accepted.send(admission);
-            }
-            ConversationCommand::Tool {
-                bot,
-                event,
-                input,
-                committed,
-            } => {
-                let stored = store
-                    .record_tool(bot, event, input)
-                    .await
-                    .map_err(log_storage_error);
-                if let Some(committed) = committed {
-                    let _ = committed.send(matches!(stored, Ok(true)));
-                }
-            }
-            ConversationCommand::RetryTool {
-                bot,
-                call,
-                caller,
-                reply,
-            } => {
-                let history = if live.contains(&bot) {
-                    History::Live
-                } else {
-                    History::Restore
-                };
-                let result = match store
-                    .confirm_tool_retry(bot, call, caller, desktops.clone(), history)
-                    .await
-                {
-                    Ok(ToolConfirmation::Accepted(retry)) => {
-                        let capture = retry.capture_turn.is_some();
-                        turns
-                            .send(AgentCommand::RetryTool(retry))
-                            .map_err(|_| WriterError::RuntimeUnavailable)
-                            .map(|()| {
-                                if capture {
-                                    live.insert(bot);
-                                }
-                                wake.wake();
-                                ToolRetryOutcome::Accepted
-                            })
-                    }
-                    Ok(ToolConfirmation::Subagent(retry)) => turns
-                        .send(AgentCommand::RetrySubagent(retry))
-                        .map_err(|_| WriterError::RuntimeUnavailable)
-                        .map(|()| {
-                            live.insert(bot);
-                            wake.wake();
-                            ToolRetryOutcome::Accepted
-                        }),
-                    Ok(ToolConfirmation::Precheck(run)) => {
-                        dispatch_scheduled(&turns, &wake, &mut live, run)
-                            .map(|()| ToolRetryOutcome::Accepted)
-                    }
-                    Ok(ToolConfirmation::Unconfigured) => Ok(ToolRetryOutcome::Unconfigured),
-                    Ok(ToolConfirmation::DesktopRequired) => Ok(ToolRetryOutcome::DesktopRequired),
-                    Ok(ToolConfirmation::Unavailable) => Ok(ToolRetryOutcome::Unavailable),
-                    Err(error) => Err(log_storage_error(error)),
-                };
-                let _ = reply.send(result);
             }
             ConversationCommand::Event {
                 bot,

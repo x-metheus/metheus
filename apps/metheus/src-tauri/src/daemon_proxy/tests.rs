@@ -569,6 +569,8 @@ fn json_requests_reject_routes_and_methods_outside_the_allowlist() {
         json!({"method": "GET", "path": "/bots?unexpected=1"}),
         json!({"method": "PUT", "path": "/bots"}),
         json!({"method": "PATCH", "path": "/bots/abc/scheduled-tasks/failures/def"}),
+        json!({"method": "POST", "path": "/bots/abc/tools/def/retry"}),
+        json!({"method": "GET", "path": "/credential-recoveries"}),
     ] {
         let error = invoke(
             "main",
@@ -703,13 +705,13 @@ fn json_proxy_distinguishes_revocation_from_a_protocol_conflict() {
         (
             "200 OK",
             200,
-            r#"{"code":"protocol_version_mismatch","protocolVersion":5}"#,
+            r#"{"code":"protocol_version_mismatch","protocolVersion":6}"#,
             "json",
         ),
         (
             "400 Bad Request",
             400,
-            r#"{"code":"protocol_version_mismatch","protocolVersion":5}"#,
+            r#"{"code":"protocol_version_mismatch","protocolVersion":6}"#,
             "problem",
         ),
         (
@@ -721,7 +723,7 @@ fn json_proxy_distinguishes_revocation_from_a_protocol_conflict() {
         (
             "409 Conflict",
             409,
-            r#"{"code":"protocol_version_mismatch","protocolVersion":5}"#,
+            r#"{"code":"protocol_version_mismatch","protocolVersion":6}"#,
             "protocol_mismatch",
         ),
     ] {
@@ -1017,7 +1019,7 @@ fn a_retired_stream_does_not_return_a_revocation_or_protocol_mismatch() {
         (
             "409 Conflict",
             "protocol_mismatch",
-            r#"{"code":"protocol_version_mismatch","protocolVersion":5}"#,
+            r#"{"code":"protocol_version_mismatch","protocolVersion":6}"#,
         ),
     ] {
         let fixture = LocalFixture::new();

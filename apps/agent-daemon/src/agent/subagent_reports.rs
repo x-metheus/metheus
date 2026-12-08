@@ -1,4 +1,4 @@
-//! Capture failed Subagent work and start a fresh execution after confirmation.
+//! Deliver Subagent reports and track their lifetime in the parent Agent's history.
 
 use metheus_protocol::{Problem, ProblemKind};
 use rig_basics::subagents::{Report, Role, SpawnSubagent, SpawnedAgent};
@@ -9,26 +9,19 @@ use rig_harness::prelude::*;
 use uuid::Uuid;
 
 use super::autonomous_tasks::BUDGET_EXHAUSTED;
-use super::conversation::{BotAgent, ConversationTools};
-use super::execution_permissions::{ExecutionScope, ExecutionScopes, PermissionMode};
+use super::conversation::{BotAgent, owning_bot};
+use super::execution_permissions::ExecutionScope;
 use super::http_request::{self, scheduled_credential_failure};
 use super::memory::LiveSources;
 use super::recovery::Journal;
-use super::scheduled_tasks::{self, FINDINGS_PROMPT, ScheduledRun, discard_report};
-use super::staged_reply::{self, CARD_TOOLS, StagedReply};
-use super::tool_progress::owning_bot;
+use super::scheduled_tasks::{self, ScheduledRun};
+use super::staged_reply::{self, StagedReply};
 use crate::conversation_writer::ConversationWriter;
 use crate::desktop_tools::DESKTOP_SHELL;
 use crate::logging::{Activity, ActivityKind, DestinationKind, TerminalStatus};
-use crate::store::scheduled_tasks::{INVALID_FINDINGS, Report as ScheduledReport};
+use crate::store::scheduled_tasks::Report as ScheduledReport;
 use crate::store::work::TurnFailure;
-use crate::store::{
-    ActiveExecution, ReplyParts, SubagentFailure, SubagentInput, SubagentReport, ToolProgress,
-    ToolStatus,
-};
-
-#[derive(Component)]
-struct RetryAttempt(ToolProgress);
+use crate::store::{ActiveExecution, ReplyParts, SubagentFailure};
 
 #[derive(Component)]
 pub(super) struct CommittedReport(pub(super) i64);
@@ -42,13 +35,11 @@ struct TransientFailureEntries(Vec<MessageId>);
 #[derive(Component)]
 pub(super) struct Work {
     title: String,
-    execution: Option<ExecutionScope>,
     received_brief: bool,
     reported_turn: Option<u64>,
     awaiting_follow_up: bool,
     model_failure: Option<ModelFailure>,
     recovery_settled: bool,
-    attempt: Option<ToolProgress>,
     bot: Option<Uuid>,
     activity: Option<(Activity, ActiveExecution)>,
 }
@@ -65,40 +56,6 @@ pub(super) fn install(app: &mut App) {
         .add_observer(retire_failure_reports);
 }
 
-pub(super) fn spawn(world: &mut World, root: Entity, input: SubagentInput, event: ToolProgress) {
-    let mut spawn = input.spawn;
-    if let Some(tools) = &mut spawn.tools {
-        let shared = &world.resource::<ConversationTools>().shared;
-        let access = world.get::<ToolAccess>(root);
-        tools.retain(|name| {
-            (shared.contains(&name.as_str()) || input.execution.is_some() && name == DESKTOP_SHELL)
-                && access.is_some_and(|access| access.keeps(name))
-        });
-        // Saved Scheduled Task failures can predate card tools in Runs.
-        if input.execution.is_some() {
-            for &tool in CARD_TOOLS {
-                if access.is_some_and(|access| access.keeps(tool))
-                    && !tools.iter().any(|name| name == tool)
-                {
-                    tools.push(tool.to_owned());
-                }
-            }
-        }
-    }
-    if input
-        .execution
-        .is_some_and(|scope| scope.mode == PermissionMode::ReadOnly)
-    {
-        // This retry starts beside other work under the Bot root. Keep Rig from sending
-        // automatic peer notifications outside its original Scheduled Task.
-        spawn.peers = false;
-    }
-    let mut request = world.spawn((spawn, ForAgent(root), RetryAttempt(event)));
-    if let Some(scope) = input.execution {
-        request.insert(scope);
-    }
-}
-
 pub(super) enum FailureOrigin {
     ScheduledAction,
     Subagent,
@@ -112,16 +69,14 @@ struct ModelFailure {
 }
 
 impl Work {
-    pub(super) fn is_retry(&self) -> bool {
-        self.attempt.is_some()
-    }
-
     pub(super) fn has_transient_model_failure(&self, conversation: &Conversation) -> bool {
         let Some((_, turn)) = conversation.turns().next_back() else {
             return false;
         };
         matches!(turn.end, Some(TurnEnd::Failed { .. }))
-            && self.model_failure.as_ref()
+            && self
+                .model_failure
+                .as_ref()
                 .is_some_and(|failure| failure.turn_index == turn.index && failure.transient)
     }
 
@@ -172,46 +127,22 @@ impl Work {
 
 fn on_spawned(
     added: On<Add<SpawnedAgent>>,
-    requests: Query<(
-        &SpawnSubagent,
-        &SpawnedAgent,
-        &ForAgent,
-        Option<&RetryAttempt>,
-    )>,
-    scopes: ExecutionScopes,
+    requests: Query<(&SpawnSubagent, &SpawnedAgent, &ForAgent)>,
     owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     journal: Res<Journal>,
     mut commands: Commands,
 ) {
-    let Ok((spawn, &SpawnedAgent(agent), &ForAgent(parent), attempt)) = requests.get(added.entity)
-    else {
+    let Ok((spawn, &SpawnedAgent(agent), &ForAgent(parent))) = requests.get(added.entity) else {
         return;
     };
     if spawn.role != Role::Task {
         return;
     }
-    let execution = scopes.for_call(added.entity, parent);
-    if attempt.is_some() && execution.is_some_and(ExecutionScope::reports_new_findings) {
-        commands.spawn((
-            PromptSection::new(
-                PromptSection::ORDER_ROLE + 2,
-                "scheduled_findings",
-                FINDINGS_PROMPT.join("\n"),
-            ),
-            SectionOf(agent),
-        ));
-    }
-    if attempt.is_some_and(|attempt| attempt.0.credential_recovery) {
-        commands.spawn((
-            PromptSection::new(
-                PromptSection::ORDER_ROLE + 3,
-                "scheduled_credential_retry",
-                "Use vault_list to find the current saved credential for the original task. Ask the user to review the Credential Vault in Desktop Settings if it is still missing. Keep the original destination and Run permissions.",
-            ),
-            SectionOf(agent),
-        ));
-    }
-    let bot = if spawn.id.as_ref().is_some_and(|id| scheduled_tasks::scheduled_id(&id.0).is_some()) {
+    let bot = if spawn
+        .id
+        .as_ref()
+        .is_some_and(|id| scheduled_tasks::scheduled_id(&id.0).is_some())
+    {
         None
     } else {
         owning_bot(parent, &owners)
@@ -219,13 +150,11 @@ fn on_spawned(
     let activity = bot.map(|bot| start_subagent(&journal, bot, &spawn.title));
     commands.entity(agent).insert(Work {
         title: spawn.title.clone(),
-        execution,
         received_brief: false,
         reported_turn: None,
         awaiting_follow_up: false,
         model_failure: None,
         recovery_settled: false,
-        attempt: attempt.map(|attempt| attempt.0.clone()),
         bot,
         activity,
     });
@@ -233,7 +162,13 @@ fn on_spawned(
 
 fn start_subagent(journal: &Journal, bot: Uuid, name: &str) -> (Activity, ActiveExecution) {
     let execution = journal.store.admit_execution();
-    let activity = Activity::start(bot, Uuid::new_v4(), ActivityKind::Subagent, name, DestinationKind::Model);
+    let activity = Activity::start(
+        bot,
+        Uuid::new_v4(),
+        ActivityKind::Subagent,
+        name,
+        DestinationKind::Model,
+    );
     (activity, execution)
 }
 
@@ -266,7 +201,7 @@ fn on_instructions(
     }
 }
 
-pub(super) fn credential_failure<'a>(name: &str, result: &'a ToolResult) -> Option<&'a str> {
+fn credential_failure<'a>(name: &str, result: &'a ToolResult) -> Option<&'a str> {
     match name {
         http_request::REQUEST => scheduled_credential_failure(result),
         DESKTOP_SHELL => crate::desktop_tools::scheduled_credential_failure(name, result),
@@ -286,8 +221,7 @@ fn on_credential_failure(
     settled: On<Add<Settled>>,
     calls: Query<(&ForAgent, &ToolRequest, &Outcome), With<CallOf>>,
     parents: Query<&SpawnedBy>,
-    mut runs: Query<(&mut Work, Option<&ScheduledRun>), With<ExecutionScope>>,
-    owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
+    mut runs: Query<(&mut Work, &ScheduledRun), With<ExecutionScope>>,
     writer: Res<ConversationWriter>,
     mut commands: Commands,
 ) {
@@ -300,40 +234,21 @@ fn on_credential_failure(
     let Some(reason) = credential_failure(request.call.function.name.as_str(), result) else {
         return;
     };
-    // A nested call belongs to the Action that inherited the Run, or its confirmed retry.
+    // A nested call belongs to the Action that inherited the Run.
     while let Ok(parent) = parents.get(agent) {
         if let Ok((mut work, run)) = runs.get_mut(agent) {
-            if work.recovery_settled || run.is_some_and(|run| run.stopped) {
+            if work.recovery_settled || run.stopped {
                 return;
             }
             let failure = SubagentFailure::new(reason.to_owned()).with_problem(
-                result.refusal().and_then(crate::activity_problems::credential_problem_code)
+                result
+                    .refusal()
+                    .and_then(crate::activity_problems::credential_problem_code)
                     .unwrap_or(Problem::ToolVaultCredentialMissing),
             );
-            let finished = if let Some(run) = run {
-                let id = run.id;
-                let finished =
-                    writer.finish_scheduled(id, ScheduledReport::Failed(Box::new(failure)));
-                commands.queue(move |world: &mut World| scheduled_tasks::stop(world, id));
-                finished
-            } else if let (Some(attempt), Some(bot)) =
-                (work.attempt.take(), owning_bot(agent, &owners))
-            {
-                commands.trigger(StopTurn::plugin(
-                    agent,
-                    "scheduled_tasks",
-                    "Credential recovery required",
-                ));
-                writer.finish_subagent(
-                    bot,
-                    Some(attempt),
-                    SubagentReport::Failed,
-                    work.execution,
-                    None,
-                )
-            } else {
-                return;
-            };
+            let id = run.id;
+            let finished = writer.finish_scheduled(id, ScheduledReport::Failed(Box::new(failure)));
+            commands.queue(move |world: &mut World| scheduled_tasks::stop(world, id));
             work.recovery_settled = true;
             if finished.is_err() {
                 commands.write_message(rig_harness::AppExit::error());
@@ -358,7 +273,10 @@ fn on_model_failure(
             let classification = TurnFailure::from_model_error(error, false);
             let transient = match error.http_status {
                 Some(status) => matches!(status, 429 | 500..=599),
-                None => matches!(classification, TurnFailure::ProviderUnavailable | TurnFailure::StreamTruncated),
+                None => matches!(
+                    classification,
+                    TurnFailure::ProviderUnavailable | TurnFailure::StreamTruncated
+                ),
             };
             let (reason, action_problem) = model_failure(error, classification);
             ModelFailure {
@@ -385,10 +303,7 @@ fn model_failure(error: &ErrorReport, classification: TurnFailure) -> (String, P
             500..=599 => Problem::TurnProviderUnavailable,
             _ => Problem::ScheduledActionFailed,
         };
-        return (
-            format!("The model provider returned HTTP {status}."),
-            problem,
-        );
+        return (format!("The model provider returned HTTP {status}."), problem);
     }
     // Provider diagnostics may contain raw response bodies or credentials.
     let reason = match error.kind {
@@ -411,51 +326,34 @@ fn model_failure(error: &ErrorReport, classification: TurnFailure) -> (String, P
 
 pub(super) fn action_spawn_failure() -> SubagentFailure {
     SubagentFailure::new("The Agent Daemon could not start the Scheduled Action.".to_owned())
-    .with_problem(Problem::ScheduledActionFailed)
+        .with_problem(Problem::ScheduledActionFailed)
 }
 
 fn on_spawn_settled(
     settled: On<Add<Settled>>,
-    spawns: Query<
-        (
-            Option<&RetryAttempt>,
-            &SpawnSubagent,
-            &ForAgent,
-            Option<&ExecutionScope>,
-        ),
-        Without<SpawnedAgent>,
-    >,
+    spawns: Query<(&SpawnSubagent, &ForAgent), Without<SpawnedAgent>>,
     owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    writer: Res<ConversationWriter>,
-    mut commands: Commands,
 ) {
-    let Ok((attempt, spawn, &ForAgent(root), scope)) = spawns.get(settled.entity) else {
+    let Ok((spawn, &ForAgent(root))) = spawns.get(settled.entity) else {
         return;
     };
-    if spawn.role != Role::Task || spawn.id.as_ref().is_some_and(|id| scheduled_tasks::scheduled_id(&id.0).is_some()) {
+    if spawn.role != Role::Task
+        || spawn.id.as_ref().is_some_and(|id| scheduled_tasks::scheduled_id(&id.0).is_some())
+    {
         return;
     }
     let Some(bot) = owning_bot(root, &owners) else {
         return;
     };
-    let Some(attempt) = attempt else {
-        let problem = ProblemKind::Daemon(Problem::ToolSubagentFailed);
-        Activity::start(bot, Uuid::new_v4(), ActivityKind::Subagent, &spawn.title, DestinationKind::Model)
-            .finish(TerminalStatus::Failed, Some(&problem));
-        return;
-    };
-    if writer
-        .finish_subagent(
-            bot,
-            Some(attempt.0.clone()),
-            SubagentReport::Failed,
-            scope.copied(),
-            None,
-        )
-        .is_err()
-    {
-        commands.write_message(rig_harness::AppExit::error());
-    }
+    let problem = ProblemKind::Daemon(Problem::ToolSubagentFailed);
+    Activity::start(
+        bot,
+        Uuid::new_v4(),
+        ActivityKind::Subagent,
+        &spawn.title,
+        DestinationKind::Model,
+    )
+    .finish(TerminalStatus::Failed, Some(&problem));
 }
 
 fn on_report(
@@ -487,10 +385,6 @@ fn on_report(
     else {
         return;
     };
-    if work.recovery_settled {
-        discard_report(&mut commands, recipient, added.entity, sender.to_owned());
-        return;
-    }
     let Some((_, turn)) = conversation.turns().next_back() else {
         return;
     };
@@ -500,34 +394,8 @@ fn on_report(
     work.reported_turn = Some(turn.index);
     work.awaiting_follow_up = true;
     let sender = sender.to_owned();
-    let execution = work.execution;
-    let scheduled_retry = work
-        .attempt
-        .as_ref()
-        .is_some_and(ToolProgress::is_scheduled_action);
-    let origin = if scheduled_retry {
-        FailureOrigin::ScheduledAction
-    } else {
-        FailureOrigin::Subagent
-    };
-    let findings_retry =
-        work.attempt.is_some() && execution.is_some_and(ExecutionScope::reports_new_findings);
     let reply = staged_reply::report(conversation, staged, &incoming);
-    let failure = work
-        .failure(conversation, &reply.parts, origin)
-        .or_else(|| {
-            (findings_retry
-                && matches!(turn.end, Some(TurnEnd::Answered { .. }))
-                && ScheduledReport::parse_findings(&reply).is_none())
-            .then(|| {
-                let failure = SubagentFailure::new(INVALID_FINDINGS.to_owned());
-                if scheduled_retry {
-                    failure.with_problem(Problem::ScheduledActionInvalidFindings)
-                } else {
-                    failure
-                }
-            })
-        });
+    let failure = work.failure(conversation, &reply.parts, FailureOrigin::Subagent);
     let activity = work.activity.take();
     let _execution = activity.map(|(activity, execution)| {
         let status = match (&failure, turn.end.as_ref()) {
@@ -535,55 +403,32 @@ fn on_report(
             (_, Some(TurnEnd::Stopped { .. })) => TerminalStatus::Cancelled,
             _ => TerminalStatus::Completed,
         };
-        let problem = failure.as_ref().map(|failure| ProblemKind::Daemon(failure.problem_code.clone()));
+        let problem = failure
+            .as_ref()
+            .map(|failure| ProblemKind::Daemon(failure.problem_code.clone()));
         activity.finish(status, problem.as_ref());
         execution
     });
-    let mut attempt = work.attempt.take();
-    if let Some(event) = &mut attempt
-        && matches!(turn.end, Some(TurnEnd::Stopped { .. }))
-    {
-        event.status = ToolStatus::Cancelled;
-    }
-    let ordinary = attempt.is_none();
-    let source = match (owners.get(recipient), &incoming.author.request) {
-        (Ok((Some(_), _)), Some(request)) if ordinary => Some(crate::store::work::Report {
-            agent: sender.clone(),
-            request: request.0.clone(),
-        }),
-        _ => None,
-    };
-    if ordinary && failure.is_none() && source.is_none() {
+    if let Some(failure) = failure {
+        *incoming.text_mut() = failure.report_text();
+        commands.entity(added.entity).insert(TransientFailureReport);
         return;
     }
-    let Some(bot) = owning_bot(recipient, &owners) else {
+    let (Ok((Some(bot), _)), Some(request)) = (owners.get(recipient), &incoming.author.request)
+    else {
         return;
     };
-    let failed_retry = !ordinary && failure.is_some();
-    let report = match failure {
-        Some(failure) => {
-            if ordinary {
-                *incoming.text_mut() = failure.report_text();
-                commands.entity(added.entity).insert(TransientFailureReport);
-            }
-            SubagentReport::Failed
-        }
-        None => SubagentReport::Completed(reply),
+    let source = crate::store::work::Report {
+        agent: sender,
+        request: request.0.clone(),
     };
-    match writer.finish_subagent(bot, attempt, report, execution, source) {
-        Ok(Some(published)) => {
+    match writer.commit_subagent_report(bot.0, reply, source) {
+        Ok(published) => {
             *incoming.text_mut() = published.text;
-            if !ordinary {
-                incoming.mode = DeliveryMode::Inform;
-            }
             commands
                 .entity(added.entity)
                 .insert(CommittedReport(published.message));
         }
-        Ok(None) if failed_retry || scheduled_retry || findings_retry => {
-            discard_report(&mut commands, recipient, added.entity, sender)
-        }
-        Ok(None) => {}
         Err(_) => {
             commands.write_message(rig_harness::AppExit::error());
         }

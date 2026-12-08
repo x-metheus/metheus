@@ -11,7 +11,6 @@ use rig_harness::prelude::*;
 use super::{
     conversation::{BotAgent, ReplyTurn},
     scheduled_tasks::ScheduledRun,
-    subagent_retry::Work,
 };
 use crate::cards::CardPart;
 use crate::store::{Reply, ReplyParts};
@@ -27,12 +26,11 @@ type ReplyAgents<'w, 's> = Query<'w, 's, (), Or<(With<BotAgent>, With<ScheduledR
 #[derive(SystemParam)]
 pub(super) struct ReplyAccess<'w, 's> {
     replies: ReplyAgents<'w, 's>,
-    work: Query<'w, 's, &'static Work>,
 }
 
 impl ReplyAccess<'_, '_> {
     pub(super) fn allows(&self, agent: Entity) -> bool {
-        self.replies.contains(agent) || self.work.get(agent).is_ok_and(Work::is_retry)
+        self.replies.contains(agent)
     }
 }
 

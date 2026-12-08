@@ -19,7 +19,7 @@ interface NativeFixture {
 }
 
 let fixture: NativeFixture = {};
-const defaultProtocol = { version: 6 };
+const defaultProtocol = { version: 7 };
 const protocolHeader = "x-metheus-protocol-version";
 const defaultLocalDaemon = { baseUrl: "http://127.0.0.1:8765", mode: "manual" as const, managed: false, paired: false };
 

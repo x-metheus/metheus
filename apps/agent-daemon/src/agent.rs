@@ -16,8 +16,8 @@ mod redirect;
 pub(crate) mod reply_images;
 mod scheduled_tasks;
 mod staged_reply;
-mod subagent_retry;
-pub(crate) mod tool_progress;
+mod subagent_reports;
+mod tool_observability;
 mod web_fetch;
 mod work_control;
 
@@ -84,7 +84,7 @@ pub(crate) fn headless_app(
     rig_harness::load::<SubagentsPlugin>(&mut app, "rig-basics", "");
     app.insert_resource(conversations);
     recovery::register(&mut app, store);
-    tool_progress::add(&mut app);
+    tool_observability::add(&mut app);
     conversation::add(&mut app, pending);
     activity_status::register(&mut app);
     credential_scopes::install(&mut app);
@@ -92,7 +92,7 @@ pub(crate) fn headless_app(
     execution_permissions::install(&mut app);
     execution_permissions::install_budget(&mut app);
     scheduled_tasks::install(&mut app);
-    subagent_retry::install(&mut app);
+    subagent_reports::install(&mut app);
     work_control::install(&mut app);
     credential_requests::register(&mut app);
     redirect::install(&mut app);

@@ -315,7 +315,7 @@ async fn editing_and_disabling_preserve_permissions_findings_and_failures() {
     assert!(report.published.is_none());
     assert!(store.delete_scheduled(bot, task).await.unwrap().is_some());
     let snapshot = store.conversation_snapshot(bot).await.unwrap().unwrap();
-    assert!(snapshot.tools().next().is_none());
+    assert_eq!(serde_json::to_value(snapshot).unwrap()["items"], serde_json::json!([]));
     let failures = store.scheduled_run_failures(bot).await.unwrap();
     assert_eq!(failures.len(), 1);
     assert_eq!((failures[0].task, failures[0].run), (task, run.id));

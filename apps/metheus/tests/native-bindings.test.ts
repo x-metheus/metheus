@@ -429,7 +429,7 @@ test("local setup saves the default mode on submit and retries launch failures",
   const baseUrl = "http://127.0.0.1:8765";
   const failures: Record<string, unknown> = {
     ensure_local_daemon: problem,
-    local_daemon_pairing_code: { code: "protocol_version_mismatch", protocolVersion: 5, baseUrl },
+    local_daemon_pairing_code: { code: "protocol_version_mismatch", protocolVersion: 6, baseUrl },
   };
   const calls = recordNative({ bootstrap: { preferredLanguages: ["ja"] } }, failures);
   const bootstrap = await bootstrapConnection();
@@ -472,9 +472,9 @@ test("credential notifications send an address and route their native activation
     bot: "ab193370-7814-45b9-9f33-6af3cf97818b",
     requestId: "63864e01-c061-4b58-bc36-1383b333cef5",
   };
-  const detail = { ...address, toolId: null, destination: "conversation" };
+  const detail = { ...address, destination: "conversation" } as const;
   await showNotification({
-    botName: "Reports", kind: "credential_request_required", sequence: "1", ...address,
+    botName: "Reports", kind: "credential_request_required", sequence: "1", ...detail,
   }, "ja");
   expect(calls).toEqual([{
     command: "show_device_notification",
@@ -490,10 +490,9 @@ test("credential notifications send an address and route their native activation
   expect(received).toEqual([{ ...detail, scope: notificationScope }]);
 });
 
-const reports = { botName: "Reports", sequence: "1" };
+const reports = { botName: "Reports", sequence: "1", bot: "ab193370-7814-45b9-9f33-6af3cf97818b", destination: "conversation" } as const;
 const localizedNotifications = [
   [{ ...reports, kind: "background_result" }, "バックグラウンド作業の結果を会話で確認できます。"],
-  [{ ...reports, kind: "actionable_failure" }, "操作に失敗しました。会話で詳細を確認してください。"],
   [{ ...reports, kind: "approval_required" }, "会話で操作の承認を待っています。"],
   [{ ...reports, kind: "desktop_approval_required" }, "対象デバイスで操作の承認を待っています。"],
 ] satisfies [DeviceNotification, string][];
@@ -507,13 +506,13 @@ for (const [notification, body] of localizedNotifications) {
   });
 }
 
-test("failure notifications follow the Display Language and preserve the tool target", async () => {
+test("failure notifications follow the Display Language and preserve the Conversation target", async () => {
   const calls = recordNative();
   const target = {
     bot: "ab193370-7814-45b9-9f33-6af3cf97818b",
-    toolId: "315b3383-a929-4a67-af79-ff555ab4998a",
-  };
-  const notification: DeviceNotification = { botName: "Reports", sequence: "1", kind: "actionable_failure", ...target };
+    destination: "conversation",
+  } as const;
+  const notification: DeviceNotification = { botName: "Reports", sequence: "1", kind: "actionable_failure", ...target } as const;
   await showNotification(notification, "en");
   await showNotification(notification, "zh-Hant");
   expect(calls.map(call => call.args)).toEqual([
@@ -522,7 +521,7 @@ test("failure notifications follow the Display Language and preserve the tool ta
   ]);
 });
 
-test("scheduled and chat failures send routable targets without a tool or request ID", async () => {
+test("scheduled and chat failures send their typed destinations", async () => {
   const calls = recordNative();
   const bot = "ab193370-7814-45b9-9f33-6af3cf97818b";
   await showNotification({ ...reports, bot, kind: "actionable_failure", destination: "scheduled_tasks" }, "ja");
@@ -531,11 +530,11 @@ test("scheduled and chat failures send routable targets without a tool or reques
     {
       scope: notificationScope, title: "Reports · Metheus",
       body: "スケジュールタスクに失敗しました。スケジュールタスクを開いて詳細を確認してください。",
-      target: { bot, destination: "scheduled_tasks", requestId: null, toolId: null },
+      target: { bot, destination: "scheduled_tasks", requestId: null },
     },
     {
       scope: notificationScope, title: "Reports · Metheus", body: "An operation failed. Open the Conversation for details.",
-      target: { bot, destination: "conversation", requestId: null, toolId: null },
+      target: { bot, destination: "conversation", requestId: null },
     },
   ]);
 });
@@ -544,27 +543,27 @@ test("background result notifications pass the Bot summary through verbatim", as
   const calls = recordNative();
   const summary = "  Which build should I check?\n「Release」 {next}  ";
   await showNotification({
-    botName: "Reports", kind: "background_result", sequence: "1", summary,
+    ...reports, kind: "background_result", summary,
   }, "ja");
   expect(calls).toEqual([{
     command: "show_device_notification", args: { scope: notificationScope, title: "Reports · Metheus", body: summary, target: null },
   }]);
 });
 
-test.each(["HTTP request", "native attachment download"])("a protocol-5 mismatch from the %s opens the upgrade screen", async path => {
-  const baseUrl = "https://protocol-five.example";
+test.each(["HTTP request", "native attachment download"])("a protocol-6 mismatch from the %s opens the upgrade screen", async path => {
+  const baseUrl = "https://protocol-six.example";
   const respondWithMismatch = (_url: string | URL | Request, options?: RequestInit) => {
-    expect(new Headers(options?.headers).get("x-metheus-protocol-version")).toBe("6");
+    expect(new Headers(options?.headers).get("x-metheus-protocol-version")).toBe("7");
     return Response.json({
       code: "protocol_version_mismatch",
       message: "the desktop and Agent Daemon protocol versions must match",
-      protocolVersion: 5,
+      protocolVersion: 6,
     }, { status: 409 });
   };
   recordNative({ baseUrl, bootstrap: { preferredLanguages: ["en"] } });
   const bootstrap = await bootstrapConnection();
   const download = spyOn(commands, "downloadDaemonAttachment").mockResolvedValue({ status: "ok", data: {
-    connectionGeneration: "0", status: 409, outcome: { kind: "protocol_mismatch", protocolVersion: 5 },
+    connectionGeneration: "0", status: 409, outcome: { kind: "protocol_mismatch", protocolVersion: 6 },
   } });
   const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL | Request, options?: RequestInit) => {
     // Keep the startup probe from supplying the mismatch under test.
@@ -593,7 +592,7 @@ test.each(["HTTP request", "native attachment download"])("a protocol-5 mismatch
       const versions = Object.fromEntries([...browser.document.querySelectorAll("dt")].map(label => [
         label.textContent, label.nextElementSibling?.textContent,
       ]));
-      expect(versions).toEqual({ Metheus: "Protocol 6", "Agent Daemon": "Protocol 5" });
+      expect(versions).toEqual({ Metheus: "Protocol 7", "Agent Daemon": "Protocol 6" });
     });
   } finally {
     const mismatch = protocolMismatch(baseUrl);

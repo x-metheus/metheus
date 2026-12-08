@@ -440,16 +440,10 @@ async fn an_interrupted_precheck_action_reruns_with_the_original_finding() {
         webhook(&daemon).await.unwrap().status(),
         StatusCode::ACCEPTED
     );
-    let failed = loop {
-        let event = super::host_tools::next_tool_event(&mut events).await;
-        if event["status"] == "failed" {
-            break event;
-        }
-    };
-    assert_eq!(failed["kind"], "precheck");
-    assert_eq!(failed["name"], "Releases");
-    assert_eq!(failed["problem"]["code"], "precheck_input_unreadable");
-    assert!(failed["retry"].is_object());
+    let failed = provider.next().await;
+    assert_eq!(brief_data(&failed)["problem"]["code"], "precheck_input_unreadable");
+    reply(failed, "The release file could not be read.").await;
+    assert_eq!(scheduled_result(&mut events).await["text"], "The release file could not be read.");
     assert_eq!(
         transcript(&daemon.read(&client, id).await)
             .iter()

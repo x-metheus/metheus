@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures::StreamExt;
-use metheus_credential_redaction::Scrubber;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Response, StatusCode};
 use rig_core::http_client::framing::SseFramer;
@@ -30,7 +29,7 @@ use zeroize::Zeroizing;
 
 use super::{Error, LEGACY_VERSIONS};
 use crate::agent::read_retry::{transient_http, transient_status};
-use crate::{activity_problems, network};
+use crate::network;
 
 pub(super) const SESSION_ID: &str = "mcp-session-id";
 pub(super) const PROTOCOL_VERSION: &str = "mcp-protocol-version";
@@ -243,11 +242,7 @@ impl StreamableHttpClient for Http {
         } else {
             None
         };
-        let secrets = [
-            self.credential.as_deref().map(|value| value.as_str()),
-            session_id.as_deref(),
-        ];
-        match read_reply(response, &request, modern, secrets).await {
+        match read_reply(response, &request, modern).await {
             Ok(reply) => Ok(PostResponse::Json(reply, new_session_id)),
             // Legacy middleware often returns an empty response or a plain HTTP 4xx.
             Err(_) if let Some(id) = probe => Ok(legacy_discovery_rejection(id)),
@@ -382,7 +377,6 @@ async fn read_reply(
     mut response: Response,
     request: &JsonRpcRequest<ClientRequest>,
     modern: bool,
-    secrets: [Option<&str>; 2],
 ) -> Result<ServerJsonRpcMessage, Error> {
     let media_type = response
         .headers()
@@ -412,7 +406,7 @@ async fn read_reply(
         && response.status().is_client_error();
     let decode = |bytes: &[u8]| {
         let message = serde_json::from_slice(bytes).map_err(|_| Error::ResponseLost)?;
-        decode_reply(message, request, &id, modern, rejections, secrets)
+        decode_reply(message, request, &id, modern, rejections)
     };
     while let Some(chunk) = response
         .chunk()
@@ -448,7 +442,6 @@ fn decode_reply(
     id: &Value,
     modern: bool,
     rejections: bool,
-    secrets: [Option<&str>; 2],
 ) -> Result<Option<ServerJsonRpcMessage>, Error> {
     let Some(fields) = message.as_object_mut() else {
         return Ok(None);
@@ -471,23 +464,7 @@ fn decode_reply(
             let version_data = (matches!(request.request, ClientRequest::DiscoverRequest(_))
                 && code == ErrorCode::UNSUPPORTED_PROTOCOL_VERSION)
                 .then(|| error["data"].take());
-            // Only a tool request's JSON-RPC error message is display detail. The
-            // tool result's content and the error's arbitrary data stay out of it.
-            let message = if matches!(request.request, ClientRequest::CallToolRequest(_)) {
-                let scrubber = Scrubber::new(
-                    secrets
-                        .into_iter()
-                        .flatten()
-                        .map(|value| Zeroizing::new(value.to_owned())),
-                );
-                activity_problems::scrub_display_output(
-                    error["message"].as_str().unwrap_or_default(),
-                    &scrubber,
-                )
-            } else {
-                "MCP request rejected".to_owned()
-            };
-            let error = ErrorData::new(code, message, version_data);
+            let error = ErrorData::new(code, "MCP request rejected", version_data);
             Ok(Some(ServerJsonRpcMessage::error(error, Some(id))))
         }
         _ => Err(Error::ResponseLost),
