@@ -51,6 +51,21 @@ pub fn open_absolute_dir(path: &Path) -> io::Result<Dir> {
     Ok(dir)
 }
 
+/// Checks that an absolute path still identifies an already opened directory.
+///
+/// # Errors
+///
+/// Returns an I/O error if the path cannot be opened without following aliases,
+/// its identity cannot be read, or it identifies a different directory.
+pub fn ensure_dir_identity(directory: &Dir, path: &Path) -> io::Result<()> {
+    let held = directory.dir_metadata()?;
+    let named = open_absolute_dir(path)?.dir_metadata()?;
+    if (held.dev(), held.ino()) != (named.dev(), named.ino()) {
+        return Err(io::Error::other("private directory was replaced"));
+    }
+    Ok(())
+}
+
 /// Opens a direct child directory without following a symlink or reparse point.
 ///
 /// # Errors
@@ -175,7 +190,7 @@ impl Drop for FileLease {
                 }
             }
         }
-        let _ = directory.remove_open_dir_all();
+        let _ = remove_directory(directory);
     }
 }
 
@@ -200,12 +215,32 @@ pub fn sweep(root: &Dir, prefix: &str, cleanup: Cleanup) -> io::Result<()> {
             if let Cleanup::OverwriteFields { prefix, max_bytes } = cleanup {
                 let _ = wipe_fields(&directory, prefix, max_bytes);
             }
-            directory.remove_open_dir_all()?;
+            remove_directory(directory)?;
         } else if let Cleanup::OverwriteFields { .. } = cleanup {
-            root.remove_file(&name)?;
+            root.remove_file_or_symlink(&name)?;
         }
     }
     Ok(())
+}
+
+fn remove_directory(directory: Dir) -> io::Result<()> {
+    for entry in directory.entries()? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let metadata = entry.metadata()?;
+        if metadata.is_dir() {
+            if is_alias(&metadata) {
+                entry.remove_dir()?;
+            } else {
+                remove_directory(open_dir(&directory, &name)?)?;
+            }
+        } else {
+            directory.remove_file_or_symlink(name)?;
+        }
+    }
+    // Windows closes the handle before removing its name. The empty-only
+    // operation preserves the contents of a directory installed in that gap.
+    directory.remove_open_dir()
 }
 
 fn wipe_fields(directory: &Dir, prefix: &str, max_bytes: u64) -> io::Result<()> {

@@ -2,8 +2,10 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use metheus_credential_files::{Cleanup, FileLease, open_absolute_dir, open_dir, sweep};
+use cap_std::fs::{Dir, DirBuilder};
+use metheus_credential_files::{Cleanup, FileLease, ensure_dir_identity, open_dir, sweep};
 use metheus_daemon_instance::LockedDaemonHome;
 use rig_harness::prelude::Resource;
 
@@ -16,7 +18,10 @@ const CLEANUP: Cleanup = Cleanup::OverwriteFields {
 };
 
 #[derive(Clone, Resource)]
-pub(crate) struct CredentialFiles(PathBuf);
+pub(crate) struct CredentialFiles {
+    path: PathBuf,
+    root: Arc<Dir>,
+}
 
 impl CredentialFiles {
     pub(crate) fn prepare(
@@ -29,20 +34,11 @@ impl CredentialFiles {
             .parent()
             .expect("database is inside Daemon Home")
             .canonicalize()?;
-        let cache = home_path.join("cache");
-        // cache_dir sets permissions on existing directories, so reject aliases first.
-        match open_absolute_dir(&cache) {
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound && !host_tools_enabled => {
-                return Ok(None);
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-        if host_tools_enabled {
-            home.cache_dir()?;
-        }
-        let cache = open_absolute_dir(&cache)?;
+        ensure_dir_identity(home.directory(), &home_path)?;
+        let Some(cache) = open_private_directory(home.directory(), "cache", host_tools_enabled)?
+        else {
+            return Ok(None);
+        };
         let path = home_path.join("cache/secrets");
         if path.starts_with(workspace) || workspace.starts_with(&path) {
             return Err(io::Error::other(
@@ -61,43 +57,94 @@ impl CredentialFiles {
                 ));
             }
         }
-        if host_tools_enabled {
-            let builder = cap_std::fs::DirBuilder::new();
-            #[cfg(unix)]
-            let builder = {
-                use cap_std::fs::DirBuilderExt;
-                let mut builder = builder;
-                builder.mode(0o700);
-                builder
-            };
-            match cache.create_dir_with("secrets", &builder) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error),
-            }
-        }
-        let root = match open_dir(&cache, "secrets".as_ref()) {
-            Ok(root) => root,
-            Err(error) if error.kind() == io::ErrorKind::NotFound && !host_tools_enabled => {
-                return Ok(None);
-            }
-            Err(error) => return Err(error),
+        let Some(root) = open_private_directory(&cache, "secrets", host_tools_enabled)? else {
+            return Ok(None);
         };
-        #[cfg(unix)]
-        {
-            use cap_std::fs::PermissionsExt;
-            root.set_permissions(".", cap_std::fs::Permissions::from_mode(0o700))?;
-        }
+        ensure_dir_identity(&root, &path)?;
         sweep(&root, EXECUTION_PREFIX, CLEANUP)?;
-        Ok(host_tools_enabled.then_some(Self(path)))
+        Ok(host_tools_enabled.then(|| Self {
+            path,
+            root: Arc::new(root),
+        }))
     }
 
     pub(super) fn lease(&self) -> io::Result<FileLease> {
-        let root = open_absolute_dir(&self.0)?;
-        FileLease::new(&root, &self.0, EXECUTION_PREFIX, CLEANUP)
+        ensure_dir_identity(&self.root, &self.path)?;
+        FileLease::new(&self.root, &self.path, EXECUTION_PREFIX, CLEANUP)
     }
 
     pub(super) fn write(lease: &mut FileLease, index: usize, value: &str) -> io::Result<PathBuf> {
         lease.write(&format!("{FIELD_PREFIX}{index}"), value)
+    }
+}
+
+fn open_private_directory(parent: &Dir, name: &str, create: bool) -> io::Result<Option<Dir>> {
+    if create {
+        let builder = DirBuilder::new();
+        #[cfg(unix)]
+        let builder = {
+            use cap_std::fs::DirBuilderExt;
+            let mut builder = builder;
+            builder.mode(0o700);
+            builder
+        };
+        match parent.create_dir_with(name, &builder) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let directory = match open_dir(parent, name.as_ref()) {
+        Ok(directory) => directory,
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !create => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    #[cfg(unix)]
+    {
+        use cap_std::fs::PermissionsExt;
+        directory.set_permissions(".", cap_std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(Some(directory))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs;
+
+    use metheus_daemon_instance::DaemonHome;
+
+    use super::CredentialFiles;
+
+    #[test]
+    fn refuses_a_replaced_credential_root() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().canonicalize().unwrap();
+        let home_path = path.join("home");
+        let home = DaemonHome::at(&home_path).unwrap().lock().unwrap();
+        let files = CredentialFiles::prepare(&home, &path.join("workspace"), true)
+            .unwrap()
+            .unwrap();
+        let root = home_path.join("cache/secrets");
+        fs::rename(&root, path.join("moved")).unwrap();
+        fs::create_dir(&root).unwrap();
+
+        assert!(files.lease().is_err());
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn refuses_to_sweep_a_replaced_daemon_home() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().canonicalize().unwrap();
+        let home_path = path.join("home");
+        let home = DaemonHome::at(&home_path).unwrap().lock().unwrap();
+        fs::rename(&home_path, path.join("moved")).unwrap();
+        let stale = home_path.join("cache/secrets/execution-stale");
+        fs::create_dir_all(&stale).unwrap();
+        let field = stale.join("field-0");
+        fs::write(&field, "crash fixture").unwrap();
+
+        assert!(CredentialFiles::prepare(&home, &path.join("workspace"), false).is_err());
+        assert_eq!(fs::read_to_string(field).unwrap(), "crash fixture");
     }
 }

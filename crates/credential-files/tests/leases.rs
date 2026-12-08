@@ -28,9 +28,33 @@ fn private_lease_refuses_existing_field_and_removes_files_on_drop() {
             assert_eq!(mode(&path), 0o600);
         }
         let directory = lease.path().to_owned();
+        let nested = directory.join("nested/child");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("file"), "nested fixture").unwrap();
         drop(lease);
         assert!(!directory.exists(), "lease did not remove {directory:?}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn dropping_a_lease_preserves_a_replacement_directory() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let dir = open_absolute_dir(&root).unwrap();
+    let mut lease = FileLease::new(&dir, &root, EXECUTION_PREFIX, DESKTOP).unwrap();
+    lease.write("1", "fixture credential").unwrap();
+    let original = lease.path().to_owned();
+    let moved = root.join("moved");
+    fs::rename(&original, &moved).unwrap();
+    fs::create_dir_all(original.join("nested")).unwrap();
+    let retained = original.join("nested/file");
+    fs::write(&retained, "keep fixture").unwrap();
+
+    drop(lease);
+
+    assert_eq!(fs::read_to_string(retained).unwrap(), "keep fixture");
+    assert!(!moved.exists());
 }
 
 #[cfg(unix)]
@@ -53,6 +77,7 @@ fn sweep_bounds_overwrites_and_never_overwrites_aliased_files() {
     let outside_dir = outside.parent().unwrap();
     let alias = root.join("execution-alias");
     symlink(outside_dir, &alias).unwrap();
+    symlink(outside_dir, stale.join("nested-alias")).unwrap();
     assert!(open_absolute_dir(&alias).is_err());
 
     let dir = open_absolute_dir(&root).unwrap();

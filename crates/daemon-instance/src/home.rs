@@ -5,6 +5,8 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
+use cap_std::fs::{Dir, Metadata};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -13,6 +15,7 @@ use crate::{Config, Instance, WORKSPACE};
 const INSTANCE_ID: &str = "instance-id";
 const SETTINGS_TOKEN: &str = "settings-token";
 const BACKUPS: &str = "backups";
+const DAEMON_LOCK: &str = "daemon.lock";
 #[cfg(unix)]
 const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
 
@@ -69,6 +72,7 @@ pub struct DaemonHome {
 #[derive(Debug)]
 pub struct LockedDaemonHome {
     home: DaemonHome,
+    directory: Dir,
     _lock: File,
 }
 
@@ -208,21 +212,10 @@ impl DaemonHome {
     pub fn lock(self) -> Result<LockedDaemonHome, DaemonHomeError> {
         private_directory(&self.path)
             .map_err(|error| DaemonHomeError::caused_by("daemon_home_unavailable", error))?;
-        let path = self.path.join("daemon.lock");
-        let mut options = private_file_options();
-        options.read(true).write(true).create(true).truncate(false);
-        let lock = options.open(&path);
-        #[cfg(unix)]
-        let lock = lock.or_else(|error| {
-            if error.kind() != io::ErrorKind::PermissionDenied {
-                return Err(error);
-            }
-            // Repair a lock left unreadable by an earlier startup without replacing its inode.
-            private_file(&path)?;
-            options.open(&path)
-        });
-        let lock =
-            lock.map_err(|error| DaemonHomeError::caused_by("daemon_lock_unavailable", error))?;
+        let directory = Dir::open_ambient_dir(&self.path, cap_std::ambient_authority())
+            .map_err(|error| DaemonHomeError::caused_by("daemon_home_unavailable", error))?;
+        let lock = open_daemon_lock(&directory)
+            .map_err(|error| DaemonHomeError::caused_by("daemon_lock_unavailable", error))?;
         match lock.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
@@ -240,6 +233,7 @@ impl DaemonHome {
         }
         Ok(LockedDaemonHome {
             home: self,
+            directory,
             _lock: lock,
         })
     }
@@ -299,6 +293,11 @@ impl LockedDaemonHome {
             id,
             token,
         })
+    }
+
+    /// Returns the directory handle used to acquire the Daemon Home lock.
+    pub fn directory(&self) -> &Dir {
+        &self.directory
     }
 
     /// Returns the path of the SQLite database inside the locked home.
@@ -451,6 +450,61 @@ impl LockedDaemonHome {
     }
 }
 
+fn open_daemon_lock(directory: &Dir) -> io::Result<File> {
+    let mut options = cap_std::fs::OpenOptions::new();
+    options
+        .read(true)
+        .write(true)
+        .create(true)
+        .follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+
+        options.mode(0o600).custom_flags(nix::libc::O_NONBLOCK);
+    }
+    let lock = directory.open_with(DAEMON_LOCK, &options);
+    #[cfg(unix)]
+    let lock = lock.or_else(|error| {
+        use nix::sys::stat::{FchmodatFlags, Mode, fchmodat};
+
+        if error.kind() != io::ErrorKind::PermissionDenied {
+            return Err(error);
+        }
+        // Recover a lock left unreadable by an earlier startup using its existing inode.
+        require_single_link_lock(&directory.symlink_metadata(DAEMON_LOCK)?)?;
+        fchmodat(
+            directory,
+            DAEMON_LOCK,
+            Mode::S_IRUSR | Mode::S_IWUSR,
+            FchmodatFlags::NoFollowSymlink,
+        )?;
+        directory.open_with(DAEMON_LOCK, &options)
+    });
+    let lock = lock?;
+    require_single_link_lock(&lock.metadata()?)?;
+    Ok(lock.into_std())
+}
+
+fn require_single_link_lock(metadata: &Metadata) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use cap_fs_ext::OsMetadataExt;
+
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+    if !metadata.is_file() || metadata.nlink() != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "daemon lock must be a singly linked regular file",
+        ));
+    }
+    Ok(())
+}
+
 fn private_directory(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     let created = {
@@ -549,6 +603,20 @@ mod tests {
             .unwrap();
         assert_eq!(restarted.id, instance.id);
         assert_eq!(restarted.token.as_str(), instance.token.as_str());
+    }
+
+    #[test]
+    fn rejects_a_hard_link_as_the_daemon_lock() {
+        let profile = tempfile::tempdir().unwrap();
+        let path = profile.path().join(".metheus");
+        fs::create_dir(&path).unwrap();
+        let target = profile.path().join("other-file");
+        fs::write(&target, "keep fixture").unwrap();
+        fs::hard_link(&target, path.join("daemon.lock")).unwrap();
+
+        let error = DaemonHome::at(path).unwrap().lock().unwrap_err();
+        assert_eq!(error.code(), "daemon_lock_unavailable");
+        assert_eq!(fs::read_to_string(target).unwrap(), "keep fixture");
     }
 
     #[test]
