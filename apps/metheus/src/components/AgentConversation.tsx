@@ -1,10 +1,12 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { ArrowDownIcon, ArrowUpIcon, BotIcon, CheckIcon, CircleAlertIcon, ClockIcon, PaperclipIcon, RefreshCwIcon, WrenchIcon, XIcon } from "@/components/icons";
+import { ArrowDownIcon, ArrowUpIcon, BotIcon, CheckIcon, ChevronDownIcon, CircleAlertIcon, ClockIcon, PaperclipIcon, RefreshCwIcon, WrenchIcon, XIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
+import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
@@ -49,11 +51,6 @@ const toolLabel = {
   interrupted: "conversation.activity.interrupted",
 } as const;
 
-const approvalLabel = {
-  allowed: "conversation.activity.allowed",
-  denied: "conversation.activity.denied",
-  stale: "conversation.activity.approvalExpired",
-} as const;
 const earlierScrollThreshold = 96;
 
 export function AgentConversationView({ bot, baseUrl, scope, feed, cache, unconfiguredSettings, onMissing, onScheduledTasksChanged, onBotChanged, target, onTargetReached }: {
@@ -100,16 +97,7 @@ export function AgentConversationView({ bot, baseUrl, scope, feed, cache, unconf
         const { approval } = part;
         const id = `approval-${approval.id}`;
         return <MessageScrollerItem key={id} messageId={id}>
-          {approval.status === "pending"
-            ? <ApprovalPrompt approval={approval} disabled={connection !== "connected"} respond={session.respondApproval} />
-            : <Trace aria-label={translate(locale, "conversation.activity.approvalDecision")}>
-              <TraceLine>
-                <TraceIcon>{approval.status === "allowed" ? <CheckIcon /> : <CircleAlertIcon />}</TraceIcon>
-                <TraceTitle>{`${translate(locale, approvalLabel[approval.status])} · ${approval.tool}`}</TraceTitle>
-                <TraceDescription>{approval.target}</TraceDescription>
-              </TraceLine>
-              <div className="pl-6 text-sm text-muted-foreground"><ApprovalDetails approval={approval} /></div>
-            </Trace>}
+          <ConversationApproval approval={approval} disabled={connection !== "connected"} respond={session.respondApproval} />
         </MessageScrollerItem>;
       }
       case "credential_request": {
@@ -320,6 +308,46 @@ function WorkNotice({ work, retry }: { work: AgentWork; retry: () => void }) {
       <RefreshCwIcon data-icon="inline-start" /> {translate(locale, "conversation.activity.retryWork")}
     </Button>}
   </Marker>;
+}
+
+const approvalLabel = {
+  allowed: "conversation.approval.allowed",
+  denied: "conversation.approval.denied",
+  stale: "conversation.approval.expired",
+} as const;
+
+export function ConversationApproval({ approval, disabled, respond }: {
+  approval: BotApproval;
+  disabled: boolean;
+  respond: (id: string, decision: ApprovalDecision) => Promise<boolean>;
+}) {
+  const { locale } = useDisplayLanguage();
+  if (approval.status === "pending") return <ApprovalPrompt approval={approval} disabled={disabled} respond={respond} />;
+
+  const summary = translate(locale, "conversation.approval.summary", {
+    tool: approval.tool,
+    target: approval.target,
+    operation: approval.credentialDetail?.method ?? approval.operation,
+  });
+  return <Collapsible className="min-w-0">
+    <CollapsibleTrigger render={<Button variant="ghost" className="h-auto w-full min-w-0 justify-start py-1 text-start" />}>
+      <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+        <Badge variant="outline">{translate(locale, approvalLabel[approval.status])}</Badge>
+        <span className="min-w-32 flex-1 truncate text-muted-foreground">{summary}</span>
+        {approval.credentialDetail?.plaintextCommandAccess && <Badge variant="secondary">
+          {translate(locale, "conversation.approval.plaintextAccess")}
+        </Badge>}
+      </span>
+      <span className="sr-only">{translate(locale, "conversation.approval.details")}</span>
+      <ChevronDownIcon data-icon="inline-end" className="group-aria-expanded/button:rotate-180" />
+    </CollapsibleTrigger>
+    <CollapsibleContent className="flex flex-col gap-1 px-3 pt-1 text-sm text-muted-foreground">
+      <ItemDescription className="line-clamp-none wrap-break-word">
+        {translate(locale, "conversation.approval.target", { target: approval.target })}
+      </ItemDescription>
+      <ApprovalDetails approval={approval} />
+    </CollapsibleContent>
+  </Collapsible>;
 }
 
 function ApprovalDetails({ approval }: { approval: BotApproval }) {
