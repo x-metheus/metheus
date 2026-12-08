@@ -1,10 +1,18 @@
 //! Hold reply parts until their chat turn or background report settles.
 
+use std::sync::Arc;
+
 use bevy_ecs::system::SystemParam;
-use rig_core::completion::Message;
+use rig_core::completion::{FinishReason, Message};
+use rig_core::effect::Answered;
+use rig_core::message::StopReason;
 use rig_harness::prelude::*;
 
-use super::{conversation::BotAgent, scheduled_tasks::ScheduledRun, subagent_retry::Work};
+use super::{
+    conversation::{BotAgent, ReplyTurn},
+    scheduled_tasks::ScheduledRun,
+    subagent_retry::Work,
+};
 use crate::cards::CardPart;
 use crate::store::{Reply, ReplyParts};
 
@@ -96,6 +104,42 @@ impl StagedReply {
     }
 }
 
+/// Rig needs an assistant entry to settle a clean completion with an empty choice.
+/// Accept it when the Turn has staged parts or previously committed text.
+pub(super) fn accept_empty_completion(
+    mut calls: Query<
+        (&ForAgent, &CallOf, &mut Outcome),
+        (With<TurnCall>, ReadyToSettle, Without<SupersededBy>),
+    >,
+    turns: Query<(&Turn, Option<&ReplyTurn>), (With<TurnOf>, Without<TurnOutcome>)>,
+    staged: Query<&StagedReply>,
+) {
+    for (&ForAgent(agent), &CallOf(turn), mut outcome) in &mut calls {
+        let Ok((turn, reply)) = turns.get(turn) else {
+            continue;
+        };
+        let Ok(Answered::Completion(response)) = &mut outcome.0 else {
+            continue;
+        };
+        if !matches!(response.stop(), StopReason::Stop) {
+            continue;
+        }
+        let parts = staged.get(agent).ok().and_then(|staged| staged.for_turn(turn.index));
+        let image_only = parts.is_some_and(|parts| !parts.attachments.is_empty())
+            && !response.choice.iter().any(|content| content.as_text().is_some());
+        let accepts_empty_choice = reply.is_some_and(ReplyTurn::has_interim_reply)
+            || parts.is_some_and(|parts| {
+                parts.cards.iter().any(|card| {
+                    matches!(card, CardPart::BotCard { .. })
+                        || matches!(response.finish_reason(), Some(FinishReason::Stop))
+                })
+            });
+        if image_only || (accepts_empty_choice && response.choice.is_empty()) {
+            Arc::make_mut(response).choice.push(AssistantContent::text(""));
+        }
+    }
+}
+
 /// Use Rig's actual answer when reply parts were staged, including an empty answer
 /// that Rig's Subagent report would otherwise replace with a diagnostic.
 pub(super) fn report(
@@ -123,4 +167,55 @@ pub(super) fn report(
         }
     }
     incoming.text().to_owned().into()
+}
+
+#[cfg(test)]
+mod tests {
+    use rig_core::{completion::CompletionResponse, message::Origin};
+    use serde_json::json;
+    use uuid::Uuid;
+
+    use super::*;
+
+    #[test]
+    fn an_empty_stop_without_a_finish_reason_accepts_a_staged_bot_card() {
+        let mut app = App::new();
+        app.add_systems(Update, accept_empty_completion);
+        let world = app.world_mut();
+        let agent = world.spawn(Conversation::default()).id();
+        let turn = world.spawn(TurnOf(agent)).id();
+        let index = world.get::<Turn>(turn).unwrap().index;
+        StagedReply::stage_card(
+            world,
+            agent,
+            index,
+            CardPart::BotCard {
+                id: Uuid::nil(),
+                summary: "Build summary".into(),
+                catalog_version: 1,
+                messages: [json!({}), json!({}), json!({})],
+            },
+        )
+        .unwrap();
+        let response = CompletionResponse::new(
+            vec![],
+            Default::default(),
+            Origin::new("fixture", "fixture", "empty-stop"),
+            serde_json::Value::Null,
+        );
+        let call = world
+            .spawn((
+                TurnCall,
+                CallOf(turn),
+                ForAgent(agent),
+                Outcome(Ok(Answered::Completion(Arc::new(response)))),
+            ))
+            .id();
+        app.update();
+        let Ok(Answered::Completion(response)) = &app.world().get::<Outcome>(call).unwrap().0 else {
+            panic!("expected the completed model response");
+        };
+        assert_eq!(response.finish_reason(), None);
+        assert_eq!(response.choice, [AssistantContent::text("")]);
+    }
 }

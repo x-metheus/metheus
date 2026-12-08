@@ -39,6 +39,7 @@ async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
         bot,
         ReplyFragment {
             turn_id,
+            segment: 0,
             text: "Partial reply".into(),
         },
     );
@@ -75,6 +76,44 @@ async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
         serde_json::to_value(snapshot).unwrap()["provisional"],
         json!([])
     );
+}
+
+#[test]
+fn a_steered_post_subscriber_joins_at_the_next_model_step() {
+    let mut turn = ReplyTurn {
+        id: Uuid::new_v4(),
+        streamed: false,
+        checked_report_activity: false,
+        model: None,
+        last_interim: None,
+    };
+    let (first_tx, mut first) = mpsc::channel(4);
+    let mut delivery = TurnDelivery {
+        streams: vec![ReplySink::new(first_tx)],
+        ..Default::default()
+    };
+    turn.begin_model_step(EffectId::from_raw(1), delivery.streams.len());
+    let original_step = turn.model.unwrap();
+    let (steered_tx, mut steered) = mpsc::channel(4);
+    delivery.streams.push(ReplySink::new(steered_tx));
+    for sink in delivery.admitted_streams(original_step) {
+        sink.send(Event::default().event("committed"));
+    }
+    assert!(first.try_recv().is_ok());
+    assert!(matches!(steered.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+
+    turn.begin_model_step(EffectId::from_raw(2), delivery.streams.len());
+    let next_step = turn.model.unwrap();
+    assert_eq!(next_step.position.segment, original_step.position.segment + 1);
+    let retained_sink = delivery.streams[0].clone();
+    for sink in delivery.admitted_streams(next_step) {
+        sink.finish(Event::default().event("settled"));
+    }
+    assert!(first.try_recv().is_ok());
+    assert!(steered.try_recv().is_ok());
+    retained_sink.send(Event::default().event("fragment"));
+    assert!(matches!(first.try_recv(), Err(mpsc::error::TryRecvError::Disconnected)));
+    assert!(matches!(steered.try_recv(), Err(mpsc::error::TryRecvError::Disconnected)));
 }
 
 #[tokio::test]

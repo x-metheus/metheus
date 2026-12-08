@@ -1985,6 +1985,7 @@ async fn stage_chart(provider: &mut Provider) -> ProviderCall {
     let run = provider.next().await;
     assert!(tool_definition(&run, "attach_images").is_some());
     assert!(tool_definition(&run, "write").is_none());
+    run.text("I am collecting the chart for findings validation.").await;
     run.tools(&[("attach", "attach_images", json!({"paths":["chart.png"]}))])
         .await;
     let run = provider.next().await;

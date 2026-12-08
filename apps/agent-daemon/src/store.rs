@@ -22,7 +22,8 @@ mod startup_tests;
 pub(crate) use card_responses::{Rejection as CardRejection, Submission as CardSubmission};
 pub(crate) use devices::Device;
 pub(crate) use events::{
-    ActivityStart, ConversationEvent, LiveReply, PendingDesktopConsent, ReplyFragment, TurnEvent,
+    ActivityStart, ConversationEvent, LiveReply, PendingDesktopConsent, ReplyFragment, ReplySegment,
+    TurnEvent,
 };
 pub(crate) use notifications::LiveEvent;
 pub(crate) use timeline::{ConversationSnapshot, ConversationTimelinePage, InvalidTimelineItem};
@@ -35,6 +36,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
+use rig_core::conversation::MessageId;
 use rig_core::providers::openai::OpenAI;
 use rig_ecs::model::Connection as RigConnection;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
@@ -670,6 +672,52 @@ impl Store {
         Ok(admission)
     }
 
+    /// The committed event doubles as the durable receipt for this accepted Rig entry.
+    pub(crate) async fn commit_interim_reply(
+        &self,
+        bot: Uuid,
+        position: ReplySegment,
+        entry: MessageId,
+        text: String,
+    ) -> Result<(ConversationEvent, i64)> {
+        let live = self.live.clone();
+        let committed = self
+            .run(move |db| {
+                let tx = db.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let receipt = tx.query_row(
+                    "SELECT id, data, json_extract(data, '$.id')
+                     FROM conversation_events WHERE bot_id = ?1 AND name = 'committed'
+                     AND json_extract(data, '$.turnId') = ?2
+                     AND json_extract(data, '$.replyEntryId') = ?3",
+                    params![bot.as_bytes(), position.turn_id.to_string(), entry.to_string()],
+                    |row| {
+                        Ok((
+                            ConversationEvent {
+                                id: row.get(0)?,
+                                name: "committed".into(),
+                                data: row.get(1)?,
+                            },
+                            row.get::<_, i64>(2)?,
+                        ))
+                    },
+                ).optional()?;
+                if let Some(previous) = receipt {
+                    return Ok(previous);
+                }
+                let committed = settle_reply(
+                    &tx, bot, &text.into(), ReplyOrigin::Interim(position, entry),
+                )?
+                .context("interim reply has no text")?;
+                tx.commit()?;
+                // Match the database-first lock order used by Conversation Snapshot reads.
+                live.commit_segment(bot, position);
+                Ok(committed)
+            })
+            .await?;
+        self.events_changed();
+        Ok(committed)
+    }
+
     pub(crate) async fn commit_reply(
         &self,
         bot: Uuid,
@@ -688,18 +736,7 @@ impl Store {
                 };
                 let (event, id) = settle_reply(&transaction, bot, &reply, origin)?
                     .context("chat reply has no text or staged parts")?;
-                if let Some(duties) = duties {
-                    autonomous_tasks::save_duties(&transaction, bot, duties)?;
-                    let profile = restore_conversation(&transaction, bot)?
-                        .context("load Bot after saving duties")?;
-                    events::append(
-                        &transaction,
-                        bot,
-                        "bot",
-                        serde_json::to_string(&profile.bot)?,
-                    )?;
-                }
-                let finished = work::settle(&transaction, bot, work, Ok(()))?;
+                let finished = finish_chat_work(&transaction, bot, duties, work)?;
                 transaction.commit()?;
                 Ok((
                     (event, id),
@@ -709,6 +746,27 @@ impl Store {
             .await?;
         self.events_changed();
         Ok(committed)
+    }
+
+    pub(crate) async fn settle_reply_without_message(
+        &self,
+        bot: Uuid,
+        turn_id: Uuid,
+        duties: Option<crate::duties::Update>,
+        work: work::Settlement,
+    ) -> Result<ConversationEvent> {
+        let event = self
+            .run_turn_settlement(bot, turn_id, move |db| {
+                let tx = db.connection.transaction()?;
+                let data = serde_json::json!({ "turnId": turn_id }).to_string();
+                let event = events::append(&tx, bot, "settled", data)?;
+                let finished = finish_chat_work(&tx, bot, duties, work)?;
+                tx.commit()?;
+                Ok((event, events::ActivitySettlement::WorkFinished(finished)))
+            })
+            .await?;
+        self.events_changed();
+        Ok(event)
     }
 
     pub(crate) fn user_memory(&self) -> &CurrentMemory {
@@ -848,8 +906,23 @@ fn read_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
     })
 }
 
+fn finish_chat_work(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    duties: Option<crate::duties::Update>,
+    work: work::Settlement,
+) -> Result<Vec<i64>> {
+    if let Some(duties) = duties {
+        autonomous_tasks::save_duties(tx, bot, duties)?;
+        let profile = restore_conversation(tx, bot)?.context("load Bot after saving duties")?;
+        events::append(tx, bot, "bot", serde_json::to_string(&profile.bot)?)?;
+    }
+    work::settle(tx, bot, work, Ok(()))
+}
+
 enum ReplyOrigin {
     Chat(Uuid),
+    Interim(ReplySegment, MessageId),
     DelegatedReport(Uuid),
     ScheduledTask,
     SubagentRetry,
@@ -891,22 +964,42 @@ fn settle_reply(
         message: &'a Message,
         #[serde(skip_serializing_if = "Option::is_none")]
         background: Option<bool>,
+        #[serde(flatten)]
+        interim: Option<PublishedInterim>,
     }
-    let turn_id = match origin {
-        ReplyOrigin::Chat(id) | ReplyOrigin::DelegatedReport(id) => id,
-        _ => Uuid::new_v4(),
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PublishedInterim {
+        interim: bool,
+        segment: u32,
+        reply_entry_id: String,
+    }
+    let (turn_id, interim, background) = match origin {
+        ReplyOrigin::Chat(id) => (id, None, None),
+        ReplyOrigin::Interim(position, entry) => (
+            position.turn_id,
+            Some(PublishedInterim {
+                interim: true,
+                segment: position.segment,
+                reply_entry_id: entry.to_string(),
+            }),
+            None,
+        ),
+        ReplyOrigin::DelegatedReport(id) => (id, None, Some(true)),
+        ReplyOrigin::ScheduledTask | ReplyOrigin::SubagentRetry => (Uuid::new_v4(), None, Some(true)),
     };
     let data = serde_json::to_string(&TurnEvent {
         turn_id,
         data: PublishedReply {
             message: &message,
-            background: (!matches!(origin, ReplyOrigin::Chat(_))).then_some(true),
+            background,
+            interim,
         },
     })?;
     let event = events::append(tx, bot, "committed", data)?;
     timeline::publish_item(tx, bot, position, true)?;
     match origin {
-        ReplyOrigin::Chat(_) => {}
+        ReplyOrigin::Chat(_) | ReplyOrigin::Interim(..) => {}
         ReplyOrigin::ScheduledTask
         | ReplyOrigin::SubagentRetry
         | ReplyOrigin::DelegatedReport(_) => {

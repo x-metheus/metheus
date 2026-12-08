@@ -583,9 +583,10 @@ impl ReplyStream {
                     .find_map(|line| line.strip_prefix("data: "))
                     .unwrap();
                 let data = serde_json::from_str(data).expect("SSE data is JSON");
-                if matches!(event, "fragment" | "fragment_snapshot") {
-                    assert_eq!(self.cursor, None, "live fragments do not have an SSE ID");
+                if matches!(event, "fragment" | "fragment_snapshot" | "fragment_discarded") {
+                    assert_eq!(self.cursor, None, "live fragment frames do not have an SSE ID");
                     turn_id(&data);
+                    assert!(data["segment"].is_u64(), "live fragment has a segment");
                 }
                 if matches!(event, "activity_status" | "native_desktop_consent") {
                     assert_eq!(self.cursor, None, "live status has no SSE ID");
@@ -1382,7 +1383,7 @@ async fn committed_replies_match_all_history_views_and_empty_replies_are_dropped
         .await;
     assert_eq!(
         joined.expect("fragment_snapshot").await,
-        json!({"turnId": turn_id(&fragment), "text": "Hello"})
+        json!({"turnId": turn_id(&fragment), "segment": 0, "text": "Hello"})
     );
     assert_eq!(joined.cursor, None);
 

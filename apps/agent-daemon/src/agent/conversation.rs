@@ -5,10 +5,12 @@ use axum::response::sse::Event;
 use rig_basics::subagents::{MESSAGE, SpawnedAgent, TASK, WAIT};
 use rig_core::completion::Message;
 use rig_core::effect::EffectId;
+use rig_core::message::StopReason;
 use rig_harness::prelude::*;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
+use super::activity_status::SET_STATUS;
 use super::execution_permissions::ExecutionScopes;
 use super::memory::{IncompleteContext, LiveSources};
 use super::recovery::{DeliveredReports, Journal};
@@ -23,8 +25,8 @@ use crate::host_tools::WorkspaceRoot;
 use crate::logging::agent_wait;
 use crate::shutdown::Shutdown;
 use crate::store::{
-    ActivityStart, Admission, History, Reply, ReplyFragment, RestoredConversation, SubagentRetry,
-    ToolRetry,
+    ActivityStart, Admission, History, Reply, ReplyFragment, ReplyParts, ReplySegment,
+    RestoredConversation, SubagentRetry, ToolRetry,
     scheduled_tasks::{Plan, Run, Stage, events::Event as TriggerEvent},
     work::{Settlement, TurnFailure},
 };
@@ -63,8 +65,7 @@ pub(crate) enum AgentCommand {
     RunScheduled(Box<Run>),
     ReplyCommitted {
         bot: Uuid,
-        entry: Option<MessageId>,
-        message_id: i64,
+        source: Option<(MessageId, i64)>,
         prompt: Option<SystemPrompt>,
     },
 }
@@ -123,6 +124,12 @@ impl ReplySink {
             .is_some_and(|sender| sender.try_send(event).is_err())
         {
             *stream = None;
+        }
+    }
+
+    pub(crate) fn finish(&self, event: Event) {
+        if let Some(sender) = self.0.lock().expect("reply sink lock poisoned").take() {
+            let _ = sender.try_send(event);
         }
     }
 }
@@ -197,6 +204,10 @@ impl TurnDelivery {
     pub(crate) fn first_user(&self) -> Option<UserMessageSource> {
         self.messages.first().map(|user| user.source)
     }
+
+    fn admitted_streams(&self, step: ModelStep) -> &[ReplySink] {
+        &self.streams[..step.subscribers]
+    }
 }
 
 #[derive(Component, Clone, Copy)]
@@ -204,10 +215,36 @@ pub(super) struct ReplyTurn {
     pub(super) id: Uuid,
     streamed: bool,
     checked_report_activity: bool,
+    model: Option<ModelStep>,
+    last_interim: Option<MessageId>,
 }
 
-#[derive(Component)]
-struct ModelDelivery {
+impl ReplyTurn {
+    /// A continuation must account for the durable messages already shown for this Turn.
+    pub(super) fn has_interim_reply(&self) -> bool {
+        self.last_interim.is_some()
+    }
+
+    fn begin_model_step(&mut self, effect: EffectId, subscribers: usize) {
+        if self.model.is_some_and(|step| step.effect == effect) {
+            return;
+        }
+        let segment = self.model.map_or(0, |step| step.position.segment + 1);
+        self.model = Some(ModelStep {
+            effect,
+            position: ReplySegment {
+                turn_id: self.id,
+                segment,
+            },
+            subscribers,
+        });
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ModelStep {
+    effect: EffectId,
+    position: ReplySegment,
     subscribers: usize,
 }
 
@@ -256,8 +293,16 @@ pub(super) fn add(app: &mut App, pending: mpsc::UnboundedReceiver<AgentCommand>)
     .add_observer(on_settled)
     .add_systems(PreUpdate, deliver)
     .add_systems(
+        BetweenStages,
+        (stream_deltas, commit_interim_replies).chain(),
+    )
+    .add_systems(
+        AgentPass,
+        super::staged_reply::accept_empty_completion.in_set(ReviewSystems::Edit),
+    )
+    .add_systems(
         PostUpdate,
-        (stream_deltas, super::tool_progress::settled, finish_turns).chain(),
+        (super::tool_progress::settled, finish_turns).chain(),
     );
 }
 
@@ -466,13 +511,12 @@ fn deliver(world: &mut World) {
                 }
                 AgentCommand::ReplyCommitted {
                     bot,
-                    entry,
-                    message_id,
+                    source,
                     prompt,
                 } => {
                     if let Some(&agent) = conversations.roots.get(&bot) {
                         let mut root = world.entity_mut(agent);
-                        if let Some(entry) = entry {
+                        if let Some((entry, message_id)) = source {
                             root.get_mut::<LiveSources>()
                                 .expect("a Bot root has its committed history mapping")
                                 .committed(entry, message_id);
@@ -809,6 +853,8 @@ fn on_turn(
             id: Uuid::new_v4(),
             streamed: false,
             checked_report_activity: false,
+            model: None,
+            last_interim: None,
         });
     }
 }
@@ -826,8 +872,13 @@ fn on_model_request(
     let Ok((&CallOf(turn), &ForAgent(agent), effect, request)) = calls.get(built.entity) else {
         return;
     };
-    let activity = roots.get(agent).ok().zip(turns.get_mut(turn).ok());
-    let Ok(mut delivery) = deliveries.get_mut(turn) else {
+    let mut activity = roots.get(agent).ok().zip(turns.get_mut(turn).ok());
+    let delivery = deliveries.get_mut(turn);
+    if let Some((_, (reply, _))) = &mut activity {
+        let subscribers = delivery.as_ref().map_or(0, |delivery| delivery.streams.len());
+        reply.begin_model_step(effect.id(), subscribers);
+    }
+    let Ok(mut delivery) = delivery else {
         if let Some((bot, (reply, Some(reports)))) = activity {
             begin_report_activity(bot.0, reply, reports, &journal);
         }
@@ -865,9 +916,6 @@ fn on_model_request(
         }
         delivery.started = delivery.messages.len();
     }
-    call.insert(ModelDelivery {
-        subscribers: delivery.streams.len(),
-    });
     delivery.source = source;
     if let Some((_, source, input, desktop)) = delivery.source {
         call.insert((source, input));
@@ -1013,31 +1061,35 @@ fn on_settled(
 
 fn stream_deltas(
     mut deltas: MessageReader<StreamDelta>,
-    calls: Query<(&CallOf, &ForAgent, Option<&ModelDelivery>), With<TurnCall>>,
+    calls: Query<(&CallOf, &ForAgent, &Effect), (With<TurnCall>, Without<SupersededBy>)>,
     roots: Query<&BotAgent>,
     mut turns: Query<(&mut ReplyTurn, Option<&TurnDelivery>)>,
     journal: Res<Journal>,
 ) {
     for delta in deltas.read() {
-        let (StreamEvent::Text { text, .. }, Ok((&CallOf(turn), &ForAgent(agent), delivery))) =
+        let (StreamEvent::Text { text, .. }, Ok((&CallOf(turn), &ForAgent(agent), effect))) =
             (&delta.event, calls.get(delta.effect))
         else {
             continue;
         };
-        let (Ok(&BotAgent(bot)), Ok((mut turn, turn_delivery))) =
+        let (Ok(&BotAgent(bot)), Ok((mut turn, delivery))) =
             (roots.get(agent), turns.get_mut(turn))
         else {
             continue;
         };
+        let Some(step) = turn.model.filter(|step| step.effect == effect.id()) else {
+            continue;
+        };
+        if text.is_empty() {
+            continue;
+        }
         turn.streamed = true;
         let fragment = ReplyFragment {
-            turn_id: turn.id,
+            turn_id: step.position.turn_id,
+            segment: step.position.segment,
             text: text.clone(),
         };
-        let streams = match (delivery, turn_delivery) {
-            (Some(delivery), Some(turn)) => &turn.streams[..delivery.subscribers],
-            _ => &[],
-        };
+        let streams = delivery.map_or(&[][..], |delivery| delivery.admitted_streams(step));
         let frame = (!streams.is_empty()).then(|| fragment.sse());
         journal.store.publish_fragment(bot, fragment);
         if let Some(frame) = frame {
@@ -1045,6 +1097,130 @@ fn stream_deltas(
                 stream.send(frame.clone());
             }
         }
+    }
+}
+
+#[derive(Component)]
+struct InterimReplySaveFailed;
+
+/// Rig adds InReply to the siblings in Commit, after appending their accepted
+/// assistant entry. BetweenStages runs before Admit builds or gates any of those calls.
+fn commit_interim_replies(
+    calls: Query<
+        (Entity, &CallOf, &ForAgent, &Effect, &InReply),
+        (Added<InReply>, Without<Admitted>),
+    >,
+    mut turns: Query<(&mut ReplyTurn, Option<&TurnDelivery>, Option<&TurnOutcome>)>,
+    mut roots: Query<(&BotAgent, &Conversation, &mut LiveSources)>,
+    scopes: ExecutionScopes,
+    writer: Res<ConversationWriter>,
+    journal: Res<Journal>,
+    mut commands: Commands,
+) {
+    for (call, &CallOf(turn_entity), &ForAgent(agent), effect, place) in &calls {
+        let at = place.at();
+        // The first sibling is present even if Rig refused it. All siblings share its entry.
+        if at.index != 0 || scopes.for_call(call, agent).is_some() {
+            continue;
+        }
+        let (Ok((mut turn, delivery, ending)), Ok((&BotAgent(bot), history, mut sources))) =
+            (turns.get_mut(turn_entity), roots.get_mut(agent))
+        else {
+            continue;
+        };
+        if turn.last_interim == Some(at.reply)
+            || matches!(ending, Some(TurnOutcome::Failed(_) | TurnOutcome::Stopped(_)))
+        {
+            continue;
+        }
+        let Some(step) = turn.model.filter(|step| effect.parent == Some(step.effect)) else {
+            continue;
+        };
+        let entry = history
+            .index_of(at.reply)
+            .and_then(|index| history.messages().get(index));
+        let Some(Message::Assistant(message)) = entry.map(|message| &**message) else {
+            continue;
+        };
+        let streams = delivery.map_or(&[][..], |delivery| delivery.admitted_streams(step));
+        let Some(text) = interim_text(message) else {
+            if journal.store.discard_reply_segment(bot, step.position) {
+                let frame = crate::conversation_writer::event("fragment_discarded", step.position);
+                for stream in streams {
+                    stream.send(frame.clone());
+                }
+            }
+            continue;
+        };
+        match writer.commit_interim_reply(bot, step.position, at.reply, text) {
+            Ok((record, id)) => {
+                sources.committed(at.reply, id);
+                turn.last_interim = Some(at.reply);
+                let frame = record.sse();
+                for stream in streams {
+                    stream.send(frame.clone());
+                }
+            }
+            Err(_) => {
+                let reason = "The Agent Daemon could not store the Interim Reply";
+                // A failed Turn blocks dispatch. Answer its new siblings before Gate too,
+                // so they never enter approval or other pre-dispatch processing.
+                for (sibling, &CallOf(owner), _, _, place) in &calls {
+                    if owner == turn_entity && place.at().reply == at.reply {
+                        commands.entity(sibling).try_insert_if_new(Outcome::refused(reason));
+                    }
+                }
+                commands.entity(turn_entity).insert((
+                    InterimReplySaveFailed,
+                    TurnOutcome::Failed(reason.into()),
+                ));
+            }
+        }
+    }
+}
+
+fn interim_text(message: &AssistantMessage) -> Option<String> {
+    let text = message.text();
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut calls = message.tool_calls().peekable();
+    let first = calls.next()?;
+    if first.function.name.as_str() == SET_STATUS && calls.peek().is_none() {
+        return None;
+    }
+    let echoes_status = std::iter::once(first).chain(calls).any(|call| {
+        call.function.name.as_str() == SET_STATUS
+            && call
+                .function
+                .arguments
+                .get("text")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|phrase| phrase.trim() == trimmed)
+    });
+    (!echoes_status).then(|| trimmed.to_owned())
+}
+
+fn terminal_reply(
+    message: &AssistantMessage,
+    staged: ReplyParts,
+    has_interim: bool,
+) -> Option<Option<Reply>> {
+    let failed = message.stop.as_ref().is_some_and(StopReason::is_failure);
+    let mut reply = Reply {
+        text: message.text(),
+        parts: if failed { Default::default() } else { staged },
+    };
+    if reply.is_image_only() {
+        reply.text.clear();
+    }
+    if !reply.is_empty() {
+        Some(Some(reply))
+    } else if has_interim && matches!(message.stop.as_ref(), Some(StopReason::Stop)) {
+        Some(None)
+    } else {
+        None
     }
 }
 
@@ -1085,28 +1261,17 @@ fn finish_turns(world: &mut World) {
             };
             let mut settled = world.entity_mut(settled);
             let answer = match settled.get::<TurnOutcome>() {
-                Some(TurnOutcome::Answered(Message::Assistant(message))) => {
-                    let parts = if message
-                        .stop
-                        .as_ref()
-                        .is_some_and(rig_core::message::StopReason::is_failure)
-                    {
-                        Default::default()
-                    } else {
-                        staged
-                    };
-                    let mut reply = Reply {
-                        text: message.text(),
-                        parts,
-                    };
-                    if reply.is_image_only() {
-                        reply.text.clear();
-                    }
-                    (!reply.is_empty()).then_some(reply)
-                }
+                Some(TurnOutcome::Answered(Message::Assistant(message))) => terminal_reply(
+                    message,
+                    staged,
+                    settled.get::<ReplyTurn>().is_some_and(ReplyTurn::has_interim_reply),
+                ),
                 _ => None,
             };
             let answer = answer.ok_or_else(|| {
+                if settled.contains::<InterimReplySaveFailed>() {
+                    return TurnFailure::InterimReplyUnsaved;
+                }
                 if let Some(context) = settled.get::<IncompleteContext>() {
                     return if context.retryable {
                         TurnFailure::ContextRetryable
@@ -1134,6 +1299,8 @@ fn finish_turns(world: &mut World) {
                 || !started.is_empty()
                 || undelivered.is_some()
                 || !reports.is_empty()
+                || turn.as_ref().is_some_and(ReplyTurn::has_interim_reply)
+                || settled.contains::<InterimReplySaveFailed>()
             {
                 world.resource::<ConversationWriter>().settled(SettledTurn {
                     bot,

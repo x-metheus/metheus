@@ -20,7 +20,8 @@ const UNAVAILABLE: &str = "Activity Status is available only during active inter
 const GUIDANCE: &str = "Call set_status when starting substantive multi-step work or changing phases. \
     Use a short plain-text phrase about the task in the Conversation's language, such as \
     'Checking the report totals'. Keep tool names, credentials, and internal details out of the \
-    phrase. Use chat replies for substantive updates and avoid repeating the status phrase there.";
+    phrase. Include chat text alongside tool calls only for substantive acknowledgments, explanations, \
+    or progress updates. Avoid routine filler before internal calls and repeating the status phrase.";
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
