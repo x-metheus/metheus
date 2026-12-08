@@ -207,7 +207,7 @@ async fn execute(
 }
 
 fn search_client() -> Result<Client> {
-    Client::builder()
+    crate::network::public_service_client_builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(15))

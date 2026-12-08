@@ -29,12 +29,11 @@ use tokio::time::timeout;
 use zeroize::Zeroizing;
 
 use super::{Error, LEGACY_VERSIONS};
-use crate::activity_problems;
+use crate::{activity_problems, network};
 
 pub(super) const SESSION_ID: &str = "mcp-session-id";
 pub(super) const PROTOCOL_VERSION: &str = "mcp-protocol-version";
 pub(super) const BODY_LIMIT: usize = 1024 * 1024;
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 type HttpError = StreamableHttpError<Error>;
@@ -88,14 +87,10 @@ impl Http {
             bearer.set_sensitive(true);
             headers.insert(AUTHORIZATION, bearer);
         }
-        let client = Client::builder()
+        let client = network::egress_client_builder()
             .default_headers(headers)
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
             // Hyper can retry unstarted requests on pooled connections independently of reqwest.
             .pool_max_idle_per_host(0)
-            .no_proxy()
-            .connect_timeout(CONNECT_TIMEOUT)
             .build()
             .map_err(|_| Error::Unavailable)?;
         Ok(Self {

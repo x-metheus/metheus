@@ -1,4 +1,8 @@
-//! SSRF-safe address classification and hardened outbound HTTP transport.
+//! Outbound HTTP client policies and SSRF-safe address classification.
+//!
+//! Model inference through `rig_reqwest::shared()` uses Rig's own client. It keeps system
+//! proxies and reqwest's default retries. Rig follows redirects itself and only forwards
+//! allowlisted headers across origins.
 
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
@@ -33,13 +37,21 @@ pub(crate) fn trusted_local_ip(ip: IpAddr) -> bool {
     }
 }
 
-/// Base hardened outbound HTTP client builder with proxies, redirects, and retries disabled.
+/// Builds clients for SSRF-guarded requests with proxies, redirects, and retries disabled.
 pub(crate) fn egress_client_builder() -> reqwest::ClientBuilder {
     Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .connect_timeout(CONNECT_TIMEOUT)
+}
+
+/// Builds clients for configured providers and fixed service endpoints.
+///
+/// Keeps reqwest's defaults for system proxies, redirects (up to 10), and retries
+/// (protocol failures known to be safe to retry). Callers can disable redirects.
+pub(crate) fn public_service_client_builder() -> reqwest::ClientBuilder {
+    Client::builder()
 }
 
 /// Hardened outbound HTTP client builder that also disables automatic decompression and referers.

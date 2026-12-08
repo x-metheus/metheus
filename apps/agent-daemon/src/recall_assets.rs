@@ -11,6 +11,7 @@ use ring::digest::{self, SHA256};
 use tokio::io::AsyncWriteExt;
 use url::Url;
 
+use crate::network;
 use crate::recall::Unavailable;
 
 const PINNED_SOURCE: &str = "https://huggingface.co/Xenova/multilingual-e5-small/resolve/761b726dd34fb83930e26aab4e9ac3899aa1fa78";
@@ -125,7 +126,7 @@ pub(crate) async fn download(destination: &Path) -> Result<tempfile::TempDir, Un
     if !https && !(url.scheme() == "http" && url.host_str() == Some("127.0.0.1")) {
         return Err(Unavailable::DownloadFailed);
     }
-    let client = reqwest::Client::builder()
+    let client = network::public_service_client_builder()
         .https_only(https)
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(300))
