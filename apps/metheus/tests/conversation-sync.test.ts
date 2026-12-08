@@ -65,6 +65,7 @@ const plain: AgentMessage = { id: 12, role: "user", text: "Actually, just check 
 function messageSnapshot(messages: AgentMessage[], cursor = "21"): ConversationSnapshot {
   return {
     bot, cursor, hasEarlier: false, unsettled: [], work: [], provisional: [],
+    activityStatus: null, nativeDesktopConsentPending: false,
     items: messages.map((message, index) => ({ kind: "message", message, position: String(index + 1), settled: true })),
   };
 }
@@ -82,11 +83,79 @@ function inEnglish(content: ReactNode) {
   return createElement(DisplayLanguageProvider, { preferredLanguages: ["en"], children: content });
 }
 
-function conversationMarkup(feed: ConversationFeed) {
-  return renderToStaticMarkup(inEnglish(createElement(AgentConversationView, { baseUrl: "https://daemon.example",
-    bot, feed, onMissing: () => {}, onScheduledTasksChanged: () => {}, target: undefined,
-  })));
+function conversationMarkup(feed: ConversationFeed, language = "en") {
+  return renderToStaticMarkup(createElement(DisplayLanguageProvider, {
+    preferredLanguages: [language], children: createElement(QueryClientProvider, {
+      client: new QueryClient(), children: createElement(AgentConversationView, { baseUrl: "https://daemon.example",
+        bot, feed, onMissing: () => {}, onScheduledTasksChanged: () => {}, target: undefined,
+      }),
+    }),
+  }));
 }
+
+test.each([
+  ["en", "Working…"], ["zh-Hans", "处理中…"], ["zh-Hant", "處理中…"], ["ja", "処理中…"],
+] as const)("eligible queued work shows the Activity Status fallback in %s", (locale, label) => {
+  const feed = createConversationFeed();
+  reconcileConversationSnapshot(feed, {
+    ...messageSnapshot([user]), work: [{ messageId: user.id, status: "queued" }],
+  });
+  const markup = conversationMarkup(feed, locale);
+  expect(markup).toContain(label);
+  expect(markup).toContain("shimmer motion-reduce:shimmer-none");
+  applyConversationFrame(feed, messageFrame("22", "1", user, {
+    messageId: user.id, status: "queued", reason: "provider_unconfigured",
+  }));
+  expect(conversationMarkup(feed, locale)).not.toContain(label);
+});
+
+test("Activity Status hides during each kind of user input and restores the waiting phrase", () => {
+  const feed = createConversationFeed();
+  const activityStatus = { turnId: "root-turn", text: "Checking the report totals" };
+  reconcileConversationSnapshot(feed, {
+    ...messageSnapshot([user]), activityStatus, nativeDesktopConsentPending: true,
+    provisional: [{ turnId: activityStatus.turnId, text: "A provisional reply" }],
+    work: [{ messageId: user.id, status: "waiting" }],
+  });
+  const phrase = activityStatus.text;
+  expect(conversationMarkup(feed)).not.toContain(phrase);
+  applyConversationFrame(feed, { event: "native_desktop_consent", data: false });
+  const visible = conversationMarkup(feed);
+  expect(visible.match(/Checking the report totals/g)).toHaveLength(1);
+  expect(visible.indexOf(phrase)).toBeGreaterThan(visible.indexOf("A provisional reply"));
+  expect(visible).toContain('data-slot="marker-icon"');
+
+  const approval = {
+    id: "approve-write", bot: bot.id, botName: bot.name, tool: "write", target: "Workspace",
+    operation: "Save report", status: "pending", reason: "Requires approval.",
+  } as const;
+  applyConversationFrame(feed, itemFrame("22", { kind: "approval", position: "2", settled: false, approval }));
+  expect(conversationMarkup(feed)).not.toContain(phrase);
+  applyConversationFrame(feed, itemFrame("23", {
+    kind: "approval", position: "2", settled: true, approval: { ...approval, status: "allowed" },
+  }));
+  expect(conversationMarkup(feed)).toContain(phrase);
+
+  const request: CredentialRequest = {
+    id: "capture", bot: bot.id, status: "pending", kind: "custom", persistence: "vault",
+    label: "Reports token", reason: "For reports", allowedHosts: [], fields: [],
+  };
+  applyConversationFrame(feed, itemFrame("24", {
+    kind: "credential_request", position: "3", settled: false, credentialRequest: request,
+  }));
+  expect(conversationMarkup(feed)).not.toContain(phrase);
+  applyConversationFrame(feed, itemFrame("25", {
+    kind: "credential_request", position: "3", settled: true, credentialRequest: { ...request, status: "declined" },
+  }));
+  expect(conversationMarkup(feed)).toContain(phrase);
+  expect(feed.activityStatus).toEqual(activityStatus);
+
+  applyConversationFrame(feed, messageFrame("26", "1", user, { messageId: user.id, status: "completed" }));
+  applyConversationFrame(feed, { event: "activity_status", data: { turnId: activityStatus.turnId, text: null } });
+  expect(conversationMarkup(feed)).not.toContain(phrase);
+  expect(conversationMarkup(feed)).not.toContain("Working…");
+  expect(feed.activityStatus).toBeNull();
+});
 
 test.each([
   ["interrupted", { code: "turn_context_retryable", message: "Operator diagnostic" }, enProblemControls.retry],
@@ -638,6 +707,35 @@ test("a fragment snapshot replaces stale provisional text before live fragments 
   try {
     await followConversation(bot.id, feed.cursor, AbortSignal.timeout(1000), () => {}, frame => applyConversationFrame(feed, frame));
     expect(feed.provisional.get(turnId)).toBe("The quick fox jumps");
+  } finally {
+    fetcher.mockRestore();
+    restoreNative();
+  }
+});
+
+test("the live stream refreshes Activity Status and ignores an earlier turn's clear", async () => {
+  const feed = createConversationFeed();
+  reconcileConversationSnapshot(feed, {
+    ...messageSnapshot([user]), activityStatus: { turnId: "previous", text: "Reading the draft" },
+  });
+  expect(feed.activityStatus?.text).toBe("Reading the draft");
+  const restoreNative = installNativeFixture({ protocol, baseUrl: "https://daemon.example" });
+  const frame = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  const next = { turnId: "current", text: "Checking references" };
+  const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(
+    frame("activity_status", null) + frame("activity_status", next) +
+    frame("native_desktop_consent", true) + frame("activity_status", { turnId: "previous", text: null }),
+    { headers: { "content-type": "text/event-stream" } },
+  ));
+  try {
+    const status: (ConversationFeed["activityStatus"])[] = [];
+    await followConversation(bot.id, feed.cursor, AbortSignal.timeout(1000), () => {}, received => {
+      if (applyConversationFrame(feed, received) && received.event === "activity_status") status.push(feed.activityStatus);
+    });
+    expect(status).toEqual([null, next]);
+    expect(feed.activityStatus).toEqual(next);
+    expect(feed.nativeDesktopConsentPending).toBe(true);
+    expect(feed.cursor).toBe("21");
   } finally {
     fetcher.mockRestore();
     restoreNative();

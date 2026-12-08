@@ -177,6 +177,7 @@ export const ja = {
   "conversation.activity.tools": "ツールのアクティビティ",
   "conversation.activity.queued": "待機中",
   "conversation.activity.working": "処理中",
+  "conversation.activityStatus.working": "処理中…",
   "conversation.activity.waiting": "委任した作業の完了を待機中",
   "conversation.activity.completed": "完了",
   "conversation.activity.failed": "失敗",

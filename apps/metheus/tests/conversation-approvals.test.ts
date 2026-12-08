@@ -27,6 +27,7 @@ test("an older pending approval stays visible without being cached and reflects 
   const cachedItems = async () => (await cache.readBefore("42", 30))?.items;
   reconcileConversationSnapshot(feed, {
     bot, cursor: "10", items: [latest], unsettled: [item], hasEarlier: true, work: [], provisional: [],
+    activityStatus: null, nativeDesktopConsentPending: false,
   }, cache);
   const message = { kind: "message", message: latest.message } as const;
   expect(selectConversationTimeline(feed)).toEqual([message]);

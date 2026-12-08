@@ -21,7 +21,9 @@ mod startup_tests;
 
 pub(crate) use card_responses::{Rejection as CardRejection, Submission as CardSubmission};
 pub(crate) use devices::Device;
-pub(crate) use events::{ConversationEvent, LiveReply, ReplyFragment, TurnEvent};
+pub(crate) use events::{
+    ActivityStart, ConversationEvent, LiveReply, PendingDesktopConsent, ReplyFragment, TurnEvent,
+};
 pub(crate) use notifications::LiveEvent;
 pub(crate) use timeline::{ConversationSnapshot, ConversationTimelinePage, InvalidTimelineItem};
 pub(crate) use tools::{
@@ -697,9 +699,12 @@ impl Store {
                         serde_json::to_string(&profile.bot)?,
                     )?;
                 }
-                work::settle(&transaction, bot, work, Ok(()))?;
+                let finished = work::settle(&transaction, bot, work, Ok(()))?;
                 transaction.commit()?;
-                Ok((event, id))
+                Ok((
+                    (event, id),
+                    events::ActivitySettlement::WorkFinished(finished),
+                ))
             })
             .await?;
         self.events_changed();
@@ -749,14 +754,14 @@ impl Store {
         &self,
         bot: Uuid,
         turn_id: Uuid,
-        operation: impl FnOnce(&mut Database) -> Result<T> + Send + 'static,
+        operation: impl FnOnce(&mut Database) -> Result<(T, events::ActivitySettlement)> + Send + 'static,
     ) -> Result<T> {
         let live = self.live.clone();
         self.run(move |db| {
             let result = operation(db);
             // Snapshot reads use the same database-first lock order.
             live.settle(bot, turn_id, &result);
-            result
+            result.map(|(value, _)| value)
         })
         .await
     }

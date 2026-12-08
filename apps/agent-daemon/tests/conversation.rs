@@ -23,6 +23,8 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_stream::wrappers::ReceiverStream;
 
+#[path = "conversation/activity_status.rs"]
+mod activity_status;
 #[path = "conversation/bot_cards.rs"]
 mod bot_cards;
 #[path = "conversation/bot_questions.rs"]
@@ -553,6 +555,15 @@ impl ReplyStream {
 
     async fn next(&mut self) -> Option<(String, Value)> {
         loop {
+            let (event, data) = self.next_frame().await?;
+            if !matches!(event.as_str(), "activity_status" | "native_desktop_consent") {
+                return Some((event, data));
+            }
+        }
+    }
+
+    async fn next_frame(&mut self) -> Option<(String, Value)> {
+        loop {
             if let Some(end) = self.buffer.windows(2).position(|bytes| bytes == b"\n\n") {
                 let frame: Vec<u8> = self.buffer.drain(..end + 2).collect();
                 let frame = std::str::from_utf8(&frame).expect("SSE frame is UTF-8");
@@ -575,6 +586,9 @@ impl ReplyStream {
                 if matches!(event, "fragment" | "fragment_snapshot") {
                     assert_eq!(self.cursor, None, "live fragments do not have an SSE ID");
                     turn_id(&data);
+                }
+                if matches!(event, "activity_status" | "native_desktop_consent") {
+                    assert_eq!(self.cursor, None, "live status has no SSE ID");
                 }
                 return Some((event.to_owned(), data));
             }
@@ -1012,7 +1026,11 @@ async fn a_bot_streams_replies_and_keeps_one_conversation_across_restart() {
     assert_eq!(bot["name"], "Lumen");
     assert_eq!(
         daemon.snapshot(&client, id).await,
-        json!({ "bot": bot, "items": [], "hasEarlier": false, "unsettled": [], "work": [], "provisional": [], "cursor": "0" })
+        json!({
+            "bot": bot, "items": [], "hasEarlier": false, "unsettled": [], "work": [],
+            "provisional": [], "activityStatus": null, "nativeDesktopConsentPending": false,
+            "cursor": "0",
+        })
     );
 
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Remember amber.").await);

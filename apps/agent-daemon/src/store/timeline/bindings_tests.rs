@@ -7,7 +7,7 @@ use specta_util::Remapper;
 use uuid::Uuid;
 
 use super::{
-    Bot, CardOutcome, CardState, CardStatus, Content, ConversationSnapshot,
+    ActivityStatus, Bot, CardOutcome, CardState, CardStatus, Content, ConversationSnapshot,
     ConversationTimelinePage, Item, Message, ReplyFragment, Work,
 };
 use crate::attachments::Metadata;
@@ -136,6 +136,11 @@ fn daemon_api_snapshot_json_matches_the_generated_shape() -> anyhow::Result<()> 
             turn_id: Uuid::from_u128(6),
             text: "Draft reply".into(),
         }],
+        activity_status: Some(ActivityStatus {
+            turn_id: Uuid::from_u128(6),
+            text: "Reviewing the draft".into(),
+        }),
+        native_desktop_consent_pending: false,
         cursor: i64::MAX.to_string(),
     };
     // `bun run typecheck` checks the JSON literal against the generated response type.

@@ -158,9 +158,10 @@ impl Store {
     }
 
     pub(crate) async fn consume_report(&self, bot: Uuid, report: Report) -> Result<()> {
+        let live = self.live.clone();
         self.run(move |db| {
             let tx = db.connection.transaction()?;
-            settle(
+            let finished = settle(
                 &tx,
                 bot,
                 Settlement {
@@ -170,6 +171,7 @@ impl Store {
                 Err(TurnFailure::IncompleteReply),
             )?;
             tx.commit()?;
+            live.report_consumed(bot, &finished);
             Ok(())
         })
         .await?;
@@ -328,10 +330,10 @@ impl Store {
                     data: failure.problem(),
                 })?;
                 let event = events::append(&tx, bot, "error", data)?;
-                settle(&tx, bot, work, Err(failure))?;
+                let finished = settle(&tx, bot, work, Err(failure))?;
                 notifications::append(&tx, bot, notifications::Kind::ActionableFailure)?;
                 tx.commit()?;
-                Ok(event)
+                Ok((event, events::ActivitySettlement::WorkFinished(finished)))
             })
             .await?;
         self.events_changed();
@@ -344,7 +346,7 @@ pub(super) fn settle(
     bot: Uuid,
     mut work: Settlement,
     outcome: Result<(), TurnFailure>,
-) -> Result<()> {
+) -> Result<Vec<i64>> {
     let (terminal, problem) = match outcome {
         Ok(()) => ("completed", None),
         Err(failure) => (
@@ -370,6 +372,7 @@ pub(super) fn settle(
     work.started.append(&mut affected_reports);
     work.started.sort_unstable();
     work.started.dedup();
+    let mut finished = Vec::new();
     for id in work.started {
         let state: Option<String> = db
             .query_row(
@@ -382,6 +385,9 @@ pub(super) fn settle(
                 |row| row.get(0),
             )
             .optional()?;
+        if state.as_deref() != Some("waiting") {
+            finished.push(id);
+        }
         if let Some(state) = state {
             status_event(
                 db,
@@ -416,5 +422,5 @@ pub(super) fn settle(
             )?;
         }
     }
-    Ok(())
+    Ok(finished)
 }

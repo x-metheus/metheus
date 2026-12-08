@@ -9,7 +9,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, Serializer};
 use uuid::Uuid;
 
-use super::{Bot, Message, ReplyFragment, Store, events::LiveReplies, restore_conversation};
+use super::{
+    Bot, Message, ReplyFragment, Store,
+    events::{ActivityStatus, LiveReplies},
+    restore_conversation,
+};
 use crate::cards::{CardPart, CardResponse};
 
 // The initial snapshot size is also the maximum number of items per page.
@@ -33,6 +37,8 @@ pub(crate) struct ConversationSnapshot {
     unsettled: Vec<Item>,
     work: Vec<Work>,
     provisional: Vec<ReplyFragment>,
+    activity_status: Option<ActivityStatus>,
+    native_desktop_consent_pending: bool,
     cursor: String,
 }
 
@@ -399,12 +405,15 @@ fn load(
     let cursor: i64 = db
         .prepare_cached("SELECT coalesce(max(id), 0) FROM conversation_events WHERE bot_id = ?1")?
         .query_row([id.as_bytes()], |row| row.get(0))?;
+    let snapshot = live.snapshot(id);
     Ok(Some(ConversationSnapshot {
         bot: restored.bot,
         page,
         unsettled,
         work,
-        provisional: live.provisional(id),
+        provisional: snapshot.provisional,
+        activity_status: snapshot.activity_status,
+        native_desktop_consent_pending: snapshot.native_desktop_consent_pending,
         cursor: cursor.to_string(),
     }))
 }

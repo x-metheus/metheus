@@ -175,6 +175,7 @@ export const en = {
   "conversation.activity.tools": "Tool activity",
   "conversation.activity.queued": "Queued",
   "conversation.activity.working": "Working",
+  "conversation.activityStatus.working": "Working…",
   "conversation.activity.waiting": "Waiting for delegated work",
   "conversation.activity.completed": "Completed",
   "conversation.activity.failed": "Failed",
