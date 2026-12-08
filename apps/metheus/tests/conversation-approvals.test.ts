@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ApprovalPrompt, ToolActivity } from "../src/components/AgentConversation.tsx";
+import { ApprovalPrompt, ConversationApproval, ToolActivity } from "../src/components/AgentConversation.tsx";
 import type { BotApproval, ConversationItem } from "../src/lib/agentDaemon.ts";
 import { applyConversationFrame, createConversationFeed, loadEarlierTimelinePage, reconcileConversationSnapshot, selectConversationTimeline } from "../src/lib/conversationSession.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
@@ -63,7 +63,7 @@ test("credential approval renders metadata as text and retains it when the decis
   const item = { kind: "approval", position: "8", settled: false, approval: pending } as const;
   applyConversationFrame(feed, { id: "10", event: "item", data: item });
   const markup = renderToStaticMarkup(createElement(DisplayLanguageProvider, {
-    preferredLanguages: ["en"], children: createElement(ApprovalPrompt, {
+    preferredLanguages: ["en"], children: createElement(ConversationApproval, {
       approval: feed.approvals.get(pending.id)!, disabled: false, respond: async () => true,
     }),
   }));
@@ -88,6 +88,102 @@ test("credential approval renders metadata as text and retains it when the decis
   const stale = { ...pending, status: "stale" as const };
   applyConversationFrame(feed, { id: "15", event: "item", data: { ...item, settled: true, approval: stale } });
   expect([...feed.approvals.values()]).toEqual([stale]);
+});
+
+test.each([
+  { status: "allowed", label: "Allowed", code: "approval_approved_in_chat", resolutionText: "Approved in Conversation." },
+  { status: "denied", label: "Denied", code: "approval_denied_in_chat", resolutionText: "Denied in Conversation." },
+  { status: "stale", label: "Approval expired", code: "approval_stale", resolutionText: "This approval is no longer pending." },
+] as const)("$status approvals collapse and disclose audit details with and without credential metadata", async ({ status, label, code, resolutionText }) => {
+  const legacyReason = "Archived approval reason <legacy>.";
+  const legacy: BotApproval = {
+    id: "legacy", bot: "bot-fixture", botName: "Proofreader", status,
+    tool: "edit", operation: "/workspace/draft.txt", target: "Agent Daemon host", reason: legacyReason,
+  };
+  const plaintext = status === "denied";
+  const current: BotApproval = {
+    ...legacy, id: "current",
+    tool: plaintext ? "shell" : "http_request",
+    operation: plaintext ? "/workspace/publish.sh" : "POST",
+    target: plaintext ? "Agent Daemon host (buildbox)" : "https://api.example.com:8443",
+    reason: { code: plaintext ? "approval_plaintext_credential_access" : "approval_credential_required", message: "Operator reason diagnostic" },
+    resolution: { code, message: "Operator resolution diagnostic" },
+    credentialDetail: {
+      credentialLabels: ["<Demo token>", "Demo login"], fieldNames: ["token", "password"],
+      plaintextCommandAccess: plaintext,
+      ...(plaintext ? {} : { method: "POST", targetHost: "api.example.com:8443" }),
+    },
+  };
+  const decisions: string[] = [];
+  const view = createElement(DisplayLanguageProvider, {
+    preferredLanguages: ["en"], children: [legacy, current].map(approval => createElement(ConversationApproval, {
+      key: approval.id, approval, disabled: true, respond: async id => { decisions.push(id); return true; },
+    })),
+  });
+  const rendered = document.createElement("div");
+  const globals = { window: document.defaultView, IS_REACT_ACT_ENVIRONMENT: true };
+  const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)]));
+  Object.assign(globalThis, globals);
+  document.body.append(rendered);
+  const root = createRoot(rendered);
+  try {
+    await act(async () => root.render(view));
+    const triggers = rendered.querySelectorAll<HTMLButtonElement>("button[aria-expanded]");
+    expect(triggers).toHaveLength(2);
+    const legacyTrigger = triggers[0]!;
+    const currentTrigger = triggers[1]!;
+    for (const trigger of triggers) {
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+      expect(trigger.textContent).toContain(label);
+      expect(trigger.textContent).toContain("Approval details");
+      expect(trigger.disabled).toBe(false);
+    }
+    expect(legacyTrigger.textContent).toContain("edit · Agent Daemon host · /workspace/draft.txt");
+    expect(currentTrigger.textContent).toContain(`${current.tool} · ${current.target} · ${current.operation}`);
+    expect(legacyTrigger.textContent).not.toContain("Plaintext credential access");
+    expect(currentTrigger.textContent?.includes("Plaintext credential access")).toBe(plaintext);
+    expect(rendered.textContent).not.toContain("<Demo token>");
+    expect(rendered.textContent).not.toContain(legacyReason);
+    expect(rendered.textContent).not.toContain(resolutionText);
+    expect(rendered.textContent).not.toContain("will read plaintext credentials");
+    expect(rendered.textContent).not.toContain("Approve once");
+    expect(rendered.querySelector("[data-slot='trace']")).toBeNull();
+
+    await act(async () => currentTrigger.click());
+    const currentPanel = document.getElementById(currentTrigger.getAttribute("aria-controls")!);
+    expect(currentTrigger.getAttribute("aria-expanded")).toBe("true");
+    expect(currentPanel?.textContent).toContain(`Target: ${current.target}`);
+    expect(currentPanel?.textContent).toContain(resolutionText);
+    expect(currentPanel?.innerHTML).toContain("&lt;Demo token&gt;");
+    expect(currentPanel?.textContent).not.toContain("Operator");
+    if (plaintext) {
+      expect(currentPanel?.textContent).toContain(current.operation);
+      expect(currentPanel?.textContent).toContain('METHEUS_CREDENTIAL_FILE_1: "<Demo token>" / "token"');
+      expect(currentPanel?.textContent).toContain('METHEUS_CREDENTIAL_FILE_2: "Demo login" / "password"');
+      expect(currentPanel?.textContent).toContain("The command process will read plaintext credentials and may copy or return them to the Bot.");
+    } else {
+      expect(currentPanel?.textContent).toContain("POST api.example.com:8443");
+      expect(currentPanel?.textContent).toContain("Credentials: <Demo token>, Demo login");
+      expect(currentPanel?.textContent).toContain("Fields: token, password");
+      expect(currentPanel?.textContent).toContain("A Vault Credential requires approval for this request.");
+      expect(currentPanel?.textContent).not.toContain("METHEUS_CREDENTIAL_FILE_");
+    }
+
+    await act(async () => legacyTrigger.click());
+    const legacyPanel = document.getElementById(legacyTrigger.getAttribute("aria-controls")!);
+    expect(legacyPanel?.textContent).toContain(legacy.operation);
+    expect(legacyPanel?.textContent).toContain(legacyReason);
+    expect(legacyPanel?.innerHTML).toContain("&lt;legacy&gt;");
+    expect(legacyPanel?.textContent).not.toContain("Credentials:");
+    await act(async () => currentTrigger.click());
+    expect(currentTrigger.getAttribute("aria-expanded")).toBe("false");
+    expect(legacyTrigger.getAttribute("aria-expanded")).toBe("true");
+    expect(decisions).toEqual([]);
+  } finally {
+    await act(async () => root.unmount());
+    rendered.remove();
+    Object.assign(globalThis, previous);
+  }
 });
 
 test("Precheck activity uses the Display Language and quotes external tool detail", async () => {
