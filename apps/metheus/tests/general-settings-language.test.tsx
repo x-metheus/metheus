@@ -295,7 +295,7 @@ test("a stored Turn failure follows the Display Language of the open Conversatio
     const feed = createConversationFeed();
     const message = { id: 1, role: "user", text: "Check this draft." } as const;
     const problem = { code: "turn_provider_rate_limited", message: "Operator diagnostic from the stored Turn" } as const;
-    reconcileConversationSnapshot(feed, { bot, cursor: "1", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [
+    reconcileConversationSnapshot(feed, { bot, cursor: "1", hasEarlier: false, unsettled: [], work: [], provisional: [], activityStatus: null, nativeDesktopConsentPending: false, items: [
       { kind: "message", position: "1", settled: true, message, work: { messageId: message.id, status: "failed", problem } },
     ] });
     await start(["en"], <AgentConversationView bot={bot} baseUrl="https://daemon.example" feed={feed} target={undefined}
@@ -325,7 +325,7 @@ test("Conversation translates attachment, activity, and card controls while pres
       { version: "1.0", updateDataModel: { surfaceId: "date_card", path: "/", value: {} } },
     ] };
     const feed = createConversationFeed();
-    reconcileConversationSnapshot(feed, { bot, cursor: "4", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [
+    reconcileConversationSnapshot(feed, { bot, cursor: "4", hasEarlier: false, unsettled: [], work: [], provisional: [], activityStatus: null, nativeDesktopConsentPending: false, items: [
       { kind: "message", position: "1", settled: true, message: { id: 1, role: "user", text: "Check this file.", attachments: [
         { id: "draft", name: "draft.txt", mediaType: "text/plain", available: true },
       ] } },
@@ -590,6 +590,7 @@ test.each(providerSettingsAccess)("an open New Bot dialog blocks creation after 
 const planner = { id: "planner", name: "Planner", duties: null, allowAutonomousTaskCreation: true };
 const plannerConversation = {
   bot: planner, cursor: "1", hasEarlier: false, unsettled: [], provisional: [],
+  activityStatus: null, nativeDesktopConsentPending: false,
   work: [{ messageId: 1, status: "queued", reason: "provider_unconfigured" }],
   items: [{ kind: "message", position: "1", settled: false, message: { id: 1, role: "user", text: "Earlier message" } }],
 } satisfies ConversationSnapshot;

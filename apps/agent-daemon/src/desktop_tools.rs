@@ -168,6 +168,7 @@ struct Pending {
     result: oneshot::Sender<Result<Execution, DispatchFailure>>,
     approval: DesktopApproval,
     consent: Consent,
+    pending_consent: Option<crate::store::PendingDesktopConsent>,
 }
 
 enum Consent {
@@ -301,7 +302,10 @@ impl Desktops {
                 .filter(|pending| !pending.result.is_closed() && pending.approval.is_pending())
                 .ok_or(AuthorizeError::Unavailable)?;
             match &mut pending.consent {
-                Consent::Ordinary if pending.approval.authorize() => return Ok(None),
+                Consent::Ordinary if pending.approval.authorize() => {
+                    drop(pending.pending_consent.take());
+                    return Ok(None);
+                }
                 Consent::Credentials(proposal) if peer.credential_delivery && native_approved => {
                     proposal.take().ok_or(AuthorizeError::Unavailable)?
                 }
@@ -327,11 +331,11 @@ impl Desktops {
         let release = self
             .store
             .with_connection(move |db| {
-                let sessions = desktops.sessions.lock().expect("desktop registry poisoned");
+                let mut sessions = desktops.sessions.lock().expect("desktop registry poisoned");
                 let Some(pending) = sessions
-                    .get(&device)
+                    .get_mut(&device)
                     .filter(|peer| peer.id == session && !peer.events.is_closed())
-                    .and_then(|peer| peer.pending.get(&id))
+                    .and_then(|peer| peer.pending.get_mut(&id))
                 else {
                     return Ok(Err(AuthorizeError::Unavailable));
                 };
@@ -347,6 +351,8 @@ impl Desktops {
                     return Ok(Err(AuthorizeError::CredentialsChanged));
                 }
                 *approval = ApprovalState::Approved;
+                drop(approval);
+                drop(pending.pending_consent.take());
                 Ok(Ok(Some(payload)))
             })
             .await
@@ -422,6 +428,7 @@ impl Desktops {
                     result,
                     approval: target.approval.clone(),
                     consent,
+                    pending_consent: self.store.begin_desktop_consent(target.bot),
                 },
             );
         }

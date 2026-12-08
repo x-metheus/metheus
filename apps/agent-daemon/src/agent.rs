@@ -1,3 +1,4 @@
+mod activity_status;
 pub(crate) mod autonomous_tasks;
 mod bot_cards;
 mod bot_questions;
@@ -83,6 +84,7 @@ pub(crate) fn headless_app(
     recovery::register(&mut app, store);
     tool_progress::add(&mut app);
     conversation::add(&mut app, pending);
+    activity_status::register(&mut app);
     credential_scopes::install(&mut app);
     execution_permissions::install(&mut app);
     execution_permissions::install_budget(&mut app);

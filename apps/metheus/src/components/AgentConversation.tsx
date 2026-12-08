@@ -14,7 +14,7 @@ import { MessageScroller, MessageScrollerButton, MessageScrollerContent, Message
 import { Spinner } from "@/components/ui/spinner";
 import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { attachmentAccept } from "../lib/agentAttachments.ts";
-import type { AgentBot, AgentMessage, AgentSettings, AgentWork, ApprovalDecision, BotApproval, ToolProgress } from "../lib/agentDaemon.ts";
+import { workNeedsProvider, type AgentBot, type AgentMessage, type AgentSettings, type AgentWork, type ApprovalDecision, type BotApproval, type ToolProgress } from "../lib/agentDaemon.ts";
 import { mapToolStatusToTrace, useConversationSession, type ConversationFeed } from "../lib/conversationSession.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
@@ -80,10 +80,12 @@ export function AgentConversationView({ bot, baseUrl, scope, feed, cache, unconf
   const lastScrollTop = useRef(0);
   const { timeline, provisional, connection, attachments, loadingEarlier, loadEarlier } = session;
   const composerDisabled = session.composerDisabled || unconfiguredSettings !== undefined;
-  const working = [...session.work.values()].some(work => work.status === "running");
+  const working = [...session.work.values()].some(work => work.status === "running" || work.status === "waiting" ||
+    (work.status === "queued" && unconfiguredSettings === undefined && !workNeedsProvider(work)));
   const readyForMessage = !composerDisabled && session.draft.trim().length > 0;
   const { name, duties } = session.bot ?? bot;
   const { pending, waitingForUser, targetAnchor } = session;
+  const showActivity = working && !waitingForUser;
 
   function renderPart(part: (typeof timeline)[number]) {
     switch (part.kind) {
@@ -193,12 +195,14 @@ export function AgentConversationView({ bot, baseUrl, scope, feed, cache, unconf
               </p>}
             </MessageScrollerItem>}
             {timeline.map(renderPart)}
-            {(provisional.size > 0 || (working && !waitingForUser)) && <MessageScrollerItem messageId="streaming-reply" className="flex flex-col gap-2">
+            {(provisional.size > 0 || showActivity) && <MessageScrollerItem messageId="streaming-reply" className="flex flex-col gap-2">
               {[...provisional].map(([turnId, text]) => text &&
                 <ConversationMessage key={turnId} message={{ role: "assistant", text }} />)}
-              {working && !waitingForUser && <Marker role="status">
-                <MarkerIcon><Spinner /></MarkerIcon>
-                <MarkerContent>{translate(locale, workLabel.running)}</MarkerContent>
+              {showActivity && <Marker role="status">
+                <MarkerIcon><BotIcon /></MarkerIcon>
+                <MarkerContent className="shimmer motion-reduce:shimmer-none">
+                  {session.activityStatus?.text ?? translate(locale, "conversation.activityStatus.working")}
+                </MarkerContent>
               </Marker>}
             </MessageScrollerItem>}
             {pending.map(renderPart)}

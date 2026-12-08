@@ -10,6 +10,7 @@ use rusqlite::Connection;
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use std::sync::Arc;
+use zeroize::Zeroizing;
 
 use super::{Credential, CredentialKind, Metadata, VaultStore, WriteError, credential};
 
@@ -142,6 +143,20 @@ impl Credential {
 }
 
 impl VaultStore {
+    /// Read current secret patterns for in-process redaction of user-visible status text.
+    pub(crate) async fn redaction_values(&self) -> Result<Vec<Zeroizing<String>>> {
+        self.0
+            .run(|db| {
+                let mut fields = db.connection.prepare_cached(
+                    "SELECT secret_value FROM vault_fields WHERE secret_value IS NOT NULL",
+                )?;
+                Ok(fields
+                    .query_map([], |row| row.get::<_, String>(0).map(Zeroizing::new))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .await
+    }
+
     /// Lists only model-visible metadata, bounded by entry count and encoded size.
     pub(crate) async fn list_for_bot(&self, filter: Option<String>) -> Result<String> {
         self.0

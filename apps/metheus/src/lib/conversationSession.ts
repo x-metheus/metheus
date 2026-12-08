@@ -6,6 +6,7 @@ import {
   followConversation,
   MessageSendUnconfirmed,
   probePairedDaemonProtocol,
+  type ActivityStatus,
   type AgentBot,
   type AgentMessage,
   type AgentWork,
@@ -84,6 +85,8 @@ export interface ConversationFeed {
   approvals: Map<string, BotApproval>;
   credentialRequests: Map<string, CredentialRequest>;
   provisional: Map<string, string>;
+  activityStatus: ActivityStatus | null;
+  nativeDesktopConsentPending: boolean;
   settledTurns: Set<string>;
   error: string | ProblemBody;
   draft: string;
@@ -129,6 +132,8 @@ export function createConversationFeed(): ConversationFeed {
     approvals: new Map(),
     credentialRequests: new Map(),
     provisional: new Map(),
+    activityStatus: null,
+    nativeDesktopConsentPending: false,
     settledTurns: new Set(),
     error: "",
     draft: "",
@@ -182,6 +187,16 @@ export function applyConversationFrame(
       if (problem?.code !== "turn_result_unsaved") return false;
       settleProvisionalReply(feed, frame.data);
       feed.error = problem;
+      return true;
+    }
+    if (frame.event === "activity_status") {
+      const status = frame.data;
+      if (status !== null && status.text === null && feed.activityStatus?.turnId !== status.turnId) return false;
+      feed.activityStatus = status !== null && status.text !== null ? { turnId: status.turnId, text: status.text } : null;
+      return true;
+    }
+    if (frame.event === "native_desktop_consent") {
+      feed.nativeDesktopConsentPending = frame.data;
       return true;
     }
     const { turnId, text } = frame.data;
@@ -297,6 +312,8 @@ export function reconcileConversationSnapshot(
   feed.tools.clear();
   feed.approvals.clear();
   feed.provisional = new Map(snapshot.provisional.map(({ turnId, text }) => [turnId, text]));
+  feed.activityStatus = snapshot.activityStatus;
+  feed.nativeDesktopConsentPending = snapshot.nativeDesktopConsentPending;
   feed.settledTurns.clear();
   // A result that could not be saved has no timeline item to restore on reconnect.
   if (typeof feed.error === "string" || feed.error.code !== "turn_result_unsaved") feed.error = "";
@@ -713,8 +730,10 @@ export function useConversationSession(
     loadEarlier,
     work: feed.work,
     provisional: feed.provisional,
+    activityStatus: feed.activityStatus,
     pending,
-    waitingForUser: [...feed.approvals.values()].some(approval => approval.status === "pending") ||
+    waitingForUser: feed.nativeDesktopConsentPending ||
+      [...feed.approvals.values()].some(approval => approval.status === "pending") ||
       [...feed.credentialRequests.values()].some(request => request.status === "pending" && feed.placements.has(request.id)),
     connection,
     connectionProblem,

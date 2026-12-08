@@ -171,6 +171,7 @@ export const zhHans = {
   "conversation.activity.approvalDecision": "审批结果",
   "conversation.activity.queued": "已排队",
   "conversation.activity.working": "处理中",
+  "conversation.activityStatus.working": "处理中…",
   "conversation.activity.waiting": "正在等待委派的工作",
   "conversation.activity.completed": "已完成",
   "conversation.activity.failed": "失败",

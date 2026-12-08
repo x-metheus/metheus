@@ -23,7 +23,8 @@ use crate::host_tools::WorkspaceRoot;
 use crate::logging::agent_wait;
 use crate::shutdown::Shutdown;
 use crate::store::{
-    Admission, History, Reply, ReplyFragment, RestoredConversation, SubagentRetry, ToolRetry,
+    ActivityStart, Admission, History, Reply, ReplyFragment, RestoredConversation, SubagentRetry,
+    ToolRetry,
     scheduled_tasks::{Plan, Run, Stage, events::Event as TriggerEvent},
     work::{Settlement, TurnFailure},
 };
@@ -199,9 +200,10 @@ impl TurnDelivery {
 }
 
 #[derive(Component, Clone, Copy)]
-struct ReplyTurn {
-    id: Uuid,
+pub(super) struct ReplyTurn {
+    pub(super) id: Uuid,
     streamed: bool,
+    checked_report_activity: bool,
 }
 
 #[derive(Component)]
@@ -806,21 +808,29 @@ fn on_turn(
         commands.entity(added.entity).insert(ReplyTurn {
             id: Uuid::new_v4(),
             streamed: false,
+            checked_report_activity: false,
         });
     }
 }
 
 fn on_model_request(
     built: On<Add<ModelRequest>>,
-    calls: Query<(&CallOf, &Effect, &ModelRequest), With<TurnCall>>,
-    mut turns: Query<&mut TurnDelivery>,
+    calls: Query<(&CallOf, &ForAgent, &Effect, &ModelRequest), With<TurnCall>>,
+    mut deliveries: Query<&mut TurnDelivery>,
+    mut turns: Query<(&mut ReplyTurn, Option<&DeliveredReports>)>,
+    roots: Query<&BotAgent>,
     writer: Res<ConversationWriter>,
+    journal: Res<Journal>,
     mut commands: Commands,
 ) {
-    let Ok((&CallOf(turn), effect, request)) = calls.get(built.entity) else {
+    let Ok((&CallOf(turn), &ForAgent(agent), effect, request)) = calls.get(built.entity) else {
         return;
     };
-    let Ok(mut delivery) = turns.get_mut(turn) else {
+    let activity = roots.get(agent).ok().zip(turns.get_mut(turn).ok());
+    let Ok(mut delivery) = deliveries.get_mut(turn) else {
+        if let Some((bot, (reply, Some(reports)))) = activity {
+            begin_report_activity(bot.0, reply, reports, &journal);
+        }
         return;
     };
     let source = request.history.as_ref().and_then(|history| {
@@ -839,13 +849,19 @@ fn on_model_request(
     });
     let mut call = commands.entity(built.entity);
     if delivery.started < delivery.messages.len() {
-        let sources = delivery.messages[delivery.started..]
+        let sources: Vec<_> = delivery.messages[delivery.started..]
             .iter()
             .map(|user| user.source)
             .collect();
+        let message_ids = sources.iter().map(|source| source.message_id).collect();
         if !writer.started(sources) {
             call.try_insert_if_new(Outcome::refused("work could not be stored"));
             return;
+        }
+        if let Some((bot, (reply, _))) = &activity {
+            journal
+                .store
+                .begin_activity(bot.0, reply.id, message_ids, ActivityStart::Message);
         }
         delivery.started = delivery.messages.len();
     }
@@ -859,6 +875,31 @@ fn on_model_request(
             call.insert(desktop);
         }
     }
+}
+
+fn begin_report_activity(
+    bot: Uuid,
+    mut reply: Mut<ReplyTurn>,
+    reports: &DeliveredReports,
+    journal: &Journal,
+) {
+    if reply.checked_report_activity {
+        return;
+    }
+    reply.checked_report_activity = true;
+    let sources = reports
+        .0
+        .iter()
+        .filter_map(|report| {
+            agent_wait("activity_report_source", || journal.store.report_source(bot, report))
+                .ok()
+                .flatten()
+                .map(|source| source.message_id)
+        })
+        .collect();
+    journal
+        .store
+        .begin_activity(bot, reply.id, sources, ActivityStart::DelegatedReport);
 }
 
 fn on_tool_request(

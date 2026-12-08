@@ -96,6 +96,19 @@ impl CredentialScope {
         Ok(())
     }
 
+    pub(crate) fn redaction_values(&self) -> Vec<Zeroizing<String>> {
+        let scope = self.0.lock().expect("credential scope lock poisoned");
+        let now = Instant::now();
+        scope
+            .iter()
+            .flat_map(HashMap::values)
+            .filter(|entry| now < entry.deadline)
+            .flat_map(|entry| entry.credential.fields.values())
+            .filter_map(ResolvedField::secret)
+            .map(|secret| Zeroizing::new(secret.to_owned()))
+            .collect()
+    }
+
     fn resolve(&self, references: References) -> Option<BTreeMap<String, ResolvedCredential>> {
         let mut scope = self.0.lock().expect("credential scope lock poisoned");
         let entries = scope.as_mut()?;

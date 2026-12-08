@@ -129,7 +129,10 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         if (path === "/bots") return reply(bots);
         if (path === "/credential-recoveries" || path === "/credential-requests" || path.endsWith("/credential-requests")) return reply([]);
         const bot = bots.find(({ id }) => path === `/bots/${id}`);
-        if (bot) return reply({ bot, cursor: "0", hasEarlier: false, items: [], unsettled: [], work: [], provisional: [] } satisfies ConversationSnapshot);
+        if (bot) return reply({
+          bot, cursor: "0", hasEarlier: false, items: [], unsettled: [], work: [], provisional: [],
+          activityStatus: null, nativeDesktopConsentPending: false,
+        } satisfies ConversationSnapshot);
         throw new Error(`Unexpected daemon request ${method} ${path}`);
       }
       case "stream_daemon_events": {

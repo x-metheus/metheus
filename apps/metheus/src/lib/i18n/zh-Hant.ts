@@ -171,6 +171,7 @@ export const zhHant = {
   "conversation.activity.approvalDecision": "核准結果",
   "conversation.activity.queued": "已排入佇列",
   "conversation.activity.working": "處理中",
+  "conversation.activityStatus.working": "處理中…",
   "conversation.activity.waiting": "正在等待委派的工作",
   "conversation.activity.completed": "已完成",
   "conversation.activity.failed": "失敗",

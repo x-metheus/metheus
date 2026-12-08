@@ -163,6 +163,7 @@ fn journal(
                     | super::redirect::REDIRECT_WORK
                     | crate::duties::SET_DUTIES
                     | super::bot_questions::ASK_QUESTION
+                    | super::activity_status::SET_STATUS
                     | super::scheduled_tasks::DISCOVER_TOOL
                     | "stop_work"
                     | "work_status"
