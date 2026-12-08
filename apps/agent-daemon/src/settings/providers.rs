@@ -108,8 +108,12 @@ impl HttpClientExt for ProviderHttp {
     }
 }
 
-// Rig 0.47.1 drops max_input_tokens and max_output_tokens from the wire reply,
-// and rejects the whole list when a token field it does read has the wrong type.
+// Remove the ProviderHttp model-list normalization once Rig ignores malformed token
+// fields per entry and selects the first positive u32 in each precedence list.
+// For context, use context_window, context_length, max_context_length, then
+// max_model_len. For input, use max_input_tokens. For output, use max_output_tokens,
+// max_completion_tokens, then top_provider.max_completion_tokens.
+// Keep the MODEL_LIST_LIMIT byte cap enforced when removing the workaround.
 fn normalize_model_list(body: &[u8], discovery: Option<&ModelLimitDiscovery>) -> Option<Vec<u8>> {
     let mut reply: Value = serde_json::from_slice(body).ok()?;
     let entries = reply.get_mut("data")?.as_array_mut()?;
