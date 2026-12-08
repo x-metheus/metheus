@@ -440,15 +440,10 @@ async fn retry_work(
             DaemonProblem::TurnRetryNotFound,
             "Conversation work not found",
         )),
-        Retry::NotInterrupted => Err(ApiError::coded(
+        Retry::Unavailable => Err(ApiError::coded(
             StatusCode::CONFLICT,
-            DaemonProblem::TurnRetryNotInterrupted,
-            "only interrupted work can be retried",
-        )),
-        Retry::DesktopConfirmation => Err(ApiError::coded(
-            StatusCode::CONFLICT,
-            DaemonProblem::TurnRetryDesktopRequired,
-            "Reconnect the original Target Device and request the operation in Chat. The Target Device must approve it.",
+            DaemonProblem::TurnRetryUnavailable,
+            "Only work interrupted by a daemon restart or a retryable infrastructure failure can be retried",
         )),
     }
 }

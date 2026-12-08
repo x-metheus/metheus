@@ -297,8 +297,39 @@ pub(crate) fn effect_receipts(
     .collect()
 }
 
-/// Carry receipts forward as part of restarting work with a new Turn or Run identity.
-#[allow(dead_code, reason = "used by the Turn and Scheduled Run recovery integration")]
+pub(super) fn completed_effect_needs_confirmation(
+    db: &Connection,
+    bot: Uuid,
+    owner: ReceiptOwner,
+    effect: &EffectKey,
+) -> Result<bool> {
+    let (kind, id) = owner.parts();
+    let key = serde_json::to_string(effect)?;
+    Ok(db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM completed_effect_receipts
+         WHERE bot_id = ?1 AND owner_kind = ?2 AND owner_id = ?3 AND effect_key = ?4
+           AND requires_confirmation = 1)",
+        params![bot.as_bytes(), kind, id.as_bytes(), key],
+        |row| row.get(0),
+    )?)
+}
+
+fn require_confirmation(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    owner: ReceiptOwner,
+    effect: &EffectKey,
+) -> Result<()> {
+    let (kind, id) = owner.parts();
+    tx.execute(
+        "UPDATE completed_effect_receipts SET requires_confirmation = 1
+         WHERE bot_id = ?1 AND owner_kind = ?2 AND owner_id = ?3 AND effect_key = ?4",
+        params![bot.as_bytes(), kind, id.as_bytes(), serde_json::to_string(effect)?],
+    )?;
+    Ok(())
+}
+
+/// Carry receipts and in-flight reservations forward to the replacement attempt.
 pub(crate) fn transfer_effect_receipts(
     tx: &Transaction<'_>,
     bot: Uuid,
@@ -308,8 +339,16 @@ pub(crate) fn transfer_effect_receipts(
     if previous != replacement {
         for receipt in effect_receipts(tx, bot, previous)? {
             record_effect_receipt(tx, bot, replacement, &receipt)?;
+            require_confirmation(tx, bot, replacement, &receipt.effect)?;
         }
         clear_effect_receipts(tx, bot, previous)?;
+        if let (ReceiptOwner::Turn(previous), ReceiptOwner::Turn(replacement)) = (previous, replacement) {
+            tx.execute(
+                "UPDATE external_effect_guards SET receipt_turn_id = ?3
+                 WHERE bot_id = ?1 AND receipt_turn_id = ?2",
+                params![bot.as_bytes(), previous.as_bytes(), replacement.as_bytes()],
+            )?;
+        }
     }
     Ok(())
 }

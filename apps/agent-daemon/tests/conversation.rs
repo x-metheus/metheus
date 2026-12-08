@@ -1351,7 +1351,7 @@ async fn committed_replies_match_all_history_views_and_empty_replies_are_dropped
     let fragment = empty.expect("fragment").await;
     assert_eq!(fragment["text"], " ");
     let error = empty.expect("error").await;
-    assert_eq!(error["code"], "turn_reply_incomplete");
+    assert_eq!(error["code"], "turn_empty_model_reply");
     assert_eq!(turn_id(&error), turn_id(&fragment));
     assert!(empty.next().await.is_none());
 
@@ -1500,7 +1500,8 @@ async fn an_incomplete_provider_reply_keeps_the_same_reason_live_and_in_history(
 
     let mut problem = stream.expect("error").await;
     problem.as_object_mut().unwrap().remove("turnId");
-    assert_eq!(problem["code"], "turn_reply_incomplete");
+    assert!(problem.as_object_mut().unwrap().remove("messageId").is_some());
+    assert_eq!(problem["code"], "turn_stream_truncated");
     assert!(problem.get("field").is_none());
     assert!(problem.get("output").is_none());
     assert!(stream.next().await.is_none());

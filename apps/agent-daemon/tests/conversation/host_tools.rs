@@ -964,6 +964,94 @@ const TIMEOUT_COMMAND: &str = "printf 'before-timeout\\n'; sleep 10";
 #[cfg(windows)]
 const TIMEOUT_COMMAND: &str = "[Console]::WriteLine('before-timeout'); Start-Sleep -Seconds 10";
 
+#[cfg(unix)]
+const APPEND_FIXTURE: &str = "printf x >> report.txt";
+#[cfg(windows)]
+const APPEND_FIXTURE: &str = "Add-Content -LiteralPath report.txt -Value x -NoNewline";
+
+#[tokio::test]
+async fn message_retry_continues_after_interim_reply_and_requires_confirmation_for_completed_write() {
+    for restart in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
+        let mut provider = Provider::start().await;
+        let (mut daemon, work) = start_for_model(directory.path(), &provider, "gpt-4.1-mini").await;
+        let client = http_client();
+        let bot = create_bot(&daemon, &client).await;
+        let id = bot_id(&bot);
+        let text = "Add the marker to the report.";
+        let interim = "I’m adding the marker.";
+        let arguments = json!({"command": APPEND_FIXTURE, "cwd": ".", "credentials": []});
+        let mut stream = send(&daemon, &client, &bot, text).await;
+        let first = provider.next().await;
+        first.text(interim).await;
+        tool(first, 1, "shell", arguments.clone()).await;
+        assert_eq!(stream.expect("fragment").await["text"], interim);
+        let published = stream.expect("committed").await;
+        assert_eq!(published["interim"], true);
+        let held = provider.next().await;
+        let report = work.join("report.txt");
+        assert_eq!(fs::read_to_string(&report).unwrap(), "x");
+        let message_id = daemon.read(&client, id).await["messages"][0]["id"].as_i64().unwrap();
+
+        let expected = if restart {
+            daemon.stop().await;
+            drop((held, stream));
+            let mut command = settings_command(&db, &provider);
+            command.env("METHEUS_AGENT_MODEL", "gpt-4.1-mini").env("OPENAI_API_KEY", super::BOOTSTRAP_KEY);
+            daemon = Daemon::launch(command).await;
+            "turn_daemon_interrupted"
+        } else {
+            held.text("Finishing the update").await;
+            stream.expect("fragment").await;
+            drop(held);
+            assert_eq!(stream.expect("error").await["code"], "turn_stream_truncated");
+            "turn_stream_truncated"
+        };
+        let snapshot = daemon.snapshot(&client, id).await;
+        assert_eq!(timeline_items(&snapshot)[0]["work"]["problem"]["code"], expected);
+        let retry = || client.post(format!("{}/bots/{id}/work/{message_id}/retry", daemon.url)).bearer_auth(SETTINGS_TOKEN).send();
+        let (one, two) = tokio::join!(retry(), retry());
+        let mut statuses = [one.unwrap().status(), two.unwrap().status()];
+        statuses.sort_unstable();
+        assert_eq!(statuses, [StatusCode::ACCEPTED, StatusCode::CONFLICT]);
+
+        let call = provider.next().await;
+        let history = call.chat_messages();
+        assert_eq!(history.iter().filter(|item| item["content"] == format!("[Input to resume]\n{text}")).count(), 1);
+        assert_eq!(history.iter().filter(|item| item["content"] == interim).count(), 1);
+        assert!(call.last_message()["content"].as_str().unwrap().contains("Continue the interrupted work"));
+        let mut events = daemon.events(&client, id, 0).await;
+        tool(call, 2, "shell", arguments).await;
+        let pending = loop {
+            let item = events.until("item").await;
+            let approval = &item["approval"];
+            if approval["tool"] == "shell" && approval["status"] == "pending" {
+                break approval.clone();
+            }
+        };
+        assert_eq!(pending["outcomeUnknown"], true);
+        assert_eq!(fs::read_to_string(&report).unwrap(), "x");
+        let approval = pending["id"].as_str().unwrap();
+        let response = client.post(format!("{}/bots/{id}/approvals/{approval}", daemon.url))
+            .bearer_auth(SETTINGS_TOKEN).json(&json!({"decision": "deny"})).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        let call = provider.next().await;
+        call.text("The marker was already added.").await;
+        call.finish().await;
+        loop {
+            if events.until("committed").await["text"] == "The marker was already added." {
+                break;
+            }
+        }
+        assert_eq!(fs::read_to_string(&report).unwrap(), "x");
+        assert_eq!(super::transcript(&daemon.read(&client, id).await), [
+            ("user", text), ("assistant", interim), ("assistant", "The marker was already added."),
+        ]);
+        daemon.stop().await;
+    }
+}
+
 #[tokio::test]
 async fn host_tools_complete_a_confined_file_and_shell_workflow() {
     let directory = tempfile::tempdir().unwrap();

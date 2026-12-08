@@ -181,12 +181,12 @@ async fn dispatch_distinguishes_running_and_unknown_and_records_only_clean_effec
     assert_eq!(prepare().await.unwrap_err(), DispatchError::OutcomeUnknown);
     let repeat = prepare().await.unwrap();
     let raced = prepare().await.unwrap();
-    assert!(repeat.outcome_unknown());
-    assert!(raced.outcome_unknown());
+    assert!(repeat.requires_confirmation());
+    assert!(raced.requires_confirmation());
     let replacement = repeat.reserve(&store, |_| Ok(true)).await.unwrap();
     assert_eq!(raced.reserve(&store, |_| Ok(true)).await.err(), Some(DispatchError::AlreadyRunning));
     replacement.settle(Settlement::Completed).await.unwrap();
-    assert!(!prepare().await.unwrap().outcome_unknown());
+    assert!(!prepare().await.unwrap().requires_confirmation());
     store.with_connection(move |db| {
         let receipts = effect_receipts(db, bot, owner)?;
         assert_eq!(receipts.len(), 1);
@@ -227,7 +227,7 @@ async fn a_repeat_requires_an_explicit_decision_and_rechecks_credential_revision
 
     for decision in [Decision::Deny, Decision::Approve] {
         let repeat = prepare().await.unwrap();
-        assert!(repeat.outcome_unknown());
+        assert!(repeat.requires_confirmation());
         let mut events = store.watch_events();
         let check: approvals::Check = {
             let revisions = SavedRevisions::from([(handle.to_owned(), revision)]);
@@ -268,5 +268,5 @@ async fn a_repeat_requires_an_explicit_decision_and_rechecks_credential_revision
             }
         }
     }
-    assert!(prepare().await.unwrap().outcome_unknown());
+    assert!(prepare().await.unwrap().requires_confirmation());
 }

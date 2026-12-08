@@ -93,7 +93,7 @@ fn a_steered_post_subscriber_joins_at_the_next_model_step() {
     let mut turn = ReplyTurn {
         id: Uuid::new_v4(),
         streamed: false,
-        checked_report_activity: false,
+        started_reports: 0,
         model: None,
         last_interim: None,
     };

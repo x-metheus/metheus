@@ -155,7 +155,7 @@ impl Registry {
                 Problem::ToolMcpBlocked,
             ));
         }
-        let outcome_unknown = effect.outcome_unknown();
+        let outcome_unknown = effect.requires_confirmation();
         let effect = (!is_read || outcome_unknown).then_some(effect);
         let tool = tool.clone();
         let check: Check = {

@@ -288,17 +288,27 @@ impl ConversationWriter {
             .await
     }
 
-    pub(crate) fn started(&self, sources: Vec<UserMessageSource>) -> bool {
-        self.commit_blocking("start_turn", |committed| ConversationCommand::Started {
+    pub(crate) fn started(
+        &self,
+        bot: Uuid,
+        turn: Uuid,
+        sources: Vec<UserMessageSource>,
+        reports: Vec<Report>,
+    ) -> Result<Vec<i64>, WriterError> {
+        self.request_blocking("start_turn", |reply| ConversationCommand::Started {
+            bot,
+            turn,
             sources,
-            committed,
+            reports,
+            reply,
         })
     }
 
-    pub(crate) fn delegated(&self, source: UserMessageSource, report: Report) -> bool {
+    pub(crate) fn delegated(&self, source: UserMessageSource, turn: Uuid, report: Report) -> bool {
         self.commit_blocking("commit_delegation", |committed| {
             ConversationCommand::Delegated {
                 source,
+                turn,
                 report,
                 committed,
             }
@@ -523,11 +533,15 @@ pub(crate) enum ConversationCommand {
         reply: oneshot::Sender<Result<Retry, WriterError>>,
     },
     Started {
+        bot: Uuid,
+        turn: Uuid,
         sources: Vec<UserMessageSource>,
-        committed: sync::SyncSender<bool>,
+        reports: Vec<Report>,
+        reply: sync::SyncSender<Result<Vec<i64>, WriterError>>,
     },
     Delegated {
         source: UserMessageSource,
+        turn: Uuid,
         report: Report,
         committed: sync::SyncSender<bool>,
     },
@@ -895,17 +909,18 @@ pub(crate) async fn run(
                 };
                 let _ = reply.send(result);
             }
-            ConversationCommand::Started { sources, committed } => {
-                let result = store.start_work(sources).await.map_err(log_storage_error);
-                let _ = committed.send(result.is_ok());
+            ConversationCommand::Started { bot, turn, sources, reports, reply } => {
+                let result = store.start_work(bot, turn, sources, reports).await.map_err(log_storage_error);
+                let _ = reply.send(result);
             }
             ConversationCommand::Delegated {
                 source,
+                turn,
                 report,
                 committed,
             } => {
                 let result = store
-                    .add_delegation(source, report)
+                    .add_delegation(source, turn, report)
                     .await
                     .map_err(log_storage_error);
                 let _ = committed.send(result.is_ok());
@@ -955,6 +970,7 @@ pub(crate) async fn run(
                                 model,
                                 stream,
                                 execution,
+                                continuation: None,
                             }))
                             .map_err(|_| WriterError::RuntimeUnavailable)
                             .map(|()| {

@@ -5,13 +5,12 @@ use metheus_protocol::{Problem, ProblemBody};
 use rig_basics::subagents::SpawnSubagent;
 use rig_core::message::ToolFunction;
 use rig_ecs::model::Connection as RigConnection;
-use rusqlite::{Connection, params};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::scheduled_tasks::{Published, Run};
 use super::{History, Reply, RestoredConversation, Store};
-use crate::agent::conversation::UserMessageSource;
 use crate::agent::execution_permissions::ExecutionScope;
 use crate::desktop_tools::{Desktops, Target};
 use crate::logging::{ActivityKind as LogKind, DestinationKind, TerminalStatus};
@@ -162,22 +161,6 @@ pub(crate) enum ToolConfirmation {
     Unconfigured,
     Unavailable,
     DesktopRequired,
-}
-
-/// Preserve the existing desktop confirmation gate for unresolved effects imported from v3.
-pub(super) fn interrupted_desktop_source(
-    db: &Connection,
-    source: UserMessageSource,
-    device: Option<Uuid>,
-) -> rusqlite::Result<bool> {
-    db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM external_effect_guards
-         WHERE bot_id = ?1 AND source_message_id = ?2 AND state = 'outcome_unknown'
-           AND json_extract(effect_key, '$.scope.kind') = 'desktop'
-           AND (?3 IS NULL OR json_extract(effect_key, '$.scope.device') = ?3))",
-        params![source.bot.as_bytes(), source.message_id, device.map(|device| device.to_string())],
-        |row| row.get(0),
-    )
 }
 
 impl Store {

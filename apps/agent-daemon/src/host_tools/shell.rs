@@ -154,7 +154,7 @@ impl Tool for CredentialShell {
                     operation,
                     checked_path,
                     checked_target,
-                    effect.outcome_unknown(),
+                    effect.requires_confirmation(),
                 )
                 .await
                 .map(|resolved| (credentials, resolved, effect))

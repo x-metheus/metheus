@@ -90,6 +90,7 @@ pub(super) struct ReportSets {
 
 pub(super) struct RequestHistory {
     pub(super) reports: ReportSets,
+    pub(super) retry_inputs: Vec<i64>,
     pub(super) budget: u64,
     pub(super) input_limit: u64,
     pub(super) deadline: Instant,
@@ -123,7 +124,8 @@ impl RequestHistory {
                 usage.log += observation_tokens(item);
             }
         }
-        usage.raw = self.raw(snapshot).map(raw_tokens).sum();
+        usage.raw = self.raw(snapshot).map(raw_tokens).sum::<u64>()
+            + self.retry_inputs.len() as u64 * text_tokens(RESUMED_INPUT_PREFIX);
         Some(usage)
     }
 
@@ -133,7 +135,8 @@ impl RequestHistory {
     ) -> impl Iterator<Item = &'a HistoricalMessage> {
         snapshot.messages.iter().filter(|item| {
             self.includes(item)
-                && !covering(&snapshot.observations, item.id).is_some_and(|item| item.active)
+                && (self.retry_inputs.contains(&item.id)
+                    || !covering(&snapshot.observations, item.id).is_some_and(|item| item.active))
         })
     }
 
@@ -141,7 +144,7 @@ impl RequestHistory {
         (!usage.exceeds(self.budget)).then(|| HistoricalContext {
             raw: self
                 .raw(&snapshot)
-                .map(|source| (source.id, raw_entry(source)))
+                .map(|source| (source.id, raw_entry(source, self.retry_inputs.contains(&source.id))))
                 .collect(),
             observations: snapshot
                 .observations
@@ -214,7 +217,7 @@ impl Policy {
                 .partition_point(|message| message.id <= item.through);
             remaining -= snapshot.messages[start..end]
                 .iter()
-                .filter(|message| history.includes(message))
+                .filter(|message| history.includes(message) && !history.retry_inputs.contains(&message.id))
                 .map(raw_tokens)
                 .sum::<u64>();
             log += observation_tokens(item);
@@ -247,7 +250,7 @@ impl Memory {
     ) -> anyhow::Result<MemorySnapshot> {
         let policy = self.policy(projection.input_limit);
         self.store
-            .memory_snapshot(bot, &projection.reports.superseded, |snapshot| {
+            .memory_snapshot(bot, &projection.reports.superseded, &projection.retry_inputs, |snapshot| {
                 policy.activation(projection, snapshot)
             })
     }
@@ -547,8 +550,11 @@ fn raw_tokens(item: &HistoricalMessage) -> u64 {
     text_tokens(&item.text) + 12
 }
 
-fn raw_entry(item: &HistoricalMessage) -> Entry {
+const RESUMED_INPUT_PREFIX: &str = "[Input to resume]\n";
+
+fn raw_entry(item: &HistoricalMessage, resuming: bool) -> Entry {
     let message = match item.role {
+        Role::User if resuming => Message::user(format!("{RESUMED_INPUT_PREFIX}{}", item.text)),
         Role::User => Message::user(item.text.clone()),
         Role::Assistant => Message::assistant(item.text.clone()),
     };

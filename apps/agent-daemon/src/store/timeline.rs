@@ -620,16 +620,17 @@ mod tests {
                 Ok(source)
             })
             .await?;
-        store.start_work(vec![source]).await?;
+        let turn = Uuid::new_v4();
+        store.start_work(bot, turn, vec![source], vec![]).await?;
         store
             .fail_work(
                 bot,
-                Uuid::new_v4(),
+                turn,
                 super::super::work::Settlement {
                     started: vec![source.message_id],
                     ..Default::default()
                 },
-                TurnFailure::ContextRetryable,
+                TurnFailure::DaemonInterrupted,
             )
             .await?;
         let snapshot = serde_json::to_value(store.conversation_snapshot(bot).await?)?;

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { ArrowDownIcon, ArrowUpIcon, BotIcon, CheckIcon, ChevronDownIcon, CircleAlertIcon, ClockIcon, PaperclipIcon, RefreshCwIcon, WrenchIcon, XIcon } from "@/components/icons";
+import { ArrowDownIcon, ArrowUpIcon, BotIcon, CheckIcon, ChevronDownIcon, CircleAlertIcon, PaperclipIcon, WrenchIcon, XIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
@@ -17,7 +17,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { attachmentAccept } from "../lib/agentAttachments.ts";
 import { workNeedsProvider, type AgentBot, type AgentMessage, type AgentSettings, type AgentWork, type ApprovalDecision, type BotApproval, type ToolProgress } from "../lib/agentDaemon.ts";
-import { mapToolStatusToTrace, useConversationSession, type ConversationFeed } from "../lib/conversationSession.ts";
+import { getWorkNoticeProblem, mapToolStatusToTrace, useConversationSession, type ConversationFeed } from "../lib/conversationSession.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
@@ -33,15 +33,6 @@ import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { ProviderSetupAlert } from "./ProviderSetupAction.tsx";
 
 export { BotQuestionCard } from "./BotQuestionCard.tsx";
-
-const workLabel = {
-  queued: "conversation.activity.queued",
-  running: "conversation.activity.working",
-  waiting: "conversation.activity.waiting",
-  completed: "conversation.activity.completed",
-  failed: "conversation.activity.workFailed",
-  interrupted: "conversation.activity.workInterrupted",
-} as const;
 
 const toolLabel = {
   running: "conversation.activity.running",
@@ -81,7 +72,14 @@ export function AgentConversationView({ bot, baseUrl, scope, feed, cache, unconf
     (work.status === "queued" && unconfiguredSettings === undefined && !workNeedsProvider(work)));
   const readyForMessage = !composerDisabled && session.draft.trim().length > 0;
   const { name, duties } = session.bot ?? bot;
-  const { pending, waitingForUser, targetAnchor } = session;
+  const { pending, waitingForUser, targetAnchor, turnError } = session;
+  const retryMessage = turnError?.messageId;
+  const visibleWorkNotice = retryMessage !== undefined && [...timeline, ...pending].some(part => {
+    if (part.kind === "response-work") return part.work.messageId === retryMessage;
+    if (part.kind !== "message" || part.message.id !== retryMessage) return false;
+    const work = session.work.get(retryMessage);
+    return work !== undefined && getWorkNoticeProblem(work) !== undefined;
+  });
   const showActivity = working && !waitingForUser;
 
   function renderPart(part: (typeof timeline)[number]) {
@@ -112,7 +110,7 @@ export function AgentConversationView({ bot, baseUrl, scope, feed, cache, unconf
       case "response-work": {
         const { work } = part;
         return <MessageScrollerItem key={work.messageId} messageId={String(work.messageId)}>
-          <WorkNotice work={work} retry={() => void session.retry(work.messageId)} />
+          <WorkNotice work={work} disabled={connection !== "connected"} retry={() => void session.retry(work.messageId)} />
         </MessageScrollerItem>;
       }
       case "message": {
@@ -135,8 +133,7 @@ export function AgentConversationView({ bot, baseUrl, scope, feed, cache, unconf
               if (card.kind === "bot_card") return <BotCard key={card.id} card={card} messageId={messageId} outcome={outcome} {...controls} />;
               if (outcome !== undefined) return <BotQuestionCard key={card.id} question={{ card, messageId, outcome }} {...controls} />;
             })}
-            {work && work.status !== "running" && work.status !== "completed" &&
-              <WorkNotice work={work} retry={() => void session.retry(message.id)} />}
+            {work && <WorkNotice work={work} disabled={connection !== "connected"} retry={() => void session.retry(message.id)} />}
           </ConversationMessage>
         </MessageScrollerItem>;
       }
@@ -225,6 +222,8 @@ export function AgentConversationView({ bot, baseUrl, scope, feed, cache, unconf
         event.currentTarget.value = "";
       }} />
       {session.error && <ProblemDisplay problem={session.error} id={messageProblem.id} />}
+      {turnError && !visibleWorkNotice && <ProblemDisplay problem={turnError.problem} busy={connection !== "connected"}
+        {...(retryMessage !== undefined && { retry: () => void session.retry(retryMessage) })} />}
       <InputGroup className="overflow-hidden">
         {attachments.length > 0 && <InputGroupAddon align="block-start" className="min-w-0">
           <AttachmentGroup role="group" className="w-full" aria-label={translate(locale, "conversation.draftAttachments")}>
@@ -298,20 +297,10 @@ export function ConversationMessage({ message, children, attachmentContext }: {
   </Message>;
 }
 
-function WorkNotice({ work, retry }: { work: AgentWork; retry: () => void }) {
-  const { locale } = useDisplayLanguage();
-  if (work.problem) {
-    return <ProblemDisplay problem={work.problem} actions={work.status === "interrupted" ? { retry } : {}} />;
-  }
-  const label = work.reason === "provider_unconfigured" ? "conversation.activity.modelUnconfigured"
-    : Object.hasOwn(workLabel, work.status) ? workLabel[work.status as keyof typeof workLabel] : undefined;
-  return <Marker>
-    <MarkerIcon>{work.status === "failed" || work.status === "interrupted" ? <CircleAlertIcon /> : <ClockIcon />}</MarkerIcon>
-    <MarkerContent>{label ? translate(locale, label) : work.status}</MarkerContent>
-    {work.status === "interrupted" && <Button size="xs" variant="outline" onClick={retry}>
-      <RefreshCwIcon data-icon="inline-start" /> {translate(locale, "conversation.activity.retryWork")}
-    </Button>}
-  </Marker>;
+function WorkNotice({ work, retry, disabled }: { work: AgentWork; retry: () => void; disabled: boolean }) {
+  const problem = getWorkNoticeProblem(work);
+  if (!problem) return null;
+  return <ProblemDisplay problem={problem} busy={disabled} {...(work.status !== "queued" && { retry })} />;
 }
 
 const approvalLabel = {

@@ -379,7 +379,7 @@ mod tests {
         assert_eq!(snapshot["messages"], json!([expected]));
 
         let memory = store
-            .memory_snapshot(bot, &Default::default(), |_| None)
+            .memory_snapshot(bot, &Default::default(), &[], |_| None)
             .unwrap();
         let cards = memory.messages[0]
             .text

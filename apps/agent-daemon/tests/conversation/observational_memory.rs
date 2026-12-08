@@ -65,23 +65,11 @@ async fn an_oversized_active_turn_fails_before_dispatch() {
         .send()
         .await
         .unwrap();
-    assert_eq!(retry.status(), reqwest::StatusCode::ACCEPTED);
-    let call = provider.next().await;
-    call.assert_request(CHAT_PATH, "gpt-4.1-mini", BOOTSTRAP_KEY);
-    let retried = daemon.snapshot(&client, bot).await;
-    assert_eq!(retried["items"][0]["work"]["status"], "running");
-    assert!(retried["items"][0]["work"].get("problem").is_none());
-    let messages = call.chat_messages();
-    assert_eq!(
-        messages
-            .iter()
-            .filter(|message| message["content"].as_str() == Some(input.as_str()))
-            .count(),
-        1
-    );
-    assert!(call.last_message()["content"].as_str() == Some(input.as_str()));
-    call.text("Accepted after switching models").await;
-    call.finish().await;
+    assert_eq!(retry.status(), reqwest::StatusCode::CONFLICT);
+    let conflict: serde_json::Value = retry.json().await.unwrap();
+    assert_eq!(conflict["code"], "turn_retry_unavailable");
+    let after = daemon.snapshot(&client, bot).await;
+    assert_eq!(after["items"][0]["work"]["problem"]["code"], "turn_context_retryable");
     daemon.stop().await;
 }
 

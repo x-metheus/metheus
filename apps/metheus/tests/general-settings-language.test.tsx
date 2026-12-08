@@ -672,7 +672,7 @@ test.each(providerSettingsAccess)("provider removal preserves the Conversation d
     expect(composer.textContent).not.toContain("blocked-drop.txt");
     expect(composer.textContent).not.toContain("blocked-picker.txt");
     const conversation = browser.document.querySelector('section[aria-label="Conversation with Planner"]')!;
-    expect(conversation.textContent).toContain("Queued until a model is configured");
+    expect(conversation.textContent).toContain("Set up a provider and choose a model to continue.");
     const guidance = composer.previousElementSibling!;
     expect(guidance.getAttribute("role")).toBe("alert");
     expect(guidance.textContent).toContain("Set up a Provider Configuration before sending messages.");

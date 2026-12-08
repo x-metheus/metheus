@@ -554,14 +554,14 @@ mod tests {
             })
             .await
             .unwrap();
-        store.start_work(vec![source]).await.unwrap();
+        let first = Uuid::new_v4();
+        store.start_work(bot, first, vec![source], vec![]).await.unwrap();
         let report = || Report {
             agent: "reviewer-1".into(),
             request: "report-1".into(),
         };
-        store.add_delegation(source, report()).await.unwrap();
+        store.add_delegation(source, first, report()).await.unwrap();
 
-        let first = Uuid::new_v4();
         let scheduled = Uuid::new_v4();
         let report_turn = Uuid::new_v4();
         let latest = Uuid::new_v4();
@@ -672,7 +672,7 @@ mod tests {
         assert_eq!(live.provisional.len(), 1);
         assert_eq!(live.provisional[0].text, "Later");
 
-        store.fail_work(bot, position.turn_id, Settlement::default(), super::super::work::TurnFailure::IncompleteReply).await.unwrap();
+        store.fail_work(bot, position.turn_id, Settlement::default(), super::super::work::TurnFailure::StreamTruncated).await.unwrap();
         drop(store);
         let store = Store::open(database.path()).unwrap();
         let (repeat, repeated_id) = store.commit_interim_reply(bot, position, entry, "Duplicate".into()).await.unwrap();

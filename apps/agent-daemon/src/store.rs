@@ -960,7 +960,7 @@ fn finish_chat_work(
         let profile = restore_conversation(tx, bot)?.context("load Bot after saving duties")?;
         events::append(tx, bot, "bot", serde_json::to_string(&profile.bot)?)?;
     }
-    let finished = work::settle(tx, bot, work, Ok(()))?;
+    let finished = work::settle(tx, bot, work, Some(turn_id), Ok(()))?;
     recovery::clear_effect_receipts(tx, bot, recovery::ReceiptOwner::Turn(turn_id))?;
     Ok(finished)
 }

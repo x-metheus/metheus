@@ -99,7 +99,7 @@ async fn migration_recovers_only_narrow_state_and_replays_from_zero() {
     let notification = events::append(&db, bot, "device_notification", json!({"summary":"Result"}).to_string()).unwrap();
     let last = events::append(&db, bot, "scheduled_tasks", "null".to_owned()).unwrap();
 
-    initialize(&mut db, None, MIGRATIONS).unwrap();
+    initialize(&mut db, None, &MIGRATIONS[..4]).unwrap();
     assert_eq!(pragma::<i32>(&db, "user_version"), 4);
     let count: i64 = db.query_row("SELECT count(*) FROM external_effect_guards", [], |row| row.get(0)).unwrap();
     assert_eq!(count, 4);
@@ -178,6 +178,6 @@ fn event_purge_failure_rolls_back_the_entire_v4_migration() {
     ).unwrap();
     assert_eq!(counts, (1, 1, 1));
     db.execute_batch("DROP TRIGGER fail_tool_event_purge").unwrap();
-    initialize(&mut db, None, MIGRATIONS).unwrap();
+    initialize(&mut db, None, &MIGRATIONS[..4]).unwrap();
     assert_eq!(pragma::<i32>(&db, "user_version"), 4);
 }

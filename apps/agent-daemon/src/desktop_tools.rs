@@ -434,7 +434,7 @@ impl Desktops {
                 return Err(DispatchFailure::NativeConsentRequired);
             }
             let mut request = json!({ "id": id, "name": name, "arguments": arguments });
-            let confirmation = effect.as_ref().filter(|effect| effect.outcome_unknown()).map(|_| Uuid::new_v4());
+            let confirmation = effect.as_ref().filter(|effect| effect.requires_confirmation()).map(|_| Uuid::new_v4());
             if let Some(confirmation) = confirmation {
                 request["outcomeUnknown"] = json!(true);
                 request["confirmation"] = json!(confirmation);
