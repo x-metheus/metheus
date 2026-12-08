@@ -6,7 +6,7 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use super::{
     ApiError, Daemon, DaemonProblem,
-    request::{RequestJson, RequestPath},
+    request::{self, RequestJson, RequestPath},
     store_error,
 };
 use crate::store::{Device, Store};
@@ -85,7 +85,7 @@ async fn authorize(
     mut request: Request,
     next: Next,
 ) -> Response {
-    if let Some(provided) = bearer(request.headers()) {
+    if let Some(provided) = request::bearer_token(request.headers()).map(hash) {
         if !matches!(access, Access::Device)
             && bool::from(pairing.operator.as_ref().ct_eq(provided.as_ref()))
         {
@@ -152,12 +152,6 @@ async fn authorize(
         }
     }
     denied(access)
-}
-
-fn bearer(headers: &HeaderMap) -> Option<Digest> {
-    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let (scheme, token) = value.split_once(' ')?;
-    scheme.eq_ignore_ascii_case("Bearer").then(|| hash(token))
 }
 
 fn denied(access: Access) -> Response {
@@ -360,57 +354,4 @@ fn secret<const BYTES: usize>() -> Result<String, ApiError> {
             "could not generate a secure secret for pairing",
         )
     })
-}
-
-pub(super) async fn cors(request: Request, next: Next) -> Response {
-    let origin = request
-        .headers()
-        .get(header::ORIGIN)
-        .filter(|value| {
-            matches!(
-                value.as_bytes(),
-                b"tauri://localhost"
-                    | b"http://tauri.localhost"
-                    | b"https://tauri.localhost"
-                    | b"http://127.0.0.1:7322"
-                    | b"http://localhost:7322"
-            )
-        })
-        .cloned();
-    let preflight = request.method() == axum::http::Method::OPTIONS
-        && request
-            .headers()
-            .contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
-    let mut response = if preflight {
-        if origin.is_some() {
-            StatusCode::NO_CONTENT
-        } else {
-            StatusCode::FORBIDDEN
-        }
-        .into_response()
-    } else {
-        next.run(request).await
-    };
-    let headers = response.headers_mut();
-    headers.append(header::VARY, HeaderValue::from_static("Origin"));
-    if let Some(origin) = origin {
-        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
-        if preflight {
-            headers.insert(
-                header::ACCESS_CONTROL_ALLOW_METHODS,
-                HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE"),
-            );
-            headers.insert(
-                header::ACCESS_CONTROL_ALLOW_HEADERS,
-                HeaderValue::from_static(
-                    "authorization, content-type, last-event-id, x-metheus-protocol-version",
-                ),
-            );
-            headers.insert(
-                "access-control-allow-private-network",
-                HeaderValue::from_static("true"),
-            );
-        }
-    }
-    response
 }

@@ -13,6 +13,8 @@ use rig_core::serve::{Dispatch, Reply, Serve, adapters::ModelAdapter};
 use rig_core::streaming::Relayed;
 use uuid::Uuid;
 
+// Remove this wrapper once Rig can key native Responses replay by both connection ID
+// and revision. Move the sanitized inference failure logging elsewhere before removal.
 pub(super) struct ResponsesHandler {
     model: ModelAdapter<Completion>,
     scope: Arc<str>,

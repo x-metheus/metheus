@@ -47,10 +47,13 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
     assert_eq!(pre_negotiation.protocol_version, 0);
     let client = http_client();
     let bots = format!("{}/bots", daemon.url);
-    assert_eq!(
-        anonymous.get(&bots).send().await.unwrap().status(),
-        StatusCode::UNAUTHORIZED
-    );
+    let native = anonymous.get(&bots).send().await.unwrap();
+    let browser = anonymous
+        .get(&bots)
+        .header(header::ORIGIN, "http://tauri.localhost")
+        .send()
+        .await
+        .unwrap();
     let preflight = anonymous
         .request(Method::OPTIONS, &bots)
         .header(header::ORIGIN, "http://tauri.localhost")
@@ -59,17 +62,39 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
             header::ACCESS_CONTROL_REQUEST_HEADERS,
             PROTOCOL_VERSION_HEADER,
         )
+        .header("access-control-request-private-network", "true")
         .send()
         .await
         .unwrap();
-    assert_eq!(preflight.status(), StatusCode::NO_CONTENT);
-    assert!(
-        preflight.headers()[header::ACCESS_CONTROL_ALLOW_HEADERS]
-            .to_str()
-            .unwrap()
-            .split(',')
-            .any(|name| name.trim() == PROTOCOL_VERSION_HEADER)
-    );
+    for response in [&native, &browser, &preflight] {
+        assert!(
+            response
+                .headers()
+                .get_all(header::VARY)
+                .iter()
+                .all(|value| {
+                    value
+                        .to_str()
+                        .unwrap()
+                        .split(',')
+                        .all(|name| !name.trim().eq_ignore_ascii_case("Origin"))
+                })
+        );
+        assert!(
+            response
+                .headers()
+                .keys()
+                .all(|name| !name.as_str().starts_with("access-control-"))
+        );
+    }
+    let native_problem = settings_json(native, StatusCode::UNAUTHORIZED).await;
+    assert_eq!(native_problem["code"], "device_pairing_required");
+    for response in [browser, preflight] {
+        assert_eq!(
+            settings_json(response, StatusCode::UNAUTHORIZED).await,
+            native_problem
+        );
+    }
     let pairing_codes = format!("{}/api/pairing/codes", daemon.url);
     for (name, code) in [
         ("   ".to_owned(), "device_name_required"),
@@ -220,9 +245,19 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
             "{endpoint}",
         );
     }
-    let list: Value = client
+    let duplicate = client
         .get(&bots)
         .bearer_auth(token)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+        .send()
+        .await
+        .unwrap();
+    let problem = settings_json(duplicate, StatusCode::UNAUTHORIZED).await;
+    assert_eq!(problem["code"], "device_pairing_required");
+    let list: Value = client
+        .get(&bots)
+        .header(header::AUTHORIZATION, format!("bearer {token}"))
         .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
         .send()
         .await

@@ -10,6 +10,7 @@ use futures::StreamExt;
 use metheus_credential_redaction::Scrubber;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Response, StatusCode};
+use rig_core::http_client::framing::SseFramer;
 use rmcp::model::{
     ClientJsonRpcMessage, ClientNotification, ClientRequest, CustomResult, DiscoverRequestMethod,
     ErrorCode, ErrorData, GetExtensions, Implementation, InitializeResult, JsonRpcRequest,
@@ -28,12 +29,11 @@ use tokio::time::timeout;
 use zeroize::Zeroizing;
 
 use super::{Error, LEGACY_VERSIONS};
-use crate::activity_problems;
+use crate::{activity_problems, network};
 
 pub(super) const SESSION_ID: &str = "mcp-session-id";
 pub(super) const PROTOCOL_VERSION: &str = "mcp-protocol-version";
 pub(super) const BODY_LIMIT: usize = 1024 * 1024;
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 type HttpError = StreamableHttpError<Error>;
@@ -87,14 +87,10 @@ impl Http {
             bearer.set_sensitive(true);
             headers.insert(AUTHORIZATION, bearer);
         }
-        let client = Client::builder()
+        let client = network::egress_client_builder()
             .default_headers(headers)
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
             // Hyper can retry unstarted requests on pooled connections independently of reqwest.
             .pool_max_idle_per_host(0)
-            .no_proxy()
-            .connect_timeout(CONNECT_TIMEOUT)
             .build()
             .map_err(|_| Error::Unavailable)?;
         Ok(Self {
@@ -391,7 +387,10 @@ async fn read_reply(
     }
     let mut remaining = BODY_LIMIT;
     let mut body = Vec::new();
-    let mut sse = Sse::default();
+    // The response budget counts wire bytes before the framer decodes UTF-8.
+    // The framer also counts the copies of the last SSE id it attaches to each
+    // event of one chunk; capping it at the same budget keeps memory within it.
+    let mut sse = SseFramer::with_limit(BODY_LIMIT);
     let id = serde_json::to_value(&request.id).map_err(|_| Error::ResponseLost)?;
     let rejections = matches!(request.request, ClientRequest::DiscoverRequest(_))
         && response.status().is_client_error();
@@ -404,8 +403,14 @@ async fn read_reply(
             .checked_sub(chunk.len())
             .ok_or(Error::ResponseLost)?;
         if streaming {
-            if let Some(reply) = sse.push(&chunk, decode)? {
-                return Ok(reply);
+            for event in sse.push(&chunk) {
+                let event = event.map_err(|_| Error::ResponseLost)?;
+                let data = event.data.as_bytes();
+                if !data.iter().all(u8::is_ascii_whitespace)
+                    && let Some(reply) = decode(data)?
+                {
+                    return Ok(reply);
+                }
             }
         } else {
             body.extend_from_slice(&chunk);
@@ -551,58 +556,5 @@ fn decode_result(
             }
         }
         _ => Err(Error::ResponseLost),
-    }
-}
-
-// The response is bound to its original POST. Ignore interleaved events and preserve
-// the previous client's tolerance for extension fields and empty SSE events.
-#[derive(Default)]
-struct Sse {
-    line: Vec<u8>,
-    event: Vec<u8>,
-    after_cr: bool,
-    started: bool,
-}
-
-impl Sse {
-    fn push<T>(
-        &mut self,
-        chunk: &[u8],
-        decode: impl Fn(&[u8]) -> Result<Option<T>, Error>,
-    ) -> Result<Option<T>, Error> {
-        for part in chunk.split_inclusive(|&byte| matches!(byte, b'\r' | b'\n')) {
-            if self.after_cr && part == b"\n" {
-                self.after_cr = false;
-                continue;
-            }
-            self.after_cr = part.ends_with(b"\r");
-            if let Some((&(b'\r' | b'\n'), bytes)) = part.split_last() {
-                self.line.extend_from_slice(bytes);
-            } else {
-                self.line.extend_from_slice(part);
-                continue;
-            }
-            let mut line = self.line.as_slice();
-            if !self.started {
-                self.started = true;
-                line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
-            }
-            if line.is_empty() {
-                if !self.event.iter().all(u8::is_ascii_whitespace)
-                    && let Some(reply) = decode(&self.event)?
-                {
-                    return Ok(Some(reply));
-                }
-                self.event.clear();
-            } else if let Some(data) = line.strip_prefix(b"data:") {
-                self.event
-                    .extend_from_slice(data.strip_prefix(b" ").unwrap_or(data));
-                self.event.push(b'\n');
-            } else if line == b"data" {
-                self.event.push(b'\n');
-            }
-            self.line.clear();
-        }
-        Ok(None)
     }
 }

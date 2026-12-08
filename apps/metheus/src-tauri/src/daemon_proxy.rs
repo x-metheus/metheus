@@ -4,7 +4,6 @@ use std::collections::{hash_map::Entry, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::{fmt, future::Future, time::Duration};
 
-use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use metheus_protocol::{Problem, ProblemBody, ProblemKind, ShellProblem};
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
@@ -566,19 +565,9 @@ async fn paired_request<R: Runtime>(
     method: Method,
     path: &str,
 ) -> Result<RequestBuilder, ShellError> {
-    let client = match connection.local_instance_id {
-        Some(id) => {
-            webview
-                .state::<LocalDaemon>()
-                .verified_client(id, &connection.base_url)
-                .await?
-        }
-        None => proxy.https().await?.clone(),
-    };
-    Ok(client
-        .request(method, format!("{}{path}", connection.base_url))
-        .bearer_auth(&connection.token)
-        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION.to_string()))
+    connection
+        .daemon_request(&webview.state::<LocalDaemon>(), method, path, proxy.https())
+        .await
 }
 
 /// Verify the Agent Daemon's protocol using its unauthenticated health endpoint.

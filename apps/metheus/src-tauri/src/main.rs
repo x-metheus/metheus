@@ -17,11 +17,12 @@ mod shell_error;
 use agent_daemon::LocalDaemon;
 #[cfg(test)]
 use connection::{
-    decode_connection, retry_login_startup_removal, save_connection, PairingDecision, PairingSource,
+    decode_connection, pairing_request, retry_login_startup_removal, save_connection,
+    PairingDecision, PairingSource,
 };
 use connection::{
-    pairing_link_required, pairing_request, read_connection, receive_link, service_origin,
-    Connection, PairingRequest, ShellState,
+    pairing_link_required, read_connection, receive_link, service_origin, Connection,
+    PairingRequest, ShellState,
 };
 use connection_ipc::{BootstrapState, ConnectionGeneration};
 use daemon_proxy::{CurrentProxy, Proxy};
@@ -30,6 +31,8 @@ use metheus_protocol::ShellProblem::*;
 use shell_error::ShellError;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+#[cfg(target_os = "linux")]
+use tauri_plugin_deep_link::DeepLinkExt as _;
 use tauri_plugin_opener::OpenerExt;
 #[cfg(desktop)]
 use tauri_plugin_updater::UpdaterExt;
@@ -213,6 +216,69 @@ fn run_daemon_only(context: &tauri::Context<tauri::Wry>) -> Result<(), ShellErro
     tauri::async_runtime::block_on(daemon.start_at_login())
 }
 
+/// Links delivered before setup manages `ShellState`.
+#[derive(Default)]
+struct EarlyLinks(std::sync::Mutex<Vec<String>>);
+
+/// Delivers links from macOS `Opened` and second instances; call it on the event-loop thread.
+fn receive_event_links<R: tauri::Runtime>(app: &tauri::AppHandle<R>, links: Vec<String>) {
+    // Both sources can precede Ready, which runs setup. Setup also runs on the event-loop
+    // thread, so it cannot drain the buffer between the state check and the append.
+    if app.try_state::<ShellState>().is_none() {
+        app.state::<EarlyLinks>()
+            .0
+            .lock()
+            .expect("early links lock poisoned")
+            .extend(links);
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        for link in links {
+            receive_link(&app, &link).await;
+        }
+    });
+}
+
+/// Focuses the main window for a bare second launch, or forwards its links.
+#[cfg(desktop)]
+fn receive_second_instance<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    arguments: Vec<String>,
+    _cwd: String,
+) {
+    if arguments.len() == 1 {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+        return;
+    }
+    let handle = app.clone();
+    // The callback can arrive on a background thread, even before setup runs.
+    let _ = app.run_on_main_thread(move || {
+        receive_event_links(&handle, arguments.into_iter().skip(1).collect());
+    });
+}
+
+async fn receive_startup_links<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    arguments: impl IntoIterator<Item = std::ffi::OsString>,
+) {
+    for argument in arguments {
+        let Some(link) = argument.to_str() else {
+            continue;
+        };
+        receive_link(app, link).await;
+    }
+    // Early event links arrived after the startup arguments, so deliver them last.
+    let early = app.state::<EarlyLinks>();
+    let links = std::mem::take(&mut *early.0.lock().expect("early links lock poisoned"));
+    for link in links {
+        receive_link(app, &link).await;
+    }
+}
+
 fn main() {
     #[cfg(desktop)]
     let daemon_only = std::env::args_os()
@@ -245,9 +311,6 @@ fn main() {
         return;
     }
     tracing::info!(pid = std::process::id(), "startup");
-    let incoming = std::env::args_os()
-        .skip(1)
-        .find_map(|argument| pairing_request(argument.to_str()?));
     let loaded = read_connection();
     let error = loaded.as_ref().err().cloned();
     if error.is_some() {
@@ -260,21 +323,15 @@ fn main() {
     let saved_instance = connection
         .as_ref()
         .and_then(Connection::saved_local_instance);
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default().manage(EarlyLinks::default());
     #[cfg(target_os = "macos")]
     let builder = builder.enable_macos_default_menu(false);
     #[cfg(desktop)]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
-        if arguments.len() == 1 {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
-        }
-        for link in arguments.iter().skip(1) {
-            receive_link(app, link);
-        }
-    }));
+    let builder = builder.plugin(tauri_plugin_single_instance::init(receive_second_instance));
+    // The Linux plugin emits `deep-link://new-url` during setup, before the main WebView
+    // exists. There is no Rust listener, and Tauri delivers only to existing receivers.
+    #[cfg(target_os = "linux")]
+    let builder = builder.plugin(tauri_plugin_deep_link::init());
     #[cfg(desktop)]
     let builder = {
         let autostart = tauri_plugin_autostart::Builder::new().arg(agent_daemon::DAEMON_ONLY_ARG);
@@ -286,7 +343,6 @@ fn main() {
     };
     let bindings = connection_ipc::bindings();
     let application = builder
-        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(
@@ -327,9 +383,15 @@ fn main() {
             } else {
                 None
             };
-            app.manage(ShellState::new(
-                BootstrapState::initial(connection.as_ref(), local, error, revoked),
-                incoming,
+            app.manage(ShellState::new(BootstrapState::initial(
+                connection.as_ref(),
+                local,
+                error,
+                revoked,
+            )));
+            tauri::async_runtime::block_on(receive_startup_links(
+                app.handle(),
+                std::env::args_os().skip(1),
             ));
             if let Some(connection) = connection {
                 app.state::<desktop_tools::DesktopTools>()
@@ -342,6 +404,10 @@ fn main() {
                 .disable_drag_drop_handler()
                 .on_navigation(|url| allows_app_navigation(url, cfg!(dev)))
                 .build()?;
+            #[cfg(target_os = "linux")]
+            if let Err(error) = app.deep_link().register_all() {
+                tracing::warn!(?error, "Could not register the metheus URL scheme");
+            }
             Ok(())
         })
         .on_window_event(|_, event| match event {
@@ -364,19 +430,14 @@ fn main() {
     let mut environment = handle.env();
     // Rebuild argv at the process boundary so consumed pairing codes are never replayed.
     environment.args_os.truncate(1);
-    let exit = application.run_return(|_app, event| {
-        // Apple Events arrive after setup; the native queue retains links until the WebView subscribes.
+    let exit = application.run_return(|_app, event| match event {
         #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Opened { urls } = &event {
-            for url in urls {
-                receive_link(_app, url.as_str());
-            }
+        tauri::RunEvent::Opened { urls } => {
+            receive_event_links(_app, urls.into_iter().map(String::from).collect());
         }
-        match event {
-            tauri::RunEvent::ExitRequested { code, .. } => tracing::info!(?code, "exit-requested"),
-            tauri::RunEvent::Exit => tracing::info!("exit"),
-            _ => {}
-        }
+        tauri::RunEvent::ExitRequested { code, .. } => tracing::info!(?code, "exit-requested"),
+        tauri::RunEvent::Exit => tracing::info!("exit"),
+        _ => {}
     });
     tracing::info!(code = exit, "event-loop-return");
     tauri::async_runtime::block_on(async {
