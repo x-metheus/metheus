@@ -160,16 +160,16 @@ test("MCP Settings CRUD uses the selected daemon and its device pairing", async 
     .mockResolvedValueOnce(new Response(null, { status: 204 }));
 
   try {
-    expect(await agentDaemon.mcpApps(scope, signal)).toEqual([app, official]);
-    expect(await agentDaemon.createMcpApp(scope, mcpAppUpdate(draft))).toEqual(app);
-    expect(await agentDaemon.mcpApp(scope, app.id, signal)).toEqual(unavailable);
-    expect(await agentDaemon.saveMcpApp(scope, app.id, mcpAppUpdate({ ...draft, credential: "explicit-token" }))).toEqual(app);
-    await agentDaemon.removeMcpApp(scope, app.id);
-    expect(await agentDaemon.saveMcpPermissions(scope, official.id, permission)).toEqual(updatedOfficial);
-    await agentDaemon.removeMcpConnection(scope, official.id, "account/fixture");
+    expect(await agentDaemon.mcpApps(signal, scope)).toEqual([app, official]);
+    expect(await agentDaemon.createMcpApp(mcpAppUpdate(draft), scope)).toEqual(app);
+    expect(await agentDaemon.mcpApp(app.id, signal, scope)).toEqual(unavailable);
+    expect(await agentDaemon.saveMcpApp(app.id, mcpAppUpdate({ ...draft, credential: "explicit-token" }), scope)).toEqual(app);
+    await agentDaemon.removeMcpApp(app.id, scope);
+    expect(await agentDaemon.saveMcpPermissions(official.id, permission, scope)).toEqual(updatedOfficial);
+    await agentDaemon.removeMcpConnection(official.id, "account/fixture", scope);
 
     selectedDaemon = "https://another-daemon.example";
-    await expect(agentDaemon.removeMcpApp(scope, app.id)).rejects.toMatchObject({ problem: { code: "desktop_connection_changed" } });
+    await expect(agentDaemon.removeMcpApp(app.id, scope)).rejects.toMatchObject({ problem: { code: "desktop_connection_changed" } });
 
     const settingsPath = `${daemon}/settings/mcp`;
     const appPath = `${settingsPath}/docs%2Ffixture`;

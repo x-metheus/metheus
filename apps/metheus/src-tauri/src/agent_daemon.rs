@@ -28,7 +28,7 @@ use tauri_plugin_autostart::ManagerExt as _;
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::http::{client_builder, https_client, read_bounded_into};
+use crate::http::{client_builder, https_client, read_bounded_into, ReadBoundedError};
 use crate::shell_error::ShellError;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
@@ -1272,20 +1272,14 @@ async fn read_json_body<T: DeserializeOwned>(
     mut response: Response,
 ) -> Result<T, JsonResponseError> {
     let mut body = Vec::new();
-    read_bounded_into(
-        &mut response,
-        &mut body,
-        MAX_RESPONSE_BYTES,
-        |error| {
-            if error.is_timeout() {
-                JsonResponseError::TimedOut
-            } else {
+    read_bounded_into(&mut response, &mut body, MAX_RESPONSE_BYTES)
+        .await
+        .map_err(|error| match error {
+            ReadBoundedError::Transport(error) if error.is_timeout() => JsonResponseError::TimedOut,
+            ReadBoundedError::Transport(_) | ReadBoundedError::TooLarge => {
                 JsonResponseError::Invalid
             }
-        },
-        || JsonResponseError::Invalid,
-    )
-    .await?;
+        })?;
     serde_json::from_slice(&body).map_err(|_| JsonResponseError::Invalid)
 }
 

@@ -19,7 +19,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   agentDaemon, DaemonError, type VaultCredential, type VaultCredentialKind, type VaultCredentialUpdate, type VaultField,
 } from "../../lib/agentDaemon.ts";
-import type { ConnectionGeneration, ConnectionScope } from "../../lib/generated/bindings.ts";
+import type { ConnectionScope } from "../../lib/generated/bindings.ts";
 import type { DisplayProblem } from "../../lib/i18n/problems/types.ts";
 import { problemField, problemFromError } from "../../lib/problems.ts";
 import { translate } from "../../lib/i18n/catalogs.ts";
@@ -45,13 +45,12 @@ const templates: Record<VaultCredentialKind, readonly TemplateField[]> = {
   custom: [],
 };
 
-export function CredentialVault({ baseUrl, connectionGeneration = "0" }: { baseUrl: string; connectionGeneration?: ConnectionGeneration }) {
+export function CredentialVault({ scope }: { scope: ConnectionScope }) {
   const { locale } = useDisplayLanguage();
   const queryClient = useQueryClient();
-  const scope: ConnectionScope = { expectedOrigin: baseUrl, connectionGeneration };
-  const queryKey = ["credential-vault", baseUrl];
+  const queryKey = ["credential-vault", scope.expectedOrigin];
   const vault = useQuery({
-    queryKey, queryFn: ({ signal }) => agentDaemon.vaultCredentials(scope, signal),
+    queryKey, queryFn: ({ signal }) => agentDaemon.vaultCredentials(signal, scope),
     refetchOnMount: "always",
   });
   const [search, setSearch] = useState("");
@@ -125,7 +124,7 @@ function VaultEditor({ scope, credential, close, refresh }: {
     setPending("save");
     setError(undefined);
     try {
-      await agentDaemon.saveVaultCredential(scope, update, credential?.handle);
+      await agentDaemon.saveVaultCredential(update, credential?.handle, scope);
       close();
       await refresh();
     } catch (error) {
@@ -141,7 +140,7 @@ function VaultEditor({ scope, credential, close, refresh }: {
     setPending("delete");
     setError(undefined);
     try {
-      await agentDaemon.removeVaultCredential(scope, credential.handle);
+      await agentDaemon.removeVaultCredential(credential.handle, scope);
       close();
       await refresh();
     } catch (error) {

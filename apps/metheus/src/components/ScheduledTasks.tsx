@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { agentDaemon, DaemonError, type ScheduledTask, type ScheduleRecurrence, type WebhookSetup } from "../lib/agentDaemon.ts";
-import type { ConnectionGeneration, ConnectionScope } from "../lib/generated/bindings.ts";
+import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { Locale } from "../lib/i18n/locale.ts";
@@ -15,16 +15,14 @@ import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 export const scheduledTasksKey = (baseUrl: string, botId: string) => ["scheduled-tasks", baseUrl, botId];
 
-export function ScheduledTasks({ baseUrl, connectionGeneration = "0", botId, close }: {
-  baseUrl: string;
-  connectionGeneration?: ConnectionGeneration;
+export function ScheduledTasks({ scope, botId, close }: {
+  scope: ConnectionScope;
   botId: string;
   close: () => void;
 }) {
   const { locale } = useDisplayLanguage();
   const queryClient = useQueryClient();
-  const scope: ConnectionScope = { expectedOrigin: baseUrl, connectionGeneration };
-  const queryKey = scheduledTasksKey(baseUrl, botId);
+  const queryKey = scheduledTasksKey(scope.expectedOrigin, botId);
   const plans = useQuery({ queryKey, queryFn: ({ signal }) => agentDaemon.scheduledTasks(botId, signal, scope) });
   const update = useMutation({
     mutationFn: async ({ id, enabled }: { id: string; enabled?: boolean }) => {
@@ -132,7 +130,7 @@ function WebhookDetails({ scope, botId, taskId, locale, reload }: {
     setProblem(undefined);
     setSetup("loading");
     try {
-      setSetup(await agentDaemon.webhookSetup(scope, botId, taskId));
+      setSetup(await agentDaemon.webhookSetup(botId, taskId, scope));
     } catch (error) {
       setSetup(null);
       setProblem(problemFromError(error));

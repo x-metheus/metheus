@@ -1496,7 +1496,7 @@ test("paired desktop catches up on other Bots and keeps terminal requests closed
       {
         notify: notification => notifications.push(notification), reconnectDelayMs: 0,
         credentials: {
-          loadPending: signal => agentDaemon.pendingCredentialRequests({ expectedOrigin: baseUrl, connectionGeneration: "0" }, signal),
+          loadPending: signal => agentDaemon.pendingCredentialRequests(signal, { expectedOrigin: baseUrl, connectionGeneration: "0" }),
           receive: update => {
             const pending = receiveCredentialRequest(feeds, update);
             if (update.status === "stale") terminalsReceived.resolve();

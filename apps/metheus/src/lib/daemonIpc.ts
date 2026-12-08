@@ -1,4 +1,4 @@
-import { commands, type CancellationHandle, type CancellationId, type ConnectionScope, type ShellError } from "./generated/bindings.ts";
+import { commands, type CancellationHandle, type CancellationId, type ConnectionGeneration, type ConnectionScope, type ShellError } from "./generated/bindings.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
 import { decodeProblem, decodeShellProblem, ProblemError, shellNotice } from "./problems.ts";
 
@@ -37,10 +37,22 @@ export async function resultOf<T>(call: Promise<NativeResult<T>>): Promise<T> {
   throw new DaemonError(undefined, { code: "shell_command_failed" });
 }
 
+export interface ActiveConnectionSnapshot {
+  paired: boolean;
+  baseUrl: string | null;
+  connectionGeneration: ConnectionGeneration;
+  protocolVersion: number;
+}
+
 let protocolVersion: number | undefined;
+let watchedConnection: ActiveConnectionSnapshot | undefined;
 
 export function setDesktopProtocolVersion(version: number): void {
   protocolVersion = version;
+}
+
+export function setWatchedConnection(snapshot: ActiveConnectionSnapshot | undefined): void {
+  watchedConnection = snapshot;
 }
 
 export function desktopProtocolVersion(): number {
@@ -52,6 +64,25 @@ export async function daemonBootstrap() {
   const bootstrap = await resultOf(commands.bootstrap());
   protocolVersion = bootstrap.protocol.version;
   return bootstrap;
+}
+
+export async function currentConnectionSnapshot(): Promise<ActiveConnectionSnapshot> {
+  if (watchedConnection) return watchedConnection;
+  const snapshot = await daemonBootstrap();
+  return {
+    paired: snapshot.paired,
+    baseUrl: snapshot.baseUrl,
+    connectionGeneration: snapshot.connectionGeneration,
+    protocolVersion: snapshot.protocol.version,
+  };
+}
+
+export async function assertActiveScope(scope: ConnectionScope): Promise<number> {
+  const current = await currentConnectionSnapshot();
+  if (!current.paired || current.baseUrl !== scope.expectedOrigin || current.connectionGeneration !== scope.connectionGeneration) {
+    throw connectionChanged();
+  }
+  return current.protocolVersion;
 }
 
 export async function waitFor(ms: number, signal?: AbortSignal): Promise<void> {

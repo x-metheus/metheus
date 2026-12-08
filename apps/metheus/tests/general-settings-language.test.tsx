@@ -363,7 +363,7 @@ test("Conversation navigation follows the Display Language", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   client.setQueryData(["daemon-protocol", baseUrl], true);
   client.setQueryData(["agent-bots", baseUrl], []);
-  client.setQueryData(agentSettingsKey(baseUrl, "0"), configuredSettings);
+  client.setQueryData(agentSettingsKey({ expectedOrigin: baseUrl, connectionGeneration: "0" }), configuredSettings);
   const restoreNative = installNativeFixture({
     baseUrl, protocol: { version: 5 },
   });
@@ -412,6 +412,7 @@ test("General labels the System option when unsupported OS languages fall back t
 });
 
 const baseUrl = "http://127.0.0.1:7322";
+const scope = { expectedOrigin: baseUrl, connectionGeneration: "0" };
 const unconfiguredSettings = {
   active: null, storedCredentials: { openai: false, anthropic: false }, writable: true,
 } satisfies AgentSettings;
@@ -511,15 +512,15 @@ test("pending and failed Agent Settings refreshes preserve the last confirmed pr
     await start(["en"]);
     const newBot = await waitForSettingsElement(browser, 'button[aria-label="New Bot"]') as BrowserButton;
     responses["/settings"] = refreshedSettings.promise;
-    await act(async () => { void client.invalidateQueries({ queryKey: agentSettingsKey(baseUrl, "0") }); });
+    await act(async () => { void client.invalidateQueries({ queryKey: agentSettingsKey({ expectedOrigin: baseUrl, connectionGeneration: "0" }) }); });
     expect(newBot.disabled).toBe(false);
 
     await act(async () => refreshedSettings.resolve(unconfiguredSettings));
     await waitForSettingsElement(browser, 'button[aria-label="New Bot"][disabled]');
 
     responses["/settings"] = new Response(null, { status: 503 });
-    await act(async () => { await client.invalidateQueries({ queryKey: agentSettingsKey(baseUrl, "0") }); });
-    expect(client.getQueryState(agentSettingsKey(baseUrl, "0"))?.status).toBe("error");
+    await act(async () => { await client.invalidateQueries({ queryKey: agentSettingsKey({ expectedOrigin: baseUrl, connectionGeneration: "0" }) }); });
+    expect(client.getQueryState(agentSettingsKey({ expectedOrigin: baseUrl, connectionGeneration: "0" }))?.status).toBe("error");
     expect(newBot.disabled).toBe(true);
     expect(browser.document.querySelector('main [data-slot="empty-description"]')?.textContent)
       .toBe("Set up a Provider Configuration before creating a Bot.");
@@ -551,7 +552,7 @@ test.each(providerSettingsAccess)("an open New Bot dialog blocks creation after 
     expect(submit.disabled).toBe(false);
 
     responses["/settings"] = { ...unconfiguredSettings, writable };
-    await act(async () => { await client.invalidateQueries({ queryKey: agentSettingsKey(baseUrl, "0") }); });
+    await act(async () => { await client.invalidateQueries({ queryKey: agentSettingsKey({ expectedOrigin: baseUrl, connectionGeneration: "0" }) }); });
     await waitForSettingsElement(browser, 'button[aria-label="New Bot"][disabled]');
     await act(async () => form.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true })));
     expect(botCreations).toBe(0);
@@ -645,7 +646,7 @@ test.each(providerSettingsAccess)("provider removal preserves the Conversation d
     expect(send.disabled).toBe(false);
 
     responses["/settings"] = { ...unconfiguredSettings, writable };
-    await act(async () => { await client.invalidateQueries({ queryKey: agentSettingsKey(baseUrl, "0") }); });
+    await act(async () => { await client.invalidateQueries({ queryKey: agentSettingsKey({ expectedOrigin: baseUrl, connectionGeneration: "0" }) }); });
     await waitForSettingsElement(browser, 'button[aria-label="New Bot"][disabled]');
     expect(message.disabled).toBe(true);
     expect(send.disabled).toBe(true);
@@ -740,7 +741,7 @@ test("programmatic Settings navigation opens Providers and restores focus when c
     const settings = useSettingsDialog();
     return <SidebarProvider>
       <button id="open-provider-settings" onClick={() => openSettings("providers")}>Configure provider</button>
-      <SettingsDialog baseUrl={baseUrl} connectionGeneration="0" local={local} settings={settings} returnFocus={() => null} />
+      <SettingsDialog scope={scope} local={local} settings={settings} returnFocus={() => null} />
     </SidebarProvider>;
   }
 
@@ -763,7 +764,7 @@ test("Settings search shows results for a localized section title and an English
   function Settings() {
     const settings = useSettingsDialog();
     return <SidebarProvider>
-      <SettingsDialog baseUrl={baseUrl} connectionGeneration="0" local={local} settings={settings} returnFocus={() => null} />
+      <SettingsDialog scope={scope} local={local} settings={settings} returnFocus={() => null} />
     </SidebarProvider>;
   }
 
@@ -800,7 +801,7 @@ test("the Credential Vault formats the last-used date in the Display Language", 
     expect(time.textContent).toBe("最終使用日時 2026/11/23 13:14:15");
     expect(browser.document.querySelector("h2")?.textContent).toBe("認証情報保管庫");
     expect(browser.document.body.textContent).toContain("Work account");
-  }, <CredentialVault baseUrl={baseUrl} />);
+  }, <CredentialVault scope={scope} />);
 });
 
 test("the workspace reflects the shared Scheduled Tasks panel state", async () => {
@@ -840,13 +841,13 @@ test("Settings sections render localized chrome alongside saved rules", async ()
     expect(browser.document.querySelector("form")?.getAttribute("aria-label")).toBe("Bot 權限");
     expect(browser.document.querySelector('label[for="rules-always-ask"]')?.textContent).toBe("一律詢問");
     expect(browser.document.querySelector("textarea")?.value).toBe("Ask before sending email");
-  }, <><ProviderSettings baseUrl={baseUrl} connectionGeneration="0" /><BotPermissions baseUrl={baseUrl} /></>);
+  }, <><ProviderSettings scope={scope} /><BotPermissions scope={scope} /></>);
 });
 
 test("activating a Provider Configuration updates another Agent Settings subscriber", async () => {
   const { useAgentSettings } = await import("../src/lib/providerSettings.ts");
   function ActiveProvider() {
-    const { data } = useAgentSettings(baseUrl, "0");
+    const { data } = useAgentSettings(scope);
     return <output data-active-model={data?.active?.model}>{data?.active?.model ?? "No active provider"}</output>;
   }
 
@@ -876,7 +877,7 @@ test("activating a Provider Configuration updates another Agent Settings subscri
     await act(async () => (activate as BrowserElement).click());
     await waitForSettingsElement(browser, 'output[data-active-model="custom-model"]');
     expect(browser.document.querySelector("output")?.textContent).toBe("custom-model");
-  }, <><ActiveProvider /><ProviderSettings baseUrl={baseUrl} connectionGeneration="0" /></>);
+  }, <><ActiveProvider /><ProviderSettings scope={scope} /></>);
 });
 
 const diagnostic = "English diagnostic from the Agent Daemon";
@@ -907,7 +908,7 @@ test.each([
     await act(async () => form.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true })));
     const control = await waitForSettingsElement(browser, `${selector}[aria-invalid="true"]`);
     expectFieldProblem(browser, control as unknown as Element, message);
-  }, <CredentialVault baseUrl={baseUrl} />);
+  }, <CredentialVault scope={scope} />);
 });
 
 test("a Credential Request shows rejected host bindings beside the host field", async () => {
@@ -920,7 +921,7 @@ test("a Credential Request shows rejected host bindings beside the host field", 
     await start(["ja"]);
     const control = await waitForSettingsElement(browser, 'textarea[aria-invalid="true"]');
     expectFieldProblem(browser, control as unknown as Element, "ホスト名を入力してください");
-  }, <CredentialRequestCard daemon={baseUrl} disabled={false} request={{
+  }, <CredentialRequestCard scope={scope} disabled={false} request={{
     id: "capture", bot: "bot", kind: "custom", status: "pending", persistence: "vault",
     label: "Reports", reason: "Read reports", fields: [], allowedHosts: ["*.com"],
   }} />);
@@ -946,7 +947,7 @@ test("a Credential Request can retry checking hosts and shows unreadable respons
     expect(notice.textContent).toContain("The address did not return a valid Agent Daemon response.");
     expect(notice.querySelector("button")).toBeNull();
     expect(browser.document.body.textContent).not.toContain(diagnostic);
-  }, <CredentialRequestCard daemon={baseUrl} disabled={false} request={{
+  }, <CredentialRequestCard scope={scope} disabled={false} request={{
     id: "capture", bot: "bot", kind: "custom", status: "pending", persistence: "ephemeral",
     label: "Reports", reason: "Read reports", fields: [], allowedHosts: ["api.example.test"],
   }} />);
@@ -962,7 +963,7 @@ test("an incomplete Credential Request preserves entered values and identifies t
     await act(async () => form.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true })));
     expect(username.value).toBe("Analyst");
     expectFieldProblem(browser, password as unknown as Element, "この項目の値を入力してください");
-  }, <CredentialRequestCard daemon={baseUrl} disabled={false} request={{
+  }, <CredentialRequestCard scope={scope} disabled={false} request={{
     id: "capture", bot: "bot", kind: "login", status: "pending", persistence: "ephemeral",
     label: "Reports", reason: "Read reports", allowedHosts: [], fields: [
       { name: "username", label: "Username", secret: false }, { name: "password", label: "Password", secret: true },
@@ -976,7 +977,7 @@ test("a Credential Request explains why a Vault Credential needs a host binding"
     const hosts = browser.document.querySelector("textarea")!;
     await act(async () => { hosts.focus(); hosts.blur(); });
     expectFieldProblem(browser, hosts as unknown as Element, "Add at least one host binding");
-  }, <CredentialRequestCard daemon={baseUrl} disabled={false} request={{
+  }, <CredentialRequestCard scope={scope} disabled={false} request={{
     id: "capture", bot: "bot", kind: "login", status: "pending", persistence: "vault",
     label: "Reports", reason: "Read reports", allowedHosts: [], fields: [],
   }} />);
@@ -996,7 +997,7 @@ test("a Bot Permissions rejection identifies the rule list to correct", async ()
     await act(async () => (submit as BrowserElement).click());
     const field = await waitForSettingsElement(browser, '#rules-allow[aria-invalid="true"]');
     expectFieldProblem(browser, field as unknown as Element, "空白行は削除してください");
-  }, <BotPermissions baseUrl={baseUrl} />);
+  }, <BotPermissions scope={scope} />);
 });
 
 test("a rejected Vault save tells the user which cleared secret to re-enter", async () => {
@@ -1022,7 +1023,7 @@ test("a rejected Vault save tells the user which cleared secret to re-enter", as
     expect(password.value).toBe("");
     await submit();
     expectFieldProblem(browser, password as unknown as Element, "Enter a value for this field.");
-  }, <CredentialVault baseUrl={baseUrl} />);
+  }, <CredentialVault scope={scope} />);
 });
 
 test("a custom field error cannot hide a newer Vault revision conflict", async () => {
@@ -1051,7 +1052,7 @@ test("a custom field error cannot hide a newer Vault revision conflict", async (
     await waitForSettingsElement(browser, '[role="alert"]');
     expect(form.textContent).toContain("This Vault Credential has changed.");
     expect([...form.querySelectorAll("button")].some(button => button.textContent === "Reload")).toBe(true);
-  }, <CredentialVault baseUrl={baseUrl} />);
+  }, <CredentialVault scope={scope} />);
 });
 
 test("the saved Credential Request host remedy opens Credential Vault settings", async () => {

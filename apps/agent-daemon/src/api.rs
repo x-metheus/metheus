@@ -15,7 +15,6 @@ mod webhooks;
 
 use std::borrow::Cow;
 use std::convert::Infallible;
-use std::fmt::Display;
 use std::num::NonZeroUsize;
 
 use axum::extract::State;
@@ -582,13 +581,4 @@ const STORAGE_FAILED: ApiError = ApiError::coded(
 fn store_error(error: anyhow::Error) -> ApiError {
     crate::logging::failure("storage_failed", "Storage operation failed", &error);
     STORAGE_FAILED
-}
-
-fn writer_unavailable(error: impl Display) -> ApiError {
-    tracing::error!(
-        code = "storage_writer_unavailable",
-        %error,
-        "Conversation writer unavailable"
-    );
-    WriterError::Unavailable.into()
 }

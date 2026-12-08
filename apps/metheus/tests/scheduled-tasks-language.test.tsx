@@ -40,7 +40,7 @@ async function withPanel(tasks: ScheduledTask[] | undefined, run: (browser: Wind
       <QueryClientProvider client={query}>
         <DisplayLanguageProvider preferredLanguages={["en"]}>
           <ChooseJapanese />
-          {content ?? <ScheduledTasks baseUrl={baseUrl} botId={botId} close={() => {}} />}
+          {content ?? <ScheduledTasks scope={{ expectedOrigin: baseUrl, connectionGeneration: "0" }} botId={botId} close={() => {}} />}
         </DisplayLanguageProvider>
       </QueryClientProvider>,
     ));

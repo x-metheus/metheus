@@ -148,19 +148,19 @@ impl Store {
 
     pub(crate) async fn save_bot_permissions(&self, update: Settings) -> Result<Settings> {
         let (update, changed) = self.run(move |db| {
-            let (changed, _) = db.commit_expiring_approvals(|tx| {
-                let (previous_revision, previous) = settings(tx)?;
-                if update == previous {
-                    return Ok(false);
-                }
+            let (previous_revision, previous) = settings(&db.connection)?;
+            if update == previous {
+                return Ok((update, false));
+            }
+            db.commit_expiring_approvals(|tx| {
                 tx.execute(
                     "INSERT INTO bot_approval_settings VALUES (1, ?1, ?2)
                      ON CONFLICT(singleton) DO UPDATE SET revision = excluded.revision, settings = excluded.settings",
                     params![previous_revision + 1, serde_json::to_string(&update)?],
                 )?;
-                Ok(true)
+                Ok(())
             })?;
-            Ok((update, changed))
+            Ok((update, true))
         }).await?;
         if changed {
             self.events_changed();

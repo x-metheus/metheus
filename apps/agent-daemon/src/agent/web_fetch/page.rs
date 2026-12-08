@@ -75,17 +75,9 @@ async fn read_page(url: Url, mut response: Response) -> Result<Page, Failure> {
         .get_param(mime::CHARSET)
         .and_then(|charset| Encoding::for_label(charset.as_str().as_bytes()))
         .unwrap_or(UTF_8);
-    let mut body = Vec::new();
-    let mut truncated = false;
-    while let Some(chunk) = response.chunk().await.map_err(|_| Failure::Unavailable)? {
-        let remaining = BODY_LIMIT - body.len();
-        if chunk.len() > remaining {
-            body.extend_from_slice(&chunk[..remaining]);
-            truncated = true;
-            break;
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let (body, mut truncated) = crate::network::read_truncated(&mut response, BODY_LIMIT)
+        .await
+        .map_err(|_| Failure::Unavailable)?;
 
     let mut text = if is_html {
         tokio::task::spawn_blocking(move || html_text(&encoding.decode(&body).0))

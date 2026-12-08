@@ -116,7 +116,7 @@ export function AgentConversationView({ bot, baseUrl, scope, feed, cache, unconf
         const { request } = part;
         const id = `credential-request-${request.id}`;
         return <MessageScrollerItem key={id} messageId={id} id={id} tabIndex={-1}>
-          <CredentialRequestCard request={request} daemon={baseUrl} connectionGeneration={scope?.connectionGeneration} disabled={connection !== "connected"} />
+          <CredentialRequestCard request={request} scope={scope ?? { expectedOrigin: baseUrl, connectionGeneration: "0" }} disabled={connection !== "connected"} />
         </MessageScrollerItem>;
       }
       case "response-work": {

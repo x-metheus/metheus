@@ -203,8 +203,8 @@ test("Agent Settings requests use the paired origin and generation and cancel th
     },
   } });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  const options = agentSettingsOptions(baseUrl, "13");
-  client.setQueryData(agentSettingsOptions(baseUrl, "12").queryKey, {
+  const options = agentSettingsOptions({ expectedOrigin: baseUrl, connectionGeneration: "13" });
+  client.setQueryData(agentSettingsOptions({ expectedOrigin: baseUrl, connectionGeneration: "12" }).queryKey, {
     active: null, storedCredentials: { openai: false, anthropic: false }, writable: true,
   });
   const fetchSettings = client.fetchQuery(options);

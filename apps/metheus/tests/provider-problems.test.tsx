@@ -41,7 +41,7 @@ async function withDesktop(run: (browser: Window) => Promise<void>, language = "
   try {
     await act(async () => root.render(
       <QueryClientProvider client={client}>
-        <DisplayLanguageProvider preferredLanguages={[language]}>{content ?? <ProviderSettings baseUrl={baseUrl} connectionGeneration="0" />}</DisplayLanguageProvider>
+        <DisplayLanguageProvider preferredLanguages={[language]}>{content ?? <ProviderSettings scope={{ expectedOrigin: baseUrl, connectionGeneration: "0" }} />}</DisplayLanguageProvider>
       </QueryClientProvider>,
     ));
     await run(browser);

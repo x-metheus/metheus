@@ -82,13 +82,13 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
     retry: (attempt, error) => attempt === 0 && !(error instanceof ProtocolMismatch),
   });
   const connectionReady = paired && !mismatch && (daemon.paired ? local.attached : compatibility.data === true);
-  const settings = useAgentSettings(baseUrl, connectionGeneration, connectionReady);
+  const settings = useAgentSettings(scope, connectionReady);
   const queryClient = useQueryClient();
   useEffect(() => subscribeProviderUnconfigured(origin => {
     if (origin.expectedOrigin === baseUrl && origin.connectionGeneration === connectionGeneration) {
-      void queryClient.invalidateQueries({ queryKey: agentSettingsKey(baseUrl, connectionGeneration) });
+      void queryClient.invalidateQueries({ queryKey: agentSettingsKey(scope) });
     }
-  }), [baseUrl, connectionGeneration, queryClient]);
+  }), [baseUrl, connectionGeneration, queryClient, scope]);
   const providerStepSkipped = useProviderStepSkipped(connectionGeneration);
   const [enteredGeneration, setEnteredGeneration] = useState<ConnectionGeneration>();
   const phase = resolveDesktopPhase(paired, connectionReady, settings.data, settings.isError,
@@ -307,7 +307,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
         notify: notification => showNotification(notification),
         onProblem: setSyncProblem,
         recoveries: {
-          loadPending: signal => agentDaemon.pendingCredentialRecoveries(scope, signal),
+          loadPending: signal => agentDaemon.pendingCredentialRecoveries(signal, scope),
           attention: pending => {
             setCredentialFailures(pending);
             const key = ["agent-bots", baseUrl];
@@ -318,7 +318,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
           },
         },
         credentials: {
-          loadPending: signal => agentDaemon.pendingCredentialRequests(scope, signal),
+          loadPending: signal => agentDaemon.pendingCredentialRequests(signal, scope),
           receive: request => {
             const pending = receiveCredentialRequest(feeds, request);
             const key = ["agent-bots", baseUrl];
@@ -430,13 +430,13 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
               </Empty>}
           </div>}
         </div>
-        {bot && tasksOpen && <ScheduledTasks key={bot.id} baseUrl={baseUrl} connectionGeneration={scope.connectionGeneration} botId={bot.id} close={() => {
+        {bot && tasksOpen && <ScheduledTasks key={bot.id} scope={scope} botId={bot.id} close={() => {
           setTasksOpen(false);
           tasksButton.current?.focus();
         }} />}
       </div>
     </SidebarInset>
-    <SettingsDialog baseUrl={baseUrl} connectionGeneration={scope.connectionGeneration} local={local} settings={settings} returnFocus={settingsReturnFocus} />
+    <SettingsDialog scope={scope} local={local} settings={settings} returnFocus={settingsReturnFocus} />
     {action && <BotDialog key={action.kind === "create" ? "create" : `${action.kind}:${action.bot.id}`}
       action={action} unconfiguredSettings={unconfiguredSettings} close={() => setBotAction(undefined, action)} reload={() => {
       setBotAction(undefined, action);

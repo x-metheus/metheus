@@ -19,7 +19,7 @@ use crate::agent_daemon::{daemon_request_error, probe_remote_protocol, LocalDaem
 use crate::connection_ipc::{
     CancellationHandle, CancellationId, ConnectionGeneration, ConnectionScope,
 };
-use crate::http::{https_client, read_bounded_into};
+use crate::http::{https_client, read_bounded_into, ReadBoundedError};
 use crate::{shell_error::ShellError, Connection};
 
 pub(super) mod attachments;
@@ -302,14 +302,12 @@ async fn read_body(
     too_large: impl FnOnce() -> ShellError,
 ) -> Result<Vec<u8>, ShellError> {
     let mut bytes = Vec::new();
-    read_bounded_into(
-        &mut response,
-        &mut bytes,
-        limit,
-        daemon_request_error,
-        too_large,
-    )
-    .await?;
+    read_bounded_into(&mut response, &mut bytes, limit)
+        .await
+        .map_err(|error| match error {
+            ReadBoundedError::Transport(error) => daemon_request_error(error),
+            ReadBoundedError::TooLarge => too_large(),
+        })?;
     Ok(bytes)
 }
 

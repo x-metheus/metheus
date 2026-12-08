@@ -1,25 +1,25 @@
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { agentDaemon, DaemonError, type Provider, type ProviderConfigurations } from "./agentDaemon.ts";
-import type { ConnectionGeneration, ConnectionScope } from "./generated/bindings.ts";
+import type { ConnectionScope } from "./generated/bindings.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
 import { problemFromError } from "./problems.ts";
 
-export function agentSettingsKey(baseUrl: string, connectionGeneration: ConnectionGeneration) {
-  return ["agent-settings", baseUrl, connectionGeneration] as const;
+export function agentSettingsKey({ expectedOrigin, connectionGeneration }: ConnectionScope) {
+  return ["agent-settings", expectedOrigin, connectionGeneration] as const;
 }
 
-export function agentSettingsOptions(baseUrl: string, connectionGeneration: ConnectionGeneration) {
+export function agentSettingsOptions(scope: ConnectionScope) {
   return queryOptions({
-    queryKey: agentSettingsKey(baseUrl, connectionGeneration),
+    queryKey: agentSettingsKey(scope),
     refetchInterval: 30_000,
     refetchIntervalInBackground: false,
-    queryFn: ({ signal }) => agentDaemon.settings(signal, { expectedOrigin: baseUrl, connectionGeneration }),
+    queryFn: ({ signal }) => agentDaemon.settings(signal, scope),
   });
 }
 
-export function useAgentSettings(baseUrl: string, connectionGeneration: ConnectionGeneration, enabled = true) {
-  return useQuery({ ...agentSettingsOptions(baseUrl, connectionGeneration), enabled });
+export function useAgentSettings(scope: ConnectionScope, enabled = true) {
+  return useQuery({ ...agentSettingsOptions(scope), enabled });
 }
 
 export function providerConfigurationsKey({ expectedOrigin, connectionGeneration }: ConnectionScope) {
@@ -43,7 +43,7 @@ export function providerWriteFailure(error: unknown, confirmed: boolean, retry: 
 
 export function useProviderWrites(scope: ConnectionScope) {
   const client = useQueryClient();
-  const settingsKey = agentSettingsKey(scope.expectedOrigin, scope.connectionGeneration);
+  const settingsKey = agentSettingsKey(scope);
   const providersKey = providerConfigurationsKey(scope);
 
   async function applyConfigurations(saved: ProviderConfigurations) {

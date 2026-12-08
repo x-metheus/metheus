@@ -202,13 +202,9 @@ impl Http {
             return Err(Error::DiscoveryFailed);
         }
         let headers = std::mem::take(response.headers_mut());
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| Error::DiscoveryFailed)? {
-            if chunk.len() > BODY_LIMIT - body.len() {
-                return Err(Error::DiscoveryFailed);
-            }
-            body.extend_from_slice(&chunk);
-        }
+        let mut body = crate::network::read_bounded(&mut response, BODY_LIMIT)
+            .await
+            .map_err(|_| Error::DiscoveryFailed)?;
         if is_get && status == StatusCode::OK {
             validate_issuer_origin(&url, &body)?;
         } else if let Some(registered) = registered_redirects {

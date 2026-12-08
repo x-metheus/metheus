@@ -31,16 +31,16 @@ export async function authorizeMcpApp(scope: ConnectionScope, app: McpApp, conne
   try {
     if (usesRelay) listener = await resultOf(commands.prepareMcpOauthCallback());
     signal.throwIfAborted();
-    const start = await agentDaemon.startMcpAuthorization(scope, app.id, connection, listener?.redirectUri, signal);
+    const start = await agentDaemon.startMcpAuthorization(app.id, connection, listener?.redirectUri, signal, scope);
     attempt = start.id;
     signal.throwIfAborted();
     await resultOf(commands.openBrowser(start.authorizationUrl));
     if (listener) {
       const query = await resultOf(commands.receiveMcpOauthCallback(listener.id));
-      await agentDaemon.submitMcpAuthorizationCallback(scope, attempt, query, signal);
+      await agentDaemon.submitMcpAuthorizationCallback(attempt, query, signal, scope);
     }
     for (;;) {
-      const result = await agentDaemon.mcpAuthorization(scope, attempt, signal);
+      const result = await agentDaemon.mcpAuthorization(attempt, signal, scope);
       if (result.status === "connected") {
         complete = true;
         return;
@@ -52,7 +52,7 @@ export async function authorizeMcpApp(scope: ConnectionScope, app: McpApp, conne
   } finally {
     signal.removeEventListener("abort", cancelListener);
     cancelListener();
-    if (attempt && !complete) void agentDaemon.cancelMcpAuthorization(scope, attempt).catch(() => undefined);
+    if (attempt && !complete) void agentDaemon.cancelMcpAuthorization(attempt, scope).catch(() => undefined);
   }
 }
 

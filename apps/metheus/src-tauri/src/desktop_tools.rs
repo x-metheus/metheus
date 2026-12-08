@@ -343,15 +343,9 @@ impl Peer {
                 return None;
             }
             let mut payload = Zeroizing::new(Vec::new());
-            read_bounded_into(
-                &mut response,
-                &mut payload,
-                MAX_PAYLOAD_BYTES,
-                |_| (),
-                || (),
-            )
-            .await
-            .ok()?;
+            read_bounded_into(&mut response, &mut payload, MAX_PAYLOAD_BYTES)
+                .await
+                .ok()?;
             Payload::parse(payload, fields)
         })
         .await

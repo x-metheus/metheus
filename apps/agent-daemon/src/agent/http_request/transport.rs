@@ -222,16 +222,10 @@ pub(super) async fn read_response(
             .and_then(|mime| mime.get_param(mime::CHARSET))
             .and_then(|charset| Encoding::for_label(charset.as_str().as_bytes()))
             .unwrap_or(UTF_8);
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| Failure::Transport)? {
-            let remaining = BODY_LIMIT - body.len();
-            if chunk.len() > remaining {
-                body.extend_from_slice(&chunk[..remaining]);
-                truncated = true;
-                break;
-            }
-            body.extend_from_slice(&chunk);
-        }
+        let (body, body_truncated) = crate::network::read_truncated(&mut response, BODY_LIMIT)
+            .await
+            .map_err(|_| Failure::Transport)?;
+        truncated |= body_truncated;
         let mut content = scrubber.redact(&encoding.decode(&body).0);
         truncated |= content.len() > TEXT_LIMIT;
         content.truncate(content.floor_char_boundary(TEXT_LIMIT));

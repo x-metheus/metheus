@@ -21,7 +21,7 @@ test("a terminal credential event closes the native card and later pending repla
   const baseUrl = "https://daemon.example";
   const render = (request: CredentialRequest) => renderToStaticMarkup(
     <DisplayLanguageProvider preferredLanguages={["ja"]}>
-      <QueryClientProvider client={query}><CredentialRequestCard request={request} daemon={baseUrl} disabled={false} /></QueryClientProvider>
+      <QueryClientProvider client={query}><CredentialRequestCard request={request} scope={{ expectedOrigin: baseUrl, connectionGeneration: "0" }} disabled={false} /></QueryClientProvider>
     </DisplayLanguageProvider>,
   );
   const position = new Map<string, string>();
@@ -82,9 +82,9 @@ test.each(["vault", "ephemeral"] as const)("%s capture clears fields before send
   try {
     const fields = takeCredentialFields(inputs);
     expect(inputs.map(input => input.value)).toEqual(["", ""]);
-    await agentDaemon.resolveCredentialRequest({ expectedOrigin: daemon, connectionGeneration: "0" }, pending, {
+    await agentDaemon.resolveCredentialRequest(pending, {
       decision: "save", persistence, name: "Reports", allowedHosts: ["api.example.test"], fields,
-    });
+    }, { expectedOrigin: daemon, connectionGeneration: "0" });
     const [url, options] = fetcher.mock.calls[0]!;
     expect(url).toBe(`${daemon}/bots/fixture-bot/credential-requests/request-1`);
     expect(options).toMatchObject({ method: "POST", redirect: "error", cache: "no-store" });

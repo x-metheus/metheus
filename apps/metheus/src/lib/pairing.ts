@@ -1,5 +1,8 @@
 import { clearPreviousProtocolMismatches, nativeProtocolMismatch, ProtocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
-import { connectionChanged, daemonBootstrap, desktopProtocolVersion, normalizeNotAgentDaemon, resultOf, setDesktopProtocolVersion } from "./daemonIpc.ts";
+import {
+  connectionChanged, daemonBootstrap, desktopProtocolVersion, normalizeNotAgentDaemon, resultOf,
+  setDesktopProtocolVersion, setWatchedConnection,
+} from "./daemonIpc.ts";
 import { commands, events, type BootstrapState, type ConnectionScope, type PairingDecision, type PairingRequest, type PendingPairingInfo } from "./generated/bindings.ts";
 import { desktopTimelineCache } from "./indexedTimelineCache.ts";
 import { subscribeNativeEvent } from "./nativeEvents.ts";
@@ -58,35 +61,30 @@ function applyConnectionSnapshot(bootstrap: BootstrapState): void {
   clearPreviousProtocolMismatches(bootstrap.connectionGeneration);
 }
 
+function syncWatchedConnection(): void {
+  setWatchedConnection(connectionWatchers > 0 && state ? {
+    paired: state.paired,
+    baseUrl: state.paired ? state.serviceUrl : null,
+    connectionGeneration: state.connectionGeneration,
+    protocolVersion: desktopProtocolVersion(),
+  } : undefined);
+}
+
 export function watchConnection(onError: (error: unknown) => void): () => void {
   connectionWatchers++;
+  syncWatchedConnection();
   let active = true;
   const stop = subscribeNativeEvent(events.connectionChanged, applyConnectionSnapshot, onError, () => {
     // Reconcile any commit between the initial bootstrap and event registration.
     void daemonBootstrap().then(snapshot => { if (active) applyConnectionSnapshot(snapshot); }, error => { if (active) onError(error); });
   });
-  return () => { connectionWatchers--; active = false; stop(); };
+  return () => { connectionWatchers--; syncWatchedConnection(); active = false; stop(); };
 }
 
 export function visibleConnectionScope(): ConnectionScope | null | undefined {
   if (!connectionWatchers) return undefined;
   if (!state?.paired) return null;
   return { expectedOrigin: state.serviceUrl, connectionGeneration: state.connectionGeneration };
-}
-
-export function activeConnectionSnapshot(): {
-  paired: boolean;
-  baseUrl: string | null;
-  connectionGeneration: BootstrapState["connectionGeneration"];
-  protocolVersion: number;
-} | undefined {
-  if (!connectionWatchers || !state) return undefined;
-  return {
-    paired: state.paired,
-    baseUrl: state.paired ? state.serviceUrl : null,
-    connectionGeneration: state.connectionGeneration,
-    protocolVersion: desktopProtocolVersion(),
-  };
 }
 
 export function connectionState(): ConnectionState {
@@ -129,6 +127,7 @@ export function subscribeConnection(listener: () => void): () => void {
 
 function publish(next: ConnectionState): void {
   state = next;
+  syncWatchedConnection();
   for (const listener of listeners) listener();
 }
 

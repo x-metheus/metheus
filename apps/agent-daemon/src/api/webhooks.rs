@@ -14,9 +14,7 @@ use serde_json::Value;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use super::{
-    ApiError, Daemon, DaemonProblem, request::RequestPath, store_error, writer_unavailable,
-};
+use super::{ApiError, Daemon, DaemonProblem, request::RequestPath, store_error};
 use crate::conversation_writer::WebhookOutcome;
 use crate::store::scheduled_tasks::events::{Event, EventData};
 
@@ -175,18 +173,16 @@ async fn receive(
                 };
                 ApiError::field(status, problem, message, field)
             })?;
-    let admission = daemon.conversations.enqueue_webhook(Event {
-        registration,
-        data: EventData::Webhook { payload },
-    })?;
-    // A disconnected sender must not release the slot while its event is still in flight.
-    let outcome = tokio::spawn(async move {
-        let _permit = permit;
-        admission.await
-    })
-    .await
-    .map_err(writer_unavailable)?
-    .map_err(writer_unavailable)??;
+    let outcome = daemon
+        .conversations
+        .receive_webhook(
+            Event {
+                registration,
+                data: EventData::Webhook { payload },
+            },
+            permit,
+        )
+        .await?;
     match outcome {
         WebhookOutcome::Accepted => Ok(StatusCode::ACCEPTED.into_response()),
         WebhookOutcome::Rejected => Ok(StatusCode::NO_CONTENT.into_response()),

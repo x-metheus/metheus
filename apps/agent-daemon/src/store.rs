@@ -250,20 +250,28 @@ struct Database {
     pending_credential_requests: HashMap<Uuid, credential_requests::Pending>,
 }
 
+struct ExpiringCommit<T> {
+    output: T,
+    expired_approvals: bool,
+}
+
 impl Database {
     fn commit_expiring_approvals<T>(
         &mut self,
         operation: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
-    ) -> Result<(T, bool)> {
+    ) -> Result<ExpiringCommit<T>> {
         let tx = self.connection.transaction()?;
         let output = operation(&tx)?;
         let expired = approvals::expire_stale(&tx, &self.pending_approvals)?;
         tx.commit()?;
-        let changed = !expired.is_empty();
+        let expired_approvals = !expired.is_empty();
         for id in expired {
             self.pending_approvals.remove(&id);
         }
-        Ok((output, changed))
+        Ok(ExpiringCommit {
+            output,
+            expired_approvals,
+        })
     }
 }
 

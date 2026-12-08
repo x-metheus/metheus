@@ -68,7 +68,7 @@ async function withStore(responses: Response[], run: (browser: Window) => Promis
     await act(async () => root.render(
       <DisplayLanguageProvider preferredLanguages={[language]}>
         <GeneralSettings local={local} />
-        <QueryClientProvider client={client}><ConnectApps baseUrl={daemon} connectionGeneration="0" /></QueryClientProvider>
+        <QueryClientProvider client={client}><ConnectApps scope={{ expectedOrigin: daemon, connectionGeneration: "0" }} /></QueryClientProvider>
       </DisplayLanguageProvider>,
     ));
     await run(browser);

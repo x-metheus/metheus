@@ -277,7 +277,7 @@ impl Store {
                 }
                 entry.configuration.permission = permission;
                 entry.revision += 1;
-                let ((), notify) = db.commit_expiring_approvals(|tx| {
+                let commit = db.commit_expiring_approvals(|tx| {
                     write_entry(tx, &entry, None)?;
                     tx.execute(
                         "UPDATE mcp_connections SET revision = revision + 1,
@@ -290,7 +290,7 @@ impl Store {
                     )?;
                     Ok(())
                 })?;
-                Ok(notify)
+                Ok(commit.expired_approvals)
             })
             .await?;
         if notify {
@@ -330,9 +330,8 @@ impl Store {
                 entry.metadata.status = Status::AuthorizationRequired;
                 entry.metadata.oauth_token_rejected =
                     entry.configuration.authentication == Authentication::OAuth;
-                let ((), notify) =
-                    db.commit_expiring_approvals(|tx| write_entry(tx, &entry, None))?;
-                Ok((true, notify))
+                let commit = db.commit_expiring_approvals(|tx| write_entry(tx, &entry, None))?;
+                Ok((true, commit.expired_approvals))
             })
             .await?;
         if notify {
@@ -406,10 +405,10 @@ impl Store {
                 if let Some(parent) = find(&db.connection, app)? {
                     entry.configuration.permission = parent.configuration.permission;
                 }
-                let ((), notify) = db.commit_expiring_approvals(|tx| {
+                let commit = db.commit_expiring_approvals(|tx| {
                     write_entry(tx, &entry, Some(credential.expose()))
                 })?;
-                Ok((GrantSave::Saved, notify))
+                Ok((GrantSave::Saved, commit.expired_approvals))
             })
             .await?;
         if notify {
@@ -511,10 +510,10 @@ impl Store {
                     metadata,
                     has_credential,
                 };
-                let ((), notify) = db.commit_expiring_approvals(|tx| {
+                let commit = db.commit_expiring_approvals(|tx| {
                     write_entry(tx, &entry, credential.as_ref().map(Secret::expose))
                 })?;
-                Ok((Some((entry, old_transport)), notify))
+                Ok((Some((entry, old_transport)), commit.expired_approvals))
             })
             .await?;
         if notify {
@@ -532,7 +531,7 @@ impl Store {
                 }) else {
                     return Ok((None, false));
                 };
-                let ((), notify) = db.commit_expiring_approvals(|tx| {
+                let commit = db.commit_expiring_approvals(|tx| {
                     if let Some(default) = app
                         && let Some(identity) = previous.configuration.identity
                     {
@@ -545,7 +544,7 @@ impl Store {
                     tx.execute("DELETE FROM mcp_connections WHERE id = ?1", [id.as_bytes()])?;
                     Ok(())
                 })?;
-                Ok((Some(previous.binding), notify))
+                Ok((Some(previous.binding), commit.expired_approvals))
             })
             .await?;
         if notify {
@@ -581,7 +580,7 @@ impl Store {
                 if let Some(tools) = definitions {
                     entry.metadata.tools = tools;
                 }
-                let ((), notify) = db.commit_expiring_approvals(|tx| {
+                let commit = db.commit_expiring_approvals(|tx| {
                     tx.execute(
                         "UPDATE mcp_connections SET metadata = ?2 WHERE id = ?1",
                         params![
@@ -591,7 +590,7 @@ impl Store {
                     )?;
                     Ok(())
                 })?;
-                Ok((Some(entry), notify))
+                Ok((Some(entry), commit.expired_approvals))
             })
             .await?;
         if notify {

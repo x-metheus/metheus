@@ -27,7 +27,7 @@ import {
 } from "../../lib/mcpApps.ts";
 import { problemField, problemFromError, shellNotice } from "../../lib/problems.ts";
 import { resultOf } from "../../lib/daemonIpc.ts";
-import { commands, type ConnectionScope, type ConnectionGeneration } from "../../lib/generated/bindings.ts";
+import { commands, type ConnectionScope } from "../../lib/generated/bindings.ts";
 import { ProblemDisplay } from "../ProblemDisplay.tsx";
 
 const permissionModes = ["automatic_review", "always_allow", "requires_approval", "blocked"] as const satisfies readonly McpPermission[];
@@ -35,12 +35,11 @@ const mcpListKey = (baseUrl: string) => ["mcp-apps", baseUrl];
 
 const bearerTokenRequired = { code: "desktop_mcp_bearer_token_required", field: "credential" } as const;
 
-export function ConnectApps({ baseUrl, connectionGeneration }: { baseUrl: string; connectionGeneration: ConnectionGeneration }) {
+export function ConnectApps({ scope }: { scope: ConnectionScope }) {
   const { locale } = useDisplayLanguage();
-  const scope: ConnectionScope = { expectedOrigin: baseUrl, connectionGeneration };
   const appsQuery = useQuery({
-    queryKey: mcpListKey(baseUrl),
-    queryFn: ({ signal }) => agentDaemon.mcpApps(scope, signal),
+    queryKey: mcpListKey(scope.expectedOrigin),
+    queryFn: ({ signal }) => agentDaemon.mcpApps(signal, scope),
     refetchOnMount: "always",
   });
   const [search, setSearch] = useState("");
@@ -146,7 +145,7 @@ function McpAppDialog({ scope, initialId, close }: { scope: ConnectionScope; ini
   const detail = useQuery<McpApp>({
     queryKey: [...listKey, id],
     queryFn: id === undefined ? skipToken : async ({ signal }) => {
-      const loaded = await agentDaemon.mcpApp(scope, id, signal);
+      const loaded = await agentDaemon.mcpApp(id, signal, scope);
       if (!signal.aborted) {
         client.setQueryData<McpApp[]>(listKey, apps => apps?.map(app => app.id === loaded.id ? loaded : app));
       }
@@ -179,9 +178,9 @@ function McpAppDialog({ scope, initialId, close }: { scope: ConnectionScope; ini
     setPending("save");
     setFeedback(undefined);
     try {
-      const saved = id === undefined ? await agentDaemon.createMcpApp(scope, update) : app?.official
-        ? await agentDaemon.saveMcpPermissions(scope, id, update.permission)
-        : await agentDaemon.saveMcpApp(scope, id, update);
+      const saved = id === undefined ? await agentDaemon.createMcpApp(update, scope) : app?.official
+        ? await agentDaemon.saveMcpPermissions(id, update.permission, scope)
+        : await agentDaemon.saveMcpApp(id, update, scope);
       await client.cancelQueries({ queryKey: listKey, exact: true });
       client.setQueryData<McpApp[]>(listKey, apps => apps && (apps.some(app => app.id === saved.id)
         ? apps.map(app => app.id === saved.id ? saved : app) : [...apps, saved]));
@@ -221,12 +220,12 @@ function McpAppDialog({ scope, initialId, close }: { scope: ConnectionScope; ini
     setFeedback(undefined);
     try {
       if (connection) {
-        await agentDaemon.removeMcpConnection(scope, id, connection);
+        await agentDaemon.removeMcpConnection(id, connection, scope);
         setRemoval(undefined);
         await client.invalidateQueries({ queryKey: listKey });
         return;
       }
-      await agentDaemon.removeMcpApp(scope, id);
+      await agentDaemon.removeMcpApp(id, scope);
       await client.cancelQueries({ queryKey: listKey, exact: true });
       client.setQueryData<McpApp[]>(listKey, apps => apps?.filter(app => app.id !== id));
       client.removeQueries({ queryKey: [...listKey, id], exact: true });

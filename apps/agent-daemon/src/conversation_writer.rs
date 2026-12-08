@@ -9,7 +9,7 @@ use axum::response::sse::Event;
 use rig_core::conversation::MessageId;
 use rig_harness::prelude::{Resource, Wake};
 use serde::Serialize;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{SemaphorePermit, mpsc, oneshot};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
@@ -173,15 +173,23 @@ impl ConversationWriter {
         })
     }
 
-    pub(crate) fn enqueue_webhook(
+    pub(crate) async fn receive_webhook(
         &self,
         event: TriggerEvent,
-    ) -> Result<oneshot::Receiver<Result<WebhookOutcome, WriterError>>, WriterError> {
-        let (reply, result) = oneshot::channel();
+        permit: SemaphorePermit<'static>,
+    ) -> Result<WebhookOutcome, WriterError> {
+        let (reply, admission) = oneshot::channel();
         self.0
             .send(ConversationCommand::ReceiveWebhook { event, reply })
             .map_err(log_writer_unavailable)?;
-        Ok(result)
+        // A disconnected sender must not release the slot while its event is still in flight.
+        tokio::spawn(async move {
+            let _permit = permit;
+            admission.await
+        })
+        .await
+        .map_err(log_writer_unavailable)?
+        .map_err(log_writer_unavailable)?
     }
 
     pub(crate) fn complete_precheck(
@@ -252,15 +260,12 @@ impl ConversationWriter {
         input: SettingsUpdate,
         confirmation: SwitchConfirmation,
     ) -> Result<anyhow::Result<Update>, WriterError> {
-        let (reply, result) = oneshot::channel();
-        self.0
-            .send(ConversationCommand::Settings {
-                input,
-                confirmation,
-                reply,
-            })
-            .map_err(log_writer_unavailable)?;
-        result.await.map_err(log_writer_unavailable)
+        self.request_raw(|reply| ConversationCommand::Settings {
+            input,
+            confirmation,
+            reply,
+        })
+        .await
     }
 
     pub(crate) async fn mutate_provider(
@@ -268,15 +273,12 @@ impl ConversationWriter {
         mutation: Mutation,
         confirmation: SwitchConfirmation,
     ) -> Result<Result<ProviderStatus, ProviderError>, WriterError> {
-        let (reply, result) = oneshot::channel();
-        self.0
-            .send(ConversationCommand::ProviderSettings {
-                mutation,
-                confirmation,
-                reply,
-            })
-            .map_err(log_writer_unavailable)?;
-        result.await.map_err(log_writer_unavailable)
+        self.request_raw(|reply| ConversationCommand::ProviderSettings {
+            mutation,
+            confirmation,
+            reply,
+        })
+        .await
     }
 
     pub(crate) async fn retry_work(&self, source: UserMessageSource) -> Result<Retry, WriterError> {
@@ -384,24 +386,23 @@ impl ConversationWriter {
     }
 
     pub(crate) fn settled(&self, turn: SettledTurn) {
-        let _ = self.0.send(ConversationCommand::Settled {
-            bot: turn.bot,
-            turn_id: turn.turn_id,
-            answer: turn.answer,
-            reply: turn.reply,
-            duties: turn.duties,
-            work: turn.work,
-            streams: turn.streams,
-        });
+        let _ = self.0.send(ConversationCommand::Settled(turn));
+    }
+
+    async fn request_raw<T>(
+        &self,
+        build: impl FnOnce(oneshot::Sender<T>) -> ConversationCommand,
+    ) -> Result<T, WriterError> {
+        let (reply, result) = oneshot::channel();
+        self.0.send(build(reply)).map_err(log_writer_unavailable)?;
+        result.await.map_err(log_writer_unavailable)
     }
 
     async fn request<T>(
         &self,
         build: impl FnOnce(oneshot::Sender<Result<T, WriterError>>) -> ConversationCommand,
     ) -> Result<T, WriterError> {
-        let (reply, result) = oneshot::channel();
-        self.0.send(build(reply)).map_err(log_writer_unavailable)?;
-        result.await.map_err(log_writer_unavailable)?
+        self.request_raw(build).await?
     }
 
     fn request_blocking<T>(
@@ -549,15 +550,7 @@ pub(crate) enum ConversationCommand {
         bot: Uuid,
         turn_id: Uuid,
     },
-    Settled {
-        bot: Uuid,
-        turn_id: Uuid,
-        answer: Result<Reply, TurnFailure>,
-        reply: Option<MessageId>,
-        duties: Option<duties::Update>,
-        work: Settlement,
-        streams: Vec<ReplySink>,
-    },
+    Settled(SettledTurn),
 }
 
 /// Scheduled Work to dispatch and the workspace to watch as the writer starts.
@@ -1041,7 +1034,7 @@ pub(crate) async fn run(
                     .await
                     .map_err(log_storage_error);
             }
-            ConversationCommand::Settled {
+            ConversationCommand::Settled(SettledTurn {
                 bot,
                 turn_id,
                 answer,
@@ -1049,7 +1042,7 @@ pub(crate) async fn run(
                 duties,
                 work,
                 streams,
-            } => {
+            }) => {
                 let terminal = match answer {
                     Ok(answer) => {
                         let prompt = duties

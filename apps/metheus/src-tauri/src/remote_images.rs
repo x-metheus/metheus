@@ -1,7 +1,7 @@
 use std::future::Future;
-use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
+use metheus_daemon_instance::public_ip;
 use metheus_protocol::ShellProblem::*;
 use reqwest::header::{ACCEPT, ACCEPT_ENCODING, CONTENT_ENCODING, LOCATION, USER_AGENT};
 use reqwest::{Response, StatusCode};
@@ -10,7 +10,7 @@ use tauri::Manager;
 use url::{Host, Url};
 
 use crate::attachments;
-use crate::http::{client_builder, native_roots_async, read_bounded_into};
+use crate::http::{client_builder, native_roots_async, read_bounded_into, ReadBoundedError};
 use crate::shell_error::ShellError;
 
 const MAX_IMAGE_MIB: u32 = 20;
@@ -206,42 +206,6 @@ async fn request(url: Url, roots: &RootCertStore) -> Result<Response, ShellError
         .map_err(|error| download_failed(error.without_url()))
 }
 
-fn public_ip(ip: IpAddr) -> bool {
-    match ip.to_canonical() {
-        IpAddr::V4(ip) => {
-            let [a, b, c, d] = ip.octets();
-            !ip.is_private()
-                && !matches!(
-                    (a, b, c, d),
-                    (0 | 127 | 224..=255, _, _, _)
-                        | (100, 64..=127, _, _)
-                        | (168, 63, 129, 16)
-                        | (169, 254, _, _)
-                        | (192, 0, 0 | 2, _)
-                        | (192, 88, 99, _)
-                        | (198, 18 | 19, _, _)
-                        | (198, 51, 100, _)
-                        | (203, 0, 113, _)
-                )
-        }
-        IpAddr::V6(ip) => {
-            let segments = ip.segments();
-            // DNS64's well-known prefix carries an IPv4 destination.
-            if let [0x64, 0xff9b, 0, 0, 0, 0, high, low] = segments {
-                let ipv4 = Ipv4Addr::from_bits((u32::from(high) << 16) | u32::from(low));
-                return public_ip(ipv4.into());
-            }
-            let [first, second, ..] = segments;
-            // Global unicast, excluding special-purpose, tunnel and documentation ranges.
-            first & 0xe000 == 0x2000
-                && !matches!(
-                    (first, second),
-                    (0x2001, 0..=0x01ff | 0x0db8) | (0x2002 | 0x3fff, _)
-                )
-        }
-    }
-}
-
 fn image_extension(bytes: &[u8]) -> Result<&'static str, ShellError> {
     let extension = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         "png"
@@ -273,14 +237,12 @@ async fn read_image(mut response: Response) -> Result<Vec<u8>, ShellError> {
         ));
     }
     let mut bytes = Vec::new();
-    read_bounded_into(
-        &mut response,
-        &mut bytes,
-        MAX_IMAGE_BYTES,
-        |error| download_failed(error.without_url()),
-        image_too_large,
-    )
-    .await?;
+    read_bounded_into(&mut response, &mut bytes, MAX_IMAGE_BYTES)
+        .await
+        .map_err(|error| match error {
+            ReadBoundedError::Transport(error) => download_failed(error.without_url()),
+            ReadBoundedError::TooLarge => image_too_large(),
+        })?;
     Ok(bytes)
 }
 

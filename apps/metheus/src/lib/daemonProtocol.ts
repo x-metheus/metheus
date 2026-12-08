@@ -1,9 +1,8 @@
 import {
-  connectionChanged, daemonBootstrap, DaemonError, desktopProtocolVersion, normalizeNotAgentDaemon,
+  connectionChanged, currentConnectionSnapshot, DaemonError, desktopProtocolVersion, normalizeNotAgentDaemon,
   withDaemonCancellation,
 } from "./daemonIpc.ts";
 import { commands, type ConnectionGeneration, type ConnectionScope } from "./generated/bindings.ts";
-import { activeConnectionSnapshot } from "./pairing.ts";
 import { problemFromError } from "./problems.ts";
 
 const protocolMismatchCode = "protocol_version_mismatch";
@@ -63,18 +62,6 @@ export function nativeProtocolMismatch(error: unknown, baseUrl?: string, trackMi
 
 function isProtocolVersion(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-async function currentConnectionSnapshot() {
-  const active = activeConnectionSnapshot();
-  if (active) return active;
-  const snapshot = await daemonBootstrap();
-  return {
-    paired: snapshot.paired,
-    baseUrl: snapshot.baseUrl,
-    connectionGeneration: snapshot.connectionGeneration,
-    protocolVersion: snapshot.protocol.version,
-  };
 }
 
 export async function probeDaemonProtocol(baseUrl: string, {

@@ -3,41 +3,12 @@
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use reqwest::Client;
+pub(crate) use metheus_daemon_instance::public_ip;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use reqwest::{Client, Response};
 
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
-
-/// Allows global destinations while excluding special-purpose and metadata ranges.
-pub(crate) fn public_ip(ip: IpAddr) -> bool {
-    match ip.to_canonical() {
-        IpAddr::V4(ip) => {
-            let [a, b, c, _] = ip.octets();
-            !ip.is_private()
-                && !matches!(
-                    (a, b, c),
-                    (0 | 127 | 224..=255, _, _)
-                        | (100, 64..=127, _)
-                        | (169, 254, _)
-                        | (192, 0, 0 | 2)
-                        | (192, 88, 99)
-                        | (198, 18 | 19, _)
-                        | (198, 51, 100)
-                        | (203, 0, 113)
-                )
-                && ip.octets() != [168, 63, 129, 16]
-        }
-        IpAddr::V6(ip) => {
-            let [first, second, ..] = ip.segments();
-            first & 0xe000 == 0x2000
-                && !matches!(
-                    (first, second),
-                    (0x2001, 0..=0x01ff | 0x0db8) | (0x2002 | 0x3fff, _)
-                )
-        }
-    }
-}
 
 /// Loopback, RFC 1918 IPv4, or RFC 4193 IPv6 ULA addresses permitted for private HTTP bindings.
 pub(crate) fn private_or_loopback_ip(ip: IpAddr) -> bool {
@@ -90,4 +61,48 @@ impl Resolve for PinnedAddresses {
         let addresses = Box::new(self.0.clone().into_iter()) as Addrs;
         Box::pin(std::future::ready(Ok(addresses)))
     }
+}
+
+/// Failure returned while reading a hard-bounded HTTP response body.
+pub(crate) enum ReadBoundedError {
+    Transport(reqwest::Error),
+    TooLarge,
+}
+
+/// Reads an HTTP response body up to `limit` bytes, rejecting any larger response.
+pub(crate) async fn read_bounded(
+    response: &mut Response,
+    limit: usize,
+) -> Result<Vec<u8>, ReadBoundedError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err(ReadBoundedError::TooLarge);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(ReadBoundedError::Transport)? {
+        if chunk.len() > limit.saturating_sub(body.len()) {
+            return Err(ReadBoundedError::TooLarge);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// Reads up to `limit` bytes from an HTTP response body, returning whether bytes were truncated.
+pub(crate) async fn read_truncated(
+    response: &mut Response,
+    limit: usize,
+) -> Result<(Vec<u8>, bool), reqwest::Error> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        let remaining = limit.saturating_sub(body.len());
+        if chunk.len() > remaining {
+            body.extend_from_slice(&chunk[..remaining]);
+            return Ok((body, true));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok((body, false))
 }

@@ -319,7 +319,7 @@ impl VaultStore {
 
     /// Applies metadata changes and field mutations atomically.
     pub(crate) async fn update(&self, handle: String, mut input: Input) -> Result<Credential> {
-        let (saved, expired) = self.0.run(move |db| {
+        let commit = self.0.run(move |db| {
             db.commit_expiring_approvals(|tx| {
                 let mut previous = read(tx, &handle)?;
                 if input.revision.is_some_and(|expected| expected != previous.revision) {
@@ -338,15 +338,15 @@ impl VaultStore {
                 Ok(saved)
             })
         }).await?;
-        if expired {
+        if commit.expired_approvals {
             self.0.events_changed();
         }
-        Ok(saved)
+        Ok(commit.output)
     }
 
     /// Deletes the credential and its fields from the vault.
     pub(crate) async fn delete(&self, handle: String) -> Result<()> {
-        let ((), expired) = self
+        let commit = self
             .0
             .run(move |db| {
                 db.commit_expiring_approvals(|tx| {
@@ -359,7 +359,7 @@ impl VaultStore {
                 })
             })
             .await?;
-        if expired {
+        if commit.expired_approvals {
             self.0.events_changed();
         }
         Ok(())

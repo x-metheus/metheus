@@ -53,29 +53,27 @@ pub(super) fn https_client(
         .build()?)
 }
 
+/// Failure returned while reading a size-bounded HTTP response body.
+pub(super) enum ReadBoundedError {
+    Transport(reqwest::Error),
+    TooLarge,
+}
+
 /// Streams a response body into `buffer`, rejecting bodies larger than `limit` bytes.
-pub(super) async fn read_bounded_into<E>(
+pub(super) async fn read_bounded_into(
     response: &mut Response,
     buffer: &mut Vec<u8>,
     limit: usize,
-    on_error: impl FnOnce(reqwest::Error) -> E,
-    on_too_large: impl FnOnce() -> E,
-) -> Result<(), E> {
+) -> Result<(), ReadBoundedError> {
     if response
         .content_length()
         .is_some_and(|length| length > limit as u64)
     {
-        return Err(on_too_large());
+        return Err(ReadBoundedError::TooLarge);
     }
-    let mut on_error = Some(on_error);
-    let mut on_too_large = Some(on_too_large);
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| on_error.take().expect("single error")(error))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(ReadBoundedError::Transport)? {
         if chunk.len() > limit.saturating_sub(buffer.len()) {
-            return Err(on_too_large.take().expect("single size failure")());
+            return Err(ReadBoundedError::TooLarge);
         }
         buffer.extend_from_slice(&chunk);
     }

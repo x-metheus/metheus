@@ -234,17 +234,15 @@ async fn send(client: &Client, request: Request) -> Result<Vec<u8>, ToolExecutio
         };
         return Err(ToolExecutionError::new(kind, message));
     }
-    let mut body = Vec::new();
-    while let Some(chunk) = reply.chunk().await.map_err(network_error)? {
-        if chunk.len() > MAX_BODY_BYTES - body.len() {
-            return Err(ToolExecutionError::new(
+    crate::network::read_bounded(&mut reply, MAX_BODY_BYTES)
+        .await
+        .map_err(|error| match error {
+            crate::network::ReadBoundedError::Transport(error) => network_error(error),
+            crate::network::ReadBoundedError::TooLarge => ToolExecutionError::new(
                 ToolErrorKind::Other,
                 "The Web search provider returned too much data.",
-            ));
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
+            ),
+        })
 }
 
 fn network_error(error: reqwest::Error) -> ToolExecutionError {

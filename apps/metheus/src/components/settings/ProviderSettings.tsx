@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon, CircleAlertIcon, PlusIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -15,7 +15,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { translate } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
 import { agentDaemon, type Provider, type ProviderConfiguration } from "../../lib/agentDaemon.ts";
-import type { ConnectionGeneration } from "../../lib/generated/bindings.ts";
+import type { ConnectionScope } from "../../lib/generated/bindings.ts";
 import { problemFromError } from "../../lib/problems.ts";
 import {
   agentSettingsKey, providerConfigurationsKey, useAgentSettings, useProviderSave, useProviderWrites,
@@ -29,14 +29,13 @@ type ProviderSuccess = "settings.provider.currentUpdated" | "settings.provider.d
 type ProviderUpdate = (confirmed: boolean) => Promise<void>;
 type ProviderEditor = { kind: "built-in"; provider: Provider } | { kind: "custom"; configuration?: ProviderConfiguration };
 
-export function ProviderSettings({ baseUrl, connectionGeneration }: { baseUrl: string; connectionGeneration: ConnectionGeneration }) {
+export function ProviderSettings({ scope }: { scope: ConnectionScope }) {
   const { locale } = useDisplayLanguage();
   const queryClient = useQueryClient();
-  const scope = useMemo(() => ({ expectedOrigin: baseUrl, connectionGeneration }), [baseUrl, connectionGeneration]);
-  const settingsKey = agentSettingsKey(baseUrl, connectionGeneration);
+  const settingsKey = agentSettingsKey(scope);
   const providersKey = providerConfigurationsKey(scope);
   const writes = useProviderWrites(scope);
-  const settingsQuery = useAgentSettings(baseUrl, connectionGeneration);
+  const settingsQuery = useAgentSettings(scope);
   const settings = settingsQuery.data;
   const providers = useQuery({
     queryKey: providersKey,

@@ -8,7 +8,7 @@ import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Sidebar, SidebarContent, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { closeSettings, openSettings, selectSettingsSection, useAppUi, type SettingsSectionId } from "../../lib/appUiStore.ts";
-import type { ConnectionGeneration } from "../../lib/generated/bindings.ts";
+import type { ConnectionScope } from "../../lib/generated/bindings.ts";
 import { translate, type PlainMessageKey } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
 import type { Locale } from "../../lib/i18n/locale.ts";
@@ -19,7 +19,7 @@ import { CredentialVault } from "./CredentialVault.tsx";
 import { GeneralSettings } from "./GeneralSettings.tsx";
 import { ProviderSettings } from "./ProviderSettings.tsx";
 
-type SettingsProps = { baseUrl: string; connectionGeneration: ConnectionGeneration; local: LocalDaemonController };
+type SettingsProps = { scope: ConnectionScope; local: LocalDaemonController };
 type SettingsItem = { id: string; titleKey: PlainMessageKey; keywordsKey: PlainMessageKey };
 type SettingsSection = {
   id: SettingsSectionId;
@@ -50,7 +50,7 @@ const sections: readonly SettingsSection[] = [
   },
   {
     id: "credential-vault", titleKey: "settings.vault.title", Icon: KeyRoundIcon,
-    View: ({ baseUrl, connectionGeneration }) => <CredentialVault key={baseUrl} baseUrl={baseUrl} connectionGeneration={connectionGeneration} />,
+    View: ({ scope }) => <CredentialVault key={scope.expectedOrigin} scope={scope} />,
     items: [{ id: "settings-credential-vault", titleKey: "settings.vault.title", keywordsKey: "settings.keywords.vault" }],
   },
   {
@@ -116,7 +116,7 @@ export function useSettingsDialog() {
   };
 }
 
-export function SettingsDialog({ baseUrl, connectionGeneration, local, settings, returnFocus }: SettingsProps & {
+export function SettingsDialog({ scope, local, settings, returnFocus }: SettingsProps & {
   settings: ReturnType<typeof useSettingsDialog>;
   returnFocus: () => HTMLElement | null;
 }) {
@@ -275,7 +275,7 @@ export function SettingsDialog({ baseUrl, connectionGeneration, local, settings,
         <div ref={content} key={section.id} role="region" aria-label={translate(locale, section.titleKey)} tabIndex={-1}
           className="min-h-0 min-w-0 overflow-y-auto overscroll-contain outline-none">
           <div className="mx-auto max-w-3xl px-4 pt-2 pb-6 sm:px-6 min-[900px]:px-8">
-            <View baseUrl={baseUrl} connectionGeneration={connectionGeneration} local={local} />
+            <View scope={scope} local={local} />
           </div>
         </div>
       </div>
