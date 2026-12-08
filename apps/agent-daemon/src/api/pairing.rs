@@ -6,7 +6,7 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use super::{
     ApiError, Daemon, DaemonProblem,
-    request::{RequestJson, RequestPath},
+    request::{self, RequestJson, RequestPath},
     store_error,
 };
 use crate::store::{Device, Store};
@@ -85,7 +85,7 @@ async fn authorize(
     mut request: Request,
     next: Next,
 ) -> Response {
-    if let Some(provided) = bearer(request.headers()) {
+    if let Some(provided) = request::bearer_token(request.headers()).map(hash) {
         if !matches!(access, Access::Device)
             && bool::from(pairing.operator.as_ref().ct_eq(provided.as_ref()))
         {
@@ -152,12 +152,6 @@ async fn authorize(
         }
     }
     denied(access)
-}
-
-fn bearer(headers: &HeaderMap) -> Option<Digest> {
-    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let (scheme, token) = value.split_once(' ')?;
-    scheme.eq_ignore_ascii_case("Bearer").then(|| hash(token))
 }
 
 fn denied(access: Access) -> Response {

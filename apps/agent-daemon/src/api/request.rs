@@ -1,11 +1,21 @@
-//! Coded rejections for the daemon's typed request extractors.
+//! Shared request parsing and coded rejections for the daemon API.
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, FromRequestParts, Json, Path, Query, Request};
-use axum::http::{StatusCode, request::Parts};
+use axum::http::{HeaderMap, StatusCode, header, request::Parts};
 use serde::de::DeserializeOwned;
 
 use super::{ApiError, DaemonProblem};
+
+/// Returns the token from a single Authorization header with a Bearer scheme.
+pub(super) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let (scheme, token) = values.next()?.to_str().ok()?.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("Bearer") || values.next().is_some() {
+        return None;
+    }
+    Some(token)
+}
 
 #[derive(Debug)]
 pub(super) struct RequestJson<T>(pub(super) T);

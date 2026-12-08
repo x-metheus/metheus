@@ -80,7 +80,24 @@ async fn overlapping_webhooks_run_once_with_both_payloads_in_arrival_order() {
     let webhook = Webhook::create(&daemon, &client, id, &mut provider).await;
     let mut events = daemon.events(&client, id, 0).await;
 
-    webhook.accept(&daemon, &client, &json!({"build":1})).await;
+    let delivery = || {
+        client
+            .post(format!("{}{}", daemon.url, webhook.path))
+            .header(header::AUTHORIZATION, format!("bearer {}", webhook.token))
+            .json(&json!({"build":1}))
+    };
+    let duplicate = delivery()
+        .header(header::AUTHORIZATION, "Bearer unused")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(duplicate.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        duplicate.json::<Value>().await.unwrap()["code"],
+        "webhook_unauthorized"
+    );
+    let accepted = delivery().send().await.unwrap();
+    assert_eq!(accepted.status(), StatusCode::ACCEPTED);
     let active = provider.next().await;
     let first = json!({"build":3,"status":"failed"});
     let second = json!({"build":2,"status":"passed"});

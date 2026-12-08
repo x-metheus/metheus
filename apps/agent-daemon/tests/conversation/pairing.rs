@@ -245,9 +245,19 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
             "{endpoint}",
         );
     }
-    let list: Value = client
+    let duplicate = client
         .get(&bots)
         .bearer_auth(token)
+        .header(header::AUTHORIZATION, "Bearer unused")
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+        .send()
+        .await
+        .unwrap();
+    let problem = settings_json(duplicate, StatusCode::UNAUTHORIZED).await;
+    assert_eq!(problem["code"], "device_pairing_required");
+    let list: Value = client
+        .get(&bots)
+        .header(header::AUTHORIZATION, format!("bearer {token}"))
         .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
         .send()
         .await
