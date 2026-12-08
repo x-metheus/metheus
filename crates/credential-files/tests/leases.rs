@@ -93,6 +93,49 @@ fn sweep_bounds_overwrites_and_never_overwrites_aliased_files() {
     assert!(fs::symlink_metadata(&alias).is_err());
 }
 
+#[cfg(windows)]
+#[test]
+fn sweep_removes_a_nested_junction_and_preserves_its_target() {
+    use std::process::Command;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let stale = root.join("execution-stale");
+    let target = root.join("target");
+    fs::create_dir_all(stale.join("nested")).unwrap();
+    fs::create_dir(&target).unwrap();
+    let retained = target.join("field-0");
+    fs::write(&retained, "keep fixture").unwrap();
+    let output = Command::new("cmd.exe")
+        .args([
+            "/d",
+            "/c",
+            "mklink",
+            "/J",
+            r"execution-stale\nested\junction",
+            "target",
+        ])
+        .current_dir(fixture.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "mklink failed with {}\n{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        fs::read_to_string(stale.join("nested/junction/field-0")).unwrap(),
+        "keep fixture",
+    );
+
+    sweep(&open_absolute_dir(&root).unwrap(), EXECUTION_PREFIX, DAEMON).unwrap();
+
+    assert!(!stale.exists());
+    assert_eq!(fs::read_to_string(retained).unwrap(), "keep fixture");
+}
+
 #[test]
 fn desktop_sweep_only_removes_execution_directories() {
     let fixture = tempfile::tempdir().unwrap();

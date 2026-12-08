@@ -471,7 +471,9 @@ fn open_daemon_lock(directory: &Dir) -> io::Result<File> {
         if error.kind() != io::ErrorKind::PermissionDenied {
             return Err(error);
         }
-        // Recover a lock left unreadable by an earlier startup using its existing inode.
+        // Repair an unreadable lock by name. Swapping the entry between the check and
+        // chmod requires the daemon owner's access to the 0700 Daemon Home, which
+        // already permits chmod. The check on the opened handle still rejects aliases.
         require_single_link_lock(&directory.symlink_metadata(DAEMON_LOCK)?)?;
         fchmodat(
             directory,

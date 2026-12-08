@@ -238,6 +238,10 @@ fn remove_directory(directory: Dir) -> io::Result<()> {
             directory.remove_file_or_symlink(name)?;
         }
     }
+    remove_empty_directory(directory)
+}
+
+fn remove_empty_directory(directory: Dir) -> io::Result<()> {
     // Windows closes the handle before removing its name. The empty-only
     // operation preserves the contents of a directory installed in that gap.
     directory.remove_open_dir()
@@ -287,4 +291,28 @@ fn validate_name(name: &str) -> io::Result<()> {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, io};
+
+    use super::{open_absolute_dir, open_dir, remove_empty_directory};
+
+    #[test]
+    fn final_removal_preserves_a_nonempty_directory() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let parent = open_absolute_dir(&root).unwrap();
+        let retained = root.join("execution/nested/file");
+        fs::create_dir_all(retained.parent().unwrap()).unwrap();
+        fs::write(&retained, "keep fixture").unwrap();
+        let directory = open_dir(&parent, "execution".as_ref()).unwrap();
+
+        // Model an entry present at final removal, after the recursive pass.
+        let error = remove_empty_directory(directory).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::DirectoryNotEmpty);
+        assert_eq!(fs::read_to_string(retained).unwrap(), "keep fixture");
+    }
 }

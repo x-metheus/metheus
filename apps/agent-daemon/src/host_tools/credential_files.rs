@@ -34,9 +34,18 @@ impl CredentialFiles {
             .parent()
             .expect("database is inside Daemon Home")
             .canonicalize()?;
-        ensure_dir_identity(home.directory(), &home_path)?;
-        let Some(cache) = open_private_directory(home.directory(), "cache", host_tools_enabled)?
-        else {
+        let home_directory = home.directory();
+        ensure_dir_identity(home_directory, &home_path)?;
+        let cache = if host_tools_enabled {
+            open_private_directory(home_directory, "cache", true)?
+        } else {
+            match open_dir(home_directory, "cache".as_ref()) {
+                Ok(cache) => Some(cache),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            }
+        };
+        let Some(cache) = cache else {
             return Ok(None);
         };
         let path = home_path.join("cache/secrets");
@@ -110,10 +119,39 @@ fn open_private_directory(parent: &Dir, name: &str, create: bool) -> io::Result<
 #[cfg(all(test, unix))]
 mod tests {
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
 
     use metheus_daemon_instance::DaemonHome;
 
     use super::CredentialFiles;
+
+    #[test]
+    fn disabled_host_sweep_preserves_cache_mode() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().canonicalize().unwrap();
+        let home_path = path.join("home");
+        let home = DaemonHome::at(&home_path).unwrap().lock().unwrap();
+        let cache = home_path.join("cache");
+        let secrets = cache.join("secrets");
+        let stale = secrets.join("execution-stale");
+        fs::create_dir_all(&stale).unwrap();
+        fs::write(stale.join("field-0"), "crash fixture").unwrap();
+        fs::set_permissions(&cache, fs::Permissions::from_mode(0o750)).unwrap();
+        fs::set_permissions(&secrets, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let files = CredentialFiles::prepare(&home, &path.join("workspace"), false).unwrap();
+
+        assert!(files.is_none());
+        assert_eq!(
+            fs::metadata(cache).unwrap().permissions().mode() & 0o777,
+            0o750
+        );
+        assert_eq!(
+            fs::metadata(secrets).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert!(!stale.exists());
+    }
 
     #[test]
     fn refuses_a_replaced_credential_root() {
