@@ -87,7 +87,7 @@ async fn overlapping_webhooks_run_once_with_both_payloads_in_arrival_order() {
             .json(&json!({"build":1}))
     };
     let duplicate = delivery()
-        .header(header::AUTHORIZATION, "Bearer unused")
+        .header(header::AUTHORIZATION, format!("bearer {}", webhook.token))
         .send()
         .await
         .unwrap();

@@ -19,7 +19,7 @@
    - **排除 Rust 原生动态库（`libloading` / `abi_stable`）**：受 `#[repr(Rust)]` 非稳定 ABI、同进程崩溃域和零内存隔离限制，无法用于第三方插件。
 3. **Client 端采用“声明式贡献点优先 + 沙箱 `iframe`（`metheus-ui/v1` over `postMessage`）”，首期不向第三方开放宿主同 DOM 动态 ESM**：
    - Tauri v2 的 `tauri-plugin-*` 属于**编译期** Rust crate，无法承担用户运行时安装的第三方客户端插件。
-   - 关键源码安全事实：[apps/metheus/src-tauri/src/shell.js](../../apps/metheus/src-tauri/src/shell.js#L15-L80) 在主 WebView 的 `window` 上直接暴露了 `window.__METHEUS_SHELL__`（包含 `service.deviceToken()`）与 `__TAURI_INTERNALS__`。若允许第三方 ESM 插件直接在主 DOM 执行，任意插件一行脚本即可窃取配对 Bearer Token 或直接调用 Tauri Commands。
+   - 关键源码安全事实：设备 Bearer Token 只保存在 Rust 原生层，主 WebView 无法直接读取（见下文第 5 点）。但主 WebView 中运行的任何代码都能调用该窗口可用的 Tauri IPC 命令，包括代理到 Daemon 的命令。若允许第三方 ESM 插件直接在主 DOM 执行，任意插件一行脚本即可以当前设备身份调用 Daemon 或其他原生命令。
    - 推荐以**声明式 Contribution Points / JSON Schema UI** 覆盖 Settings 表单、Slash Commands、侧边栏入口、结构化卡片与 CSS Token 主题；以**沙箱 `iframe` + JSON-RPC over `postMessage`（`metheus-ui/v1`）**承载富交互自定义面板、消息/Artifact 渲染器与工具结果视图，由 Host 代理全部 Daemon RPC，确保插件帧永远接触不到设备 Token 与原生 IPC。若未来确需支持 Obsidian 风格的宿主内 Trusted ESM 插件，必须先将配对凭据移出前端 `window` 并建立显式“受信任本地插件”开关。
 4. **复用统一审批、凭据密封与审计护栏**：插件注册的所有工具与写动作均须进入 Daemon 现有的 [src/approvals.rs](../../apps/agent-daemon/src/approvals.rs) 审批流与工具审计表；插件 Secret 仅由 Daemon 持有 `master.key` 加密落盘，严禁泄漏至 Chat、日志、审批摘要或客户端插件视图。
 
@@ -166,9 +166,9 @@ Tauri v2 官方文档中的 [Plugin Development](https://v2.tauri.app/develop/pl
 | 模型 | 代表方案与一手来源 | 隔离强度 | 视觉一致性与交互自由度 | 对 Metheus（Tauri v2 + React）的适配结论 |
 | --- | --- | --- | --- | --- |
 | **1. 声明式 Contribution Points / Schema UI** | [VS Code Contribution Points](https://code.visualstudio.com/api/references/contribution-points)（命令、菜单、配置 Schema、侧栏条目）；JSON Schema 表单；结构化结果卡片 | **最高（无第三方 JS 执行）** | 100% 复用 Metheus 原生 shadcn/ui + Tailwind v4 组件与深浅色主题，天然兼容未来 Mobile 端；但仅限宿主预置组件类型 | **首选用于配置表单、Slash Commands、菜单/侧栏入口、结构化卡片、CSS Token 主题与快捷键**，零 CSP 放宽成本 |
-| **2. 沙箱 `iframe` + JSON-RPC over `postMessage`（`metheus-ui/v1`）** | [VS Code Webview API](https://code.visualstudio.com/api/extension-guides/webview)；[Figma Plugin UI iframe](https://developers.figma.com/docs/plugins/how-plugins-run/) | **高（跨源 DOM/JS/Storage 隔离）**；插件帧彻底无法触及主窗口 `window.__METHEUS_SHELL__`、设备 Token 或 `__TAURI_INTERNALS__` | 完整 HTML/CSS/JS/Canvas/SVG 能力，支持图表、看板、表单向导、代码/文档 Diff、Artifact 交互预览；由 Host 通过 `postMessage` 注入主题变量（`light`/`dark`）与尺寸自适应 | **首选用于所有需要自定义交互前端的插件视图**（内联卡片、右侧抽屉、独立主面板）；需正确处理 Tauri v2 CSP 与跨平台自定义协议 Origin（见 3.3 节） |
+| **2. 沙箱 `iframe` + JSON-RPC over `postMessage`（`metheus-ui/v1`）** | [VS Code Webview API](https://code.visualstudio.com/api/extension-guides/webview)；[Figma Plugin UI iframe](https://developers.figma.com/docs/plugins/how-plugins-run/) | **高（跨源 DOM/JS/Storage 隔离）**；插件帧彻底无法触及主窗口 DOM、设备 Token 或 `__TAURI_INTERNALS__` | 完整 HTML/CSS/JS/Canvas/SVG 能力，支持图表、看板、表单向导、代码/文档 Diff、Artifact 交互预览；由 Host 通过 `postMessage` 注入主题变量（`light`/`dark`）与尺寸自适应 | **首选用于所有需要自定义交互前端的插件视图**（内联卡片、右侧抽屉、独立主面板）；需正确处理 Tauri v2 CSP 与跨平台自定义协议 Origin（见 3.3 节） |
 | **3. 独立 JS 沙箱逻辑 + 宿主原生组件渲染（Remote UI / Worker Proxy）** | [Figma 主线程 QuickJS 沙箱模型](https://www.figma.com/blog/how-we-built-the-figma-plugin-system/) | **高**（逻辑在 Web Worker / QuickJS 中无 DOM 权限，仅发送虚拟 UI 指令给宿主 React 渲染） | 原生视觉一致性极佳且允许插件写动态逻辑，适合高频状态联动的表单/列表 | 实现与维护一套自定义虚拟 UI 协议/Reconciler 成本较高，不建议在首期自研；可作为中期增强选项 |
-| **4. 宿主同进程动态 ESM（`import()` + Host React/DOM SDK）** | [Obsidian Community Plugins](https://help.obsidian.md/plugin-security)（`main.js` 直接加载到渲染进程，依靠 Restricted Mode 与社区审查） | **无 DOM/内存隔离**。Obsidian 官方明确说明桌面社区插件继承主应用全部权限，无法可靠沙箱化 | 最高自由度，可直接操作主应用路由、React 树与任意 UI 细节 | **当前架构下风险极高**：主窗口持有 `window.__METHEUS_SHELL__.service.deviceToken()` 和 Tauri IPC，第三方 ESM 可直接窃取 Token 或调用原生命令。**默认不应开放**；若未来确需为高级用户提供“受信任本地插件（Trusted Local Plugins）”模式，须先将 `deviceToken` 与敏感 IPC 从前端 `window` 剥离至 Rust 代理层，并实施显式关闭“受限模式”的二次确认。 |
+| **4. 宿主同进程动态 ESM（`import()` + Host React/DOM SDK）** | [Obsidian Community Plugins](https://help.obsidian.md/plugin-security)（`main.js` 直接加载到渲染进程，依靠 Restricted Mode 与社区审查） | **无 DOM/内存隔离**。Obsidian 官方明确说明桌面社区插件继承主应用全部权限，无法可靠沙箱化 | 最高自由度，可直接操作主应用路由、React 树与任意 UI 细节 | **当前架构下风险极高**：设备 Token 虽只保存在 Rust 层，但主窗口可调用该窗口可用的全部 Tauri IPC 命令，第三方 ESM 可直接以当前设备身份调用 Daemon 或原生命令。**默认不应开放**；若未来确需为高级用户提供“受信任本地插件（Trusted Local Plugins）”模式，须先按窗口或来源收窄敏感 IPC 命令的 Tauri capability，并实施显式关闭“受限模式”的二次确认。 |
 
 ### 3.3 Tauri v2 下承载沙箱 `iframe` / 自定义协议的关键工程细节
 
@@ -321,13 +321,13 @@ Metheus 与单机桌面应用（如 Obsidian、VS Code 单机态）的根本区�
 |  +---------------------------+---------------------------------+  |
 |                              |                                    |
 |  +---------------------------v---------------------------------+  |
-|  | Main WebView (React Host, holds __METHEUS_SHELL__)          |  |
+|  | Main WebView (React Host, Tauri IPC access)                 |  |
 |  | - Declarative UI: Settings / SlashCmd / Structured Cards    |  |
 |  | - Client-Local Plugins: Themes / Keymaps / Local Renderers  |  |
 |  | - Plugin Host Bridge: validates port/pluginId -> proxies RPC|  |
 |  |   +------------------------------------------------------+  |  |
 |  |   | Sandboxed <iframe> (metheus-ui/v1 via MessagePort)   |  |  |
-|  |   | - NO __METHEUS_SHELL__, NO deviceToken, NO Tauri IPC |  |  |
+|  |   | - NO host DOM, NO device token, NO Tauri IPC         |  |  |
 |  |   | - Communicates ONLY via JSON-RPC over postMessage    |  |  |
 |  |   +------------------------------------------------------+  |  |
 |  +-------------------------------------------------------------+  |
@@ -425,7 +425,7 @@ Metheus 与单机桌面应用（如 Obsidian、VS Code 单机态）的根本区�
   2. 将预编译 `.cwasm` 缓存于 `<instance-root>/cache/plugins/` 消除冷启动开销。
 - **分发与安全治理**：
   1. 基于仓库已有 `ring` 依赖增加插件包 Ed25519 签名校验与版本升级权限 Diff 审查流程。
-  2. 视业务需要评估“受信任本地客户端插件（Trusted ESM）”的长期需求：若要支持，先在 `src-tauri` 完成将 `deviceToken` 移出前端 `window.__METHEUS_SHELL__` 的底层重构，再开放显式受限模式开关。
+  2. 视业务需要评估“受信任本地客户端插件（Trusted ESM）”的长期需求：若要支持，先在 `src-tauri` 按窗口或来源收窄敏感 IPC 命令的 capability（设备 Token 已只保存在 Rust 层），再开放显式受限模式开关。
 
 ---
 
@@ -437,8 +437,8 @@ Metheus 与单机桌面应用（如 Obsidian、VS Code 单机态）的根本区�
    - 先做进程外 `metheus-plugin-rpc/v1`（Phase 1）开发门槛低、不增加 Rust 二进制体积与编译时间、全语言可用，但默认安全等级较低（Tier 2）；
    - 先做 `wasmtime` Component Model（将 Phase 3 提前至 Phase 1）默认安全可开箱即用（Tier 1），但会引入数 MB~十余 MB 二进制体积增长、较长编译时间与更高的 WIT 工具链门槛。
 2. **Client 插件是否需要“直接操作宿主 React/DOM”的能力？**
-   - 若定位以**自定义卡片、交互面板、抽屉、Slash 命令、主题/快捷键**为主，**声明式 + 沙箱 `iframe`（`metheus-ui/v1`）**已能覆盖 90% 以上场景且彻底避免 `deviceToken` 泄漏；
-   - 若核心诉求类似 Obsidian/VS Code 深度改写主界面布局或自定义编辑交互，则必须把“将 `deviceToken` 与敏感 IPC 从 `window.__METHEUS_SHELL__` 剥离”列为前置安全任务，再考虑 Trusted ESM 客户端插件。
+   - 若定位以**自定义卡片、交互面板、抽屉、Slash 命令、主题/快捷键**为主，**声明式 + 沙箱 `iframe`（`metheus-ui/v1`）**已能覆盖 90% 以上场景且彻底避免插件接触 Tauri IPC 与设备凭据；
+   - 若核心诉求类似 Obsidian/VS Code 深度改写主界面布局或自定义编辑交互，则必须把“按窗口或来源收窄主 WebView 的敏感 IPC 命令”列为前置安全任务，再考虑 Trusted ESM 客户端插件。
 3. **远程 Daemon 上的插件安装权限归属**：
    - 安装/卸载含可执行代码（Tier 1/2）的 Daemon 插件，是仅限持有 `settings-token` 的 Operator（`Access::Operator`），还是允许任意已配对设备（`Access::Settings`）操作？
 4. **插件生效作用域（Instance 级 vs Bot 级）**：

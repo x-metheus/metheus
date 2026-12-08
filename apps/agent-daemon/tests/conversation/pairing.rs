@@ -248,7 +248,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
     let duplicate = client
         .get(&bots)
         .bearer_auth(token)
-        .header(header::AUTHORIZATION, "Bearer unused")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
         .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
         .send()
         .await
