@@ -216,6 +216,52 @@ fn run_daemon_only(context: &tauri::Context<tauri::Wry>) -> Result<(), ShellErro
     tauri::async_runtime::block_on(daemon.start_at_login())
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct EarlyOpenedLinks(std::sync::Mutex<Vec<Url>>);
+
+#[cfg(target_os = "macos")]
+fn receive_opened_links<R: tauri::Runtime>(app: &tauri::AppHandle<R>, urls: Vec<Url>) {
+    // Opened can precede Ready. Setup and this callback run on the event-loop thread,
+    // so setup cannot drain the buffer between the state check and the append.
+    if app.try_state::<ShellState>().is_none() {
+        app.state::<EarlyOpenedLinks>()
+            .0
+            .lock()
+            .expect("early Opened links lock poisoned")
+            .extend(urls);
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        for url in urls {
+            receive_link(&app, url.as_str()).await;
+        }
+    });
+}
+
+async fn receive_startup_links<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    arguments: impl IntoIterator<Item = std::ffi::OsString>,
+) {
+    for argument in arguments {
+        let Some(link) = argument.to_str() else {
+            continue;
+        };
+        receive_link(app, link).await;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Opened URLs arrived after the startup arguments, so deliver them last.
+        let opened = app.state::<EarlyOpenedLinks>();
+        let links =
+            std::mem::take(&mut *opened.0.lock().expect("early Opened links lock poisoned"));
+        for url in links {
+            receive_link(app, url.as_str()).await;
+        }
+    }
+}
+
 fn main() {
     #[cfg(desktop)]
     let daemon_only = std::env::args_os()
@@ -262,7 +308,9 @@ fn main() {
         .and_then(Connection::saved_local_instance);
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
-    let builder = builder.enable_macos_default_menu(false);
+    let builder = builder
+        .enable_macos_default_menu(false)
+        .manage(EarlyOpenedLinks::default());
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
         if arguments.len() == 1 {
@@ -343,17 +391,10 @@ fn main() {
                 error,
                 revoked,
             )));
-            // Preserve the first valid startup link before creating the main WebView.
-            tauri::async_runtime::block_on(async {
-                for argument in std::env::args_os().skip(1) {
-                    let Some(link) = argument.to_str() else {
-                        continue;
-                    };
-                    if receive_link(app.handle(), link).await {
-                        break;
-                    }
-                }
-            });
+            tauri::async_runtime::block_on(receive_startup_links(
+                app.handle(),
+                std::env::args_os().skip(1),
+            ));
             if let Some(connection) = connection {
                 app.state::<desktop_tools::DesktopTools>()
                     .start(app.handle().clone(), connection);
@@ -393,14 +434,7 @@ fn main() {
     environment.args_os.truncate(1);
     let exit = application.run_return(|_app, event| match event {
         #[cfg(target_os = "macos")]
-        tauri::RunEvent::Opened { urls } => {
-            let app = _app.clone();
-            tauri::async_runtime::spawn(async move {
-                for url in urls {
-                    receive_link(&app, url.as_str()).await;
-                }
-            });
-        }
+        tauri::RunEvent::Opened { urls } => receive_opened_links(_app, urls),
         tauri::RunEvent::ExitRequested { code, .. } => tracing::info!(?code, "exit-requested"),
         tauri::RunEvent::Exit => tracing::info!("exit"),
         _ => {}

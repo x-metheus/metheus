@@ -176,6 +176,83 @@ fn the_main_webview_sees_confirmation_metadata_without_exposing_the_link_code() 
         .is_some_and(|id| uuid::Uuid::try_parse(id).is_ok()));
 }
 
+#[test]
+fn the_last_valid_startup_argument_is_the_pending_pairing_request() {
+    let state = BootstrapState::initial(None, fixture_local(), None, None);
+    let builder = mock_builder().manage(ShellState::new(state));
+    #[cfg(target_os = "macos")]
+    let builder = builder.manage(crate::EarlyOpenedLinks::default());
+    let app = builder
+        .invoke_handler(tauri::generate_handler![
+            crate::connection::pending_pairing_request
+        ])
+        .build(mock_context(noop_assets()))
+        .expect("build mock App");
+    tauri::async_runtime::block_on(crate::receive_startup_links(
+        app.handle(),
+        [
+            "metheus://pair?service=https%3A%2F%2Ffirst.example&code=first-code",
+            "metheus://pair?service=https%3A%2F%2Fsecond.example&code=second-code",
+            "--unrelated-argument",
+        ]
+        .map(std::ffi::OsString::from),
+    ));
+    let main = mock_webview(&app, "main");
+    let pending =
+        invoke(&main, "pending_pairing_request", Default::default()).expect("queued link");
+    assert_eq!(pending["serviceUrl"], "https://second.example");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_link_opened_before_setup_is_available_to_the_main_webview() {
+    use tauri::Manager;
+
+    let app = mock_builder()
+        .manage(crate::EarlyOpenedLinks::default())
+        .invoke_handler(tauri::generate_handler![
+            crate::connection::pending_pairing_request
+        ])
+        .build(mock_context(noop_assets()))
+        .expect("build mock App");
+    let link = "metheus://pair?service=https%3A%2F%2Fopened.example&code=opened-code"
+        .parse()
+        .expect("valid Opened URL");
+    crate::receive_opened_links(app.handle(), vec![link]);
+    assert_eq!(
+        app.state::<crate::EarlyOpenedLinks>()
+            .0
+            .lock()
+            .expect("early link buffer lock")
+            .len(),
+        1,
+        "Opened must buffer the URL before setup manages ShellState"
+    );
+    app.manage(ShellState::new(BootstrapState::initial(
+        None,
+        fixture_local(),
+        None,
+        None,
+    )));
+    tauri::async_runtime::block_on(crate::receive_startup_links(
+        app.handle(),
+        ["metheus://pair?service=https%3A%2F%2Fargv.example&code=argv-code"]
+            .map(std::ffi::OsString::from),
+    ));
+    let main = mock_webview(&app, "main");
+    let pending =
+        invoke(&main, "pending_pairing_request", Default::default()).expect("queued link");
+    assert_eq!(pending["serviceUrl"], "https://opened.example");
+    assert!(pending.get("code").is_none());
+
+    tauri::async_runtime::block_on(crate::receive_startup_links(app.handle(), []));
+    assert_eq!(
+        invoke(&main, "pending_pairing_request", Default::default()).expect("same queued link"),
+        pending,
+        "draining startup links again must keep the pending request ID"
+    );
+}
+
 #[tokio::test]
 async fn a_different_origin_pairing_link_requires_confirmation_and_is_single_use() {
     let saved =
@@ -332,9 +409,10 @@ async fn concurrent_pairing_commits_publish_only_the_persisted_generation() {
 
 #[tokio::test]
 async fn live_pairing_links_take_precedence_over_an_in_flight_manual_exchange() {
-    use crate::{save_connection, PairingSource};
+    use crate::{connection::PairingRequestAvailable, save_connection, PairingSource};
     use connection_ipc::ConnectionGeneration;
-    use tauri::Manager;
+    use tauri::{Listener, Manager};
+    use tauri_specta::Event;
 
     let generation = ConnectionGeneration::INITIAL;
     let initial = BootstrapState::initial(None, fixture_local(), None, None);
@@ -381,9 +459,20 @@ async fn live_pairing_links_take_precedence_over_an_in_flight_manual_exchange() 
         .unwrap();
 
     // The link arrives after the local exchange is authorized and before its result is committed.
-    let _main = mock_webview(&app, "main");
+    let main = mock_webview(&app, "main");
+    let (send, events) = std::sync::mpsc::channel();
+    main.as_ref()
+        .listen(PairingRequestAvailable::NAME, move |event| {
+            send.send(event.payload().to_owned())
+                .expect("capture the pairing signal");
+        });
     let link = "metheus://pair?service=https%3A%2F%2Ffirst.example&code=first-code";
     assert!(crate::receive_link(app.handle(), link).await);
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        ["null"],
+        "the main WebView receives one signal with an empty payload"
+    );
     let link_id = shell
         .commit
         .lock()
