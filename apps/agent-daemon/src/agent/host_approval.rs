@@ -187,7 +187,7 @@ impl Serve for HostCall {
         let host = self.clone();
         let task = self.runtime.spawn(async move { host.execute(kind, dispatch).await });
         let _abort = AbortOnDrop(task.abort_handle());
-        task.await.unwrap_or_else(|_| DispatchError::Storage.reply())
+        task.await.unwrap_or_else(|cause| DispatchError::storage(cause.into()).reply())
     }
 }
 
@@ -256,7 +256,7 @@ impl HostCall {
         if let Some(fingerprint) = fingerprint {
             effect = Some(self.store.prepare_effect(
                 self.bot, self.owner, EffectScope::Daemon, name.to_string(), fingerprint,
-            ).await.map_err(DispatchError::tool_error)?);
+            ).await.map_err(|error| error.tool_error())?);
         }
         let args = if shell { arguments.to_string() } else { args };
         let proposal = Proposal {
@@ -285,7 +285,7 @@ impl HostCall {
         }
         let reservation = if let Some(effect) = effect {
             Some(effect.reserve_approved(&self.store, Some(authorization.revision()), check)
-                .await.map_err(DispatchError::tool_error)?)
+                .await.map_err(|error| error.tool_error())?)
         } else {
             if let (Some(grant), approvals::Authorization::Automatic(revision)) = (&self.read_grant, authorization) {
                 let _ = grant.set(Grant { target: canonical, revision, check });

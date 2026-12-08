@@ -95,7 +95,7 @@ impl ActionAttempt {
         scope: ExecutionScope,
         model: Connection,
         retry_prompt: Option<&'static str>,
-        completed_effects: usize,
+        completed_effects: &[String],
     ) -> impl Bundle {
         let mut request = self.request.clone();
         let number = self.transient_retries + u8::from(self.retried_findings);
@@ -108,11 +108,10 @@ impl ActionAttempt {
             request.brief.push_str("\n\n");
             request.brief.push_str(prompt);
         }
-        if completed_effects > 0 {
-            request.brief.push_str(&format!(
-                "\n\n{completed_effects} completed external operation(s) are recorded for this Run. \
-                 Avoid repeating writes. If a matching operation must be repeated, the user must confirm it again.",
-            ));
+        if !completed_effects.is_empty() {
+            request.brief.push_str("\n\nCompleted external operations for this Run: ");
+            request.brief.push_str(&completed_effects.join(", "));
+            request.brief.push_str(". Avoid repeating writes. If a matching operation must be repeated, the user must confirm it again.");
         }
         (request, ForAgent(root), ScheduledSpawn(run), self, scope, model)
     }
@@ -545,7 +544,7 @@ pub(super) fn spawn(
     task: Task,
     finding: Option<Finding>,
     model: Connection,
-    completed_effects: usize,
+    completed_effects: &[String],
 ) {
     let run = ScheduledRun::new(id, &task);
     let scope = action_scope(&task, id, finding.as_ref());
@@ -729,7 +728,7 @@ fn on_report(
                     run.stopped = true;
                     discard_report(&mut commands, root, added.entity, sender.to_owned());
                     commands.spawn(retry.spawn_bundle(
-                        root, active, *scope, model.clone(), Some(prompt), completed_effects,
+                        root, active, *scope, model.clone(), Some(prompt), &completed_effects,
                     ));
                 }
                 Err(_) => {

@@ -56,6 +56,7 @@ export const zhHans = {
   "scheduledTasks.failures": "失败的运行",
   "scheduledTasks.oneTimePlanRemoved": "一次性计划已移除。",
   "scheduledTasks.dismissFailure": "清除此记录",
+  "scheduledTasks.unnamedTask": "定时任务",
   "scheduledTasks.dismissFailureFor": "清除「{name}」的失败记录",
   "scheduledTasks.openMcpSettings": "打开 MCP 设置",
   "scheduledTasks.running": "运行中",

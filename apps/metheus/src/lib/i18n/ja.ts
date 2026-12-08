@@ -56,6 +56,7 @@ export const ja = {
   "scheduledTasks.failures": "失敗した実行",
   "scheduledTasks.oneTimePlanRemoved": "一回限りの予定は削除されました。",
   "scheduledTasks.dismissFailure": "記録を消す",
+  "scheduledTasks.unnamedTask": "スケジュールタスク",
   "scheduledTasks.dismissFailureFor": "「{name}」の失敗記録を消す",
   "scheduledTasks.openMcpSettings": "MCP 設定を開く",
   "scheduledTasks.running": "実行中",

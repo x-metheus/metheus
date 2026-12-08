@@ -20,7 +20,7 @@ use crate::conversation_writer::ConversationWriter;
 use crate::desktop_tools::DESKTOP_SHELL;
 use crate::logging::{Activity, ActivityKind, DestinationKind, TerminalStatus};
 use crate::store::scheduled_tasks::Report as ScheduledReport;
-use crate::store::work::TurnFailure;
+use crate::store::work::{StreamProgress, TurnFailure};
 use crate::store::{ActiveExecution, ReplyParts, SubagentFailure};
 
 #[derive(Component)]
@@ -270,7 +270,7 @@ fn on_model_failure(
     };
     if let (Ok(turn), Ok(mut work)) = (turns.get(turn), work.get_mut(agent)) {
         work.model_failure = outcome.0.as_ref().err().map(|error| {
-            let classification = TurnFailure::from_model_error(error, false);
+            let classification = TurnFailure::from_model_error(error, StreamProgress::BeforeOutput);
             let transient = match error.http_status {
                 Some(status) => matches!(status, 429 | 500..=599),
                 None => matches!(

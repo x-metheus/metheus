@@ -872,35 +872,45 @@ async fn one_time_failure_notifies_without_timeline_items_and_can_be_dismissed_a
 #[tokio::test]
 async fn transient_action_retries_are_bounded_and_authentication_requires_provider_settings() {
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("transport/.metheus/metheus.sqlite3");
+    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
     let client = http_client();
     let mut provider = Provider::start().await;
-    let daemon = Daemon::start(&db, &provider).await;
+    let (daemon, workspace) = super::host_tools::start(directory.path(), &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let webhook = webhooks::Webhook::create(&daemon, &client, id, &mut provider).await;
-    let before = daemon.snapshot(&client, id).await;
     webhook.accept(&daemon, &client, &json!({"build": 5})).await;
-    let mut active_run = None;
     let active_run_id = || {
         rusqlite::Connection::open(&db).unwrap().query_row(
             "SELECT active_run FROM scheduled_tasks", [], |row| row.get::<_, [u8; 16]>(0),
         ).unwrap()
     };
-    for attempt in 0..3 {
-        let call = provider.next().await;
-        let run = active_run_id();
-        assert_eq!(run, *active_run.get_or_insert(run));
-        let brief = run_brief(&call);
+    let first = provider.next().await;
+    let run = active_run_id();
+    assert!(run_brief(&first).contains(r#"{"build":5}"#));
+    assert!(!run_brief(&first).contains("Retry this Action"));
+    first.tools(&[("write", "write", json!({"path":"retry-marker.txt", "content":"saved"}))]).await;
+    let continued = provider.next().await;
+    assert_eq!(std::fs::read_to_string(workspace.join("retry-marker.txt")).unwrap(), "saved");
+    let before_failure = daemon.snapshot(&client, id).await;
+    continued.text("Partial Action output").await;
+    drop(continued);
+
+    for _ in 0..2 {
+        let retry = provider.next().await;
+        assert_eq!(active_run_id(), run);
+        let brief = run_brief(&retry);
         assert!(brief.contains(r#"{"build":5}"#));
-        assert_eq!(brief.contains("Retry this Action"), attempt > 0);
-        call.text("Partial Action output").await;
-        drop(call);
+        assert!(brief.contains("Retry this Action"));
+        assert!(brief.contains("Completed external operations for this Run: write (Agent Daemon)"));
+        assert!(!brief.contains("retry-marker.txt"));
+        retry.text("Partial Action output").await;
+        drop(retry);
     }
     let [failure]: [Value; 1] = wait_for_failures(&daemon, &client, id, 1).await.try_into().unwrap();
     assert_eq!(failure["problem"]["code"], "turn_provider_unavailable");
     assert_eq!(failure["settingsShortcut"], "providers");
-    assert_eq!(daemon.snapshot(&client, id).await["items"], before["items"]);
+    assert_eq!(daemon.snapshot(&client, id).await["items"], before_failure["items"]);
     assert!(provider.calls.try_recv().is_err());
 
     put_settings(&client, &daemon,

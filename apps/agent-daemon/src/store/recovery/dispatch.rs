@@ -16,12 +16,22 @@ use uuid::Uuid;
 use super::{EffectKey, EffectReceipt, EffectScope, GuardId, GuardState, ReceiptOwner, Store};
 use crate::approvals::Check;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DispatchError {
     AlreadyRunning,
     OutcomeUnknown,
     Stale,
-    Storage,
+    Storage(anyhow::Error),
+}
+
+impl fmt::Debug for DispatchError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::AlreadyRunning => "AlreadyRunning",
+            Self::OutcomeUnknown => "OutcomeUnknown",
+            Self::Stale => "Stale",
+            Self::Storage(_) => "Storage(..)",
+        })
+    }
 }
 
 impl fmt::Display for DispatchError {
@@ -30,20 +40,36 @@ impl fmt::Display for DispatchError {
             Self::AlreadyRunning => "An identical operation is already running. Wait for it to settle.",
             Self::OutcomeUnknown => "The operation may already have taken effect. Verify external state or consult the user in chat. Invoking the same operation again requires fresh manual approval.",
             Self::Stale => "The operation's approval or credential binding changed before dispatch. Review the Credential Vault in Desktop Settings or make a fresh Credential Request if needed.",
-            Self::Storage => "The Agent Daemon could not verify external effect recovery state.",
+            Self::Storage(_) => "The Agent Daemon could not verify external effect recovery state.",
         })
     }
 }
 
-impl std::error::Error for DispatchError {}
+impl std::error::Error for DispatchError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Storage(cause) => Some(cause.as_ref()),
+            _ => None,
+        }
+    }
+}
 
 impl DispatchError {
-    pub(crate) fn tool_error(self) -> ToolExecutionError {
+    pub(crate) fn storage(cause: anyhow::Error) -> Self {
+        crate::logging::failure(
+            "effect_storage_unavailable",
+            "Could not access external effect recovery state",
+            &cause,
+        );
+        Self::Storage(cause)
+    }
+
+    pub(crate) fn tool_error(&self) -> ToolExecutionError {
         let code = match self {
             Self::AlreadyRunning => "already_running",
             Self::OutcomeUnknown => "outcome_unknown",
             Self::Stale => "effect_approval_stale",
-            Self::Storage => "effect_storage_unavailable",
+            Self::Storage(_) => "effect_storage_unavailable",
         };
         let message = self.to_string();
         ToolExecutionError::refused(message.clone())
@@ -145,7 +171,7 @@ impl Store {
             Ok(Ok(EffectPermit { bot, owner, effect, unknown, completed, tracked_turn }))
         })
         .await
-        .map_err(|_| DispatchError::Storage)?
+        .map_err(DispatchError::storage)?
     }
 }
 
@@ -258,7 +284,7 @@ impl EffectPermit {
             Ok(Ok(self.committed(recovery, call, runtime)))
         })
         .await
-        .map_err(|_| DispatchError::Storage)?
+        .map_err(DispatchError::storage)?
     }
 }
 
@@ -315,7 +341,8 @@ impl Reservation {
             Ok(())
         })
         .await;
-        if result.is_err() {
+        if let Err(cause) = result {
+            crate::logging::failure("effect_storage_unavailable", "Could not settle an external effect", &cause);
             // A failed receipt write rolls back guard removal. The next dispatch or restart
             // can persist the unknown outcome if storage remains unavailable during Drop.
             return Err(DispatchError::OutcomeUnknown);

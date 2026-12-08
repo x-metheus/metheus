@@ -16,16 +16,16 @@ fn only_typed_infrastructure_problems_admit_retry() {
         (400, Problem::TurnBotFailed),
     ] {
         let error = ErrorReport::new(ErrorKind::ProviderResponse, "fixture").with_http_status(status);
-        let failure = TurnFailure::from_model_error(&error, false);
+        let failure = TurnFailure::from_model_error(&error, StreamProgress::BeforeOutput);
         assert_eq!(failure.problem().problem, ProblemKind::Daemon(code));
     }
     let network = ErrorReport::new(ErrorKind::Http, "fixture");
-    assert!(matches!(TurnFailure::from_model_error(&network, false), TurnFailure::ProviderUnavailable));
-    assert!(matches!(TurnFailure::from_model_error(&network, true), TurnFailure::StreamTruncated));
-    assert!(matches!(TurnFailure::from_model_error(&rig_core::serve::stream_truncated(), true), TurnFailure::StreamTruncated));
+    assert!(matches!(TurnFailure::from_model_error(&network, StreamProgress::BeforeOutput), TurnFailure::ProviderUnavailable));
+    assert!(matches!(TurnFailure::from_model_error(&network, StreamProgress::AfterOutput), TurnFailure::StreamTruncated));
+    assert!(matches!(TurnFailure::from_model_error(&rig_core::serve::stream_truncated(), StreamProgress::AfterOutput), TurnFailure::StreamTruncated));
     let mut refusal = ErrorReport::new(ErrorKind::ProviderResponse, "fixture");
     refusal.refusal = true;
-    assert!(matches!(TurnFailure::from_model_error(&refusal, true), TurnFailure::EmptyModelReply));
+    assert!(matches!(TurnFailure::from_model_error(&refusal, StreamProgress::AfterOutput), TurnFailure::EmptyModelReply));
     assert!(retryable_work("interrupted", None));
     for (failure, eligible) in [
         (TurnFailure::ProviderAuthentication, true),
@@ -55,6 +55,47 @@ async fn input(store: &Store, bot: Uuid, text: &'static str) -> UserMessageSourc
         admit(&db.connection, source)?;
         Ok(source)
     }).await.unwrap()
+}
+
+#[tokio::test]
+async fn delegated_work_keeps_completed_effects_until_the_last_report_settles() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let bot = store.create_bot("Reviewer".into()).await.unwrap().id;
+    let first = input(&store, bot, "Update the report and ask a reviewer").await;
+    let second = input(&store, bot, "Ask for another review too").await;
+    let original = Uuid::new_v4();
+    let prepare = |turn| store.prepare_effect(
+        bot, Some(ReceiptOwner::Turn(turn)), EffectScope::Daemon, "write".into(), json!({"path": "report"}),
+    );
+    let receipts = |turn| store.with_connection(move |db| {
+        recovery::effect_receipts(db, bot, ReceiptOwner::Turn(turn))
+    });
+    store.start_work(bot, original, vec![first, second], vec![]).await.unwrap();
+    let reports = [
+        Report { request: "first-request".into(), agent: "first-reviewer".into() },
+        Report { request: "second-request".into(), agent: "second-reviewer".into() },
+    ];
+    store.add_delegation(first, original, reports[0].clone()).await.unwrap();
+    store.add_delegation(second, original, reports[1].clone()).await.unwrap();
+    prepare(original).await.unwrap().reserve(&store, |_| Ok(true)).await.unwrap()
+        .settle(EffectSettlement::Completed).await.unwrap();
+    store.settle_reply_without_message(bot, original, None, Settlement::default()).await.unwrap();
+    assert_eq!(receipts(original).await.unwrap().len(), 1);
+
+    for (report, source, old_receipts) in [(reports[0].clone(), first, 1), (reports[1].clone(), second, 0)] {
+        let reporting_turn = Uuid::new_v4();
+        let started = store.start_work(bot, reporting_turn, vec![], vec![report.clone()]).await.unwrap();
+        assert_eq!(started, [source.message_id]);
+        assert!(prepare(reporting_turn).await.unwrap().requires_confirmation());
+        assert_eq!(receipts(original).await.unwrap().len(), old_receipts);
+        store.settle_reply_without_message(bot, reporting_turn, None, Settlement {
+            started,
+            reports: vec![report],
+            ..Settlement::default()
+        }).await.unwrap();
+        assert!(receipts(reporting_turn).await.unwrap().is_empty());
+    }
 }
 
 #[tokio::test]
@@ -99,8 +140,8 @@ async fn coalesced_attempt_admits_one_replacement_and_transfers_completed_and_ru
     assert!(store.report_source(bot, &Report { request: "prior-request".into(), agent: "reviewer".into() }).unwrap().is_none());
     assert!(store.load_queued(leader, super::super::History::Live).unwrap().is_none());
     store.start_work(bot, replacement, vec![leader], vec![]).await.unwrap();
-    assert_eq!(stale.reserve(&store, |_| Ok(true)).await.err(), Some(DispatchError::Stale));
-    assert_eq!(prepare(replacement, "summary").await.unwrap_err(), DispatchError::AlreadyRunning);
+    assert!(matches!(stale.reserve(&store, |_| Ok(true)).await, Err(DispatchError::Stale)));
+    assert!(matches!(prepare(replacement, "summary").await, Err(DispatchError::AlreadyRunning)));
     late.settle(EffectSettlement::Completed).await.unwrap();
     for path in ["report", "summary"] {
         assert!(prepare(replacement, path).await.unwrap().requires_confirmation());

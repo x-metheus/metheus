@@ -177,7 +177,7 @@ fn import_failure(
     };
     recovery::record_scheduled_failure(tx, bot, &ScheduledRunFailure {
         task, run, problem, settings_shortcut, deleted_one_time_plan,
-        task_name: event["name"].as_str().unwrap_or("Scheduled Task").to_owned(),
+        task_name: event["name"].as_str().map(str::to_owned),
         failed_at: event["failedAt"].as_i64().unwrap_or(0),
     })
 }

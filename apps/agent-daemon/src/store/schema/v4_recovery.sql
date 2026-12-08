@@ -28,7 +28,7 @@ CREATE TABLE scheduled_run_failures (
     bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
     task_id BLOB NOT NULL,
     run_id BLOB NOT NULL,
-    task_name TEXT NOT NULL,
+    task_name TEXT,
     problem TEXT NOT NULL,
     failed_at INTEGER NOT NULL,
     deleted_one_time_plan INTEGER NOT NULL CHECK (deleted_one_time_plan IN (0, 1)),

@@ -148,7 +148,7 @@ fn chat_keeps_contiguous_tool_messages_for_every_sibling() {
         results(&calls, &"🫠".repeat(4000)),
     ]);
     let mut projection = original.request_view();
-    assert!(compact(&mut projection, 0, 2000));
+    assert!(compact(&mut projection, 0, 2000, |_| false));
     assert!(
         original.messages()[2]
             .results()
@@ -175,6 +175,34 @@ fn chat_keeps_contiguous_tool_messages_for_every_sibling() {
 }
 
 #[test]
+fn dropping_a_tool_exchange_keeps_the_committed_interim_reply_once() {
+    let model = "gpt-4.1-mini";
+    let interim = "I saved the first record.";
+    let tool = call("call_a", json!({"value": "large input ".repeat(4000)}));
+    let original = Conversation::from_messages([
+        Message::user("Save the records"),
+        reply(Origin::new("openai.chat", "openai", model), vec![
+            AssistantContent::text(interim),
+            AssistantContent::ToolCall(tool.clone()),
+        ]),
+        results(&[tool], "saved"),
+    ]);
+    let committed = original.id(1).unwrap();
+    let mut projection = original.request_view();
+    assert!(crate::agent::memory::fit_tool_context(
+        &mut projection, 0, &SystemPrompt::default(), None, 512, |id| id == committed,
+    ));
+    assert_eq!(projection.id(1), Some(committed));
+    let body = encoded(&OpenAIConfig::new("fixture-key").chat(model), &projection);
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1]["role"], "assistant");
+    assert_eq!(messages[1]["content"], interim);
+    assert!(messages[1].get("tool_calls").is_none());
+    assert_eq!(original.messages().len(), 3);
+}
+
+#[test]
 fn anthropic_preserves_client_status_and_the_native_server_tool_pair() {
     let model = "claude-haiku-4-5-20251001";
     let calls = [call("toolu_a", json!({})), call("toolu_b", json!({}))];
@@ -196,7 +224,7 @@ fn anthropic_preserves_client_status_and_the_native_server_tool_pair() {
         ),
         results(&calls, &"x".repeat(12000)),
     ]);
-    assert!(compact(&mut projection, 0, 2000));
+    assert!(compact(&mut projection, 0, 2000, |_| false));
     let body = encoded(
         &AnthropicConfig::new("fixture-key").completion(model),
         &projection,
@@ -240,7 +268,7 @@ fn responses_keeps_reasoning_and_native_item_identity_when_results_shrink() {
         reply(origin, content),
         results(&calls, &"x".repeat(12000)),
     ]);
-    assert!(compact(&mut projection, 0, 2000));
+    assert!(compact(&mut projection, 0, 2000, |_| false));
     let wire = Responses::new(OpenAIConfig::new("fixture-key"), model).with_store(false);
     let body = encoded(&wire, &projection);
     let input = body["input"].as_array().unwrap();
@@ -304,11 +332,11 @@ fn removes_the_oldest_complete_group_and_its_preceding_reasoning() {
         results(&[recent], "new result"),
     ]);
     let expected = [0, 5, 6].map(|index| projection.id(index).unwrap());
-    assert!(compact(&mut projection, 0, 512));
+    assert!(compact(&mut projection, 0, 512, |_| false));
     assert!(projection.entries().map(|entry| entry.id).eq(expected));
 
     // Even removing the last complete group cannot make fixed user input fit.
-    assert!(!compact(&mut projection, 0, 1));
+    assert!(!compact(&mut projection, 0, 1, |_| false));
     assert_eq!(projection.messages().len(), 1);
     assert_eq!(projection.id(0), Some(expected[0]));
 }

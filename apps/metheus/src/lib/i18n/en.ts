@@ -54,6 +54,7 @@ export const en = {
   "scheduledTasks.failures": "Failed Runs",
   "scheduledTasks.oneTimePlanRemoved": "The one-time plan was removed.",
   "scheduledTasks.dismissFailure": "Dismiss",
+  "scheduledTasks.unnamedTask": "Scheduled Task",
   "scheduledTasks.dismissFailureFor": "Dismiss the failure for {name}",
   "scheduledTasks.openMcpSettings": "Open MCP settings",
   "scheduledTasks.running": "Running",

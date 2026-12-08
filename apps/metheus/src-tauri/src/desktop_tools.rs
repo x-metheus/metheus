@@ -203,9 +203,44 @@ struct Request {
     arguments: Value,
     #[serde(rename = "credentialDetail")]
     credential_detail: Option<Detail>,
-    #[serde(default, rename = "outcomeUnknown")]
+    #[serde(flatten)]
+    approval: ApprovalRequirement,
+}
+
+#[derive(Deserialize)]
+#[serde(try_from = "WireApproval")]
+enum ApprovalRequirement {
+    Ordinary,
+    OutcomeUnknown { confirmation: Uuid },
+}
+
+impl ApprovalRequirement {
+    fn confirmation(&self) -> Option<Uuid> {
+        match self {
+            Self::Ordinary => None,
+            Self::OutcomeUnknown { confirmation } => Some(*confirmation),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireApproval {
+    #[serde(default)]
     outcome_unknown: bool,
     confirmation: Option<Uuid>,
+}
+
+impl TryFrom<WireApproval> for ApprovalRequirement {
+    type Error = &'static str;
+
+    fn try_from(wire: WireApproval) -> Result<Self, Self::Error> {
+        match (wire.outcome_unknown, wire.confirmation) {
+            (false, None) => Ok(Self::Ordinary),
+            (true, Some(confirmation)) => Ok(Self::OutcomeUnknown { confirmation }),
+            _ => Err("invalid desktop approval challenge"),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -460,9 +495,7 @@ impl Peer {
             message: message.into(),
         };
         let files = app.state::<CredentialFiles>();
-        if request.outcome_unknown != request.confirmation.is_some() {
-            return refused(UNAVAILABLE);
-        }
+        let confirmation = request.approval.confirmation();
         let mut warning = if let Some(detail) = &request.credential_detail {
             if !matches!(request.name, Name::Shell) || credential_proof(&self.connection).is_none()
             {
@@ -480,7 +513,7 @@ impl Peer {
         } else {
             String::new()
         };
-        if request.outcome_unknown {
+        if confirmation.is_some() {
             let language = *app.state::<DesktopTools>().language.lock().expect("desktop language lock poisoned");
             warning.push_str("\n\n");
             warning.push_str(language.outcome_unknown_warning());
@@ -558,14 +591,14 @@ impl Peer {
         let local = app.state::<LocalDaemon>();
         let payload = if let Some(detail) = request.credential_detail {
             let Some(payload) = self
-                .authorize_credentials(&local, request.id, detail.fields(), request.confirmation)
+                .authorize_credentials(&local, request.id, detail.fields(), confirmation)
                 .await
             else {
                 return refused(UNAVAILABLE);
             };
             Some(payload)
         } else {
-            if !self.authorize(&local, request.id, request.confirmation).await {
+            if !self.authorize(&local, request.id, confirmation).await {
                 return refused(UNAVAILABLE);
             }
             None

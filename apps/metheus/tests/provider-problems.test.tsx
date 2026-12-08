@@ -9,6 +9,7 @@ import { agentDaemon, DaemonError, type ProviderConfiguration } from "../src/lib
 import type { ProblemBody } from "../src/lib/generated/bindings.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../src/lib/i18n/problems/types.ts";
+import { isRetryableInfrastructure, renderProblem } from "../src/lib/problems.ts";
 
 const baseUrl = "https://daemon.example";
 const diagnostic = "English operator diagnostic";
@@ -238,6 +239,23 @@ for (const [label, codes] of Object.entries(recoveryCodes)) {
     }, "en", <ProblemDisplay problem={problem} actions={actions} />);
   });
 }
+
+test("infrastructure failures keep retry eligibility and their primary action", () => {
+  const policies = {
+    turn_provider_authentication_failed: "openProviders",
+    turn_provider_rate_limited: "retry",
+    turn_provider_unavailable: "retry",
+    turn_stream_truncated: "retry",
+    turn_daemon_interrupted: "retry",
+  } as const;
+  for (const [code, action] of Object.entries(policies)) {
+    const problem = { code } as UnparameterizedProblem;
+    expect(isRetryableInfrastructure(problem)).toBe(true);
+    expect(renderProblem("en", problem).action).toBe(action);
+  }
+  expect(isRetryableInfrastructure({ code: "provider_discovery_failed" })).toBe(false);
+  expect(isRetryableInfrastructure({ code: "turn_context_after_tools" })).toBe(false);
+});
 
 test("asks for confirmation in the Display Language before switching providers", async () => {
   const code = "provider_switch_confirmation_required";

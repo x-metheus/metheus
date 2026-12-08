@@ -134,6 +134,19 @@ test.each([
   }, undefined, language);
 });
 
+test.each([
+  ["en", "Scheduled Task", "Dismiss the failure for Scheduled Task"],
+  ["zh-Hans", "定时任务", "清除「定时任务」的失败记录"],
+  ["zh-Hant", "排程任務", "清除「排程任務」的失敗記錄"],
+  ["ja", "スケジュールタスク", "「スケジュールタスク」の失敗記録を消す"],
+])("unnamed legacy tasks follow the %s Display Language", async (language, name, dismiss) => {
+  await withPanel({ plans: [], failures: [{ ...terminalFailure, taskName: null }] }, async browser => {
+    const panel = browser.document.querySelector("aside")!;
+    expect(panel.querySelector("h4")?.textContent).toBe(name);
+    expect(panel.querySelector(`button[aria-label="${dismiss}"]`)).not.toBeNull();
+  }, undefined, language);
+});
+
 test("a retained failure opens the Credential Vault and dismisses only the selected Run", async () => {
   function SettingsSection() {
     const section = useAppUi(state => state.settings.open ? state.settings.section : undefined);

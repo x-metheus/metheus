@@ -57,6 +57,13 @@ const MIGRATIONS: &[Migration] = &[
         },
         disable_foreign_keys: false,
     },
+    Migration {
+        apply: |tx| {
+            tx.execute_batch(include_str!("schema/v6_optional_scheduled_task_names.sql"))?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
 ];
 
 #[derive(Debug)]

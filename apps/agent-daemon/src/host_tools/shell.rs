@@ -146,7 +146,7 @@ impl Tool for CredentialShell {
         let task = self.runtime.spawn(async move {
             let effect = approved.store.prepare_effect(
                 approved.bot, approved.owner, EffectScope::Daemon, Shell::NAME.into(), approved.arguments.clone(),
-            ).await.map_err(DispatchError::tool_error)?;
+            ).await.map_err(|error| error.tool_error())?;
             approved
                 .authorize(
                     references,
@@ -224,7 +224,7 @@ impl Tool for CredentialShell {
             }).await
         });
         let _abort = AbortOnDrop(record.abort_handle());
-        let reservation = record.await.map_err(|_| approval_unavailable())?.map_err(DispatchError::tool_error)?;
+        let reservation = record.await.map_err(|_| approval_unavailable())?.map_err(|error| error.tool_error())?;
         let output = shell.call(context, args).await;
         drop(lease);
         let settlement = match &output {
@@ -234,7 +234,7 @@ impl Tool for CredentialShell {
         };
         let settle = self.runtime.spawn(reservation.settle(settlement));
         settle.await.map_err(|_| DispatchError::OutcomeUnknown.tool_error())?
-            .map_err(DispatchError::tool_error)?;
+            .map_err(|error| error.tool_error())?;
         output.map_err(|_| {
             ToolExecutionError::other("The Agent Daemon could not run the approved shell command.")
         })
@@ -286,7 +286,7 @@ impl CredentialShell {
             status: approvals::Status::Pending,
             reason: activity_problems::problem(Problem::ApprovalPlaintextCredentialAccess, "This command can read the attached plaintext. It can copy the secret or return it to the Bot beyond the file's lifetime.").into(),
             resolution: None,
-            outcome_unknown: outcome_unknown.then_some(true),
+            outcome_unknown: outcome_unknown.then_some(approvals::OutcomeUnknown),
             credential_detail: Some(CredentialDetail {
                 credential_labels,
                 field_names,

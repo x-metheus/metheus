@@ -309,7 +309,9 @@ impl PrepareMemory<'_, '_> {
         // Preserve the original request history while an observation or snapshot is pending.
         let compacted = (dispatched_tools && live > live_budget).then(|| {
             let mut projection = history.clone();
-            tool_context::compact(&mut projection, past, live_budget);
+            tool_context::compact(&mut projection, past, live_budget, |id| {
+                sources.committed.contains_key(&id)
+            });
             live = live_tokens(&projection);
             projection
         });
@@ -440,7 +442,9 @@ impl PrepareMemory<'_, '_> {
             let projected_past = entries.len();
             history.restore(..past, entries, Author::plugin("memory"));
             if !dispatched_tools
-                || fit_tool_context(history, projected_past, prompt, tools.as_deref(), input)
+                || fit_tool_context(history, projected_past, prompt, tools.as_deref(), input, |id| {
+                    sources.committed.contains_key(&id)
+                })
             {
                 return;
             }
@@ -459,6 +463,7 @@ fn fit_tool_context(
     prompt: &rig_core::completion::SystemPrompt,
     tools: Option<&str>,
     limit: u64,
+    committed: impl Fn(MessageId) -> bool,
 ) -> bool {
     let fixed = prompt_tokens(prompt, tools)
         + history.messages()[..past]
@@ -467,7 +472,7 @@ fn fit_tool_context(
             .sum::<u64>();
     limit
         .checked_sub(fixed)
-        .is_some_and(|budget| tool_context::compact(history, past, budget))
+        .is_some_and(|budget| tool_context::compact(history, past, budget, committed))
 }
 
 type AdmittedModelCall = (RootCalls, Added<Admitted>);
@@ -512,6 +517,7 @@ fn fit_subagent_tool_context(
             prompt,
             tools.as_deref(),
             input_limit(&model.spec, reserve),
+            |_| false,
         ) {
             refuse_context(&mut commands, entity, turn_entity, false);
         }
