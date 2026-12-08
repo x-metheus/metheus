@@ -56,7 +56,14 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
         let request = client
             .get(format!("{url}?credentials=true"))
             .bearer_auth(owner)
-            .header(HEADER, if trusted { INGRESS } else { "untrusted-fixture" });
+            .header(
+                HEADER,
+                if trusted {
+                    INGRESS
+                } else {
+                    "untrusted-fixture"
+                },
+            );
         match proof {
             Some(proof) => request.header(PROOF, proof),
             None => request,
@@ -123,7 +130,12 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
         tool(provider.next().await, index, "desktop_shell", args.clone()).await;
         let result = provider.next().await;
         assert!(latest_result(&result).contains("pair the Target Device again over HTTPS"));
-        chat_reply(result, &mut reply, "This pairing cannot deliver credentials.").await;
+        chat_reply(
+            result,
+            &mut reply,
+            "This pairing cannot deliver credentials.",
+        )
+        .await;
         next_tool(&mut activity, "desktop_shell", "running").await;
         next_tool(&mut activity, "desktop_shell", "failed").await;
     }
@@ -157,7 +169,9 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
             .status(),
         StatusCode::NO_CONTENT
     );
-    let response = approve(&session, &denied, owner, Some(NATIVE)).await.unwrap();
+    let response = approve(&session, &denied, owner, Some(NATIVE))
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert!(response.bytes().await.unwrap().is_empty());
     let result = provider.next().await;
@@ -173,7 +187,9 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     assert_eq!(client.patch(format!("{vault}/{handle}")).bearer_auth(owner)
         .json(&json!({"revision":credential["revision"], "fields":[{"name":"sample", "value":ROTATED}]}))
         .send().await.unwrap().status(), StatusCode::OK);
-    let response = approve(&session, &stale, owner, Some(NATIVE)).await.unwrap();
+    let response = approve(&session, &stale, owner, Some(NATIVE))
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::CONFLICT);
     assert!(response.bytes().await.unwrap().is_empty());
     chat_reply(
@@ -193,7 +209,9 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     let mut replacement = ReplyStream::new(connect(true, Some(NATIVE)).await.unwrap());
     let new_session = replacement.expect("ready").await["session"].clone();
     for session in [&session, &new_session] {
-        let response = approve(session, &pending, owner, Some(NATIVE)).await.unwrap();
+        let response = approve(session, &pending, owner, Some(NATIVE))
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert!(response.bytes().await.unwrap().is_empty());
     }
@@ -242,7 +260,9 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
         .await
         .unwrap();
     assert!(settings_json(current, StatusCode::OK).await["lastUsedAt"].is_null());
-    let response = approve(&new_session, &fresh, owner, Some(NATIVE)).await.unwrap();
+    let response = approve(&new_session, &fresh, owner, Some(NATIVE))
+        .await
+        .unwrap();
     assert_eq!(response.headers()["cache-control"], "no-store");
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.json::<Value>().await.unwrap(), json!([ROTATED]));
@@ -253,7 +273,9 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
         .await
         .unwrap();
     assert!(settings_json(current, StatusCode::OK).await["lastUsedAt"].is_string());
-    let response = approve(&new_session, &fresh, owner, Some(NATIVE)).await.unwrap();
+    let response = approve(&new_session, &fresh, owner, Some(NATIVE))
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert!(response.bytes().await.unwrap().is_empty());
     assert_eq!(

@@ -302,7 +302,10 @@ mod tests {
             "64:ff9b::c0a8:102",
             "2001:db8::1",
         ] {
-            assert!(!public_ip(rejected.parse::<IpAddr>().unwrap()), "{rejected}");
+            assert!(
+                !public_ip(rejected.parse::<IpAddr>().unwrap()),
+                "{rejected}"
+            );
         }
     }
 }

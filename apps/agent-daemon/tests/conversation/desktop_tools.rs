@@ -734,7 +734,11 @@ async fn mixed_requests_keep_desktop_and_workspace_operations_separate() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let (daemon, work) = start(directory.path(), &provider).await;
-    std::fs::write(work.join("report.txt"), "desktop operation must not read this").unwrap();
+    std::fs::write(
+        work.join("report.txt"),
+        "desktop operation must not read this",
+    )
+    .unwrap();
     std::fs::write(work.join("shared.txt"), "shared workspace fixture").unwrap();
     let client = http_client();
     let sender = pair(&daemon, &client, "Windows").await;

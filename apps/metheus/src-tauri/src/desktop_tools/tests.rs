@@ -123,7 +123,10 @@ async fn report_health(listener: &TcpListener, id: Uuid) {
     let (line, bearer, version) = request(&mut socket).await.unwrap();
     assert_eq!(line.trim_end(), "GET /health HTTP/1.1");
     assert!(!bearer, "the health request carried authorization");
-    assert_eq!(version, None, "the health request carried a protocol version");
+    assert_eq!(
+        version, None,
+        "the health request carried a protocol version"
+    );
     let body = serde_json::json!({"service": SERVICE, "instanceId": id, "protocolVersion": PROTOCOL_VERSION});
     reply(&mut socket, "200 OK", &body.to_string()).await;
 }
@@ -213,11 +216,10 @@ async fn local_submissions_never_send_a_bearer_to_a_replacement_with_the_wrong_i
             open_channel(&fixture, &listener, &client().unwrap(), &Arc::default()).await;
         peer.connection.native_credential = Some("inert-native-fixture".into());
 
-        assert!(
-            peer.authorize_credentials(&fixture.local, Uuid::new_v4(), 1)
-                .await
-                .is_none()
-        );
+        assert!(peer
+            .authorize_credentials(&fixture.local, Uuid::new_v4(), 1)
+            .await
+            .is_none());
         let id = Uuid::new_v4();
         let ((approved, submitted), ()) = tokio::join!(
             async {
@@ -364,7 +366,10 @@ async fn manually_paired_selected_instance_opens_its_desktop_channel() {
                     !bearer,
                     "pairing exchange should only send the single-use code"
                 );
-                assert_eq!(version, None, "pairing bootstrap carried a protocol version");
+                assert_eq!(
+                    version, None,
+                    "pairing bootstrap carried a protocol version"
+                );
                 const EXPECTED: &[u8] = br#"{"code":"fixture-code"}"#;
                 let mut body = [0; EXPECTED.len()];
                 socket.read_exact(&mut body).await.unwrap();

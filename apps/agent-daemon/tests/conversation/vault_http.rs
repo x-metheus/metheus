@@ -789,7 +789,11 @@ async fn a_card_response_requires_separate_approval_for_an_automatic_vault_crede
         provider.next().await,
         2,
         HTTP,
-        auth(server.url("/report"), "GET", credential["handle"].as_str().unwrap()),
+        auth(
+            server.url("/report"),
+            "GET",
+            credential["handle"].as_str().unwrap(),
+        ),
     )
     .await;
     let pending = approval(&mut events).await;
@@ -797,7 +801,11 @@ async fn a_card_response_requires_separate_approval_for_an_automatic_vault_crede
     assert_eq!(pending["tool"], HTTP);
     assert!(server.take().is_empty());
     let response = client
-        .post(format!("{}/bots/{bot}/approvals/{}", daemon.url, pending["id"].as_str().unwrap()))
+        .post(format!(
+            "{}/bots/{bot}/approvals/{}",
+            daemon.url,
+            pending["id"].as_str().unwrap()
+        ))
         .json(&json!({"decision": "deny"}))
         .send()
         .await

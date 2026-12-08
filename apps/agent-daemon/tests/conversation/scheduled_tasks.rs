@@ -1170,7 +1170,9 @@ async fn recurring_retry_keeps_failed_brief_after_the_plan_is_edited() {
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = Daemon::start_with_model(
-        &directory.path().join("recurring-retry/.metheus/metheus.sqlite3"),
+        &directory
+            .path()
+            .join("recurring-retry/.metheus/metheus.sqlite3"),
         &provider,
         super::FULL_CONTEXT_MODEL,
     )
@@ -1359,7 +1361,8 @@ async fn recurring_scheduled_task_edits_future_runs_and_toggles_from_chat_and_dr
     let mut stream = ReplyStream::new(daemon.send(&client, id, edit).await);
     let first_call = provider.next().await;
     let call = discover_in_chat(&mut provider, first_call).await;
-    call.tools(&[("list", TOOL, json!({"action":"list"}))]).await;
+    call.tools(&[("list", TOOL, json!({"action":"list"}))])
+        .await;
     let call = provider.next().await;
     let listed = tool_json(&call);
     let listed_plan = &listed["plans"][0];
@@ -1499,7 +1502,13 @@ async fn chat_controls_target_one_scheduled_run_and_leave_the_next_occurrence_en
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
-    let daemon = Daemon::start(&directory.path().join("run-controls/.metheus/metheus.sqlite3"), &provider).await;
+    let daemon = Daemon::start(
+        &directory
+            .path()
+            .join("run-controls/.metheus/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let request = "Schedule an Alder check every eight seconds in Etc/UTC.";
@@ -1718,7 +1727,12 @@ async fn scheduled_run_pair(
         (second, first)
     };
     assert!(primary_call.last_message().to_string().contains(primary));
-    assert!(independent_call.last_message().to_string().contains(independent));
+    assert!(
+        independent_call
+            .last_message()
+            .to_string()
+            .contains(independent)
+    );
     (primary_call, independent_call)
 }
 
@@ -1864,7 +1878,10 @@ async fn scheduled_findings_publish_images_only_with_new_finding_text() {
     chat_reply(call, &mut stream, "The chart webhook is ready.").await;
     let task = saved["plan"]["id"].as_str().unwrap();
     let setup: Value = client
-        .get(format!("{}/bots/{id}/scheduled-tasks/{task}/webhook", daemon.url))
+        .get(format!(
+            "{}/bots/{id}/scheduled-tasks/{task}/webhook",
+            daemon.url
+        ))
         .send()
         .await
         .unwrap()
@@ -1893,7 +1910,10 @@ async fn scheduled_findings_publish_images_only_with_new_finding_text() {
     .expect("the image-only Run settles");
     assert_eq!(
         transcript(&daemon.read(&client, id).await),
-        [("user", request), ("assistant", "The chart webhook is ready.")]
+        [
+            ("user", request),
+            ("assistant", "The chart webhook is ready.")
+        ]
     );
 
     assert_eq!(trigger().await.unwrap().status(), StatusCode::ACCEPTED);
@@ -1912,7 +1932,10 @@ async fn scheduled_findings_publish_images_only_with_new_finding_text() {
     assert_eq!(trigger().await.unwrap().status(), StatusCode::ACCEPTED);
     reply(stage_chart(&mut provider).await, "Malformed findings").await;
     let retry = offer(&mut events).await;
-    assert_eq!(retry["problem"]["code"], "scheduled_action_invalid_findings");
+    assert_eq!(
+        retry["problem"]["code"],
+        "scheduled_action_invalid_findings"
+    );
     assert_eq!(
         confirm(&daemon, &client, id, &retry).await,
         StatusCode::ACCEPTED
@@ -1935,8 +1958,12 @@ async fn scheduled_findings_publish_images_only_with_new_finding_text() {
     assert_eq!(trigger().await.unwrap().status(), StatusCode::ACCEPTED);
     let cancelled = stage_chart(&mut provider).await;
     assert_eq!(
-        client.delete(format!("{}/bots/{id}/scheduled-tasks/{task}", daemon.url))
-            .send().await.unwrap().status(),
+        client
+            .delete(format!("{}/bots/{id}/scheduled-tasks/{task}", daemon.url))
+            .send()
+            .await
+            .unwrap()
+            .status(),
         StatusCode::NO_CONTENT
     );
     timeout(DEADLINE, cancelled.frames.closed())

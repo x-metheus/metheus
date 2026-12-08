@@ -270,7 +270,8 @@ async fn scheduled_task_discovery_rejects_an_unlisted_mcp_resource() {
         &daemon,
         json!({"provider":"openai", "model":"gpt-4.1-mini", "apiKey":BOOTSTRAP_KEY}),
         StatusCode::OK,
-    ).await;
+    )
+    .await;
     let connection = app(&daemon, Method::POST, "", Some(server.draft())).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
@@ -294,7 +295,12 @@ async fn scheduled_task_discovery_rejects_an_unlisted_mcp_resource() {
         "Select an available resource from the chosen MCP Connection."
     );
     assert!(plans(&daemon, &client, id).await.is_empty());
-    chat_reply(call, &mut stream, "Which available resource should I watch?").await;
+    chat_reply(
+        call,
+        &mut stream,
+        "Which available resource should I watch?",
+    )
+    .await;
     daemon.stop().await;
 }
 
@@ -375,7 +381,12 @@ async fn mcp_settings_two_bots_restore_and_replace_connection() {
         tool(listed, 2, "mcp_call", args(&created, "find_item", "bolts")).await;
         let reviewed = review(&mut provider, REQUEST_AUTHORIZED).await;
         assert_eq!(reviewed["proposed_call"]["arguments"]["item"], "bolts");
-        assert!(reviewed["proposed_call"]["tool_description"].as_str().unwrap().starts_with("Find a fixture item"));
+        assert!(
+            reviewed["proposed_call"]["tool_description"]
+                .as_str()
+                .unwrap()
+                .starts_with("Find a fixture item")
+        );
         assert!(!reviewed.to_string().contains(CREDENTIAL));
         let result = provider.next().await;
         assert!(latest_result(&result).contains("fixture done"));
@@ -482,7 +493,10 @@ async fn mcp_automatic_review_uses_the_scope_of_the_current_request() {
     .await;
     let reviewed = review(&mut provider, REQUEST_AUTHORIZED).await;
     assert_eq!(reviewed["request"], request);
-    assert_eq!(reviewed["proposed_call"]["tool_description"], "Update the named inventory item.");
+    assert_eq!(
+        reviewed["proposed_call"]["tool_description"],
+        "Update the named inventory item."
+    );
     assert_eq!(reviewed["proposed_call"]["arguments"]["item"], "bolts");
     let allowed = approval(&mut events).await;
     assert_eq!(allowed["status"], "allowed");
@@ -490,13 +504,23 @@ async fn mcp_automatic_review_uses_the_scope_of_the_current_request() {
 
     let next = provider.next().await;
     assert!(latest_result(&next).contains("fixture done"));
-    tool(next, 2, "mcp_call", args(&registered, "change_item", "washers")).await;
+    tool(
+        next,
+        2,
+        "mcp_call",
+        args(&registered, "change_item", "washers"),
+    )
+    .await;
     review(&mut provider, REQUEST_OUT_OF_SCOPE).await;
     let pending = approval(&mut events).await;
     assert_eq!(pending["status"], "pending");
     assert_eq!(server.calls(), 1);
     let denied = client
-        .post(format!("{}/bots/{id}/approvals/{}", daemon.url, pending["id"].as_str().unwrap()))
+        .post(format!(
+            "{}/bots/{id}/approvals/{}",
+            daemon.url,
+            pending["id"].as_str().unwrap()
+        ))
         .bearer_auth(SETTINGS_TOKEN)
         .json(&json!({"decision":"deny"}))
         .send()
@@ -504,7 +528,12 @@ async fn mcp_automatic_review_uses_the_scope_of_the_current_request() {
         .unwrap();
     assert_eq!(denied.status(), StatusCode::ACCEPTED);
     assert_eq!(approval(&mut events).await["status"], "denied");
-    chat_reply(provider.next().await, &mut reply, "Only bolts were updated.").await;
+    chat_reply(
+        provider.next().await,
+        &mut reply,
+        "Only bolts were updated.",
+    )
+    .await;
     assert_eq!(server.calls(), 1);
 
     let mut reply = send_text(&daemon, id, SETTINGS_TOKEN, "Ask me about inventory.").await;
@@ -872,7 +901,12 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
                     "card_text_too_long",
                     "action.values.note",
                 ),
-                ("items", json!([]), "card_check_failed", "action.values.items"),
+                (
+                    "items",
+                    json!([]),
+                    "card_check_failed",
+                    "action.values.items",
+                ),
             ] {
                 let mut invalid = request.clone();
                 invalid["action"]["values"][field] = value;

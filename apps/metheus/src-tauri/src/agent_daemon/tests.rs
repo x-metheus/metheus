@@ -258,7 +258,9 @@ async fn accept_health_request(listener: &AsyncTcpListener) -> tokio::net::TcpSt
             "the health request carried authorization"
         );
         assert!(
-            !line.to_ascii_lowercase().starts_with(PROTOCOL_VERSION_HEADER),
+            !line
+                .to_ascii_lowercase()
+                .starts_with(PROTOCOL_VERSION_HEADER),
             "the health request carried a protocol version header"
         );
     }
@@ -353,7 +355,8 @@ async fn reconnect_only_marks_the_active_managed_boot_as_managed() {
     fs::write(
         profile.path().join("managed-session.json"),
         serde_json::json!({"instanceId": id, "bootId": boot, "token": token}).to_string(),
-    ).unwrap();
+    )
+    .unwrap();
     for (identity, managed) in [
         (Some((id, boot)), true),
         (None, false),
@@ -543,13 +546,17 @@ async fn assert_managed_shutdown(
             }
         );
         result.unwrap();
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
 async fn remote_pairing_rejects_an_incompatible_daemon_before_exchanging_the_code() {
     tokio::time::timeout(REQUEST_TIMEOUT * 2, async {
-        let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
         let base_url = local_origin(listener.local_addr().unwrap());
         let client = local_client().unwrap();
         let (paired, ()) = tokio::join!(
@@ -628,7 +635,9 @@ async fn pairing_distinguishes_a_rejected_code_from_an_invalid_daemon_response()
 
 #[tokio::test]
 async fn remote_pairing_identifies_the_address_of_another_service() {
-    let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
     let base_url = local_origin(listener.local_addr().unwrap());
     let client = local_client().unwrap();
     let (paired, ()) = tokio::join!(
@@ -1209,7 +1218,9 @@ fn native_launcher_starts_and_attaches_to_the_selected_instance() {
             .set_lifecycle_mode(LocalLifecycleMode::Manual, &TestRegistrar::default())
             .unwrap();
         assert_eq!(
-            attached.start_if_needed(LaunchIntent::Pair, LaunchMode::Normal).unwrap(),
+            attached
+                .start_if_needed(LaunchIntent::Pair, LaunchMode::Normal)
+                .unwrap(),
             Some(address)
         );
         assert_eq!(

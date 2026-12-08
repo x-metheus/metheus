@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use metheus_daemon_instance::PROVIDER_CREDENTIAL_ENV;
 use rig_core::tool::{
-    Tool, ToolContext, ToolErrorKind, ToolExecutionError, ToolOutput, decode_args,
+    decode_args, Tool, ToolContext, ToolErrorKind, ToolExecutionError, ToolOutput,
 };
 use rig_tools::process::{Launcher, Process, Spawn};
 use rig_tools::workspace::{Contents, Listed, Listing, Local, Root, Stat, Workspace};
@@ -18,7 +18,7 @@ use rig_tools::{Edit, EditArgs, Read, ReadArgs, Seen, Shell, ShellArgs, Write, W
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::credentials::{CredentialFiles, FILE_ENV_PREFIX, Payload};
+use super::credentials::{CredentialFiles, Payload, FILE_ENV_PREFIX};
 
 const SHELL_TIMEOUT_SECS: u64 = 120;
 
@@ -373,7 +373,7 @@ impl Workspace for DesktopWorkspace {
         return Local.spawn(launcher, Some(&dir), program, args, how);
         #[cfg(windows)]
         {
-            use base64::{Engine, engine::general_purpose::STANDARD};
+            use base64::{engine::general_purpose::STANDARD, Engine};
 
             let [flag, script] = args else {
                 return Err(permission_denied());
@@ -436,23 +436,17 @@ mod tests {
             .execute(&seen, &credentials, None)
             .await
             .expect("read the sample");
-        assert!(
-            output
-                .as_text()
-                .expect("read returns text")
-                .contains("initial sample")
-        );
+        assert!(output
+            .as_text()
+            .expect("read returns text")
+            .contains("initial sample"));
         assert!(Name::Read.decode(&json!({"path": "sample.txt"})).is_err());
-        assert!(
-            Name::Shell
-                .decode(&json!({"command": "printf sample"}))
-                .is_err()
-        );
-        assert!(
-            Name::Write
-                .decode(&json!({"path": "Documents/../sample.txt", "content": "outside"}))
-                .is_err()
-        );
+        assert!(Name::Shell
+            .decode(&json!({"command": "printf sample"}))
+            .is_err());
+        assert!(Name::Write
+            .decode(&json!({"path": "Documents/../sample.txt", "content": "outside"}))
+            .is_err());
 
         fs::write(&path, "changed after read\n").expect("update the fixture sample");
         let write = Name::Write
@@ -500,7 +494,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn desktop_credential_files_stay_private_through_exit_timeout_and_abort() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::os::unix::fs::{symlink, PermissionsExt};
         use std::time::Duration;
         use zeroize::Zeroizing;
 

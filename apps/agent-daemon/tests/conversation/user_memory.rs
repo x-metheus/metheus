@@ -45,7 +45,11 @@ async fn user_memory_inspection_cites_the_current_source_across_bots() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let daemon = Daemon::start(&directory.path().join("memory/.metheus/metheus.sqlite3"), &provider).await;
+    let daemon = Daemon::start(
+        &directory.path().join("memory/.metheus/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
     let writer = daemon.create(&client).await;
     let reader = daemon.create(&client).await;
     let writer = bot_id(&writer);
@@ -237,7 +241,11 @@ async fn user_memory_verifies_authored_evidence_and_treats_defaults_as_defaults(
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let daemon = Daemon::start(&directory.path().join("memory/.metheus/metheus.sqlite3"), &provider).await;
+    let daemon = Daemon::start(
+        &directory.path().join("memory/.metheus/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
     let writer = daemon.create(&client).await;
     let reader = daemon.create(&client).await;
     let writer = bot_id(&writer);
@@ -356,7 +364,11 @@ async fn user_memory_uses_committed_order_when_older_tools_finish_later() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let daemon = Daemon::start(&directory.path().join("memory/.metheus/metheus.sqlite3"), &provider).await;
+    let daemon = Daemon::start(
+        &directory.path().join("memory/.metheus/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
     let first = daemon.create(&client).await;
     let second = daemon.create(&client).await;
     let first = bot_id(&first);
@@ -482,7 +494,11 @@ async fn a_shared_turn_verifies_memory_against_the_input_delivered_to_its_model_
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
-    let daemon = Daemon::start(&directory.path().join("memory/.metheus/metheus.sqlite3"), &provider).await;
+    let daemon = Daemon::start(
+        &directory.path().join("memory/.metheus/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let (earlier, later) = ("Please call me Cedar.", "Please call me Indigo.");
