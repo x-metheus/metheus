@@ -458,7 +458,7 @@ test("local setup saves the default mode on submit and retries launch failures",
       ]);
       expect(browser.document.querySelector("details blockquote")).toBeNull();
       expect(browser.document.body.textContent).toContain("Agent Daemon を更新");
-      expect(browser.document.body.textContent).toContain("プロトコル 5");
+      expect(browser.document.body.textContent).toContain("プロトコル 6");
     });
   } finally {
     const mismatch = protocolMismatch(baseUrl);
@@ -610,7 +610,7 @@ test("the protocol upgrade screen checks for and applies the native update", asy
     install_update: () => { updateCalls.push("install"); return null; },
   } });
   const bootstrap = await bootstrapConnection();
-  const mismatch = reportProtocolMismatch(baseUrl, 7, bootstrap.protocol.version);
+  const mismatch = reportProtocolMismatch(baseUrl, bootstrap.protocol.version + 1, bootstrap.protocol.version);
   try {
     await withNativeDesktop(bootstrap, { paired: false, baseUrl }, async browser => {
       const button = [...browser.document.querySelectorAll("button")].find(button => button.textContent === "Check for updates");

@@ -1,4 +1,3 @@
-import { invoke } from "@tauri-apps/api/core";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
@@ -47,7 +46,7 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   const activeLink = link?.connectionGeneration === connection.connectionGeneration ? link : undefined;
   useSyncAppearance();
   useLayoutEffect(() => {
-    void invoke("set_native_display_language", { language: locale }).catch(console.error);
+    void resultOf(commands.setNativeDisplayLanguage(locale)).catch(console.error);
   }, [locale]);
   useLayoutEffect(() => setUiConnectionGeneration(connection.connectionGeneration), [connection.connectionGeneration]);
   useEffect(() => watchConnection(error => setPairingRequestProblem(shellNotice(error))), []);

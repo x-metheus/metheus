@@ -302,10 +302,10 @@ test("a stored Turn failure follows the Display Language of the open Conversatio
       onMissing={() => {}} onScheduledTasksChanged={() => {}} />);
     const timeline = browser.document.querySelector('[role="region"][aria-label="Conversation Timeline"]')!;
     const english = "The model provider is receiving too many requests. Wait a moment before trying again.";
-    expect(timeline.querySelector('[role="alert"]')?.textContent).toBe(english);
+    expect(timeline.querySelector('[role="alert"] span')?.textContent).toBe(english);
 
     await chooseLanguage(browser, "日本語");
-    expect(timeline.querySelector('[role="alert"]')?.textContent)
+    expect(timeline.querySelector('[role="alert"] span')?.textContent)
       .toBe("モデルプロバイダーへのリクエストが多すぎます。しばらく待ってから再試行してください。");
   });
 });

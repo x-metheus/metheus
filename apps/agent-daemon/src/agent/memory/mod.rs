@@ -11,6 +11,7 @@ use std::time::Duration;
 use bevy_ecs::{query::QueryFilter, system::SystemParam};
 use bevy_tasks::{IoTaskPool, TaskPool};
 use rig_core::completion::Message;
+use rig_core::conversation::Conversation;
 use rig_harness::prelude::*;
 use rig_harness::rig_memory::request_tokens;
 use tokio::task::JoinHandle;
@@ -469,10 +470,12 @@ fn fit_tool_context(
         .is_some_and(|budget| tool_context::compact(history, past, budget))
 }
 
+type AdmittedModelCall = (RootCalls, Added<Admitted>);
+
 fn fit_subagent_tool_context(
     mut calls: Query<
         (Entity, &ForAgent, &CallOf, &Adapted, &mut ModelRequest),
-        (RootCalls, Added<Admitted>),
+        AdmittedModelCall,
     >,
     bots: Query<(), With<BotAgent>>,
     turns: Query<&Turn>,

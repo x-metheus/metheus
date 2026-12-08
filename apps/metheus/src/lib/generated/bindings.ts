@@ -39,6 +39,7 @@ export const commands = {
 	ensureLocalDaemon: (initialize: boolean, retry: boolean | null, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<LocalReadiness | null, ShellError>(__TAURI_INVOKE("ensure_local_daemon", { initialize, retry, connectionGeneration }, options)),
 	setLocalDaemonMode: (mode: LocalLifecycleMode, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_local_daemon_mode", { mode, connectionGeneration }, options)),
 	setDesktopToolsEnabled: (enabled: boolean, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_desktop_tools_enabled", { enabled, connectionGeneration }, options)),
+	setNativeDisplayLanguage: (language: DisplayLanguage, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_native_display_language", { language }, options)),
 	localDaemonPairingCode: (connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<PairingRequest, ShellError>(__TAURI_INVOKE("local_daemon_pairing_code", { connectionGeneration }, options)),
 	/**
 	 *  Bind the ephemeral loopback port before handing its redirect URI to the caller.
@@ -155,10 +156,12 @@ export type DaemonProtocol = {
 	version: number,
 };
 
-/**  The Conversation target of an activated Device Notification. */
+/**  The desktop target of an activated Device Notification. */
 export type DeviceNotificationOpened = {
 	scope: ConnectionScope,
 } & NotificationTarget;
+
+export type DisplayLanguage = "en" | "zh-Hans" | "zh-Hant" | "ja";
 
 export type JsonOutcome = { kind: "json"; body: unknown } | { kind: "empty" } | { kind: "problem"; problem: ProblemBody } | { kind: "protocol_mismatch"; protocolVersion: number };
 
@@ -193,10 +196,13 @@ export type LocalReadiness = {
 	protocolVersion?: number | null,
 };
 
+/**  The desktop surface opened when an actionable Device Notification is activated. */
+export type NotificationDestination = "conversation" | "scheduled_tasks";
+
 export type NotificationTarget = {
 	bot: string,
+	destination: NotificationDestination,
 	requestId: string | null,
-	toolId: string | null,
 };
 
 export type PairingDecision = "pair" | "confirm_switch" | "cancel";
@@ -264,24 +270,34 @@ export type Problem =
 { code: "web_search_api_key_invalid" } |
 /**  The selected default Web Search provider has no saved API key. */
 { code: "web_search_default_provider_unconfigured" } |
-/**  The Turn exceeded the model context before any tool ran and can be retried. */
+/**  The Turn exceeded the model context before any tool ran. */
 { code: "turn_context_retryable" } |
 /**  The Turn exceeded the model context after tool execution and should not be rerun. */
 { code: "turn_context_after_tools" } |
-/**  A Turn ended without a complete reply. */
+/**  Legacy problem retained for persisted Conversation events. */
 { code: "turn_reply_incomplete" } |
 /**  The provider rejected the Turn's credentials. */
 { code: "turn_provider_authentication_failed" } |
 /**  The provider is limiting the rate of model requests. */
 { code: "turn_provider_rate_limited" } |
+/**  The provider's connection or service failed. */
+{ code: "turn_provider_unavailable" } |
+/**  The provider stopped streaming before the reply finished. */
+{ code: "turn_stream_truncated" } |
+/**  The Agent Daemon restarted before the Turn finished. */
+{ code: "turn_daemon_interrupted" } |
+/**  The model returned no usable reply or refused the request. */
+{ code: "turn_empty_model_reply" } |
+/**  The Bot's Turn failed without an infrastructure fault. */
+{ code: "turn_bot_failed" } |
 /**  The Agent Daemon could not save the Turn's result. */
 { code: "turn_result_unsaved" } |
 /**  The work to retry could not be found. */
 { code: "turn_retry_not_found" } |
-/**  The work is no longer interrupted. */
+/**  Legacy problems retained for persisted Conversation events. */
 { code: "turn_retry_not_interrupted" } |
-/**  Retrying requires approval through Conversation activity on a paired desktop. */
-{ code: "turn_retry_desktop_required" } |
+/**  The work's current state does not admit message retry. */
+{ code: "turn_retry_unavailable" } |
 /**  The supplied host binding is invalid. */
 { code: "vault_host_invalid" } |
 /**  This Vault Credential needs at least one host binding. */
@@ -423,8 +439,6 @@ export type Problem =
 { code: "tool_credential_capture_interrupted" } |
 /**  The desktop tool was interrupted after approval. */
 { code: "tool_desktop_outcome_unknown" } |
-/**  The Agent Daemon restarted before the tool finished. */
-{ code: "tool_interrupted_by_restart" } |
 /**  The MCP server could not complete the tool call. */
 { code: "tool_mcp_failed" } |
 /**  Check the MCP Connection in Settings before trying again. */
@@ -455,8 +469,6 @@ export type Problem =
 { code: "tool_shell_credential_approval_required" } |
 /**  Open a Credential Request by asking the Bot in the Conversation. */
 { code: "tool_credential_request_needs_conversation" } |
-/**  This operation can no longer be retried here. */
-{ code: "tool_retry_unavailable" } |
 /**  Bot permissions allow all operations. */
 { code: "approval_run_all" } |
 /**  Two Bot Approval Rules apply and give different instructions. */
@@ -491,6 +503,8 @@ export type Problem =
 } } |
 /**  A Vault Credential requires approval for this request. */
 { code: "approval_credential_required" } |
+/**  The previous attempt may have taken effect and a repeat requires fresh approval. */
+{ code: "approval_outcome_unknown" } |
 /**  Using a credential in response to a Card Response requires separate approval. */
 { code: "approval_card_credential_required" } |
 /**  This command can read and copy the attached credential in plaintext. */

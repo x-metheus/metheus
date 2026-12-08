@@ -111,7 +111,7 @@ async fn coalesced_attempt_admits_one_replacement_and_transfers_completed_and_ru
     assert_eq!(store.retry(second).await.unwrap(), Retry::Unavailable);
     store.with_connection(move |db| {
         for turn in [original, replacement] {
-            assert!(effect_receipts(db, bot, ReceiptOwner::Turn(turn))?.is_empty());
+            assert!(recovery::effect_receipts(db, bot, ReceiptOwner::Turn(turn))?.is_empty());
         }
         Ok(())
     }).await.unwrap();

@@ -67,16 +67,12 @@ async fn startup_recovery_rolls_back_on_publication_failure_and_retries() {
             .unwrap(),
         credential_requests::Admission::Started
     ));
-    let cursor = store
-        .events_after(bot.id, 0)
-        .await
-        .unwrap()
-        .last()
-        .unwrap()
-        .id;
     drop(store);
 
     let db = Connection::open(file.path()).unwrap();
+    let cursor: i64 = db
+        .query_row("SELECT max(id) FROM conversation_events", [], |row| row.get(0))
+        .unwrap();
     db.execute_batch(
         "CREATE TRIGGER fail_publication BEFORE INSERT ON conversation_events
          WHEN NEW.name = 'item' AND json_extract(NEW.data, '$.credentialRequest.status') = 'stale'

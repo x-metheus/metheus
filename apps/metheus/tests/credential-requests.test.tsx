@@ -89,7 +89,7 @@ test.each(["vault", "ephemeral"] as const)("%s capture clears fields before send
     expect(url).toBe(`${daemon}/bots/fixture-bot/credential-requests/request-1`);
     expect(options).toMatchObject({ method: "POST", redirect: "error", cache: "no-store" });
     expect(new Headers(options?.headers).get("Authorization")).toBe("Bearer fixture-pairing");
-    expect(new Headers(options?.headers).get("x-metheus-protocol-version")).toBe("1");
+    expect(new Headers(options?.headers).get("x-metheus-protocol-version")).toBe("7");
     expect(JSON.parse(String(options?.body))).toEqual({
       decision: "save", persistence, name: "Reports", allowedHosts: ["api.example.test"],
       fields: { username: "analyst", password: "fixture-password" },

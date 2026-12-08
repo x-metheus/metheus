@@ -13,7 +13,11 @@ export type ActionSelection = {
 	itemIndex?: number,
 };
 
-export type ActivityKind = "precheck" | "scheduled_task" | "subagent";
+/**  The custom phrase currently displayed for an interactive turn. */
+export type ActivityStatus = {
+	turnId: string,
+	text: string,
+};
 
 export type ApprovalStatus = "pending" | "allowed" | "denied" | "stale";
 
@@ -35,6 +39,7 @@ export type BotApproval = {
 	reason: Reason,
 	resolution?: ProblemBody,
 	credentialDetail?: CredentialDetail,
+	outcomeUnknown?: boolean,
 };
 
 export type BotAuthored = { prompt: string; optionLabel: string } | QuestionContext[] | ActionContext;
@@ -66,13 +71,15 @@ export type CardState = {
 
 export type CardStatus = "pending" | "skipped";
 
-export type Content = { kind: "message"; message: Message; work?: Work; cardStates?: CardState[] } | { kind: "approval"; approval: BotApproval } | { kind: "credential_request"; credentialRequest: CredentialRequest } | { kind: "tool"; tool: ToolProgress };
+export type Content = { kind: "message"; message: Message; work?: Work; cardStates?: CardState[] } | { kind: "approval"; approval: BotApproval } | { kind: "credential_request"; credentialRequest: CredentialRequest };
 
 export type ConversationSnapshot = {
 	bot: Bot,
 	unsettled: Item[],
 	work: Work[],
 	provisional: ReplyFragment[],
+	activityStatus: ActivityStatus | null,
+	nativeDesktopConsentPending: boolean,
 	cursor: string,
 } & ConversationTimelinePage;
 
@@ -192,24 +199,34 @@ export type Problem =
 { code: "web_search_api_key_invalid" } |
 /**  The selected default Web Search provider has no saved API key. */
 { code: "web_search_default_provider_unconfigured" } |
-/**  The Turn exceeded the model context before any tool ran and can be retried. */
+/**  The Turn exceeded the model context before any tool ran. */
 { code: "turn_context_retryable" } |
 /**  The Turn exceeded the model context after tool execution and should not be rerun. */
 { code: "turn_context_after_tools" } |
-/**  A Turn ended without a complete reply. */
+/**  Legacy problem retained for persisted Conversation events. */
 { code: "turn_reply_incomplete" } |
 /**  The provider rejected the Turn's credentials. */
 { code: "turn_provider_authentication_failed" } |
 /**  The provider is limiting the rate of model requests. */
 { code: "turn_provider_rate_limited" } |
+/**  The provider's connection or service failed. */
+{ code: "turn_provider_unavailable" } |
+/**  The provider stopped streaming before the reply finished. */
+{ code: "turn_stream_truncated" } |
+/**  The Agent Daemon restarted before the Turn finished. */
+{ code: "turn_daemon_interrupted" } |
+/**  The model returned no usable reply or refused the request. */
+{ code: "turn_empty_model_reply" } |
+/**  The Bot's Turn failed without an infrastructure fault. */
+{ code: "turn_bot_failed" } |
 /**  The Agent Daemon could not save the Turn's result. */
 { code: "turn_result_unsaved" } |
 /**  The work to retry could not be found. */
 { code: "turn_retry_not_found" } |
-/**  The work is no longer interrupted. */
+/**  Legacy problems retained for persisted Conversation events. */
 { code: "turn_retry_not_interrupted" } |
-/**  Retrying requires approval through Conversation activity on a paired desktop. */
-{ code: "turn_retry_desktop_required" } |
+/**  The work's current state does not admit message retry. */
+{ code: "turn_retry_unavailable" } |
 /**  The supplied host binding is invalid. */
 { code: "vault_host_invalid" } |
 /**  This Vault Credential needs at least one host binding. */
@@ -351,8 +368,6 @@ export type Problem =
 { code: "tool_credential_capture_interrupted" } |
 /**  The desktop tool was interrupted after approval. */
 { code: "tool_desktop_outcome_unknown" } |
-/**  The Agent Daemon restarted before the tool finished. */
-{ code: "tool_interrupted_by_restart" } |
 /**  The MCP server could not complete the tool call. */
 { code: "tool_mcp_failed" } |
 /**  Check the MCP Connection in Settings before trying again. */
@@ -383,8 +398,6 @@ export type Problem =
 { code: "tool_shell_credential_approval_required" } |
 /**  Open a Credential Request by asking the Bot in the Conversation. */
 { code: "tool_credential_request_needs_conversation" } |
-/**  This operation can no longer be retried here. */
-{ code: "tool_retry_unavailable" } |
 /**  Bot permissions allow all operations. */
 { code: "approval_run_all" } |
 /**  Two Bot Approval Rules apply and give different instructions. */
@@ -419,6 +432,8 @@ export type Problem =
 } } |
 /**  A Vault Credential requires approval for this request. */
 { code: "approval_credential_required" } |
+/**  The previous attempt may have taken effect and a repeat requires fresh approval. */
+{ code: "approval_outcome_unknown" } |
 /**  Using a credential in response to a Card Response requires separate approval. */
 { code: "approval_card_credential_required" } |
 /**  This command can read and copy the attached credential in plaintext. */
@@ -639,6 +654,7 @@ export type Reason = ProblemBody | string;
 
 export type ReplyFragment = {
 	turnId: string,
+	segment: number,
 	text: string,
 };
 
@@ -671,27 +687,6 @@ export type SingleSelection = {
 	questionId: string,
 	optionId: string,
 };
-
-export type ToolOffer = {
-	desktop: boolean,
-	outcomeUnknown: boolean,
-};
-
-export type ToolProgress = {
-	id: string,
-	name: string,
-	status: ToolStatus,
-	device?: string,
-	reason?: string,
-	problem?: ProblemBody,
-	kind?: ActivityKind,
-	retry?: ToolOffer,
-	retryOf?: string,
-	subagent?: true,
-	credentialRecovery?: true,
-};
-
-export type ToolStatus = "running" | "completed" | "failed" | "cancelled" | "interrupted";
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 

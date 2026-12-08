@@ -17,11 +17,9 @@ pub(super) const SET_STATUS: &str = "set_status";
 const MAX_SCALARS: usize = 80;
 const BLANK: &str = "Supply a nonblank Activity Status phrase.";
 const UNAVAILABLE: &str = "Activity Status is available only during active interactive Bot work.";
-const GUIDANCE: &str = "Call set_status when starting substantive multi-step work or changing phases. \
-    Use a short plain-text phrase about the task in the Conversation's language, such as \
-    'Checking the report totals'. Keep tool names, credentials, and internal details out of the \
-    phrase. Include chat text alongside tool calls only for substantive acknowledgments, explanations, \
-    or progress updates. Avoid routine filler before internal calls and repeating the status phrase.";
+const GUIDANCE: &str = "Use set_status at the start of multi-step work and on phase changes. \
+    Describe the task in the Conversation's language without tool names, credentials, or internal details. \
+    Add chat text only for a substantive update distinct from the status.";
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -55,8 +53,7 @@ fn set_status(
     turns: Query<(&TurnOf, &ReplyTurn), Without<Settled>>,
     roots: Query<&BotAgent>,
     (execution, credentials): (ExecutionScopes, CredentialScopes),
-    journal: Res<Journal>,
-    (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
+    (journal, runtime, wake): (Res<Journal>, Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
     let mut call = commands.entity(called.call);
@@ -169,18 +166,18 @@ mod tests {
 
     #[test]
     fn scrubs_credentials_before_the_scalar_limit() {
-        let values = ["test-token", "two words", "secret\nlines"]
+        let values = ["test-token-long", "two words", "secret\nlines"]
             .into_iter()
             .map(|value| Zeroizing::new(value.to_owned()))
             .collect();
         let scrubber = status_scrubber(values);
         assert_eq!(
-            status_text("Checking test-token / two\nwords / secret\nlines", &scrubber).unwrap(),
+            status_text("Checking test-token-long / two\nwords / secret\nlines", &scrubber).unwrap(),
             "Checking [redacted] / [redacted] / [redacted]"
         );
-        let prefix = "🧪".repeat(70);
+        let prefix = "🧪".repeat(69);
         assert_eq!(
-            status_text(&format!("{prefix} test-token"), &scrubber).unwrap(),
+            status_text(&format!("{prefix} test-token-long"), &scrubber).unwrap(),
             format!("{prefix} [redacted]")
         );
     }

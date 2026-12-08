@@ -704,9 +704,27 @@ async fn a_fresh_turn_selects_which_failed_host_operation_to_try_again() {
     let restored = daemon.snapshot(&client, id).await;
     assert_eq!(timeline_items(&restored), timeline_items(&before_restart));
     let mut reply = send(&daemon, &client, &bot, "Update selected.txt only.").await;
-    tool(provider.next().await, 4, "edit", json!({"path":"selected.txt", "edits":[{"old_text":"old", "new_text":"new"}]})).await;
-    chat_reply(provider.next().await, &mut reply, "The selected file is updated.").await;
-    assert_eq!(fs::read_to_string(work.join("selected.txt")).unwrap(), "new");
+    let edit = json!({"path":"selected.txt", "edits":[{"old_text":"old", "new_text":"new"}]});
+    tool(provider.next().await, 4, "edit", edit.clone()).await;
+    let refused = provider.next().await;
+    assert!(latest_result(&refused).contains("outcome_unknown"));
+    let mut events = daemon.events(&client, id, restored["cursor"].as_str().unwrap().parse().unwrap()).await;
+    tool(refused, 5, "edit", edit).await;
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["outcomeUnknown"], true);
+    assert_eq!(fs::read_to_string(work.join("selected.txt")).unwrap(), "old");
+    let approval_id = pending["id"].as_str().unwrap();
+    let response = client
+        .post(format!("{}/bots/{id}/approvals/{approval_id}", daemon.url))
+        .bearer_auth(SETTINGS_TOKEN)
+        .json(&json!({"decision": "approve"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let continued = provider.next().await;
+    assert_eq!(fs::read_to_string(work.join("selected.txt")).unwrap(), "new", "{}", latest_result(&continued));
+    chat_reply(continued, &mut reply, "The selected file is updated.").await;
     assert_eq!(fs::read_to_string(work.join("other.txt")).unwrap(), "old");
     assert_eq!(fs::read_to_string(work.join("sibling.txt")).unwrap(), "keep me");
     daemon.stop().await;

@@ -25,7 +25,6 @@ use rmcp::transport::streamable_http_client::{
 use serde_json::Value;
 use tokio::sync::watch;
 use tokio::time::timeout;
-use zeroize::Zeroizing;
 
 use super::{Error, LEGACY_VERSIONS};
 use crate::agent::read_retry::{transient_http, transient_status};
@@ -42,7 +41,6 @@ type PostResponse = StreamableHttpPostResponse;
 #[derive(Clone)]
 pub(super) struct Http {
     client: Client,
-    credential: Option<Arc<Zeroizing<String>>>,
     expired: Arc<AtomicBool>,
     request_timeout: Duration,
     resource_stream: Option<watch::Sender<LegacyStream>>,
@@ -95,7 +93,6 @@ impl Http {
             .map_err(|_| Error::Unavailable)?;
         Ok(Self {
             client,
-            credential: credential.map(|value| Arc::new(Zeroizing::new(value.to_owned()))),
             expired: Arc::default(),
             request_timeout,
             resource_stream,

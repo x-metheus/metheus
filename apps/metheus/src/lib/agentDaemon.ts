@@ -9,8 +9,8 @@ import { probeDaemonProtocol, protocolMismatch, reportProtocolMismatch } from ".
 import { commands, type AttachmentResponse, type CancellationId, type ConnectionScope, type JsonResponse, type NotificationDestination, type ProblemBody, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
 import type {
   ActionSelection, ActivityStatus, Bot as AgentBot, CardLink, CardPart as ReplyCard,
-  ConversationSnapshot as GeneratedConversationSnapshot, ConversationTimelinePage as GeneratedTimelinePage, CredentialKind,
-  Item as GeneratedConversationItem, Message as AgentMessage, ReplyFragment as GeneratedReplyFragment,
+  ConversationSnapshot, ConversationTimelinePage, CredentialKind,
+  Item as ConversationItem, Message as AgentMessage, ReplyFragment,
   SingleSelection, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 import { decodeProblem, problemFromError, ProblemError } from "./problems.ts";
@@ -18,18 +18,9 @@ import { deviceRevoked, visibleConnectionScope } from "./pairing.ts";
 
 export type {
   ActivityStatus, Bot as AgentBot, BotApproval, CardOutcome, CardPart as ReplyCard, CardResponse, CardState,
-  Message as AgentMessage,
+  ConversationSnapshot, ConversationTimelinePage, Item as ConversationItem, Message as AgentMessage,
   Question as BotQuestionPrompt, Work as AgentWork,
 } from "./generated/daemonApi.ts";
-
-// The daemon contract generator will incorporate segment during integration verification.
-type ReplyFragment = GeneratedReplyFragment & { segment: number };
-export type ConversationItem = Extract<GeneratedConversationItem, { kind: "message" | "approval" | "credential_request" }>;
-export type ConversationTimelinePage = Omit<GeneratedTimelinePage, "items"> & { items: ConversationItem[] };
-export type ConversationSnapshot = Omit<GeneratedConversationSnapshot, "items" | "unsettled" | "provisional"> & ConversationTimelinePage & {
-  unsettled: ConversationItem[];
-  provisional: ReplyFragment[];
-};
 
 export type BotUpdate = Partial<Pick<AgentBot, "name" | "allowAutonomousTaskCreation">>;
 export type BotQuestion = Extract<ReplyCard, { kind: "question" }>;

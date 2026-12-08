@@ -507,6 +507,12 @@
           "markdownDescription": "Enables the set_local_daemon_mode command without any pre-configured scope."
         },
         {
+          "description": "Enables the set_native_display_language command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-native-display-language",
+          "markdownDescription": "Enables the set_native_display_language command without any pre-configured scope."
+        },
+        {
           "description": "Enables the show_device_notification command without any pre-configured scope.",
           "type": "string",
           "const": "allow-show-device-notification",
@@ -679,6 +685,12 @@
           "type": "string",
           "const": "deny-set-local-daemon-mode",
           "markdownDescription": "Denies the set_local_daemon_mode command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_native_display_language command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-native-display-language",
+          "markdownDescription": "Denies the set_native_display_language command without any pre-configured scope."
         },
         {
           "description": "Denies the show_device_notification command without any pre-configured scope.",

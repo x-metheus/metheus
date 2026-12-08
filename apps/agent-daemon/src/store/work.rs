@@ -419,7 +419,7 @@ impl Store {
                     "UPDATE conversation_work SET status = 'running', turn_id = ?2
                      WHERE status = 'queued' AND (message_id = ?1 OR retry_leader = ?1) RETURNING message_id",
                 )?;
-                let ids = update.query_map(params![source.message_id, turn.as_bytes()], |row| row.get(0))?
+                let ids = update.query_map(params![source.message_id, turn.as_bytes()], |row| row.get::<_, i64>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 started.extend(ids);
             }
@@ -437,7 +437,7 @@ impl Store {
                          )
                      ) RETURNING message_id",
                 )?;
-                let ids = update.query_map(params![bot.as_bytes(), report.agent, report.request, turn.as_bytes()], |row| row.get(0))?
+                let ids = update.query_map(params![bot.as_bytes(), report.agent, report.request, turn.as_bytes()], |row| row.get::<_, i64>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 started.extend(ids);
             }
