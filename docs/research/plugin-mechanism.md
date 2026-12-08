@@ -58,10 +58,10 @@ Metheus 现有模块中已包含若干专项配置或外连能力，梳理其边
 3. **每实例单一根目录与单一写入者（[ADR 0019](../agents/adr/0019-use-one-root-per-daemon-instance.md) · [旧版目录规范](https://github.com/x-metheus/metheus/blob/36571c9b82450adfe858de1da0dfc8891e8398f6/docs/specs/daemon-directory-layout.md)）**：所有 Daemon 持久化资产归属 `<instance-root>`，客户端永远不直接修改 Daemon 的 SQLite 或根目录文件；远程配对更不能假设客户端能直接访问 Daemon 文件系统。
 4. **Rig 0.47.1 基于 Bevy ECS 的事件与拦截模型（[src/agent.rs](../../apps/agent-daemon/src/agent.rs) · [src/agent/conversation.rs](../../apps/agent-daemon/src/agent/conversation.rs)）**：Daemon 运行在 Bevy ECS `App` 主循环之上，HTTP / SQLite / 外部 I/O 运行在独立的 Tokio `Runtime`（通过 `TokioRuntime` Resource 与 `AsyncComputeTaskPool` + `Wake` 桥接，见 [src/main.rs](../../apps/agent-daemon/src/main.rs#L122-L196)）。因此，**Daemon 插件执行绝不能阻塞 ECS 调度线程**，必须通过 Tokio 异步任务或独立工作线程执行，再经 `Running::answering`、`Decision::decide`、`AgentCommand` 等通道回传 ECS。
 5. **Tauri v2 与 Daemon 现有的网络/DOM 安全护栏**：
-   - [apps/metheus/src-tauri/tauri.conf.json](../../apps/metheus/src-tauri/tauri.conf.json#L16) 强制实施严格 CSP：`frame-src 'none'`、`object-src 'none'`、`base-uri 'none'`、`form-action 'none'`，`connect-src` 仅在 [src-tauri/src/main.rs](../../apps/metheus/src-tauri/src/main.rs#L394-L398) 运行时动态追加当前已配对的 Daemon Origin。
-   - [src-tauri/src/main.rs](../../apps/metheus/src-tauri/src/main.rs#L317-L326) 的 `allows_app_navigation` 禁止主窗口导航到非 `tauri://localhost` / `http(s)://tauri.localhost`（开发态仅限 `http://127.0.0.1:7322`）的外部地址。
-   - [src-tauri/src/shell.js](../../apps/metheus/src-tauri/src/shell.js#L15-L80) 将 `window.__METHEUS_SHELL__` 注入主 WebView，其中直接暴露 `service.deviceToken()` 并调用 `__TAURI_INTERNALS__.invoke`。**任何共享主窗口 JS 上下文的第三方代码都将直接获取设备 Bearer Token 与全部 Tauri Commands。**
-   - Daemon 的 CORS 中间件（[src/api/pairing.rs](../../apps/agent-daemon/src/api/pairing.rs#L291-L333)）仅放行 Tauri 应用 Origin 与本地开发 Origin，且受保护路由按 `Access::{Conversation, Settings, Device, Operator}` 鉴权，并支持实时撤销（`watch::Sender<()>` 立即中断在途 HTTP 与 SSE 流）。
+   - WebView 的 CSP 固定为 `connect-src 'self' ipc: http://ipc.localhost`，并设置 `frame-src 'none'`、`object-src 'none'`、`base-uri 'none'`、`form-action 'none'`。[tauri.conf.json](../../apps/metheus/src-tauri/tauri.conf.json#L16)
+   - `allows_app_navigation` 将主窗口导航限制在应用自身地址。[src-tauri/src/main.rs](../../apps/metheus/src-tauri/src/main.rs)
+   - 桌面 WebView 通过 Tauri IPC 访问 Daemon。原生 Rust 层持有设备 Bearer Token，并通过 `reqwest` 发出请求。Daemon 不发送 CORS 响应头，也不处理 CORS 预检。[ADR 0027](../agents/adr/0027-proxy-daemon-traffic-through-tauri-ipc.md#decision)
+   - 受保护路由按 `Access::{Conversation, Settings, Device, Operator}` 鉴权。设备撤销会通过 `watch::Sender<()>` 中断在途 HTTP 与 SSE 流。[src/api/pairing.rs](../../apps/agent-daemon/src/api/pairing.rs)
 
 ---
 
@@ -181,7 +181,7 @@ Tauri v2 官方文档中的 [Plugin Development](https://v2.tauri.app/develop/pl
    - **路径 A（`srcdoc` + `postMessage`）**：适合自包含单文件 HTML 视图（如消息内联卡片、工具结果交互卡片、Artifact 预览）。在 Linux / macOS / Windows 上行为 100% 一致（均为 `null` origin），无需新增协议即可运行，只需宿主在注入 HTML 前强制写入 `<meta http-equiv="Content-Security-Policy" ...>` 并通过 `postMessage` 注入初始上下文与主题 Token。
    - **路径 B（Tauri 异步自定义协议 `metheus-plugin://`）**：适合多文件前端 Bundle（含拆分 JS chunk、CSS、字体、Wasm、图片的大型侧栏面板或独立视图）。利用 Tauri v2 的 `tauri::Builder::register_asynchronous_uri_scheme_protocol`（[docs.rs/tauri/2.12.5](https://docs.rs/tauri/2.12.5/tauri/struct.Builder.html#method.register_asynchronous_uri_scheme_protocol)）：
      - Rust 原生层接收 `iframe` 对 `metheus-plugin://<plugin-id>/<asset-path>` 的请求，按插件来源分别从本地 Client 插件目录或已配对 Daemon 的 `/plugins/{id}/assets/{*path}` 拉取资源（由 Rust 层代附 `Authorization: Bearer <device_token>` 并校验内容哈希），附加插件级严格 CSP 响应头后返回给 `iframe`。
-     - **优势**：插件 `iframe` 全程接触不到 `deviceToken`，也无需对插件 Origin 放宽 Daemon 的 CORS 策略。
+     - 插件 `iframe` 通过 Tauri 自定义协议加载资源。设备 Bearer Token 和对 Daemon 的 HTTP 请求均由 Rust 原生层处理。
      - **跨平台 Origin 差异陷阱**：macOS（WKWebView）与 Linux（WebKitGTK）上自定义协议 Origin 为 `metheus-plugin://<plugin-id>`，而 Windows（WebView2）与 Android 会将其映射为 `http://metheus-plugin.localhost/<plugin-id>/...`（或开启 `use_https_scheme` 后的 `https://metheus-plugin.localhost/...`）。必须：
        1. 在 [tauri.conf.json](../../apps/metheus/src-tauri/tauri.conf.json#L16) 中仅将 `frame-src` 从 `'none'` 精准放宽为 `metheus-plugin: http://metheus-plugin.localhost`（绝不放宽为 `https:` 或 `*`）；
        2. 保持 [src-tauri/src/main.rs](../../apps/metheus/src-tauri/src/main.rs#L317-L326) 的 `allows_app_navigation` 仅允许主窗口停留在应用自身 Origin，禁止主窗口直接跳转到 `metheus-plugin://`；
