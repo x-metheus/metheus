@@ -1,9 +1,21 @@
-use super::{Daemon, Provider, ProviderCall, ReplyStream, bot_id, chat_reply, http_client};
+use super::provider_settings::retry_now_response;
+use super::{
+    Daemon, ObserverReplies, Provider, ProviderCall, ProviderState, ReplyStream, bot_id,
+    captured_completion, chat_reply, http_client, provider_capture,
+};
+use axum::extract::State;
+use axum::http::{HeaderMap, Uri};
+use axum::response::Response;
+use axum::routing::post;
+use axum::{Json, Router};
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 
 const DUTIES: &str = "Classify new color samples by their shade.";
 const FIRST_REQUEST: &str = "Your ongoing job is to classify new color samples by their shade.";
+const NUMBERING_REQUEST: &str = "From now on, number every sample.";
 
 async fn propose_duties(call: ProviderCall, duties: &str, evidence: &str) {
     assert!(
@@ -73,7 +85,9 @@ async fn a_named_bot_can_establish_duties_in_its_first_message() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(
-        &directory.path().join("conversation/.metheus/metheus.sqlite3"),
+        &directory
+            .path()
+            .join("conversation/.metheus/metheus.sqlite3"),
         &provider,
     )
     .await;
@@ -139,7 +153,9 @@ async fn a_named_bot_can_establish_duties_in_its_first_message() {
 async fn revised_duties_survive_bot_rename_and_daemon_restart() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
@@ -206,12 +222,57 @@ async fn revised_duties_survive_bot_rename_and_daemon_restart() {
     daemon.stop().await;
 }
 
+fn is_numbering_continuation(body: &Value) -> bool {
+    let Some(messages) = body["messages"].as_array() else {
+        return false;
+    };
+    let Some(last_user) = messages
+        .iter()
+        .rposition(|message| message["role"] == "user")
+    else {
+        return false;
+    };
+    messages[last_user]["content"] == NUMBERING_REQUEST
+        && messages[last_user + 1..].iter().any(|message| {
+            message["role"] == "tool" && message["content"].to_string().contains("completed reply")
+        })
+}
+
+async fn duties_completion(
+    state: State<ProviderState>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Json<Value>,
+) -> Response {
+    let fail = is_numbering_continuation(&body);
+    // Record the request before substituting the failure so capture runs keep the trace.
+    let response = captured_completion(state, uri, headers, body).await;
+    if fail { retry_now_response() } else { response }
+}
+
+async fn start_provider_with_incomplete_duties_reply() -> Provider {
+    let (turns, calls) = mpsc::channel(8);
+    let app = Router::new()
+        .route("/v1/chat/completions", post(duties_completion))
+        .with_state(ProviderState {
+            calls: turns,
+            observers: ObserverReplies::Automatic,
+            capture: provider_capture::ProviderCapture::open(),
+        });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Provider { url, calls, server }
+}
+
 #[tokio::test]
 async fn a_duties_change_requires_current_user_text_and_a_completed_reply() {
-    let mut provider = Provider::start().await;
+    let mut provider = start_provider_with_incomplete_duties_reply().await;
     let directory = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(
-        &directory.path().join("conversation/.metheus/metheus.sqlite3"),
+        &directory
+            .path()
+            .join("conversation/.metheus/metheus.sqlite3"),
         &provider,
     )
     .await;
@@ -220,7 +281,6 @@ async fn a_duties_change_requires_current_user_text_and_a_completed_reply() {
     let id = bot_id(&bot);
     establish_duties(&daemon, &client, &mut provider, id).await;
 
-    let new_instruction = "From now on, number every sample.";
     let alternate_duties = "Number all future samples.";
     let mut reply = ReplyStream::new(
         client
@@ -229,7 +289,7 @@ async fn a_duties_change_requires_current_user_text_and_a_completed_reply() {
                 "text": "Summarize the attached note.",
                 "attachments": [{
                     "type": "inline", "name": "note.txt", "mediaType": "text/plain",
-                    "content": new_instruction
+                    "content": NUMBERING_REQUEST
                 }]
             }))
             .send()
@@ -239,9 +299,9 @@ async fn a_duties_change_requires_current_user_text_and_a_completed_reply() {
     let call = provider.next().await;
     assert_eq!(
         call.chat_messages().last().unwrap()["content"][1]["text"],
-        new_instruction
+        NUMBERING_REQUEST
     );
-    propose_duties(call, alternate_duties, new_instruction).await;
+    propose_duties(call, alternate_duties, NUMBERING_REQUEST).await;
     chat_reply(
         provider.next().await,
         &mut reply,
@@ -250,17 +310,27 @@ async fn a_duties_change_requires_current_user_text_and_a_completed_reply() {
     .await;
     assert_eq!(daemon.read(&client, id).await["bot"]["duties"], DUTIES);
 
-    let mut reply = ReplyStream::new(daemon.send(&client, id, new_instruction).await);
-    propose_duties(provider.next().await, alternate_duties, new_instruction).await;
-    let incomplete = provider.next().await;
-    assert!(incomplete.chat_messages().iter().any(|message| {
-        message["role"] == "tool" && message["content"].to_string().contains("completed reply")
-    }));
-    drop(incomplete);
-    assert_eq!(reply.expect("error").await["code"], "turn_reply_incomplete");
+    let mut reply = ReplyStream::new(daemon.send(&client, id, NUMBERING_REQUEST).await);
+    propose_duties(provider.next().await, alternate_duties, NUMBERING_REQUEST).await;
+    // The provider fails the continuation and both retries before any deltas arrive.
+    for _ in 0..3 {
+        tokio::select! {
+            biased;
+            call = provider.next() => assert!(
+                is_numbering_continuation(&call.body),
+                "the continuation still carries the accepted Duties proposal"
+            ),
+            _ = reply.next() => panic!("incomplete reply ended before both retries"),
+        }
+    }
+    tokio::select! {
+        biased;
+        _ = provider.next() => panic!("the continuation retried more than twice"),
+        failure = reply.expect("error") => assert_eq!(failure["code"], "turn_reply_incomplete"),
+    }
     let after = daemon.read(&client, id).await;
     assert_eq!(after["bot"]["duties"], DUTIES);
-    assert_eq!(after["messages"][4]["text"], new_instruction);
+    assert_eq!(after["messages"][4]["text"], NUMBERING_REQUEST);
     assert_eq!(after["messages"].as_array().map(Vec::len), Some(5));
     daemon.stop().await;
 }

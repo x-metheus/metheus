@@ -12,7 +12,9 @@ test-util = []
 base64.workspace = true
 cap-fs-ext.workspace = true
 cap-std.workspace = true
+reqwest.workspace = true
 serde.workspace = true
+thiserror = "2"
 toml = "1"
 uuid.workspace = true
 zeroize.workspace = true
@@ -22,6 +24,7 @@ nix = { version = "0.32", features = ["fs"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt"] }
 
 [lints]
 workspace = true

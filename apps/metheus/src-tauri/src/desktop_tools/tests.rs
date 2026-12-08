@@ -1,6 +1,6 @@
 use std::net::{Ipv4Addr, SocketAddr};
 
-use metheus_daemon_instance::{DaemonHome, SERVICE};
+use metheus_daemon_instance::{DaemonHome, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, SERVICE};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
@@ -442,6 +442,23 @@ async fn an_unbound_loopback_origin_cannot_use_plaintext() {
     let approval = Arc::default();
     let channel = Peer::connect(&client, &fixture.local, &fixture.connection, &approval).await;
     assert!(channel.is_err());
+
+    // A plaintext regression would connect and then wait for response headers forever.
+    let response = tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        send(
+            &client,
+            &fixture.local,
+            &fixture.connection,
+            Method::GET,
+            CHANNEL_PATH,
+            None,
+            None,
+        ),
+    )
+    .await
+    .expect("plaintext send must be refused without waiting for a response");
+    assert!(matches!(response, Err(ConnectError::Unavailable)));
     assert!(
         matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
     );

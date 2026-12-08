@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -14,7 +14,11 @@ use serde_json::Value;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use super::{ApiError, Daemon, DaemonProblem, request::RequestPath, store_error};
+use super::{
+    ApiError, Daemon, DaemonProblem,
+    request::{self, RequestPath},
+    store_error,
+};
 use crate::conversation_writer::WebhookOutcome;
 use crate::store::scheduled_tasks::events::{Event, EventData};
 
@@ -63,12 +67,7 @@ impl Signer {
     }
 }
 
-fn bearer_tag(headers: &HeaderMap) -> Option<[u8; 32]> {
-    let mut values = headers.get_all(header::AUTHORIZATION).iter();
-    let (scheme, token) = values.next()?.to_str().ok()?.split_once(' ')?;
-    if !scheme.eq_ignore_ascii_case("Bearer") || values.next().is_some() {
-        return None;
-    }
+fn decode_tag(token: &str) -> Option<[u8; 32]> {
     let mut tag = [0; 32];
     (URL_SAFE_NO_PAD.decode_slice(token, &mut tag).ok()? == tag.len()).then_some(tag)
 }
@@ -119,7 +118,7 @@ async fn receive(
     RequestPath((bot, task)): RequestPath<(Uuid, Uuid)>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    let Some(tag) = bearer_tag(request.headers()) else {
+    let Some(tag) = request::bearer_token(request.headers()).and_then(decode_tag) else {
         return Ok(unauthorized());
     };
     let permit = IN_FLIGHT.try_acquire().map_err(|_| {
