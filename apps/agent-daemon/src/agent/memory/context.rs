@@ -1,10 +1,10 @@
 use std::collections::HashSet;
 use std::ops::Range;
-use std::time::Instant;
 
 use rig_core::completion::{Message, Section};
 use rig_core::conversation::Entry;
 use rig_harness::prelude::{Connection, Resource, TokioRuntime, Wake};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::store::{HistoricalMessage, MemoryActivation, MemorySnapshot, Observation, Role, Store};
