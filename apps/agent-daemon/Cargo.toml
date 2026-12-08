@@ -76,6 +76,10 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 metheus-daemon-instance = { workspace = true, features = ["test-util"] }
+specta = { workspace = true, features = ["serde_json", "uuid"] }
+specta-serde = "=0.0.15"
+specta-typescript.workspace = true
+specta-util = "=0.0.15"
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 

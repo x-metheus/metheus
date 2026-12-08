@@ -1,3 +1,4 @@
+import type { Metadata as AgentAttachment } from "./generated/daemonApi.ts";
 import { ProblemError } from "./problems.ts";
 
 // Match the limits and formats of the Agent Daemon's attachment exchange.
@@ -9,12 +10,7 @@ const imageTypes = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const textExtensions = [".txt", ".md", ".csv", ".tsv", ".log", ".json", ".yaml", ".yml", ".xml"];
 export const attachmentAccept = ["text/*", ...textExtensions, ...imageTypes].join(",");
 
-export interface AgentAttachment {
-  id: string;
-  name: string;
-  mediaType: string;
-  available: boolean;
-}
+export type { Metadata as AgentAttachment } from "./generated/daemonApi.ts";
 
 export type DraftAttachment = File | AgentAttachment;
 export type AttachmentInput =

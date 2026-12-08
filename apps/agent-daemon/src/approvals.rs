@@ -62,7 +62,8 @@ impl Settings {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "ApprovalStatus", rename_all = "snake_case")]
 pub(crate) enum Status {
     Pending,
     Allowed,
@@ -78,7 +79,8 @@ pub(crate) enum Decision {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "BotApproval", rename_all = "camelCase")]
 pub(crate) struct Event {
     pub(crate) id: Uuid,
     pub(crate) bot: Uuid,
@@ -95,6 +97,7 @@ pub(crate) struct Event {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(untagged)]
 pub(crate) enum Reason {
     Coded(ProblemBody),
@@ -109,6 +112,7 @@ impl From<ProblemBody> for Reason {
 
 /// Metadata shown before a tool can use a credential.
 #[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CredentialDetail {
     pub(crate) credential_labels: Vec<String>,

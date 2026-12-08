@@ -9,10 +9,12 @@ use super::response::ValidationError;
 use super::{BotAuthored, CardLink, CardResponse, Selection};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ActionSelection {
     component_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, specta(type = Option<specta_typescript::Number>))]
     pub(super) item_index: Option<usize>,
 }
 
@@ -26,6 +28,7 @@ pub(crate) struct ActionSubmission {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ActionContext {
     action_name: String,

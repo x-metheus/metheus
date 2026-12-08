@@ -210,7 +210,7 @@ export function applyConversationFrame(
       return true;
     case "committed": {
       const cleared = settleProvisionalReply(feed, frame.data);
-      if ((frame.data as AgentMessage).background) return cleared;
+      if ((frame.data as { background?: true }).background) return cleared;
       feed.error = "";
       return true;
     }
@@ -256,7 +256,8 @@ function placeTimelineItem(
       feed.messages.set(id, item.message);
       if (item.work) feed.work.set(id, item.work);
       // Events and cached pages from protocol 4 carry question states under `questions`.
-      const states = item.cardStates ?? item.questions;
+      const { questions } = item as typeof item & { questions?: CardState[] };
+      const states = item.cardStates ?? questions;
       if (states) feed.cardOutcomes.set(id, states);
       reconcileCardSubmission(feed, item.message);
       break;

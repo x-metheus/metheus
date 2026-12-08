@@ -15,7 +15,7 @@ import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 const maxAnswerLength = 1024;
 const optionLayout = "h-auto min-h-7 justify-start whitespace-normal wrap-anywhere text-left";
-type ChoiceQuestion = Extract<BotQuestionPrompt, { options: unknown }>;
+type QuestionOptions = NonNullable<BotQuestionPrompt["options"]>;
 
 export function BotQuestionCard({ question: { card, messageId, outcome }, disabled, attempt, feedback, reload, respond }: {
   question: ConversationQuestion;
@@ -35,9 +35,10 @@ export function BotQuestionCard({ question: { card, messageId, outcome }, disabl
     respond={answers => respond({ card: link, answers })} />;
 
   const { question } = card;
+  const options = question.options ?? [];
   const promptId = `question-${card.id}`;
   const optionErrorId = problem && "code" in problem && problem.field === "selection.optionId" ? `${promptId}-error` : undefined;
-  const renderOptions = (options: ChoiceQuestion["options"]) => <Field data-invalid={optionErrorId ? true : undefined}>
+  const renderOptions = (options: QuestionOptions) => <Field data-invalid={optionErrorId ? true : undefined}>
     <div role="group" aria-labelledby={promptId} aria-describedby={optionErrorId}
       aria-invalid={optionErrorId ? true : undefined} className="flex min-w-0 flex-wrap gap-2">
     {options.map(option => {
@@ -57,9 +58,9 @@ export function BotQuestionCard({ question: { card, messageId, outcome }, disabl
       {skipped && <Badge variant="secondary">{translate(locale, "conversation.card.skipped")}</Badge>}
     </CardHeader>
     <CardContent className="flex min-w-0 flex-col gap-2">
-      {question.options.length > 8
+      {options.length > 8
         ? <SearchableOptions question={question} disabled={locked}>{renderOptions}</SearchableOptions>
-        : renderOptions(question.options)}
+        : renderOptions(options)}
       {problem && <ProblemDisplay problem={problem} {...(optionErrorId ? { id: optionErrorId, variant: "field" } : {})}
         actions={actions} busy={locked} />}
     </CardContent>
@@ -74,8 +75,12 @@ function AnsweredQuestions({ response }: { response: CardResponse }) {
   const rows = Array.isArray(botAuthored) ? botAuthored.map(context => {
     const entered = Object.hasOwn(response.enteredValues, context.questionId) ? response.enteredValues[context.questionId] : undefined;
     const values = [...context.optionLabels];
-    if (entered && "other" in entered) values.push(translate(locale, "conversation.question.otherAnswer", { answer: entered.other }));
-    if (entered && "text" in entered) values.push(entered.text);
+    if (entered && typeof entered === "object") {
+      if ("other" in entered && typeof entered.other === "string") {
+        values.push(translate(locale, "conversation.question.otherAnswer", { answer: entered.other }));
+      }
+      if ("text" in entered && typeof entered.text === "string") values.push(entered.text);
+    }
     return { id: context.questionId, prompt: context.prompt, values };
   }) : [{ id: "single", prompt: botAuthored.prompt, values: [botAuthored.optionLabel] }];
   return <Card size="sm" role="group" aria-label={translate(locale, "conversation.question.answered")} className="w-fit max-w-full">
@@ -218,21 +223,22 @@ function QuestionField({ question, value, disabled, problem, problemField, actio
 }
 
 function SearchableOptions({ question, disabled, children }: {
-  question: ChoiceQuestion;
+  question: BotQuestionPrompt;
   disabled: boolean;
-  children: (options: ChoiceQuestion["options"]) => ReactNode;
+  children: (options: QuestionOptions) => ReactNode;
 }) {
   const { locale } = useDisplayLanguage();
   const [filter, setFilter] = useState("");
   const search = filter.trim().toLowerCase();
-  const options = question.options.filter(option => option.label.toLowerCase().includes(search));
+  const options = question.options ?? [];
+  const matches = options.filter(option => option.label.toLowerCase().includes(search));
   return <>
-    {question.options.length > 8 && <Field>
+    {options.length > 8 && <Field>
       <Input type="search" aria-label={translate(locale, "conversation.question.searchFor", { prompt: question.prompt })}
         placeholder={translate(locale, "conversation.question.searchOptions")}
         value={filter} disabled={disabled} onInput={event => setFilter(event.currentTarget.value)}
         onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }} />
     </Field>}
-    {options.length ? children(options) : <FieldDescription role="status">{translate(locale, "conversation.question.noMatchingOptions")}</FieldDescription>}
+    {matches.length ? children(matches) : <FieldDescription role="status">{translate(locale, "conversation.question.noMatchingOptions")}</FieldDescription>}
   </>;
 }

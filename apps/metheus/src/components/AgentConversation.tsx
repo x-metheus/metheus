@@ -311,9 +311,11 @@ function WorkNotice({ work, retry }: { work: AgentWork; retry: () => void }) {
   if (work.problem) {
     return <ProblemDisplay problem={work.problem} actions={work.status === "interrupted" ? { retry } : {}} />;
   }
+  const label = work.reason === "provider_unconfigured" ? "conversation.activity.modelUnconfigured"
+    : Object.hasOwn(workLabel, work.status) ? workLabel[work.status as keyof typeof workLabel] : undefined;
   return <Marker>
     <MarkerIcon>{work.status === "failed" || work.status === "interrupted" ? <CircleAlertIcon /> : <ClockIcon />}</MarkerIcon>
-    <MarkerContent>{translate(locale, work.reason === "provider_unconfigured" ? "conversation.activity.modelUnconfigured" : workLabel[work.status])}</MarkerContent>
+    <MarkerContent>{label ? translate(locale, label) : work.status}</MarkerContent>
     {work.status === "interrupted" && <Button size="xs" variant="outline" onClick={retry}>
       <RefreshCwIcon data-icon="inline-start" /> {translate(locale, "conversation.activity.retryWork")}
     </Button>}

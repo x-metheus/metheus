@@ -11,8 +11,8 @@ tauri-build = { version = "=2.7.4", features = [] }
 [dependencies]
 tauri = { version = "=2.12.5", features = [] }
 tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
-specta = { version = "=2.0.0-rc.28", features = ["derive", "function", "uuid"] }
-specta-typescript = "=0.0.15"
+specta = { workspace = true, features = ["function", "uuid"] }
+specta-typescript.workspace = true
 tauri-plugin-dialog = "=2.8.4"
 tauri-plugin-notification = "=2.8.1"
 tauri-plugin-opener = "=2.7.2"

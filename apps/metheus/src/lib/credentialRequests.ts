@@ -1,20 +1,7 @@
-import type { VaultCredential, VaultCredentialKind } from "./agentDaemon.ts";
+import type { VaultCredential } from "./agentDaemon.ts";
+import type { CredentialRequest } from "./generated/daemonApi.ts";
 
-export type CredentialRequest = {
-  id: string;
-  bot: string;
-  status: "pending" | "fulfilled" | "declined" | "stale";
-  kind: VaultCredentialKind;
-  persistence: "vault" | "ephemeral";
-  fulfillment?: { persistence: "vault"; name: string } | { persistence: "ephemeral" };
-  vaultOnly?: boolean;
-  label: string;
-  reason: string;
-  url?: string;
-  suggestedName?: string;
-  allowedHosts: string[];
-  fields: { name: string; label: string; placeholder?: string; secret: boolean }[];
-};
+export type { CredentialRequest } from "./generated/daemonApi.ts";
 
 export type CredentialResolution =
   | { decision: "save"; persistence: CredentialRequest["persistence"]; name: string; allowedHosts: string[]; fields: Record<string, string> }

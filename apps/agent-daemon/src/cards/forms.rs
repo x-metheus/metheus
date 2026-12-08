@@ -18,6 +18,7 @@ use super::response::ValidationError;
 use super::{MAX_ANSWER, trimmed_answer};
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub(super) struct FieldContext {
     #[serde(skip_serializing_if = "Option::is_none")]
