@@ -1,4 +1,5 @@
 use super::*;
+use super::super::settings_json;
 
 #[tokio::test]
 async fn desktop_credentials_require_fresh_native_consent_on_the_original_session() {
@@ -49,7 +50,6 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     let handle = credential["handle"].as_str().unwrap();
     let bot = daemon.create(&client).await;
     let bot = bot_id(&bot);
-    let mut activity = daemon.events(&client, bot, 0).await;
     let url = format!("{}/api/desktop-tools", daemon.url);
     // Simulate the header the TLS proxy sets on its loopback hop. Native tests cover HTTPS.
     let connect = |trusted: bool, proof: Option<&str>| {
@@ -82,7 +82,7 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     args["device"] = json!("Mac mini");
     args["credentials"] = json!([{"handle":handle, "field":"sample"}]);
     let approve = |session: &Value, request: &Value, token: &str, proof: Option<&str>| {
-        let request = client
+        let mut authorization = client
             .post(format!(
                 "{url}/{}/{}/authorize",
                 session.as_str().unwrap(),
@@ -90,9 +90,12 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
             ))
             .bearer_auth(token)
             .header(HEADER, INGRESS);
+        if let Some(confirmation) = request["confirmation"].as_str() {
+            authorization = authorization.header("x-metheus-native-confirmation", confirmation);
+        }
         match proof {
-            Some(proof) => request.header(PROOF, proof),
-            None => request,
+            Some(proof) => authorization.header(PROOF, proof),
+            None => authorization,
         }
         .send()
     };
@@ -136,8 +139,6 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
             "This pairing cannot deliver credentials.",
         )
         .await;
-        next_tool(&mut activity, "desktop_shell", "running").await;
-        next_tool(&mut activity, "desktop_shell", "failed").await;
     }
 
     let mut desktop = ReplyStream::new(connect(true, Some(NATIVE)).await.unwrap());
@@ -177,68 +178,44 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     let result = provider.next().await;
     assert!(latest_result(&result).contains("denied"));
     chat_reply(result, &mut reply, "Denied on the Target Device.").await;
-    next_tool(&mut activity, "desktop_shell", "running").await;
-    next_tool(&mut activity, "desktop_shell", "failed").await;
 
     let mut reply = ReplyStream::new(send().await.unwrap());
     tool(provider.next().await, 3, "desktop_shell", args.clone()).await;
-    let stale = desktop.expect("request").await;
+    let original = desktop.expect("request").await;
+    assert_proposal(&original);
+    let response = approve(&session, &original, owner, Some(NATIVE)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.json::<Value>().await.unwrap(), json!([SAMPLE]));
+
+    // Reconnect after releasing credentials and before reporting any result.
+    let mut replacement = ReplyStream::new(connect(true, Some(NATIVE)).await.unwrap());
+    let new_session = replacement.expect("ready").await["session"].clone();
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("outcome_unknown"));
+    tool(call, 4, "desktop_shell", args.clone()).await;
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("outcome_unknown"));
+    tool(call, 6, "desktop_shell", args.clone()).await;
+    let stale = replacement.expect("request").await;
     assert_proposal(&stale);
+    assert_eq!(stale["outcomeUnknown"], true);
     assert_eq!(client.patch(format!("{vault}/{handle}")).bearer_auth(owner)
         .json(&json!({"revision":credential["revision"], "fields":[{"name":"sample", "value":ROTATED}]}))
         .send().await.unwrap().status(), StatusCode::OK);
-    let response = approve(&session, &stale, owner, Some(NATIVE))
-        .await
-        .unwrap();
+    let response = approve(&new_session, &stale, owner, Some(NATIVE)).await.unwrap();
     assert_eq!(response.status(), StatusCode::CONFLICT);
     assert!(response.bytes().await.unwrap().is_empty());
-    chat_reply(
-        provider.next().await,
-        &mut reply,
-        "The credential was rotated.",
-    )
-    .await;
-    next_tool(&mut activity, "desktop_shell", "running").await;
-    next_tool(&mut activity, "desktop_shell", "failed").await;
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("credential changed"));
 
-    let mut reply = ReplyStream::new(send().await.unwrap());
-    tool(provider.next().await, 4, "desktop_shell", args).await;
-    let pending = desktop.expect("request").await;
-    assert_proposal(&pending);
-    let failed = next_tool(&mut activity, "desktop_shell", "running").await;
-    let mut replacement = ReplyStream::new(connect(true, Some(NATIVE)).await.unwrap());
-    let new_session = replacement.expect("ready").await["session"].clone();
-    for session in [&session, &new_session] {
-        let response = approve(session, &pending, owner, Some(NATIVE))
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        assert!(response.bytes().await.unwrap().is_empty());
-    }
-    chat_reply(
-        provider.next().await,
-        &mut reply,
-        "The desktop reconnected.",
-    )
-    .await;
-    assert_eq!(
-        next_tool(&mut activity, "desktop_shell", "interrupted").await,
-        failed
-    );
-    let retry = failed.as_str().unwrap();
-    assert_eq!(
-        client
-            .post(format!("{}/bots/{bot}/tools/{retry}/retry", daemon.url))
-            .bearer_auth(&other)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::ACCEPTED
-    );
+    tool(call, 7, "desktop_shell", args).await;
     let fresh = replacement.expect("request").await;
     assert_proposal(&fresh);
-    assert_ne!(fresh["id"], pending["id"]);
+    assert_eq!(fresh["outcomeUnknown"], true);
+    assert_ne!(fresh["id"], stale["id"]);
+    let response = approve(&session, &fresh, owner, Some(NATIVE)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(response.bytes().await.unwrap().is_empty());
     let insecure = client
         .post(format!(
             "{url}/{}/{}/authorize",
@@ -253,13 +230,6 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
         .unwrap();
     assert_eq!(insecure.status(), StatusCode::NOT_FOUND);
     assert!(insecure.bytes().await.unwrap().is_empty());
-    let current = client
-        .get(format!("{vault}/{handle}"))
-        .bearer_auth(owner)
-        .send()
-        .await
-        .unwrap();
-    assert!(settings_json(current, StatusCode::OK).await["lastUsedAt"].is_null());
     let response = approve(&new_session, &fresh, owner, Some(NATIVE))
         .await
         .unwrap();
@@ -285,6 +255,7 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
             .status(),
         StatusCode::NO_CONTENT
     );
+    chat_reply(provider.next().await, &mut reply, "The desktop command completed.").await;
     daemon.stop().await;
 }
 

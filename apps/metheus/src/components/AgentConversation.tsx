@@ -395,6 +395,10 @@ export function ApprovalPrompt({ approval, disabled, respond }: {
         <ItemDescription className="line-clamp-none wrap-break-word">{approval.target}</ItemDescription>
         <ApprovalDetails approval={approval} />
       </div>
+      {"outcomeUnknown" in approval && approval.outcomeUnknown === true && <Alert variant="destructive">
+        <CircleAlertIcon />
+        <AlertDescription>{translate(locale, "conversation.approval.outcomeUnknown")}</AlertDescription>
+      </Alert>}
     </ItemContent>
     <ItemActions>
       <Button size="sm" variant="outline" disabled={disabled || sending} onClick={() => void decide("deny")}>{translate(locale, "conversation.activity.deny")}</Button>

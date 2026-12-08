@@ -1,3 +1,4 @@
+import outcomeUnknown from "./outcomeUnknown.json";
 import type { Catalog } from "./en.ts";
 
 export const zhHans = {
@@ -171,6 +172,7 @@ export const zhHans = {
   "conversation.approval.summary": "{tool} · {target} · {operation}",
   "conversation.approval.plaintextAccess": "可读取明文凭据",
   "conversation.approval.details": "审批详情",
+  "conversation.approval.outcomeUnknown": outcomeUnknown["zh-Hans"],
   "conversation.approval.target": "目标：{target}",
   "conversation.activity.credentialRecovery": "{bot} 需要恢复凭据",
   "conversation.activity.view": "查看对话活动",

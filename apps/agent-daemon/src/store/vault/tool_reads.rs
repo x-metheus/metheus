@@ -7,7 +7,7 @@ use anyhow::Result;
 use chrono::Utc;
 use rig_core::wire::Secret;
 use rusqlite::Connection;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use serde::Serialize;
 use std::sync::Arc;
 use zeroize::Zeroizing;
@@ -297,18 +297,24 @@ impl VaultStore {
 
     pub(crate) fn mark_used_in(db: &mut Connection, revisions: &SavedRevisions) -> Result<bool> {
         let tx = db.transaction()?;
-        let now = Utc::now().to_rfc3339();
-        {
-            let mut update = tx.prepare_cached(
-                "UPDATE vault_credentials SET last_used_at = ?2 WHERE handle = ?1 AND revision = ?3",
-            )?;
-            for (handle, revision) in revisions {
-                if update.execute(params![handle, now, revision])? == 0 {
-                    return Ok(false);
-                }
-            }
+        if !Self::mark_used_in_dispatch(&tx, revisions)? {
+            return Ok(false);
         }
         tx.commit()?;
+        Ok(true)
+    }
+
+    /// Check and record saved revisions in the transaction that reserves an external effect.
+    pub(crate) fn mark_used_in_dispatch(tx: &Transaction<'_>, revisions: &SavedRevisions) -> Result<bool> {
+        let now = Utc::now().to_rfc3339();
+        let mut update = tx.prepare_cached(
+            "UPDATE vault_credentials SET last_used_at = ?2 WHERE handle = ?1 AND revision = ?3",
+        )?;
+        for (handle, revision) in revisions {
+            if update.execute(params![handle, now, revision])? == 0 {
+                return Ok(false);
+            }
+        }
         Ok(true)
     }
 }

@@ -1,3 +1,4 @@
+import outcomeUnknown from "./outcomeUnknown.json";
 export const en = {
   "general.title": "General",
   "general.autostart": "Local Agent Daemon mode",
@@ -169,6 +170,7 @@ export const en = {
   "conversation.approval.summary": "{tool} · {target} · {operation}",
   "conversation.approval.plaintextAccess": "Plaintext credential access",
   "conversation.approval.details": "Approval details",
+  "conversation.approval.outcomeUnknown": outcomeUnknown["en"],
   "conversation.approval.target": "Target: {target}",
   "conversation.activity.credentialRecovery": "{bot} needs credential recovery",
   "conversation.activity.view": "View Conversation activity",

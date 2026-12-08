@@ -181,6 +181,7 @@ impl Operation {
         seen: &Mutex<HashMap<PathBuf, Seen>>,
         files: &CredentialFiles,
         payload: Option<Payload>,
+        context: &mut ToolContext,
     ) -> Result<ToolOutput, ToolExecutionError> {
         let seen = seen
             .lock()
@@ -196,15 +197,14 @@ impl Operation {
             cancelled,
         });
         let root = Root::from(workspace.clone() as Arc<dyn Workspace>);
-        let mut context = ToolContext::new();
         match self.action {
-            Action::Read(args) => Read { root, seen }.call(&mut context, args).await,
+            Action::Read(args) => Read { root, seen }.call(context, args).await,
             Action::Edit(args) => Edit { root, seen }
-                .call(&mut context, args)
+                .call(context, args)
                 .await
                 .map(ToolOutput::text),
             Action::Write(args) => Write { root, seen }
-                .call(&mut context, args)
+                .call(context, args)
                 .await
                 .map(ToolOutput::text),
             Action::Shell(mut args) => {
@@ -244,7 +244,7 @@ impl Operation {
                 } else {
                     None
                 };
-                let output = shell.call(&mut context, args).await;
+                let output = shell.call(context, args).await;
                 if attachment.is_some() {
                     output.map(ToolOutput::text).map_err(|_| {
                         ToolExecutionError::other("Could not run the approved desktop command.")
@@ -433,7 +433,7 @@ mod tests {
             .expect("resolve the scope");
         assert_eq!(read.scope(), path);
         let output = read
-            .execute(&seen, &credentials, None)
+            .execute(&seen, &credentials, None, &mut ToolContext::new())
             .await
             .expect("read the sample");
         assert!(output
@@ -455,7 +455,7 @@ mod tests {
             .resolve()
             .await
             .expect("resolve the scope");
-        assert!(write.execute(&seen, &credentials, None).await.is_err());
+        assert!(write.execute(&seen, &credentials, None, &mut ToolContext::new()).await.is_err());
         assert_eq!(
             fs::read_to_string(path).expect("read the preserved sample"),
             "changed after read\n"
@@ -485,6 +485,7 @@ mod tests {
                 &Mutex::default(),
                 &CredentialFiles::start(fixture.path().join("private")),
                 None,
+                &mut ToolContext::new(),
             )
             .await
             .expect_err("the OS must deny the file read");
@@ -527,7 +528,7 @@ mod tests {
 
         let output = Name::Shell.decode(&json!({"cwd":cwd,"command":
             "cat \"$METHEUS_CREDENTIAL_FILE_1\" && printf '\\nfixture ran\\n'; printf 'sample+fixture%%2B\\nsecond+fixture\\nc2FtcGxlIGZpeHR1cmUr\\n' >&2"}))
-            .unwrap().resolve().await.unwrap().execute(&seen, &files, Some(payload())).await.unwrap();
+            .unwrap().resolve().await.unwrap().execute(&seen, &files, Some(payload()), &mut ToolContext::new()).await.unwrap();
         let text = output.as_text().unwrap();
         assert!(
             text.contains("fixture ran"),
@@ -560,7 +561,7 @@ mod tests {
             .resolve()
             .await
             .unwrap()
-            .execute(&seen, &files, Some(payload()))
+            .execute(&seen, &files, Some(payload()), &mut ToolContext::new())
             .await
             .unwrap();
         assert!(timed.as_text().unwrap().contains("timed out"));
@@ -572,7 +573,8 @@ mod tests {
             .resolve()
             .await
             .unwrap();
-        let mut running = Box::pin(blocked.execute(&seen, &files, Some(payload())));
+        let mut context = ToolContext::new();
+        let mut running = Box::pin(blocked.execute(&seen, &files, Some(payload()), &mut context));
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_millis(50)) => {}
             _ = &mut running => panic!("fixture command must still be running"),
@@ -598,7 +600,7 @@ mod tests {
                 .await
                 .unwrap();
             let error = read
-                .execute(&seen, &files, None)
+                .execute(&seen, &files, None, &mut ToolContext::new())
                 .await
                 .expect_err("deny file-tool access to the private root");
             assert_eq!(error.kind(), ToolErrorKind::PermissionDenied);
@@ -609,7 +611,8 @@ mod tests {
             .resolve()
             .await
             .unwrap();
-        let mut ordinary = Box::pin(ordinary.execute(&seen, &files, None));
+        let mut context = ToolContext::new();
+        let mut ordinary = Box::pin(ordinary.execute(&seen, &files, None, &mut context));
         assert!(
             tokio::time::timeout(Duration::from_millis(50), &mut ordinary)
                 .await

@@ -1,3 +1,4 @@
+import outcomeUnknown from "./outcomeUnknown.json";
 import type { Catalog } from "./en.ts";
 
 export const ja = {
@@ -171,6 +172,7 @@ export const ja = {
   "conversation.approval.summary": "{tool} · {target} · {operation}",
   "conversation.approval.plaintextAccess": "平文の認証情報へのアクセス",
   "conversation.approval.details": "承認の詳細",
+  "conversation.approval.outcomeUnknown": outcomeUnknown["ja"],
   "conversation.approval.target": "対象：{target}",
   "conversation.activity.credentialRecovery": "{bot} の認証情報の復旧が必要です",
   "conversation.activity.view": "会話のアクティビティを表示",

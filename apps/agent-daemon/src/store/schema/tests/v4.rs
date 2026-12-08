@@ -181,4 +181,3 @@ fn event_purge_failure_rolls_back_the_entire_v4_migration() {
     initialize(&mut db, None, MIGRATIONS).unwrap();
     assert_eq!(pragma::<i32>(&db, "user_version"), 4);
 }
-EOF

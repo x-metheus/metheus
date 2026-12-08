@@ -265,6 +265,7 @@ impl Definition {
                 .into(),
                 resolution: None,
                 credential_detail: None,
+                outcome_unknown: None,
             };
             if !approvals::ask(store, event, Some(revision), active.clone())
                 .await

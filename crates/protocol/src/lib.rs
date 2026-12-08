@@ -283,6 +283,8 @@ pub enum Problem {
     },
     /// A Vault Credential requires approval for this request.
     ApprovalCredentialRequired,
+    /// The previous attempt may have taken effect and a repeat requires fresh approval.
+    ApprovalOutcomeUnknown,
     /// Using a credential in response to a Card Response requires separate approval.
     ApprovalCardCredentialRequired,
     /// This command can read and copy the attached credential in plaintext.

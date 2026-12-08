@@ -6,16 +6,16 @@ use axum::Router;
 use axum::http::StatusCode;
 use serde_json::json;
 use tokio::net::TcpListener;
-use uuid::Uuid;
 
 use super::transport::{destination, validate_addresses};
-use super::{RequestArgs, execute};
+use super::{DispatchError, Failure, RequestArgs, RequestContext, execute};
 use crate::store::Store;
 
 #[tokio::test]
 async fn only_get_and_head_retry_transient_http_statuses() {
     let database = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(database.path()).unwrap();
+    let bot = store.create_bot("HTTP fixture".into()).await.unwrap().id;
     for (method, initial, expected_status, expected_calls) in [
         ("GET", StatusCode::SERVICE_UNAVAILABLE, 200, 3),
         ("HEAD", StatusCode::TOO_MANY_REQUESTS, 200, 3),
@@ -40,15 +40,21 @@ async fn only_get_and_head_retry_transient_http_statuses() {
         let metadata = serde_json::to_value(credential).unwrap();
         let handle = metadata["handle"].as_str().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let args: RequestArgs = serde_json::from_value(json!({
+        let arguments = json!({
             "method":method, "url":format!("{origin}/"), "credentials":[handle],
             "headers":{"X-Private-Token":format!("{{{{secret:{handle}.token}}}}")}
-        }))
-        .unwrap();
-        let result = execute(&store, Uuid::nil(), false, false, None, args)
-            .await
-            .unwrap();
+        });
+        let invoke = || execute(
+            &store,
+            RequestContext { bot, unattended: false, card_response: false, scope: None, owner: None },
+            serde_json::from_value::<RequestArgs>(arguments.clone()).unwrap(),
+            arguments.clone(),
+        );
+        let result = invoke().await.unwrap();
         assert_eq!(result["status"], expected_status, "{method}");
+        if method == "POST" {
+            assert!(matches!(invoke().await, Err(Failure::Effect(DispatchError::OutcomeUnknown))));
+        }
         assert_eq!(requests.load(Ordering::Relaxed), expected_calls, "{method}");
         server.abort();
     }

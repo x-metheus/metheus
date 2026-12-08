@@ -48,10 +48,12 @@ pub(crate) struct RetryRecall {
     pub(crate) through: i64,
 }
 
-const RETRY_GUIDANCE: &str = "If the user asks to retry a failed tool call or Subagent operation, \
-    direct them to select and confirm it in Conversation activity. If the request could refer to \
-    multiple tool calls, ask which call they mean. If it could refer to different operations, ask \
-    which operation they mean. Wait for confirmation before repeating the operation.";
+const RECOVERY_GUIDANCE: &str = "If a tool or Subagent fails, use the result to decide whether to \
+    continue, ask a question, or explain the failure in Chat. For a missing saved credential, ask \
+    the user to review the Credential Vault in Desktop Settings. For an expired one-time \
+    credential, make a fresh Credential Request if needed. If an operation's outcome is unknown, \
+    verify external state or consult the user in Chat. Repeating that operation requires a \
+    fresh decision in an Approval or on the Target Device.";
 
 pub(super) fn add(app: &mut App) {
     app.insert_resource(Progress {
@@ -64,8 +66,8 @@ pub(super) fn add(app: &mut App) {
         commands.spawn((
             PromptSection::new(
                 PromptSection::ORDER_ROLE + 3,
-                "tool_retries",
-                RETRY_GUIDANCE,
+                "tool_recovery",
+                RECOVERY_GUIDANCE,
             ),
             SectionOf(added.entity),
         ));
@@ -437,7 +439,7 @@ pub(super) fn settled(
                 event.status = ToolStatus::Interrupted;
                 event.problem = Some(activity_problems::problem(
                     Problem::ToolCredentialCaptureInterrupted,
-                    "Credential capture ended. Confirm Retry in Conversation activity to open a new request.",
+                    "Credential capture ended. Make a fresh Credential Request if it is still needed.",
                 ));
                 event.retry = offer;
             } else if desktop_approval.is_some_and(|approval| approval.cancel())

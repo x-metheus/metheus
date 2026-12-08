@@ -5,6 +5,7 @@ mod bot_questions;
 pub(crate) mod conversation;
 mod credential_requests;
 pub(crate) mod credential_scopes;
+pub(crate) mod effect_owners;
 pub(crate) mod execution_permissions;
 pub(crate) mod host_approval;
 pub(crate) mod http_request;
@@ -87,6 +88,7 @@ pub(crate) fn headless_app(
     conversation::add(&mut app, pending);
     activity_status::register(&mut app);
     credential_scopes::install(&mut app);
+    effect_owners::install(&mut app);
     execution_permissions::install(&mut app);
     execution_permissions::install_budget(&mut app);
     scheduled_tasks::install(&mut app);
