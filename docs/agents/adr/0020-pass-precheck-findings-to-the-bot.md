@@ -4,4 +4,6 @@ A Scheduled Task uses one Run from Trigger admission through Precheck and the Bo
 
 A failed Precheck, such as an unreachable source, is forwarded to the Bot the same way, as a failure finding with its error code and details. The Bot then tells the user in its own words and in the Conversation's language. The Agent Daemon never writes a message in the Bot's voice. When the Action itself fails, it marks the Run as failed with an error code, shows it with Retry in Conversation activity, and sends a Device Notification, but adds no message. A daemon-written message would have to pick a language, and the Display Language belongs to each desktop. A model-written report would fail for the same reason the Action did.
 
+> Amended by [ADR 0028](0028-exclude-tool-activity-from-conversation-timeline.md): failed **Scheduled Task** **Actions** no longer write tool/retry rows into **Conversation** activity; after bounded transient auto-retries, terminal failures are recorded on the **Scheduled Task** **Run** for the **Scheduled Tasks** drawer and announced via **Device Notification**, while failed **Prechecks** continue to be forwarded to the **Bot**.
+
 [Bot background work proposal](../../specs/bot-background-work.md)
