@@ -16,11 +16,6 @@ import { ProblemDisplay } from "../ProblemDisplay.tsx";
 
 export const builtInProviders = { openai: "OpenAI", anthropic: "Anthropic" } satisfies Record<Provider, string>;
 
-function fieldFeedback(problem: DisplayProblem | undefined, field: string, inputId: string, descriptionId?: string) {
-  const { error, id, control: input } = problemField(problem, field, inputId, descriptionId);
-  return { error, id, input };
-}
-
 type FormProps = {
   problem: DisplayProblem | undefined;
   clearError: () => void;
@@ -38,25 +33,25 @@ export function ModelForm({ modelId, keyStored, disabled, saving, renderActions,
   const [model, setModel] = useState(modelId);
   const [apiKey, setApiKey] = useState("");
   const canSave = !disabled && !!model.trim() && (keyStored || !!apiKey);
-  const modelField = fieldFeedback(problem, "model", "builtin-model");
-  const keyField = fieldFeedback(problem, "apiKey", "builtin-key", "builtin-key-help");
+  const modelField = problemField(problem, "model", "builtin-model");
+  const keyField = problemField(problem, "apiKey", "builtin-key", "builtin-key-help");
 
   return <form onSubmit={event => {
     event.preventDefault();
     if (canSave) save(model.trim(), apiKey);
   }}>
     <FieldGroup className="gap-4">
-      <Field data-disabled={disabled} data-invalid={modelField.input["aria-invalid"]}>
+      <Field data-disabled={disabled} data-invalid={modelField.control["aria-invalid"]}>
         <FieldLabel htmlFor="builtin-model">{translate(locale, "settings.provider.modelId")}</FieldLabel>
-        <Input id="builtin-model" value={model} {...modelField.input} onChange={event => {
+        <Input id="builtin-model" value={model} {...modelField.control} onChange={event => {
           setModel(event.target.value);
           clearError();
         }} required disabled={disabled} />
         {modelField.error && <ProblemDisplay problem={modelField.error} id={modelField.id} variant="field" />}
       </Field>
-      <Field data-disabled={disabled} data-invalid={keyField.input["aria-invalid"]}>
+      <Field data-disabled={disabled} data-invalid={keyField.control["aria-invalid"]}>
         <FieldLabel htmlFor="builtin-key">{translate(locale, keyStored ? "settings.provider.replacementKey" : "settings.provider.apiKey")}</FieldLabel>
-        <Input id="builtin-key" type="password" autoComplete="new-password" {...keyField.input}
+        <Input id="builtin-key" type="password" autoComplete="new-password" {...keyField.control}
           value={apiKey} onChange={event => {
             setApiKey(event.target.value);
             clearError();
@@ -91,10 +86,10 @@ export function ProviderForm({ configuration, scope, disabled, saving, renderAct
   const canSave = !disabled && ready && Boolean(name.trim()) && modelSelected;
   const invalidUrl: DisplayProblem | undefined = baseUrlEdited && connection.baseUrl.trim() && !baseUrl
     ? { code: "provider_base_url_invalid", field: "baseUrl" } : undefined;
-  const nameField = fieldFeedback(problem, "name", "custom-name");
-  const baseUrlField = fieldFeedback(problem ?? invalidUrl ?? error, "baseUrl", "custom-base-url", "custom-base-url-help");
-  const keyField = fieldFeedback(problem ?? error, "apiKey", "custom-key", "custom-key-help");
-  const modelField = fieldFeedback(problem, "model", "custom-model");
+  const nameField = problemField(problem, "name", "custom-name");
+  const baseUrlField = problemField(problem ?? invalidUrl ?? error, "baseUrl", "custom-base-url", "custom-base-url-help");
+  const keyField = problemField(problem ?? error, "apiKey", "custom-key", "custom-key-help");
+  const modelField = problemField(problem, "model", "custom-model");
   const discoveryNotice = !problem && error && !baseUrlField.error && !keyField.error ? error : undefined;
 
   function changeConnection(next: ProviderConnectionDraft) {
@@ -115,17 +110,17 @@ export function ProviderForm({ configuration, scope, disabled, saving, renderAct
     }
   }}>
     <FieldGroup className="gap-4">
-      <Field data-disabled={disabled} data-invalid={nameField.input["aria-invalid"]}>
+      <Field data-disabled={disabled} data-invalid={nameField.control["aria-invalid"]}>
         <FieldLabel htmlFor="custom-name">{translate(locale, "settings.provider.name")}</FieldLabel>
-        <Input id="custom-name" value={name} {...nameField.input} onChange={event => {
+        <Input id="custom-name" value={name} {...nameField.control} onChange={event => {
           setName(event.target.value);
           clearError();
         }} required disabled={disabled} />
         {nameField.error && <ProblemDisplay problem={nameField.error} id={nameField.id} variant="field" />}
       </Field>
-      <Field data-disabled={disabled} data-invalid={baseUrlField.input["aria-invalid"]}>
+      <Field data-disabled={disabled} data-invalid={baseUrlField.control["aria-invalid"]}>
         <FieldLabel htmlFor="custom-base-url">{translate(locale, "settings.provider.baseUrl")}</FieldLabel>
-        <Input id="custom-base-url" value={connection.baseUrl} required disabled={disabled} {...baseUrlField.input}
+        <Input id="custom-base-url" value={connection.baseUrl} required disabled={disabled} {...baseUrlField.control}
           placeholder="https://example.com/v1" onBlur={() => setBaseUrlEdited(true)}
           onChange={event => changeConnection({ baseUrl: event.target.value, apiKey: "" })} />
         <FieldDescription id="custom-base-url-help">
@@ -133,9 +128,9 @@ export function ProviderForm({ configuration, scope, disabled, saving, renderAct
         </FieldDescription>
         {baseUrlField.error && <ProblemDisplay problem={baseUrlField.error} id={baseUrlField.id} variant="field" />}
       </Field>
-      <Field data-disabled={disabled} data-invalid={keyField.input["aria-invalid"]}>
+      <Field data-disabled={disabled} data-invalid={keyField.control["aria-invalid"]}>
         <FieldLabel htmlFor="custom-key">{translate(locale, "settings.provider.apiKey")}</FieldLabel>
-        <Input id="custom-key" type="password" autoComplete="new-password" disabled={disabled} {...keyField.input}
+        <Input id="custom-key" type="password" autoComplete="new-password" disabled={disabled} {...keyField.control}
           value={apiKey} onChange={event => changeConnection({ ...connection, apiKey: event.target.value })} />
         <FieldDescription id="custom-key-help">
           {translate(locale, keyStored && !omitStoredKey ? "settings.provider.keepSavedKey" : "settings.provider.anonymousAccess")}
@@ -146,14 +141,14 @@ export function ProviderForm({ configuration, scope, disabled, saving, renderAct
           <KeyRoundIcon data-icon="inline-start" /> {translate(locale, omitStoredKey ? "settings.provider.useSavedKey" : "settings.provider.removeSavedKey")}
         </Button>}
       </Field>
-      <Field data-disabled={disabled || models.length === 0} data-invalid={modelField.input["aria-invalid"]}>
+      <Field data-disabled={disabled || models.length === 0} data-invalid={modelField.control["aria-invalid"]}>
         <FieldLabel htmlFor="custom-model">{translate(locale, "settings.provider.model")}</FieldLabel>
         <Combobox items={models} value={modelSelected ? model : null} onValueChange={value => {
           setModel(value);
           clearError();
         }} disabled={disabled || models.length === 0}>
           <ComboboxInput id="custom-model" placeholder={translate(locale, "settings.provider.searchModels")}
-            showClear clearLabel={translate(locale, "settings.provider.clearModel")} disabled={disabled || models.length === 0} {...modelField.input} />
+            showClear clearLabel={translate(locale, "settings.provider.clearModel")} disabled={disabled || models.length === 0} {...modelField.control} />
           <ComboboxContent>
             <ComboboxEmpty>{translate(locale, "settings.provider.noMatchingModels")}</ComboboxEmpty>
             <ComboboxList>

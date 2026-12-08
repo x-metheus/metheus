@@ -1,5 +1,6 @@
 import { DaemonError, type ConversationSyncFrame, type CredentialRecovery, type DeviceNotification } from "./agentDaemon.ts";
 import type { CredentialRequest } from "./credentialRequests.ts";
+import { waitFor } from "./daemonIpc.ts";
 import { ProtocolMismatch } from "./daemonProtocol.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
 
@@ -97,11 +98,6 @@ export async function syncConversations(
       catchUp.abort();
     }
     if (signal.aborted) return;
-    const { promise, resolve } = Promise.withResolvers<void>();
-    const timer = setTimeout(resolve, reconnectDelayMs);
-    const cancel = () => { clearTimeout(timer); resolve(); };
-    signal.addEventListener("abort", cancel, { once: true });
-    await promise;
-    signal.removeEventListener("abort", cancel);
+    await waitFor(reconnectDelayMs, signal);
   }
 }

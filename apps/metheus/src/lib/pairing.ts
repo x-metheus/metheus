@@ -1,10 +1,10 @@
 import { clearPreviousProtocolMismatches, nativeProtocolMismatch, ProtocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
-import { connectionChanged, daemonBootstrap, resultOf } from "./daemonIpc.ts";
+import { connectionChanged, daemonBootstrap, desktopProtocolVersion, normalizeNotAgentDaemon, resultOf, setDesktopProtocolVersion } from "./daemonIpc.ts";
 import { commands, events, type BootstrapState, type ConnectionScope, type PairingDecision, type PairingRequest, type PendingPairingInfo } from "./generated/bindings.ts";
 import { desktopTimelineCache } from "./indexedTimelineCache.ts";
 import { subscribeNativeEvent } from "./nativeEvents.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
-import { decodeShellProblem, problemFromError, ProblemError, shellNotice } from "./problems.ts";
+import { problemFromError, ProblemError, shellNotice } from "./problems.ts";
 
 interface ConnectionState {
   paired: boolean;
@@ -22,7 +22,8 @@ let connectionWatchers = 0;
 const listeners = new Set<() => void>();
 
 function publishSnapshot(bootstrap: BootstrapState, cacheReset?: Promise<void>, previousAddress?: string): void {
-  const { paired, baseUrl, revokedOrigin, localDaemon, problem, connectionGeneration } = bootstrap;
+  const { paired, baseUrl, revokedOrigin, localDaemon, problem, connectionGeneration, protocol } = bootstrap;
+  setDesktopProtocolVersion(protocol.version);
   startupProblem = connectionGeneration === "0" ? problem : null;
   publish({
     paired, pending: false, connectionGeneration, localDaemon,
@@ -71,6 +72,21 @@ export function visibleConnectionScope(): ConnectionScope | null | undefined {
   if (!connectionWatchers) return undefined;
   if (!state?.paired) return null;
   return { expectedOrigin: state.serviceUrl, connectionGeneration: state.connectionGeneration };
+}
+
+export function activeConnectionSnapshot(): {
+  paired: boolean;
+  baseUrl: string | null;
+  connectionGeneration: BootstrapState["connectionGeneration"];
+  protocolVersion: number;
+} | undefined {
+  if (!connectionWatchers || !state) return undefined;
+  return {
+    paired: state.paired,
+    baseUrl: state.paired ? state.serviceUrl : null,
+    connectionGeneration: state.connectionGeneration,
+    protocolVersion: desktopProtocolVersion(),
+  };
 }
 
 export function connectionState(): ConnectionState {
@@ -139,12 +155,10 @@ async function pair(
       publish({ ...result, serviceUrl: mismatch.baseUrl });
       return;
     }
-    const nativeProblem = decodeShellProblem(error);
     const failure = problemFromError(error);
-    if (failure.code === "shell_connection_changed") return;
+    if (failure.code === "desktop_connection_changed") return;
     const problem: DisplayProblem = mismatch ? { code: "desktop_pairing_protocol_mismatch" }
-      : nativeProblem?.code === "shell_daemon_response_invalid" && nativeProblem.field === "baseUrl"
-        ? { code: "desktop_not_agent_daemon", field: "baseUrl" } : failure;
+      : normalizeNotAgentDaemon(error, "baseUrl") ?? failure;
     if (onProblem && (!problem.code.startsWith("shell_") || problem.field !== undefined)) onProblem(problem);
     else result.problem = problem;
     publish(result);

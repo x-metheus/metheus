@@ -3,7 +3,7 @@ import { MonitorIcon, MoonIcon, SunIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { isColorMode, useAppearance } from "../../lib/appearance.tsx";
+import { isColorMode, useAppearance } from "../../lib/appearance.ts";
 import type { LocalLifecycleMode } from "../../lib/generated/bindings.ts";
 import { translate } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";

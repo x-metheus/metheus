@@ -1,12 +1,14 @@
 import { Channel } from "@tauri-apps/api/core";
 import { maxMessageBytes, prepareAttachment, type AgentAttachment, type DraftAttachment } from "./agentAttachments.ts";
 import type { CredentialRequest, CredentialResolution } from "./credentialRequests.ts";
-import { connectionChanged, daemonBootstrap, DaemonError, resultOf, withDaemonCancellation, withDaemonRequest, type NativeResult } from "./daemonIpc.ts";
+import {
+  connectionChanged, daemonBootstrap, DaemonError, resultOf, waitFor, withDaemonCancellation, withDaemonRequest,
+  type NativeResult,
+} from "./daemonIpc.ts";
 import { probeDaemonProtocol, protocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
-import { commands, type AttachmentResponse, type CancellationId, type ConnectionScope, type JsonResponse, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
-import type { ProblemBody } from "./generated/bindings.ts";
+import { commands, type AttachmentResponse, type CancellationId, type ConnectionScope, type JsonResponse, type ProblemBody, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
 import { decodeProblem, problemFromError, ProblemError } from "./problems.ts";
-import { deviceRevoked, visibleConnectionScope } from "./pairing.ts";
+import { activeConnectionSnapshot, deviceRevoked, visibleConnectionScope } from "./pairing.ts";
 
 export interface AgentBot { id: string; name: string; duties: string | null; allowAutonomousTaskCreation: boolean }
 export type BotUpdate = Partial<Pick<AgentBot, "name" | "allowAutonomousTaskCreation">>;
@@ -265,33 +267,36 @@ const messageSendRetryDelays = [250, 500];
 
 type JsonRequestOptions = Pick<RequestInit, "method"> & { body?: string; signal?: AbortSignal };
 
-async function pairedScope(expectedOrigin?: string): Promise<ConnectionScope> {
+async function pairedScope(): Promise<ConnectionScope> {
   const visible = visibleConnectionScope();
   if (visible !== undefined) {
-    if (!visible || (expectedOrigin !== undefined && visible.expectedOrigin !== expectedOrigin)) throw connectionChanged();
+    if (!visible) throw connectionChanged();
     return visible;
   }
   const snapshot = await daemonBootstrap();
-  if (!snapshot.paired || !snapshot.baseUrl || (expectedOrigin !== undefined && snapshot.baseUrl !== expectedOrigin)) {
-    throw connectionChanged();
-  }
+  if (!snapshot.paired || !snapshot.baseUrl) throw connectionChanged();
   return { expectedOrigin: snapshot.baseUrl, connectionGeneration: snapshot.connectionGeneration };
 }
 
-async function checkActiveScope(scope: ConnectionScope) {
+async function checkActiveScope(scope: ConnectionScope): Promise<number> {
+  const active = activeConnectionSnapshot();
+  if (active !== undefined) {
+    if (!active.paired || active.baseUrl !== scope.expectedOrigin || active.connectionGeneration !== scope.connectionGeneration) {
+      throw connectionChanged();
+    }
+    return active.protocolVersion;
+  }
   const current = await daemonBootstrap();
-  const visible = visibleConnectionScope();
-  if (!current.paired || current.baseUrl !== scope.expectedOrigin || current.connectionGeneration !== scope.connectionGeneration ||
-    (visible !== undefined && (!visible || visible.expectedOrigin !== scope.expectedOrigin || visible.connectionGeneration !== scope.connectionGeneration))) {
+  if (!current.paired || current.baseUrl !== scope.expectedOrigin || current.connectionGeneration !== scope.connectionGeneration) {
     throw connectionChanged();
   }
-  return current;
+  return current.protocol.version;
 }
 
-async function request(path: string, options: JsonRequestOptions = {}, daemon?: string | ConnectionScope) {
+async function request(path: string, options: JsonRequestOptions = {}, expectedScope?: ConnectionScope) {
   const { signal } = options;
   signal?.throwIfAborted();
-  const scope = typeof daemon === "object" ? daemon : await pairedScope(daemon);
+  const scope = expectedScope ?? await pairedScope();
   const mismatch = protocolMismatch(scope.expectedOrigin, scope.connectionGeneration);
   if (mismatch) throw mismatch;
   const response = await withDaemonCancellation(scope, signal, cancellationId => commands.daemonJsonRequest(scope, {
@@ -321,7 +326,7 @@ function workNeedsProvider(work?: AgentWork) {
 
 async function checkedResponse<T extends JsonResponse | AttachmentResponse<unknown>>(scope: ConnectionScope, response: T, signal?: AbortSignal): Promise<T> {
   if (response.connectionGeneration !== scope.connectionGeneration) throw connectionChanged();
-  const { protocol } = await checkActiveScope(scope);
+  const protocolVersion = await checkActiveScope(scope);
   signal?.throwIfAborted();
   const { outcome, status } = response;
   if (outcome.kind === "problem") {
@@ -330,14 +335,14 @@ async function checkedResponse<T extends JsonResponse | AttachmentResponse<unkno
     throw new DaemonError(status, outcome.problem);
   }
   if (outcome.kind === "protocol_mismatch") {
-    if (status === 409) throw reportProtocolMismatch(scope.expectedOrigin, outcome.protocolVersion, protocol.version, scope.connectionGeneration);
+    if (status === 409) throw reportProtocolMismatch(scope.expectedOrigin, outcome.protocolVersion, protocolVersion, scope.connectionGeneration);
     throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
   }
   return response;
 }
 
-async function json<T>(path: string, options?: JsonRequestOptions, daemon?: string | ConnectionScope): Promise<T> {
-  const { status, outcome } = await request(path, options, daemon);
+async function json<T>(path: string, options?: JsonRequestOptions, scope?: ConnectionScope): Promise<T> {
+  const { status, outcome } = await request(path, options, scope);
   if (outcome.kind === "json") return outcome.body as T;
   throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
 }
@@ -351,12 +356,7 @@ async function requestAttachment<T>(
   const scope = expectedScope ?? await pairedScope();
   const mismatch = protocolMismatch(scope.expectedOrigin, scope.connectionGeneration);
   if (mismatch) throw mismatch;
-  const response = await withDaemonCancellation(scope, signal, cancellationId => run(scope, cancellationId)).catch((cause: unknown) => {
-    signal?.throwIfAborted();
-    const problem = problemFromError(cause);
-    if (problem.code === "shell_connection_changed") throw connectionChanged();
-    throw cause;
-  });
+  const response = await withDaemonCancellation(scope, signal, cancellationId => run(scope, cancellationId));
   const { status, outcome } = await checkedResponse(scope, response, signal);
   if (outcome.kind === "success") return outcome.value;
   throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
@@ -406,24 +406,24 @@ export const agentDaemon = {
         if (!isRetryableMessageSendError(error)) throw error;
         const delay = messageSendRetryDelays[attempt];
         if (delay === undefined) throw new MessageSendUnconfirmed(error);
-        await new Promise<void>(resolve => setTimeout(resolve, delay));
+        await waitFor(delay);
         await checkActiveScope(scope).catch(() => { throw new MessageSendUnconfirmed(error); });
       }
     }
   },
   respondToCard: (id: string, response: CardResponseRequest, scope?: ConnectionScope) =>
     json<AgentMessage>(`${botPath(id)}/card-responses`, { method: "POST", body: JSON.stringify(response) }, scope),
-  scheduledTasks: (id: string, signal: AbortSignal) =>
-    json<ScheduledTask[]>(`${botPath(id)}/scheduled-tasks`, { signal }),
-  webhookSetup: (baseUrl: string, botId: string, taskId: string) =>
-    json<WebhookSetup>(`${botPath(botId)}/scheduled-tasks/${encodeURIComponent(taskId)}/webhook`, {}, baseUrl),
-  async deleteScheduledTask(botId: string, taskId: string) {
-    await request(`${botPath(botId)}/scheduled-tasks/${encodeURIComponent(taskId)}`, { method: "DELETE" });
+  scheduledTasks: (id: string, signal: AbortSignal, scope?: ConnectionScope) =>
+    json<ScheduledTask[]>(`${botPath(id)}/scheduled-tasks`, { signal }, scope),
+  webhookSetup: (scope: ConnectionScope, botId: string, taskId: string) =>
+    json<WebhookSetup>(`${botPath(botId)}/scheduled-tasks/${encodeURIComponent(taskId)}/webhook`, {}, scope),
+  async deleteScheduledTask(botId: string, taskId: string, scope?: ConnectionScope) {
+    await request(`${botPath(botId)}/scheduled-tasks/${encodeURIComponent(taskId)}`, { method: "DELETE" }, scope);
   },
-  async toggleScheduledTask(botId: string, taskId: string, enabled: boolean) {
+  async toggleScheduledTask(botId: string, taskId: string, enabled: boolean, scope?: ConnectionScope) {
     await request(`${botPath(botId)}/scheduled-tasks/${encodeURIComponent(taskId)}`, {
       method: "PATCH", body: JSON.stringify({ enabled }),
-    });
+    }, scope);
   },
   attachment: (botId: string, id: string, signal: AbortSignal, expectedScope?: ConnectionScope) =>
     requestAttachment(signal, (scope, cancellationId) => commands.previewDaemonAttachment(scope, attachmentPath(botId, id), cancellationId), expectedScope),
@@ -439,13 +439,12 @@ export const agentDaemon = {
   saveBotPermissions: (permissions: BotPermissionSettings) => json<BotPermissionSettings>("/settings/bot-permissions", {
     method: "PUT", body: JSON.stringify(permissions),
   }),
-  vaultCredentials: (daemon: string, signal: AbortSignal) => json<VaultCredential[]>(vaultPath, { signal }, daemon),
-  saveVaultCredential: (daemon: string, update: VaultCredentialUpdate, handle?: string) =>
+  vaultCredentials: (scope: ConnectionScope, signal: AbortSignal) => json<VaultCredential[]>(vaultPath, { signal }, scope),
+  saveVaultCredential: (scope: ConnectionScope, update: VaultCredentialUpdate, handle?: string) =>
     json<VaultCredential>(handle ? vaultCredentialPath(handle) : vaultPath, {
       method: handle ? "PATCH" : "POST", body: JSON.stringify(update),
-    }, daemon),
-  async pendingCredentialRequests(daemon: string | ConnectionScope, signal: AbortSignal): Promise<CredentialRequest[]> {
-    const scope = typeof daemon === "object" ? daemon : await pairedScope(daemon);
+    }, scope),
+  async pendingCredentialRequests(scope: ConnectionScope, signal: AbortSignal): Promise<CredentialRequest[]> {
     const bots = await json<AgentBot[]>("/bots", { signal }, scope);
     const requests = await Promise.all(bots.map(async ({ id }) => {
       try {
@@ -457,26 +456,26 @@ export const agentDaemon = {
     }));
     return requests.flat();
   },
-  pendingCredentialRecoveries: (daemon: string | ConnectionScope, signal: AbortSignal) =>
-    json<CredentialRecovery[]>("/credential-recoveries", { signal }, daemon),
-  validateCredentialBindings: (daemon: string, allowedHosts: string[], signal: AbortSignal) =>
-    json<string[]>("/credential-requests/host-bindings", { method: "POST", body: JSON.stringify(allowedHosts), signal }, daemon),
-  async resolveCredentialRequest(daemon: string, { bot, id }: Pick<CredentialRequest, "bot" | "id">, resolution: CredentialResolution) {
+  pendingCredentialRecoveries: (scope: ConnectionScope, signal: AbortSignal) =>
+    json<CredentialRecovery[]>("/credential-recoveries", { signal }, scope),
+  validateCredentialBindings: (scope: ConnectionScope, allowedHosts: string[], signal: AbortSignal) =>
+    json<string[]>("/credential-requests/host-bindings", { method: "POST", body: JSON.stringify(allowedHosts), signal }, scope),
+  async resolveCredentialRequest(scope: ConnectionScope, { bot, id }: Pick<CredentialRequest, "bot" | "id">, resolution: CredentialResolution) {
     await request(`${botPath(bot)}/credential-requests/${encodeURIComponent(id)}`, {
       method: "POST", body: JSON.stringify(resolution),
-    }, daemon);
+    }, scope);
   },
-  async removeVaultCredential(daemon: string, handle: string) {
-    await request(vaultCredentialPath(handle), { method: "DELETE" }, daemon);
+  async removeVaultCredential(scope: ConnectionScope, handle: string) {
+    await request(vaultCredentialPath(handle), { method: "DELETE" }, scope);
   },
-  mcpApps: (daemon: string, signal: AbortSignal) => json<McpApp[]>(mcpAppsPath, { signal }, daemon),
-  mcpApp: (daemon: string, id: string, signal: AbortSignal) => json<McpApp>(mcpAppPath(id), { signal }, daemon),
-  createMcpApp: (daemon: string, app: McpAppUpdate) =>
-    json<McpApp>(mcpAppsPath, { method: "POST", body: JSON.stringify(app) }, daemon),
-  saveMcpApp: (daemon: string, id: string, app: McpAppUpdate) =>
-    json<McpApp>(mcpAppPath(id), { method: "PUT", body: JSON.stringify(app) }, daemon),
-  saveMcpPermissions: (daemon: string, id: string, permission: McpPermission) =>
-    json<McpApp>(mcpAppPath(id), { method: "PATCH", body: JSON.stringify({ permission }) }, daemon),
+  mcpApps: (scope: ConnectionScope, signal: AbortSignal) => json<McpApp[]>(mcpAppsPath, { signal }, scope),
+  mcpApp: (scope: ConnectionScope, id: string, signal: AbortSignal) => json<McpApp>(mcpAppPath(id), { signal }, scope),
+  createMcpApp: (scope: ConnectionScope, app: McpAppUpdate) =>
+    json<McpApp>(mcpAppsPath, { method: "POST", body: JSON.stringify(app) }, scope),
+  saveMcpApp: (scope: ConnectionScope, id: string, app: McpAppUpdate) =>
+    json<McpApp>(mcpAppPath(id), { method: "PUT", body: JSON.stringify(app) }, scope),
+  saveMcpPermissions: (scope: ConnectionScope, id: string, permission: McpPermission) =>
+    json<McpApp>(mcpAppPath(id), { method: "PATCH", body: JSON.stringify({ permission }) }, scope),
   startMcpAuthorization: (scope: ConnectionScope, app: string, connection: string | undefined, redirectUri: string | undefined, signal: AbortSignal) =>
     json<{ id: string; authorizationUrl: string }>(`${mcpAppPath(app)}/authorization`, {
       method: "POST", body: JSON.stringify({ connection, redirectUri }), signal,
@@ -489,11 +488,11 @@ export const agentDaemon = {
   async cancelMcpAuthorization(scope: ConnectionScope, id: string) {
     await request(mcpAuthorizationPath(id), { method: "DELETE" }, scope);
   },
-  async removeMcpApp(daemon: string, id: string) {
-    await request(mcpAppPath(id), { method: "DELETE" }, daemon);
+  async removeMcpApp(scope: ConnectionScope, id: string) {
+    await request(mcpAppPath(id), { method: "DELETE" }, scope);
   },
-  async removeMcpConnection(daemon: string, app: string, connection: string) {
-    await request(mcpConnectionPath(app, connection), { method: "DELETE" }, daemon);
+  async removeMcpConnection(scope: ConnectionScope, app: string, connection: string) {
+    await request(mcpConnectionPath(app, connection), { method: "DELETE" }, scope);
   },
   async respondApproval(id: string, approval: string, decision: ApprovalDecision, scope?: ConnectionScope) {
     await request(`${botPath(id)}/approvals/${encodeURIComponent(approval)}`, {
@@ -571,11 +570,10 @@ export async function probePairedDaemonProtocol(signal: AbortSignal, expectedSco
 }
 
 export async function followConversationSync(
-  daemon: string | ConnectionScope,
+  scope: ConnectionScope,
   signal: AbortSignal,
   received: (frame: ConversationSyncFrame) => void,
 ): Promise<void> {
-  const scope = typeof daemon === "object" ? daemon : await pairedScope(daemon);
   await probeDaemonProtocol(scope.expectedOrigin, { signal, pairedScope: scope });
   await followDaemonEvents(scope, { path: "/conversations/events", lastEventId: null }, signal, payload => {
     if (payload.kind !== "event" || payload.id) return;
@@ -631,9 +629,7 @@ async function followDaemonEvents(
   } catch (cause) {
     signal.throwIfAborted();
     if (cause instanceof DaemonError) throw cause;
-    const problem = problemFromError(cause);
-    if (problem.code === "shell_connection_changed") throw connectionChanged();
-    throw new DaemonError(undefined, problem, { cause });
+    throw new DaemonError(undefined, problemFromError(cause), { cause });
   } finally {
     if (channel) channel.onmessage = () => {};
   }

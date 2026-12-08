@@ -14,7 +14,7 @@ import { commands, events, type BootstrapState, type CancellationHandle, type Co
 import { subscribeNativeEvent } from "../src/lib/nativeEvents.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { connectionState, initializeConnection, pairService, subscribePairingRequests } from "../src/lib/pairing.ts";
-import { agentSettingsOptions } from "../src/lib/useAgentSettings.ts";
+import { agentSettingsOptions } from "../src/lib/providerSettings.ts";
 import { emitNativeEvent, installNativeFixture } from "./helpers/native-daemon.ts";
 
 const localDaemon: LocalDaemonInfo = { baseUrl: "http://127.0.0.1:8765", mode: "manual", managed: false, paired: false };

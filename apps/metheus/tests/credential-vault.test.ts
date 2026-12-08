@@ -44,6 +44,7 @@ test("the vault editor preserves omitted secrets, rotates only entered values, a
   form.set("allowInQuery", "on");
   const { update } = vaultCredentialUpdate(form, saved.kind, saved.fields, saved)!;
   const daemon = "https://daemon.example";
+  const scope = { expectedOrigin: daemon, connectionGeneration: "0" };
   let selectedDaemon = daemon;
   const restoreNative = installNativeFixture({
     protocol: { version: 1 },
@@ -51,9 +52,9 @@ test("the vault editor preserves omitted secrets, rotates only entered values, a
   });
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ ...saved, revision: 2 }));
   try {
-    expect((await agentDaemon.saveVaultCredential(daemon, update, saved.handle)).revision).toBe(2);
+    expect((await agentDaemon.saveVaultCredential(scope, update, saved.handle)).revision).toBe(2);
     selectedDaemon = "https://different-daemon.example";
-    await expect(agentDaemon.saveVaultCredential(daemon, update, saved.handle)).rejects.toMatchObject({ problem: { code: "desktop_connection_changed" } });
+    await expect(agentDaemon.saveVaultCredential(scope, update, saved.handle)).rejects.toMatchObject({ problem: { code: "desktop_connection_changed" } });
     expect(fetcher).toHaveBeenCalledTimes(1);
     const [url, request] = fetcher.mock.calls[0]!;
     expect(url).toBe(`${daemon}/settings/credential-vault/vault%3Alogin`);

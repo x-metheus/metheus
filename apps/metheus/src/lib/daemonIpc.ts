@@ -1,6 +1,6 @@
 import { commands, type CancellationHandle, type CancellationId, type ConnectionScope, type ShellError } from "./generated/bindings.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
-import { decodeProblem, problemFromError, ProblemError, shellNotice } from "./problems.ts";
+import { decodeProblem, decodeShellProblem, ProblemError, shellNotice } from "./problems.ts";
 
 export class DaemonError extends ProblemError {
   constructor(readonly status: number | undefined, problem: DisplayProblem & { message?: string }, options?: ErrorOptions) {
@@ -12,17 +12,36 @@ export class DaemonError extends ProblemError {
 
 export type NativeResult<T> = { status: "ok"; data: T } | { status: "error"; error: ShellError };
 
+export function connectionChanged(): DaemonError {
+  return new DaemonError(undefined, { code: "desktop_connection_changed" });
+}
+
+export function normalizeNotAgentDaemon(cause: unknown, field?: string): DisplayProblem | undefined {
+  const problem = decodeShellProblem(cause);
+  if (problem?.code === "shell_daemon_response_invalid" && problem.field === "baseUrl") {
+    return field ? { code: "desktop_not_agent_daemon", field } : { code: "desktop_not_agent_daemon" };
+  }
+  return undefined;
+}
+
 export async function resultOf<T>(call: Promise<NativeResult<T>>): Promise<T> {
   const result = await call.catch((cause: unknown) => {
-    throw new DaemonError(undefined, shellNotice(cause), { cause });
+    const notice = shellNotice(cause);
+    if (notice.code === "shell_connection_changed") throw connectionChanged();
+    throw new DaemonError(undefined, notice, { cause });
   });
   if (result.status === "ok") return result.data;
   const { error } = result;
+  if (error?.code === "shell_connection_changed") throw connectionChanged();
   if (decodeProblem(error) || error?.code === "protocol_version_mismatch") throw error;
   throw new DaemonError(undefined, { code: "shell_command_failed" });
 }
 
 let protocolVersion: number | undefined;
+
+export function setDesktopProtocolVersion(version: number): void {
+  protocolVersion = version;
+}
 
 export function desktopProtocolVersion(): number {
   if (protocolVersion === undefined) throw new Error("Desktop bootstrap has not completed.");
@@ -30,18 +49,26 @@ export function desktopProtocolVersion(): number {
 }
 
 export async function daemonBootstrap() {
-  try {
-    const bootstrap = await resultOf(commands.bootstrap());
-    protocolVersion = bootstrap.protocol.version;
-    return bootstrap;
-  } catch (cause) {
-    if (problemFromError(cause).code === "shell_connection_changed") throw connectionChanged();
-    throw cause;
-  }
+  const bootstrap = await resultOf(commands.bootstrap());
+  protocolVersion = bootstrap.protocol.version;
+  return bootstrap;
 }
 
-export function connectionChanged(): DaemonError {
-  return new DaemonError(undefined, { code: "desktop_connection_changed" });
+export async function waitFor(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return;
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const timer = setTimeout(resolve, ms);
+  if (!signal) {
+    await promise;
+    return;
+  }
+  const cancel = () => {
+    clearTimeout(timer);
+    resolve();
+  };
+  signal.addEventListener("abort", cancel, { once: true });
+  await promise;
+  signal.removeEventListener("abort", cancel);
 }
 
 export async function withDaemonCancellation<T>(

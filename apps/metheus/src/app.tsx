@@ -17,7 +17,7 @@ import { subscribeNativeEvent } from "./lib/nativeEvents.ts";
 import { connectionState, initializeConnection, isCurrentConnection, resolvePairingLink, subscribeConnection, subscribePairingRequests, watchConnection } from "./lib/pairing.ts";
 import { translate } from "./lib/i18n/catalogs.ts";
 import { problemFromError, shellNotice, type ShellNotice } from "./lib/problems.ts";
-import { AppearanceProvider } from "./lib/appearance.tsx";
+import { useSyncAppearance } from "./lib/appearance.ts";
 import { DisplayLanguageProvider, useDisplayLanguage } from "./lib/i18n/displayLanguage.tsx";
 import "./index.css";
 
@@ -44,6 +44,7 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   const [openingLink, setOpeningLink] = useState(false);
   const cancel = useRef<HTMLButtonElement>(null);
   const activeLink = link?.connectionGeneration === connection.connectionGeneration ? link : undefined;
+  useSyncAppearance();
   useLayoutEffect(() => setUiConnectionGeneration(connection.connectionGeneration), [connection.connectionGeneration]);
   useEffect(() => watchConnection(error => setPairingRequestProblem(shellNotice(error))), []);
   useEffect(() => subscribeNativeEvent(events.deviceNotificationOpened, target => {
@@ -67,7 +68,7 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   async function decide(request: PendingPairingInfo, decision: PairingDecision) {
     try { await resolvePairingLink(request, decision); }
     catch (error) {
-      if (request.connectionGeneration === connectionState().connectionGeneration && problemFromError(error).code !== "shell_connection_changed") {
+      if (request.connectionGeneration === connectionState().connectionGeneration && problemFromError(error).code !== "desktop_connection_changed") {
         setPairingRequestProblem(shellNotice(error));
       }
     }
@@ -85,8 +86,7 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   const checkingLinks = !linksChecked;
   const pairingFromLink = openingLink || activeLink !== undefined;
   return (
-    <AppearanceProvider>
-      <TooltipProvider>
+    <TooltipProvider>
         {!connection.paired && (checkingLinks || pairingFromLink)
           ? <OnboardingShell step={1} title={translate(locale, "connection.title")}>
             <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -117,8 +117,7 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>}
-      </TooltipProvider>
-    </AppearanceProvider>
+    </TooltipProvider>
   );
 }
 

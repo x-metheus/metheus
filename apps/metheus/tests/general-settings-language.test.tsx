@@ -15,7 +15,7 @@ import { SettingsDialog, useSettingsDialog } from "../src/components/settings/Se
 import { SidebarProvider } from "../src/components/ui/sidebar.tsx";
 import { TooltipProvider } from "../src/components/ui/tooltip.tsx";
 import type { AgentSettings, BotCardPart, BotPermissionSettings, ConversationSnapshot, ProviderConfigurations, VaultCredential } from "../src/lib/agentDaemon.ts";
-import { AppearanceProvider } from "../src/lib/appearance.tsx";
+import { useSyncAppearance } from "../src/lib/appearance.ts";
 import { setUiConnectionGeneration } from "../src/lib/appUiStore.ts";
 import { createConversationFeed, reconcileConversationSnapshot } from "../src/lib/conversationSession.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
@@ -23,7 +23,7 @@ import { useLocalDaemon, type LocalDaemonController } from "../src/lib/localDaem
 import type { LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
 import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
 import { initializeConnection } from "../src/lib/pairing.ts";
-import { agentSettingsKey } from "../src/lib/useAgentSettings.ts";
+import { agentSettingsKey } from "../src/lib/providerSettings.ts";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
 
 const unexpectedDaemonCall = async () => { throw new Error("Unexpected Agent Daemon call"); };
@@ -31,6 +31,11 @@ const local: LocalDaemonController = {
   mode: "manual", canSetMode: true, managed: false, attached: false, checking: false, error: undefined,
   check: unexpectedDaemonCall, pairLocal: unexpectedDaemonCall, setMode: unexpectedDaemonCall,
 };
+
+function AppearanceSync() {
+  useSyncAppearance();
+  return null;
+}
 
 type StartDesktop = (languages: string[], content?: ReactNode) => Promise<void>;
 
@@ -59,7 +64,8 @@ async function withDesktop(
     root = nextRoot;
     await act(async () => nextRoot.render(
       <DisplayLanguageProvider preferredLanguages={languages}>
-        <AppearanceProvider>{view}</AppearanceProvider>
+        <AppearanceSync />
+        {view}
         {content}
       </DisplayLanguageProvider>,
     ));
@@ -838,7 +844,7 @@ test("Settings sections render localized chrome alongside saved rules", async ()
 });
 
 test("activating a Provider Configuration updates another Agent Settings subscriber", async () => {
-  const { useAgentSettings } = await import("../src/lib/useAgentSettings.ts");
+  const { useAgentSettings } = await import("../src/lib/providerSettings.ts");
   function ActiveProvider() {
     const { data } = useAgentSettings(baseUrl, "0");
     return <output data-active-model={data?.active?.model}>{data?.active?.model ?? "No active provider"}</output>;

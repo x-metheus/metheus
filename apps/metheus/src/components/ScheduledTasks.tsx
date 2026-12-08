@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { agentDaemon, DaemonError, type ScheduledTask, type ScheduleRecurrence, type WebhookSetup } from "../lib/agentDaemon.ts";
+import type { ConnectionGeneration, ConnectionScope } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { Locale } from "../lib/i18n/locale.ts";
@@ -14,23 +15,25 @@ import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 export const scheduledTasksKey = (baseUrl: string, botId: string) => ["scheduled-tasks", baseUrl, botId];
 
-export function ScheduledTasks({ baseUrl, botId, close }: {
+export function ScheduledTasks({ baseUrl, connectionGeneration = "0", botId, close }: {
   baseUrl: string;
+  connectionGeneration?: ConnectionGeneration;
   botId: string;
   close: () => void;
 }) {
   const { locale } = useDisplayLanguage();
   const queryClient = useQueryClient();
+  const scope: ConnectionScope = { expectedOrigin: baseUrl, connectionGeneration };
   const queryKey = scheduledTasksKey(baseUrl, botId);
-  const plans = useQuery({ queryKey, queryFn: ({ signal }) => agentDaemon.scheduledTasks(botId, signal) });
+  const plans = useQuery({ queryKey, queryFn: ({ signal }) => agentDaemon.scheduledTasks(botId, signal, scope) });
   const update = useMutation({
     mutationFn: async ({ id, enabled }: { id: string; enabled?: boolean }) => {
       if (enabled !== undefined) {
-        await agentDaemon.toggleScheduledTask(botId, id, enabled);
+        await agentDaemon.toggleScheduledTask(botId, id, enabled, scope);
         return;
       }
       try {
-        await agentDaemon.deleteScheduledTask(botId, id);
+        await agentDaemon.deleteScheduledTask(botId, id, scope);
       } catch (cause) {
         // The task can disappear after the drawer renders its controls.
         if (!(cause instanceof DaemonError && cause.code === "scheduled_task_not_found")) throw cause;
@@ -64,7 +67,7 @@ export function ScheduledTasks({ baseUrl, botId, close }: {
           return <li key={plan.id} className="flex flex-col items-start gap-1 rounded-md border p-3">
             <h3 className="w-full wrap-break-word text-sm font-medium">{plan.name}</h3>
             <TriggerDetails plan={plan} locale={locale} />
-            {plan.trigger?.kind === "webhook" && <WebhookDetails baseUrl={baseUrl} botId={botId} taskId={plan.id} locale={locale}
+            {plan.trigger?.kind === "webhook" && <WebhookDetails scope={scope} botId={botId} taskId={plan.id} locale={locale}
               reload={() => void plans.refetch()} />}
             {plan.running && <p className="text-xs text-muted-foreground">{translate(locale, "scheduledTasks.running")}</p>}
             {ongoing && <div className="mt-2 flex w-full items-center justify-between gap-2">
@@ -114,8 +117,8 @@ function TriggerDetails({ plan, locale }: { plan: ScheduledTask; locale: Locale 
   </>;
 }
 
-function WebhookDetails({ baseUrl, botId, taskId, locale, reload }: {
-  baseUrl: string; botId: string; taskId: string; locale: Locale; reload: () => void;
+function WebhookDetails({ scope, botId, taskId, locale, reload }: {
+  scope: ConnectionScope; botId: string; taskId: string; locale: Locale; reload: () => void;
 }) {
   const [setup, setSetup] = useState<WebhookSetup | "loading" | null>(null);
   const [problem, setProblem] = useState<DisplayProblem>();
@@ -129,7 +132,7 @@ function WebhookDetails({ baseUrl, botId, taskId, locale, reload }: {
     setProblem(undefined);
     setSetup("loading");
     try {
-      setSetup(await agentDaemon.webhookSetup(baseUrl, botId, taskId));
+      setSetup(await agentDaemon.webhookSetup(scope, botId, taskId));
     } catch (error) {
       setSetup(null);
       setProblem(problemFromError(error));
@@ -149,7 +152,7 @@ function WebhookDetails({ baseUrl, botId, taskId, locale, reload }: {
       {visible && <dl className="flex flex-col gap-2 text-xs">
         <div>
           <dt className="text-muted-foreground">{translate(locale, "scheduledTasks.webhookPostUrl")}</dt>
-          <dd><code className="select-all wrap-anywhere">{baseUrl}{setup.path}</code></dd>
+          <dd><code className="select-all wrap-anywhere">{scope.expectedOrigin}{setup.path}</code></dd>
         </div>
         <div>
           <dt className="text-muted-foreground">{translate(locale, "scheduledTasks.webhookAuthorizationHeader")}</dt>

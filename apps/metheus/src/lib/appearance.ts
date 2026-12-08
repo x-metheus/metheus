@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { restoreAppearancePreference, setAppearanceMode, useAppUi, type ColorMode } from "./appUiStore.ts";
 
 export { isColorMode, type ColorMode } from "./appUiStore.ts";
@@ -14,14 +14,8 @@ function readSystemDark(): boolean {
     : false;
 }
 
-export interface AppearanceContextValue {
-  mode: ColorMode;
-  setMode: (mode: ColorMode) => void;
-}
-
-const AppearanceContext = createContext<AppearanceContextValue | null>(null);
-
-export function AppearanceProvider({ children }: { children: ReactNode }) {
+/** Syncs the desktop appearance preference from `appUiStore` onto `document.documentElement`. */
+export function useSyncAppearance(): void {
   const mode = useAppUi(state => state.appearanceMode);
   const [systemDark, setSystemDark] = useState<boolean>(readSystemDark);
 
@@ -42,14 +36,9 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     root.classList.toggle("dark", resolvedMode === "dark");
     root.style.colorScheme = resolvedMode;
   }, [resolvedMode]);
-
-  const value = useMemo(() => ({ mode, setMode: setAppearanceMode }), [mode]);
-
-  return <AppearanceContext.Provider value={value}>{children}</AppearanceContext.Provider>;
 }
 
-export function useAppearance(): AppearanceContextValue {
-  const value = useContext(AppearanceContext);
-  if (!value) throw new Error("useAppearance must be used inside AppearanceProvider.");
-  return value;
+export function useAppearance() {
+  const mode = useAppUi(state => state.appearanceMode);
+  return { mode, setMode: setAppearanceMode };
 }

@@ -50,7 +50,7 @@ const sections: readonly SettingsSection[] = [
   },
   {
     id: "credential-vault", titleKey: "settings.vault.title", Icon: KeyRoundIcon,
-    View: ({ baseUrl }) => <CredentialVault key={baseUrl} baseUrl={baseUrl} />,
+    View: ({ baseUrl, connectionGeneration }) => <CredentialVault key={baseUrl} baseUrl={baseUrl} connectionGeneration={connectionGeneration} />,
     items: [{ id: "settings-credential-vault", titleKey: "settings.vault.title", keywordsKey: "settings.keywords.vault" }],
   },
   {

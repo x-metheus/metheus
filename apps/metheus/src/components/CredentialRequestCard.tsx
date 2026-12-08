@@ -14,7 +14,7 @@ import { compatibleVaultCredentials, takeCredentialFields, type CredentialReques
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { problemField, problemFromError, shellNotice } from "../lib/problems.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
-import { commands } from "../lib/generated/bindings.ts";
+import { commands, type ConnectionGeneration, type ConnectionScope } from "../lib/generated/bindings.ts";
 import { vaultKindLabels } from "../lib/vaultCredentials.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
@@ -24,7 +24,7 @@ const terminalLabel = {
   stale: "Credential request expired",
 };
 
-type Props = { request: CredentialRequest; daemon: string; disabled: boolean };
+type Props = { request: CredentialRequest; daemon: string; connectionGeneration?: ConnectionGeneration | undefined; disabled: boolean };
 
 export function CredentialRequestCard(props: Props) {
   const { request } = props;
@@ -39,7 +39,8 @@ export function CredentialRequestCard(props: Props) {
   return <CredentialCaptureForm {...props} />;
 }
 
-function CredentialCaptureForm({ request, daemon, disabled }: Props) {
+function CredentialCaptureForm({ request, daemon, connectionGeneration = "0", disabled }: Props) {
+  const scope: ConnectionScope = { expectedOrigin: daemon, connectionGeneration };
   const id = useId();
   const submitLock = useRef(false);
   const [sending, setSending] = useState(false);
@@ -52,13 +53,13 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
   const enabled = !disabled && !sending;
   const vault = useQuery({
     queryKey: ["credential-vault", daemon],
-    queryFn: ({ signal }) => agentDaemon.vaultCredentials(daemon, signal),
+    queryFn: ({ signal }) => agentDaemon.vaultCredentials(scope, signal),
     refetchOnMount: "always",
     enabled: !disabled,
   });
   const bindingsPreview = useQuery({
     queryKey: ["credential-request-host-bindings", daemon, requestedHosts],
-    queryFn: ({ signal }) => agentDaemon.validateCredentialBindings(daemon, requestedHosts, signal),
+    queryFn: ({ signal }) => agentDaemon.validateCredentialBindings(scope, requestedHosts, signal),
     enabled: enabled && !selection && requestedHosts.length > 0,
     retry: false,
   });
@@ -95,7 +96,7 @@ function CredentialCaptureForm({ request, daemon, disabled }: Props) {
     setSending(true);
     setError(undefined);
     try {
-      await agentDaemon.resolveCredentialRequest(daemon, request, resolution);
+      await agentDaemon.resolveCredentialRequest(scope, request, resolution);
     } catch (failure) {
       const problem = problemFromError(failure);
       setError(problem);

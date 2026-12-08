@@ -8,7 +8,7 @@ import type { ConnectionScope } from "./generated/bindings.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
 import { problemFromError } from "./problems.ts";
 
-export const defaultDiscoveryDelayMs = 350;
+const defaultDiscoveryDelayMs = 350;
 
 export interface ProviderConnectionDraft {
   baseUrl: string;
@@ -16,11 +16,11 @@ export interface ProviderConnectionDraft {
   omitStoredKey?: boolean;
 }
 
-export type ModelDiscoveryOutcome =
+type ModelDiscoveryOutcome =
   | { connection: ProviderConnectionDraft; models: string[] }
   | { connection: ProviderConnectionDraft; error: DisplayProblem };
 
-export interface ResolvedProviderConnection {
+interface ResolvedProviderConnection {
   baseUrl: string | undefined;
   authentication: ProviderConnection["authentication"];
   keyStored: boolean;
@@ -28,13 +28,13 @@ export interface ResolvedProviderConnection {
   apiKeyInvalid: boolean;
 }
 
-export type ProviderModelFetcher = (
+type ProviderModelFetcher = (
   connection: ProviderConnection & { id?: string },
   signal: AbortSignal,
   scope?: ConnectionScope,
 ) => Promise<{ models: string[] }>;
 
-export function apiRoot(value: string): string | undefined {
+function apiRoot(value: string): string | undefined {
   try {
     const url = new URL(value.trim());
     if (
@@ -52,7 +52,7 @@ export function apiRoot(value: string): string | undefined {
   return undefined;
 }
 
-export function resolveProviderConnection(
+function resolveProviderConnection(
   draft: ProviderConnectionDraft,
   configuration: Pick<ProviderConfiguration, "baseUrl" | "hasApiKey"> | undefined,
 ): ResolvedProviderConnection {

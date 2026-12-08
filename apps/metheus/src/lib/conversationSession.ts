@@ -25,6 +25,7 @@ import {
 } from "./agentDaemon.ts";
 import { isInteractiveCard } from "./botCardGraph.ts";
 import { upsertCredentialRequest, type CredentialRequest } from "./credentialRequests.ts";
+import { waitFor } from "./daemonIpc.ts";
 import { ProtocolMismatch } from "./daemonProtocol.ts";
 import type { ConnectionScope } from "./generated/bindings.ts";
 import type { ProblemBody } from "./generated/bindings.ts";
@@ -463,7 +464,7 @@ export function mapToolStatusToTrace(status: ToolProgress["status"]): TraceStatu
   }
 }
 
-export function appendDraftAttachments(
+function appendDraftAttachments(
   current: readonly DraftAttachment[],
   incoming: readonly DraftAttachment[],
 ): { next: DraftAttachment[]; error?: DisplayProblem } {
@@ -582,12 +583,7 @@ export function useConversationSession(
         }
         if (signal.aborted) return;
         setConnection("offline");
-        const { promise, resolve } = Promise.withResolvers<void>();
-        const timer = setTimeout(resolve, reconnectDelayMs);
-        const cancel = () => { clearTimeout(timer); resolve(); };
-        signal.addEventListener("abort", cancel, { once: true });
-        await promise;
-        signal.removeEventListener("abort", cancel);
+        await waitFor(reconnectDelayMs, signal);
       }
     }
 

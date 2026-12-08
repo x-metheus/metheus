@@ -897,7 +897,7 @@ test("Conversation Sync reports a terminal storage problem from the live stream"
   const received: unknown[] = [];
   try {
     await syncConversations(
-      (signal, receive) => followConversationSync(baseUrl, signal, receive),
+      (signal, receive) => followConversationSync({ expectedOrigin: baseUrl, connectionGeneration: "0" }, signal, receive),
       AbortSignal.any([controller.signal, AbortSignal.timeout(1000)]),
       { onProblem: reported => { received.push(reported); if (reported) controller.abort(); } },
     );
@@ -1355,7 +1355,7 @@ test("startup and reconnect request a live stream without a cursor", async () =>
     expect(fetcher).not.toHaveBeenCalled();
     expect(await agentDaemon.bots()).toEqual([bot]);
     await syncConversations(
-      (signal, receive) => followConversationSync(baseUrl, signal, receive),
+      (signal, receive) => followConversationSync({ expectedOrigin: baseUrl, connectionGeneration: "0" }, signal, receive),
       AbortSignal.any([controller.signal, AbortSignal.timeout(2000)]),
       {
         notify: notification => {
@@ -1405,7 +1405,7 @@ test.each([
   }) as typeof fetch);
   try {
     await syncConversations(
-      (signal, receive) => followConversationSync(baseUrl, signal, receive),
+      (signal, receive) => followConversationSync({ expectedOrigin: baseUrl, connectionGeneration: "0" }, signal, receive),
       AbortSignal.timeout(1000),
       { reconnectDelayMs: 0 },
     );
@@ -1491,12 +1491,12 @@ test("paired desktop catches up on other Bots and keeps terminal requests closed
   }) as typeof fetch);
   try {
     const sync = syncConversations(
-      (signal, receive) => followConversationSync(baseUrl, signal, receive),
+      (signal, receive) => followConversationSync({ expectedOrigin: baseUrl, connectionGeneration: "0" }, signal, receive),
       AbortSignal.any([controller.signal, AbortSignal.timeout(2000)]),
       {
         notify: notification => notifications.push(notification), reconnectDelayMs: 0,
         credentials: {
-          loadPending: signal => agentDaemon.pendingCredentialRequests(baseUrl, signal),
+          loadPending: signal => agentDaemon.pendingCredentialRequests({ expectedOrigin: baseUrl, connectionGeneration: "0" }, signal),
           receive: update => {
             const pending = receiveCredentialRequest(feeds, update);
             if (update.status === "stale") terminalsReceived.resolve();

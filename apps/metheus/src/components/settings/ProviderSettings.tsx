@@ -16,17 +16,16 @@ import { translate } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
 import { agentDaemon, type Provider, type ProviderConfiguration } from "../../lib/agentDaemon.ts";
 import type { ConnectionGeneration } from "../../lib/generated/bindings.ts";
-import type { DisplayProblem } from "../../lib/i18n/problems/types.ts";
 import { problemFromError } from "../../lib/problems.ts";
-import { agentSettingsKey, useAgentSettings } from "../../lib/useAgentSettings.ts";
-import { providerConfigurationsKey, providerWriteFailure, useProviderWrites } from "../../lib/useProviderWrites.ts";
+import {
+  agentSettingsKey, providerConfigurationsKey, useAgentSettings, useProviderSave, useProviderWrites,
+} from "../../lib/providerSettings.ts";
 import { ProblemDisplay } from "../ProblemDisplay.tsx";
 import { builtInProviders, ModelForm, ProviderForm } from "./ProviderForms.tsx";
 
 const builtInProviderIds = Object.keys(builtInProviders) as Provider[];
 
 type ProviderSuccess = "settings.provider.currentUpdated" | "settings.provider.daemonSettingsSaved" | "settings.provider.configurationSaved";
-type Feedback = { status: "success"; messageKey: ProviderSuccess } | { status: "error"; problem: DisplayProblem; retry: () => void };
 type ProviderUpdate = (confirmed: boolean) => Promise<void>;
 type ProviderEditor = { kind: "built-in"; provider: Provider } | { kind: "custom"; configuration?: ProviderConfiguration };
 
@@ -45,9 +44,6 @@ export function ProviderSettings({ baseUrl, connectionGeneration }: { baseUrl: s
     enabled: settings !== undefined,
   });
   const [editor, setEditor] = useState<ProviderEditor>();
-  const [feedback, setFeedback] = useState<Feedback>();
-  const [busy, setBusy] = useState(false);
-  const [pendingSwitch, setPendingSwitch] = useState<{ confirm: () => void; problem: DisplayProblem }>();
 
   const active = settings?.active;
   const configurations = providers.data?.configurations ?? [];
@@ -58,21 +54,20 @@ export function ProviderSettings({ baseUrl, connectionGeneration }: { baseUrl: s
   const hasProviders = configuredBuiltIns.length > 0 || configurations.length > 0 || showCurrentCustomSummary;
   const canAddCustom = !!providers.data;
   const writable = settings?.writable ?? false;
+  const { busy, feedback, run, clearFeedback, clearError } = useProviderSave<ProviderSuccess>(!writable);
   const disabled = !writable || busy;
+  const pendingSwitch = feedback?.status === "error" && feedback.confirm ? feedback : undefined;
+  const errorFeedback = feedback?.status === "error" && !feedback.confirm ? feedback : undefined;
 
   function openEditor(next: ProviderEditor) {
-    setFeedback(undefined);
+    clearFeedback();
     setEditor(next);
   }
 
   function closeEditor() {
     if (busy) return;
-    setFeedback(undefined);
+    clearFeedback();
     setEditor(undefined);
-  }
-
-  function clearError() {
-    setFeedback(current => current?.status === "error" ? undefined : current);
   }
 
   function reloadProviders() {
@@ -81,21 +76,11 @@ export function ProviderSettings({ baseUrl, connectionGeneration }: { baseUrl: s
     void queryClient.invalidateQueries({ queryKey: settingsKey });
   }
 
-  async function update(action: ProviderUpdate, messageKey: ProviderSuccess, confirmed = false) {
-    if (disabled) return;
-    setBusy(true);
-    setFeedback(undefined);
-    try {
-      await action(confirmed);
+  function update(action: ProviderUpdate, messageKey: ProviderSuccess) {
+    return run(action, () => {
       setEditor(undefined);
-      setFeedback({ status: "success", messageKey });
-    } catch (error) {
-      const { problem, retry, confirm } = providerWriteFailure(error, confirmed, next => void update(action, messageKey, next));
-      if (confirm) setPendingSwitch({ problem, confirm });
-      else setFeedback({ status: "error", problem, retry });
-    } finally {
-      setBusy(false);
-    }
+      return messageKey;
+    });
   }
 
   const renderActions = (submit: ReactNode) => <DialogFooter>
@@ -103,7 +88,7 @@ export function ProviderSettings({ baseUrl, connectionGeneration }: { baseUrl: s
     {submit}
   </DialogFooter>;
 
-  const confirmation = pendingSwitch && <AlertDialog open onOpenChange={open => { if (!open) setPendingSwitch(undefined); }}>
+  const confirmation = pendingSwitch && <AlertDialog open onOpenChange={open => { if (!open) clearError(); }}>
     <AlertDialogContent>
       <AlertDialogHeader>
         <AlertDialogTitle>{translate(locale, "settings.provider.switchTitle")}</AlertDialogTitle>
@@ -113,21 +98,18 @@ export function ProviderSettings({ baseUrl, connectionGeneration }: { baseUrl: s
       </AlertDialogHeader>
       <AlertDialogFooter>
         <AlertDialogCancel>{translate(locale, "settings.common.cancel")}</AlertDialogCancel>
-        <AlertDialogAction onClick={() => {
-          setPendingSwitch(undefined);
-          pendingSwitch.confirm();
-        }}>{translate(locale, "settings.provider.switch")}</AlertDialogAction>
+        <AlertDialogAction onClick={() => pendingSwitch.confirm?.()}>{translate(locale, "settings.provider.switch")}</AlertDialogAction>
       </AlertDialogFooter>
     </AlertDialogContent>
   </AlertDialog>;
 
-  const errorField = feedback?.status === "error" ? feedback.problem.field : undefined;
-  const inlineError = feedback?.status === "error" && editor && errorField &&
+  const errorField = errorFeedback?.problem.field;
+  const inlineError = errorFeedback && editor && errorField &&
     (editor.kind === "built-in" ? ["model", "apiKey"] : ["name", "baseUrl", "model", "apiKey"]).includes(errorField)
-    ? feedback.problem : undefined;
+    ? errorFeedback.problem : undefined;
   const notice = feedback?.status === "success"
-    ? <Alert role="status"><CheckIcon /><AlertDescription>{translate(locale, feedback.messageKey)}</AlertDescription></Alert>
-    : feedback && !inlineError && <ProblemDisplay problem={feedback.problem} actions={{ retry: feedback.retry, reload: reloadProviders }} busy={busy} />;
+    ? <Alert role="status"><CheckIcon /><AlertDescription>{translate(locale, feedback.value)}</AlertDescription></Alert>
+    : errorFeedback && !inlineError && <ProblemDisplay problem={errorFeedback.problem} actions={{ retry: errorFeedback.retry, reload: reloadProviders }} busy={busy} />;
 
   return <section aria-labelledby="settings-providers" className="flex flex-col gap-3">
     <div className="flex flex-wrap items-center justify-between gap-2">

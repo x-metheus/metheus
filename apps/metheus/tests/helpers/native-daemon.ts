@@ -96,13 +96,17 @@ async function invokeDaemonFixture(...invocation: DaemonInvocation) {
     if (pending?.sequence === args.sequence) pending.received();
     return null;
   }
-  const { protocol } = bootstrapFixture();
+  const current = bootstrapFixture();
+  const { protocol } = current;
   const stream = command === "stream_daemon_events" ? args : undefined;
   const scope = "scope" in args ? args.scope : args.handle;
   const cancellationId = "cancellationId" in args ? args.cancellationId : args.handle.cancellationId;
   const signal = cancellationId ? cancellations.get(cancellationId)?.signal : undefined;
   const { expectedOrigin, connectionGeneration } = scope;
   const request = command === "daemon_json_request" ? args.request : undefined;
+  if ((request || stream) && (!current.paired || current.baseUrl !== expectedOrigin || current.connectionGeneration !== connectionGeneration)) {
+    throw { code: "shell_connection_changed", message: "Connection changed" };
+  }
   const headers = new Headers();
   if (stream) {
     headers.set("accept", "text/event-stream");

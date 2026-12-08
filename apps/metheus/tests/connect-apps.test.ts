@@ -140,6 +140,7 @@ test("remote loopback authorization relays the callback through generated IPC", 
 
 test("MCP Settings CRUD uses the selected daemon and its device pairing", async () => {
   const daemon = "https://daemon.example";
+  const scope = { expectedOrigin: daemon, connectionGeneration: "0" };
   const signal = new AbortController().signal;
   let selectedDaemon = daemon;
   const restoreNative = installNativeFixture({
@@ -159,16 +160,16 @@ test("MCP Settings CRUD uses the selected daemon and its device pairing", async 
     .mockResolvedValueOnce(new Response(null, { status: 204 }));
 
   try {
-    expect(await agentDaemon.mcpApps(daemon, signal)).toEqual([app, official]);
-    expect(await agentDaemon.createMcpApp(daemon, mcpAppUpdate(draft))).toEqual(app);
-    expect(await agentDaemon.mcpApp(daemon, app.id, signal)).toEqual(unavailable);
-    expect(await agentDaemon.saveMcpApp(daemon, app.id, mcpAppUpdate({ ...draft, credential: "explicit-token" }))).toEqual(app);
-    await agentDaemon.removeMcpApp(daemon, app.id);
-    expect(await agentDaemon.saveMcpPermissions(daemon, official.id, permission)).toEqual(updatedOfficial);
-    await agentDaemon.removeMcpConnection(daemon, official.id, "account/fixture");
+    expect(await agentDaemon.mcpApps(scope, signal)).toEqual([app, official]);
+    expect(await agentDaemon.createMcpApp(scope, mcpAppUpdate(draft))).toEqual(app);
+    expect(await agentDaemon.mcpApp(scope, app.id, signal)).toEqual(unavailable);
+    expect(await agentDaemon.saveMcpApp(scope, app.id, mcpAppUpdate({ ...draft, credential: "explicit-token" }))).toEqual(app);
+    await agentDaemon.removeMcpApp(scope, app.id);
+    expect(await agentDaemon.saveMcpPermissions(scope, official.id, permission)).toEqual(updatedOfficial);
+    await agentDaemon.removeMcpConnection(scope, official.id, "account/fixture");
 
     selectedDaemon = "https://another-daemon.example";
-    await expect(agentDaemon.removeMcpApp(daemon, app.id)).rejects.toMatchObject({ problem: { code: "desktop_connection_changed" } });
+    await expect(agentDaemon.removeMcpApp(scope, app.id)).rejects.toMatchObject({ problem: { code: "desktop_connection_changed" } });
 
     const settingsPath = `${daemon}/settings/mcp`;
     const appPath = `${settingsPath}/docs%2Ffixture`;

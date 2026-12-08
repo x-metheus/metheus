@@ -9,10 +9,8 @@ import { skipProviderStep } from "../lib/appUiStore.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
-import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { problemControls, problemFromError } from "../lib/problems.ts";
-import type { useAgentSettings } from "../lib/useAgentSettings.ts";
-import { providerWriteFailure, useProviderWrites } from "../lib/useProviderWrites.ts";
+import { useProviderSave, useProviderWrites, type useAgentSettings } from "../lib/providerSettings.ts";
 import { OnboardingShell } from "./OnboardingShell.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { builtInProviders, ModelForm, ProviderForm } from "./settings/ProviderForms.tsx";
@@ -66,7 +64,6 @@ export function ProviderOnboarding({ phase, scope, local, settings, disconnect, 
 
 const providerChoices = ["openai", "anthropic", "custom"] as const;
 type ProviderChoice = (typeof providerChoices)[number];
-type Save = (confirmed: boolean) => Promise<void>;
 
 function InlineProviderEditor({ scope, local, settings, recheck, skip }: {
   scope: ConnectionScope;
@@ -78,30 +75,16 @@ function InlineProviderEditor({ scope, local, settings, recheck, skip }: {
   const { locale } = useDisplayLanguage();
   const writes = useProviderWrites(scope);
   const [provider, setProvider] = useState<ProviderChoice>("openai");
-  const [saving, setSaving] = useState(false);
-  const [feedback, setFeedback] = useState<{ problem: DisplayProblem; retry: () => void; confirm?: () => void }>();
-  const clearError = () => setFeedback(undefined);
-
-  async function save(action: Save, confirmed = false) {
-    if (saving) return;
-    setSaving(true);
-    clearError();
-    try {
-      await action(confirmed);
-    } catch (error) {
-      setFeedback(providerWriteFailure(error, confirmed, confirm => void save(action, confirm)));
-    } finally {
-      setSaving(false);
-    }
-  }
+  const { busy: saving, feedback, run: save, clearError } = useProviderSave();
+  const failure = feedback?.status === "error" ? feedback : undefined;
 
   const renderActions = (submit: ReactNode) => <div className="flex flex-wrap justify-end gap-2">
     <Button type="button" variant="ghost" disabled={saving} onClick={skip}>{translate(locale, "onboarding.provider.skip")}</Button>
     {submit}
   </div>;
   const fields = provider === "custom" ? ["name", "baseUrl", "apiKey", "model"] : ["apiKey", "model"];
-  const inlineProblem = feedback?.problem.field && fields.includes(feedback.problem.field) ? feedback.problem : undefined;
-  const formProps = { disabled: saving || Boolean(feedback?.confirm), saving, problem: inlineProblem, clearError, renderActions };
+  const inlineProblem = failure?.problem.field && fields.includes(failure.problem.field) ? failure.problem : undefined;
+  const formProps = { disabled: saving || Boolean(failure?.confirm), saving, problem: inlineProblem, clearError, renderActions };
 
   return <Tabs value={provider} onValueChange={value => {
     const choice = providerChoices.find(choice => choice === value);
@@ -114,11 +97,11 @@ function InlineProviderEditor({ scope, local, settings, recheck, skip }: {
         {choice === "custom" ? translate(locale, "settings.provider.custom") : builtInProviders[choice]}
       </TabsTrigger>)}
     </TabsList>
-    {feedback && !inlineProblem && <div className="flex flex-col gap-2">
-      <ProblemDisplay problem={feedback.problem} actions={{ retry: feedback.retry, reload: recheck }} />
-      {feedback.confirm && <div className="flex flex-wrap gap-2">
+    {failure && !inlineProblem && <div className="flex flex-col gap-2">
+      <ProblemDisplay problem={failure.problem} actions={{ retry: failure.retry, reload: recheck }} />
+      {failure.confirm && <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" onClick={clearError}>{translate(locale, "settings.common.cancel")}</Button>
-        <Button type="button" onClick={feedback.confirm}>{translate(locale, "settings.provider.switch")}</Button>
+        <Button type="button" onClick={failure.confirm}>{translate(locale, "settings.provider.switch")}</Button>
       </div>}
     </div>}
     {providerChoices.map(choice => <TabsContent key={choice} value={choice}>

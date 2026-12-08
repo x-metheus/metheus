@@ -2,7 +2,7 @@ import { agentDaemon, type McpApp, type McpAppUpdate } from "./agentDaemon.ts";
 import { catalogs, translate } from "./i18n/catalogs.ts";
 import type { Locale } from "./i18n/locale.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
-import { resultOf } from "./daemonIpc.ts";
+import { resultOf, waitFor } from "./daemonIpc.ts";
 import { commands, type ConnectionScope, type PreparedCallback } from "./generated/bindings.ts";
 
 type Connection = Pick<McpAppUpdate, "endpoint" | "authentication"> & { account: string };
@@ -46,7 +46,7 @@ export async function authorizeMcpApp(scope: ConnectionScope, app: McpApp, conne
         return;
       }
       if (result.status !== "pending") return result.problem;
-      await new Promise(resolve => setTimeout(resolve, 1000));
+      await waitFor(1000, signal);
       signal.throwIfAborted();
     }
   } finally {

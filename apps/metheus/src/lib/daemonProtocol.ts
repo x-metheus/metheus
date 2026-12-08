@@ -1,8 +1,12 @@
-import { connectionChanged, daemonBootstrap, DaemonError, desktopProtocolVersion, withDaemonCancellation } from "./daemonIpc.ts";
+import {
+  connectionChanged, daemonBootstrap, DaemonError, desktopProtocolVersion, normalizeNotAgentDaemon,
+  withDaemonCancellation,
+} from "./daemonIpc.ts";
 import { commands, type ConnectionGeneration, type ConnectionScope } from "./generated/bindings.ts";
+import { activeConnectionSnapshot } from "./pairing.ts";
 import { problemFromError } from "./problems.ts";
 
-export const protocolMismatchCode = "protocol_version_mismatch";
+const protocolMismatchCode = "protocol_version_mismatch";
 
 export class ProtocolMismatch extends Error {
   constructor(readonly baseUrl: string, readonly daemonVersion: number, readonly appVersion = desktopProtocolVersion(),
@@ -57,16 +61,27 @@ export function nativeProtocolMismatch(error: unknown, baseUrl?: string, trackMi
     : new ProtocolMismatch(error.baseUrl, error.protocolVersion, appVersion, generation);
 }
 
-export function isProtocolVersion(value: unknown): value is number {
+function isProtocolVersion(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+async function currentConnectionSnapshot() {
+  const active = activeConnectionSnapshot();
+  if (active) return active;
+  const snapshot = await daemonBootstrap();
+  return {
+    paired: snapshot.paired,
+    baseUrl: snapshot.baseUrl,
+    connectionGeneration: snapshot.connectionGeneration,
+    protocolVersion: snapshot.protocol.version,
+  };
 }
 
 export async function probeDaemonProtocol(baseUrl: string, {
   signal, trackMismatch = true, pairedScope, connectionGeneration,
 }: { signal?: AbortSignal | undefined; trackMismatch?: boolean; pairedScope?: ConnectionScope; connectionGeneration?: ConnectionGeneration } = {}): Promise<true> {
   signal?.throwIfAborted();
-  const snapshot = await daemonBootstrap();
-  const { protocol } = snapshot;
+  const snapshot = await currentConnectionSnapshot();
   const scope = pairedScope ?? { expectedOrigin: baseUrl, connectionGeneration: connectionGeneration ?? snapshot.connectionGeneration };
   const checkGeneration = (current: typeof snapshot) => {
     signal?.throwIfAborted();
@@ -79,15 +94,12 @@ export async function probeDaemonProtocol(baseUrl: string, {
     if (generation !== scope.connectionGeneration) throw connectionChanged();
   } catch (cause) {
     signal?.throwIfAborted();
-    checkGeneration(await daemonBootstrap());
-    const mismatch = nativeProtocolMismatch(cause, baseUrl, trackMismatch, protocol.version, scope.connectionGeneration);
+    checkGeneration(await currentConnectionSnapshot());
+    const mismatch = nativeProtocolMismatch(cause, baseUrl, trackMismatch, snapshot.protocolVersion, scope.connectionGeneration);
     if (mismatch) throw mismatch;
-    const problem = problemFromError(cause);
-    if (problem.code === "shell_daemon_response_invalid" && problem.field === "baseUrl") {
-      throw new DaemonError(undefined, { code: "desktop_not_agent_daemon" }, { cause });
-    }
+    const problem = normalizeNotAgentDaemon(cause) ?? problemFromError(cause);
     throw new DaemonError(undefined, problem, { cause });
   }
-  checkGeneration(await daemonBootstrap());
+  checkGeneration(await currentConnectionSnapshot());
   return true;
 }

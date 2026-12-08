@@ -6,7 +6,6 @@ import { createRoot } from "react-dom/client";
 import { ConnectApps } from "../src/components/settings/ConnectApps.tsx";
 import { GeneralSettings } from "../src/components/settings/GeneralSettings.tsx";
 import type { McpApp } from "../src/lib/agentDaemon.ts";
-import { AppearanceProvider } from "../src/lib/appearance.tsx";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import type { LocalDaemonController } from "../src/lib/localDaemon.ts";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
@@ -68,7 +67,7 @@ async function withStore(responses: Response[], run: (browser: Window) => Promis
   try {
     await act(async () => root.render(
       <DisplayLanguageProvider preferredLanguages={[language]}>
-        <AppearanceProvider><GeneralSettings local={local} /></AppearanceProvider>
+        <GeneralSettings local={local} />
         <QueryClientProvider client={client}><ConnectApps baseUrl={daemon} connectionGeneration="0" /></QueryClientProvider>
       </DisplayLanguageProvider>,
     ));

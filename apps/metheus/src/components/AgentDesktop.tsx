@@ -33,7 +33,7 @@ import { desktopTimelineCache } from "../lib/indexedTimelineCache.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
 import { disconnectService, isCurrentConnection, retryDisableLocalLoginStartup } from "../lib/pairing.ts";
 import { problemField, problemFromError, shellNotice, type ShellNotice } from "../lib/problems.ts";
-import { agentSettingsKey, useAgentSettings } from "../lib/useAgentSettings.ts";
+import { agentSettingsKey, useAgentSettings } from "../lib/providerSettings.ts";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
@@ -430,7 +430,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
               </Empty>}
           </div>}
         </div>
-        {bot && tasksOpen && <ScheduledTasks key={bot.id} baseUrl={baseUrl} botId={bot.id} close={() => {
+        {bot && tasksOpen && <ScheduledTasks key={bot.id} baseUrl={baseUrl} connectionGeneration={scope.connectionGeneration} botId={bot.id} close={() => {
           setTasksOpen(false);
           tasksButton.current?.focus();
         }} />}

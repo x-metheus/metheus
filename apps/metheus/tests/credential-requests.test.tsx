@@ -82,7 +82,7 @@ test.each(["vault", "ephemeral"] as const)("%s capture clears fields before send
   try {
     const fields = takeCredentialFields(inputs);
     expect(inputs.map(input => input.value)).toEqual(["", ""]);
-    await agentDaemon.resolveCredentialRequest(daemon, pending, {
+    await agentDaemon.resolveCredentialRequest({ expectedOrigin: daemon, connectionGeneration: "0" }, pending, {
       decision: "save", persistence, name: "Reports", allowedHosts: ["api.example.test"], fields,
     });
     const [url, options] = fetcher.mock.calls[0]!;

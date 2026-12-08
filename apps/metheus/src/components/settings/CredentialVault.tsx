@@ -19,6 +19,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   agentDaemon, DaemonError, type VaultCredential, type VaultCredentialKind, type VaultCredentialUpdate, type VaultField,
 } from "../../lib/agentDaemon.ts";
+import type { ConnectionGeneration, ConnectionScope } from "../../lib/generated/bindings.ts";
 import type { DisplayProblem } from "../../lib/i18n/problems/types.ts";
 import { problemField, problemFromError } from "../../lib/problems.ts";
 import { translate } from "../../lib/i18n/catalogs.ts";
@@ -44,12 +45,13 @@ const templates: Record<VaultCredentialKind, readonly TemplateField[]> = {
   custom: [],
 };
 
-export function CredentialVault({ baseUrl }: { baseUrl: string }) {
+export function CredentialVault({ baseUrl, connectionGeneration = "0" }: { baseUrl: string; connectionGeneration?: ConnectionGeneration }) {
   const { locale } = useDisplayLanguage();
   const queryClient = useQueryClient();
+  const scope: ConnectionScope = { expectedOrigin: baseUrl, connectionGeneration };
   const queryKey = ["credential-vault", baseUrl];
   const vault = useQuery({
-    queryKey, queryFn: ({ signal }) => agentDaemon.vaultCredentials(baseUrl, signal),
+    queryKey, queryFn: ({ signal }) => agentDaemon.vaultCredentials(scope, signal),
     refetchOnMount: "always",
   });
   const [search, setSearch] = useState("");
@@ -102,13 +104,13 @@ export function CredentialVault({ baseUrl }: { baseUrl: string }) {
         {translate(locale, vault.data.length ? "settings.vault.noMatch" : "settings.vault.empty")}
       </EmptyDescription></EmptyHeader></Empty>}
     </>}
-    {selection && <VaultEditor baseUrl={baseUrl} credential={selection === "new" ? undefined : selection}
+    {selection && <VaultEditor scope={scope} credential={selection === "new" ? undefined : selection}
       close={() => setSelection(undefined)} refresh={() => queryClient.invalidateQueries({ queryKey })} />}
   </section>;
 }
 
-function VaultEditor({ baseUrl, credential, close, refresh }: {
-  baseUrl: string;
+function VaultEditor({ scope, credential, close, refresh }: {
+  scope: ConnectionScope;
   credential: VaultCredential | undefined;
   close: () => void;
   refresh: () => Promise<void>;
@@ -123,7 +125,7 @@ function VaultEditor({ baseUrl, credential, close, refresh }: {
     setPending("save");
     setError(undefined);
     try {
-      await agentDaemon.saveVaultCredential(baseUrl, update, credential?.handle);
+      await agentDaemon.saveVaultCredential(scope, update, credential?.handle);
       close();
       await refresh();
     } catch (error) {
@@ -139,7 +141,7 @@ function VaultEditor({ baseUrl, credential, close, refresh }: {
     setPending("delete");
     setError(undefined);
     try {
-      await agentDaemon.removeVaultCredential(baseUrl, credential.handle);
+      await agentDaemon.removeVaultCredential(scope, credential.handle);
       close();
       await refresh();
     } catch (error) {
