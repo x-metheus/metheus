@@ -378,6 +378,7 @@ fn allowed_route(method: &Method, path: &[&str], query: Option<&str>) -> bool {
         | ("GET", ["bots", _, "scheduled-tasks"], None)
         | ("PATCH" | "DELETE", ["bots", _, "scheduled-tasks", _], None)
         | ("GET", ["bots", _, "scheduled-tasks", _, "webhook"], None)
+        | ("DELETE", ["bots", _, "scheduled-tasks", "failures", _], None)
         | ("GET", ["settings"] | ["settings", "providers"], None)
         | ("PUT", ["settings"] | ["settings", "providers", _], None | Some("confirmSwitch=true"))
         | (

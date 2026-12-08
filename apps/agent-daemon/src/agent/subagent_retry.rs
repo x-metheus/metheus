@@ -108,11 +108,21 @@ struct ModelFailure {
     turn_index: u64,
     reason: String,
     action_problem: Problem,
+    transient: bool,
 }
 
 impl Work {
     pub(super) fn is_retry(&self) -> bool {
         self.attempt.is_some()
+    }
+
+    pub(super) fn has_transient_model_failure(&self, conversation: &Conversation) -> bool {
+        let Some((_, turn)) = conversation.turns().next_back() else {
+            return false;
+        };
+        matches!(turn.end, Some(TurnEnd::Failed { .. }))
+            && self.model_failure.as_ref()
+                .is_some_and(|failure| failure.turn_index == turn.index && failure.transient)
     }
 
     pub(super) fn failure(
@@ -345,17 +355,23 @@ fn on_model_failure(
     };
     if let (Ok(turn), Ok(mut work)) = (turns.get(turn), work.get_mut(agent)) {
         work.model_failure = outcome.0.as_ref().err().map(|error| {
-            let (reason, action_problem) = model_failure(error);
+            let classification = TurnFailure::from_model_error(error, false);
+            let transient = match error.http_status {
+                Some(status) => matches!(status, 429 | 500..=599),
+                None => matches!(classification, TurnFailure::ProviderUnavailable | TurnFailure::StreamTruncated),
+            };
+            let (reason, action_problem) = model_failure(error, classification);
             ModelFailure {
                 turn_index: turn.index,
                 reason,
                 action_problem,
+                transient,
             }
         });
     }
 }
 
-fn model_failure(error: &ErrorReport) -> (String, Problem) {
+fn model_failure(error: &ErrorReport, classification: TurnFailure) -> (String, Problem) {
     if error.kind == ErrorKind::Denied && error.message == BUDGET_EXHAUSTED {
         return (
             BUDGET_EXHAUSTED.to_owned(),
@@ -363,10 +379,10 @@ fn model_failure(error: &ErrorReport) -> (String, Problem) {
         );
     }
     if let Some(status) = error.http_status {
-        let problem = match TurnFailure::from_provider_status(Some(status)) {
-            Some(TurnFailure::ProviderAuthentication) => {
-                Problem::ScheduledActionProviderSetupRequired
-            }
+        let problem = match status {
+            401 | 403 => Problem::ScheduledActionProviderSetupRequired,
+            429 => Problem::TurnProviderRateLimited,
+            500..=599 => Problem::TurnProviderUnavailable,
             _ => Problem::ScheduledActionFailed,
         };
         return (
@@ -385,7 +401,12 @@ fn model_failure(error: &ErrorReport) -> (String, Problem) {
         ErrorKind::HandlerUnavailable => "The model connection was unavailable.",
         _ => "Rig could not complete the model request.",
     };
-    (reason.to_owned(), Problem::ScheduledActionFailed)
+    let problem = match classification {
+        TurnFailure::ProviderUnavailable => Problem::TurnProviderUnavailable,
+        TurnFailure::StreamTruncated => Problem::TurnStreamTruncated,
+        _ => Problem::ScheduledActionFailed,
+    };
+    (reason.to_owned(), problem)
 }
 
 pub(super) fn action_spawn_failure() -> SubagentFailure {

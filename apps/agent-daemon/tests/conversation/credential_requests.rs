@@ -839,6 +839,8 @@ async fn credential_requests_stale_when_the_user_stops_the_owning_subagent() {
 
 #[tokio::test]
 async fn credential_requests_refuse_unattended_read_only_runs_and_notify_the_paired_desktop() {
+    use super::scheduled_tasks::wait_for_failures;
+
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join(".metheus/metheus.sqlite3");
     let mut provider = Provider::start().await;
@@ -887,7 +889,7 @@ async fn credential_requests_refuse_unattended_read_only_runs_and_notify_the_pai
             .unwrap(),
     );
     while alerts.next().await.unwrap().0 != "caught_up" {}
-    let mut events = chat.events(0).await;
+    let snapshot = daemon.snapshot(&client, chat.bot).await;
     let triggered = client
         .post(format!(
             "{}{}",
@@ -903,25 +905,15 @@ async fn credential_requests_refuse_unattended_read_only_runs_and_notify_the_pai
     let call = provider.next().await;
     assert!(tool_definition(&call, TOOL).is_some());
     call.tools(&[("unattended", TOOL, login())]).await;
-    let failed = loop {
-        let (name, mut item) = events.next().await.unwrap();
-        assert_ne!(name, EVENT, "unattended Runs never open a request");
-        if name == "item"
-            && let Some(tool) = item.get_mut("tool")
-            && tool["credentialRecovery"] == true
-            && tool["status"] == "failed"
-        {
-            assert!(tool["retry"].is_object());
-            assert_eq!(
-                tool["problem"]["code"],
-                "tool_credential_request_needs_conversation"
-            );
-            break tool.take();
-        }
-    };
     let notification = alerts.until("device_notification").await;
     assert_eq!(notification["kind"], "actionable_failure");
-    assert_eq!(notification["toolId"], failed["id"]);
+    assert_eq!(notification["destination"], "scheduled_tasks");
+    assert!(notification.get("toolId").is_none());
+    let failures = wait_for_failures(&daemon, &client, chat.bot, 1).await;
+    assert_eq!(failures[0]["task"], task);
+    assert_eq!(failures[0]["problem"]["code"], "tool_credential_request_needs_conversation");
+    assert_eq!(failures[0]["settingsShortcut"], "credentials");
+    assert_eq!(daemon.snapshot(&client, chat.bot).await["items"], snapshot["items"]);
     let recoveries: Value = client
         .get(format!("{}/credential-recoveries", daemon.url))
         .bearer_auth(&token)
@@ -933,10 +925,7 @@ async fn credential_requests_refuse_unattended_read_only_runs_and_notify_the_pai
         .json()
         .await
         .unwrap();
-    assert_eq!(
-        recoveries,
-        json!([{"bot": chat.bot, "botName": bot["name"], "toolId": failed["id"]}])
-    );
+    assert_eq!(recoveries, json!([]));
     assert_eq!(
         transcript(&daemon.read(&client, chat.bot).await),
         [

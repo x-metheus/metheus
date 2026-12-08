@@ -130,6 +130,66 @@ async fn failed_one_time_runs_survive_plan_deletion_and_dismissal_is_bot_and_run
 }
 
 #[tokio::test]
+async fn scheduled_action_retry_and_restart_both_require_confirmation_for_a_completed_write() {
+    use super::dispatch::Settlement;
+    use crate::store::notifications::{Kind, LiveEvent};
+    use crate::store::scheduled_tasks::Stage;
+    use metheus_protocol::NotificationDestination;
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let bot = store.create_bot("Worker".into()).await.unwrap().id;
+    let deadline = (Utc::now() + Duration::hours(1)).format("%Y-%m-%dT%H:%M:%S").to_string();
+    let args = serde_json::from_value(json!({
+        "action":"create", "name":"One-time update", "instructions":"Update reports",
+        "timeZone":"Etc/UTC", "localTime": deadline,
+    })).unwrap();
+    store.manage_scheduled(bot, args, None).await.unwrap();
+    let plan = store.scheduled_plans(Some(bot)).await.unwrap().pop().unwrap();
+    let run = store.start_scheduled(bot, plan.id, plan.next_occurrence.unwrap(), History::Live)
+        .await.unwrap().run.unwrap();
+    let prepare = |store: &Store, run| {
+        // The operation identity and arguments must match the settled dispatch.
+        let store = store.clone();
+        async move {
+            store.prepare_effect(bot, Some(ReceiptOwner::ScheduledRun(run)), EffectScope::Daemon,
+                "write".into(), json!({"path":"report"})).await.unwrap()
+        }
+    };
+    prepare(&store, run.id).await.reserve(&store, |_| Ok(true)).await.unwrap()
+        .settle(Settlement::Completed).await.unwrap();
+    assert!(!prepare(&store, run.id).await.requires_confirmation());
+    assert_eq!(store.prepare_scheduled_action_retry(bot, run.id).unwrap(), 1);
+    assert!(prepare(&store, run.id).await.requires_confirmation());
+    drop(store);
+
+    let store = Store::open(file.path()).unwrap();
+    let mut runs = store.recover_scheduled().await.unwrap();
+    assert_eq!(runs.len(), 1);
+    let rerun = runs.pop().unwrap();
+    assert_ne!(run.id, rerun.id);
+    let Stage::Action(action) = rerun.stage else { panic!("expected an Action rerun") };
+    assert_eq!(action.completed_effects, 1);
+    assert!(prepare(&store, rerun.id).await.requires_confirmation());
+    assert!(!prepare(&store, run.id).await.requires_confirmation());
+    drop(store);
+
+    let store = Store::open(file.path()).unwrap();
+    let before = store.live_event_boundary().await.unwrap();
+    assert!(store.recover_scheduled().await.unwrap().is_empty());
+    assert!(store.scheduled_plans(Some(bot)).await.unwrap().is_empty());
+    let retained = store.scheduled_run_failures(bot).await.unwrap();
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].run, rerun.id);
+    assert_eq!(retained[0].problem.problem, ProblemKind::Daemon(Problem::ScheduledRunInterrupted));
+    let events = store.live_events_after(before).await.unwrap();
+    let [LiveEvent::Notification(notification)] = events.as_slice() else { panic!("expected one Device Notification") };
+    assert_eq!(notification.bot, bot);
+    assert_eq!(notification.kind, Kind::ActionableFailure);
+    assert_eq!(notification.destination, Some(NotificationDestination::ScheduledTasks));
+}
+
+#[tokio::test]
 async fn scheduled_receipts_clear_on_success_and_survive_failure() {
     use super::dispatch::Settlement;
 

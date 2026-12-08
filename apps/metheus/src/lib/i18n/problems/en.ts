@@ -66,7 +66,7 @@ export const enProblems = problemMessages({
   turn_context_after_tools: "This model ran out of room after running tools. Retrying could repeat their actions. Check the tool results and continue with a shorter message or a model that can handle more text.",
   turn_reply_incomplete: "The Bot could not finish its reply. Check the provider and model settings, then try sending your message again.",
   turn_provider_authentication_failed: "The provider rejected the credentials. Check the provider settings before continuing.",
-  turn_provider_rate_limited: "The provider is receiving too many requests. Wait a moment before sending another message.",
+  turn_provider_rate_limited: "The model provider is receiving too many requests. Wait a moment before trying again.",
   turn_provider_unavailable: "The model provider is temporarily unavailable. Try again in a moment.",
   turn_stream_truncated: "The connection to the model provider ended before the reply finished.",
   turn_daemon_interrupted: "The Agent Daemon restarted before this work finished.",
@@ -274,8 +274,8 @@ export const enProblems = problemMessages({
   webhook_body_invalid: "Send a valid JSON body for this webhook.",
 
   // Scheduled Action failures (#167 follow-up)
-  scheduled_action_failed: "The Scheduled Task could not complete. Use Retry in Conversation activity to try again.",
-  scheduled_action_provider_setup_required: "Check the model provider settings and credentials, then use Retry in Conversation activity.",
+  scheduled_action_failed: "The Scheduled Task could not complete.",
+  scheduled_action_provider_setup_required: "Check the model provider settings and credentials.",
 });
 
 export const enProblemControls = {

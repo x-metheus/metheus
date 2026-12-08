@@ -261,7 +261,7 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
 
 #[tokio::test]
 async fn desktop_scheduled_credentials_fail_actionably_without_a_native_request() {
-    use crate::scheduled_tasks::{chat_tool, tool_definition};
+    use crate::scheduled_tasks::{chat_tool, tool_definition, wait_for_failures};
 
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
@@ -290,7 +290,7 @@ async fn desktop_scheduled_credentials_fail_actionably_without_a_native_request(
     global.expect("caught_up").await;
 
     let text = "Use a webhook to run a sample command on Mac mini.";
-    for mode in ["normal", "read_only"] {
+    for (index, mode) in ["normal", "read_only"].into_iter().enumerate() {
         let (mut reply, call, saved) = chat_tool(
         &daemon,
         &client,
@@ -346,7 +346,11 @@ async fn desktop_scheduled_credentials_fail_actionably_without_a_native_request(
         let notification = global.until("device_notification").await;
         assert_eq!(notification["kind"], "actionable_failure");
         assert_eq!(notification["bot"], bot);
-        assert!(notification["toolId"].is_string());
+        assert_eq!(notification["destination"], "scheduled_tasks");
+        assert!(notification.get("toolId").is_none());
+        let failures = wait_for_failures(&daemon, &client, bot, index + 1).await;
+        assert_eq!(failures[0]["task"], plan);
+        assert_eq!(failures[0]["settingsShortcut"], "credentials");
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(100), desktop.next())
                 .await

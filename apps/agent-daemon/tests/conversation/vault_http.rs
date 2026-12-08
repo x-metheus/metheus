@@ -1086,7 +1086,9 @@ async fn interactive_http_requires_fresh_approval_for_the_entire_credential_set(
 }
 
 #[tokio::test]
-async fn unattended_run_refuses_prompting_and_confirmed_retry_uses_current_settings() {
+async fn unattended_runs_retain_credential_failures_until_a_run_uses_current_settings() {
+    use super::scheduled_tasks::wait_for_failures;
+
     let server = Server::start(0).await;
     let origin = server.url("");
     let directory = tempfile::tempdir().unwrap();
@@ -1192,15 +1194,7 @@ async fn unattended_run_refuses_prompting_and_confirmed_retry_uses_current_setti
             .collect::<Vec<_>>(),
         ["GET", "HEAD"]
     );
-    let mut events = daemon.events(&client, bot, 0).await;
-    let mut refusals = 0;
-    while refusals < 4 {
-        let event = next_tool_event(&mut events).await;
-        if event["problem"]["code"] == "tool_read_only" {
-            refusals += 1;
-        }
-    }
-
+    let before = daemon.snapshot(&client, bot).await;
     let notifications = super::unauthenticated_client();
     let mut global = ReplyStream::new(
         notifications
@@ -1211,11 +1205,6 @@ async fn unattended_run_refuses_prompting_and_confirmed_retry_uses_current_setti
             .unwrap(),
     );
     sync_event(&mut global, "caught_up").await;
-    let confirm = |id: String| {
-        client
-            .post(format!("{}/bots/{bot}/tools/{id}/retry", daemon.url))
-            .send()
-    };
     let unavailable = save(&client, &daemon, api_token("Old account", &origin)).await;
     let missing = unavailable["handle"].as_str().unwrap();
     let deleted = client
@@ -1227,159 +1216,40 @@ async fn unattended_run_refuses_prompting_and_confirmed_retry_uses_current_setti
         .await
         .unwrap();
     assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
-    for (attempt, handle) in [gated, gated, missing].into_iter().enumerate() {
+    for (index, (handle, code)) in [
+        (gated, "tool_vault_approval_required"),
+        (missing, "tool_vault_credential_missing"),
+    ].into_iter().enumerate() {
         tool(call, 8, HTTP, auth(url.clone(), "GET", handle)).await;
-        assert!(server.take().is_empty());
-
         let notification = sync_event(&mut global, "device_notification").await;
         assert_eq!(notification["kind"], "actionable_failure");
-        assert_eq!(notification["bot"], bot.to_string());
+        assert_eq!(notification["destination"], "scheduled_tasks");
+        assert_eq!(notification["bot"], bot);
         assert!(notification.get("requestId").is_none());
-        let id = notification["toolId"].as_str().unwrap().to_owned();
-        loop {
-            let event = next_tool_event(&mut events).await;
-            if event["name"] == HTTP
-                && event["status"] == "failed"
-                && matches!(
-                    event["problem"]["code"].as_str(),
-                    Some("tool_vault_approval_required" | "tool_vault_credential_missing")
-                )
-            {
-                assert!(event.get("retry").is_none());
-            }
-            if event["id"] == id && event["status"] == "failed" {
-                assert_eq!(event["credentialRecovery"], true);
-                assert_eq!(event["subagent"], true);
-                let code = if handle == missing {
-                    "tool_vault_credential_missing"
-                } else {
-                    "tool_vault_approval_required"
-                };
-                assert_eq!(event["problem"]["code"], code);
-                assert_eq!(event["retry"]["outcomeUnknown"], false);
-                break;
-            }
-        }
-        let pending = || {
-            notifications
-                .get(format!("{}/credential-recoveries", daemon.url))
-                .bearer_auth(&paired)
-                .send()
-        };
-        let recoveries: Value = pending()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(recoveries.as_array().unwrap().len(), 1);
-        assert_eq!(recoveries[0]["toolId"], id);
-        assert_eq!(recoveries[0]["bot"], bot.to_string());
-        assert!(
-            tokio::time::timeout(
-                Duration::from_millis(200),
-                sync_event(&mut global, "device_notification")
-            )
-            .await
-            .is_err()
-        );
-
-        if attempt == 0 {
-            assert_eq!(confirm(id).await.unwrap().status(), StatusCode::ACCEPTED);
-            let recoveries: Value = pending()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap()
-                .json()
-                .await
-                .unwrap();
-            assert_eq!(recoveries, json!([]));
-            call = provider.next().await;
-            continue;
-        }
-
-        let replacement;
-        let eligible = if handle == missing {
-            replacement = save(&client, &daemon, api_token("Replacement", &origin)).await;
-            let replacement = replacement["handle"].as_str().unwrap();
-            assert_ne!(replacement, missing);
-            replacement
-        } else {
-            let update = client
-                .patch(format!("{}/settings/credential-vault/{gated}", daemon.url))
-                .json(&json!({"requireApprovalOnUse":false}))
-                .send()
-                .await
-                .unwrap();
-            settings_json(update, StatusCode::OK).await;
-            gated
-        };
-        assert_eq!(
-            confirm(id.clone()).await.unwrap().status(),
-            StatusCode::ACCEPTED
-        );
-        assert_eq!(
-            confirm(id.clone()).await.unwrap().status(),
-            StatusCode::CONFLICT
-        );
-        let retry = provider.next().await;
-        let filter = if handle == missing {
-            "Replacement"
-        } else {
-            "Needs approval"
-        };
-        let (retry, listed) =
-            call_tool(&mut provider, retry, 1, LIST, json!({"filter":filter})).await;
-        assert_eq!(listed["credentials"][0]["handle"], eligible);
-        let retry = if handle == missing {
-            let (retry, refused) = call_tool(
-                &mut provider,
-                retry,
-                2,
-                HTTP,
-                auth(url.clone(), "POST", eligible),
-            )
-            .await;
-            assert_eq!(refused["code"], "READ_ONLY_REFUSAL");
-            assert!(server.take().is_empty());
-            retry
-        } else {
-            retry
-        };
-        let (retry, result) = call_tool(
-            &mut provider,
-            retry,
-            3,
-            HTTP,
-            auth(url.clone(), "GET", eligible),
-        )
-        .await;
-        assert_eq!(result["status"], 200);
-        retry.text(r#"{"findings":[]}"#).await;
-        retry.finish().await;
-        loop {
-            let event = next_tool_event(&mut events).await;
-            if event["retryOf"] == id && event["status"] != "running" {
-                assert_eq!(event["status"], "completed");
-                break;
-            }
-        }
-        let hits = server.take();
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].method, "GET");
-        assert_eq!(hits[0].headers["x-private-token"], TOKEN);
-        if handle == missing {
-            break;
-        }
-        assert_eq!(
-            fire(&hooks[1]).await.unwrap().status(),
-            StatusCode::ACCEPTED
-        );
+        assert!(notification.get("toolId").is_none());
+        let failures = wait_for_failures(&daemon, &client, bot, index + 1).await;
+        assert_eq!(failures[0]["problem"]["code"], code);
+        assert_eq!(failures[0]["settingsShortcut"], "credentials");
+        assert!(server.take().is_empty());
+        assert_eq!(daemon.snapshot(&client, bot).await["items"], before["items"]);
+        assert_eq!(fire(&hooks[1]).await.unwrap().status(), StatusCode::ACCEPTED);
         call = provider.next().await;
     }
+
+    let replacement = save(&client, &daemon, api_token("Replacement", &origin)).await;
+    let eligible = replacement["handle"].as_str().unwrap();
+    assert_ne!(eligible, missing);
+    let (call, listed) = call_tool(&mut provider, call, 1, LIST, json!({"filter":"Replacement"})).await;
+    assert_eq!(listed["credentials"][0]["handle"], eligible);
+    let (call, output) = call_tool(&mut provider, call, 2, HTTP, auth(url, "GET", eligible)).await;
+    assert_eq!(output["status"], 200);
+    call.text(r#"{"findings":[]}"#).await;
+    call.finish().await;
+    wait_for_failures(&daemon, &client, bot, 0).await;
+    let hits = server.take();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].method, "GET");
+    assert_eq!(hits[0].headers["x-private-token"], TOKEN);
     let sqlite = rusqlite::Connection::open(&db).unwrap();
     let approval_events: i64 = sqlite
         .query_row(

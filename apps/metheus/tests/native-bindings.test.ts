@@ -472,7 +472,7 @@ test("credential notifications send an address and route their native activation
     bot: "ab193370-7814-45b9-9f33-6af3cf97818b",
     requestId: "63864e01-c061-4b58-bc36-1383b333cef5",
   };
-  const detail = { ...address, toolId: null };
+  const detail = { ...address, toolId: null, destination: "conversation" };
   await showNotification({
     botName: "Reports", kind: "credential_request_required", sequence: "1", ...address,
   }, "ja");
@@ -517,8 +517,26 @@ test("failure notifications follow the Display Language and preserve the tool ta
   await showNotification(notification, "en");
   await showNotification(notification, "zh-Hant");
   expect(calls.map(call => call.args)).toEqual([
-    { scope: notificationScope, title: "Reports · Metheus", body: "An operation failed. Open the Conversation for details.", target: { ...target, requestId: null } },
-    { scope: notificationScope, title: "Reports · Metheus", body: "操作失敗。請開啟對話查看詳細資訊。", target: { ...target, requestId: null } },
+    { scope: notificationScope, title: "Reports · Metheus", body: "An operation failed. Open the Conversation for details.", target: { ...target, requestId: null, destination: "conversation" } },
+    { scope: notificationScope, title: "Reports · Metheus", body: "操作失敗。請開啟對話查看詳細資訊。", target: { ...target, requestId: null, destination: "conversation" } },
+  ]);
+});
+
+test("scheduled and chat failures send routable targets without a tool or request ID", async () => {
+  const calls = recordNative();
+  const bot = "ab193370-7814-45b9-9f33-6af3cf97818b";
+  await showNotification({ ...reports, bot, kind: "actionable_failure", destination: "scheduled_tasks" }, "ja");
+  await showNotification({ ...reports, bot, kind: "actionable_failure", destination: "conversation" }, "en");
+  expect(calls.map(call => call.args)).toEqual([
+    {
+      scope: notificationScope, title: "Reports · Metheus",
+      body: "スケジュールタスクに失敗しました。スケジュールタスクを開いて詳細を確認してください。",
+      target: { bot, destination: "scheduled_tasks", requestId: null, toolId: null },
+    },
+    {
+      scope: notificationScope, title: "Reports · Metheus", body: "An operation failed. Open the Conversation for details.",
+      target: { bot, destination: "conversation", requestId: null, toolId: null },
+    },
   ]);
 });
 

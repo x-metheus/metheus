@@ -11,7 +11,7 @@ use super::{
     request::{RequestJson, RequestPath},
     store_error,
 };
-use crate::store::scheduled_tasks::Plan;
+use crate::store::scheduled_tasks::ScheduledTasksList;
 
 pub(super) fn routes() -> Router<Daemon> {
     Router::new()
@@ -20,21 +20,40 @@ pub(super) fn routes() -> Router<Daemon> {
             "/bots/{bot}/scheduled-tasks/{id}",
             delete(remove).patch(toggle),
         )
+        .route(
+            "/bots/{bot}/scheduled-tasks/failures/{run}",
+            delete(dismiss_failure),
+        )
 }
 
 async fn list(
     State(daemon): State<Daemon>,
     RequestPath(bot): RequestPath<Uuid>,
-) -> Result<Json<Vec<Plan>>, ApiError> {
+) -> Result<Json<ScheduledTasksList>, ApiError> {
     if !daemon.store.bot_exists(bot).await.map_err(store_error)? {
         return Err(BOT_NOT_FOUND);
     }
     daemon
         .store
-        .scheduled_plans(Some(bot))
+        .scheduled_tasks_list(bot)
         .await
         .map(Json)
         .map_err(store_error)
+}
+
+async fn dismiss_failure(
+    State(daemon): State<Daemon>,
+    RequestPath((bot, run)): RequestPath<(Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    if !daemon.store.bot_exists(bot).await.map_err(store_error)? {
+        return Err(BOT_NOT_FOUND);
+    }
+    daemon
+        .store
+        .dismiss_scheduled_run_failure(bot, run)
+        .await
+        .map_err(store_error)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn remove(

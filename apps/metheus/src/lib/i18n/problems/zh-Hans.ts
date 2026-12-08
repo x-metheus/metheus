@@ -67,7 +67,7 @@ export const zhHansProblems = problemMessages({
   turn_context_after_tools: "运行工具后，对话超出了这个模型的处理上限。重试可能会重复执行工具操作。请查看工具结果，然后用较短的消息或能处理更多文本的模型继续。",
   turn_reply_incomplete: "Bot 未能完成回复。请检查模型服务商和模型设置，然后重新发送消息。",
   turn_provider_authentication_failed: "服务商拒绝了凭据。请检查模型服务商设置后再继续。",
-  turn_provider_rate_limited: "服务商收到的请求过多。请稍等片刻再发送消息。",
+  turn_provider_rate_limited: "模型服务商收到的请求过多。请稍等片刻再试。",
   turn_provider_unavailable: "模型服务商暂时不可用。请稍后重试。",
   turn_stream_truncated: "回复尚未完成，与模型服务商的连接已中断。",
   turn_daemon_interrupted: "工作尚未完成，Agent Daemon 已重启。",
@@ -275,8 +275,8 @@ export const zhHansProblems = problemMessages({
   webhook_body_invalid: "请为此 Webhook 发送有效的 JSON 正文。",
 
   // Scheduled Action failures (#167 follow-up)
-  scheduled_action_failed: "定时任务未能完成。请在对话活动中选择“重试”。",
-  scheduled_action_provider_setup_required: "请检查模型服务商配置和凭据，然后在对话活动中选择“重试”。",
+  scheduled_action_failed: "定时任务未能完成。",
+  scheduled_action_provider_setup_required: "请检查模型服务商设置和凭据。",
 });
 
 export const zhHansProblemControls = {

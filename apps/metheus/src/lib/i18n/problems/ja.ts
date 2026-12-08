@@ -67,7 +67,7 @@ export const jaProblems = problemMessages({
   turn_context_after_tools: "ツールを実行した後、会話がこのモデルで処理できる長さを超えました。再試行すると、ツールの操作が繰り返される可能性があります。実行結果を確認し、短いメッセージを送るか、より長い文章を処理できるモデルで続けてください。",
   turn_reply_incomplete: "Bot は返信を完了できませんでした。プロバイダーとモデルの設定を確認してから、メッセージを送り直してください。",
   turn_provider_authentication_failed: "プロバイダーが認証情報を拒否しました。続行する前にプロバイダーの設定を確認してください。",
-  turn_provider_rate_limited: "プロバイダーへのリクエストが多すぎます。しばらく待ってからメッセージを送信してください。",
+  turn_provider_rate_limited: "モデルプロバイダーへのリクエストが多すぎます。しばらく待ってから再試行してください。",
   turn_provider_unavailable: "モデルプロバイダーに一時的に接続できません。しばらくしてから再試行してください。",
   turn_stream_truncated: "返信が完了する前にモデルプロバイダーとの接続が切れました。",
   turn_daemon_interrupted: "作業が完了する前に Agent Daemon が再起動しました。",
@@ -275,8 +275,8 @@ export const jaProblems = problemMessages({
   webhook_body_invalid: "この Webhook の本文には有効な JSON を指定してください。",
 
   // Scheduled Action failures (#167 follow-up)
-  scheduled_action_failed: "スケジュールタスクを完了できませんでした。会話のアクティビティで「再試行」を選択してください。",
-  scheduled_action_provider_setup_required: "プロバイダー設定と認証情報を確認してから、会話のアクティビティで「再試行」を選択してください。",
+  scheduled_action_failed: "スケジュールタスクを完了できませんでした。",
+  scheduled_action_provider_setup_required: "モデルプロバイダーの設定と認証情報を確認してください。",
 });
 
 export const jaProblemControls = {

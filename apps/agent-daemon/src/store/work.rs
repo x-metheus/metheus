@@ -492,7 +492,9 @@ impl Store {
                 })?;
                 let event = events::append(&tx, bot, "error", data)?;
                 if failure.is_retryable_infrastructure() {
-                    notifications::append(&tx, bot, notifications::Kind::ActionableFailure)?;
+                    notifications::append_actionable_failure(
+                        &tx, bot, metheus_protocol::NotificationDestination::Conversation,
+                    )?;
                 }
                 tx.commit()?;
                 Ok((event, events::ActivitySettlement::WorkFinished(finished)))

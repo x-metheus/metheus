@@ -58,6 +58,20 @@ export interface ScheduledTask {
   enabled?: boolean;
   running: boolean;
 }
+export type ScheduledTaskSettingsShortcut = "providers" | "credentials" | "mcp";
+export interface ScheduledRunFailure {
+  task: string;
+  run: string;
+  taskName: string;
+  problem: ProblemBody;
+  failedAt: number;
+  deletedOneTimePlan: boolean;
+  settingsShortcut: ScheduledTaskSettingsShortcut | null;
+}
+export interface ScheduledTasksList {
+  plans: ScheduledTask[];
+  failures: ScheduledRunFailure[];
+}
 export interface WebhookSetup { path: string; token: string }
 export interface BotPermissionSettings {
   mode: "automatic_review" | "run_all";
@@ -311,7 +325,10 @@ export const agentDaemon = {
   respondToCard: (id: string, response: CardResponseRequest, scope?: ConnectionScope) =>
     json<AgentMessage>(`${botPath(id)}/card-responses`, { method: "POST", body: JSON.stringify(response) }, scope),
   scheduledTasks: (id: string, signal: AbortSignal, scope?: ConnectionScope) =>
-    json<ScheduledTask[]>(`${botPath(id)}/scheduled-tasks`, { signal }, scope),
+    json<ScheduledTasksList>(`${botPath(id)}/scheduled-tasks`, { signal }, scope),
+  async dismissScheduledRunFailure(botId: string, runId: string, scope: ConnectionScope) {
+    await request(`${botPath(botId)}/scheduled-tasks/failures/${encodeURIComponent(runId)}`, { method: "DELETE" }, scope);
+  },
   webhookSetup: (botId: string, taskId: string, scope: ConnectionScope) =>
     json<WebhookSetup>(`${botPath(botId)}/scheduled-tasks/${encodeURIComponent(taskId)}/webhook`, {}, scope),
   async deleteScheduledTask(botId: string, taskId: string, scope?: ConnectionScope) {
@@ -422,11 +439,14 @@ type TransientTurnErrorFrame = { id?: never; event: "error"; data: unknown };
 export type ConversationFrame = DurableConversationFrame | ReplyFragmentFrame | DiscardedFragmentFrame
   | ActivityStatusFrame | NativeDesktopConsentFrame | TransientTurnErrorFrame;
 export interface CredentialRecovery { bot: string; botName: string; toolId: string }
+export type NotificationDestination = "conversation" | "scheduled_tasks";
 export type DeviceNotification = { sequence: string; botName: string } & (
   | { kind: "credential_request_required"; bot: string; requestId: string }
-  | { kind: "actionable_failure"; bot: string; toolId: string }
-  | { kind: "background_result"; bot?: string; toolId?: never; summary?: string }
-  | { kind: "actionable_failure" | "approval_required" | "desktop_approval_required"; bot?: string; toolId?: never }
+  | { kind: "actionable_failure"; bot: string; destination: "scheduled_tasks"; toolId?: never }
+  | { kind: "actionable_failure"; bot: string; destination?: "conversation"; toolId: string }
+  | { kind: "actionable_failure"; bot?: string; destination?: "conversation"; toolId?: never }
+  | { kind: "background_result"; bot?: string; summary?: string }
+  | { kind: "approval_required" | "desktop_approval_required"; bot?: string }
 );
 export type ConversationSyncFrame =
   | { event: "device_notification"; data: DeviceNotification }

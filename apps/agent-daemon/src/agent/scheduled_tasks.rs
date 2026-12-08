@@ -1,5 +1,6 @@
 use std::time::SystemTime;
 
+use bevy_ecs::bundle::Bundle;
 use bevy_tasks::AsyncComputeTaskPool;
 use chrono::{DateTime, Utc};
 use metheus_protocol::Problem;
@@ -36,6 +37,7 @@ use crate::store::{
 pub(super) const DISCOVER_TOOL: &str = "discover_scheduled_tasks";
 const TOOL: &str = "scheduled_tasks";
 const AGENT_SUFFIX: &str = "-scheduled";
+const MAX_TRANSIENT_RETRIES: u8 = 2;
 pub(super) const FINDINGS_PROMPT: &[&str] = &[
     r#"Return a JSON object as your final answer.
 Use this shape: {"findings":[{"key":"source:record-id","text":"User-facing finding in Markdown."}]}
@@ -59,8 +61,62 @@ pub(super) struct Alarm {
 #[derive(Component)]
 struct ScheduledSpawn(ScheduledRun);
 
-#[derive(Component)]
-struct FromPrecheck;
+#[derive(Clone, Component)]
+struct ActionAttempt {
+    request: SpawnSubagent,
+    prechecked: bool,
+    transient_retries: u8,
+    retried_findings: bool,
+}
+
+impl ActionAttempt {
+    fn retry(&self, report: &ScheduledReport, transient: bool) -> Option<(Self, &'static str)> {
+        match report {
+            ScheduledReport::Failed(_)
+                if transient && self.transient_retries < MAX_TRANSIENT_RETRIES =>
+            {
+                let mut next = self.clone();
+                next.transient_retries += 1;
+                Some((next, "Retry this Action after a temporary model provider failure."))
+            }
+            ScheduledReport::InvalidFindings if !self.retried_findings => {
+                let mut next = self.clone();
+                next.retried_findings = true;
+                Some((next, "Retry this Action and follow the required JSON findings format."))
+            }
+            _ => None,
+        }
+    }
+
+    fn spawn_bundle(
+        self,
+        root: Entity,
+        run: ScheduledRun,
+        scope: ExecutionScope,
+        model: Connection,
+        retry_prompt: Option<&'static str>,
+        completed_effects: usize,
+    ) -> impl Bundle {
+        let mut request = self.request.clone();
+        let number = self.transient_retries + u8::from(self.retried_findings);
+        request.id = Some(if number == 0 {
+            agent_id(run.id)
+        } else {
+            AgentId(format!("{}:{number}{AGENT_SUFFIX}", run.id))
+        });
+        if let Some(prompt) = retry_prompt {
+            request.brief.push_str("\n\n");
+            request.brief.push_str(prompt);
+        }
+        if completed_effects > 0 {
+            request.brief.push_str(&format!(
+                "\n\n{completed_effects} completed external operation(s) are recorded for this Run. \
+                 Avoid repeating writes. If a matching operation must be repeated, the user must confirm it again.",
+            ));
+        }
+        (request, ForAgent(root), ScheduledSpawn(run), self, scope, model)
+    }
+}
 
 #[derive(Component)]
 pub(super) struct Checking {
@@ -384,9 +440,11 @@ pub(super) fn stop(world: &mut World, run: Uuid) {
         world.despawn(entity);
         return;
     }
-    let wanted = agent_id(run);
-    let mut agents = world.query::<(Entity, &AgentId)>();
-    if let Some((agent, _)) = agents.iter(world).find(|(_, agent)| **agent == wanted) {
+    let mut agents = world.query_filtered::<(Entity, &ScheduledRun), With<AgentId>>();
+    if let Some((agent, _)) = agents
+        .iter(world)
+        .find(|(_, active)| active.id == run && !active.stopped)
+    {
         if let Some(mut run) = world.get_mut::<ScheduledRun>(agent) {
             run.stopped = true;
         }
@@ -396,7 +454,7 @@ pub(super) fn stop(world: &mut World, run: Uuid) {
         world.trigger(StopTurn::new(agent));
         return;
     }
-    let mut spawns = world.query::<(Entity, &ScheduledSpawn)>();
+    let mut spawns = world.query_filtered::<(Entity, &ScheduledSpawn), Without<Settled>>();
     if let Some((request, _)) = spawns.iter(world).find(|(_, request)| request.0.id == run) {
         world.despawn(request);
     }
@@ -487,30 +545,32 @@ pub(super) fn spawn(
     task: Task,
     finding: Option<Finding>,
     model: Connection,
+    completed_effects: usize,
 ) {
     let run = ScheduledRun::new(id, &task);
     let scope = action_scope(&task, id, finding.as_ref());
     let prechecked = finding.is_some();
-    let mut request = SpawnSubagent::task(task.name, brief(task.instructions, finding));
-    request.id = Some(agent_id(run.id));
-    let mut request = world.spawn((request, ForAgent(root), ScheduledSpawn(run), scope, model));
-    if prechecked {
-        request.insert(FromPrecheck);
-    }
+    let attempt = ActionAttempt {
+        request: SpawnSubagent::task(task.name, brief(task.instructions, finding)),
+        prechecked,
+        transient_retries: 0,
+        retried_findings: false,
+    };
+    world.spawn(attempt.spawn_bundle(root, run, scope, model, None, completed_effects));
 }
 
 fn gate_action(
-    mut requests: Query<(&ScheduledSpawn, Has<FromPrecheck>, &mut Decision), ReadyToStart>,
+    mut requests: Query<(&ScheduledSpawn, &ActionAttempt, &mut Decision), ReadyToStart>,
     journal: Res<Journal>,
     mut commands: Commands,
 ) {
-    for (request, prechecked, mut decision) in &mut requests {
+    for (request, attempt, mut decision) in &mut requests {
         if decision.is_decided() {
             continue;
         }
         let run = request.0.id;
         let active = agent_wait("scheduled_action_is_active", || {
-            if prechecked {
+            if attempt.prechecked {
                 journal.store.precheck_action_is_active(run)
             } else {
                 journal.store.scheduled_action_is_active(run)
@@ -537,15 +597,16 @@ fn gate_action(
 
 fn connect_spawned_run(
     spawned: On<Add<SpawnedAgent>>,
-    runs: Query<(&SpawnedAgent, &Connection, &ScheduledSpawn, &ExecutionScope)>,
+    runs: Query<(&SpawnedAgent, &Connection, &ScheduledSpawn, &ExecutionScope, &ActionAttempt)>,
     mut commands: Commands,
 ) {
-    if let Ok((&SpawnedAgent(agent), model, run, scope)) = runs.get(spawned.entity) {
+    if let Ok((&SpawnedAgent(agent), model, run, scope, attempt)) = runs.get(spawned.entity) {
         // The parent may still be using the connection of an older chat Turn.
         commands.entity(agent).insert((
             model.clone(),
             ModelChoice(model.spec.reference()),
             run.0,
+            attempt.clone(),
             CredentialScopeOwner::default(),
         ));
         if scope.reports_new_findings() {
@@ -597,7 +658,8 @@ fn on_spawn_settled(
 }
 
 pub(super) fn scheduled_id(agent: &str) -> Option<Uuid> {
-    agent.strip_suffix(AGENT_SUFFIX)?.parse().ok()
+    let id = agent.strip_suffix(AGENT_SUFFIX)?;
+    id.split_once(':').map_or(id, |(run, _)| run).parse().ok()
 }
 
 type ScheduledReports<'w, 's> = Query<
@@ -607,10 +669,12 @@ type ScheduledReports<'w, 's> = Query<
         &'static AgentId,
         &'static Conversation,
         Option<&'static Work>,
-        &'static ScheduledRun,
+        &'static mut ScheduledRun,
         &'static ExecutionScope,
         &'static CredentialScopeOwner,
         Option<&'static mut StagedReply>,
+        &'static ActionAttempt,
+        &'static Connection,
     ),
 >;
 
@@ -619,6 +683,7 @@ fn on_report(
     mut reports: Query<(&mut Incoming, &ForAgent)>,
     roots: Query<&BotAgent>,
     mut work: ScheduledReports,
+    journal: Res<Journal>,
     writer: Res<ConversationWriter>,
     mut commands: Commands,
 ) {
@@ -631,27 +696,52 @@ fn on_report(
     let (Some(id), Ok(&BotAgent(bot))) = (scheduled_id(sender), roots.get(root)) else {
         return;
     };
-    let mut execution = work.iter_mut().find(|(agent, ..)| agent.0 == sender);
-    let reply = execution.as_mut().map_or_else(
-        || incoming.text().to_owned().into(),
-        |(_, conversation, _, _, _, owner, staged)| {
-            owner.close();
-            staged_reply::report(conversation, staged.take(), &incoming)
-        },
-    );
-    let failure = execution.as_ref().and_then(|(_, conversation, work, ..)| {
-        work.as_ref()?
-            .failure(conversation, &reply.parts, FailureOrigin::ScheduledAction)
-    });
-    let report = if let Some(failure) = failure {
-        ScheduledReport::Failed(Box::new(failure))
-    } else if let Some((_, _, _, _, scope, ..)) = execution
-        && scope.reports_new_findings()
-        && !matches!(incoming.author.kind, AuthorKind::Plugin(_))
+    let execution = work.iter_mut().find(|(agent, ..)| agent.0 == sender);
+    let report = if let Some((_, conversation, work, mut run, scope, owner, staged, attempt, model)) =
+        execution
     {
-        ScheduledReport::findings(reply).unwrap_or(ScheduledReport::InvalidFindings)
+        owner.close();
+        if run.stopped {
+            discard_report(&mut commands, root, added.entity, sender.to_owned());
+            return;
+        }
+        let reply = staged_reply::report(conversation, staged, &incoming);
+        let failure = work.and_then(|work| {
+            work.failure(conversation, &reply.parts, FailureOrigin::ScheduledAction)
+        });
+        let report = if let Some(failure) = failure {
+            ScheduledReport::Failed(Box::new(failure))
+        } else if scope.reports_new_findings()
+            && !matches!(incoming.author.kind, AuthorKind::Plugin(_))
+        {
+            ScheduledReport::findings(reply).unwrap_or(ScheduledReport::InvalidFindings)
+        } else {
+            ScheduledReport::Completed(reply)
+        };
+        let transient = work.is_some_and(|work| work.has_transient_model_failure(conversation));
+        if let Some((retry, prompt)) = attempt.retry(&report, transient) {
+            match agent_wait("prepare_scheduled_action_retry", || {
+                journal.store.prepare_scheduled_action_retry(bot, id)
+            }) {
+                Ok(completed_effects) => {
+                    // Retire this Agent before the replacement attempts the same Run.
+                    let active = *run;
+                    run.stopped = true;
+                    discard_report(&mut commands, root, added.entity, sender.to_owned());
+                    commands.spawn(retry.spawn_bundle(
+                        root, active, *scope, model.clone(), Some(prompt), completed_effects,
+                    ));
+                }
+                Err(_) => {
+                    discard_report(&mut commands, root, added.entity, sender.to_owned());
+                    commands.write_message(rig_harness::AppExit::error());
+                }
+            }
+            return;
+        }
+        report
     } else {
-        ScheduledReport::Completed(reply)
+        ScheduledReport::Completed(incoming.text().to_owned().into())
     };
     // Rig emits this Report after the Subagent is finished, including when it was waiting
     // for delegated work. Commit before Inbox delivery can wake or steer the parent.

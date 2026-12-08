@@ -67,7 +67,7 @@ export const zhHantProblems = problemMessages({
   turn_context_after_tools: "執行工具後，對話超出這個模型能處理的長度。再試一次可能會重複執行工具的操作。請查看工具結果，然後用較短的訊息或能處理更多文字的模型繼續。",
   turn_reply_incomplete: "Bot 無法完成回覆。請檢查模型供應商與模型設定，再重新傳送訊息。",
   turn_provider_authentication_failed: "供應商拒絕了憑證。請檢查模型供應商設定後再繼續。",
-  turn_provider_rate_limited: "供應商收到的請求過多。請稍候再傳送訊息。",
+  turn_provider_rate_limited: "模型供應商收到的請求過多。請稍候再試。",
   turn_provider_unavailable: "模型供應商暫時無法使用。請稍後重試。",
   turn_stream_truncated: "回覆尚未完成，與模型供應商的連線已中斷。",
   turn_daemon_interrupted: "工作尚未完成，Agent Daemon 已重新啟動。",
@@ -275,8 +275,8 @@ export const zhHantProblems = problemMessages({
   webhook_body_invalid: "請為這個 Webhook 傳送有效的 JSON 本文。",
 
   // Scheduled Action failures (#167 follow-up)
-  scheduled_action_failed: "排程任務未能完成。請在對話活動中選擇「重試」。",
-  scheduled_action_provider_setup_required: "請檢查模型供應商設定和憑證，再到對話活動中選擇「重試」。",
+  scheduled_action_failed: "排程任務未能完成。",
+  scheduled_action_provider_setup_required: "請檢查模型供應商設定和憑證。",
 });
 
 export const zhHantProblemControls = {
