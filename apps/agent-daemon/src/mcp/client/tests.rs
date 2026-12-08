@@ -210,8 +210,8 @@ async fn negotiates_version_and_session_and_reads_paginated_json_and_sse() {
             "data: {{\"jsonrpc\":\"2.0\",\"id\":{id},\r\ndata: \"result\":{result}}}\r\n\r\ndata: invalid JSON\r\n\r\n"
         );
         let chunks = [
-            Bytes::from_static(b"\xef\xbb\xbf: keepalive\r"),
-            Bytes::from_static(b"\nid: primer\r\ndata:\r\n\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\r\n\r\n"),
+            Bytes::from_static(b": keepalive\r"),
+            Bytes::from_static(b"\nid: primer\r\ndata:\t\r\n\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\r\n\r\n"),
             Bytes::from_static(b"event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{}}\r\n\r\n"),
             Bytes::from(reply),
         ];
@@ -471,7 +471,9 @@ async fn sse_tool_replies_replace_invalid_utf8_and_reject_invalid_json() {
         let (result, ()) = tokio::join!(invoke_write(&session), async {
             let call = fixture.next("tools/call").await;
             let id = &call.body["id"];
-            let mut data = format!("data: {{\"jsonrpc\":\"2.0\",\"id\":{id},").into_bytes();
+            // The BOM precedes the reply's own field, so the reply depends on it being stripped.
+            let mut data = b"\xef\xbb\xbf".to_vec();
+            data.extend_from_slice(format!("data: {{\"jsonrpc\":\"2.0\",\"id\":{id},").as_bytes());
             data.extend_from_slice(fields);
             data.extend_from_slice(b"\n\n");
             call.reply(([(CONTENT_TYPE, "text/event-stream")], data));
@@ -505,7 +507,7 @@ async fn sse_tool_replies_count_ignored_events_toward_the_body_limit() {
 }
 
 #[tokio::test]
-async fn an_unfinished_sse_body_times_out_and_is_not_replayed() {
+async fn an_unfinished_sse_body_is_lost_and_not_replayed() {
     let mut fixture = Fixture::start().await;
     let sessions = Sessions {
         request_timeout: Duration::from_millis(250),
@@ -518,6 +520,17 @@ async fn an_unfinished_sse_body_times_out_and_is_not_replayed() {
             .next("tools/call")
             .await
             .reply(([(CONTENT_TYPE, "text/event-stream")], body));
+    });
+    assert_eq!(result, Err(Error::ResponseLost));
+    assert!(fixture.requests.try_recv().is_err());
+
+    // The matching reply ends at EOF before the blank line that would dispatch it.
+    let (result, ()) = tokio::join!(invoke_write(&session), async {
+        let call = fixture.next("tools/call").await;
+        let id = &call.body["id"];
+        let body =
+            format!("data: {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"content\":[]}}}}\n");
+        call.reply(([(CONTENT_TYPE, "text/event-stream")], body));
     });
     assert_eq!(result, Err(Error::ResponseLost));
     assert!(fixture.requests.try_recv().is_err());

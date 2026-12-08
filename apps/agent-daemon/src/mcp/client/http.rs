@@ -388,7 +388,9 @@ async fn read_reply(
     let mut remaining = BODY_LIMIT;
     let mut body = Vec::new();
     // The response budget counts wire bytes before the framer decodes UTF-8.
-    let mut sse = SseFramer::new();
+    // The framer also counts the copies of the last SSE id it attaches to each
+    // event of one chunk; capping it at the same budget keeps memory within it.
+    let mut sse = SseFramer::with_limit(BODY_LIMIT);
     let id = serde_json::to_value(&request.id).map_err(|_| Error::ResponseLost)?;
     let rejections = matches!(request.request, ClientRequest::DiscoverRequest(_))
         && response.status().is_client_error();
