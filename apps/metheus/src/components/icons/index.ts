@@ -10,7 +10,6 @@ export { CopyIcon } from "./copy";
 export { CpuIcon } from "./cpu";
 export { DownloadIcon } from "./download";
 export { FileTextIcon } from "./file-text";
-export { FolderOpenIcon } from "./folder-open";
 export { LinkIcon } from "./link";
 export { LoaderCircleIcon } from "./loader-circle";
 export { MessageSquareIcon } from "./message-square";

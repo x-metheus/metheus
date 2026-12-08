@@ -1,6 +1,6 @@
 //! Credential-free Agent Daemon connection metadata and its Tauri IPC bindings.
 
-use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
+use metheus_daemon_instance::PROTOCOL_VERSION;
 use metheus_protocol::{Problem, ProblemBody};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -79,11 +79,10 @@ pub(super) struct LocalDaemonInfo {
     pub(super) managed: bool,
 }
 
-/// The exact protocol version and request header used by this desktop.
+/// The exact protocol version used by this desktop.
 #[derive(Debug, Clone, Serialize, Type)]
 struct DaemonProtocol {
     version: u32,
-    header: &'static str,
 }
 
 /// Connection metadata shared with the main WebView.
@@ -117,7 +116,6 @@ impl BootstrapState {
             local_daemon,
             protocol: DaemonProtocol {
                 version: PROTOCOL_VERSION,
-                header: PROTOCOL_VERSION_HEADER,
             },
             problem,
             revoked_origin,
@@ -180,7 +178,6 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
             crate::pair_remote_connection,
             crate::clear_connection,
             crate::open_browser::<tauri::Wry>,
-            crate::certificate_untrusted,
             crate::retry_connection_load,
             crate::retry_disable_local_login_startup,
             crate::pending_pairing_request::<tauri::Wry>,

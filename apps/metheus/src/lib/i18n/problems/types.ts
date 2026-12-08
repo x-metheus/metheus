@@ -1,4 +1,4 @@
-import type { ProblemKind } from "../../generated/problems.ts";
+import type { ProblemKind } from "../../generated/bindings.ts";
 import type { PlaceholderNames } from "../catalogs.ts";
 
 type DesktopLocalProblem =

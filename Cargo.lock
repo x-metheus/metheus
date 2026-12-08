@@ -3989,7 +3989,6 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "dirs 7.0.0",
- "gio",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -4004,8 +4003,6 @@ dependencies = [
  "ring",
  "rustls",
  "rustls-native-certs",
- "schannel",
- "security-framework 3.7.0",
  "serde",
  "serde_json",
  "specta",
@@ -4125,8 +4122,6 @@ dependencies = [
  "serde",
  "serde_json",
  "specta",
- "specta-serde",
- "specta-typescript",
 ]
 
 [[package]]

@@ -4,7 +4,7 @@ import type { CredentialRequest, CredentialResolution } from "./credentialReques
 import { connectionChanged, daemonBootstrap, DaemonError, resultOf, withDaemonCancellation, withDaemonRequest, type NativeResult } from "./daemonIpc.ts";
 import { probeDaemonProtocol, protocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
 import { commands, type AttachmentResponse, type CancellationId, type ConnectionScope, type JsonResponse, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
-import type { ProblemBody } from "./generated/problems.ts";
+import type { ProblemBody } from "./generated/bindings.ts";
 import { decodeProblem, problemFromError, ProblemError } from "./problems.ts";
 import { deviceRevoked, visibleConnectionScope } from "./pairing.ts";
 

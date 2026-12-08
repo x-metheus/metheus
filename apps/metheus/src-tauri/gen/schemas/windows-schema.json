@@ -369,12 +369,6 @@
           "markdownDescription": "Enables the cancel_mcp_oauth_callback command without any pre-configured scope."
         },
         {
-          "description": "Enables the certificate_untrusted command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-certificate-untrusted",
-          "markdownDescription": "Enables the certificate_untrusted command without any pre-configured scope."
-        },
-        {
           "description": "Enables the check_update command without any pre-configured scope.",
           "type": "string",
           "const": "allow-check-update",
@@ -547,12 +541,6 @@
           "type": "string",
           "const": "deny-cancel-mcp-oauth-callback",
           "markdownDescription": "Denies the cancel_mcp_oauth_callback command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the certificate_untrusted command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-certificate-untrusted",
-          "markdownDescription": "Denies the certificate_untrusted command without any pre-configured scope."
         },
         {
           "description": "Denies the check_update command without any pre-configured scope.",

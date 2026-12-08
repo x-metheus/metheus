@@ -45,7 +45,7 @@ Run these commands from the repository root. With mise activated in your shell, 
 | `mise run test-daemon-unit` | Run Agent Daemon unit tests only |
 | `mise run test-daemon-fast` | Run Agent Daemon tests without compiling the local Recall ML stack |
 | `mise run check-rust` | Check workspace Clippy lints across default, all-feature, and no-default-feature targets |
-| `mise run gen-types` | Regenerate checked-in `problems.ts` and Tauri `bindings.ts` snapshots |
+| `mise run gen-types` | Regenerate the checked-in Tauri `bindings.ts` snapshot |
 | `bun --cwd=apps/metheus install --frozen-lockfile` | Install the desktop's locked dependencies |
 | `mise run daemon` | Build and start the standalone Agent Daemon |
 | `mise run dev` | Open the native Tauri development window (pre-merge verification) |

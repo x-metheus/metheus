@@ -19,7 +19,8 @@ interface NativeFixture {
 }
 
 let fixture: NativeFixture = {};
-const defaultProtocol = { version: 6, header: "x-metheus-protocol-version" };
+const defaultProtocol = { version: 6 };
+const protocolHeader = "x-metheus-protocol-version";
 const defaultLocalDaemon = { baseUrl: "http://127.0.0.1:8765", mode: "manual" as const, managed: false, paired: false };
 
 export function installNativeFixture(options: NativeFixture): () => void {
@@ -67,7 +68,6 @@ async function invokeFixture(command: string, args?: Record<string, unknown>) {
     case "pending_pairing_request":
     case "set_desktop_tools_enabled":
     case "show_device_notification": return null;
-    case "certificate_untrusted": return fixture.certificateUntrusted ?? false;
     case "register_daemon_request":
     case "cancel_daemon_request":
     case "acknowledge_daemon_stream":
@@ -103,14 +103,14 @@ async function invokeDaemonFixture(...invocation: DaemonInvocation) {
   const signal = cancellationId ? cancellations.get(cancellationId)?.signal : undefined;
   const { expectedOrigin, connectionGeneration } = scope;
   const request = command === "daemon_json_request" ? args.request : undefined;
-  const headers = new Headers(request?.headers);
+  const headers = new Headers();
   if (stream) {
     headers.set("accept", "text/event-stream");
     if (stream.request.lastEventId !== null) headers.set("last-event-id", stream.request.lastEventId);
   }
   if (request || stream) {
     headers.set("authorization", "Bearer fixture-pairing");
-    headers.set(protocol.header, String(protocol.version));
+    headers.set(protocolHeader, String(protocol.version));
     if (request?.body) headers.set("content-type", "application/json");
   }
   const options: RequestInit = { headers, redirect: "error", cache: "no-store" };

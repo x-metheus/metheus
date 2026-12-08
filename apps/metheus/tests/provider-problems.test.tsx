@@ -6,7 +6,7 @@ import { createRoot } from "react-dom/client";
 import { ProblemDisplay } from "../src/components/ProblemDisplay.tsx";
 import { ProviderSettings } from "../src/components/settings/ProviderSettings.tsx";
 import { agentDaemon, DaemonError, type ProviderConfiguration } from "../src/lib/agentDaemon.ts";
-import type { ProblemBody } from "../src/lib/generated/problems.ts";
+import type { ProblemBody } from "../src/lib/generated/bindings.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../src/lib/i18n/problems/types.ts";
 
@@ -190,7 +190,7 @@ const recoveryCodes = {
     "shell_local_daemon_config_invalid", "shell_local_daemon_port_required", "shell_local_daemon_missing",
     "shell_local_daemon_start_failed", "shell_local_autostart_failed", "shell_local_login_autostart_failed", "shell_daemon_unreachable",
     "shell_daemon_response_invalid", "shell_daemon_certificate_untrusted", "shell_browser_open_failed",
-    "shell_attachment_download_failed", "shell_download_save_failed", "shell_image_download_failed",
+    "shell_download_save_failed", "shell_image_download_failed",
     "shell_update_check_failed", "shell_update_install_failed", "shell_mcp_callback_failed",
     "mcp_authorization_attempt_not_found", "mcp_callback_address_invalid", "mcp_callback_invalid",
     "mcp_authorization_busy", "mcp_authorization_start_failed", "mcp_authorization_denied",

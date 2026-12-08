@@ -58,7 +58,7 @@ async function withStore(responses: Response[], run: (browser: Window) => Promis
   Object.assign(globalThis, globals);
   const restoreNative = installNativeFixture({
     baseUrl: daemon,
-    protocol: { version: 1, header: "x-metheus-protocol-version" },
+    protocol: { version: 1 },
     handlers: { open_browser: () => null },
   });
   const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected Agent Daemon request"));

@@ -29,7 +29,6 @@ export const commands = {
 	pairRemoteConnection: (baseUrl: string, code: string, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("pair_remote_connection", { baseUrl, code, connectionGeneration }, options)),
 	clearConnection: (reason: ClearConnectionReason, scope: ConnectionScope, options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("clear_connection", { reason, scope }, options)),
 	openBrowser: (value: string, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("open_browser", { value }, options)),
-	certificateUntrusted: (origin: string, options?: InvokeOptions) => typedError<boolean, ShellError>(__TAURI_INVOKE("certificate_untrusted", { origin }, options)),
 	retryConnectionLoad: (options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("retry_connection_load", undefined, options)),
 	retryDisableLocalLoginStartup: (options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("retry_disable_local_login_startup", undefined, options)),
 	pendingPairingRequest: (options?: InvokeOptions) => typedError<PendingPairingInfo | null, ShellError>(__TAURI_INVOKE("pending_pairing_request", undefined, options)),
@@ -151,10 +150,9 @@ export type ConnectionScope = {
 	connectionGeneration: ConnectionGeneration,
 };
 
-/**  The exact protocol version and request header used by this desktop. */
+/**  The exact protocol version used by this desktop. */
 export type DaemonProtocol = {
 	version: number,
-	header: string,
 };
 
 /**  The Conversation target of an activated Device Notification. */
@@ -167,7 +165,6 @@ export type JsonOutcome = { kind: "json"; body: unknown } | { kind: "empty" } | 
 export type JsonRequest = {
 	method: string,
 	path: string,
-	headers?: { [key in string]: string },
 	body: string | null,
 };
 
@@ -688,7 +685,7 @@ export type ProtocolMismatchCode = "protocol_version_mismatch";
 export type ShellError = ProblemBody | { code: ProtocolMismatchCode; protocolVersion: number; baseUrl: string };
 
 /**  Stable problem codes returned by the desktop shell. */
-export type ShellProblem = { code: "shell_command_failed" } | { code: "shell_keychain_unavailable" } | { code: "shell_saved_connection_invalid" } | { code: "shell_pairing_save_failed" } | { code: "shell_daemon_address_invalid" } | { code: "shell_pairing_link_required" } | { code: "shell_local_pairing_required" } | { code: "shell_pairing_code_invalid" } | { code: "shell_pairing_code_unavailable" } | { code: "shell_local_daemon_changed" } | { code: "shell_local_daemon_unverified" } | { code: "shell_local_daemon_config_invalid" } | { code: "shell_local_daemon_port_required" } | { code: "shell_local_daemon_missing" } | { code: "shell_local_daemon_start_failed" } | { code: "shell_local_daemon_shutdown_failed" } | { code: "shell_local_autostart_failed" } | { code: "shell_local_login_autostart_failed" } | { code: "shell_daemon_unreachable" } | { code: "shell_daemon_response_invalid" } | { code: "shell_daemon_certificate_untrusted" } | { code: "shell_connection_changed" } | { code: "shell_daemon_request_denied" } | { code: "shell_daemon_request_cancelled" } | { code: "shell_browser_url_invalid" } | { code: "shell_browser_link_authenticated" } | { code: "shell_browser_open_failed" } | { code: "shell_attachment_source_invalid" } | { code: "shell_attachment_download_failed" } |
+export type ShellProblem = { code: "shell_command_failed" } | { code: "shell_keychain_unavailable" } | { code: "shell_saved_connection_invalid" } | { code: "shell_pairing_save_failed" } | { code: "shell_daemon_address_invalid" } | { code: "shell_pairing_link_required" } | { code: "shell_pairing_code_invalid" } | { code: "shell_pairing_code_unavailable" } | { code: "shell_local_daemon_changed" } | { code: "shell_local_daemon_unverified" } | { code: "shell_local_daemon_config_invalid" } | { code: "shell_local_daemon_port_required" } | { code: "shell_local_daemon_missing" } | { code: "shell_local_daemon_start_failed" } | { code: "shell_local_daemon_shutdown_failed" } | { code: "shell_local_autostart_failed" } | { code: "shell_local_login_autostart_failed" } | { code: "shell_daemon_unreachable" } | { code: "shell_daemon_response_invalid" } | { code: "shell_daemon_certificate_untrusted" } | { code: "shell_connection_changed" } | { code: "shell_daemon_request_denied" } | { code: "shell_daemon_request_cancelled" } | { code: "shell_browser_url_invalid" } | { code: "shell_browser_link_authenticated" } | { code: "shell_browser_open_failed" } |
 /**  An Agent Daemon attachment exceeded the native transfer limit. */
 { code: "shell_attachment_too_large"; params: {
 	max_kib: number,

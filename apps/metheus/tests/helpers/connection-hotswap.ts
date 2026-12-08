@@ -26,7 +26,7 @@ self.onmessage = async ({ data: mode }) => {
     paired: true, baseUrl, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: "http://127.0.0.1:8765", mode: "manual", managed: false, paired: false },
     preferredLanguages: [mode === "switch" ? "ja" : "en"], macos: false,
-    protocol: { version: 6, header: "x-metheus-protocol-version" }, problem: null,
+    protocol: { version: 6 }, problem: null,
   };
   const opened: string[] = [];
   const cancelled: string[] = [];

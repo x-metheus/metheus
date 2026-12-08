@@ -11,8 +11,6 @@ specta = { version = "=2.0.0-rc.28", features = ["derive"] }
 
 [dev-dependencies]
 serde_json.workspace = true
-specta-serde = "=0.0.15"
-specta-typescript = "=0.0.15"
 
 [lints]
 workspace = true

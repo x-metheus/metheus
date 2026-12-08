@@ -232,7 +232,7 @@ impl Store {
             let db = self.0.lock().expect("SQLite connection lock poisoned");
             Ok(db.connection.query_row(
                 "SELECT EXISTS (SELECT 1 FROM mcp_connections
-                 WHERE json_extract(configuration, '$.authentication') NOT IN ('oauth', 'o_auth')
+                 WHERE json_extract(configuration, '$.authentication') != 'oauth'
                     OR json_type(configuration, '$.officialApp') = 'text')",
                 [],
                 |row| row.get(0),
@@ -283,24 +283,30 @@ impl Store {
         default: Entry,
         permission: Permission,
     ) -> Result<()> {
-        let notify = self.run(move |db| {
-            let mut entry = find(&db.connection, default.binding.connection)?.unwrap_or(default);
-            if entry.configuration.permission == permission {
-                return Ok(false);
-            }
-            entry.configuration.permission = permission;
-            entry.revision += 1;
-            commit_scopes(db, |tx| {
-                write_entry(tx, &entry, None)?;
-                tx.execute(
-                    "UPDATE mcp_connections SET revision = revision + 1,
+        let notify = self
+            .run(move |db| {
+                let mut entry =
+                    find(&db.connection, default.binding.connection)?.unwrap_or(default);
+                if entry.configuration.permission == permission {
+                    return Ok(false);
+                }
+                entry.configuration.permission = permission;
+                entry.revision += 1;
+                commit_scopes(db, |tx| {
+                    write_entry(tx, &entry, None)?;
+                    tx.execute(
+                        "UPDATE mcp_connections SET revision = revision + 1,
                         configuration = json_set(configuration, '$.permission', json(?2))
                      WHERE json_extract(configuration, '$.officialApp') = ?1",
-                    params![entry.binding.connection.to_string(), serde_json::to_string(&permission)?],
-                )?;
-                Ok(())
+                        params![
+                            entry.binding.connection.to_string(),
+                            serde_json::to_string(&permission)?
+                        ],
+                    )?;
+                    Ok(())
+                })
             })
-        }).await?;
+            .await?;
         if notify {
             self.events_changed();
         }

@@ -1,4 +1,4 @@
-import type { ProblemBody, ShellProblem } from "./generated/problems.ts";
+import type { ProblemBody, ShellProblem } from "./generated/bindings.ts";
 import { fillPlaceholders, placeholderPattern } from "./i18n/catalogs.ts";
 import type { Locale } from "./i18n/locale.ts";
 import { enProblemControls, enProblems } from "./i18n/problems/en.ts";
@@ -77,7 +77,6 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   shell_daemon_response_invalid: "retry",
   shell_daemon_certificate_untrusted: "retry",
   shell_browser_open_failed: "retry",
-  shell_attachment_download_failed: "retry",
   // A transfer of the same attachment will hit shell_attachment_too_large again.
   shell_download_save_failed: "retry",
   shell_image_download_failed: "retry",

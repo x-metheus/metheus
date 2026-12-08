@@ -37,7 +37,7 @@ import { installNativeFixture } from "./helpers/native-daemon.ts";
 import { TimelineCache, type CachedConversationTimeline } from "../src/lib/timelineCache.ts";
 import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
 
-const protocol = { version: 6, header: "x-metheus-protocol-version" };
+const protocol = { version: 6 };
 const service = "metheus-agent-daemon";
 const bot: AgentBot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
 const user: AgentMessage = { id: 5, role: "user", text: "Check the draft." };
@@ -1467,7 +1467,7 @@ test("paired desktop catches up on other Bots and keeps terminal requests closed
       return Response.json({ service, protocolVersion: protocol.version });
     }
     expect(headers.get("Authorization")).toBe("Bearer fixture-pairing");
-    expect(headers.get(protocol.header)).toBe(String(protocol.version));
+    expect(headers.get("x-metheus-protocol-version")).toBe(String(protocol.version));
     if (url === `${baseUrl}/conversations/events`) {
       connections += 1;
       const body = new ReadableStream<Uint8Array>({ start(stream) {

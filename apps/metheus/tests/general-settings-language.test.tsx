@@ -252,7 +252,7 @@ test("the open Conversation and composer follow a language change", async () => 
 test("a rejected message identifies the composer field in the Display Language", async () => {
   const serviceUrl = "https://composer.example";
   const restoreNative = installNativeFixture({
-    protocol: { version: 6, header: "x-metheus-protocol-version" },
+    protocol: { version: 6 },
     baseUrl: serviceUrl,
   });
   const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
@@ -359,7 +359,7 @@ test("Conversation navigation follows the Display Language", async () => {
   client.setQueryData(["agent-bots", baseUrl], []);
   client.setQueryData(agentSettingsKey(baseUrl, "0"), configuredSettings);
   const restoreNative = installNativeFixture({
-    baseUrl, protocol: { version: 5, header: "x-metheus-protocol-version" },
+    baseUrl, protocol: { version: 5 },
   });
   const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Offline"));
   try {
@@ -697,7 +697,7 @@ async function withSettingsResponses(
   view: ReactNode,
 ) {
   const restoreNative = installNativeFixture({
-    protocol: { version: 1, header: "x-metheus-protocol-version" },
+    protocol: { version: 1 },
     baseUrl,
   });
   const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (input, options) => {

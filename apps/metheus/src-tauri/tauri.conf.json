@@ -33,7 +33,6 @@
           "allow-pair-remote-connection",
           "allow-clear-connection",
           "allow-open-browser",
-          "allow-certificate-untrusted",
           "allow-retry-connection-load",
           "allow-retry-disable-local-login-startup",
           "allow-pending-pairing-request",

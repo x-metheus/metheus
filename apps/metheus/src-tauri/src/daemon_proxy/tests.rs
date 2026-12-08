@@ -431,14 +431,18 @@ fn downloads_stage_outside_the_requests_lock_and_cancel_before_publication() {
 }
 
 #[test]
-fn json_request_debug_omits_request_body_and_header_values() {
+fn json_request_debug_omits_request_body() {
     let request: JsonRequest = serde_json::from_value(json!({
-        "method": "POST", "path": "/settings", "headers": {"Authorization": "private-token"}, "body": "private-key",
-    })).expect("decode request before validation");
+        "method": "POST", "path": "/settings", "body": "private-key",
+    }))
+    .expect("decode request before validation");
     let debug = format!("{request:?}");
     assert!(debug.contains("<redacted 11 bytes>"));
     assert!(!debug.contains("private-key"));
-    assert!(!debug.contains("private-token"));
+    assert!(serde_json::from_value::<JsonRequest>(json!({
+        "method": "GET", "path": "/bots", "headers": {"Authorization": "Bearer other"},
+    }))
+    .is_err());
 }
 
 fn download_into(
@@ -550,7 +554,7 @@ fn health_probes_require_the_main_webview_and_an_allowed_origin_generation() {
 }
 
 #[test]
-fn json_requests_reject_routes_methods_and_headers_outside_the_allowlist() {
+fn json_requests_reject_routes_and_methods_outside_the_allowlist() {
     let origin = "https://daemon.example";
     let connection = decode_connection(&json!({"baseUrl": origin, "token": "fixture"}).to_string())
         .expect("valid fixture connection");
@@ -564,8 +568,6 @@ fn json_requests_reject_routes_methods_and_headers_outside_the_allowlist() {
         json!({"method": "GET", "path": "//other.example/bots"}),
         json!({"method": "GET", "path": "/bots?unexpected=1"}),
         json!({"method": "PUT", "path": "/bots"}),
-        json!({"method": "GET", "path": "/bots", "headers": {"Authorization": "Bearer other"}}),
-        json!({"method": "GET", "path": "/bots", "headers": {"X-Metheus-Protocol-Version": "1"}}),
     ] {
         let error = invoke(
             "main",
@@ -586,7 +588,7 @@ fn json_proxy_attaches_native_credentials_after_verifying_loopback_identity() {
     let response = json_request(
         &window,
         &fixture.origin,
-        json!({"method": "GET", "path": "/bots", "headers": {"accept": "application/json"}}),
+        json!({"method": "GET", "path": "/bots"}),
     )
     .expect("get Bot list through IPC");
     assert_eq!(

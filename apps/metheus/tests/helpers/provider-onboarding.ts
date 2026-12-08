@@ -38,7 +38,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   let current: BootstrapState = {
     paired, baseUrl: paired ? (local ? localUrl : remoteUrl) : null, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: localUrl, mode: "manual", managed: false, paired: local },
-    preferredLanguages: ["en"], macos: false, protocol: { version: 6, header: "x-metheus-protocol-version" },
+    preferredLanguages: ["en"], macos: false, protocol: { version: 6 },
     problem: loginAutostartRetry ? { code: "shell_local_login_autostart_failed", message: "Native login error" } : null,
   };
   const providerRemoval = scenario.startsWith("provider-removal-");

@@ -1,6 +1,6 @@
 //! Restricted native transport for desktop Agent Daemon requests.
 
-use std::collections::{hash_map::Entry, BTreeMap, HashMap};
+use std::collections::{hash_map::Entry, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::{fmt, future::Future, time::Duration};
 
@@ -271,11 +271,10 @@ pub(super) fn require_main<R: Runtime>(webview: &Webview<R>) -> Result<(), Shell
 }
 
 #[derive(Deserialize, Type)]
+#[serde(deny_unknown_fields)]
 pub(super) struct JsonRequest {
     method: String,
     path: String,
-    #[serde(default)]
-    headers: BTreeMap<String, String>,
     body: Option<String>,
 }
 
@@ -285,7 +284,6 @@ impl fmt::Debug for JsonRequest {
             .debug_struct("JsonRequest")
             .field("method", &self.method)
             .field("path", &self.path)
-            .field("header_names", &self.headers.keys())
             .field(
                 "body",
                 &self
@@ -324,13 +322,6 @@ impl JsonRequest {
             Method::from_bytes(self.method.as_bytes()).map_err(|_| request_denied("method"))?;
         if self.body.is_some() && !matches!(method, Method::POST | Method::PUT | Method::PATCH) {
             return Err(request_denied("body"));
-        }
-        for (name, value) in &self.headers {
-            let allowed = name.eq_ignore_ascii_case("accept")
-                || (self.body.is_some() && name.eq_ignore_ascii_case("content-type"));
-            if !allowed || value != "application/json" {
-                return Err(request_denied("headers"));
-            }
         }
         let (path, query) = self
             .path

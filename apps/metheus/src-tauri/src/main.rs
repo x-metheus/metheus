@@ -15,8 +15,6 @@ mod shell_error;
 use agent_daemon::{AutostartRegistrar, LocalDaemon};
 use connection_ipc::{BootstrapState, ConnectionChanged, ConnectionGeneration, ConnectionScope};
 use daemon_proxy::{connection_changed, CurrentProxy, Proxy};
-#[cfg(target_os = "linux")]
-use gio::prelude::*;
 use metheus_credential_redaction::Scrubber;
 use metheus_protocol::ShellProblem::*;
 use metheus_protocol::{ProblemBody, ProblemKind};
@@ -235,8 +233,11 @@ fn service_origin(value: &str) -> Result<Url, ShellError> {
     })?;
     let loopback = is_loopback_service(&url);
     if !(url.scheme() == "https" || (url.scheme() == "http" && loopback))
-        || !url.username().is_empty() || url.password().is_some()
-        || url.path() != "/" || url.query().is_some() || url.fragment().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
     {
         return Err(ShellError::new(
             ShellDaemonAddressInvalid,
@@ -257,9 +258,13 @@ fn is_loopback_service(url: &Url) -> bool {
 
 fn pairing_request(value: &str) -> Option<PairingLink> {
     let url = Url::parse(value).ok()?;
-    if url.scheme() != "metheus" || url.host_str() != Some("pair")
-        || !url.username().is_empty() || url.password().is_some() || url.port().is_some()
-        || !matches!(url.path(), "" | "/") || url.fragment().is_some()
+    if url.scheme() != "metheus"
+        || url.host_str() != Some("pair")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || !matches!(url.path(), "" | "/")
+        || url.fragment().is_some()
     {
         return None;
     }
@@ -602,7 +607,10 @@ async fn store_revocation_notice<R: tauri::Runtime>(
 
 #[tauri::command]
 #[specta::specta]
-fn open_browser<R: tauri::Runtime>(app: tauri::AppHandle<R>, value: String) -> Result<(), ShellError> {
+fn open_browser<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    value: String,
+) -> Result<(), ShellError> {
     let invalid = || ShellError::new(ShellBrowserUrlInvalid, "Invalid browser URL").field("value");
     let url = Url::parse(&value).map_err(|error| invalid().detail(error))?;
     if !matches!(url.scheme(), "https" | "http")
@@ -625,131 +633,14 @@ fn open_browser<R: tauri::Runtime>(app: tauri::AppHandle<R>, value: String) -> R
             let secrets = url
                 .query_pairs()
                 .map(|(_, value)| Zeroizing::new(value.into_owned()))
-                .chain(url.fragment().map(|fragment| Zeroizing::new(fragment.to_owned())));
+                .chain(
+                    url.fragment()
+                        .map(|fragment| Zeroizing::new(fragment.to_owned())),
+                );
             let scrubber = Scrubber::for_lines(secrets, [value, url.to_string()]);
             ShellError::new(ShellBrowserOpenFailed, "Could not open the system browser")
                 .redacted_detail(error, &scrubber)
         })
-}
-
-#[cfg(target_os = "linux")]
-fn probe_certificate(url: &Url) -> Result<bool, ShellError> {
-    let client = gio::SocketClient::new();
-    client.set_tls(true);
-    client.set_timeout(10);
-    Ok(match client.connect_to_uri(url.as_str(), 443, gio::Cancellable::NONE) {
-        Ok(stream) => { let _ = stream.close(gio::Cancellable::NONE); false },
-        Err(error) => error.matches(gio::TlsError::BadCertificate),
-    })
-}
-
-#[cfg(target_os = "macos")]
-fn probe_certificate(url: &Url) -> Result<bool, ShellError> {
-    use security_framework::{
-        policy::SecPolicy,
-        secure_transport::{HandshakeError, SslConnectionType, SslContext, SslProtocolSide},
-    };
-    use std::net::{TcpStream, ToSocketAddrs};
-    let Some(host) = url.host() else { return Ok(false); };
-    let host = match host {
-        url::Host::Domain(domain) => std::borrow::Cow::Borrowed(domain),
-        url::Host::Ipv4(address) => std::borrow::Cow::Owned(address.to_string()),
-        url::Host::Ipv6(address) => std::borrow::Cow::Owned(address.to_string()),
-    };
-    let timeout = std::time::Duration::from_secs(10);
-    let Ok(addresses) = (host.as_ref(), url.port_or_known_default().unwrap_or(443)).to_socket_addrs() else { return Ok(false); };
-    let Some(stream) = addresses.filter_map(|address| TcpStream::connect_timeout(&address, timeout).ok()).next() else { return Ok(false); };
-    if stream.set_read_timeout(Some(timeout)).is_err() || stream.set_write_timeout(Some(timeout)).is_err() { return Ok(false); }
-    let Ok(mut context) = SslContext::new(SslProtocolSide::CLIENT, SslConnectionType::STREAM) else { return Ok(false); };
-    if context.set_peer_domain_name(&host).is_err() || context.set_break_on_server_auth(true).is_err() { return Ok(false); }
-    // Stop at server authentication: diagnose system trust without sending credentials or accepting an exception.
-    let Err(HandshakeError::Interrupted(handshake)) = context.handshake(stream) else { return Ok(false); };
-    if !handshake.server_auth_completed() { return Ok(false); }
-    let Ok(Some(mut trust)) = handshake.context().peer_trust2() else { return Ok(false); };
-    if trust.set_policy(&SecPolicy::create_ssl(SslProtocolSide::SERVER, Some(&host))).is_err() { return Ok(false); }
-    Ok(trust.evaluate_with_error().is_err())
-}
-
-#[cfg(windows)]
-fn probe_certificate(url: &Url) -> Result<bool, ShellError> {
-    use schannel::{
-        schannel_cred::{Direction, SchannelCred},
-        tls_stream,
-    };
-    use std::net::TcpStream;
-    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
-    use std::time::Duration;
-
-    let timeout = Duration::from_secs(10);
-    let addresses = match url.socket_addrs(|| Some(443)) {
-        Ok(addresses) => addresses,
-        Err(_) => return Ok(false),
-    };
-    let Some(stream) = addresses
-        .iter()
-        .find_map(|address| TcpStream::connect_timeout(address, timeout).ok())
-    else {
-        return Ok(false);
-    };
-    stream
-        .set_read_timeout(Some(timeout))
-        .and_then(|_| stream.set_write_timeout(Some(timeout)))
-        .map_err(|error| {
-            ShellError::new(
-                ShellCommandFailed,
-                "Could not configure the TLS certificate check",
-            )
-            .detail(error)
-        })?;
-    let credentials = SchannelCred::builder()
-        .acquire(Direction::Outbound)
-        .map_err(|error| {
-            ShellError::new(
-                ShellCommandFailed,
-                "Could not initialize Windows TLS certificate validation",
-            )
-            .detail(error)
-        })?;
-    let untrusted = Arc::new(AtomicBool::new(false));
-    let validation_failed = Arc::clone(&untrusted);
-    let host = url.host_str().expect("validated Service host").trim_start_matches('[').trim_end_matches(']');
-    let _ = tls_stream::Builder::new().domain(host).verify_callback(move |validation| {
-        // Observe Windows trust/hostname validation without accepting an invalid certificate.
-        validation.result().inspect_err(|_| validation_failed.store(true, Ordering::Relaxed))
-    }).connect(credentials, stream);
-    Ok(untrusted.load(Ordering::Relaxed))
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn certificate_untrusted(
-    webview: tauri::Webview,
-    proxy: tauri::State<'_, CurrentProxy>,
-    origin: String,
-) -> Result<bool, ShellError> {
-    daemon_proxy::require_main(&webview)?;
-    let url = service_origin(&origin).map_err(|error| error.field("origin"))?;
-    if url.scheme() != "https" {
-        return Ok(false);
-    }
-    let proxy = proxy.get();
-    let origin = url.origin().ascii_serialization();
-    if proxy
-        .connection
-        .as_ref()
-        .is_some_and(|active| active.base_url != origin)
-    {
-        return Err(ShellError::new(
-            ShellPairingLinkRequired,
-            "Certificate probe is restricted to the paired Agent Daemon",
-        )
-        .field("origin"));
-    }
-    let result = tauri::async_runtime::spawn_blocking(move || probe_certificate(&url)).await;
-    proxy.require_current(None)?;
-    result.map_err(|error| {
-        ShellError::new(ShellCommandFailed, "The TLS certificate check failed").detail(error)
-    })?
 }
 
 #[tauri::command]
@@ -1000,7 +891,9 @@ fn main() {
     let context = {
         let mut context = context;
         if let Some(directory) = std::env::var_os("METHEUS_SMOKE_DIR") {
-            context.config_mut().app.app_directories_override = Some(tauri::utils::config::AppDirectoriesOverride::Root(directory.into()));
+            context.config_mut().app.app_directories_override = Some(
+                tauri::utils::config::AppDirectoriesOverride::Root(directory.into()),
+            );
         }
         context
     };
@@ -1045,7 +938,9 @@ fn main() {
                 let _ = window.set_focus();
             }
         }
-        for link in arguments.iter().skip(1) { receive_link(app, link); }
+        for link in arguments.iter().skip(1) {
+            receive_link(app, link);
+        }
     }));
     #[cfg(desktop)]
     let builder = {
@@ -1061,7 +956,11 @@ fn main() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .manage(UpdateExit::default())
         .manage(desktop_tools::DesktopTools::default())
         .manage(mcp_oauth_callback::McpOauthCallbacks::default())
@@ -1074,10 +973,14 @@ fn main() {
             bindings.mount_events(app);
             notifications::install(app.handle())?;
             app.manage(desktop_tools::credentials::CredentialFiles::start(
-                app.path().app_local_data_dir()?.join("credential-executions"),
+                app.path()
+                    .app_local_data_dir()?
+                    .join("credential-executions"),
             ));
             let daemon = LocalDaemon::for_desktop(
-                app.path().app_local_data_dir()?.join(agent_daemon::PROFILE_DIRECTORY),
+                app.path()
+                    .app_local_data_dir()?
+                    .join(agent_daemon::PROFILE_DIRECTORY),
                 app.path().resource_dir().ok(),
                 saved_instance.clone(),
             );
@@ -1100,7 +1003,9 @@ fn main() {
                     .start(app.handle().clone(), connection);
             }
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title(app.package_info().name.as_str()).inner_size(1200.0, 800.0).min_inner_size(480.0, 480.0)
+                .title(app.package_info().name.as_str())
+                .inner_size(1200.0, 800.0)
+                .min_inner_size(480.0, 480.0)
                 .disable_drag_drop_handler()
                 .on_navigation(|url| allows_app_navigation(url, cfg!(dev)))
                 .build()?;
@@ -1109,13 +1014,16 @@ fn main() {
         .on_window_event(|_, event| match event {
             tauri::WindowEvent::CloseRequested { .. } => tracing::info!("window-close-requested"),
             tauri::WindowEvent::Destroyed => tracing::info!("window-destroyed"),
-            _ => {},
+            _ => {}
         })
         .build(context);
     let application = match application {
         Ok(application) => application,
         Err(_) => {
-            tracing::error!(error_code = "native_app_build_failed", "Could not start the desktop app");
+            tracing::error!(
+                error_code = "native_app_build_failed",
+                "Could not start the desktop app"
+            );
             std::process::exit(1);
         }
     };
@@ -1177,14 +1085,19 @@ fn saved_local_pairing_requires_a_daemon_identity() {
 
 #[test]
 fn native_credential_round_trips_in_keychain_storage() {
-    let legacy = decode_connection(r#"{"baseUrl":"https://daemon.example","token":"fixture-token"}"#).unwrap();
+    let legacy =
+        decode_connection(r#"{"baseUrl":"https://daemon.example","token":"fixture-token"}"#)
+            .unwrap();
     assert!(legacy.native_credential.is_none());
     let paired = decode_connection(
         r#"{"baseUrl":"https://daemon.example","token":"fixture-token","nativeCredential":"native-fixture"}"#,
     ).unwrap();
     let stored = serde_json::to_string(&paired).unwrap();
     let restored = decode_connection(&stored).unwrap();
-    assert_eq!(restored.native_credential.as_deref(), Some("native-fixture"));
+    assert_eq!(
+        restored.native_credential.as_deref(),
+        Some("native-fixture")
+    );
     assert_eq!(restored.token, legacy.token);
 }
 
@@ -1201,7 +1114,11 @@ fn pairing_links_require_the_metheus_scheme() {
 #[cfg(test)]
 #[test]
 fn navigation_allows_only_app_origins_and_the_exact_vite_origin_in_dev() {
-    for app in ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"] {
+    for app in [
+        "tauri://localhost",
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+    ] {
         let url = Url::parse(app).expect("app origin");
         assert!(allows_app_navigation(&url, false), "{app}");
         assert!(allows_app_navigation(&url, true), "{app}");
@@ -1221,48 +1138,5 @@ fn navigation_allows_only_app_origins_and_the_exact_vite_origin_in_dev() {
         let url = Url::parse(foreign).expect("foreign origin");
         assert!(!allows_app_navigation(&url, true), "{foreign}");
         assert!(!allows_app_navigation(&url, false), "{foreign}");
-    }
-}
-
-#[cfg(all(test, target_os = "macos"))]
-mod tests {
-    use super::*;
-    use std::process::{Command, Stdio};
-
-    #[test]
-    fn certificate_probe_rejects_untrusted_ipv6_tls() { check_certificate_probe("[::1]:0"); }
-
-    #[test]
-    fn certificate_probe_distinguishes_untrusted_tls_from_an_unreachable_service() {
-        check_certificate_probe("127.0.0.1:0");
-    }
-
-    fn check_certificate_probe(bind: &str) {
-        let directory = std::env::temp_dir().join(format!("metheus-tls-{}-{}", std::process::id(), if bind.starts_with('[') { "ipv6" } else { "ipv4" }));
-        std::fs::create_dir_all(&directory).unwrap();
-        let certificate = directory.join("cert.pem");
-        let key = directory.join("key.pem");
-        let generated = Command::new("openssl").args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost", "-keyout"])
-            .arg(&key).arg("-out").arg(&certificate).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
-        assert!(generated.success());
-        let listener = std::net::TcpListener::bind(bind).unwrap();
-        let address = listener.local_addr().unwrap();
-        drop(listener);
-        let mut server = Command::new("openssl").args(["s_server", "-accept", &address.to_string(), "-cert"])
-            .arg(&certificate).arg("-key").arg(&key).arg("-quiet")
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-        let result = std::panic::catch_unwind(|| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while std::net::TcpStream::connect(address).is_err() {
-                assert!(std::time::Instant::now() < deadline, "TLS fixture did not start");
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            assert!(probe_certificate(&Url::parse(&format!("https://{address}")).unwrap()).unwrap());
-        });
-        let _ = server.kill();
-        let _ = server.wait();
-        std::fs::remove_dir_all(directory).unwrap();
-        result.unwrap();
-        assert!(!probe_certificate(&Url::parse(&format!("https://{address}")).unwrap()).unwrap());
     }
 }

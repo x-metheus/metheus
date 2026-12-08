@@ -14,7 +14,6 @@ fn main() {
             "pair_remote_connection",
             "clear_connection",
             "open_browser",
-            "certificate_untrusted",
             "retry_connection_load",
             "retry_disable_local_login_startup",
             "pending_pairing_request",
