@@ -9,7 +9,7 @@ use super::{
 };
 use axum::body::{Body, Bytes};
 use axum::extract::State;
-use axum::http::header::{AUTHORIZATION, LOCATION};
+use axum::http::header::{AUTHORIZATION, LOCATION, RETRY_AFTER};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -139,11 +139,17 @@ async fn responses_failure(uri: Uri, headers: HeaderMap, Json(body): Json<Value>
         "/rate-limit/responses" => StatusCode::TOO_MANY_REQUESTS,
         _ => unreachable!("inference failure fixture has a fixed route"),
     };
-    (
+    let mut response = (
         status,
         Json(json!({"error": {"message": format!("{INFERENCE_ERROR_BODY} {OPENAI_KEY}")}})),
     )
-        .into_response()
+        .into_response();
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        response
+            .headers_mut()
+            .insert(RETRY_AFTER, "31".parse().unwrap());
+    }
+    response
 }
 
 async fn responses_reply(call: ProviderCall, stream: &mut ReplyStream, text: &str) {
@@ -1006,6 +1012,107 @@ async fn validates_edits_against_the_exact_connection_and_preserves_committed_se
     assert!(!logs.contains("fixture storage failure"));
 }
 
+async fn start_retry_fixture() -> (tempfile::TempDir, Upstream, Daemon, Client) {
+    let mut upstream = Upstream::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("settings/.metheus/metheus.sqlite3");
+    let client = http_client();
+    let daemon = Daemon::launch(settings_command(&db, &upstream.provider)).await;
+    let save = request(&client, &daemon, Method::POST, "")
+        .bearer_auth(SETTINGS_TOKEN)
+        .json(
+            &json!({"name": "Fixture", "baseUrl": upstream.base_url("retry"),
+            "authentication": "none", "model": MODEL}),
+        );
+    let (response, ()) = tokio::join!(save.send(), async {
+        upstream.list("retry", None).await.reply(&[MODEL]);
+    });
+    settings_json(response.unwrap(), StatusCode::OK).await;
+    (directory, upstream, daemon, client)
+}
+
+async fn fail_responses_stream(call: ProviderCall) {
+    call.frame(
+        json!({"type": "error", "error": {"code": "server_error", "message": "Fixture failure"}})
+            .to_string(),
+    )
+    .await;
+}
+
+async fn expect_model_call_failure(upstream: &mut Upstream, reply: &mut ReplyStream) {
+    tokio::select! {
+        biased;
+        _ = upstream.provider.next() => panic!("model call unexpectedly retried"),
+        failure = reply.expect("error") => assert_eq!(failure["code"], "turn_reply_incomplete"),
+    }
+    assert!(reply.next().await.is_none());
+}
+
+#[tokio::test]
+async fn model_call_retries_at_most_twice_before_streaming() {
+    let (_directory, mut upstream, daemon, client) = start_retry_fixture().await;
+    let bot = daemon.create(&client).await;
+    let mut reply = ReplyStream::new(
+        daemon
+            .send(&client, super::bot_id(&bot), "Retry before streaming.")
+            .await,
+    );
+    for _ in 0..3 {
+        tokio::select! {
+            call = upstream.turn("retry", None, MODEL) => fail_responses_stream(call).await,
+            _ = reply.next() => panic!("model call ended before using its retry budget"),
+        }
+    }
+    expect_model_call_failure(&mut upstream, &mut reply).await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn model_call_does_not_retry_after_streaming() {
+    let (_directory, mut upstream, daemon, client) = start_retry_fixture().await;
+    let bot = daemon.create(&client).await;
+    let mut reply = ReplyStream::new(
+        daemon
+            .send(&client, super::bot_id(&bot), "Stream a partial reply.")
+            .await,
+    );
+    let call = upstream.turn("retry", None, MODEL).await;
+    call.frame(
+        json!({"type": "response.output_text.delta", "output_index": 0,
+        "content_index": 0, "item_id": "msg_fixture", "delta": "Partial reply."})
+        .to_string(),
+    )
+    .await;
+    assert_eq!(reply.expect("fragment").await["text"], "Partial reply.");
+    fail_responses_stream(call).await;
+    expect_model_call_failure(&mut upstream, &mut reply).await;
+
+    let bot = daemon.create(&client).await;
+    let mut reply = ReplyStream::new(
+        daemon
+            .send(&client, super::bot_id(&bot), "Stream a partial tool call.")
+            .await,
+    );
+    let call = upstream.turn("retry", None, MODEL).await;
+    call.frame(
+        json!({"type": "response.output_item.added", "output_index": 0, "item": {
+            "type": "function_call", "id": TOOL_ITEM_ID, "call_id": TOOL_CALL_ID,
+            "name": "inspect_user_memory", "arguments": ""
+        }})
+        .to_string(),
+    )
+    .await;
+    call.frame(
+        json!({"type": "response.function_call_arguments.delta", "output_index": 0,
+        "item_id": TOOL_ITEM_ID, "delta": "{"})
+        .to_string(),
+    )
+    .await;
+    fail_responses_stream(call).await;
+    expect_model_call_failure(&mut upstream, &mut reply).await;
+    daemon.stop().await;
+}
+
 #[tokio::test]
 async fn custom_inference_failures_log_only_safe_diagnostics() {
     let mut upstream = Upstream::start().await;
@@ -1068,14 +1175,16 @@ async fn custom_inference_failures_log_only_safe_diagnostics() {
         (401, "provider_authentication_failed"),
         (429, "provider_rate_limited"),
     ] {
-        assert!(
-            logs.lines()
-                .any(|line| line.contains("Provider inference failed")
+        let failures = logs
+            .lines()
+            .filter(|line| {
+                line.contains("Provider inference failed")
                     && line.contains(&format!("upstream_status=Some({status})"))
                     && line.contains(code)
-                    && line.contains("duration_ms=")),
-            "missing inference diagnostics for HTTP {status}"
-        );
+                    && line.contains("duration_ms=")
+            })
+            .count();
+        assert_eq!(failures, 1, "expected one attempt for HTTP {status}");
     }
     super::assert_secret_free(logs.as_bytes());
     assert!(!logs.contains(INFERENCE_ERROR_BODY));

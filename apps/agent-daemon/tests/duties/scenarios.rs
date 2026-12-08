@@ -257,6 +257,13 @@ async fn a_duties_change_requires_current_user_text_and_a_completed_reply() {
         message["role"] == "tool" && message["content"].to_string().contains("completed reply")
     }));
     drop(incomplete);
+    // This call streamed nothing. The earlier tool call does not suppress its retries.
+    for _ in 0..2 {
+        tokio::select! {
+            call = provider.next() => drop(call),
+            _ = reply.next() => panic!("incomplete reply ended before both retries"),
+        }
+    }
     assert_eq!(reply.expect("error").await["code"], "turn_reply_incomplete");
     let after = daemon.read(&client, id).await;
     assert_eq!(after["bot"]["duties"], DUTIES);
