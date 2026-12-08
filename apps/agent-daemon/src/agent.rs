@@ -158,3 +158,6 @@ where
         finish(task.await.ok())
     })
 }
+
+#[cfg(test)]
+mod tests;
