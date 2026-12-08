@@ -26,6 +26,9 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 dirs = "7"
 base64.workspace = true
+cap-fs-ext.workspace = true
+cap-std.workspace = true
+metheus-credential-files.workspace = true
 metheus-credential-redaction.workspace = true
 metheus-daemon-instance.workspace = true
 reqwest = { workspace = true, features = ["json"] }
@@ -46,6 +49,9 @@ zeroize.workspace = true
 [dev-dependencies]
 metheus-daemon-instance = { workspace = true, features = ["test-util"] }
 tauri = { version = "=2.12.5", features = ["test"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "=3.6.3", features = ["sync-secret-service", "crypto-rust", "vendored"] }

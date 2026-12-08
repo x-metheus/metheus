@@ -168,13 +168,14 @@ impl Tool for CredentialShell {
             })?;
         args.cwd = (!cwd.is_empty()).then(|| cwd.to_owned());
         let mut launcher = self.processes.launcher().in_dir(&self.place.base);
-        let lease = files.lease().map_err(|_| files_unavailable())?;
+        let mut lease = files.lease().map_err(|_| files_unavailable())?;
         let values = credentials
             .iter()
             .map(|attachment| resolved[&attachment.handle].fields[&attachment.field].value());
         for (offset, value) in values.clone().enumerate() {
             let index = offset + 1;
-            let path = lease.write(index, value).map_err(|_| files_unavailable())?;
+            let path = CredentialFiles::write(&mut lease, index, value)
+                .map_err(|_| files_unavailable())?;
             launcher = launcher.with_env(format!("{FILE_ENV_PREFIX}{index}"), path);
         }
         let scrubber = Scrubber::for_lines(

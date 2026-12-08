@@ -3988,11 +3988,15 @@ name = "metheus"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "cap-fs-ext",
+ "cap-std",
  "dirs 7.0.0",
  "http-body-util",
  "hyper",
  "hyper-util",
  "keyring",
+ "libc",
+ "metheus-credential-files",
  "metheus-credential-redaction",
  "metheus-daemon-instance",
  "metheus-logging",
@@ -4047,6 +4051,7 @@ dependencies = [
  "futures",
  "image",
  "libc",
+ "metheus-credential-files",
  "metheus-credential-redaction",
  "metheus-daemon-instance",
  "metheus-logging",
@@ -4082,6 +4087,17 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "metheus-credential-files"
+version = "0.1.0"
+dependencies = [
+ "cap-fs-ext",
+ "cap-std",
+ "libc",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]
