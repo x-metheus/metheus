@@ -258,13 +258,13 @@ test("the open Conversation and composer follow a language change", async () => 
 test("a rejected message identifies the composer field in the Display Language", async () => {
   const serviceUrl = "https://composer.example";
   const restoreNative = installNativeFixture({
-    protocol: { version: 6 },
+    protocol: { version: 7 },
     baseUrl: serviceUrl,
   });
   const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
   const message = "message text must be nonempty";
   const fetcher = spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(Response.json({ service: "metheus-agent-daemon", protocolVersion: 6 }))
+    .mockResolvedValueOnce(Response.json({ service: "metheus-agent-daemon", protocolVersion: 7 }))
     .mockResolvedValueOnce(Response.json({ bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [] }))
     .mockResolvedValueOnce(new Response(new ReadableStream(), { headers: { "Content-Type": "text/event-stream" } }))
     .mockResolvedValueOnce(Response.json({ code: "message_text_required", field: "text", message }, { status: 400 }));
@@ -310,7 +310,7 @@ test("a stored Turn failure follows the Display Language of the open Conversatio
   });
 });
 
-test("Conversation translates attachment, activity, and card controls while preserving their content", async () => {
+test("Conversation translates attachment, Activity Status, and card controls while preserving their content", async () => {
   await withDesktop(async (browser, start) => {
     const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
     const card: BotCardPart = { kind: "bot_card", id: "date_card", summary: "Schedule proofing", catalogVersion: 1, messages: [
@@ -325,11 +325,10 @@ test("Conversation translates attachment, activity, and card controls while pres
       { version: "1.0", updateDataModel: { surfaceId: "date_card", path: "/", value: {} } },
     ] };
     const feed = createConversationFeed();
-    reconcileConversationSnapshot(feed, { bot, cursor: "4", hasEarlier: false, unsettled: [], work: [], provisional: [], activityStatus: null, nativeDesktopConsentPending: false, items: [
+    reconcileConversationSnapshot(feed, { bot, cursor: "4", hasEarlier: false, unsettled: [], work: [{ messageId: 1, status: "running" }], provisional: [], activityStatus: null, nativeDesktopConsentPending: false, items: [
       { kind: "message", position: "1", settled: true, message: { id: 1, role: "user", text: "Check this file.", attachments: [
         { id: "draft", name: "draft.txt", mediaType: "text/plain", available: true },
       ] } },
-      { kind: "tool", position: "2", settled: true, tool: { id: "review", name: "review_draft", status: "failed", reason: "The draft was unavailable." } },
       { kind: "message", position: "3", settled: false, message: { id: 3, role: "assistant", text: "Looks good to me.", cards: [card] },
         cardStates: [{ cardId: card.id, outcome: "pending" }] },
       { kind: "message", position: "4", settled: false, message: { id: 4, role: "assistant", text: "One last question.", cards: [
@@ -344,7 +343,7 @@ test("Conversation translates attachment, activity, and card controls while pres
 
     await chooseLanguage(browser, "日本語");
     expect(document.querySelector('button[aria-label="draft.txt を表示"]') !== null).toBe(true);
-    expect(document.querySelector('[aria-label="ツールのアクティビティ"]')?.textContent).toBe("review_draft失敗The draft was unavailable.");
+    expect(document.querySelector('[data-slot="marker"][role="status"]')?.textContent).toContain("処理中…");
     expect(document.querySelector('form[aria-label="Bot の質問"]')?.textContent).toContain("Any notes?（任意）");
     expect(document.body.textContent).toContain("Looks good to me.");
     expect(document.querySelector('[aria-label="Schedule proofing"] button')?.textContent).toBe("Confirm proofing");
@@ -365,7 +364,7 @@ test("Conversation navigation follows the Display Language", async () => {
   client.setQueryData(["agent-bots", baseUrl], []);
   client.setQueryData(agentSettingsKey({ expectedOrigin: baseUrl, connectionGeneration: "0" }), configuredSettings);
   const restoreNative = installNativeFixture({
-    baseUrl, protocol: { version: 5 },
+    baseUrl, protocol: { version: 7 },
   });
   const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Offline"));
   try {
@@ -453,7 +452,7 @@ const providerSettingsAccess = [["writable", true], ["read-only", false]] as con
 
 test.each(providerSettingsAccess)("an empty workspace requires a Provider Configuration with %s Settings", async (_, writable) => {
   await withSettingsResponses({
-    "/health": { service: "metheus-agent-daemon", protocolVersion: 1 },
+    "/health": { service: "metheus-agent-daemon", protocolVersion: 7 },
     "/bots": [],
     "/settings": { ...unconfiguredSettings, writable },
     "/settings/providers": { currentId: null, configurations: [] },
@@ -503,7 +502,7 @@ test.each(providerSettingsAccess)("an empty workspace requires a Provider Config
 test("pending and failed Agent Settings refreshes preserve the last confirmed provider state", async () => {
   const refreshedSettings = Promise.withResolvers<AgentSettings>();
   const responses: Record<string, unknown> = {
-    "/health": { service: "metheus-agent-daemon", protocolVersion: 1 },
+    "/health": { service: "metheus-agent-daemon", protocolVersion: 7 },
     "/bots": [],
     "/settings": configuredSettings,
   };
@@ -530,7 +529,7 @@ test("pending and failed Agent Settings refreshes preserve the last confirmed pr
 test.each(providerSettingsAccess)("an open New Bot dialog blocks creation after provider removal with %s Settings", async (_, writable) => {
   let botCreations = 0;
   const responses: Record<string, unknown> = {
-    "/health": { service: "metheus-agent-daemon", protocolVersion: 1 },
+    "/health": { service: "metheus-agent-daemon", protocolVersion: 7 },
     "/bots": [],
     "/settings": configuredSettings,
     "/settings/providers": { currentId: null, configurations: [] },
@@ -616,12 +615,11 @@ function dispatchFileDrag(browser: Window, target: BrowserElement, type: "drop" 
 test.each(providerSettingsAccess)("provider removal preserves the Conversation draft and queued work with %s Settings", async (_, writable) => {
   const sent: unknown[] = [];
   const responses: Record<string, unknown> = {
-    "/health": { service: "metheus-agent-daemon", protocolVersion: 1 },
+    "/health": { service: "metheus-agent-daemon", protocolVersion: 7 },
     "/bots": [planner],
     "/bots/planner": plannerConversation,
     "/bots/planner/events": openEventStream,
     "/conversations/events": openEventStream,
-    "/credential-recoveries": [],
     "/bots/planner/credential-requests": [],
     "/settings": configuredSettings,
     "/settings/providers": { currentId: null, configurations: [] },
@@ -705,7 +703,7 @@ async function withSettingsResponses(
   view: ReactNode,
 ) {
   const restoreNative = installNativeFixture({
-    protocol: { version: 1 },
+    protocol: { version: 7 },
     baseUrl,
   });
   const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (input, options) => {
@@ -810,7 +808,7 @@ test("the workspace reflects the shared Scheduled Tasks panel state", async () =
   const bot = { id: "planner", name: "Planner", duties: null };
   const daemon: LocalDaemonInfo = { baseUrl, paired: false, mode: "manual", managed: false };
   await withSettingsResponses({
-    "/health": { service: "metheus-agent-daemon", protocolVersion: 1 },
+    "/health": { service: "metheus-agent-daemon", protocolVersion: 7 },
     "/bots": [bot],
     "/bots/planner": { bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [] },
     "/bots/planner/scheduled-tasks": { plans: [], failures: [] },
@@ -835,7 +833,7 @@ test("actionable notification destinations select the correct Bot and drawer", a
   const snapshot = (bot: typeof chat) => ({ bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [] });
   const daemon: LocalDaemonInfo = { baseUrl, paired: false, mode: "manual", managed: false };
   await withSettingsResponses({
-    "/health": { service: "metheus-agent-daemon", protocolVersion: 1 },
+    "/health": { service: "metheus-agent-daemon", protocolVersion: 7 },
     "/bots": [chat, reports],
     "/bots/chat": snapshot(chat),
     "/bots/reports": snapshot(reports),
@@ -845,7 +843,7 @@ test("actionable notification destinations select the correct Bot and drawer", a
     }] },
     "/settings": configuredSettings,
   }, async (browser, start) => {
-    const activation = { bot: reports.id, destination: "scheduled_tasks", requestId: null, toolId: null } as const;
+    const activation = { bot: reports.id, destination: "scheduled_tasks", requestId: null } as const;
     initializeConnection(await daemonBootstrap());
     await start(["en"]);
     await waitForSettingsElement(browser, 'h1[title="Chat Bot"]');

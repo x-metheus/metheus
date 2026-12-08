@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-use super::host_tools::{approval, latest_result, next_tool_event, pair, set_permissions, tool};
+use super::host_tools::{approval, latest_result, pair, set_permissions, tool};
 use super::scheduled_tasks::{chat_tool, tool_definition};
 use super::{
     BOOTSTRAP_KEY, DEADLINE, Daemon, ObserverReplies, Provider, ProviderCall, ReplyStream,
@@ -857,7 +857,6 @@ async fn interactive_http_requires_fresh_approval_for_the_entire_credential_set(
     let bot = daemon.create(&client).await;
     let bot = bot_id(&bot);
     let mut events = daemon.events(&client, bot, 0).await;
-    let mut activity = daemon.events(&client, bot, 0).await;
     let mut reply = ReplyStream::new(
         daemon
             .send(&client, bot, "Post to the bound demo endpoint.")
@@ -919,23 +918,8 @@ async fn interactive_http_requires_fresh_approval_for_the_entire_credential_set(
     assert!(latest_result(&call).contains("vault_approval_denied_or_stale"));
     assert!(server.take().is_empty());
     chat_reply(call, &mut reply, "The request was denied.").await;
-    let attempt = loop {
-        let event = next_tool_event(&mut activity).await;
-        if event["problem"]["code"] == "tool_approval_denied" {
-            assert_eq!(event["retry"]["outcomeUnknown"], false);
-            break event;
-        }
-    };
-    let attempt = attempt["id"].as_str().unwrap();
-    assert_eq!(
-        client
-            .post(format!("{}/bots/{bot}/tools/{attempt}/retry", daemon.url))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::ACCEPTED
-    );
+    let mut repeated = ReplyStream::new(daemon.send(&client, bot, "Try the same bound request again.").await);
+    tool(provider.next().await, 1, HTTP, request.clone()).await;
     let retried = approval(&mut events).await;
     assert_eq!(retried["status"], "pending");
     assert_ne!(retried["id"], denied["id"]);
@@ -958,14 +942,9 @@ async fn interactive_http_requires_fresh_approval_for_the_entire_credential_set(
         respond(&retried, "approve").await.unwrap().status(),
         StatusCode::CONFLICT
     );
-    loop {
-        let event = next_tool_event(&mut activity).await;
-        if event["retryOf"] == attempt && event["status"] != "running" {
-            assert_eq!(event["status"], "failed");
-            assert_eq!(event["retry"]["outcomeUnknown"], false);
-            break;
-        }
-    }
+    let refused = provider.next().await;
+    assert!(latest_result(&refused).contains("vault_approval_denied_or_stale"));
+    chat_reply(refused, &mut repeated, "The credential changed before approval.").await;
     assert!(server.take().is_empty());
 
     let mut reply = ReplyStream::new(

@@ -12,7 +12,7 @@ pub(crate) mod recovery;
 pub(crate) mod scheduled_tasks;
 pub(crate) mod schema;
 mod timeline;
-mod tools;
+mod subagents;
 pub(crate) mod vault;
 pub(crate) mod web_search;
 pub(crate) mod work;
@@ -28,10 +28,7 @@ pub(crate) use events::{
 };
 pub(crate) use notifications::LiveEvent;
 pub(crate) use timeline::{ConversationSnapshot, ConversationTimelinePage, InvalidTimelineItem};
-pub(crate) use tools::{
-    SubagentFailure, SubagentInput, SubagentReport, SubagentRetry, ToolConfirmation,
-    ToolDestination, ToolInput, ToolOffer, ToolProgress, ToolRetry, ToolStatus,
-};
+pub(crate) use subagents::SubagentFailure;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};

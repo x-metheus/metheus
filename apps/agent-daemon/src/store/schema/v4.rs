@@ -1,16 +1,34 @@
 use anyhow::Result;
 use metheus_protocol::{Problem, ProblemBody};
 use ring::{digest, rand::{SecureRandom, SystemRandom}};
+use rig_core::message::ToolFunction;
 use rusqlite::{OptionalExtension, Transaction, params};
+use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::agent::execution_permissions::PermissionMode;
+use crate::agent::execution_permissions::{ExecutionScope, PermissionMode};
 use crate::store::recovery::{
     self, EffectScope, GuardId, GuardState, ScheduledRunFailure, SettingsShortcut,
 };
-use crate::store::{Role, ToolDestination, ToolInput, mcp};
+use crate::store::{Role, mcp};
+
+// Only the historical v3 migration reads this input. Serde ignores retired retry fields.
+#[derive(Deserialize)]
+struct LegacyToolInput {
+    function: ToolFunction,
+    destination: LegacyToolDestination,
+    source: Option<i64>,
+    execution: Option<ExecutionScope>,
+}
+
+#[derive(Deserialize)]
+enum LegacyToolDestination {
+    Daemon,
+    Desktop(Uuid),
+    Mcp(crate::mcp::Binding),
+}
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(include_str!("v4_recovery.sql"))?;
@@ -62,7 +80,7 @@ fn import_guard(
     let Some(input) = input.filter(|input| input["may_change_external_state"].as_bool() == Some(true)) else {
         return Ok(());
     };
-    let input: ToolInput = serde_json::from_value(input.clone())?;
+    let input: LegacyToolInput = serde_json::from_value(input.clone())?;
     if input.function.invalid_arguments.is_some()
         || input.execution.is_some_and(|scope| scope.mode == PermissionMode::ReadOnly)
     {
@@ -71,13 +89,13 @@ fn import_guard(
     let name = input.function.name.as_str();
     let arguments = Value::Object(input.function.arguments);
     let (scope, operation, arguments) = match input.destination {
-        ToolDestination::Desktop(device) if matches!(name, "desktop_edit" | "desktop_write" | "desktop_shell") => {
+        LegacyToolDestination::Desktop(device) if matches!(name, "desktop_edit" | "desktop_write" | "desktop_shell") => {
             (EffectScope::Desktop { device }, name, arguments)
         }
-        ToolDestination::Daemon if matches!(name, "shell" | "edit" | "write") => {
+        LegacyToolDestination::Daemon if matches!(name, "shell" | "edit" | "write") => {
             (EffectScope::Daemon, name, arguments)
         }
-        ToolDestination::Daemon if name == "http_request"
+        LegacyToolDestination::Daemon if name == "http_request"
             && matches!(arguments["method"].as_str(), Some("POST" | "PUT" | "PATCH" | "DELETE")) =>
         {
             let Some(url) = arguments["url"].as_str() else { return Ok(()); };
@@ -92,7 +110,7 @@ fn import_guard(
             let scope = recovery::http_scope(tx, url, &handles)?;
             (scope, name, arguments)
         }
-        ToolDestination::Mcp(binding) => {
+        LegacyToolDestination::Mcp(binding) => {
             let Some(tool) = arguments["tool"].as_str() else { return Ok(()); };
             if name != crate::mcp::CALL || !arguments["arguments"].is_object() {
                 return Ok(());

@@ -20,12 +20,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageSource};
+use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageSource, owning_bot};
 use crate::agent::execution_permissions::ExecutionScopes;
-use crate::agent::host_approval::RetryBot;
 use crate::agent::read_retry::{ReadRetry, transient_http, transient_status};
 use crate::agent::spawn_tool_answer;
-use crate::agent::tool_progress::owning_bot;
 use crate::approvals::{self, Check, Proposal, ReviewArguments};
 use crate::store::Store;
 use crate::store::web_search::Provider as WebSearchProvider;
@@ -83,13 +81,13 @@ fn called(
     called: On<ToolCalled<Args>>,
     search: Res<SearchTool>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    context: Query<(Option<&UserMessageSource>, Option<&RetryBot>)>,
+    sources: Query<&UserMessageSource>,
     scopes: ExecutionScopes,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
-    let (source, retry) = context.get(called.call).unwrap_or_default();
-    let Some(bot) = owning_bot(called.agent, &agents).or_else(|| retry.map(|retry| retry.0)) else {
+    let source = sources.get(called.call).ok();
+    let Some(bot) = owning_bot(called.agent, &agents) else {
         commands.entity(called.call).insert(Outcome::refused(
             "Public Web search requires a Bot Conversation.",
         ));

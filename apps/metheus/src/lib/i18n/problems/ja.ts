@@ -77,7 +77,6 @@ export const jaProblems = problemMessages({
   turn_result_unsaved: "Agent Daemon は結果を保存できませんでした。メッセージを送り直す前に、会話を確認してください。",
   turn_retry_not_found: "この作業は利用できなくなりました。会話を開き直して、最新のアクティビティを確認してください。",
   turn_retry_not_interrupted: "この作業は中断状態ではなくなりました。会話で現在の状態を確認してください。",
-  turn_retry_desktop_required: "元の対象デバイスを再接続し、会話で操作をリクエストしてください。操作は対象デバイスで承認する必要があります。",
 
   // credentials and identity (#175)
   vault_host_invalid: "ホスト名を入力してください。*.example.com のようなワイルドカードも使用できます。HTTP を使用できるのは、プライベートネットワークまたはループバック内のホストだけです。",
@@ -145,7 +144,6 @@ export const jaProblems = problemMessages({
   tool_command_failed: "コマンドが終了コード {exit_code} で終了しました。",
   tool_credential_capture_interrupted: "認証情報リクエストが終了しました。必要に応じて Bot が新しいリクエストを作成できます。",
   tool_desktop_outcome_unknown: "承認後にデスクトップツールが中断されました。操作結果は不明です。",
-  tool_interrupted_by_restart: "ツールの完了前に Agent Daemon が再起動しました。",
   tool_mcp_failed: "MCP サーバーがツールの呼び出しを完了できませんでした。",
   tool_mcp_connection_unavailable: "設定で MCP 接続を確認してから再試行してください。",
   tool_mcp_connection_changed: "MCP 接続が変更されました。現在の設定を選んでから再試行してください。",
@@ -161,7 +159,6 @@ export const jaProblems = problemMessages({
   tool_ephemeral_credential_unavailable: "この一時シークレットは利用できなくなりました。新しい認証情報リクエストを開始してください。",
   tool_shell_credential_approval_required: "このコマンドで認証情報を使うには、その場での承認が必要です。会話で実行をリクエストしてください。",
   tool_credential_request_needs_conversation: "会話で Bot に認証情報リクエストを開始するよう依頼してください。",
-  tool_retry_unavailable: "ここからこの操作を再試行できません。会話のアクティビティを確認してください。",
   approval_run_all: "Bot の権限設定ですべての操作が許可されています。",
   approval_rules_conflict: "該当する 2 つの Bot 承認ルールの指示が一致しません。",
   approval_rules_uncertain: "自動審査では、適用する Bot 承認ルールを判断できませんでした。",

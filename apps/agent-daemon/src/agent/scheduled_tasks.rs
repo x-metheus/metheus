@@ -19,7 +19,7 @@ use super::credential_scopes::CredentialScopeOwner;
 use super::execution_permissions::ExecutionScope;
 use super::recovery::Journal;
 use super::staged_reply::{self, StagedReply};
-use super::subagent_retry::{CommittedReport, FailureOrigin, Work};
+use super::subagent_reports::{CommittedReport, FailureOrigin, Work};
 use super::work_control::authored_evidence;
 use crate::conversation_writer::{ConversationWriter, WriterError};
 use crate::file_changes::{self, InitialSnapshot};
@@ -648,7 +648,7 @@ fn on_spawn_settled(
     let Ok(scheduled) = spawns.get(settled.entity) else {
         return;
     };
-    let failure = super::subagent_retry::action_spawn_failure();
+    let failure = super::subagent_reports::action_spawn_failure();
     if writer
         .finish_scheduled(scheduled.0.id, ScheduledReport::Failed(Box::new(failure)))
         .is_err()
@@ -770,7 +770,7 @@ fn on_report(
     }
 }
 
-pub(super) fn discard_report(
+fn discard_report(
     commands: &mut Commands,
     recipient: Entity,
     report: Entity,

@@ -85,7 +85,7 @@ async fn coalesced_attempt_admits_one_replacement_and_transfers_completed_and_ru
         panic!("expected one Device Notification for the failed Conversation Turn");
     };
     assert_eq!(notice.kind, notifications::Kind::ActionableFailure);
-    assert_eq!(notice.destination, Some(metheus_protocol::NotificationDestination::Conversation));
+    assert_eq!(notice.destination, metheus_protocol::NotificationDestination::Conversation);
     let (one, two) = tokio::join!(store.retry(first), store.retry(second));
     let (one, two) = (one.unwrap(), two.unwrap());
     let leader = match (one, two) {

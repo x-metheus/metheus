@@ -6,11 +6,11 @@ import {
   type NativeResult,
 } from "./daemonIpc.ts";
 import { probeDaemonProtocol, protocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
-import { commands, type AttachmentResponse, type CancellationId, type ConnectionScope, type JsonResponse, type ProblemBody, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
+import { commands, type AttachmentResponse, type CancellationId, type ConnectionScope, type JsonResponse, type NotificationDestination, type ProblemBody, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
 import type {
   ActionSelection, ActivityStatus, Bot as AgentBot, CardLink, CardPart as ReplyCard,
-  ConversationSnapshot as GeneratedConversationSnapshot, ConversationTimelinePage, CredentialKind,
-  Item as ConversationItem, Message as AgentMessage, ReplyFragment as GeneratedReplyFragment,
+  ConversationSnapshot as GeneratedConversationSnapshot, ConversationTimelinePage as GeneratedTimelinePage, CredentialKind,
+  Item as GeneratedConversationItem, Message as AgentMessage, ReplyFragment as GeneratedReplyFragment,
   SingleSelection, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 import { decodeProblem, problemFromError, ProblemError } from "./problems.ts";
@@ -18,13 +18,18 @@ import { deviceRevoked, visibleConnectionScope } from "./pairing.ts";
 
 export type {
   ActivityStatus, Bot as AgentBot, BotApproval, CardOutcome, CardPart as ReplyCard, CardResponse, CardState,
-  ConversationTimelinePage, Item as ConversationItem, Message as AgentMessage,
-  Question as BotQuestionPrompt, ToolProgress, Work as AgentWork,
+  Message as AgentMessage,
+  Question as BotQuestionPrompt, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 
 // The daemon contract generator will incorporate segment during integration verification.
 type ReplyFragment = GeneratedReplyFragment & { segment: number };
-export type ConversationSnapshot = Omit<GeneratedConversationSnapshot, "provisional"> & { provisional: ReplyFragment[] };
+export type ConversationItem = Extract<GeneratedConversationItem, { kind: "message" | "approval" | "credential_request" }>;
+export type ConversationTimelinePage = Omit<GeneratedTimelinePage, "items"> & { items: ConversationItem[] };
+export type ConversationSnapshot = Omit<GeneratedConversationSnapshot, "items" | "unsettled" | "provisional"> & ConversationTimelinePage & {
+  unsettled: ConversationItem[];
+  provisional: ReplyFragment[];
+};
 
 export type BotUpdate = Partial<Pick<AgentBot, "name" | "allowAutonomousTaskCreation">>;
 export type BotQuestion = Extract<ReplyCard, { kind: "question" }>;
@@ -346,9 +351,6 @@ export const agentDaemon = {
       path: attachmentPath(botId, id), filename,
     }, cancellationId), expectedScope),
   async retry(id: string, messageId: number, scope?: ConnectionScope) { await request(`${botPath(id)}/work/${messageId}/retry`, { method: "POST" }, scope); },
-  async retryTool(id: string, call: string, scope?: ConnectionScope) {
-    await request(`${botPath(id)}/tools/${encodeURIComponent(call)}/retry`, { method: "POST" }, scope);
-  },
   botPermissions: (signal: AbortSignal, scope?: ConnectionScope) =>
     json<BotPermissionSettings>("/settings/bot-permissions", { signal }, scope),
   saveBotPermissions: (permissions: BotPermissionSettings, scope?: ConnectionScope) =>
@@ -372,8 +374,6 @@ export const agentDaemon = {
     }));
     return requests.flat();
   },
-  pendingCredentialRecoveries: (signal: AbortSignal, scope: ConnectionScope) =>
-    json<CredentialRecovery[]>("/credential-recoveries", { signal }, scope),
   validateCredentialBindings: (allowedHosts: string[], signal: AbortSignal, scope: ConnectionScope) =>
     json<string[]>("/credential-requests/host-bindings", { method: "POST", body: JSON.stringify(allowedHosts), signal }, scope),
   async resolveCredentialRequest({ bot, id }: Pick<CredentialRequest, "bot" | "id">, resolution: CredentialResolution, scope: ConnectionScope) {
@@ -438,15 +438,11 @@ type NativeDesktopConsentFrame = { id?: never; event: "native_desktop_consent"; 
 type TransientTurnErrorFrame = { id?: never; event: "error"; data: unknown };
 export type ConversationFrame = DurableConversationFrame | ReplyFragmentFrame | DiscardedFragmentFrame
   | ActivityStatusFrame | NativeDesktopConsentFrame | TransientTurnErrorFrame;
-export interface CredentialRecovery { bot: string; botName: string; toolId: string }
-export type NotificationDestination = "conversation" | "scheduled_tasks";
-export type DeviceNotification = { sequence: string; botName: string } & (
-  | { kind: "credential_request_required"; bot: string; requestId: string }
-  | { kind: "actionable_failure"; bot: string; destination: "scheduled_tasks"; toolId?: never }
-  | { kind: "actionable_failure"; bot: string; destination?: "conversation"; toolId: string }
-  | { kind: "actionable_failure"; bot?: string; destination?: "conversation"; toolId?: never }
-  | { kind: "background_result"; bot?: string; summary?: string }
-  | { kind: "approval_required" | "desktop_approval_required"; bot?: string }
+export type DeviceNotification = { sequence: string; bot: string; botName: string } & (
+  | { kind: "credential_request_required"; destination: "conversation"; requestId: string }
+  | { kind: "actionable_failure"; destination: NotificationDestination }
+  | { kind: "background_result"; destination: "conversation"; summary?: string }
+  | { kind: "approval_required" | "desktop_approval_required"; destination: "conversation" }
 );
 export type ConversationSyncFrame =
   | { event: "device_notification"; data: DeviceNotification }

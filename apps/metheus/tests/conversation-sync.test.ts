@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import botCardVectors from "../../agent-daemon/tests/fixtures/bot-cards.json";
 import { AgentConversationView, BotQuestionCard, ConversationMessage } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
-import { agentDaemon, DaemonError, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponse, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type BotCardPart, type BotQuestion, type ToolProgress } from "../src/lib/agentDaemon.ts";
+import { agentDaemon, DaemonError, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponse, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type BotCardPart, type BotQuestion } from "../src/lib/agentDaemon.ts";
 import { AgentMessageAttachments } from "../src/components/AgentMessageAttachments.tsx";
 import { BotCard } from "../src/components/BotCard.tsx";
 import { isInteractiveCard } from "../src/lib/botCardGraph.ts";
@@ -38,7 +38,7 @@ import { installNativeFixture } from "./helpers/native-daemon.ts";
 import { TimelineCache, type CachedConversationTimeline } from "../src/lib/timelineCache.ts";
 import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
 
-const protocol = { version: 6 };
+const protocol = { version: 7 };
 const service = "metheus-agent-daemon";
 const bot: AgentBot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
 const user: AgentMessage = { id: 5, role: "user", text: "Check the draft." };
@@ -846,15 +846,14 @@ function visibleMessages(session: Session): AgentMessage[] {
   return session.timeline.flatMap(part => part.kind === "message" ? [part.message] : []);
 }
 
-test("the Conversation refetches pages cached under protocol 5", async () => {
+test("the Conversation refetches pages cached under protocol 6 and removes the old namespace", async () => {
   const store = memoryTimelineCacheStore();
-  // Protocol 5 wrote the origin directly as the daemon key.
-  await store.withBot(cacheKey, "readwrite", async tx => {
-    await tx.remember({ item: timelineMessage(1), cachedAt: Date.now() });
-    tx.saveRanges([{ start: 0n, end: 2n }]);
+  await new TimelineCache(store, () => 6).forBot(cacheKey).savePage("3", {
+    items: [timelineMessage(1)], hasEarlier: false,
   });
+  expect(await store.bots(`6:${cacheKey.daemon}`)).toEqual([cacheKey.bot]);
 
-  const upgraded = new TimelineCache(store, () => 6);
+  const upgraded = new TimelineCache(store, () => protocol.version);
   const cache = upgraded.forBot(cacheKey);
   const history = timelineMessage(2);
   const latest = timelineMessage(3);
@@ -870,7 +869,7 @@ test("the Conversation refetches pages cached under protocol 5", async () => {
     expect(visibleMessages(session())).toEqual([history.message, latest.message]);
   });
   await upgraded.removeUnpairedDaemons(cacheKey.daemon);
-  expect(await store.bots(cacheKey.daemon)).toEqual([]);
+  expect(await store.bots(`6:${cacheKey.daemon}`)).toEqual([]);
   expect(await cache.readBefore("3", 30)).toEqual({ items: [history], hasEarlier: false });
 });
 
@@ -924,23 +923,26 @@ test("scrolling fills the first-to-fifth gap before showing cached history", asy
   });
 });
 
-test("a credential recovery target pages past the gap into cached history and stops at the tool", async () => {
+test("a Credential Request target pages past the gap into cached history and stops at the request", async () => {
   const cache = new TimelineCache(memoryTimelineCacheStore(), () => protocol.version).forBot(cacheKey);
-  const tool = { id: "needs-credential", name: "http_request", status: "failed", credentialRecovery: true } as const;
-  const targetItem = { position: "30", kind: "tool", tool, settled: true } as const;
+  const request: CredentialRequest = {
+    id: "capture", bot: bot.id, status: "declined", kind: "custom", persistence: "vault",
+    label: "Reports token", reason: "For reports", allowedHosts: [], fields: [],
+  };
+  const targetItem = { position: "30", kind: "credential_request", credentialRequest: request, settled: true } as const;
   await cache.savePage("61", { items: [targetItem], hasEarlier: true });
   const requested: string[] = [];
   await withConversationSession(async open => {
     const { session } = await open(timelineSnapshot([timelineMessage(91)], true), {
       cache,
-      target: { messageId: `tool-${tool.id}` },
+      target: { messageId: `credential-request-${request.id}` },
       timelinePage: async (_botId, before) => {
         requested.push(before);
         return { items: [timelineMessage(61)], hasEarlier: true };
       },
     });
     expect(requested).toEqual(["91"]);
-    expect(session().targetAnchor).toBe(`tools-${tool.id}`);
+    expect(session().targetAnchor).toBe(`credential-request-${request.id}`);
   });
 });
 
@@ -1065,12 +1067,15 @@ test("Conversation Sync reports a terminal storage problem from the live stream"
 test("an older Timeline page uses the oldest loaded position and promotes pending items once", async () => {
   const feed = createConversationFeed();
   const snapshot = messageSnapshot([reply]);
-  const recentTool = { id: "recent-tool", name: "read", status: "completed" } as const;
+  const recent: CredentialRequest = {
+    id: "recent-request", bot: bot.id, status: "declined", kind: "custom", persistence: "vault",
+    label: "Reports token", reason: "For reports", allowedHosts: [], fields: [],
+  };
   snapshot.items[0]!.position = "9007199254740994";
-  snapshot.items.unshift({ kind: "tool", position: "9007199254740993", settled: true, tool: recentTool });
+  snapshot.items.unshift({ kind: "credential_request", position: "9007199254740993", settled: true, credentialRequest: recent });
   snapshot.hasEarlier = true;
-  const tool = { id: "older-tool", name: "read", status: "running" } as const;
-  snapshot.unsettled = [{ kind: "tool", position: "2", settled: false, tool }];
+  const request: CredentialRequest = { ...recent, id: "older-request", status: "pending" };
+  snapshot.unsettled = [{ kind: "credential_request", position: "2", settled: false, credentialRequest: request }];
   reconcileConversationSnapshot(feed, snapshot);
 
   const page = Promise.withResolvers<Pick<ConversationSnapshot, "items" | "hasEarlier">>();
@@ -1083,8 +1088,8 @@ test("an older Timeline page uses the oldest loaded position and promotes pendin
   };
   const loading = loadEarlierTimelinePage(feed, fetchPage);
   await loadEarlierTimelinePage(feed, fetchPage);
-  const completed = { ...tool, status: "completed" } as const;
-  applyConversationFrame(feed, itemFrame("22", { kind: "tool", position: "2", settled: true, tool: completed }));
+  const closed = { ...request, status: "stale" } as const;
+  applyConversationFrame(feed, itemFrame("22", { kind: "credential_request", position: "2", settled: true, credentialRequest: closed }));
   page.resolve({ items: [snapshot.unsettled[0]!], hasEarlier: false });
   await loading;
   await loadEarlierTimelinePage(feed, fetchPage);
@@ -1092,7 +1097,9 @@ test("an older Timeline page uses the oldest loaded position and promotes pendin
   expect(requests).toBe(1);
   expect(selectConversationTimeline(feed, "pending")).toEqual([]);
   expect(selectConversationTimeline(feed)).toEqual([
-    { kind: "tools", tools: [completed] }, { kind: "tools", tools: [recentTool] }, { kind: "message", message: reply },
+    { kind: "credential_request", request: closed },
+    { kind: "credential_request", request: recent },
+    { kind: "message", message: reply },
   ]);
 });
 
@@ -1419,57 +1426,14 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
   }
 });
 
-test("a failed tool stays before its original reply when later messages arrive", () => {
-  const feed = createConversationFeed();
-  const later: AgentMessage = { id: 12, role: "user", text: "What is scheduled for today?" };
-  const laterReply: AgentMessage = { id: 13, role: "assistant", text: "Nothing yet." };
-  const tool: ToolProgress = { id: "attempt", name: "web_fetch", status: "running" };
-  const failure: ToolProgress = { ...tool, status: "failed", retry: { desktop: false, outcomeUnknown: false } };
-
-  const snapshot = messageSnapshot([user, reply], "21");
-  snapshot.items.splice(1, 0, { position: "2", kind: "tool", tool, settled: false });
-  snapshot.items[2]!.position = "3";
-  reconcileConversationSnapshot(feed, snapshot);
-  applyConversationFrame(feed, messageFrame("22", "4", later));
-  applyConversationFrame(feed, messageFrame("24", "5", laterReply));
-  applyConversationFrame(feed, itemFrame("25", { kind: "tool", position: "2", settled: true, tool: failure }));
-
-  expect(selectConversationTimeline(feed)).toEqual([
-    { kind: "message", message: user },
-    { kind: "tools", tools: [failure] },
-    { kind: "message", message: reply },
-    { kind: "message", message: later },
-    { kind: "message", message: laterReply },
-  ]);
-
-  applyConversationFrame(feed, itemFrame("26", {
-    kind: "tool", position: "6", settled: false, tool: { ...tool, id: "retry", retryOf: tool.id },
-  }));
-  expect(selectConversationTimeline(feed)[1]).toEqual({
-    kind: "tools", tools: [{ ...tool, status: "failed" }],
-  });
-});
-
-test("new tools remain visible while waiting for their reply", () => {
-  const feed = createConversationFeed();
-  const tool: ToolProgress = { id: "attempt", name: "scheduled_tasks", status: "running" };
-  applyConversationFrame(feed, messageFrame("21", "5", reply));
-  applyConversationFrame(feed, itemFrame("23", { kind: "tool", position: "6", settled: false, tool }));
-
-  expect(selectConversationTimeline(feed)).toEqual([
-    { kind: "message", message: reply },
-    { kind: "tools", tools: [tool] },
-  ]);
-});
-
 test("startup and reconnect request a live stream without a cursor", async () => {
   const controller = new AbortController();
   const baseUrl = "https://daemon.example";
   const otherUrl = "https://other-daemon.example";
   const marker = "event: caught_up\ndata: null\n\n";
   const alert = (sequence: string, kind: DeviceNotification["kind"], summary?: string) =>
-    `event: device_notification\ndata: ${JSON.stringify({ sequence, botName: "Another Bot", kind, summary,
-      ...(kind === "actionable_failure" ? { bot: "another-bot", destination: "scheduled_tasks" } : {}),
+    `event: device_notification\ndata: ${JSON.stringify({ sequence, bot: "another-bot", botName: "Another Bot", kind, summary,
+      destination: kind === "actionable_failure" ? "scheduled_tasks" : "conversation",
     })}\n\n`;
   const liveAlert = alert("120", "actionable_failure");
   const summary = "Which build should I check?";
@@ -1533,7 +1497,7 @@ test("startup and reconnect request a live stream without a cursor", async () =>
     ]);
     expect(notifications).toEqual([
       { sequence: "120", botName: "Another Bot", kind: "actionable_failure", bot: "another-bot", destination: "scheduled_tasks" },
-      { sequence: "122", botName: "Another Bot", kind: "background_result", summary },
+      { sequence: "122", bot: "another-bot", botName: "Another Bot", kind: "background_result", destination: "conversation", summary },
     ]);
   } finally {
     await disconnectService({ expectedOrigin: baseUrl, connectionGeneration: "0" });
@@ -1543,9 +1507,9 @@ test("startup and reconnect request a live stream without a cursor", async () =>
 });
 
 test.each([
-  { name: "protocol-5 remote on first stream connection", local: false, reconnect: false, health: { protocolVersion: 5 }, version: 5, guidance: "On the computer running the Agent Daemon" },
+  { name: "protocol-6 remote on first stream connection", local: false, reconnect: false, health: { protocolVersion: 6 }, version: 6, guidance: "On the computer running the Agent Daemon" },
   { name: "version-0 local on first stream connection", local: true, reconnect: false, health: {}, version: 0, guidance: "Stop the running Agent Daemon" },
-  { name: "newer daemon on reconnect", local: false, reconnect: true, health: { protocolVersion: 7 }, version: 7, guidance: "Check for updates" },
+  { name: "newer daemon on reconnect", local: false, reconnect: true, health: { protocolVersion: 8 }, version: 8, guidance: "Check for updates" },
 ])("$name blocks the desktop", async ({ local, reconnect, health, version, guidance }) => {
   const baseUrl = local ? "http://127.0.0.1:8765" : "https://daemon.example";
   const daemon = { baseUrl: "http://127.0.0.1:8765", paired: local, mode: null, managed: false } satisfies LocalDaemonInfo;
@@ -1598,7 +1562,7 @@ test("paired desktop catches up on other Bots and keeps terminal requests closed
   const terminals = (["fulfilled", "declined", "stale"] as const).map(status => ({
     ...request(status, `bot-${status}`), status,
   }));
-  const address = { sequence: "50", kind: "credential_request_required", botName: "Other Bot", bot: pending.bot, requestId: pending.id } as const;
+  const address = { sequence: "50", kind: "credential_request_required", destination: "conversation", botName: "Other Bot", bot: pending.bot, requestId: pending.id } as const;
   const marker = "event: caught_up\ndata: null\n\n";
   const encode = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   const encoder = new TextEncoder();
@@ -1699,7 +1663,7 @@ test("Device Notifications deduplicate within each stream after an offline resto
   let stream = 0;
   await syncConversations(async (_signal, receive) => {
     const send = (sequence: string) => receive({
-      event: "device_notification", data: { sequence, kind: "background_result", botName: bot.name },
+      event: "device_notification", data: { sequence, kind: "background_result", destination: "conversation", bot: bot.id, botName: bot.name },
     });
     send("119");
     receive({ event: "caught_up" });
@@ -1715,30 +1679,6 @@ test("Device Notifications deduplicate within each stream after an offline resto
     }
   }, controller.signal, { notify: notification => seen.push(notification.sequence), reconnectDelayMs: 0 });
   expect(seen).toEqual(["120", "3", "4"]);
-});
-
-test("reconnect restores unresolved credential recovery without replaying native notifications", async () => {
-  const controller = new AbortController();
-  const missed = { bot: "reports", botName: "Reports", toolId: "missed" };
-  const settled = { bot: "reports", botName: "Reports", toolId: "settled" };
-  const snapshots: unknown[] = [];
-  let connections = 0;
-  await syncConversations(async (_signal, receive) => {
-    ++connections;
-    receive({ event: "caught_up" });
-    await Promise.resolve();
-  }, AbortSignal.any([controller.signal, AbortSignal.timeout(1000)]), {
-    notify: () => { throw new Error("A recovery snapshot must not show another Device Notification"); },
-    reconnectDelayMs: 0,
-    recoveries: {
-      loadPending: async () => connections === 1 ? [settled] : [missed],
-      attention: pending => {
-        snapshots.push(pending);
-        if (connections === 2) controller.abort();
-      },
-    },
-  });
-  expect(snapshots).toEqual([[settled], [missed]]);
 });
 
 test("synced user attachments show up to three image tiles and count the dimmed tile in overflow", () => {

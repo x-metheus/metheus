@@ -1,6 +1,5 @@
 import { createStore, useSelector } from "@tanstack/react-store";
 import type { AgentBot } from "./agentDaemon.ts";
-import type { RoutedNotificationTarget } from "./deviceNotifications.ts";
 import type { ConnectionGeneration, ConnectionScope, NotificationTarget } from "./generated/bindings.ts";
 
 export type SettingsSectionId = "general" | "providers" | "connect-apps" | "credential-vault" | "bot";
@@ -16,7 +15,7 @@ export type ColorMode = "system" | "light" | "dark";
 export type OnboardingConnectionTab = "local" | "remote";
 export type BotAction = { kind: "create" } | { kind: "edit" | "delete"; bot: AgentBot };
 
-type QueuedNotification = { scope: ConnectionScope; target: RoutedNotificationTarget };
+type QueuedNotification = { scope: ConnectionScope; target: NotificationTarget };
 
 type AppUiState = {
   settings: SettingsState;
@@ -72,8 +71,8 @@ export function setBotAction(botAction: BotAction | undefined, expected?: BotAct
   appUiStore.setState(state => expected && state.botAction !== expected ? state : { ...state, botAction });
 }
 
-export function queueNotificationTarget(scope: ConnectionScope, target: NotificationTarget & Partial<Pick<RoutedNotificationTarget, "destination">>) {
-  const entry: QueuedNotification = { scope, target: { ...target, destination: target.destination ?? "conversation" } };
+export function queueNotificationTarget(scope: ConnectionScope, target: NotificationTarget) {
+  const entry: QueuedNotification = { scope, target };
   appUiStore.setState(state => ({ ...state, notificationTargets: [...state.notificationTargets, entry] }));
 }
 

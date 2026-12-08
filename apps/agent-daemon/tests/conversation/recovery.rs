@@ -103,43 +103,13 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
     events.expect_work(completed_id, "completed").await;
     events.expect_work(active_id, "queued").await;
     events.expect_work(active_id, "running").await;
-    let mut wait_id = None;
-    loop {
-        let item = events.expect("item").await;
-        let tool = &item["tool"];
-        if tool["name"] == "wait" {
-            assert_eq!(tool["status"], "running");
-            assert_eq!(
-                tool.as_object().unwrap().len(),
-                3,
-                "only sanitized tool metadata"
-            );
-            wait_id = Some(tool["id"].clone());
-        }
-        let work = &item["work"];
-        if work["messageId"] == queued_id {
-            assert_eq!(work["status"], "queued");
-            break;
-        }
-    }
-    let wait_id = wait_id.expect("running wait tool was journaled");
+    events.expect_work(queued_id, "queued").await;
     let before_restart = events.cursor.unwrap();
     daemon.stop().await;
     drop((active, queued, child, spare, events));
 
     let daemon = Daemon::launch(settings_command(&db, &provider)).await;
     let mut events = daemon.events(&client, id, before_restart).await;
-    loop {
-        let item = events.expect("item").await;
-        let tool = &item["tool"];
-        if tool["id"] == wait_id {
-            assert_eq!(tool["name"], "wait");
-            assert_eq!(tool["status"], "interrupted");
-            assert_eq!(tool["problem"]["code"], "tool_interrupted_by_restart");
-            assert!(tool["problem"].get("output").is_none());
-            break;
-        }
-    }
     events.expect_work(active_id, "interrupted").await;
     assert_eq!(
         events.expect_work(queued_id, "queued").await["reason"],

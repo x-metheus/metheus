@@ -18,13 +18,11 @@ use serde_json::json;
 use url::Url;
 use uuid::Uuid;
 
-use super::conversation::{BotAgent, ConversationTools, UserMessageSource};
+use super::conversation::{BotAgent, ConversationTools, UserMessageSource, owning_bot};
 use super::execution_permissions::ExecutionScopes;
-use super::host_approval::RetryBot;
 use super::read_retry::{ReadRetry, transient_http, transient_status};
 use super::recovery::Journal;
 use super::spawn_tool_answer;
-use super::tool_progress::owning_bot;
 use crate::approvals::{self, Check, Proposal, ReviewArguments};
 use crate::store::Store;
 
@@ -55,7 +53,7 @@ pub(super) fn register(app: &mut App) {
 fn called(
     called: On<ToolCalled<FetchArgs>>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    context: Query<(Option<&UserMessageSource>, Option<&RetryBot>)>,
+    sources: Query<&UserMessageSource>,
     scopes: ExecutionScopes,
     journal: Res<Journal>,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
@@ -63,8 +61,8 @@ fn called(
 ) {
     static HTTP: LazyLock<Result<Client, reqwest::Error>> = LazyLock::new(network::client);
 
-    let (source, retry) = context.get(called.call).unwrap_or_default();
-    let Some(bot) = owning_bot(called.agent, &agents).or_else(|| retry.map(|retry| retry.0)) else {
+    let source = sources.get(called.call).ok();
+    let Some(bot) = owning_bot(called.agent, &agents) else {
         commands
             .entity(called.call)
             .insert(Outcome::refused("Web fetch requires a Bot Conversation."));

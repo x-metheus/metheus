@@ -10,7 +10,7 @@ const snapshot: BootstrapState = {
   baseUrl,
   connectionGeneration: "12",
   localDaemon: { baseUrl: "http://127.0.0.1:8765", mode: "manual", managed: false, paired: false },
-  protocol: { version: 6 },
+  protocol: { version: 7 },
   problem: null,
   revokedOrigin: null,
   preferredLanguages: [],
@@ -177,7 +177,7 @@ test.each([401, 409])("an HTTP %d from a previous generation cannot change the a
     connectionGeneration: "12", status,
     outcome: status === 401
       ? { kind: "problem", problem: { code: "device_pairing_required", message: "Pair again" } }
-      : { kind: "protocol_mismatch", protocolVersion: 5 },
+      : { kind: "protocol_mismatch", protocolVersion: 6 },
   } });
   try {
     await expect(agentDaemon.bots()).rejects.toMatchObject({ problem: { code: "desktop_connection_changed" } });
@@ -194,13 +194,13 @@ test("the protocol upgrade requires the native mismatch outcome and HTTP 409", a
     connectionGeneration: "12", status: 409,
     outcome: { kind: "problem", problem: { code: "provider_switch_confirmation_required", message: "Confirm switch" } },
   } }).mockResolvedValueOnce({ status: "ok", data: {
-    connectionGeneration: "12", status: 409, outcome: { kind: "protocol_mismatch", protocolVersion: 5 },
+    connectionGeneration: "12", status: 409, outcome: { kind: "protocol_mismatch", protocolVersion: 6 },
   } });
   try {
     await expect(agentDaemon.bots()).rejects.toMatchObject({ code: "provider_switch_confirmation_required", status: 409 });
     expect(protocolMismatch(baseUrl)).toBeUndefined();
     await expect(agentDaemon.bots()).rejects.toBeInstanceOf(ProtocolMismatch);
-    expect(protocolMismatch(baseUrl)?.daemonVersion).toBe(5);
+    expect(protocolMismatch(baseUrl)?.daemonVersion).toBe(6);
   } finally {
     const mismatch = protocolMismatch(baseUrl);
     if (mismatch) clearProtocolMismatch(mismatch);
@@ -296,7 +296,7 @@ test("Conversation Sync cannot probe a replacement pairing at the same origin", 
   const bootstrap = spyOn(commands, "bootstrap")
     .mockResolvedValue({ status: "ok", data: { ...snapshot, connectionGeneration: "13" } });
   const probe = spyOn(commands, "probeDaemonProtocol").mockResolvedValue({ status: "error", error: {
-    code: "protocol_version_mismatch", baseUrl, protocolVersion: 5,
+    code: "protocol_version_mismatch", baseUrl, protocolVersion: 6,
   } });
   const register = spyOn(commands, "registerDaemonRequest").mockResolvedValue({ status: "ok", data: null });
   const cancel = spyOn(commands, "cancelDaemonRequest").mockResolvedValue({ status: "ok", data: null });
@@ -323,7 +323,7 @@ test.each([401, 409])("an SSE HTTP %d from a previous generation has no terminal
     bootstrap.mockResolvedValue({ status: "ok", data: { ...snapshot, connectionGeneration: "13" } });
     return { status: "ok", data: { connectionGeneration: "12", status, outcome: status === 401
       ? { kind: "problem", problem: { code: "device_pairing_required", message: "Pair again" } }
-      : { kind: "protocol_mismatch", protocolVersion: 5 } } };
+      : { kind: "protocol_mismatch", protocolVersion: 6 } } };
   });
   try {
     await expect(followConversationSync(scope, AbortSignal.timeout(1500), () => {}))

@@ -411,7 +411,7 @@ async fn mcp_settings_two_bots_restore_and_replace_connection() {
 }
 
 #[tokio::test]
-async fn mcp_tool_problems_persist_only_scrubbed_display_detail() {
+async fn mcp_failures_reach_the_bot_without_persisting_tool_details() {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let server = Mcp::start("find_item").await;
@@ -432,24 +432,19 @@ async fn mcp_tool_problems_persist_only_scrubbed_display_detail() {
         .await;
         review(&mut provider, REQUEST_AUTHORIZED).await;
         call = provider.next().await;
+        let result = latest_result(&call);
+        assert!(result.contains("The MCP server"), "{result}");
+        assert!(!result.contains(CREDENTIAL) && !result.contains(SESSION_PREFIX));
     }
     chat_reply(call, &mut reply, "Inventory was unavailable.").await;
     let snapshot = daemon.snapshot(&client, id).await;
-    let problems: Vec<_> = timeline_items(&snapshot)
-        .iter()
-        .filter(|item| item["kind"] == "tool" && item["tool"]["status"] == "failed")
-        .map(|item| &item["tool"]["problem"])
-        .collect();
-    assert_eq!(problems.len(), 2, "{snapshot}");
-    assert_eq!(problems[0]["code"], "tool_mcp_failed");
-    let output = problems[0]["output"].as_str().expect("display detail");
-    assert!(output.starts_with("Inventory unavailable for [redacted] in [redacted]."));
-    assert!(output.len() <= 1024);
-    assert!(!snapshot.to_string().contains(CREDENTIAL));
-    assert!(!snapshot.to_string().contains(SESSION_PREFIX));
-    assert_eq!(problems[1]["code"], "tool_mcp_failed");
-    assert!(problems[1].get("output").is_none());
-    assert!(!snapshot.to_string().contains("Private model instructions"));
+    assert!(timeline_items(&snapshot).iter().all(|item| {
+        matches!(item["kind"].as_str(), Some("message" | "approval"))
+    }));
+    let wire = snapshot.to_string();
+    assert!(!wire.contains(CREDENTIAL));
+    assert!(!wire.contains(SESSION_PREFIX));
+    assert!(!wire.contains("Private model instructions"));
     daemon.stop().await;
 }
 

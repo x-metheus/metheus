@@ -34,7 +34,7 @@ use crate::agent::ReplySink;
 use crate::agent::conversation::UserMessageSource;
 use crate::attachments::{Input as AttachmentInput, MAX_ATTACHMENTS};
 use crate::conversation_writer::{
-    ConversationWriter, MessageOutcome, ToolRetryOutcome, WriterError, event,
+    ConversationWriter, MessageOutcome, WriterError, event,
 };
 use crate::desktop_tools::{DesktopSource, Desktops};
 use crate::recall::{Availability, Recall};
@@ -78,7 +78,6 @@ pub(crate) fn router(
         .route("/bots/{bot}/messages", post(send_message))
         .route("/bots/{bot}/card-responses", post(respond_to_card))
         .route("/bots/{bot}/work/{message}/retry", post(retry_work))
-        .route("/bots/{bot}/tools/{call}/retry", post(retry_tool))
         .route("/bots/{bot}/approvals/{id}", post(approvals::respond))
         .route("/bots/{bot}/events", get(events::read))
         .route("/conversations/events", get(events::sync))
@@ -444,28 +443,6 @@ async fn retry_work(
             StatusCode::CONFLICT,
             DaemonProblem::TurnRetryUnavailable,
             "Only work interrupted by a daemon restart or a retryable infrastructure failure can be retried",
-        )),
-    }
-}
-
-async fn retry_tool(
-    State(daemon): State<Daemon>,
-    RequestPath((bot, call)): RequestPath<(Uuid, Uuid)>,
-    device: Option<Extension<PairedDevice>>,
-) -> Result<StatusCode, ApiError> {
-    let caller = device.map(|Extension(PairedDevice(id))| id);
-    match daemon.conversations.retry_tool(bot, call, caller).await? {
-        ToolRetryOutcome::Accepted => Ok(StatusCode::ACCEPTED),
-        ToolRetryOutcome::Unconfigured => Err(UNCONFIGURED),
-        ToolRetryOutcome::DesktopRequired => Err(ApiError::coded(
-            StatusCode::CONFLICT,
-            DaemonProblem::TurnRetryDesktopRequired,
-            "A paired desktop must confirm this retry while the original target is connected. Approval happens on the original target.",
-        )),
-        ToolRetryOutcome::Unavailable => Err(ApiError::coded(
-            StatusCode::CONFLICT,
-            DaemonProblem::ToolRetryUnavailable,
-            "This operation has no available retry confirmation.",
         )),
     }
 }

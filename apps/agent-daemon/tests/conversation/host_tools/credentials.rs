@@ -164,23 +164,8 @@ async fn host_tools_credentials_require_fresh_manual_approval_and_scrub_output()
     }
     chat_reply(call, &mut reply, "Fixture checked.").await;
 
-    let mut replay = daemon.events(&client, bot_id(&bot), 0).await;
-    let denied = loop {
-        let event = next_tool_event(&mut replay).await;
-        if event["name"] == "shell" && event["status"] == "failed" {
-            break event;
-        }
-    };
-    let response = client
-        .post(format!(
-            "{bot_url}/tools/{}/retry",
-            denied["id"].as_str().unwrap()
-        ))
-        .bearer_auth(SETTINGS_TOKEN)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let _repeat = send(&daemon, &client, &bot, "Run the fixture check again.").await;
+    tool(provider.next().await, 1, "shell", args(READ_FILE, handle)).await;
     let retry = approval(&mut events).await;
     assert_eq!(retry["status"], "pending");
     assert_ne!(retry["id"], previous);

@@ -77,7 +77,6 @@ export const zhHansProblems = problemMessages({
   turn_result_unsaved: "Agent Daemon 无法保存结果。请先查看对话，再决定是否重新发送消息。",
   turn_retry_not_found: "这项工作已不可用。请重新打开对话，查看最新活动。",
   turn_retry_not_interrupted: "这项工作已不再处于中断状态。请在对话中查看当前状态。",
-  turn_retry_desktop_required: "请重新连接原目标设备，然后在对话中请求这项操作。必须在目标设备上批准。",
 
   // credentials and identity (#175)
   vault_host_invalid: "请输入主机名或类似 *.example.com 的通配符。HTTP 绑定仅允许私有网络或环回主机。",
@@ -145,7 +144,6 @@ export const zhHansProblems = problemMessages({
   tool_command_failed: "命令已退出，退出码为 {exit_code}。",
   tool_credential_capture_interrupted: "凭据请求已结束。如有需要，Bot 可以发起新的凭据请求。",
   tool_desktop_outcome_unknown: "桌面工具在获批后中断，操作结果未知。",
-  tool_interrupted_by_restart: "工具尚未完成，Agent Daemon 已重启。",
   tool_mcp_failed: "MCP 服务器未能完成工具调用。",
   tool_mcp_connection_unavailable: "请先在设置中检查 MCP 连接，再重试。",
   tool_mcp_connection_changed: "MCP 连接已更改。请使用当前配置后重试。",
@@ -161,7 +159,6 @@ export const zhHansProblems = problemMessages({
   tool_ephemeral_credential_unavailable: "此临时密钥已不可用。请发起新的凭据请求。",
   tool_shell_credential_approval_required: "此命令需要交互式批准才能使用凭据。请在对话中请求执行。",
   tool_credential_request_needs_conversation: "请在对话中让 Bot 发起凭据请求。",
-  tool_retry_unavailable: "无法在此处重试此操作。请查看对话动态。",
   approval_run_all: "Bot 权限允许执行所有操作。",
   approval_rules_conflict: "两条适用的 Bot 审批规则给出了不同的要求。",
   approval_rules_uncertain: "自动审核无法确定适用的 Bot 审批规则。",

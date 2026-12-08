@@ -4,8 +4,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{MIGRATIONS, OpenError, initialize, pragma};
-use crate::desktop_tools::Desktops;
-use crate::store::{History, LiveEvent, Role, Store, ToolConfirmation, events, insert_message, timeline};
+use crate::store::{LiveEvent, Role, Store, events, insert_message, timeline};
 use crate::store::recovery::{self, EffectScope, GuardState, SettingsShortcut};
 
 const SECRET: &str = "fixture-legacy-tool-argument-secret";
@@ -123,20 +122,19 @@ async fn migration_recovers_only_narrow_state_and_replays_from_zero() {
     ).is_err());
     let next_message = insert_message(&db, bot, Role::Assistant, "A new message").unwrap();
     assert_eq!(timeline::insert_message(&db, bot, next_message, true).unwrap(), high_water + 1);
+    initialize(&mut db, None, MIGRATIONS).unwrap();
     let store = Store::recover_on_startup(db).unwrap();
     let replay = store.events_after(bot, 0).await.unwrap();
     assert_eq!(replay.iter().map(|event| event.id).collect::<Vec<_>>(), [1, last.id]);
     let item: Value = serde_json::from_str(&replay[0].data).unwrap();
     assert_eq!(item["kind"], "message");
-    assert_eq!(item["position"], message_position);
+    assert_eq!(item["position"], message_position.to_string());
     let [event]: [LiveEvent; 1] = store.live_events_after(0).await.unwrap().try_into()
         .unwrap_or_else(|_| panic!("expected exactly one surviving live event"));
     let LiveEvent::Notification(event) = event else { panic!("expected a notification") };
     assert_eq!(event.sequence, notification.id);
     assert_eq!(event.summary.as_deref(), Some("Result"));
-    assert!(event.tool_id.is_none());
-    assert!(store.pending_credential_recoveries().await.unwrap().is_empty());
-    assert!(matches!(store.confirm_tool_retry(bot, guard.id.call, None, Desktops::new(store.clone()), History::Live).await.unwrap(), ToolConfirmation::Unavailable));
+    assert_eq!(event.destination, metheus_protocol::NotificationDestination::Conversation);
 
     let failures = store.scheduled_run_failures(bot).await.unwrap();
     assert_eq!(failures.len(), 2);

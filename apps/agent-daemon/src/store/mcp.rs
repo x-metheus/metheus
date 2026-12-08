@@ -1,14 +1,12 @@
 //! Instance-wide MCP configuration, capability metadata and dispatch bindings.
 
 use anyhow::Result;
-use metheus_protocol::ProblemBody;
 use rig_core::wire::Secret;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
 use super::recovery::dispatch::{DispatchError, EffectPermit, Reservation};
 use super::{ActiveExecution, Store, approvals};
-use crate::logging::{Activity, ActivityKind, DestinationKind, TerminalStatus};
 use crate::approvals::Check;
 use crate::mcp::resources::Authorization;
 use crate::mcp::{
@@ -153,17 +151,6 @@ fn active_device(db: &Connection, device: Uuid) -> Result<bool> {
 }
 
 impl Store {
-    pub(crate) async fn record_mcp_refusal(
-        &self,
-        bot: Uuid,
-        name: String,
-        problem: ProblemBody,
-    ) -> Result<()> {
-        Activity::start(bot, Uuid::new_v4(), ActivityKind::Tool, &name, DestinationKind::Mcp)
-            .finish(TerminalStatus::Failed, Some(&problem.problem));
-        Ok(())
-    }
-
     pub(crate) fn has_mcp_connections(&self) -> Result<bool> {
         crate::logging::agent_wait("has_mcp_connections", || {
             let db = self.db.lock().expect("SQLite connection lock poisoned");

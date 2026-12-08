@@ -1774,7 +1774,7 @@ mod tests {
             .unwrap();
         assert!(outcome.published.is_none());
         let snapshot = store.conversation_snapshot(bot).await.unwrap().unwrap();
-        assert!(snapshot.tools().next().is_none());
+        assert_eq!(serde_json::to_value(snapshot).unwrap()["items"], serde_json::json!([]));
         assert!(store.delete_scheduled(bot, task).await.unwrap().is_some());
         drop(store);
 

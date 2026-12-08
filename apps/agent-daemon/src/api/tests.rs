@@ -4,7 +4,6 @@ use metheus_daemon_instance::{
     DaemonHome, LockedDaemonHome, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER,
 };
 use reqwest::Client;
-use rig_core::message::{ToolFunction, ToolName};
 use rig_harness::prelude::Wake;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -13,7 +12,6 @@ use tokio::time::timeout;
 use super::*;
 use crate::agent::AgentCommand;
 use crate::conversation_writer::{self, ConversationCommand, ConversationStartup};
-use crate::store::{ToolDestination, ToolInput, ToolProgress, ToolStatus};
 use crate::{random_secret, token_digest};
 
 const DEADLINE: Duration = Duration::from_secs(5);
@@ -23,9 +21,7 @@ struct Fixture {
     operator: String,
     client: Client,
     store: Store,
-    desktops: Desktops,
     recall: Recall,
-    outgoing: ConversationWriter,
     commands: Option<mpsc::UnboundedReceiver<ConversationCommand>>,
     bot: Uuid,
     _home: LockedDaemonHome,
@@ -75,9 +71,7 @@ impl Fixture {
             operator: instance.token.to_string(),
             client,
             store,
-            desktops,
             recall,
-            outgoing,
             commands: Some(commands),
             bot: bot["id"].as_str().unwrap().parse().unwrap(),
             _home: home,
@@ -112,53 +106,6 @@ impl Fixture {
             .unwrap()
     }
 
-    async fn offer(
-        &self,
-        name: &str,
-        destination: ToolDestination,
-        arguments: Value,
-        device: Option<&str>,
-    ) -> Uuid {
-        let input = ToolInput {
-            function: ToolFunction::new(ToolName::new(name).unwrap(), arguments),
-            destination,
-            source: None,
-            recall_through: None,
-            may_change_external_state: true,
-            execution: None,
-        };
-        let mut event = ToolProgress {
-            id: Uuid::new_v4(),
-            name: name.to_owned(),
-            status: ToolStatus::Running,
-            device: device.map(str::to_owned),
-            reason: None,
-            problem: None,
-            kind: None,
-            retry: None,
-            retry_of: None,
-            subagent: false,
-            credential_recovery: false,
-        };
-        let offer = input.offer(true);
-        self.store
-            .record_tool(self.bot, event.clone(), Some(input))
-            .await
-            .unwrap();
-        let id = event.id;
-        event.status = ToolStatus::Failed;
-        event.retry = Some(offer);
-        self.store.record_tool(self.bot, event, None).await.unwrap();
-        id
-    }
-
-    fn retry(&self, call: Uuid, token: &str) -> reqwest::RequestBuilder {
-        self.client
-            .post(format!("{}/bots/{}/tools/{call}/retry", self.url, self.bot))
-            .bearer_auth(token)
-            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
-    }
-
     fn run(&mut self, turns: mpsc::UnboundedSender<AgentCommand>) -> tokio::task::JoinHandle<()> {
         tokio::spawn(conversation_writer::run(
             self.store.clone(),
@@ -166,7 +113,6 @@ impl Fixture {
             Wake::default(),
             self.commands.take().unwrap(),
             self.recall.clone(),
-            self.desktops.clone(),
             ConversationStartup::default(),
         ))
     }
@@ -225,51 +171,20 @@ async fn a_closed_agent_runtime_returns_a_distinct_problem() {
 }
 
 #[tokio::test]
-async fn a_revoked_device_cannot_use_the_retired_tool_retry_route() {
-    let mut fixture = Fixture::start().await;
-    let call = fixture
-        .offer(
-            "write",
-            ToolDestination::Daemon,
-            json!({"path":"fixture.txt", "content":"fixture"}),
-            None,
-        )
-        .await;
-    let device = fixture.pair("Queued caller").await;
-    let caller = fixture.retry(call, device["token"].as_str().unwrap());
-    let request = tokio::spawn(caller.send());
-    let queued = timeout(DEADLINE, fixture.commands.as_mut().unwrap().recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(matches!(queued, ConversationCommand::RetryTool { .. }));
-
-    let revoked = fixture
-        .client
-        .post(format!(
-            "{}/api/devices/paired/{}/revoke",
-            fixture.url,
-            device["device"]["id"].as_str().unwrap()
-        ))
-        .bearer_auth(&fixture.operator)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(revoked.status(), StatusCode::NO_CONTENT);
-    assert_eq!(
-        request.await.unwrap().unwrap().status(),
-        StatusCode::UNAUTHORIZED
-    );
-
-    let active = fixture.pair("Active caller").await;
-    let retry = fixture.retry(call, active["token"].as_str().unwrap());
-    assert!(fixture.outgoing.send(queued));
-    let (turns, mut dispatched) = mpsc::unbounded_channel();
-    let server = fixture.run(turns);
-    let response = retry.send().await.unwrap();
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    let body: Value = response.json().await.unwrap();
-    assert_eq!(body["code"], "tool_retry_unavailable");
-    assert!(dispatched.try_recv().is_err());
-    server.abort();
+async fn protocol_seven_does_not_route_legacy_retry_or_credential_recovery_requests() {
+    let fixture = Fixture::start().await;
+    let device = fixture.pair("Protocol seven desktop").await;
+    let token = device["token"].as_str().unwrap();
+    let bot = fixture.bot;
+    let call = Uuid::nil();
+    for (method, path) in [
+        (reqwest::Method::POST, format!("/bots/{bot}/tools/{call}/retry")),
+        (reqwest::Method::GET, "/credential-recoveries".to_owned()),
+    ] {
+        let response = fixture.client.request(method, format!("{}{}", fixture.url, path))
+            .bearer_auth(token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+            .send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
 }

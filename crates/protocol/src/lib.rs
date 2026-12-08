@@ -86,7 +86,6 @@ pub enum Problem {
     TurnRetryNotFound,
     /// Legacy problems retained for persisted Conversation events.
     TurnRetryNotInterrupted,
-    TurnRetryDesktopRequired,
     /// The work's current state does not admit message retry.
     TurnRetryUnavailable,
     // credentials and identity (#175)
@@ -235,8 +234,6 @@ pub enum Problem {
     ToolCredentialCaptureInterrupted,
     /// The desktop tool was interrupted after approval.
     ToolDesktopOutcomeUnknown,
-    /// The Agent Daemon restarted before the tool finished.
-    ToolInterruptedByRestart,
     /// The MCP server could not complete the tool call.
     ToolMcpFailed,
     /// Check the MCP Connection in Settings before trying again.
@@ -267,8 +264,6 @@ pub enum Problem {
     ToolShellCredentialApprovalRequired,
     /// Open a Credential Request by asking the Bot in the Conversation.
     ToolCredentialRequestNeedsConversation,
-    /// This operation can no longer be retried here.
-    ToolRetryUnavailable,
     /// Bot permissions allow all operations.
     ApprovalRunAll,
     /// Two Bot Approval Rules apply and give different instructions.

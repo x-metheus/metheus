@@ -3,12 +3,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window, type HTMLButtonElement as BrowserButton } from "happy-dom";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { ToolActivity } from "../src/components/AgentConversation.tsx";
 import { ScheduledTasks, scheduledTasksKey } from "../src/components/ScheduledTasks.tsx";
-import type { ScheduledRunFailure, ScheduledTask, ScheduledTasksList, ScheduleRecurrence, ToolProgress } from "../src/lib/agentDaemon.ts";
+import type { ScheduledRunFailure, ScheduledTask, ScheduledTasksList, ScheduleRecurrence } from "../src/lib/agentDaemon.ts";
 import { closeSettings, useAppUi } from "../src/lib/appUiStore.ts";
 import { DisplayLanguageProvider, useDisplayLanguage } from "../src/lib/i18n/displayLanguage.tsx";
-import { decodeProblem } from "../src/lib/problems.ts";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
 import { waitForText } from "./helpers/waitForText.ts";
 
@@ -85,7 +83,7 @@ const task: ScheduledTask = {
 
 test("a missing webhook renders a localized problem with an action to reload Scheduled Tasks", async () => {
   const restoreNative = installNativeFixture({
-    protocol: { version: 6 },
+    protocol: { version: 7 },
     baseUrl: baseUrl,
   });
   const diagnostic = "Scheduled Task webhook not found";
@@ -188,69 +186,6 @@ test.each(recurrenceExamples)("recurrence $english follows the Display Language"
     expect(row.textContent).toContain(japanese);
     expect(row.querySelector("h3")?.textContent).toBe("Review reports");
   });
-});
-
-test("Conversation activity localizes failed Actions and interrupted Runs", async () => {
-  const diagnostic = "An operator diagnostic";
-  const failed: ToolProgress = {
-    id: "failed-action", kind: "scheduled_task", name: "Review reports", status: "failed", subagent: true,
-    problem: { code: "scheduled_action_invalid_findings", message: diagnostic },
-    retry: { desktop: false, outcomeUnknown: false },
-  };
-  const interrupted: ToolProgress = {
-    id: "interrupted-run", kind: "scheduled_task", name: "Check deliveries", status: "interrupted",
-    problem: { code: "scheduled_run_interrupted", message: diagnostic },
-  };
-  await withPanel(undefined, async browser => {
-    const failure = browser.document.getElementById("tool-failed-action")!;
-    const interruption = browser.document.getElementById("tool-interrupted-run")!;
-    expect(failure.querySelector("button")?.textContent).toBe("Retry");
-    expect(interruption.querySelector("button")).toBeNull();
-
-    await act(async () => browser.document.querySelector("button")!.click());
-    expect(failure.textContent).toContain("スケジュールタスク「Review reports」");
-    expect(failure.textContent).toContain("Bot の報告が所定の形式に合っていません。");
-    expect(interruption.textContent).toContain("スケジュールタスク「Check deliveries」");
-    expect(interruption.textContent).toContain("実行が完了する前に Agent Daemon が再起動しました。");
-    expect(browser.document.body.textContent).not.toContain(diagnostic);
-  }, <>
-    <ToolActivity tool={failed} disabled={false} retry={async () => {}} />
-    <ToolActivity tool={interrupted} disabled={false} retry={async () => {}} />
-  </>);
-});
-
-test.each([
-  { code: "scheduled_action_failed", opensProviders: false, text: "The Scheduled Task could not complete." },
-  { code: "scheduled_action_provider_setup_required", opensProviders: true, text: "Check the model provider settings and credentials." },
-])("$code still renders existing Conversation activity", async ({ code, opensProviders, text }) => {
-  const problem = decodeProblem({ code, message: "Private operator diagnostic" });
-  expect(problem).toBeDefined();
-  const failed: ToolProgress = {
-    id: "failed-action", kind: "scheduled_task", name: "Review reports", status: "failed", subagent: true,
-    problem: problem!, retry: { desktop: false, outcomeUnknown: false },
-  };
-  await withPanel(undefined, async browser => {
-    const activity = browser.document.getElementById("tool-failed-action")!;
-    expect(activity.textContent).toContain(text);
-    expect(activity.textContent).not.toContain("Private operator diagnostic");
-    expect(Boolean(activity.querySelector('a[href="#/settings/providers"]'))).toBe(opensProviders);
-    expect(activity.querySelector("button")?.textContent).toBe("Retry");
-  }, <ToolActivity tool={failed} disabled={false} retry={async () => {}} />);
-});
-
-test("the Scheduled Action Retry dialog describes the task in the current Display Language", async () => {
-  const failed: ToolProgress = {
-    id: "failed-action", kind: "scheduled_task", name: "Review reports", status: "failed", subagent: true,
-    retry: { desktop: false, outcomeUnknown: false },
-  };
-  await withPanel(undefined, async browser => {
-    await act(async () => browser.document.querySelector<BrowserButton>("#tool-failed-action button")!.click());
-    const dialog = browser.document.querySelector('[role="alertdialog"]')!;
-    expect(dialog.textContent).toContain("This retries the Scheduled Task’s Action using the instructions in effect when it failed.");
-
-    await act(async () => browser.document.querySelector("button")!.click());
-    expect(dialog.textContent).toContain("失敗した時点の指示で、スケジュールタスクの処理をやり直します。");
-  }, <ToolActivity tool={failed} disabled={false} retry={async () => {}} />);
 });
 
 const occurrence = "2025-01-15T02:30:00.000Z";

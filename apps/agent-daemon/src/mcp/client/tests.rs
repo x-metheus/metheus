@@ -177,10 +177,7 @@ impl Fixture {
 }
 
 async fn invoke_write(session: &Session) -> Result<Value, Error> {
-    session
-        .call("write", Map::new())
-        .await
-        .map_err(|error| error.kind)
+    session.call("write", Map::new()).await
 }
 
 #[tokio::test]
@@ -427,10 +424,7 @@ async fn dropped_invalid_and_oversize_call_responses_leave_the_outcome_unknown()
     let session = fixture.open(&sessions, Uuid::new_v4(), 1, None).await;
     let oversized_args = Map::from_iter([("text".into(), json!("x".repeat(BODY_LIMIT)))]);
     assert_eq!(
-        session
-            .call("write", oversized_args)
-            .await
-            .map_err(|error| error.kind),
+        session.call("write", oversized_args).await,
         Err(Error::Unavailable)
     );
     assert!(fixture.requests.try_recv().is_err());

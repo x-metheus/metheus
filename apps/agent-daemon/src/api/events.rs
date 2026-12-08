@@ -186,15 +186,10 @@ impl LiveEvents {
                             "bot": notification.bot,
                             "botName": notification.bot_name,
                             "kind": notification.kind,
+                            "destination": notification.destination,
                         });
-                        if let Some(destination) = notification.destination {
-                            data["destination"] = serde_json::json!(destination);
-                        }
                         if let Some(request_id) = notification.request_id {
                             data["requestId"] = serde_json::json!(request_id);
-                        }
-                        if let Some(tool_id) = notification.tool_id {
-                            data["toolId"] = serde_json::json!(tool_id);
                         }
                         if let Some(summary) = notification.summary {
                             data["summary"] = serde_json::json!(summary);

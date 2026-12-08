@@ -57,8 +57,8 @@ mod request_problems;
 mod scheduled_tasks;
 #[path = "conversation/source_recall.rs"]
 mod source_recall;
-#[path = "conversation/subagent_retry.rs"]
-mod subagent_retry;
+#[path = "conversation/subagent_reports.rs"]
+mod subagent_reports;
 #[path = "conversation/user_memory.rs"]
 mod user_memory;
 #[path = "conversation/vault_http.rs"]

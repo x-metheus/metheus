@@ -17,25 +17,22 @@ use uuid::Uuid;
 use crate::agent::AbortOnDrop;
 
 use crate::activity_problems::{self, Diagnostic};
-use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageSource};
+use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageSource, owning_bot};
 use crate::agent::effect_owners::EffectOwners;
 use crate::agent::execution_permissions::{
     ExecutionScope, ExecutionScopes, PermissionMode, READ_ONLY_REFUSAL,
 };
-use crate::agent::host_approval::RetryBot;
 use crate::agent::read_retry::ReadRetry;
-use crate::agent::tool_progress::owning_bot;
 use crate::approvals::{self, Check, Event, Proposal, ReviewArguments, Source};
 use crate::logging::{Activity, ActivityKind, DestinationKind, TerminalStatus};
 use crate::store::mcp::{Dispatch, current_scope};
 use crate::store::recovery::dispatch::{DispatchError, EffectPermit, Settlement};
 use crate::store::recovery::{EffectScope, ReceiptOwner};
-use crate::store::{ToolProgress, ToolRetry, ToolStatus};
 
 use super::client::Error as HttpError;
 use super::registry::{SelectionError, redact_text};
 use super::{
-    Authentication, Binding, Definition, Entry, Permission, Registry, Status, registration,
+    Authentication, Definition, Entry, Permission, Registry, Status, registration,
 };
 
 pub(crate) const CALL: &str = "mcp_call";
@@ -104,12 +101,11 @@ impl Registry {
         result
     }
 
-    async fn execute(&self, call: Call, retry: Option<ToolProgress>) -> Result<Value, Failure> {
+    async fn execute(&self, call: Call) -> Result<Value, Failure> {
         match self.authorize(&call).await {
-            Ok(authorized) => self.dispatch(call, retry, authorized).await,
+            Ok(authorized) => self.dispatch(call, authorized).await,
             Err(failure) => {
-                self.record_refusal(call.bot, &call.args.tool, call.binding, retry, &failure)
-                    .await?;
+                log_refusal(call.bot, &failure);
                 Err(failure)
             }
         }
@@ -117,22 +113,12 @@ impl Registry {
 
     async fn authorize(&self, call: &Call) -> Result<Authorized, Failure> {
         let app = app_id(&call.args.app)?;
-        let entry = if let Some(binding) = call.binding {
-            let missing = if self.official_app(app).is_some() {
-                RECONNECT
-            } else {
-                CHANGED
-            };
-            self.retry_entry(binding).await?.ok_or(missing)?
-        } else {
-            self.resolve(
-                app,
-                call.args.account.as_deref(),
-                call.args.connection.as_deref(),
-                call.source,
-            )
-            .await?
-        };
+        let entry = self.resolve(
+            app,
+            call.args.account.as_deref(),
+            call.args.connection.as_deref(),
+            call.source,
+        ).await?;
         let connection = entry.binding.connection;
         if entry.configuration.permission == Permission::Blocked {
             return Err(Failure::new(
@@ -270,7 +256,6 @@ impl Registry {
     async fn dispatch(
         &self,
         call: Call,
-        retry: Option<ToolProgress>,
         approved: Authorized,
     ) -> Result<Value, Failure> {
         let Authorized {
@@ -284,8 +269,9 @@ impl Registry {
         } = approved;
         let binding = entry.binding;
         let revision = consent.revision();
-        let repeatable = is_read && effect.is_none() && consent.repeatable() && retry.is_none();
+        let repeatable = is_read && effect.is_none() && consent.repeatable();
         let guarded = effect.is_some();
+        let id = Uuid::new_v4();
         let prepared = async {
             if !self
                 .store()
@@ -302,56 +288,31 @@ impl Registry {
             }
             self.check_execution(call.execution, &current, &tool)?;
             let session = session.ok_or(UNAVAILABLE)?;
-            let event = retry.clone().unwrap_or_else(|| ToolProgress {
-                id: Uuid::new_v4(),
-                name: match &current.configuration.identity {
-                    Some(identity) => format!(
-                        "{} · {} · {}",
-                        current.configuration.name,
-                        identity.label(),
-                        tool.name
-                    ),
-                    None => format!("{} · {}", current.configuration.name, tool.name),
-                },
-                status: ToolStatus::Running,
-                device: None,
-                reason: None,
-                problem: None,
-                kind: None,
-                retry: None,
-                retry_of: None,
-                subagent: false,
-                credential_recovery: false,
-            });
-            if event.retry_of.is_some() {
-                return Err(CHANGED);
-            }
             match self.store().start_mcp_call(
-                call.bot, event.id, effect, revision, check.clone(),
+                call.bot, id, effect, revision, check.clone(),
             ).await? {
-                Dispatch::Started(executing, reservation) => Ok((session, credential, event, executing, reservation)),
+                Dispatch::Started(executing, reservation) => Ok((session, credential, executing, reservation)),
                 Dispatch::Refused(error) => Err(Failure::effect(error)),
             }
         }
         .await;
-        let (mut session, credential, mut event, _executing, reservation) = match prepared {
+        let (mut session, credential, _executing, reservation) = match prepared {
             Ok(prepared) => prepared,
             Err(failure) => {
-                self.record_refusal(call.bot, &call.args.tool, call.binding, retry, &failure)
-                    .await?;
+                log_refusal(call.bot, &failure);
                 return Err(failure);
             }
         };
         // Admission binds this request even if its connection is replaced in flight.
         let activity =
-            Activity::start(call.bot, event.id, ActivityKind::Tool, CALL, DestinationKind::Mcp);
+            Activity::start(call.bot, id, ActivityKind::Tool, CALL, DestinationKind::Mcp);
         // Each additional attempt stays inside this one journaled read. A different
         // connection, tool definition, permission, or credential needs a new call.
         let mut retries = ReadRetry::default();
         let attempts = loop {
             let result = session.call(&tool.name, call.args.arguments.clone()).await;
             if !repeatable
-                || !result.as_ref().is_err_and(|error| error.kind.transient())
+                || !result.as_ref().is_err_and(|error| error.transient())
                 || !retries.wait().await
             {
                 break Ok(result);
@@ -399,7 +360,7 @@ impl Registry {
         if let Some(reservation) = reservation {
             let settlement = match &result {
                 Ok(_) => Settlement::Completed,
-                Err(error) if error.kind.outcome_unknown() => Settlement::Unknown,
+                Err(error) if error.outcome_unknown() => Settlement::Unknown,
                 Err(_) => Settlement::Rejected,
             };
             if let Err(error) = reservation.settle(settlement).await {
@@ -409,12 +370,12 @@ impl Registry {
             }
         }
         if let Err(error) = result.as_ref()
-            && error.kind != HttpError::RemoteCallFailed
+            && *error != HttpError::RemoteCallFailed
         {
             self.mark_transport_failed(
                 binding,
                 &session,
-                error.kind,
+                *error,
                 entry.configuration.authentication == Authentication::OAuth,
             )
             .await;
@@ -424,9 +385,9 @@ impl Registry {
         {
             redact(value, key);
         }
-        let result = match result {
+        match result {
             Ok(value) => {
-                event.status = ToolStatus::Completed;
+                activity.finish(TerminalStatus::Completed, None);
                 if let Some(app) = entry.official_app() {
                     let mut result = self.chat_connection(&entry);
                     result["app"] = json!(app);
@@ -437,8 +398,6 @@ impl Registry {
                 }
             }
             Err(error) => {
-                let output = error.output;
-                let error = error.kind;
                 let uncertain = error.outcome_unknown() && guarded;
                 let failure = if uncertain {
                     Failure::effect(DispatchError::OutcomeUnknown)
@@ -454,103 +413,21 @@ impl Registry {
                 } else {
                     http_failure(error)
                 };
-                event.status = if uncertain {
-                    ToolStatus::Interrupted
+                let status = if uncertain {
+                    TerminalStatus::Interrupted
                 } else {
-                    ToolStatus::Failed
+                    TerminalStatus::Failed
                 };
-                let mut problem = failure.problem();
-                problem.output = output;
-                event.problem = Some(problem);
-                if uncertain || event.retry_of.is_some() {
-                    event.retry = Some(crate::store::ToolOffer {
-                        desktop: false,
-                        outcome_unknown: true,
-                    });
-                }
+                activity.finish(status, Some(&failure.problem().problem));
                 Err(failure)
             }
-        };
-        let status = match event.status {
-            ToolStatus::Completed => TerminalStatus::Completed,
-            ToolStatus::Interrupted => TerminalStatus::Interrupted,
-            _ => TerminalStatus::Failed,
-        };
-        activity.finish(status, event.problem.as_ref().map(|problem| &problem.problem));
-        result
-    }
-
-    async fn record_refusal(
-        &self,
-        bot: Uuid,
-        tool: &str,
-        binding: Option<Binding>,
-        retry: Option<ToolProgress>,
-        failure: &Failure,
-    ) -> Result<(), Failure> {
-        let Some(mut event) = retry else {
-            self.store()
-                .record_mcp_refusal(bot, tool.to_owned(), failure.problem())
-                .await?;
-            return Ok(());
-        };
-        event.status = ToolStatus::Failed;
-        event.problem = Some(failure.problem());
-        if let Some(binding) = binding
-            && self.retry_entry(binding).await?.is_some()
-        {
-            event.retry = Some(crate::store::ToolOffer {
-                desktop: false,
-                outcome_unknown: true,
-            });
         }
-        self.store().record_tool(bot, event, None).await?;
-        Ok(())
     }
+}
 
-    async fn retry_entry(&self, binding: Binding) -> Result<Option<Entry>> {
-        Ok(self
-            .store()
-            .mcp_entry(binding.connection)
-            .await?
-            .filter(|entry| {
-                if let Some(app) = entry.official_app() {
-                    self.official_app(app).is_some() && entry.belongs_to(app)
-                } else {
-                    entry.configuration.authentication != Authentication::OAuth
-                        && (entry.retry_scope_start()..=entry.binding.connection_revision)
-                            .contains(&binding.connection_revision)
-                }
-            }))
-    }
-
-    pub(crate) async fn retry(&self, retry: ToolRetry, binding: Binding) {
-        let ToolRetry {
-            bot, event, input, ..
-        } = retry;
-        let Ok(args) = serde_json::from_value(Value::Object(input.function.arguments.clone()))
-        else {
-            let _ = self
-                .record_refusal(bot, CALL, Some(binding), Some(event), &INTERNAL)
-                .await;
-            return;
-        };
-        let source = match input.execution {
-            Some(scope) if scope.autonomous => scope.approval_source(bot),
-            _ => input
-                .source
-                .map(|message_id| Source::User(UserMessageSource { bot, message_id })),
-        };
-        let call = Call {
-            bot,
-            source,
-            owner: input.execution.map(|scope| ReceiptOwner::ScheduledRun(scope.run)),
-            args,
-            binding: Some(binding),
-            execution: input.execution,
-        };
-        let _ = self.execute(call, Some(event)).await;
-    }
+fn log_refusal(bot: Uuid, failure: &Failure) {
+    Activity::start(bot, Uuid::new_v4(), ActivityKind::Tool, CALL, DestinationKind::Mcp)
+        .finish(TerminalStatus::Failed, Some(&failure.problem().problem));
 }
 
 fn http_failure(error: HttpError) -> Failure {
@@ -634,10 +511,6 @@ impl std::fmt::Display for Failure {
 }
 
 impl std::error::Error for Failure {}
-
-pub(crate) fn activity_problem(error: &ToolExecutionError) -> Option<ProblemBody> {
-    error.downcast_ref::<Failure>().map(Failure::problem)
-}
 
 const AUTHORIZATION: Failure = Failure::new(
     "The selected MCP app requires authorization in Connect Apps.",
@@ -739,7 +612,6 @@ struct Call {
     source: Option<Source>,
     owner: Option<ReceiptOwner>,
     args: CallArgs,
-    binding: Option<Binding>,
     execution: Option<ExecutionScope>,
 }
 
@@ -805,15 +677,15 @@ fn list_called(
     called: On<ToolCalled<ListArgs>>,
     registry: Res<Registry>,
     owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    context: Query<(Option<&UserMessageSource>, Option<&RetryBot>)>,
+    sources: Query<&UserMessageSource>,
     scopes: ExecutionScopes,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
     let registry = registry.clone();
     let args = called.args.clone();
-    let (source, retry) = context.get(called.call).unwrap_or_default();
-    let bot = owning_bot(called.agent, &owners).or_else(|| retry.map(|retry| retry.0));
+    let source = sources.get(called.call).ok();
+    let bot = owning_bot(called.agent, &owners);
     let source = bot.and_then(|bot| scopes.approval_source(called.call, called.agent, bot, source));
     let work = runtime
         .0
@@ -851,13 +723,12 @@ fn call_called(
         ),
         owner: owners.for_call(called.call, called.agent, execution),
         args: called.args.clone(),
-        binding: None,
         execution,
     };
     let registry = registry.clone();
     let work = runtime
         .0
-        .spawn(async move { registry.execute(call, None).await });
+        .spawn(async move { registry.execute(call).await });
     commands.entity(called.call).insert(Running::answering(
         AsyncComputeTaskPool::get(),
         &wake,
@@ -889,7 +760,7 @@ mod tests {
     use metheus_daemon_instance::McpReadTool;
 
     use super::*;
-    use crate::mcp::{Configuration, Metadata};
+    use crate::mcp::{Binding, Configuration, Metadata};
     use crate::store::Store;
 
     #[test]
