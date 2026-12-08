@@ -9,6 +9,7 @@ import type { McpApp } from "../src/lib/agentDaemon.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import type { LocalDaemonController } from "../src/lib/localDaemon.ts";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
+import { waitForText } from "./helpers/waitForText.ts";
 
 const custom: McpApp = {
   id: "custom-fixture", name: "Editorial MCP", description: "Brings together our team notes.",
@@ -29,13 +30,6 @@ const local: LocalDaemonController = {
   mode: "manual", canSetMode: true, managed: false, attached: false, checking: false, error: undefined,
   check: unexpectedDaemonCall, pairLocal: unexpectedDaemonCall, setMode: unexpectedDaemonCall,
 };
-
-async function waitForText(readText: () => string, text: string) {
-  for (let attempt = 0; attempt < 100 && !readText().includes(text); attempt++) {
-    await act(async () => { await Bun.sleep(5); });
-  }
-  expect(readText()).toContain(text);
-}
 
 const daemon = "https://daemon.example";
 const diagnostic = "English operator diagnostic";
