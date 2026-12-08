@@ -290,6 +290,7 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
 
 #[tokio::test]
 async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_changes() {
+    const OLD_TEXT: &str = "private existing text";
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let (daemon, work) = start_automatic(directory.path(), &provider, super::MODEL).await;
@@ -362,7 +363,7 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
                 index,
                 "edit",
                 json!({"path": "results.txt", "edits": [{
-                    "old_text": "private existing text", "new_text": "verified",
+                    "old_text": OLD_TEXT, "new_text": "verified",
                     "replace_all": true
                 }]}),
             )
@@ -372,7 +373,8 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
             assert_eq!(edit["old_text_omitted"], true);
             assert_eq!(edit["new_text"], "verified");
             assert_eq!(edit["replace_all"], true);
-            assert!(!input.to_string().contains("private"));
+            assert!(edit.get("old_text").is_none());
+            assert!(!input.to_string().contains(OLD_TEXT));
         } else {
             tool(next, index, "read", json!({"path": "results.txt"})).await;
             review(&mut provider, response).await;

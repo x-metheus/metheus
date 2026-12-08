@@ -5,7 +5,7 @@ mod observer;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bevy_ecs::{query::QueryFilter, system::SystemParam};
 use bevy_tasks::{IoTaskPool, TaskPool};
@@ -13,6 +13,7 @@ use rig_core::completion::Message;
 use rig_harness::prelude::*;
 use rig_harness::rig_memory::request_tokens;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::store::{MemorySnapshot, Store};
@@ -359,7 +360,7 @@ impl PrepareMemory<'_, '_> {
                 let hold = commands.spawn(HoldOf(entity)).id();
                 let wake = wake.clone();
                 let deadline_wake = runtime.0.spawn(async move {
-                    tokio::time::sleep_until(deadline.into()).await;
+                    tokio::time::sleep_until(deadline).await;
                     wake.wake();
                 });
                 commands.entity(entity).insert(ContextWait {

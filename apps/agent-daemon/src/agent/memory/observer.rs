@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Result, bail, ensure};
 use rig_core::completion::CompletionRequest;
@@ -10,7 +10,7 @@ use rig_core::message::StopReason;
 use rig_core::serve::Dispatch;
 use rig_harness::prelude::Connection;
 use rig_harness::rig_memory::summary_text;
-use tokio::time::{sleep_until, timeout};
+use tokio::time::{Instant, sleep_until, timeout};
 use uuid::Uuid;
 
 use crate::store::{HistoricalMessage, Observation, Role, Store};
@@ -73,7 +73,7 @@ impl Work {
         {
             return tokio::select! {
                 biased;
-                _ = sleep_until(deadline.into()) => bail!("oversized reflection catch-up expired"),
+                _ = sleep_until(deadline) => bail!("oversized reflection catch-up expired"),
                 result = self.prepare(store, bot, model) => result,
             };
         }
