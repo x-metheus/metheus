@@ -9,7 +9,7 @@ import { probeDaemonProtocol, protocolMismatch, reportProtocolMismatch } from ".
 import { commands, type AttachmentResponse, type CancellationId, type ConnectionScope, type JsonResponse, type ProblemBody, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
 import type {
   ActionSelection, Bot as AgentBot, CardLink, CardPart as ReplyCard, ConversationSnapshot,
-  ConversationTimelinePage, Item as ConversationItem, Message as AgentMessage, ReplyFragment,
+  ConversationTimelinePage, CredentialKind, Item as ConversationItem, Message as AgentMessage, ReplyFragment,
   SingleSelection, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 import { decodeProblem, problemFromError, ProblemError } from "./problems.ts";
@@ -130,7 +130,7 @@ export interface ProviderConnection {
 
 type ProviderConfigurationUpdate = ProviderConnection & Pick<ProviderConfiguration, "name" | "model">;
 
-export type VaultCredentialKind = "api_token" | "login" | "custom";
+export type VaultCredentialKind = CredentialKind;
 export type VaultField = { name: string; label: string } & (
   | { secret: true; hasValue: boolean }
   | { secret: false; value?: string }
