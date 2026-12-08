@@ -8,23 +8,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use bevy_tasks::AsyncComputeTaskPool;
 use reqwest::header::HeaderValue;
 use reqwest::{Client, Request, Url};
 use rig_core::tool::{Scope, ToolErrorKind, ToolExecutionError, ToolResult};
 use rig_harness::prelude::{
-    App, AppToolsExt, Commands, On, Outcome, Query, Res, Resource, Running, SpawnedBy,
-    TokioRuntime, ToolCalled, ToolOptions, Touches, Wake,
+    App, AppToolsExt, Commands, On, Outcome, Query, Res, Resource, SpawnedBy, TokioRuntime,
+    ToolCalled, ToolOptions, Touches, Wake,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageSource};
 use crate::agent::execution_permissions::ExecutionScopes;
 use crate::agent::host_approval::RetryBot;
+use crate::agent::spawn_tool_answer;
 use crate::agent::tool_progress::owning_bot;
 use crate::approvals::{self, Check, Proposal, ReviewArguments};
 use crate::store::Store;
@@ -98,9 +97,9 @@ fn called(
     let args = called.args.clone();
     let source = scopes.approval_source(called.call, called.agent, bot, source);
     let search = search.clone();
-    // Dropping the Rig call drops the join set and aborts pending approval or provider I/O.
-    let mut work = JoinSet::new();
-    work.spawn_on(
+    commands.entity(called.call).insert(spawn_tool_answer(
+        &runtime,
+        &wake,
         async move {
             execute(
                 &search.store,
@@ -112,24 +111,17 @@ fn called(
             )
             .await
         },
-        &runtime.0,
-    );
-    commands.entity(called.call).insert(Running::answering(
-        AsyncComputeTaskPool::get(),
-        &wake,
-        async move {
-            match work.join_next().await {
-                Some(Ok(Ok(reply))) => {
-                    let output =
-                        serde_json::to_string(&reply).expect("serializable Web search results");
-                    ToolResult::success(output.into())
-                }
-                Some(Ok(Err(error))) => ToolResult::failed(error),
-                _ => ToolResult::failed(ToolExecutionError::new(
-                    ToolErrorKind::Other,
-                    "The daemon could not complete the Web search.",
-                )),
+        |result| match result {
+            Some(Ok(reply)) => {
+                let output =
+                    serde_json::to_string(&reply).expect("serializable Web search results");
+                ToolResult::success(output.into())
             }
+            Some(Err(error)) => ToolResult::failed(error),
+            None => ToolResult::failed(ToolExecutionError::new(
+                ToolErrorKind::Other,
+                "The daemon could not complete the Web search.",
+            )),
         },
     ));
 }

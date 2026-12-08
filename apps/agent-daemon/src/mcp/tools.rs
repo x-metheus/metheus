@@ -13,8 +13,9 @@ use rig_harness::prelude::*;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use tokio::task::AbortHandle;
 use uuid::Uuid;
+
+use crate::agent::AbortOnDrop;
 
 use crate::activity_problems::{self, Diagnostic};
 use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageSource};
@@ -762,14 +763,6 @@ fn call_called(
     ));
 }
 
-struct AbortOnDrop(AbortHandle);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 pub(super) fn answer(
     work: tokio::task::JoinHandle<Result<Value, Failure>>,
 ) -> impl Future<Output = ToolResult> {
@@ -861,7 +854,8 @@ mod tests {
                 registry
                     .check_execution(Some(read_only), &entry, &unverified)
                     .unwrap_err()
-                    .diagnostic.message,
+                    .diagnostic
+                    .message,
                 READ_ONLY_REFUSAL
             );
             let normal = ExecutionScope {

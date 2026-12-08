@@ -153,7 +153,7 @@ impl Store {
         scope: RecallScope,
         after: i64,
     ) -> Result<Vec<RecallCandidate>> {
-        let db = self.0.lock().expect("SQLite connection lock poisoned");
+        let db = self.db.lock().expect("SQLite connection lock poisoned");
         let mut statement = db.connection.prepare_cached(sql)?;
         let candidates = statement
             .query_map(

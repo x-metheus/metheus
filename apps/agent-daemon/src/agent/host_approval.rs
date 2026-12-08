@@ -10,8 +10,9 @@ use rig_ecs::effects::Handler;
 use rig_harness::prelude::*;
 use serde_json::Value;
 use tokio::runtime::Handle;
-use tokio::task::AbortHandle;
 use uuid::Uuid;
+
+use super::AbortOnDrop;
 
 use super::conversation::{BotAgent, UserMessageSource};
 use super::credential_scopes::CredentialScopes;
@@ -125,14 +126,6 @@ struct HostCall {
     bot: Uuid,
     source: Option<Source>,
     place: CallPlace,
-}
-
-pub(super) struct AbortOnDrop(pub(super) AbortHandle);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
 }
 
 pub(crate) fn resolve(place: &CallPlace, path: &str) -> Result<PathBuf, ToolExecutionError> {

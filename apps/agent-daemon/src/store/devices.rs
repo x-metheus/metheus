@@ -116,7 +116,7 @@ impl Store {
 
     pub(crate) fn desktop_devices(&self) -> Result<Vec<Device>> {
         crate::logging::agent_wait("desktop_devices", || {
-            let db = self.0.lock().expect("SQLite connection lock poisoned");
+            let db = self.db.lock().expect("SQLite connection lock poisoned");
             paired_devices(&db.connection)
         })
     }

@@ -4,7 +4,7 @@ use std::net::IpAddr;
 
 use url::Host;
 
-use crate::network::public_ip;
+use crate::network::{private_or_loopback_ip, public_ip};
 
 const BINDING_LIMIT: usize = 1024;
 
@@ -18,10 +18,7 @@ impl AddressPolicy {
     pub(crate) fn allows(self, ip: IpAddr) -> bool {
         match self {
             Self::PublicHttps => public_ip(ip),
-            Self::PrivateHttp => match ip.to_canonical() {
-                IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
-                IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
-            },
+            Self::PrivateHttp => private_or_loopback_ip(ip),
         }
     }
 }

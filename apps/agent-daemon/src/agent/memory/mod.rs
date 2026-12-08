@@ -17,8 +17,8 @@ use uuid::Uuid;
 
 use crate::store::{MemorySnapshot, Store};
 
+use super::AbortOnDrop;
 use super::conversation::BotAgent;
-use super::host_approval::AbortOnDrop;
 use super::redirect::SupersededEntries;
 use super::subagent_retry::CommittedReport;
 use budget::{input_limit, message_tokens, output_reserve};

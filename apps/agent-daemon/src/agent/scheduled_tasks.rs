@@ -1,4 +1,3 @@
-use std::sync::mpsc as sync;
 use std::time::SystemTime;
 
 use bevy_tasks::AsyncComputeTaskPool;
@@ -9,10 +8,11 @@ use rig_core::tool::ToolOutput;
 use rig_harness::prelude::*;
 use schemars::JsonSchema;
 use serde::Deserialize;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
 use uuid::Uuid;
 
+use super::AbortOnDrop;
 use super::conversation::{BotAgent, ConversationTools, ModelUserInput, UserMessageSource};
 use super::credential_scopes::CredentialScopeOwner;
 use super::execution_permissions::ExecutionScope;
@@ -20,17 +20,16 @@ use super::recovery::Journal;
 use super::staged_reply::{self, StagedReply};
 use super::subagent_retry::{CommittedReport, FailureOrigin, Work};
 use super::work_control::authored_evidence;
-use crate::api::{ApiError, ConversationCommand, writer_unavailable};
+use crate::conversation_writer::{ConversationWriter, WriterError};
 use crate::file_changes::{self, InitialSnapshot};
 use crate::host_tools::WorkspaceRoot;
 use crate::logging::agent_wait;
 use crate::mcp::Registry;
 use crate::precheck::{Definition, Finding, Observation};
 use crate::store::{
-    History, SubagentFailure,
+    SubagentFailure,
     scheduled_tasks::{
-        Action, Arguments, INVALID_FINDINGS, Published, Report as ScheduledReport, Run, Task,
-        events::{Event as TriggerEvent, EventTrigger},
+        Action, Arguments, INVALID_FINDINGS, Report as ScheduledReport, Task, events::EventTrigger,
     },
 };
 
@@ -49,9 +48,6 @@ Use ask_question if you need user input."#,
     "A reply with a Bot Question or Bot Card publishes even without new findings. Its text may be empty or contain JSON findings.\n\
      Images from attach_images publish with new findings, a Bot Question, or a Bot Card.",
 ];
-
-#[derive(Resource)]
-pub(super) struct Writer(mpsc::UnboundedSender<ConversationCommand>);
 
 #[derive(Component)]
 pub(super) struct Alarm {
@@ -106,24 +102,23 @@ impl ScheduledRun {
     }
 }
 
-pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<ConversationCommand>) {
+pub(super) fn install(app: &mut App) {
     app.world_mut()
         .resource_mut::<ConversationTools>()
         .root_only
         .extend([DISCOVER_TOOL, TOOL]);
-    app.insert_resource(Writer(outgoing))
-        .add_open_tool(
-            DISCOVER_TOOL,
-            "Load the tool to list, create, edit, enable, disable, cancel or delete this Bot's \
+    app.add_open_tool(
+        DISCOVER_TOOL,
+        "Load the tool to list, create, edit, enable, disable, cancel or delete this Bot's \
              Scheduled Tasks, or select MCP resources for their Triggers.",
-            ToolOptions {
-                footprint: Some(Touches::Independent),
-            },
-            discover,
-        )
-        .add_open_tool(
-            TOOL,
-            "List or manage this Bot's Scheduled Tasks. Create only on explicit user requests for \
+        ToolOptions {
+            footprint: Some(Touches::Independent),
+        },
+        discover,
+    )
+    .add_open_tool(
+        TOOL,
+        "List or manage this Bot's Scheduled Tasks. Create only on explicit user requests for \
              future work. For relative dates, use list to get localNow in the intended zone. Ask \
              if the plan is ambiguous or there is no usable IANA zone. For an MCP Trigger, call \
              list_mcp_resources without connection, then with the chosen connection. Clarify \
@@ -132,17 +127,17 @@ pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<Conversatio
              ongoing plans. Cancelling, disabling or deleting stops active Runs. Edits apply to \
              future Runs. Confirm the saved name, Trigger, reporting and permission modes, and \
              any zone and nextLocalOccurrence.",
-            ToolOptions::default(),
-            manage,
-        )
-        .add_systems(
-            AgentPass,
-            hide_until_discovered.in_set(PrepareSystems::Edit),
-        )
-        .add_systems(AgentPass, gate_action.in_set(GateSystems::After))
-        .add_observer(connect_spawned_run)
-        .add_observer(on_spawn_settled)
-        .add_observer(on_report);
+        ToolOptions::default(),
+        manage,
+    )
+    .add_systems(
+        AgentPass,
+        hide_until_discovered.in_set(PrepareSystems::Edit),
+    )
+    .add_systems(AgentPass, gate_action.in_set(GateSystems::After))
+    .add_observer(connect_spawned_run)
+    .add_observer(on_spawn_settled)
+    .add_observer(on_report);
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -203,7 +198,7 @@ fn manage(
     inputs: Query<(&ModelUserInput, &UserMessageSource)>,
     mut decisions: Query<&mut Decision>,
     (writer, registry, workspace): (
-        Res<Writer>,
+        Res<ConversationWriter>,
         Option<Res<Registry>>,
         Option<Res<WorkspaceRoot>>,
     ),
@@ -269,28 +264,17 @@ fn manage(
         None
     };
     if let Some(job) = preparation {
-        let writer = writer.0.clone();
+        let writer = writer.clone();
         let bot = bot.0;
+        let guard = AbortOnDrop(job.abort_handle());
         commands.entity(called.call).insert(Running::answering(
             AsyncComputeTaskPool::get(),
             &wake,
             async move {
+                let _guard = guard;
                 match job.await {
                     Ok(Preparation::Save(args, initial)) => {
-                        let (reply, result) = oneshot::channel();
-                        if writer
-                            .send(ConversationCommand::ManageScheduled {
-                                bot,
-                                args: *args,
-                                source,
-                                initial,
-                                reply,
-                            })
-                            .is_err()
-                        {
-                            return manage_failure();
-                        }
-                        manage_result(result.await)
+                        manage_result(writer.manage_scheduled(bot, *args, source, initial).await)
                     }
                     Ok(Preparation::Respond(value)) => ToolResult::success(ToolOutput::json(value)),
                     Err(_) => manage_failure(),
@@ -299,35 +283,20 @@ fn manage(
         ));
         return;
     }
-    let (reply, result) = oneshot::channel();
-    if writer
-        .0
-        .send(ConversationCommand::ManageScheduled {
-            bot: bot.0,
-            args: called.args.clone(),
-            source,
-            initial: None,
-            reply,
-        })
-        .is_err()
-    {
-        decision.decide(
-            Decider::plugin(TOOL),
-            Outcome::refused("The Conversation writer is unavailable."),
-        );
-        return;
-    }
+    let writer = writer.clone();
+    let bot = bot.0;
+    let args = called.args.clone();
     commands.entity(called.call).insert(Running::answering(
         AsyncComputeTaskPool::get(),
         &wake,
-        async move { manage_result(result.await) },
+        async move { manage_result(writer.manage_scheduled(bot, args, source, None).await) },
     ));
 }
 
-fn manage_result<E>(result: Result<Result<serde_json::Value, ApiError>, E>) -> ToolResult {
+fn manage_result(result: Result<serde_json::Value, WriterError>) -> ToolResult {
     match result {
-        Ok(Ok(value)) => ToolResult::success(ToolOutput::json(value)),
-        _ => manage_failure(),
+        Ok(value) => ToolResult::success(ToolOutput::json(value)),
+        Err(_) => manage_failure(),
     }
 }
 
@@ -430,40 +399,6 @@ pub(super) fn stop(world: &mut World, run: Uuid) {
     }
 }
 
-pub(super) fn admit(
-    outgoing: &mpsc::UnboundedSender<ConversationCommand>,
-    alarm: &Alarm,
-    history: History,
-) -> Result<Option<Run>, ApiError> {
-    let (reply, result) = sync::sync_channel(1);
-    outgoing
-        .send(ConversationCommand::StartScheduled {
-            bot: alarm.bot,
-            id: alarm.id,
-            deadline: alarm.deadline,
-            history,
-            reply,
-        })
-        .map_err(writer_unavailable)?;
-    agent_wait("start_scheduled", || result.recv()).map_err(writer_unavailable)?
-}
-
-pub(super) fn admit_event(
-    outgoing: &mpsc::UnboundedSender<ConversationCommand>,
-    event: TriggerEvent,
-    history: History,
-) -> Result<Option<Run>, ApiError> {
-    let (reply, result) = sync::sync_channel(1);
-    outgoing
-        .send(ConversationCommand::StartScheduledEvent {
-            event,
-            history,
-            reply,
-        })
-        .map_err(writer_unavailable)?;
-    agent_wait("start_scheduled_event", || result.recv()).map_err(writer_unavailable)?
-}
-
 pub(super) fn check(world: &mut World, id: Uuid, bot: Uuid, task: Task, definition: Definition) {
     let (send, result) = oneshot::channel();
     let wake = world.resource::<Wake>().clone();
@@ -512,24 +447,6 @@ pub(super) fn completed_checks(world: &mut World) -> Vec<(Uuid, Uuid, Observatio
             result
         })
         .collect()
-}
-
-pub(super) fn complete(
-    outgoing: &mpsc::UnboundedSender<ConversationCommand>,
-    id: Uuid,
-    observation: Observation,
-    history: History,
-) -> Result<Option<Run>, ApiError> {
-    let (reply, result) = sync::sync_channel(1);
-    outgoing
-        .send(ConversationCommand::CompletePrecheck {
-            id,
-            observation,
-            history,
-            reply,
-        })
-        .map_err(writer_unavailable)?;
-    agent_wait("complete_precheck", || result.recv()).map_err(writer_unavailable)?
 }
 
 fn brief(instructions: String, finding: Option<Finding>) -> String {
@@ -656,33 +573,11 @@ pub(super) fn model_unconfigured(
     )
     .with_problem(Problem::ScheduledActionProviderSetupRequired);
     if world
-        .resource::<Writer>()
-        .finish(run, ScheduledReport::Failed(Box::new(failure)))
+        .resource::<ConversationWriter>()
+        .finish_scheduled(run, ScheduledReport::Failed(Box::new(failure)))
         .is_err()
     {
         world.write_message(rig_harness::AppExit::error());
-    }
-}
-
-impl Writer {
-    pub(super) fn stop_run(&self, bot: Uuid, run: Uuid) -> Result<bool, ApiError> {
-        let (reply, result) = sync::sync_channel(1);
-        self.0
-            .send(ConversationCommand::StopScheduledRun { bot, run, reply })
-            .map_err(writer_unavailable)?;
-        agent_wait("stop_scheduled_run", || result.recv()).map_err(writer_unavailable)?
-    }
-
-    pub(super) fn finish(
-        &self,
-        id: Uuid,
-        report: ScheduledReport,
-    ) -> Result<Option<Published>, ApiError> {
-        let (reply, result) = sync::sync_channel(1);
-        self.0
-            .send(ConversationCommand::FinishScheduled { id, report, reply })
-            .map_err(writer_unavailable)?;
-        agent_wait("finish_scheduled", || result.recv()).map_err(writer_unavailable)?
     }
 }
 
@@ -692,7 +587,7 @@ fn on_spawn_settled(
         (&ScheduledSpawn, &SpawnSubagent, &ExecutionScope, &Outcome),
         Without<SpawnedAgent>,
     >,
-    writer: Res<Writer>,
+    writer: Res<ConversationWriter>,
     mut commands: Commands,
 ) {
     let Ok((scheduled, spawn, scope, outcome)) = spawns.get(settled.entity) else {
@@ -703,7 +598,7 @@ fn on_spawn_settled(
     }
     let failure = super::subagent_retry::action_spawn_failure(spawn, Some(*scope));
     if writer
-        .finish(scheduled.0.id, ScheduledReport::Failed(Box::new(failure)))
+        .finish_scheduled(scheduled.0.id, ScheduledReport::Failed(Box::new(failure)))
         .is_err()
     {
         commands.write_message(rig_harness::AppExit::error());
@@ -733,7 +628,7 @@ fn on_report(
     mut reports: Query<(&mut Incoming, &ForAgent)>,
     roots: Query<&BotAgent>,
     mut work: ScheduledReports,
-    writer: Res<Writer>,
+    writer: Res<ConversationWriter>,
     mut commands: Commands,
 ) {
     let Ok((mut incoming, &ForAgent(root))) = reports.get_mut(added.entity) else {
@@ -775,7 +670,7 @@ fn on_report(
     };
     // Rig emits this Report after the Subagent is finished, including when it was waiting
     // for delegated work. Commit before Inbox delivery can wake or steer the parent.
-    let committed = writer.finish(id, report);
+    let committed = writer.finish_scheduled(id, report);
     if let Ok(Some(published)) = committed {
         *incoming.text_mut() = published.text;
         incoming.mode = DeliveryMode::Inform;
@@ -788,13 +683,13 @@ fn on_report(
         }
         // Quiet completions and ineligible Reports also skip model delivery.
         if let (Some(agent), Some(request)) = (&incoming.author.from, &incoming.author.request) {
-            let _ = writer.0.send(ConversationCommand::ConsumedReport {
+            writer.consumed_report(
                 bot,
-                report: crate::store::work::Report {
+                crate::store::work::Report {
                     request: request.0.clone(),
                     agent: agent.clone(),
                 },
-            });
+            );
         }
         discard_report(&mut commands, root, added.entity, sender.to_owned());
     }

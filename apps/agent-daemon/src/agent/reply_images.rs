@@ -16,9 +16,10 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
+use super::AbortOnDrop;
 use super::conversation::{BotAgent, ConversationTools, UserMessageSource};
 use super::execution_permissions::{ExecutionScope, ExecutionScopes};
-use super::host_approval::{AbortOnDrop, Host};
+use super::host_approval::Host;
 use super::recovery::Journal;
 use super::staged_reply::{ReplyAccess, StagedReply};
 use super::tool_progress::owning_bot;

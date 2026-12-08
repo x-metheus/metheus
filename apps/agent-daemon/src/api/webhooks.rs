@@ -11,13 +11,13 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::{digest::Digest, hmac};
 use serde::Serialize;
 use serde_json::Value;
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use super::{
-    ApiError, ConversationCommand, Daemon, DaemonProblem, request::RequestPath, store_error,
-    writer_unavailable,
+    ApiError, Daemon, DaemonProblem, request::RequestPath, store_error, writer_unavailable,
 };
+use crate::conversation_writer::WebhookOutcome;
 use crate::store::scheduled_tasks::events::{Event, EventData};
 
 const MAX_PAYLOAD_BYTES: usize = 16 * 1024;
@@ -175,37 +175,31 @@ async fn receive(
                 };
                 ApiError::field(status, problem, message, field)
             })?;
-    let (reply, admission) = oneshot::channel();
-    daemon
-        .conversations
-        .send(ConversationCommand::ReceiveWebhook {
-            event: Event {
-                registration,
-                data: EventData::Webhook { payload },
-            },
-            reply,
-        })
-        .map_err(writer_unavailable)?;
+    let admission = daemon.conversations.enqueue_webhook(Event {
+        registration,
+        data: EventData::Webhook { payload },
+    })?;
     // A disconnected sender must not release the slot while its event is still in flight.
-    let status = tokio::spawn(async move {
+    let outcome = tokio::spawn(async move {
         let _permit = permit;
         admission.await
     })
     .await
     .map_err(writer_unavailable)?
     .map_err(writer_unavailable)??;
-    if status == StatusCode::TOO_MANY_REQUESTS {
-        return Ok((
+    match outcome {
+        WebhookOutcome::Accepted => Ok(StatusCode::ACCEPTED.into_response()),
+        WebhookOutcome::Rejected => Ok(StatusCode::NO_CONTENT.into_response()),
+        WebhookOutcome::PendingFull => Ok((
             [(header::RETRY_AFTER, PENDING_RETRY_AFTER)],
             ApiError::coded(
-                status,
+                StatusCode::TOO_MANY_REQUESTS,
                 DaemonProblem::WebhookPendingFull,
                 "this Scheduled Task has reached its pending webhook payload limit",
             ),
         )
-            .into_response());
+            .into_response()),
     }
-    Ok(status.into_response())
 }
 
 #[cfg(test)]
@@ -263,7 +257,7 @@ mod tests {
         let other_bot = store.create_bot("Other Bot".to_owned()).await.unwrap().id;
         let task = create(&store, bot).await;
         let other_task = create(&store, bot).await;
-        let (send, mut commands) = mpsc::unbounded_channel();
+        let (send, mut commands) = crate::conversation_writer::channel();
         let mut app = super::super::router(
             store.clone(),
             send,
@@ -331,7 +325,10 @@ mod tests {
             evidence.to_string(),
         );
         let verify = async {
-            let Some(ConversationCommand::ReceiveWebhook { event, reply }) = commands.recv().await
+            let Some(crate::conversation_writer::ConversationCommand::ReceiveWebhook {
+                event,
+                reply,
+            }) = commands.recv().await
             else {
                 panic!("expected a webhook dispatch");
             };
@@ -341,7 +338,7 @@ mod tests {
                 panic!("expected webhook evidence");
             };
             assert_eq!(payload, evidence);
-            assert!(reply.send(Ok(StatusCode::ACCEPTED)).is_ok());
+            assert!(reply.send(Ok(WebhookOutcome::Accepted)).is_ok());
         };
         let (result, ()) =
             tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(send, verify) })
@@ -351,11 +348,13 @@ mod tests {
 
         let send = request(&mut app, Method::POST, path, Some(token), "{}");
         let reject = async {
-            let Some(ConversationCommand::ReceiveWebhook { reply, .. }) = commands.recv().await
+            let Some(crate::conversation_writer::ConversationCommand::ReceiveWebhook {
+                reply, ..
+            }) = commands.recv().await
             else {
                 panic!("expected a webhook dispatch");
             };
-            assert!(reply.send(Ok(StatusCode::TOO_MANY_REQUESTS)).is_ok());
+            assert!(reply.send(Ok(WebhookOutcome::PendingFull)).is_ok());
         };
         let (result, ()) =
             tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(send, reject) })
@@ -379,7 +378,7 @@ mod tests {
             assert!(replay.send(queued).is_ok());
             drop(replay);
             let (turns, _agent) = mpsc::unbounded_channel();
-            super::super::run_conversations(
+            crate::conversation_writer::run(
                 store.clone(),
                 turns,
                 rig_harness::prelude::Wake::default(),

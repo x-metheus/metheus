@@ -1,7 +1,7 @@
 //! Journal tool attempts and dispatch user-confirmed retries through Rig.
 
 use std::collections::HashMap;
-use std::sync::{Arc, mpsc as sync};
+use std::sync::Arc;
 
 use metheus_protocol::Problem;
 use rig_basics::subagents::{MESSAGE, TASK, WAIT};
@@ -11,16 +11,14 @@ use rig_core::error::ErrorKind;
 use rig_core::message::{Origin, ToolCall};
 use rig_core::tool::ToolErrorKind;
 use rig_harness::prelude::*;
-use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::conversation::{BotAgent, ConversationTools, TurnDelivery, UserMessageSource};
 use super::execution_permissions::ExecutionScopes;
 use crate::activity_problems;
-use crate::api::ConversationCommand;
+use crate::conversation_writer::ConversationWriter;
 use crate::desktop_tools::{DesktopApproval, Target, is_desktop_tool};
 use crate::host_tools::WorkspaceRoot;
-use crate::logging::agent_wait;
 use crate::store::{ToolDestination, ToolInput, ToolOffer, ToolProgress, ToolRetry, ToolStatus};
 
 struct Attempt {
@@ -39,7 +37,6 @@ struct ActiveRetry {
 
 #[derive(Resource)]
 pub(super) struct Progress {
-    outgoing: mpsc::UnboundedSender<ConversationCommand>,
     active: HashMap<EffectId, Attempt>,
     capture_replies: HashMap<EffectId, Attempt>,
 }
@@ -56,9 +53,8 @@ const RETRY_GUIDANCE: &str = "If the user asks to retry a failed tool call or Su
     multiple tool calls, ask which call they mean. If it could refer to different operations, ask \
     which operation they mean. Wait for confirmation before repeating the operation.";
 
-pub(super) fn add(app: &mut App, outgoing: mpsc::UnboundedSender<ConversationCommand>) {
+pub(super) fn add(app: &mut App) {
     app.insert_resource(Progress {
-        outgoing,
         active: HashMap::new(),
         capture_replies: HashMap::new(),
     })
@@ -145,7 +141,7 @@ fn journal(
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     (deliveries, scopes): (Query<&TurnDelivery>, ExecutionScopes),
     access: Query<&ToolAccess>,
-    tools: Res<ConversationTools>,
+    (tools, writer): (Res<ConversationTools>, Res<ConversationWriter>),
     mut progress: ResMut<Progress>,
     mut commands: Commands,
 ) {
@@ -211,18 +207,7 @@ fn journal(
             retry: None,
             scheduled: execution.is_some(),
         };
-        let (committed, result) = sync::sync_channel(1);
-        if progress
-            .outgoing
-            .send(ConversationCommand::Tool {
-                bot,
-                event,
-                input,
-                committed: Some(committed),
-            })
-            .is_err()
-            || !agent_wait("start_tool", || result.recv()).unwrap_or(false)
-        {
+        if !writer.record_tool_sync(bot, event, input) {
             commands
                 .entity(entity)
                 .try_insert_if_new(Outcome::refused("tool call could not be stored"));
@@ -237,6 +222,7 @@ fn started(
     started: On<Add<Started>>,
     calls: Query<(&Effect, &ForAgent, &ToolRequest)>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
+    writer: Res<ConversationWriter>,
     mut progress: ResMut<Progress>,
 ) {
     let Ok((effect, &ForAgent(agent), request)) = calls.get(started.entity) else {
@@ -251,12 +237,7 @@ fn started(
         return;
     };
     let event = running(request);
-    let _ = progress.outgoing.send(ConversationCommand::Tool {
-        bot,
-        event: event.clone(),
-        input: None,
-        committed: None,
-    });
+    writer.record_tool(bot, event.clone(), None);
     progress.active.insert(
         effect.id(),
         Attempt {
@@ -300,15 +281,9 @@ pub(super) fn dispatch(world: &mut World, retry: ToolRetry, root: Option<Entity>
             Problem::ToolPermissionDenied,
             "This Bot no longer has access to the tool.",
         ));
-        let _ = world
-            .resource::<Progress>()
-            .outgoing
-            .send(ConversationCommand::Tool {
-                bot,
-                event,
-                input: None,
-                committed: None,
-            });
+        world
+            .resource::<ConversationWriter>()
+            .record_tool(bot, event, None);
         return;
     }
     let offer = input.offer(true);
@@ -422,6 +397,7 @@ pub(super) fn discard_bot(world: &mut World, bot: Uuid) {
 
 pub(super) fn settled(
     mut records: MessageReader<EffectRecorded>,
+    writer: Res<ConversationWriter>,
     mut progress: ResMut<Progress>,
     mut commands: Commands,
 ) {
@@ -566,11 +542,6 @@ pub(super) fn settled(
                 }
             }
         }
-        let _ = progress.outgoing.send(ConversationCommand::Tool {
-            bot,
-            event,
-            input: None,
-            committed: None,
-        });
+        writer.record_tool(bot, event, None);
     }
 }

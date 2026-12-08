@@ -308,13 +308,13 @@ pub(crate) fn retry(
 impl Store {
     /// Check that a queued Precheck has not been cancelled before dispatch.
     pub(crate) fn precheck_is_active(&self, run: Uuid) -> Result<bool> {
-        let db = self.0.lock().expect("SQLite connection lock poisoned");
+        let db = self.db.lock().expect("SQLite connection lock poisoned");
         Ok(is_checking(&db.connection, run, None)?)
     }
 
     /// Recheck durable eligibility at Rig's Action spawn gate.
     pub(crate) fn precheck_action_is_active(&self, run: Uuid) -> Result<bool> {
-        let db = self.0.lock().expect("SQLite connection lock poisoned");
+        let db = self.db.lock().expect("SQLite connection lock poisoned");
         Ok(db.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM scheduled_precheck_runs WHERE id = ?1 AND stage = 'action')",
             [run.as_bytes()],

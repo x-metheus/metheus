@@ -1,24 +1,21 @@
 //! Rig lifecycle signals for work that survives only as durable state on restart.
 
 use std::collections::HashMap;
-use std::sync::mpsc as sync;
 
 use rig_basics::subagents::{MESSAGE, Report as RigReport, SpawnedAgent, TASK};
 use rig_harness::AppExit;
 use rig_harness::prelude::*;
-use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::conversation::{BotAgent, UserMessageSource};
 use super::redirect::REDIRECT_WORK;
-use crate::api::ConversationCommand;
+use crate::conversation_writer::ConversationWriter;
 use crate::logging::agent_wait;
 use crate::store::{Store, work::Report};
 
 #[derive(Resource)]
 pub(super) struct Journal {
     pub(super) store: Store,
-    outgoing: mpsc::UnboundedSender<ConversationCommand>,
     messages: HashMap<String, UserMessageSource>,
 }
 
@@ -31,14 +28,9 @@ pub(super) struct Delegation {
 #[derive(Component, Default)]
 pub(super) struct DeliveredReports(pub(super) Vec<Report>);
 
-pub(super) fn register(
-    app: &mut App,
-    store: &Store,
-    outgoing: mpsc::UnboundedSender<ConversationCommand>,
-) {
+pub(super) fn register(app: &mut App, store: &Store) {
     app.insert_resource(Journal {
         store: store.clone(),
-        outgoing,
         messages: HashMap::new(),
     })
     .add_observer(on_spawned)
@@ -50,27 +42,6 @@ pub(super) fn register(
 impl Journal {
     pub(super) fn discard_bot(&mut self, bot: Uuid) {
         self.messages.retain(|_, source| source.bot != bot);
-    }
-
-    // Wait for the Conversation writer before Rig can enter Start for these inputs.
-    pub(super) fn start(&self, sources: Vec<UserMessageSource>) -> bool {
-        let (committed, result) = sync::sync_channel(1);
-        self.outgoing
-            .send(ConversationCommand::Started { sources, committed })
-            .is_ok()
-            && agent_wait("start_turn", || result.recv()).unwrap_or(false)
-    }
-
-    fn delegate(&self, source: UserMessageSource, request: String, agent: String) -> bool {
-        let (committed, result) = sync::sync_channel(1);
-        self.outgoing
-            .send(ConversationCommand::Delegated {
-                source,
-                report: Report { request, agent },
-                committed,
-            })
-            .is_ok()
-            && agent_wait("commit_delegation", || result.recv()).unwrap_or(false)
     }
 
     pub(super) fn prepare_delegation(
@@ -112,7 +83,7 @@ fn on_spawned(
     spawns: Query<(&ChildOf, &SpawnedAgent)>,
     origins: Query<&Delegation>,
     agents: Query<&AgentId>,
-    journal: Res<Journal>,
+    writer: Res<ConversationWriter>,
     mut commands: Commands,
 ) {
     let Ok((parent, &SpawnedAgent(child))) = spawns.get(added.entity) else {
@@ -121,7 +92,13 @@ fn on_spawned(
     let (Ok(origin), Ok(agent)) = (origins.get(parent.parent()), agents.get(child)) else {
         return;
     };
-    if !journal.delegate(origin.source, origin.request.clone(), agent.0.clone()) {
+    if !writer.delegated(
+        origin.source,
+        Report {
+            request: origin.request.clone(),
+            agent: agent.0.clone(),
+        },
+    ) {
         commands.write_message(AppExit::error());
     }
 }
@@ -131,6 +108,7 @@ fn on_message(
     incoming: Query<(&Incoming, &ForAgent)>,
     agents: Query<&AgentId, Without<BotAgent>>,
     mut journal: ResMut<Journal>,
+    writer: Res<ConversationWriter>,
     mut commands: Commands,
 ) {
     let Ok((message, &ForAgent(target))) = incoming.get(added.entity) else {
@@ -140,7 +118,13 @@ fn on_message(
         return;
     };
     if let Some(source) = journal.messages.remove(&request.0)
-        && !journal.delegate(source, request.0.clone(), agent.0.clone())
+        && !writer.delegated(
+            source,
+            Report {
+                request: request.0.clone(),
+                agent: agent.0.clone(),
+            },
+        )
     {
         commands
             .entity(added.entity)
@@ -163,7 +147,7 @@ fn on_report(
     delivered: On<Add<DeliveredAs>>,
     reports: Query<(&Incoming, &ForAgent, Option<&DeliveredIn>), With<RigReport>>,
     roots: Query<&BotAgent>,
-    journal: Res<Journal>,
+    writer: Res<ConversationWriter>,
     mut commands: Commands,
 ) {
     let Ok((incoming, &ForAgent(root), turn)) = reports.get(delivered.entity) else {
@@ -187,8 +171,6 @@ fn on_report(
             .or_default()
             .and_modify(|mut reports| reports.0.push(report));
     } else {
-        let _ = journal
-            .outgoing
-            .send(ConversationCommand::ConsumedReport { bot, report });
+        writer.consumed_report(bot, report);
     }
 }

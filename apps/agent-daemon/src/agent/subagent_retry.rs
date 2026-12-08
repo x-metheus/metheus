@@ -1,7 +1,5 @@
 //! Capture failed Subagent work and start a fresh execution after confirmation.
 
-use std::sync::mpsc as sync;
-
 use metheus_protocol::Problem;
 use rig_basics::subagents::{
     Environment, MESSAGE, Report, Role, SpawnSubagent, SpawnedAgent, TASK, WAIT,
@@ -10,8 +8,6 @@ use rig_core::effect::Answered;
 use rig_core::error::{ErrorKind, ErrorReport};
 use rig_core::tool::ToolResult;
 use rig_harness::prelude::*;
-use tokio::sync::mpsc;
-use uuid::Uuid;
 
 use super::autonomous_tasks::BUDGET_EXHAUSTED;
 use super::conversation::{BotAgent, ConversationTools};
@@ -22,17 +18,13 @@ use super::reply_images;
 use super::scheduled_tasks::{self, FINDINGS_PROMPT, ScheduledRun, discard_report};
 use super::staged_reply::{self, CARD_TOOLS, StagedReply};
 use super::tool_progress::owning_bot;
-use crate::api::{ApiError, ConversationCommand, writer_unavailable};
+use crate::conversation_writer::ConversationWriter;
 use crate::desktop_tools::DESKTOP_SHELL;
-use crate::logging::agent_wait;
-use crate::store::scheduled_tasks::{INVALID_FINDINGS, Published, Report as ScheduledReport};
+use crate::store::scheduled_tasks::{INVALID_FINDINGS, Report as ScheduledReport};
 use crate::store::work::TurnFailure;
 use crate::store::{
     ReplyParts, SubagentFailure, SubagentInput, SubagentReport, ToolProgress, ToolStatus,
 };
-
-#[derive(Resource)]
-struct Writer(mpsc::UnboundedSender<ConversationCommand>);
 
 #[derive(Component)]
 struct RetryAttempt(ToolProgress);
@@ -59,9 +51,8 @@ pub(super) struct Work {
     attempt: Option<ToolProgress>,
 }
 
-pub(super) fn install(app: &mut App, outgoing: mpsc::UnboundedSender<ConversationCommand>) {
-    app.insert_resource(Writer(outgoing))
-        .add_observer(on_spawned)
+pub(super) fn install(app: &mut App) {
+    app.add_observer(on_spawned)
         .add_observer(on_instructions)
         .add_observer(on_tool_started)
         .add_observer(on_model_failure)
@@ -339,7 +330,7 @@ fn on_credential_failure(
     parents: Query<&SpawnedBy>,
     mut runs: Query<(&mut Work, Option<&ScheduledRun>), With<ExecutionScope>>,
     owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    (scheduled_writer, writer): (Res<scheduled_tasks::Writer>, Res<Writer>),
+    writer: Res<ConversationWriter>,
     mut commands: Commands,
 ) {
     let Ok((&ForAgent(mut agent), request, outcome)) = calls.get(settled.entity) else {
@@ -373,7 +364,7 @@ fn on_credential_failure(
             let finished = if let Some(run) = run {
                 let id = run.id;
                 let finished =
-                    scheduled_writer.finish(id, ScheduledReport::Failed(Box::new(failure)));
+                    writer.finish_scheduled(id, ScheduledReport::Failed(Box::new(failure)));
                 commands.queue(move |world: &mut World| scheduled_tasks::stop(world, id));
                 finished
             } else if let (Some(attempt), Some(bot)) =
@@ -384,7 +375,7 @@ fn on_credential_failure(
                     "scheduled_tasks",
                     "Credential recovery required",
                 ));
-                writer.finish(
+                writer.finish_subagent(
                     bot,
                     Some(attempt),
                     SubagentReport::Failed(Box::new(failure)),
@@ -483,7 +474,7 @@ fn on_spawn_settled(
         Without<SpawnedAgent>,
     >,
     roots: Query<&BotAgent>,
-    writer: Res<Writer>,
+    writer: Res<ConversationWriter>,
     mut commands: Commands,
 ) {
     let Ok((attempt, spawn, &ForAgent(root), scope)) = spawns.get(settled.entity) else {
@@ -503,7 +494,7 @@ fn on_spawn_settled(
         )
     };
     if writer
-        .finish(
+        .finish_subagent(
             bot,
             Some(attempt.0.clone()),
             SubagentReport::Failed(Box::new(failure)),
@@ -527,7 +518,7 @@ fn on_report(
         Option<&mut StagedReply>,
     )>,
     owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    writer: Res<Writer>,
+    writer: Res<ConversationWriter>,
     mut commands: Commands,
 ) {
     let Ok((mut incoming, &ForAgent(recipient))) = reports.get_mut(added.entity) else {
@@ -617,7 +608,7 @@ fn on_report(
         }
         None => SubagentReport::Completed(reply),
     };
-    match writer.finish(bot, attempt, report, execution, source) {
+    match writer.finish_subagent(bot, attempt, report, execution, source) {
         Ok(Some(published)) => {
             *incoming.text_mut() = published.text;
             if !ordinary {
@@ -634,30 +625,6 @@ fn on_report(
         Err(_) => {
             commands.write_message(rig_harness::AppExit::error());
         }
-    }
-}
-
-impl Writer {
-    fn finish(
-        &self,
-        bot: Uuid,
-        attempt: Option<ToolProgress>,
-        report: SubagentReport,
-        execution: Option<ExecutionScope>,
-        source: Option<crate::store::work::Report>,
-    ) -> Result<Option<Published>, ApiError> {
-        let (reply, result) = sync::sync_channel(1);
-        self.0
-            .send(ConversationCommand::FinishSubagent {
-                bot,
-                attempt,
-                report,
-                execution,
-                source,
-                reply,
-            })
-            .map_err(writer_unavailable)?;
-        agent_wait("finish_subagent", || result.recv()).map_err(writer_unavailable)?
     }
 }
 

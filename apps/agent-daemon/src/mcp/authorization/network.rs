@@ -1,11 +1,9 @@
 use std::collections::HashSet;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
 
 use oauth2::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use oauth2::http::{Method, Response, StatusCode};
-use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::{Client, Url};
 use rmcp::transport::auth::{OAuthHttpClient, OAuthHttpClientFuture, OAuthHttpRequest};
 use serde::Deserialize;
@@ -15,9 +13,11 @@ use tokio::time::timeout;
 use url::{Host, Origin, form_urlencoded};
 
 use super::Error;
+use crate::network::{
+    CONNECT_TIMEOUT, PinnedAddresses, REQUEST_TIMEOUT, egress_client_builder, public_ip,
+    trusted_local_ip,
+};
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const BODY_LIMIT: usize = 1024 * 1024;
 
 /// Public HTTPS by default, with explicit operator/test exceptions per origin.
@@ -94,11 +94,7 @@ impl Network {
 
     async fn client(&self, url: &Url) -> Result<Client, Error> {
         self.validate_url(url)?;
-        let mut builder = Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .connect_timeout(CONNECT_TIMEOUT);
+        let mut builder = egress_client_builder();
         if let Some(Host::Domain(host)) = url.host() {
             let port = url.port_or_known_default().ok_or(Error::InvalidSetup)?;
             let trusted = self.trusted_origins.contains(&url.origin());
@@ -124,15 +120,6 @@ impl Network {
     }
 }
 
-struct PinnedAddresses(Vec<SocketAddr>);
-
-impl Resolve for PinnedAddresses {
-    fn resolve(&self, _: Name) -> Resolving {
-        let addresses = Box::new(self.0.clone().into_iter()) as Addrs;
-        Box::pin(std::future::ready(Ok(addresses)))
-    }
-}
-
 pub(super) fn web_url(url: &Url) -> bool {
     matches!(url.scheme(), "https" | "http")
         && url.host().is_some()
@@ -154,47 +141,7 @@ fn loopback_host(url: &Url) -> bool {
 }
 
 fn allows_ip(ip: IpAddr, trusted: bool) -> bool {
-    match ip {
-        IpAddr::V4(ip) => allows_ipv4(ip, trusted),
-        IpAddr::V6(ip) => allows_ipv6(ip, trusted),
-    }
-}
-
-fn allows_ipv4(ip: Ipv4Addr, trusted: bool) -> bool {
-    let [a, b, c, _] = ip.octets();
-    if matches!(ip.octets(), [100, 100, 100, 200] | [168, 63, 129, 16]) {
-        return false;
-    }
-    if ip.is_loopback() || ip.is_private() || (a == 100 && (64..=127).contains(&b)) {
-        return trusted;
-    }
-    !matches!(
-        (a, b, c),
-        (0 | 240..=255, _, _)
-            | (169, 254, _)
-            | (192, 0, 0 | 2)
-            | (192, 88, 99)
-            | (198, 18 | 19, _)
-            | (198, 51, 100)
-            | (203, 0, 113)
-    ) && !ip.is_multicast()
-}
-
-fn allows_ipv6(ip: Ipv6Addr, trusted: bool) -> bool {
-    if let Some(v4) = ip.to_ipv4_mapped() {
-        return allows_ipv4(v4, trusted);
-    }
-    let [first, second, ..] = ip.segments();
-    if ip.is_loopback() || first & 0xfe00 == 0xfc00 {
-        return trusted;
-    }
-    // Restrict to global unicast, excluding tunneling, special-purpose and
-    // documentation ranges. Other embedded IPv4 forms fall outside this set.
-    first & 0xe000 == 0x2000
-        && !matches!(
-            (first, second),
-            (0x2001, 0..=0x01ff | 0x0db8) | (0x2002 | 0x3fff, _)
-        )
+    public_ip(ip) || (trusted && trusted_local_ip(ip))
 }
 
 pub(super) struct Http {

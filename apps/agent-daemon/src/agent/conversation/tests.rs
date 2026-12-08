@@ -6,7 +6,7 @@ use tokio::runtime::Handle;
 use tokio::time::timeout;
 
 use super::*;
-use crate::api::ConversationStartup;
+use crate::conversation_writer::{self, ConversationStartup, MessageOutcome};
 use crate::desktop_tools::Desktops;
 use crate::file_changes::test_support::pause_validation;
 use crate::recall::Recall;
@@ -18,9 +18,10 @@ async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
     let store = Store::open(database.path()).unwrap();
     let bot = store.create_bot("Silent Bot".into()).await.unwrap().id;
     let (turns, pending) = mpsc::unbounded_channel();
-    let (writer, commands) = mpsc::unbounded_channel();
+    let (writer, commands) = conversation_writer::channel();
     let mut app = App::new();
-    add(&mut app, pending, writer);
+    app.insert_resource(writer);
+    add(&mut app, pending);
 
     let world = app.world_mut();
     let root = world
@@ -48,7 +49,7 @@ async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
     let runtime = Handle::current();
     timeout(
         Duration::from_secs(5),
-        crate::api::run_conversations(
+        conversation_writer::run(
             store.clone(),
             turns,
             Wake::default(),
@@ -96,7 +97,7 @@ async fn another_bot_can_send_a_message_during_file_trigger_validation() {
         crate::settings::Update::Saved(_)
     ));
     let (turns, mut dispatched) = mpsc::unbounded_channel();
-    let (writer, commands) = mpsc::unbounded_channel();
+    let (writer, commands) = conversation_writer::channel();
     let runtime = Handle::current();
     let mut app = crate::agent::headless_app(
         mpsc::unbounded_channel().1,
@@ -106,7 +107,7 @@ async fn another_bot_can_send_a_message_during_file_trigger_validation() {
         &store,
     );
     app.insert_resource(WorkspaceRoot(workspace.clone()));
-    let writer_task = tokio::spawn(crate::api::run_conversations(
+    let writer_task = tokio::spawn(conversation_writer::run(
         store.clone(),
         turns,
         app.world().resource::<Wake>().clone(),
@@ -119,27 +120,28 @@ async fn another_bot_can_send_a_message_during_file_trigger_validation() {
         },
     ));
     let send_message = |bot, text: &str| {
-        let (accepted, admission) = oneshot::channel();
-        writer
-            .send(ConversationCommand::Message {
-                bot,
-                input: MessageInput::Text {
-                    request_id: None,
-                    text: text.into(),
-                    submissions: Vec::new(),
-                },
-                desktop: None,
-                stream: None,
-                accepted,
-            })
-            .unwrap();
-        admission
+        let writer = writer.clone();
+        let text = text.to_owned();
+        async move {
+            writer
+                .admit_message(
+                    bot,
+                    MessageInput::Text {
+                        request_id: None,
+                        text,
+                        submissions: Vec::new(),
+                    },
+                    None,
+                    None,
+                )
+                .await
+        }
     };
     let request = "Watch release.txt and report changes.";
     let deadline = Duration::from_secs(5);
     assert!(matches!(
         timeout(deadline, send_message(first, request)).await,
-        Ok(Ok(Ok(_)))
+        Ok(Ok(MessageOutcome::Accepted(_)))
     ));
     let Ok(Some(AgentCommand::Message(message))) = timeout(deadline, dispatched.recv()).await
     else {
@@ -191,7 +193,7 @@ async fn another_bot_can_send_a_message_during_file_trigger_validation() {
     let admission = timeout(Duration::from_secs(1), send_message(second, "Hello")).await;
     resume.send(()).unwrap();
     assert!(
-        matches!(admission, Ok(Ok(Ok(_)))),
+        matches!(admission, Ok(Ok(MessageOutcome::Accepted(_)))),
         "the other Bot's message should be admitted while validation is paused"
     );
     assert!(

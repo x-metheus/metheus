@@ -1,6 +1,6 @@
 //! Built-in reading of publicly reachable Web pages.
 
-pub(super) mod network;
+mod network;
 mod page;
 #[cfg(test)]
 mod tests;
@@ -8,14 +8,12 @@ mod tests;
 use std::fmt;
 use std::sync::{Arc, LazyLock};
 
-use bevy_tasks::AsyncComputeTaskPool;
 use reqwest::{Client, Response, StatusCode};
 use rig_core::tool::{Scope, ToolErrorKind, ToolExecutionError, ToolResult};
 use rig_harness::prelude::*;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
-use tokio::task::AbortHandle;
 use url::Url;
 use uuid::Uuid;
 
@@ -23,6 +21,7 @@ use super::conversation::{BotAgent, ConversationTools, UserMessageSource};
 use super::execution_permissions::ExecutionScopes;
 use super::host_approval::RetryBot;
 use super::recovery::Journal;
+use super::spawn_tool_answer;
 use super::tool_progress::owning_bot;
 use crate::approvals::{self, Check, Proposal, ReviewArguments};
 use crate::store::Store;
@@ -75,33 +74,21 @@ fn called(
         source: scopes.approval_source(called.call, called.agent, bot, source),
     };
     let url = called.args.url.clone();
-    let work = runtime.0.spawn(async move {
-        let client = HTTP.as_ref().map_err(|_| Failure::Unavailable)?;
-        call.fetch(&url, |url| network::get(client, url)).await
-    });
-    let guard = AbortOnDrop(work.abort_handle());
-    commands.entity(called.call).insert(Running::answering(
-        AsyncComputeTaskPool::get(),
+    commands.entity(called.call).insert(spawn_tool_answer(
+        &runtime,
         &wake,
         async move {
-            let _guard = guard;
-            match work.await.unwrap_or(Err(Failure::Unavailable)) {
-                Ok(page) => match serde_json::to_string(&page) {
-                    Ok(text) => ToolResult::success(text.into()),
-                    Err(_) => failed(Failure::Unavailable),
-                },
-                Err(failure) => failed(failure),
-            }
+            let client = HTTP.as_ref().map_err(|_| Failure::Unavailable)?;
+            call.fetch(&url, |url| network::get(client, url)).await
+        },
+        |result| match result.unwrap_or(Err(Failure::Unavailable)) {
+            Ok(page) => match serde_json::to_string(&page) {
+                Ok(text) => ToolResult::success(text.into()),
+                Err(_) => failed(Failure::Unavailable),
+            },
+            Err(failure) => failed(failure),
         },
     ));
-}
-
-struct AbortOnDrop(AbortHandle);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
 }
 
 fn failed(failure: Failure) -> ToolResult {

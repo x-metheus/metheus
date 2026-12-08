@@ -2,7 +2,6 @@ mod approvals;
 pub(crate) mod autonomous_tasks;
 mod card_responses;
 mod credential_requests;
-mod deletion;
 mod devices;
 mod events;
 pub(crate) mod mcp;
@@ -251,14 +250,31 @@ struct Database {
     pending_credential_requests: HashMap<Uuid, credential_requests::Pending>,
 }
 
+impl Database {
+    fn commit_expiring_approvals<T>(
+        &mut self,
+        operation: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
+    ) -> Result<(T, bool)> {
+        let tx = self.connection.transaction()?;
+        let output = operation(&tx)?;
+        let expired = approvals::expire_stale(&tx, &self.pending_approvals)?;
+        tx.commit()?;
+        let changed = !expired.is_empty();
+        for id in expired {
+            self.pending_approvals.remove(&id);
+        }
+        Ok((output, changed))
+    }
+}
+
 #[derive(Clone)]
-pub(crate) struct Store(
-    Arc<Mutex<Database>>,
-    CurrentMemory,
-    watch::Sender<u64>,
-    Arc<events::LiveReplies>,
-    Shutdown,
-);
+pub(crate) struct Store {
+    db: Arc<Mutex<Database>>,
+    user_memory: CurrentMemory,
+    changes: watch::Sender<u64>,
+    live: Arc<events::LiveReplies>,
+    shutdown: Shutdown,
+}
 
 impl Store {
     fn recover_pending_requests_and_tools(connection: &mut Connection) -> Result<()> {
@@ -289,27 +305,27 @@ impl Store {
             .context("skip unsupported Bot Cards")?;
         let user_memory = CurrentMemory::load(&connection)?;
         let live = events::LiveReplies::load(&connection).context("load Bots for live replies")?;
-        Ok(Self(
-            Arc::new(Mutex::new(Database {
+        Ok(Self {
+            db: Arc::new(Mutex::new(Database {
                 connection,
                 settings,
                 pending_approvals: HashMap::new(),
                 pending_credential_requests: HashMap::new(),
             })),
             user_memory,
-            watch::Sender::new(0),
-            Arc::new(live),
-            Shutdown::new(),
-        ))
+            changes: watch::Sender::new(0),
+            live: Arc::new(live),
+            shutdown: Shutdown::new(),
+        })
     }
 
     pub(crate) fn shutdown(&self) -> &Shutdown {
-        &self.4
+        &self.shutdown
     }
 
     pub(crate) async fn drain(&self) {
         self.shutdown().close_storage();
-        let db = self.0.clone();
+        let db = self.db.clone();
         // A cancelled async caller can leave its blocking SQLite operation in progress.
         let _ = tokio::task::spawn_blocking(move || {
             drop(db.lock().expect("SQLite connection lock poisoned"));
@@ -379,7 +395,7 @@ impl Store {
     }
 
     pub(crate) async fn create_bot(&self, name: String) -> Result<Bot> {
-        let live = self.3.clone();
+        let live = self.live.clone();
         self.run(move |db| {
             let id = Uuid::new_v4();
             db.connection.execute(
@@ -451,6 +467,27 @@ impl Store {
             Ok(Some(bot))
         })
         .await
+    }
+
+    pub(crate) async fn delete_bot(&self, bot: Uuid) -> Result<bool> {
+        let live = self.live.clone();
+        let deleted = self
+            .run(move |db| {
+                let tx = db.connection.transaction()?;
+                let key = bot.as_bytes();
+                // Existing databases require an explicit message delete before removing the Bot.
+                tx.execute("DELETE FROM messages WHERE bot_id = ?1", [key])?;
+                let deleted = tx.execute("DELETE FROM bots WHERE id = ?1", [key])? != 0;
+                tx.commit()?;
+                live.discard_bot(bot);
+                Ok(deleted)
+            })
+            .await?;
+        if deleted {
+            self.changes
+                .send_modify(|deletions| *deletions = deletions.wrapping_add(1));
+        }
+        Ok(deleted)
     }
 
     #[cfg(test)]
@@ -647,7 +684,7 @@ impl Store {
     }
 
     pub(crate) fn user_memory(&self) -> &CurrentMemory {
-        &self.1
+        &self.user_memory
     }
 
     pub(crate) async fn remember(
@@ -655,7 +692,7 @@ impl Store {
         source: UserMessageSource,
         proposal: Proposal,
     ) -> Result<MemoryWrite> {
-        let current = self.1.clone();
+        let current = self.user_memory.clone();
         self.run(move |db| user_memory::remember(&mut db.connection, &current, source, proposal))
             .await
     }
@@ -671,7 +708,7 @@ impl Store {
         key: String,
         evidence: String,
     ) -> Result<MemoryWrite> {
-        let current = self.1.clone();
+        let current = self.user_memory.clone();
         self.run(move |db| {
             user_memory::forget(&mut db.connection, &current, source, &key, &evidence)
         })
@@ -691,7 +728,7 @@ impl Store {
         turn_id: Uuid,
         operation: impl FnOnce(&mut Database) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let live = self.3.clone();
+        let live = self.live.clone();
         self.run(move |db| {
             let result = operation(db);
             // Snapshot reads use the same database-first lock order.
@@ -706,7 +743,7 @@ impl Store {
         operation: impl FnOnce(&mut Database) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         anyhow::ensure!(!self.shutdown().storage_closed(), "daemon_shutting_down");
-        let db = self.0.clone();
+        let db = self.db.clone();
         let shutdown = self.shutdown().clone();
         tokio::task::spawn_blocking(move || {
             let mut db = db.lock().expect("SQLite connection lock poisoned");

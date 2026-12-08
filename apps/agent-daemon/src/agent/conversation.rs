@@ -14,9 +14,9 @@ use super::memory::{IncompleteContext, LiveSources};
 use super::recovery::{DeliveredReports, Journal};
 use super::scheduled_tasks::{self, Alarm};
 use super::staged_reply::StagedReply;
-use crate::api::{ApiError, ConversationCommand, writer_unavailable};
 use crate::attachments::Stored as StoredAttachment;
 use crate::cards::CardResponse;
+use crate::conversation_writer::{ConversationWriter, SettledTurn, WriterError};
 use crate::desktop_tools::{DESKTOP_SHELL, DesktopSource};
 use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
@@ -40,7 +40,7 @@ const TASK_DESCRIPTION: &str = "Delegate substantial, separable work or work the
 pub(crate) enum AgentCommand {
     DeleteBot {
         bot: Uuid,
-        reply: oneshot::Sender<Result<bool, ApiError>>,
+        reply: oneshot::Sender<Result<bool, WriterError>>,
     },
     Message(TurnRequest),
     Recover(UserMessageSource),
@@ -214,15 +214,10 @@ struct Conversations {
     roots: HashMap<Uuid, Entity>,
     pending: mpsc::UnboundedReceiver<AgentCommand>,
     deferred: VecDeque<AgentCommand>,
-    outgoing: mpsc::UnboundedSender<ConversationCommand>,
     settled: Vec<(Entity, Vec<i64>)>,
 }
 
-pub(super) fn add(
-    app: &mut App,
-    pending: mpsc::UnboundedReceiver<AgentCommand>,
-    outgoing: mpsc::UnboundedSender<ConversationCommand>,
-) {
+pub(super) fn add(app: &mut App, pending: mpsc::UnboundedReceiver<AgentCommand>) {
     let world = app.world_mut();
     let mut tools = world.query::<&mut ToolDef>();
     if let Some(mut task) = tools
@@ -244,7 +239,6 @@ pub(super) fn add(
         roots: HashMap::new(),
         pending,
         deferred: VecDeque::new(),
-        outgoing,
         settled: Vec::new(),
     })
     .insert_resource(ConversationTools {
@@ -269,14 +263,12 @@ fn delete_bot(
     world: &mut World,
     conversations: &mut Conversations,
     bot: Uuid,
-) -> Result<bool, ApiError> {
+) -> Result<bool, WriterError> {
     // Rig is paused here while the Conversation writer drains earlier writes and deletes the Bot.
-    let (committed, result) = std::sync::mpsc::sync_channel(1);
-    conversations
-        .outgoing
-        .send(ConversationCommand::DeleteBotData { bot, committed })
-        .map_err(writer_unavailable)?;
-    if !agent_wait("delete_bot", || result.recv()).map_err(writer_unavailable)?? {
+    if !world
+        .resource::<ConversationWriter>()
+        .delete_bot_data(bot)?
+    {
         return Ok(false);
     }
     if let Some(root) = conversations.roots.remove(&bot) {
@@ -514,13 +506,12 @@ fn deliver(world: &mut World) {
                 match attachment.into_part(&connection.spec) {
                     Ok(part) => incoming.parts.push(MessagePart::Attachment(part)),
                     Err(warning) => {
-                        let _ = conversations.outgoing.send(ConversationCommand::Event {
+                        world.resource::<ConversationWriter>().record_event(
                             bot,
-                            name: "attachment_warning",
-                            data: serde_json::to_value(warning)
-                                .expect("serialize attachment warning"),
-                            streams: stream.iter().cloned().collect(),
-                        });
+                            "attachment_warning",
+                            serde_json::to_value(warning).expect("serialize attachment warning"),
+                            stream.iter().cloned().collect(),
+                        );
                     }
                 }
             }
@@ -551,7 +542,10 @@ fn deliver(world: &mut World) {
         for (events, observed) in event_batches {
             for event in events {
                 let history = conversations.scheduled_history(event.registration.bot);
-                match scheduled_tasks::admit_event(&conversations.outgoing, event, history) {
+                match world
+                    .resource::<ConversationWriter>()
+                    .start_scheduled_event(event, history)
+                {
                     Ok(Some(run)) => conversations.start_scheduled(world, run, &mut first),
                     Ok(None) => {}
                     Err(_) => {
@@ -672,7 +666,10 @@ impl Conversations {
     fn complete_prechecks(&mut self, world: &mut World, first: &mut HashSet<Uuid>) {
         for (bot, id, observation) in scheduled_tasks::completed_checks(world) {
             let history = self.scheduled_history(bot);
-            match scheduled_tasks::complete(&self.outgoing, id, observation, history) {
+            match world
+                .resource::<ConversationWriter>()
+                .complete_precheck(id, observation, history)
+            {
                 Ok(Some(run)) => self.start_scheduled(world, run, first),
                 Ok(None) => {}
                 Err(_) => {
@@ -701,7 +698,12 @@ impl Conversations {
                 .expect("due alarm is present");
             world.despawn(entity);
             let history = self.scheduled_history(alarm.bot);
-            match scheduled_tasks::admit(&self.outgoing, &alarm, history) {
+            match world.resource::<ConversationWriter>().start_scheduled(
+                alarm.bot,
+                alarm.id,
+                alarm.deadline,
+                history,
+            ) {
                 Ok(Some(run)) => self.start_scheduled(world, run, first),
                 Ok(None) => {}
                 Err(_) => {
@@ -812,7 +814,7 @@ fn on_model_request(
     built: On<Add<ModelRequest>>,
     calls: Query<(&CallOf, &Effect, &ModelRequest), With<TurnCall>>,
     mut turns: Query<&mut TurnDelivery>,
-    journal: Res<Journal>,
+    writer: Res<ConversationWriter>,
     mut commands: Commands,
 ) {
     let Ok((&CallOf(turn), effect, request)) = calls.get(built.entity) else {
@@ -841,7 +843,7 @@ fn on_model_request(
             .iter()
             .map(|user| user.source)
             .collect();
-        if !journal.start(sources) {
+        if !writer.started(sources) {
             call.try_insert_if_new(Outcome::refused("work could not be stored"));
             return;
         }
@@ -1092,7 +1094,7 @@ fn finish_turns(world: &mut World) {
                 || undelivered.is_some()
                 || !reports.is_empty()
             {
-                let _ = conversations.outgoing.send(ConversationCommand::Settled {
+                world.resource::<ConversationWriter>().settled(SettledTurn {
                     bot,
                     turn_id: turn.map_or_else(Uuid::new_v4, |turn| turn.id),
                     answer,
@@ -1106,12 +1108,9 @@ fn finish_turns(world: &mut World) {
                     streams,
                 });
             } else if let Some(turn) = turn.filter(|turn| turn.streamed) {
-                let _ = conversations
-                    .outgoing
-                    .send(ConversationCommand::SettleProvisional {
-                        bot,
-                        turn_id: turn.id,
-                    });
+                world
+                    .resource::<ConversationWriter>()
+                    .settle_provisional(bot, turn.id);
             }
         }
     });

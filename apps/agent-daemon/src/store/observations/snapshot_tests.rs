@@ -21,7 +21,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
 
 use crate::agent::{ReplySink, headless_app};
-use crate::api::{ConversationCommand, run_conversations};
+use crate::conversation_writer::{self, ConversationWriter, MessageOutcome};
 use crate::desktop_tools::Desktops;
 use crate::recall::Recall;
 use crate::store::{MessageInput, Store};
@@ -78,7 +78,7 @@ async fn another_bot_streams_while_a_memory_snapshot_is_held() {
         entered,
         release: pause,
     });
-    let (writer, commands) = mpsc::unbounded_channel();
+    let (writer, commands) = conversation_writer::channel();
     let (stop, mut stopped) = oneshot::channel();
     let agent = {
         let writer = writer.clone();
@@ -86,7 +86,7 @@ async fn another_bot_streams_while_a_memory_snapshot_is_held() {
         tokio::task::spawn_blocking(move || {
             let (turns, pending) = mpsc::unbounded_channel();
             let mut app = headless_app(pending, writer, runtime.clone(), directory.path(), &store);
-            let worker = runtime.spawn(run_conversations(
+            let worker = runtime.spawn(conversation_writer::run(
                 store.clone(),
                 turns,
                 app.world().resource::<Wake>().clone(),
@@ -172,28 +172,27 @@ fn user_text(message: &Message) -> Option<&str> {
 }
 
 async fn send(
-    writer: &mpsc::UnboundedSender<ConversationCommand>,
+    writer: &ConversationWriter,
     bot: Uuid,
     text: &str,
 ) -> mpsc::Receiver<axum::response::sse::Event> {
     let (stream, reply) = mpsc::channel(16);
-    let (accepted, admission) = oneshot::channel();
-    writer
-        .send(ConversationCommand::Message {
-            bot,
-            input: MessageInput::Text {
-                request_id: None,
-                text: text.into(),
-                submissions: Vec::new(),
-            },
-            desktop: None,
-            stream: Some(ReplySink::new(stream)),
-            accepted,
-        })
-        .unwrap();
     assert!(matches!(
-        timeout(DEADLINE, admission).await,
-        Ok(Ok(Ok(None)))
+        timeout(
+            DEADLINE,
+            writer.admit_message(
+                bot,
+                MessageInput::Text {
+                    request_id: None,
+                    text: text.into(),
+                    submissions: Vec::new(),
+                },
+                None,
+                Some(ReplySink::new(stream)),
+            ),
+        )
+        .await,
+        Ok(Ok(MessageOutcome::Accepted(None)))
     ));
     reply
 }

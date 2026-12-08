@@ -130,7 +130,10 @@ pub(super) fn expire_stale(
             && let Some(mut event) = pending(db, id)?
         {
             mark_stale(&mut event, reason);
-            db.execute("DELETE FROM pending_bot_approvals WHERE id = ?1", [id.as_bytes()])?;
+            db.execute(
+                "DELETE FROM pending_bot_approvals WHERE id = ?1",
+                [id.as_bytes()],
+            )?;
             record(db, &event)?;
             expired.push(id);
         }
@@ -145,22 +148,19 @@ impl Store {
 
     pub(crate) async fn save_bot_permissions(&self, update: Settings) -> Result<Settings> {
         let (update, changed) = self.run(move |db| {
-            let tx = db.connection.transaction()?;
-            let (previous_revision, previous) = settings(&tx)?;
-            if update == previous {
-                return Ok((update, false));
-            }
-            tx.execute(
-                "INSERT INTO bot_approval_settings VALUES (1, ?1, ?2)
-                 ON CONFLICT(singleton) DO UPDATE SET revision = excluded.revision, settings = excluded.settings",
-                params![previous_revision + 1, serde_json::to_string(&update)?],
-            )?;
-            let expired = expire_stale(&tx, &db.pending_approvals)?;
-            tx.commit()?;
-            for id in expired {
-                db.pending_approvals.remove(&id);
-            }
-            Ok((update, true))
+            let (changed, _) = db.commit_expiring_approvals(|tx| {
+                let (previous_revision, previous) = settings(tx)?;
+                if update == previous {
+                    return Ok(false);
+                }
+                tx.execute(
+                    "INSERT INTO bot_approval_settings VALUES (1, ?1, ?2)
+                     ON CONFLICT(singleton) DO UPDATE SET revision = excluded.revision, settings = excluded.settings",
+                    params![previous_revision + 1, serde_json::to_string(&update)?],
+                )?;
+                Ok(true)
+            })?;
+            Ok((update, changed))
         }).await?;
         if changed {
             self.events_changed();

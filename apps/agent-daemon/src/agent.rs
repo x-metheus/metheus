@@ -20,26 +20,30 @@ mod work_control;
 
 pub(crate) use conversation::{AgentCommand, ReplySink, TurnRequest};
 
+use std::future::Future;
 use std::path::Path;
 
 use bevy_log::LogPlugin;
+use bevy_tasks::AsyncComputeTaskPool;
 use rig_basics::subagents::SubagentsPlugin;
 use rig_core::catalog::{Catalog, Connector};
+use rig_core::tool::ToolResult;
 use rig_ecs::retry::RetryPolicy;
 use rig_harness::host::launcher::LauncherPlugin;
 use rig_harness::host::session::SessionPlugin;
 use rig_harness::prelude::*;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
+use tokio::task::AbortHandle;
 
-use crate::api::ConversationCommand;
+use crate::conversation_writer::ConversationWriter;
 use crate::duties;
 use crate::store::Store;
 use crate::user_memory;
 
 pub(crate) fn headless_app(
     pending: mpsc::UnboundedReceiver<AgentCommand>,
-    conversations: mpsc::UnboundedSender<ConversationCommand>,
+    conversations: ConversationWriter,
     runtime: Handle,
     scratch: &Path,
     store: &Store,
@@ -64,14 +68,15 @@ pub(crate) fn headless_app(
         // Subagents inherit the parent's BYOK connection. There is no second catalog login.
         .insert_resource(Models(Connector::new(Catalog::default())));
     rig_harness::load::<SubagentsPlugin>(&mut app, "rig-basics", "");
-    recovery::register(&mut app, store, conversations.clone());
-    tool_progress::add(&mut app, conversations.clone());
-    conversation::add(&mut app, pending, conversations.clone());
+    app.insert_resource(conversations);
+    recovery::register(&mut app, store);
+    tool_progress::add(&mut app);
+    conversation::add(&mut app, pending);
     credential_scopes::install(&mut app);
     execution_permissions::install(&mut app);
     execution_permissions::install_budget(&mut app);
-    scheduled_tasks::install(&mut app, conversations.clone());
-    subagent_retry::install(&mut app, conversations);
+    scheduled_tasks::install(&mut app);
+    subagent_retry::install(&mut app);
     work_control::install(&mut app);
     credential_requests::register(&mut app);
     redirect::install(&mut app);
@@ -83,4 +88,33 @@ pub(crate) fn headless_app(
     http_request::register_list(&mut app);
     bot_cards::register(&mut app);
     app
+}
+
+/// Aborts an in-flight Tokio task when the owning Rig tool call or future is dropped.
+pub(crate) struct AbortOnDrop(pub(crate) AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Spawns async tool work on Tokio and aborts it if the Rig call is cancelled before completion.
+pub(crate) fn spawn_tool_answer<T, F, M>(
+    runtime: &TokioRuntime,
+    wake: &Wake,
+    work: F,
+    finish: M,
+) -> Running
+where
+    T: Send + 'static,
+    F: Future<Output = T> + Send + 'static,
+    M: FnOnce(Option<T>) -> ToolResult + Send + 'static,
+{
+    let task = runtime.0.spawn(work);
+    let guard = AbortOnDrop(task.abort_handle());
+    Running::answering(AsyncComputeTaskPool::get(), wake, async move {
+        let _guard = guard;
+        finish(task.await.ok())
+    })
 }

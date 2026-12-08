@@ -9,7 +9,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use bevy_tasks::AsyncComputeTaskPool;
 use metheus_credential_redaction::Scrubber;
 use metheus_protocol::Problem;
 use reqwest::header::{
@@ -21,7 +20,6 @@ use rig_harness::prelude::*;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::task::AbortHandle;
 use url::Position;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -33,6 +31,7 @@ use super::credential_scopes::CredentialScopes;
 use super::execution_permissions::{ExecutionScopes, PermissionMode, READ_ONLY_REFUSAL};
 use super::host_approval::RetryBot;
 use super::recovery::Journal;
+use super::spawn_tool_answer;
 use super::tool_progress::owning_bot;
 use crate::activity_problems::{
     self, APPROVAL_DENIED, APPROVAL_REQUIRED, EPHEMERAL_UNAVAILABLE, MISSING_CREDENTIAL,
@@ -248,23 +247,12 @@ fn answer(
     work: impl Future<Output = Result<String, Failure>> + Send + 'static,
     unattended: bool,
 ) -> Running {
-    let task = runtime.0.spawn(work);
-    let guard = AbortOnDrop(task.abort_handle());
-    Running::answering(AsyncComputeTaskPool::get(), wake, async move {
-        let _guard = guard;
-        match task.await.unwrap_or(Err(Failure::Vault)) {
+    spawn_tool_answer(runtime, wake, work, move |result| {
+        match result.unwrap_or(Err(Failure::Vault)) {
             Ok(text) => ToolResult::success(text.into()),
             Err(failure) => failure.result(unattended),
         }
     })
-}
-
-struct AbortOnDrop(AbortHandle);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
 }
 
 async fn execute(

@@ -10,7 +10,8 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::conversation::{BotAgent, ConversationTools, ModelUserInput};
-use super::scheduled_tasks::{self, Checking, ScheduledRun, Writer};
+use super::scheduled_tasks::{self, Checking, ScheduledRun};
+use crate::conversation_writer::ConversationWriter;
 
 const WORK_STATUS: &str = "work_status";
 const STOP_WORK: &str = "stop_work";
@@ -158,7 +159,7 @@ fn stop_work(
     (tasks, checks): (Tasks, Query<&Checking>),
     inputs: Query<&ModelUserInput>,
     mut decisions: Query<&mut Decision>,
-    writer: Res<Writer>,
+    writer: Res<ConversationWriter>,
     mut commands: Commands,
 ) {
     let (Ok((bot, conversation, children)), Ok(mut decision)) =
@@ -205,7 +206,7 @@ fn stop_work(
         }
     };
     let result = if let Some(run) = scheduled {
-        match writer.stop_run(bot.0, run.id) {
+        match writer.stop_scheduled_run(bot.0, run.id) {
             Ok(true) => {
                 let id = run.id;
                 commands.queue(move |world: &mut World| scheduled_tasks::stop(world, id));

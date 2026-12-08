@@ -136,7 +136,8 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
         .expect("absolute Daemon Home")
         .lock()
         .expect("lock Daemon Home");
-    home.initialize(random_secret::<32>).expect("initialize Daemon Home");
+    home.initialize(random_secret::<32>)
+        .expect("initialize Daemon Home");
     let store = Store::open(&home.database()).expect("open store");
     let bot = store
         .create_bot("Search Bot".into())

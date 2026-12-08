@@ -107,7 +107,7 @@ impl Store {
     ) -> Result<MemorySnapshot> {
         #[cfg(test)]
         snapshot_tests::wait_at_snapshot_barrier(bot);
-        let mut db = self.0.lock().expect("SQLite connection lock poisoned");
+        let mut db = self.db.lock().expect("SQLite connection lock poisoned");
         let tx = db.connection.transaction()?;
         let key = bot.as_bytes().as_slice();
         for id in superseded {

@@ -14,8 +14,8 @@ use super::scheduled_tasks::{
     prechecks::{self, PrecheckInput},
 };
 use super::{
-    History, Reply, ReplyOrigin, RestoredConversation, Role, Store, notifications, restore_conversation,
-    settle_reply, timeline,
+    History, Reply, ReplyOrigin, RestoredConversation, Role, Store, notifications,
+    restore_conversation, settle_reply, timeline,
 };
 use crate::activity_problems;
 use crate::agent::conversation::UserMessageSource;
@@ -561,7 +561,7 @@ impl Store {
         function: &ToolFunction,
     ) -> Result<bool> {
         crate::logging::agent_wait("desktop_retry_required", || {
-            let db = self.0.lock().expect("SQLite connection lock poisoned");
+            let db = self.db.lock().expect("SQLite connection lock poisoned");
             has_interrupted_desktop_tool(&db.connection, source.bot, |input, original| {
                 device == original
                     && (input.source == Some(source.message_id)

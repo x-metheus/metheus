@@ -890,7 +890,7 @@ impl Store {
     }
 
     pub(crate) fn scheduled_action_is_active(&self, run: Uuid) -> Result<bool> {
-        let db = self.0.lock().expect("SQLite connection lock poisoned");
+        let db = self.db.lock().expect("SQLite connection lock poisoned");
         Ok(db.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM scheduled_tasks WHERE active_run = ?1 AND enabled = 1)",
             [run.as_bytes()],

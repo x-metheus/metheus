@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use url::{Host, Url};
 
 use super::Failure;
-use crate::agent::web_fetch::{BODY_LIMIT, TEXT_LIMIT, network};
+use crate::agent::web_fetch::{BODY_LIMIT, TEXT_LIMIT};
+use crate::network;
 use crate::store::vault::{AddressPolicy, normalize_host_binding};
 
 const DNS_TIMEOUT: Duration = Duration::from_secs(5);
@@ -126,7 +127,7 @@ impl Destination {
     }
 
     pub(super) async fn client(&self) -> Result<Client, Failure> {
-        let mut client = network::client_builder();
+        let mut client = network::uncompressed_egress_client_builder();
         if let Some(domain) = self.0.domain() {
             let absolute;
             let name = if domain == "localhost" {

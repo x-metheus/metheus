@@ -152,11 +152,11 @@ pub(super) fn append(
 
 impl Store {
     pub(crate) fn watch_events(&self) -> watch::Receiver<u64> {
-        self.2.subscribe()
+        self.changes.subscribe()
     }
 
     pub(super) fn events_changed(&self) {
-        self.2.send_modify(|_| {});
+        self.changes.send_modify(|_| {});
     }
 
     pub(crate) async fn bot_exists(&self, bot: Uuid) -> Result<bool> {
@@ -166,7 +166,7 @@ impl Store {
 
     /// Capture provisional text and subscribe to later fragments under the same lock.
     pub(crate) fn subscribe_replies(&self, bot: Uuid) -> Option<ReplySubscription> {
-        let mut bots = self.3.bots.lock().expect("live replies lock poisoned");
+        let mut bots = self.live.bots.lock().expect("live replies lock poisoned");
         let replies = bots.get_mut(&bot)?;
         Some(ReplySubscription {
             provisional: replies.provisional.clone(),
@@ -179,7 +179,7 @@ impl Store {
 
     /// Append provisional text and fan out a fragment with only the in-memory lock.
     pub(crate) fn publish_fragment(&self, bot: Uuid, fragment: ReplyFragment) {
-        let mut live = self.3.bots.lock().expect("live replies lock poisoned");
+        let mut live = self.live.bots.lock().expect("live replies lock poisoned");
         let Some(replies) = live.get_mut(&bot) else {
             return;
         };
@@ -267,10 +267,10 @@ mod tests {
             text: "Partial reply".into(),
         };
         store.publish_fragment(bot, fragment.clone());
-        assert_eq!(store.3.provisional(bot)[0].text, fragment.text);
+        assert_eq!(store.live.provisional(bot)[0].text, fragment.text);
         assert!(store.delete_bot(bot).await.unwrap());
 
         store.publish_fragment(bot, fragment);
-        assert!(!store.3.bots.lock().unwrap().contains_key(&bot));
+        assert!(!store.live.bots.lock().unwrap().contains_key(&bot));
     }
 }

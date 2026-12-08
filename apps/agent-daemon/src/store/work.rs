@@ -148,7 +148,7 @@ impl Store {
         bot: Uuid,
         report: &Report,
     ) -> Result<Option<UserMessageSource>> {
-        let db = self.0.lock().expect("SQLite connection lock poisoned");
+        let db = self.db.lock().expect("SQLite connection lock poisoned");
         let message_id = db.connection.query_row(
             "SELECT message_id FROM conversation_delegations WHERE bot_id = ?1 AND request = ?2",
             params![bot.as_bytes(), report.request],
@@ -196,7 +196,7 @@ impl Store {
         source: UserMessageSource,
         history: super::History,
     ) -> Result<Option<Admission>> {
-        let db = self.0.lock().expect("SQLite connection lock poisoned");
+        let db = self.db.lock().expect("SQLite connection lock poisoned");
         let Some(model) = db.settings.connection() else {
             return Ok(None);
         };
@@ -218,7 +218,11 @@ impl Store {
                     .get::<_, bool>(1)?
                     .then(|| row.get(2).map(|id| DesktopSource(Uuid::from_bytes(id))))
                     .transpose()?;
-                Ok((row.get(0)?, desktop, super::card_responses::read_json(row, 3)?))
+                Ok((
+                    row.get(0)?,
+                    desktop,
+                    super::card_responses::read_json(row, 3)?,
+                ))
             },
         )?;
         Ok(Some(Admission::Accepted {

@@ -29,7 +29,7 @@ use self::responses::ResponsesHandler;
 
 use super::{
     ConfiguredModel, ModelTokenLimits, Provider, Selection, Settings, Source, base_url,
-    deserialize_key, model_connection, valid_header_token, valid_model,
+    deserialize_optional_secret, model_connection, valid_header_token, valid_model,
 };
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -201,7 +201,7 @@ enum Authentication {
 pub(crate) struct DiscoveryInput {
     base_url: String,
     authentication: Authentication,
-    #[serde(default, deserialize_with = "deserialize_key")]
+    #[serde(default, deserialize_with = "deserialize_optional_secret")]
     api_key: Option<Secret>,
     id: Option<Uuid>,
 }
@@ -213,7 +213,7 @@ pub(crate) struct SaveInput {
     model: String,
     base_url: String,
     authentication: Authentication,
-    #[serde(default, deserialize_with = "deserialize_key")]
+    #[serde(default, deserialize_with = "deserialize_optional_secret")]
     api_key: Option<Secret>,
     revision: Option<i64>,
 }

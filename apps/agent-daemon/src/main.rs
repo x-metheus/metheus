@@ -4,6 +4,7 @@ mod api;
 mod approvals;
 mod attachments;
 mod cards;
+mod conversation_writer;
 mod credential_attachments;
 mod credential_requests;
 mod desktop_tools;
@@ -151,7 +152,7 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
     let recall = recall::Recall::start(runtime.handle(), model, store.clone());
     let scratch = tempfile::tempdir().context("scratch_directory_failed")?;
     let (turns, pending) = mpsc::unbounded_channel();
-    let (conversations, commands) = mpsc::unbounded_channel();
+    let (conversations, commands) = conversation_writer::channel();
     let mut app = agent::headless_app(
         pending,
         conversations.clone(),
@@ -218,14 +219,14 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
     };
     let wake = app.world().resource::<Wake>().clone();
     let subscriptions = runtime.spawn(mcp::resources::watch(mcp, turns.clone(), wake.clone()));
-    let conversation_loop = runtime.spawn(api::run_conversations(
+    let conversation_loop = runtime.spawn(conversation_writer::run(
         store.clone(),
         turns,
         wake.clone(),
         commands,
         recall,
         desktops,
-        api::ConversationStartup {
+        conversation_writer::ConversationStartup {
             workspace: watched_workspace,
             runs,
         },
@@ -257,7 +258,7 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
                 subscriptions_abort.abort();
                 wake.wake();
                 shutdown.wait_for_work_and_writes().await;
-                let _ = conversations.send(api::ConversationCommand::Drain);
+                conversations.drain();
                 let _ = conversation_loop.await;
                 store.drain().await;
                 let _ = close_http.send(());

@@ -4,13 +4,12 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{delete, get};
 use serde::Deserialize;
-use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::{
-    ApiError, BOT_NOT_FOUND, ConversationCommand, Daemon, DaemonProblem,
+    ApiError, BOT_NOT_FOUND, Daemon, DaemonProblem,
     request::{RequestJson, RequestPath},
-    store_error, writer_unavailable,
+    store_error,
 };
 use crate::store::scheduled_tasks::Plan;
 
@@ -42,12 +41,7 @@ async fn remove(
     State(daemon): State<Daemon>,
     RequestPath((bot, id)): RequestPath<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
-    let (reply, result) = oneshot::channel();
-    daemon
-        .conversations
-        .send(ConversationCommand::DeleteScheduled { bot, id, reply })
-        .map_err(writer_unavailable)?;
-    status(result.await.map_err(writer_unavailable)??)
+    status(daemon.conversations.delete_scheduled(bot, id).await?)
 }
 
 #[derive(Deserialize)]
@@ -61,17 +55,12 @@ async fn toggle(
     RequestPath((bot, id)): RequestPath<(Uuid, Uuid)>,
     RequestJson(Toggle { enabled }): RequestJson<Toggle>,
 ) -> Result<StatusCode, ApiError> {
-    let (reply, result) = oneshot::channel();
-    daemon
-        .conversations
-        .send(ConversationCommand::ToggleScheduled {
-            bot,
-            id,
-            enabled,
-            reply,
-        })
-        .map_err(writer_unavailable)?;
-    status(result.await.map_err(writer_unavailable)??)
+    status(
+        daemon
+            .conversations
+            .toggle_scheduled(bot, id, enabled)
+            .await?,
+    )
 }
 
 fn status(found: bool) -> Result<StatusCode, ApiError> {

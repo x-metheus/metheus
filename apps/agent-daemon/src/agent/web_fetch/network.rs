@@ -2,7 +2,6 @@
 
 use std::io;
 use std::net::SocketAddr;
-use std::time::Duration;
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{ACCEPT, ACCEPT_ENCODING};
@@ -11,10 +10,8 @@ use tokio::net::lookup_host;
 use url::{Host, Url};
 
 use super::Failure;
-use crate::network::public_ip;
+use crate::network::{public_ip, uncompressed_egress_client_builder};
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const URL_LIMIT: usize = 8 * 1024;
 
 pub(super) fn public_url(mut url: Url) -> Result<Url, Failure> {
@@ -37,22 +34,8 @@ pub(super) fn public_url(mut url: Url) -> Result<Url, Failure> {
     }
 }
 
-pub(in crate::agent) fn client_builder() -> reqwest::ClientBuilder {
-    Client::builder()
-        .no_proxy()
-        .no_gzip()
-        .no_brotli()
-        .no_zstd()
-        .no_deflate()
-        .redirect(reqwest::redirect::Policy::none())
-        .referer(false)
-        .retry(reqwest::retry::never())
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT)
-}
-
 pub(super) fn client() -> Result<Client, reqwest::Error> {
-    client_builder()
+    uncompressed_egress_client_builder()
         .dns_resolver(PublicDns)
         .build()
 }

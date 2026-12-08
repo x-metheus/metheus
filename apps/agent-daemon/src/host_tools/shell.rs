@@ -13,8 +13,9 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::runtime::Handle;
-use tokio::task::AbortHandle;
 use uuid::Uuid;
+
+use crate::agent::AbortOnDrop;
 use zeroize::Zeroizing;
 
 use super::CredentialFiles;
@@ -341,12 +342,4 @@ fn approval_unavailable() -> ToolExecutionError {
 
 fn files_unavailable() -> ToolExecutionError {
     ToolExecutionError::other("The Agent Daemon could not prepare private shell credential files.")
-}
-
-struct AbortOnDrop(AbortHandle);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
 }

@@ -5,7 +5,6 @@ use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Serialize;
-use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::settings::SwitchConfirmation;
@@ -14,10 +13,7 @@ use crate::settings::providers::{
 };
 
 use super::request::{RequestJson, RequestPath, RequestQuery};
-use super::{
-    ApiError, ConversationCommand, Daemon, DaemonProblem, SWITCH_CONFIRMATION_REQUIRED,
-    store_error, writer_unavailable,
-};
+use super::{ApiError, Daemon, DaemonProblem, SWITCH_CONFIRMATION_REQUIRED, store_error};
 
 pub(super) fn routes() -> Router<Daemon> {
     Router::new()
@@ -72,16 +68,12 @@ async fn mutate(
     mutation: Mutation,
     confirmation: SwitchConfirmation,
 ) -> Result<Json<Status>, ApiError> {
-    let (reply, result) = oneshot::channel();
-    daemon
-        .conversations
-        .send(ConversationCommand::ProviderSettings {
-            mutation,
-            confirmation,
-            reply,
-        })
-        .map_err(writer_unavailable)?;
-    Ok(Json(result.await.map_err(writer_unavailable)??))
+    Ok(Json(
+        daemon
+            .conversations
+            .mutate_provider(mutation, confirmation)
+            .await??,
+    ))
 }
 
 #[derive(Serialize)]

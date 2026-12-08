@@ -12,8 +12,11 @@ use tokio::net::TcpListener;
 use tokio::time::{sleep, timeout};
 
 use super::*;
-use crate::store::{ToolDestination, ToolStatus};
+use crate::agent::AgentCommand;
+use crate::conversation_writer::{self, ConversationCommand, ConversationStartup};
+use crate::store::{ToolDestination, ToolInput, ToolProgress, ToolStatus};
 use crate::{random_secret, token_digest};
+use rig_harness::prelude::Wake;
 
 const DEADLINE: Duration = Duration::from_secs(5);
 
@@ -24,7 +27,7 @@ struct Fixture {
     store: Store,
     desktops: Desktops,
     recall: Recall,
-    outgoing: mpsc::UnboundedSender<ConversationCommand>,
+    outgoing: ConversationWriter,
     commands: Option<mpsc::UnboundedReceiver<ConversationCommand>>,
     bot: Uuid,
     _home: LockedDaemonHome,
@@ -37,7 +40,7 @@ impl Fixture {
         let mut home = DaemonHome::at(directory.path()).unwrap().lock().unwrap();
         let instance = home.initialize(random_secret::<32>).unwrap();
         let store = Store::open(&home.database()).unwrap();
-        let (outgoing, commands) = mpsc::unbounded_channel();
+        let (outgoing, commands) = conversation_writer::channel();
         let desktops = Desktops::new(store.clone());
         let recall = Recall::start(&tokio::runtime::Handle::current(), None, store.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -159,7 +162,7 @@ impl Fixture {
     }
 
     fn run(&mut self, turns: mpsc::UnboundedSender<AgentCommand>) -> tokio::task::JoinHandle<()> {
-        tokio::spawn(run_conversations(
+        tokio::spawn(conversation_writer::run(
             self.store.clone(),
             turns,
             Wake::default(),
@@ -262,7 +265,7 @@ async fn revoked_device_cannot_consume_a_queued_workspace_retry() {
 
     let active = fixture.pair("Active caller").await;
     let retry = fixture.retry(call, active["token"].as_str().unwrap());
-    fixture.outgoing.send(queued).unwrap();
+    assert!(fixture.outgoing.send(queued));
     let (turns, mut dispatched) = mpsc::unbounded_channel();
     let server = fixture.run(turns);
     assert_eq!(

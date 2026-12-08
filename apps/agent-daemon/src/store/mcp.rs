@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use super::{Database, Store, ToolDestination, ToolInput, ToolProgress, approvals, tools};
+use super::{Store, ToolDestination, ToolInput, ToolProgress, approvals, tools};
 use crate::approvals::Check;
 use crate::mcp::resources::Authorization;
 use crate::mcp::{
@@ -92,21 +92,6 @@ fn snapshot(db: &Connection, id: Uuid) -> Result<Option<(Entry, Option<Secret>)>
 pub(super) fn resource_authorized(db: &Connection, authorization: &Authorization) -> Result<bool> {
     Ok(snapshot(db, authorization.connection())?
         .is_some_and(|(entry, credential)| authorization.matches(&entry, credential)))
-}
-
-fn commit_scopes(
-    db: &mut Database,
-    tx: impl FnOnce(&Transaction<'_>) -> Result<()>,
-) -> Result<bool> {
-    let transaction = db.connection.transaction()?;
-    tx(&transaction)?;
-    let expired = approvals::expire_stale(&transaction, &db.pending_approvals)?;
-    transaction.commit()?;
-    let changed = !expired.is_empty();
-    for id in expired {
-        db.pending_approvals.remove(&id);
-    }
-    Ok(changed)
 }
 
 fn write_entry(tx: &Transaction<'_>, entry: &Entry, credential: Option<&str>) -> Result<()> {
@@ -229,7 +214,7 @@ impl Store {
 
     pub(crate) fn has_mcp_connections(&self) -> Result<bool> {
         crate::logging::agent_wait("has_mcp_connections", || {
-            let db = self.0.lock().expect("SQLite connection lock poisoned");
+            let db = self.db.lock().expect("SQLite connection lock poisoned");
             Ok(db.connection.query_row(
                 "SELECT EXISTS (SELECT 1 FROM mcp_connections
                  WHERE json_extract(configuration, '$.authentication') != 'oauth'
@@ -292,7 +277,7 @@ impl Store {
                 }
                 entry.configuration.permission = permission;
                 entry.revision += 1;
-                commit_scopes(db, |tx| {
+                let ((), notify) = db.commit_expiring_approvals(|tx| {
                     write_entry(tx, &entry, None)?;
                     tx.execute(
                         "UPDATE mcp_connections SET revision = revision + 1,
@@ -304,7 +289,8 @@ impl Store {
                         ],
                     )?;
                     Ok(())
-                })
+                })?;
+                Ok(notify)
             })
             .await?;
         if notify {
@@ -344,7 +330,8 @@ impl Store {
                 entry.metadata.status = Status::AuthorizationRequired;
                 entry.metadata.oauth_token_rejected =
                     entry.configuration.authentication == Authentication::OAuth;
-                let notify = commit_scopes(db, |tx| write_entry(tx, &entry, None))?;
+                let ((), notify) =
+                    db.commit_expiring_approvals(|tx| write_entry(tx, &entry, None))?;
                 Ok((true, notify))
             })
             .await?;
@@ -419,8 +406,9 @@ impl Store {
                 if let Some(parent) = find(&db.connection, app)? {
                     entry.configuration.permission = parent.configuration.permission;
                 }
-                let notify =
-                    commit_scopes(db, |tx| write_entry(tx, &entry, Some(credential.expose())))?;
+                let ((), notify) = db.commit_expiring_approvals(|tx| {
+                    write_entry(tx, &entry, Some(credential.expose()))
+                })?;
                 Ok((GrantSave::Saved, notify))
             })
             .await?;
@@ -523,7 +511,7 @@ impl Store {
                     metadata,
                     has_credential,
                 };
-                let notify = commit_scopes(db, |tx| {
+                let ((), notify) = db.commit_expiring_approvals(|tx| {
                     write_entry(tx, &entry, credential.as_ref().map(Secret::expose))
                 })?;
                 Ok((Some((entry, old_transport)), notify))
@@ -544,7 +532,7 @@ impl Store {
                 }) else {
                     return Ok((None, false));
                 };
-                let notify = commit_scopes(db, |tx| {
+                let ((), notify) = db.commit_expiring_approvals(|tx| {
                     if let Some(default) = app
                         && let Some(identity) = previous.configuration.identity
                     {
@@ -593,7 +581,7 @@ impl Store {
                 if let Some(tools) = definitions {
                     entry.metadata.tools = tools;
                 }
-                let notify = commit_scopes(db, |tx| {
+                let ((), notify) = db.commit_expiring_approvals(|tx| {
                     tx.execute(
                         "UPDATE mcp_connections SET metadata = ?2 WHERE id = ?1",
                         params![

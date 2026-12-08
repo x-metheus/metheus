@@ -287,7 +287,7 @@ impl Store {
         &self,
         bot: Uuid,
     ) -> Result<Option<ConversationSnapshot>> {
-        let live = self.3.clone();
+        let live = self.live.clone();
         self.run(move |db| {
             load(
                 &db.connection,

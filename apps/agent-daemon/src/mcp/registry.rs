@@ -58,14 +58,13 @@ pub(crate) struct SaveInput {
     pub(super) endpoint: String,
     pub(super) account: Option<String>,
     pub(super) authentication: Authentication,
-    #[serde(default, deserialize_with = "credential")]
+    #[serde(
+        default,
+        deserialize_with = "crate::settings::deserialize_optional_secret"
+    )]
     pub(super) credential: Option<Secret>,
     #[serde(default)]
     pub(super) permission: Permission,
-}
-
-fn credential<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Secret>, D::Error> {
-    String::deserialize(input).map(|value| Some(Secret::from(value)))
 }
 
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
@@ -640,7 +639,8 @@ impl Registry {
         &self,
         expected: Binding,
     ) -> Result<Option<(Entry, Option<Arc<Session>>, Option<Secret>)>> {
-        let Some((entry, stored_credential)) = self.0.store.mcp_snapshot(expected.connection).await?
+        let Some((entry, stored_credential)) =
+            self.0.store.mcp_snapshot(expected.connection).await?
         else {
             return Ok(None);
         };

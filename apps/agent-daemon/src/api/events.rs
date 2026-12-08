@@ -256,7 +256,7 @@ impl ReplyFragment {
 }
 
 impl ConversationEvent {
-    pub(super) fn sse(self) -> Event {
+    pub(crate) fn sse(self) -> Event {
         Event::default()
             .id(self.id.to_string())
             .event(self.name)

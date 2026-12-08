@@ -95,7 +95,9 @@ async fn confirm(
     }
     .validate()
     .map_err(|error| match error {
-        SettingsError::InvalidField { message, .. } => Failure::new(message, Problem::ToolInvalidArguments),
+        SettingsError::InvalidField { message, .. } => {
+            Failure::new(message, Problem::ToolInvalidArguments)
+        }
         _ => INTERNAL,
     })?;
     let store = registry.store();

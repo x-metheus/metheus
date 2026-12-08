@@ -70,11 +70,13 @@ pub(crate) struct SettingsStatus {
 pub(crate) struct SettingsUpdate {
     provider: Provider,
     model: String,
-    #[serde(default, deserialize_with = "deserialize_key")]
+    #[serde(default, deserialize_with = "deserialize_optional_secret")]
     api_key: Option<Secret>,
 }
 
-fn deserialize_key<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Secret>, D::Error> {
+pub(crate) fn deserialize_optional_secret<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Secret>, D::Error> {
     String::deserialize(deserializer).map(|key| Some(Secret::from(key)))
 }
 

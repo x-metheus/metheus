@@ -18,7 +18,6 @@ use uuid::Uuid;
 pub(crate) use self::hosts::{AddressPolicy, normalize_host_binding};
 pub(crate) use self::tool_reads::{References, ResolvedCredential, ResolvedField, SavedRevisions};
 use super::Store;
-use super::approvals;
 
 /// Template used by the daemon to classify credential fields.
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -321,28 +320,23 @@ impl VaultStore {
     /// Applies metadata changes and field mutations atomically.
     pub(crate) async fn update(&self, handle: String, mut input: Input) -> Result<Credential> {
         let (saved, expired) = self.0.run(move |db| {
-            let tx = db.connection.transaction()?;
-            let mut previous = read(&tx, &handle)?;
-            if input.revision.is_some_and(|expected| expected != previous.revision) {
-                return Err(WriteError::StaleRevision.into());
-            }
-            let previous_size = previous.oversized_bot_entry_size()?;
-            let metadata = &mut previous.metadata;
-            input.apply(metadata)?;
-            tx.execute(
-                "UPDATE vault_credentials SET revision = revision + 1, metadata = ?2, updated_at = ?3 WHERE handle = ?1",
-                params![handle, serde_json::to_string(metadata)?, Utc::now().to_rfc3339()],
-            )?;
-            write_fields(&tx, &handle, metadata.kind, input.fields)?;
-            let saved = read(&tx, &handle)?;
-            saved.validate_bot_entry(previous_size)?;
-            let expired = approvals::expire_stale(&tx, &db.pending_approvals)?;
-            tx.commit()?;
-            let changed = !expired.is_empty();
-            for id in expired {
-                db.pending_approvals.remove(&id);
-            }
-            Ok((saved, changed))
+            db.commit_expiring_approvals(|tx| {
+                let mut previous = read(tx, &handle)?;
+                if input.revision.is_some_and(|expected| expected != previous.revision) {
+                    return Err(WriteError::StaleRevision.into());
+                }
+                let previous_size = previous.oversized_bot_entry_size()?;
+                let metadata = &mut previous.metadata;
+                input.apply(metadata)?;
+                tx.execute(
+                    "UPDATE vault_credentials SET revision = revision + 1, metadata = ?2, updated_at = ?3 WHERE handle = ?1",
+                    params![handle, serde_json::to_string(metadata)?, Utc::now().to_rfc3339()],
+                )?;
+                write_fields(tx, &handle, metadata.kind, input.fields)?;
+                let saved = read(tx, &handle)?;
+                saved.validate_bot_entry(previous_size)?;
+                Ok(saved)
+            })
         }).await?;
         if expired {
             self.0.events_changed();
@@ -352,20 +346,17 @@ impl VaultStore {
 
     /// Deletes the credential and its fields from the vault.
     pub(crate) async fn delete(&self, handle: String) -> Result<()> {
-        let expired = self
+        let ((), expired) = self
             .0
             .run(move |db| {
-                let tx = db.connection.transaction()?;
-                if tx.execute("DELETE FROM vault_credentials WHERE handle = ?1", [&handle])? == 0 {
-                    return Err(WriteError::NotFound.into());
-                }
-                let expired = approvals::expire_stale(&tx, &db.pending_approvals)?;
-                tx.commit()?;
-                let changed = !expired.is_empty();
-                for id in expired {
-                    db.pending_approvals.remove(&id);
-                }
-                Ok(changed)
+                db.commit_expiring_approvals(|tx| {
+                    if tx.execute("DELETE FROM vault_credentials WHERE handle = ?1", [&handle])?
+                        == 0
+                    {
+                        return Err(WriteError::NotFound.into());
+                    }
+                    Ok(())
+                })
             })
             .await?;
         if expired {
