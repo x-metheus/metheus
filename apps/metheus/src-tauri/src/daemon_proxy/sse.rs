@@ -11,6 +11,7 @@ use super::{
     JsonResponse, Proxy, MAX_PROBLEM_BYTES,
 };
 use crate::connection_ipc::{CancellationHandle, ConnectionGeneration};
+use crate::http::{SseDecoder, SseFrame};
 use crate::shell_error::ShellError;
 use metheus_protocol::ShellProblem;
 
@@ -157,14 +158,21 @@ async fn forward_events(
     }
     let mut sequence: u32 = 0;
     deliver(proxy, handle, frames, sequence, StreamPayload::Connected).await?;
-    let mut decoder = SseDecoder::default();
+    let mut decoder = SseDecoder::new(MAX_FRAME_BYTES);
     while let Some(chunk) = response.chunk().await.map_err(daemon_request_error)? {
         for &byte in &chunk {
-            if let Some(event) = decoder.push(byte)? {
+            if let Some(SseFrame::Event { id, event, data }) = decoder.push(byte)? {
                 sequence = sequence.checked_add(1).ok_or_else(|| {
                     invalid_stream("The Agent Daemon stream exceeded the frame count limit")
                 })?;
-                deliver(proxy, handle, frames, sequence, event).await?;
+                deliver(
+                    proxy,
+                    handle,
+                    frames,
+                    sequence,
+                    StreamPayload::Event { id, event, data },
+                )
+                .await?;
             }
         }
     }
@@ -198,72 +206,6 @@ async fn deliver(
     // Channel::send queues work in Tauri. Wait for the receiving end before reading
     // or decoding any more events. Proxy::run drops this wait on abort or retirement.
     received.await.map_err(|_| request_cancelled())
-}
-
-#[derive(Default)]
-struct SseDecoder {
-    line: Vec<u8>,
-    skip_lf: bool,
-    seen_first_line: bool,
-    frame_bytes: usize,
-    id: Option<String>,
-    event: Option<String>,
-    data: Option<String>,
-}
-
-impl SseDecoder {
-    fn push(&mut self, byte: u8) -> Result<Option<StreamPayload>, ShellError> {
-        if std::mem::take(&mut self.skip_lf) && byte == b'\n' {
-            return Ok(None);
-        }
-        self.frame_bytes += 1;
-        if self.frame_bytes > MAX_FRAME_BYTES {
-            return Err(invalid_stream(
-                "The Agent Daemon stream frame exceeded the size limit",
-            ));
-        }
-        if !matches!(byte, b'\r' | b'\n') {
-            self.line.push(byte);
-            return Ok(None);
-        }
-        self.skip_lf = byte == b'\r';
-        let line = std::str::from_utf8(&self.line)
-            .map_err(|_| invalid_stream("The Agent Daemon stream frame was not UTF-8"))?;
-        let line = if std::mem::replace(&mut self.seen_first_line, true) {
-            line
-        } else {
-            line.strip_prefix('\u{feff}').unwrap_or(line)
-        };
-        if line.is_empty() {
-            self.line.clear();
-            self.frame_bytes = 0;
-            let id = self.id.take();
-            let event = self.event.take().filter(|event| !event.is_empty());
-            return Ok(self.data.take().map(|data| StreamPayload::Event {
-                id,
-                event: event.unwrap_or_else(|| "message".into()),
-                data,
-            }));
-        }
-        let (field, value) = line.split_once(':').map_or((line, ""), |(field, value)| {
-            (field, value.strip_prefix(' ').unwrap_or(value))
-        });
-        match field {
-            "id" if !value.contains('\0') => self.id = Some(value.into()),
-            "event" => self.event = Some(value.into()),
-            "data" => {
-                if let Some(data) = &mut self.data {
-                    data.push('\n');
-                    data.push_str(value);
-                } else {
-                    self.data = Some(value.into());
-                }
-            }
-            _ => {}
-        }
-        self.line.clear();
-        Ok(None)
-    }
 }
 
 fn invalid_stream(message: &'static str) -> ShellError {

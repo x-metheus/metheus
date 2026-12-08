@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader, ErrorKind, Read, Seek};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
@@ -19,7 +19,7 @@ use metheus_daemon_instance::{
 };
 use metheus_protocol::ShellProblem::*;
 use metheus_protocol::{ProblemBody, ProblemKind};
-use reqwest::{Client, ClientBuilder, RequestBuilder, Response};
+use reqwest::{Client, RequestBuilder, Response};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tauri::Manager;
@@ -28,6 +28,7 @@ use tauri_plugin_autostart::ManagerExt as _;
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::http::{client_builder, https_client, read_bounded_into};
 use crate::shell_error::ShellError;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
@@ -1163,38 +1164,11 @@ fn daemon_binary(mode: LaunchMode) -> Result<PathBuf, ShellError> {
 }
 
 fn local_client() -> Result<Client, ShellError> {
-    http_client_builder(rustls::RootCertStore::empty())
+    client_builder(rustls::RootCertStore::empty())
         .map_err(launch_failed)?
         .connect_timeout(REQUEST_TIMEOUT)
         .build()
         .map_err(launch_failed)
-}
-
-pub(super) fn http_client_builder(
-    roots: rustls::RootCertStore,
-) -> Result<ClientBuilder, rustls::Error> {
-    // Reqwest needs an explicit crypto provider even when the requests use HTTP.
-    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
-    Ok(Client::builder()
-        .tls_backend_preconfigured(tls)
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none()))
-}
-
-pub(super) fn https_client(
-    connect_timeout: Duration,
-) -> Result<Client, Box<dyn std::error::Error + Send + Sync>> {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-    Ok(http_client_builder(roots)?
-        .https_only(true)
-        .connect_timeout(connect_timeout)
-        .build()?)
 }
 
 pub(super) async fn supports_protocol(client: &Client, origin: &str) -> bool {
@@ -1249,18 +1223,20 @@ async fn request_json<T: DeserializeOwned>(
             )
             .detail(error.without_url())
         })?;
-    read_pairing_json(response).await.map_err(|error| match error {
-        JsonResponseError::Daemon(problem) => ShellError::Problem(problem),
-        JsonResponseError::Refused => refused,
-        JsonResponseError::TimedOut => ShellError::new(
-            ShellDaemonUnreachable,
-            "The local Agent Daemon did not respond",
-        ),
-        JsonResponseError::Invalid => ShellError::new(
-            ShellDaemonResponseInvalid,
-            "The local Agent Daemon sent an invalid response",
-        ),
-    })
+    read_pairing_json(response)
+        .await
+        .map_err(|error| match error {
+            JsonResponseError::Daemon(problem) => ShellError::Problem(problem),
+            JsonResponseError::Refused => refused,
+            JsonResponseError::TimedOut => ShellError::new(
+                ShellDaemonUnreachable,
+                "The local Agent Daemon did not respond",
+            ),
+            JsonResponseError::Invalid => ShellError::new(
+                ShellDaemonResponseInvalid,
+                "The local Agent Daemon sent an invalid response",
+            ),
+        })
 }
 
 enum JsonResponseError {
@@ -1270,7 +1246,9 @@ enum JsonResponseError {
     Invalid,
 }
 
-async fn read_pairing_json<T: DeserializeOwned>(response: Response) -> Result<T, JsonResponseError> {
+async fn read_pairing_json<T: DeserializeOwned>(
+    response: Response,
+) -> Result<T, JsonResponseError> {
     if response.status().is_success() {
         return read_json_body(response).await;
     }
@@ -1290,20 +1268,24 @@ async fn read_json<T: DeserializeOwned>(response: Response) -> Result<T, JsonRes
     read_json_body(response).await
 }
 
-async fn read_json_body<T: DeserializeOwned>(mut response: Response) -> Result<T, JsonResponseError> {
+async fn read_json_body<T: DeserializeOwned>(
+    mut response: Response,
+) -> Result<T, JsonResponseError> {
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| {
-        if error.is_timeout() {
-            JsonResponseError::TimedOut
-        } else {
-            JsonResponseError::Invalid
-        }
-    })? {
-        if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
-            return Err(JsonResponseError::Invalid);
-        }
-        body.extend_from_slice(&chunk);
-    }
+    read_bounded_into(
+        &mut response,
+        &mut body,
+        MAX_RESPONSE_BYTES,
+        |error| {
+            if error.is_timeout() {
+                JsonResponseError::TimedOut
+            } else {
+                JsonResponseError::Invalid
+            }
+        },
+        || JsonResponseError::Invalid,
+    )
+    .await?;
     serde_json::from_slice(&body).map_err(|_| JsonResponseError::Invalid)
 }
 
@@ -1348,11 +1330,10 @@ pub(super) async fn ensure_local_daemon(
 ) -> Result<Option<LocalReadiness>, ShellError> {
     super::daemon_proxy::require_main(&webview)?;
     let shell = webview.state::<super::ShellState>();
-    let mut commit = shell.commit.lock().await;
-    app.state::<super::CurrentProxy>()
-        .get()
-        .require_generation(connection_generation)?;
-    commit.bootstrap.local_daemon.managed = false;
+    let (mut commit, _proxy) = shell
+        .lock_generation(&app.state::<super::CurrentProxy>(), connection_generation)
+        .await?;
+    commit.set_local_daemon_managed(false);
     let intent = if initialize {
         LaunchIntent::Pair
     } else {
@@ -1369,7 +1350,9 @@ pub(super) async fn ensure_local_daemon(
     };
     let launcher = app.clone();
     let address = tauri::async_runtime::spawn_blocking(move || {
-        launcher.state::<LocalDaemon>().start_if_needed(intent, mode)
+        launcher
+            .state::<LocalDaemon>()
+            .start_if_needed(intent, mode)
     })
     .await
     .map_err(|_| {
@@ -1396,7 +1379,9 @@ pub(super) async fn ensure_local_daemon(
             Ok(Ok(true)) => match state.readiness(address, intent).await {
                 Ok(Some(ready)) => readiness = ready,
                 Ok(None) => {}
-                Err(error) => tracing::warn!(%error, "Replacement Agent Daemon did not become ready"),
+                Err(error) => {
+                    tracing::warn!(%error, "Replacement Agent Daemon did not become ready")
+                }
             },
             Ok(Ok(false)) => {}
             Ok(Err(error)) => tracing::warn!(%error, "Could not replace the outdated Agent Daemon"),
@@ -1406,7 +1391,7 @@ pub(super) async fn ensure_local_daemon(
     *recovering = readiness
         .protocol_version
         .is_some_and(|version| version < PROTOCOL_VERSION);
-    commit.bootstrap.local_daemon.managed = readiness.attached && readiness.managed;
+    commit.set_local_daemon_managed(readiness.attached && readiness.managed);
     Ok(Some(readiness))
 }
 
@@ -1422,9 +1407,9 @@ pub(super) async fn set_local_daemon_mode(
 ) -> Result<(), ShellError> {
     super::daemon_proxy::require_main(&webview)?;
     let shell = app.state::<super::ShellState>();
-    let mut commit = shell.commit.lock().await;
-    let proxy = app.state::<super::CurrentProxy>().get();
-    proxy.require_generation(connection_generation)?;
+    let (mut commit, proxy) = shell
+        .lock_generation(&app.state::<super::CurrentProxy>(), connection_generation)
+        .await?;
     if proxy
         .connection
         .as_ref()
@@ -1437,8 +1422,7 @@ pub(super) async fn set_local_daemon_mode(
     if let Ok(EffectiveLifecycleMode::Configured(effective)) =
         read_lifecycle_mode(&state.profile_directory)
     {
-        commit.bootstrap.local_daemon.mode = Some(effective);
-        commit.bootstrap.local_daemon.problem = None;
+        commit.set_local_daemon_mode(effective);
     }
     result
 }
@@ -1453,9 +1437,9 @@ pub(super) async fn local_daemon_pairing_code(
     connection_generation: super::ConnectionGeneration,
 ) -> Result<super::PairingRequest, ShellError> {
     super::daemon_proxy::require_main(&webview)?;
-    let _commit = shell.commit.lock().await;
-    let proxy = app.state::<super::CurrentProxy>().get();
-    proxy.require_generation(connection_generation)?;
+    let (_commit, proxy) = shell
+        .lock_generation(&app.state::<super::CurrentProxy>(), connection_generation)
+        .await?;
     if proxy
         .connection
         .as_ref()

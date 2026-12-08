@@ -7,8 +7,8 @@ use specta::Type;
 use tauri::{Runtime, State, Webview};
 
 use crate::{
-    agent_daemon, application_menu, daemon_proxy, desktop_tools, mcp_oauth_callback, notifications,
-    shell_error::ShellError, Connection, ShellState,
+    agent_daemon, application_menu, connection, daemon_proxy, desktop_tools, mcp_oauth_callback,
+    notifications, remote_images, shell_error::ShellError, Connection, ShellState,
 };
 
 /// Monotonic within one App process. A decimal string on the wire preserves all 64 bits in JavaScript.
@@ -174,15 +174,15 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
             daemon_proxy::probe_daemon_protocol::<tauri::Wry>,
             daemon_proxy::register_daemon_request::<tauri::Wry>,
             daemon_proxy::cancel_daemon_request::<tauri::Wry>,
-            crate::pair_local_connection,
-            crate::pair_remote_connection,
-            crate::clear_connection,
+            connection::pair_local_connection,
+            connection::pair_remote_connection,
+            connection::clear_connection,
             crate::open_browser::<tauri::Wry>,
-            crate::retry_connection_load,
-            crate::retry_disable_local_login_startup,
-            crate::pending_pairing_request::<tauri::Wry>,
-            crate::resolve_pairing_request,
-            crate::save_remote_image,
+            connection::retry_connection_load,
+            connection::retry_disable_local_login_startup,
+            connection::pending_pairing_request::<tauri::Wry>,
+            connection::resolve_pairing_request,
+            remote_images::save_remote_image,
             crate::check_update,
             crate::install_update,
             agent_daemon::ensure_local_daemon,
@@ -197,7 +197,7 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
         ])
         .events(tauri_specta::collect_events![
             ConnectionChanged,
-            crate::PairingRequestAvailable,
+            connection::PairingRequestAvailable,
             notifications::DeviceNotificationOpened,
         ])
         .typ::<CancellationHandle>()

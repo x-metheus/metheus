@@ -3,37 +3,39 @@
 mod agent_daemon;
 mod application_menu;
 mod attachments;
+mod connection;
 mod connection_ipc;
 mod daemon_proxy;
 mod desktop_tools;
+mod http;
 mod logging;
 mod mcp_oauth_callback;
 mod notifications;
 mod remote_images;
 mod shell_error;
 
-use agent_daemon::{AutostartRegistrar, LocalDaemon};
-use connection_ipc::{BootstrapState, ConnectionChanged, ConnectionGeneration, ConnectionScope};
-use daemon_proxy::{connection_changed, CurrentProxy, Proxy};
+use agent_daemon::LocalDaemon;
+#[cfg(test)]
+use connection::{
+    decode_connection, retry_login_startup_removal, save_connection, PairingDecision, PairingSource,
+};
+use connection::{
+    pairing_link_required, pairing_request, read_connection, receive_link, service_origin,
+    Connection, PairingRequest, ShellState,
+};
+use connection_ipc::{BootstrapState, ConnectionGeneration};
+use daemon_proxy::{CurrentProxy, Proxy};
 use metheus_credential_redaction::Scrubber;
 use metheus_protocol::ShellProblem::*;
-use metheus_protocol::{ProblemBody, ProblemKind};
-use serde::{Deserialize, Serialize};
 use shell_error::ShellError;
-use specta::Type;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::{EventTarget, Manager, WebviewUrl, WebviewWindowBuilder};
-use tauri_plugin_autostart::ManagerExt as _;
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 #[cfg(desktop)]
 use tauri_plugin_updater::UpdaterExt;
-use tauri_specta::Event;
-use tokio::sync::Mutex;
 use url::Url;
 use zeroize::Zeroizing;
 
-const KEYCHAIN_SERVICE: &str = "com.metheus.desktop";
-const KEYCHAIN_USER: &str = "agent-daemon-connection";
 const RESTART_EXIT_CODE: i32 = 75;
 
 #[derive(Default)]
@@ -42,566 +44,6 @@ struct UpdateExit(AtomicBool);
 impl UpdateExit {
     fn suppresses_shutdown(&self, code: i32) -> bool {
         code == RESTART_EXIT_CODE || self.0.load(Ordering::Acquire)
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Connection {
-    base_url: String,
-    token: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    local_instance_id: Option<uuid::Uuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    native_credential: Option<String>,
-}
-
-impl Connection {
-    fn saved_local_instance(&self) -> Option<(uuid::Uuid, String)> {
-        self.local_instance_id.map(|id| (id, self.base_url.clone()))
-    }
-}
-
-#[derive(Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-struct PairingRequest {
-    service_url: String,
-    code: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    local_instance_id: Option<uuid::Uuid>,
-}
-
-/// Signals that the WebView can consume a queued deep-link pairing request.
-#[derive(Clone, Serialize, Type, Event)]
-struct PairingRequestAvailable;
-
-struct ShellState {
-    // Hold this lock across every connection commit, from persistence through event emission.
-    commit: Mutex<ConnectionState>,
-}
-
-struct ConnectionState {
-    bootstrap: BootstrapState,
-    pending_pairing: Option<PendingPairing>,
-}
-
-struct PairingLink {
-    service_url: String,
-    code: Zeroizing<String>,
-}
-
-struct PendingPairing {
-    link: PairingLink,
-    info: PendingPairingInfo,
-}
-
-#[derive(Clone, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-struct PendingPairingInfo {
-    id: uuid::Uuid,
-    service_url: String,
-    connection_generation: ConnectionGeneration,
-    requires_confirmation: bool,
-}
-
-#[derive(Deserialize, Type, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum PairingDecision {
-    Pair,
-    ConfirmSwitch,
-    Cancel,
-}
-
-#[derive(Clone, Copy)]
-enum PairingSource {
-    Manual,
-    Link,
-}
-
-#[derive(Debug, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-enum ClearConnectionReason {
-    Disconnect,
-    Revoked,
-}
-
-impl ShellState {
-    fn new(bootstrap: BootstrapState, incoming: Option<PairingLink>) -> Self {
-        let mut state = ConnectionState {
-            bootstrap,
-            pending_pairing: None,
-        };
-        if let Some(link) = incoming {
-            state.queue_pairing(link);
-        }
-        Self {
-            commit: Mutex::new(state),
-        }
-    }
-}
-
-impl ConnectionState {
-    fn queue_pairing(&mut self, link: PairingLink) {
-        let info = PendingPairingInfo {
-            id: uuid::Uuid::new_v4(),
-            requires_confirmation: self
-                .bootstrap
-                .base_url
-                .as_ref()
-                .is_some_and(|active| active != &link.service_url),
-            service_url: link.service_url.clone(),
-            connection_generation: self.bootstrap.connection_generation,
-        };
-        self.pending_pairing = Some(PendingPairing { link, info });
-    }
-
-    fn decide_pairing(
-        &mut self,
-        id: uuid::Uuid,
-        decision: PairingDecision,
-    ) -> Result<Option<PendingPairing>, ShellError> {
-        let pending = self
-            .pending_pairing
-            .as_ref()
-            .filter(|pending| {
-                pending.info.id == id
-                    && pending.info.connection_generation == self.bootstrap.connection_generation
-            })
-            .ok_or_else(connection_changed)?;
-        if decision == PairingDecision::Pair && pending.info.requires_confirmation {
-            return Err(pairing_link_required());
-        }
-        let pending = self.pending_pairing.take();
-        Ok(pending.filter(|_| decision != PairingDecision::Cancel))
-    }
-
-    fn authorize_manual_pairing(
-        &self,
-        generation: ConnectionGeneration,
-        origin: &Url,
-    ) -> Result<(), ShellError> {
-        self.check_pairing_commit(generation, PairingSource::Manual)?;
-        if self
-            .bootstrap
-            .base_url
-            .as_ref()
-            .is_some_and(|active| *active != origin.origin().ascii_serialization())
-        {
-            return Err(pairing_link_required());
-        }
-        Ok(())
-    }
-
-    fn check_pairing_commit(
-        &self,
-        generation: ConnectionGeneration,
-        source: PairingSource,
-    ) -> Result<(), ShellError> {
-        if self.bootstrap.connection_generation != generation
-            || (matches!(source, PairingSource::Manual)
-                && self.bootstrap.base_url.is_none()
-                && self.pending_pairing.is_some())
-        {
-            return Err(connection_changed());
-        }
-        Ok(())
-    }
-}
-
-fn pairing_link_required() -> ShellError {
-    ShellError::new(
-        ShellPairingLinkRequired,
-        "A confirmed pairing link is required to change the Agent Daemon",
-    )
-}
-
-fn pairing_origin(value: &str) -> Result<Url, ShellError> {
-    let mut url = service_origin(value)?;
-    // The local pairing exchange connects to the verified IPv4 loopback address.
-    if url.scheme() == "http" && url.host_str() == Some("localhost") {
-        url.set_ip_host(std::net::Ipv4Addr::LOCALHOST.into())
-            .expect("valid loopback host");
-    }
-    Ok(url)
-}
-
-fn service_origin(value: &str) -> Result<Url, ShellError> {
-    let url = Url::parse(value).map_err(|error| {
-        ShellError::new(ShellDaemonAddressInvalid, "Invalid Agent Daemon origin")
-            .detail(error)
-            .field("baseUrl")
-    })?;
-    let loopback = is_loopback_service(&url);
-    if !(url.scheme() == "https" || (url.scheme() == "http" && loopback))
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.path() != "/"
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(ShellError::new(
-            ShellDaemonAddressInvalid,
-            "Agent Daemon origin is not allowed",
-        )
-        .field("baseUrl"));
-    }
-    Ok(url)
-}
-fn is_loopback_service(url: &Url) -> bool {
-    match url.host() {
-        Some(url::Host::Domain(host)) => host == "localhost",
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    }
-}
-
-fn pairing_request(value: &str) -> Option<PairingLink> {
-    let url = Url::parse(value).ok()?;
-    if url.scheme() != "metheus"
-        || url.host_str() != Some("pair")
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.port().is_some()
-        || !matches!(url.path(), "" | "/")
-        || url.fragment().is_some()
-    {
-        return None;
-    }
-    let mut service = None;
-    let mut code = None;
-    for (key, value) in url.query_pairs() {
-        match key.as_ref() {
-            "service" if service.is_none() => service = Some(value.into_owned()),
-            "code" if code.is_none() => code = Some(value.into_owned()),
-            _ => return None,
-        }
-    }
-    let service = pairing_origin(&service?).ok()?;
-    let code = code?;
-    if code.is_empty() || code.len() > 256 || code.chars().any(char::is_control) {
-        return None;
-    }
-    Some(PairingLink {
-        service_url: service.origin().ascii_serialization(),
-        code: Zeroizing::new(code),
-    })
-}
-
-fn keychain_error(error: keyring::Error) -> ShellError {
-    match error {
-        keyring::Error::BadEncoding(_) => invalid_saved_connection().detail(error),
-        _ => ShellError::new(ShellKeychainUnavailable, "Could not access the OS keychain")
-            .detail(error),
-    }
-}
-
-fn invalid_saved_connection() -> ShellError {
-    ShellError::new(
-        ShellSavedConnectionInvalid,
-        "The saved Agent Daemon connection is invalid",
-    )
-}
-
-fn keychain() -> Result<keyring::Entry, ShellError> {
-    keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_USER).map_err(keychain_error)
-}
-
-fn read_connection() -> Result<Option<Connection>, ShellError> {
-    let secret = match keychain()?.get_password() {
-        Ok(secret) => secret,
-        Err(keyring::Error::NoEntry) => return Ok(None),
-        Err(error) => return Err(keychain_error(error)),
-    };
-    decode_connection(&Zeroizing::new(secret)).map(Some)
-}
-
-fn decode_connection(secret: &str) -> Result<Connection, ShellError> {
-    let mut connection: Connection =
-        serde_json::from_str(secret).map_err(|_| invalid_saved_connection())?;
-    let origin = service_origin(&connection.base_url).map_err(|_| invalid_saved_connection())?;
-    if origin.scheme() == "https" {
-        connection.local_instance_id = None;
-    } else if connection.local_instance_id.is_none() {
-        return Err(invalid_saved_connection());
-    }
-    if connection.token.is_empty() {
-        return Err(invalid_saved_connection());
-    }
-    connection.base_url = origin.origin().ascii_serialization();
-    Ok(connection)
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn pair_local_connection(
-    webview: tauri::Webview,
-    app: tauri::AppHandle,
-    base_url: String,
-    code: String,
-    local_instance_id: Option<uuid::Uuid>,
-    connection_generation: ConnectionGeneration,
-) -> Result<BootstrapState, ShellError> {
-    daemon_proxy::require_main(&webview)?;
-    let origin = pairing_origin(&base_url)?;
-    let state = app.state::<ShellState>();
-    state
-        .commit
-        .lock()
-        .await
-        .authorize_manual_pairing(connection_generation, &origin)?;
-    let connection = app
-        .state::<LocalDaemon>()
-        .exchange_pairing_code(origin.as_str(), &code, local_instance_id)
-        .await;
-    save_connection(
-        &app,
-        &state,
-        connection_generation,
-        PairingSource::Manual,
-        connection,
-        &*app.autolaunch(),
-        persist_connection,
-    )
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn pair_remote_connection(
-    webview: tauri::Webview,
-    app: tauri::AppHandle,
-    state: tauri::State<'_, ShellState>,
-    base_url: String,
-    code: String,
-    connection_generation: ConnectionGeneration,
-) -> Result<BootstrapState, ShellError> {
-    daemon_proxy::require_main(&webview)?;
-    let origin = service_origin(&base_url)?;
-    state
-        .commit
-        .lock()
-        .await
-        .authorize_manual_pairing(connection_generation, &origin)?;
-    let connection = agent_daemon::exchange_remote_pairing_code(&origin, &code).await;
-    save_connection(
-        &app,
-        &state,
-        connection_generation,
-        PairingSource::Manual,
-        connection,
-        &*app.autolaunch(),
-        persist_connection,
-    )
-    .await
-}
-
-async fn keychain_task<T: Send + 'static>(
-    task: impl FnOnce() -> Result<T, ShellError> + Send + 'static,
-) -> Result<T, ShellError> {
-    tauri::async_runtime::spawn_blocking(task)
-        .await
-        .map_err(|error| {
-            ShellError::new(ShellKeychainUnavailable, "The OS keychain operation failed")
-                .detail(error)
-        })?
-}
-
-fn persist_connection(secret: Zeroizing<String>) -> Result<(), ShellError> {
-    keychain()?.set_password(&secret).map_err(keychain_error)
-}
-
-async fn save_connection<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    state: &ShellState,
-    generation: ConnectionGeneration,
-    source: PairingSource,
-    connection: Result<Connection, ShellError>,
-    registrar: &impl AutostartRegistrar,
-    persist: impl FnOnce(Zeroizing<String>) -> Result<(), ShellError> + Send + 'static,
-) -> Result<BootstrapState, ShellError> {
-    let mut state = state.commit.lock().await;
-    state.check_pairing_commit(generation, source)?;
-    let connection = connection?;
-    if connection.token.is_empty() || connection.token.len() > 4096 {
-        return Err(ShellError::new(
-            ShellDaemonResponseInvalid,
-            "Pairing returned an invalid device token",
-        ));
-    }
-    let secret = Zeroizing::new(serde_json::to_string(&connection).map_err(|error| {
-        ShellError::new(
-            ShellCommandFailed,
-            "Could not encode the Agent Daemon connection",
-        )
-        .detail(error)
-    })?);
-    keychain_task(move || persist(secret))
-        .await
-        .map_err(ShellError::pairing_save)?;
-    let next_link = match source {
-        PairingSource::Link => state.pending_pairing.take().map(|pending| pending.link),
-        PairingSource::Manual => None,
-    };
-    let bootstrap = publish_connection(app, &mut state, Some(connection), None, registrar).await;
-    if let Some(link) = next_link {
-        state.queue_pairing(link);
-        let _ = PairingRequestAvailable.emit_to(app, EventTarget::webview("main"));
-    }
-    Ok(bootstrap)
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn clear_connection(
-    webview: tauri::Webview,
-    app: tauri::AppHandle,
-    state: tauri::State<'_, ShellState>,
-    reason: ClearConnectionReason,
-    scope: ConnectionScope,
-) -> Result<BootstrapState, ShellError> {
-    daemon_proxy::require_main(&webview)?;
-    let mut state = state.commit.lock().await;
-    app.state::<CurrentProxy>()
-        .get()
-        .paired_connection(&scope)?;
-    keychain_task(|| match keychain()?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(error) => Err(keychain_error(error)),
-    })
-    .await?;
-    let revoked_origin = match reason {
-        ClearConnectionReason::Disconnect => None,
-        ClearConnectionReason::Revoked => Some(scope.expected_origin),
-    };
-    Ok(publish_connection(&app, &mut state, None, revoked_origin, &*app.autolaunch()).await)
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn retry_connection_load(
-    webview: tauri::Webview,
-    app: tauri::AppHandle,
-    state: tauri::State<'_, ShellState>,
-) -> Result<BootstrapState, ShellError> {
-    daemon_proxy::require_main(&webview)?;
-    let mut state = state.commit.lock().await;
-    if state.bootstrap.connection_generation != ConnectionGeneration::INITIAL
-        || !matches!(state.bootstrap.problem, Some(ShellError::Problem(_)))
-        || state.bootstrap.revoked_origin.is_some()
-    {
-        return Ok(state.bootstrap.clone());
-    }
-    let connection = keychain_task(read_connection).await?;
-    Ok(publish_connection(&app, &mut state, connection, None, &*app.autolaunch()).await)
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn retry_disable_local_login_startup(
-    webview: tauri::Webview,
-    app: tauri::AppHandle,
-    state: tauri::State<'_, ShellState>,
-) -> Result<BootstrapState, ShellError> {
-    daemon_proxy::require_main(&webview)?;
-    let mut state = state.commit.lock().await;
-    retry_login_startup_removal(&app, &mut state.bootstrap, &*app.autolaunch())
-}
-
-fn retry_login_startup_removal<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    bootstrap: &mut BootstrapState,
-    registrar: &impl AutostartRegistrar,
-) -> Result<BootstrapState, ShellError> {
-    if matches!(
-        bootstrap.problem,
-        Some(ShellError::Problem(ProblemBody {
-            problem: ProblemKind::Shell(ShellLocalLoginAutostartFailed),
-            ..
-        }))
-    ) {
-        agent_daemon::disable_login_startup(registrar)?;
-        bootstrap.problem = None;
-        let _ = ConnectionChanged(bootstrap.clone()).emit_to(app, EventTarget::webview("main"));
-    }
-    Ok(bootstrap.clone())
-}
-
-/// Called after the keychain operation succeeds, with the connection commit lock held.
-async fn publish_connection<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    state: &mut ConnectionState,
-    connection: Option<Connection>,
-    revoked_origin: Option<String>,
-    registrar: &impl AutostartRegistrar,
-) -> BootstrapState {
-    let proxies = app.state::<CurrentProxy>();
-    proxies.get().retire();
-    let tools = app.state::<desktop_tools::DesktopTools>();
-    tools.stop().await;
-
-    // Connection-dependent local lifecycle policy belongs here, while the old metadata
-    // is still available and before any consumer can use the replacement connection.
-    let daemon = app.state::<LocalDaemon>();
-    let login_problem = if connection
-        .as_ref()
-        .is_some_and(|paired| paired.local_instance_id.is_none())
-    {
-        agent_daemon::disable_login_startup(registrar).err()
-    } else {
-        None
-    };
-    daemon.set_saved_instance(connection.as_ref()).await;
-    let local = daemon.info().await;
-    state
-        .bootstrap
-        .replace_connection(connection.as_ref(), local, revoked_origin);
-    if let Some(error) = login_problem {
-        tracing::warn!(
-            ?error,
-            "Could not disable local Agent Daemon startup at sign-in"
-        );
-        state.bootstrap.problem = Some(error);
-    }
-    state.pending_pairing = None;
-    store_revocation_notice(app, state.bootstrap.revoked_origin.clone()).await;
-
-    proxies.replace(Proxy::new(
-        connection.clone(),
-        state.bootstrap.connection_generation,
-    ));
-    if let Some(connection) = connection {
-        tools.start(app.clone(), connection);
-    }
-    let bootstrap = state.bootstrap.clone();
-    let _ = ConnectionChanged(bootstrap.clone()).emit_to(app, EventTarget::webview("main"));
-    bootstrap
-}
-
-async fn store_revocation_notice<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    revoked_origin: Option<String>,
-) {
-    let Ok(directory) = app.path().app_config_dir() else {
-        return;
-    };
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let path = directory.join("revoked-agent-daemon");
-        if let Some(origin) = revoked_origin {
-            std::fs::create_dir_all(&directory).and_then(|_| std::fs::write(path, origin))
-        } else {
-            match std::fs::remove_file(path) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-                _ => Ok(()),
-            }
-        }
-    })
-    .await;
-    if !matches!(result, Ok(Ok(()))) {
-        tracing::warn!(
-            error_code = "revoked_notice_write_failed",
-            "Could not update the Agent Daemon revocation notice"
-        );
     }
 }
 
@@ -641,45 +83,6 @@ fn open_browser<R: tauri::Runtime>(
             ShellError::new(ShellBrowserOpenFailed, "Could not open the system browser")
                 .redacted_detail(error, &scrubber)
         })
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn save_remote_image(
-    app: tauri::AppHandle,
-    url: String,
-    name: String,
-) -> Result<String, ShellError> {
-    if name.contains(['<', '>', ':', '"', '/', '\\', '|', '?', '*'])
-        || name.chars().any(char::is_control)
-    {
-        return Err(
-            ShellError::new(ShellFilenameInvalid, "Invalid remote image filename").field("name"),
-        );
-    }
-    let directory = app.path().download_dir().map_err(|error| {
-        ShellError::new(ShellDownloadSaveFailed, "Could not locate Downloads").detail(error)
-    })?;
-    let (extension, bytes) = remote_images::download(&url).await?;
-    let name = name.trim().trim_end_matches(['.', ' ']);
-    let name = if name.is_empty() { "image" } else { name };
-    let has_extension = name.rsplit_once('.').is_some_and(|(_, suffix)| {
-        suffix.eq_ignore_ascii_case(extension)
-            || (extension == "jpg" && suffix.eq_ignore_ascii_case("jpeg"))
-    });
-    let filename = if has_extension {
-        name.to_owned()
-    } else {
-        format!("{name}.{extension}")
-    };
-    tauri::async_runtime::spawn_blocking(move || {
-        attachments::write_attachment(&directory, &filename, &bytes)
-            .map(|path| path.display().to_string())
-    })
-    .await
-    .map_err(|error| {
-        ShellError::new(ShellDownloadSaveFailed, "Could not save the remote image").detail(error)
-    })?
 }
 
 #[cfg(desktop)]
@@ -725,76 +128,6 @@ async fn install_update(app: tauri::AppHandle) -> Result<(), ShellError> {
     }
     app.exit(RESTART_EXIT_CODE);
     Ok(())
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn pending_pairing_request<R: tauri::Runtime>(
-    webview: tauri::Webview<R>,
-    state: tauri::State<'_, ShellState>,
-) -> Result<Option<PendingPairingInfo>, ShellError> {
-    daemon_proxy::require_main(&webview)?;
-    Ok(state
-        .commit
-        .lock()
-        .await
-        .pending_pairing
-        .as_ref()
-        .map(|pending| pending.info.clone()))
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn resolve_pairing_request(
-    webview: tauri::Webview,
-    app: tauri::AppHandle,
-    state: tauri::State<'_, ShellState>,
-    daemon: tauri::State<'_, LocalDaemon>,
-    id: uuid::Uuid,
-    decision: PairingDecision,
-) -> Result<Option<BootstrapState>, ShellError> {
-    daemon_proxy::require_main(&webview)?;
-    let Some(pending) = state.commit.lock().await.decide_pairing(id, decision)? else {
-        return Ok(None);
-    };
-    let url = service_origin(&pending.link.service_url)?;
-    let code = pending.link.code;
-    // Both exchanges construct their own unauthenticated requests to the bound origin.
-    let connection = if url.scheme() == "https" {
-        agent_daemon::exchange_remote_pairing_code(&url, &code).await
-    } else {
-        daemon
-            .exchange_pairing_code(url.as_str(), &code, None)
-            .await
-    };
-    save_connection(
-        &app,
-        &state,
-        pending.info.connection_generation,
-        PairingSource::Link,
-        connection,
-        &*app.autolaunch(),
-        persist_connection,
-    )
-    .await
-    .map(Some)
-}
-
-fn receive_link(app: &tauri::AppHandle, link: &str) {
-    let Some(request) = pairing_request(link) else {
-        return;
-    };
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let shell = app.state::<ShellState>();
-        let mut state = shell.commit.lock().await;
-        state.queue_pairing(request);
-        let _ = PairingRequestAvailable.emit_to(&app, EventTarget::webview("main"));
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-        }
-    });
 }
 
 fn allows_app_navigation(url: &Url, dev: bool) -> bool {
@@ -1108,27 +441,32 @@ fn pairing_links_require_the_metheus_scheme() {
     assert_eq!(request.service_url, "https://daemon.example");
     assert_eq!(request.code.as_str(), "fixture-code");
     assert!(pairing_request(&format!("omarchy-bot://{query}")).is_none());
-    assert!(pairing_request(&format!("https://{query}")).is_none());
+    assert!(pairing_request(
+        "metheus://pair?service=http%3A%2F%2F127.0.0.1%3A8765&code=fixture-code"
+    )
+    .is_some());
+    assert!(pairing_request(
+        "metheus://pair?service=http%3A%2F%2Fdaemon.example&code=fixture-code"
+    )
+    .is_none());
 }
 
-#[cfg(test)]
 #[test]
 fn navigation_allows_only_app_origins_and_the_exact_vite_origin_in_dev() {
-    for app in [
-        "tauri://localhost",
-        "http://tauri.localhost",
-        "https://tauri.localhost",
+    for allowed in [
+        "tauri://localhost/index.html",
+        "http://tauri.localhost/index.html",
+        "https://tauri.localhost/index.html",
     ] {
-        let url = Url::parse(app).expect("app origin");
-        assert!(allows_app_navigation(&url, false), "{app}");
-        assert!(allows_app_navigation(&url, true), "{app}");
+        let url = Url::parse(allowed).expect("app origin");
+        assert!(allows_app_navigation(&url, true), "{allowed}");
+        assert!(allows_app_navigation(&url, false), "{allowed}");
     }
-    let vite = Url::parse("http://127.0.0.1:7322/index.html").expect("Vite dev URL");
-    assert!(allows_app_navigation(&vite, true));
-    assert!(!allows_app_navigation(&vite, false));
+    let dev = Url::parse("http://127.0.0.1:7322/").expect("dev origin");
+    assert!(allows_app_navigation(&dev, true));
+    assert!(!allows_app_navigation(&dev, false));
     for foreign in [
-        "http://127.0.0.1:7323",
-        "http://localhost:7322",
+        "http://127.0.0.1:8765/",
         "https://127.0.0.1:7322",
         "http://127.0.0.1",
         "http://user@127.0.0.1:7322",

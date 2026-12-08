@@ -1,15 +1,16 @@
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use metheus_protocol::ShellProblem::*;
 use reqwest::header::{ACCEPT, ACCEPT_ENCODING, CONTENT_ENCODING, LOCATION, USER_AGENT};
 use reqwest::{Response, StatusCode};
 use rustls::RootCertStore;
+use tauri::Manager;
 use url::{Host, Url};
 
-use crate::agent_daemon::http_client_builder;
+use crate::attachments;
+use crate::http::{client_builder, native_roots_async, read_bounded_into};
 use crate::shell_error::ShellError;
 
 const MAX_IMAGE_MIB: u32 = 20;
@@ -41,18 +42,47 @@ fn download_failed(detail: impl std::fmt::Display) -> ShellError {
     .detail(detail)
 }
 
-pub(super) async fn download(value: &str) -> Result<(&'static str, Vec<u8>), ShellError> {
-    static ROOTS: LazyLock<RootCertStore> = LazyLock::new(|| {
-        let mut roots = RootCertStore::empty();
-        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-        roots
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn save_remote_image(
+    app: tauri::AppHandle,
+    url: String,
+    name: String,
+) -> Result<String, ShellError> {
+    if name.contains(['<', '>', ':', '"', '/', '\\', '|', '?', '*'])
+        || name.chars().any(char::is_control)
+    {
+        return Err(
+            ShellError::new(ShellFilenameInvalid, "Invalid remote image filename").field("name"),
+        );
+    }
+    let directory = app.path().download_dir().map_err(|error| {
+        ShellError::new(ShellDownloadSaveFailed, "Could not locate Downloads").detail(error)
+    })?;
+    let (extension, bytes) = download(&url).await?;
+    let name = name.trim().trim_end_matches(['.', ' ']);
+    let name = if name.is_empty() { "image" } else { name };
+    let has_extension = name.rsplit_once('.').is_some_and(|(_, suffix)| {
+        suffix.eq_ignore_ascii_case(extension)
+            || (extension == "jpg" && suffix.eq_ignore_ascii_case("jpeg"))
     });
-    let roots = match LazyLock::get(&ROOTS) {
-        Some(roots) => roots,
-        None => tauri::async_runtime::spawn_blocking(|| LazyLock::force(&ROOTS))
-            .await
-            .map_err(download_failed)?,
+    let filename = if has_extension {
+        name.to_owned()
+    } else {
+        format!("{name}.{extension}")
     };
+    tauri::async_runtime::spawn_blocking(move || {
+        attachments::write_attachment(&directory, &filename, &bytes)
+            .map(|path| path.display().to_string())
+    })
+    .await
+    .map_err(|error| {
+        ShellError::new(ShellDownloadSaveFailed, "Could not save the remote image").detail(error)
+    })?
+}
+
+pub(super) async fn download(value: &str) -> Result<(&'static str, Vec<u8>), ShellError> {
+    let roots = native_roots_async().await.map_err(download_failed)?;
     tokio::time::timeout(
         DOWNLOAD_TIMEOUT,
         download_from(value, |url| request(url, roots)),
@@ -137,7 +167,7 @@ fn validate_url(url: &Url) -> Result<(), ShellError> {
 }
 
 async fn request(url: Url, roots: &RootCertStore) -> Result<Response, ShellError> {
-    let mut builder = http_client_builder(roots.clone())
+    let mut builder = client_builder(roots.clone())
         .map_err(download_failed)?
         .https_only(true)
         .referer(false)
@@ -242,23 +272,15 @@ async fn read_image(mut response: Response) -> Result<Vec<u8>, ShellError> {
             "The remote image used an unsupported content encoding",
         ));
     }
-    if response
-        .content_length()
-        .is_some_and(|len| len > MAX_IMAGE_BYTES as u64)
-    {
-        return Err(image_too_large());
-    }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| download_failed(error.without_url()))?
-    {
-        if chunk.len() > MAX_IMAGE_BYTES - bytes.len() {
-            return Err(image_too_large());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
+    read_bounded_into(
+        &mut response,
+        &mut bytes,
+        MAX_IMAGE_BYTES,
+        |error| download_failed(error.without_url()),
+        image_too_large,
+    )
+    .await?;
     Ok(bytes)
 }
 

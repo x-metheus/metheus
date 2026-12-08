@@ -151,7 +151,9 @@ fn the_main_webview_sees_confirmation_metadata_without_exposing_the_link_code() 
     let state = connection_ipc::BootstrapState::initial(Some(&saved), fixture_local(), None, None);
     let app = mock_builder()
         .manage(crate::ShellState::new(state, Some(request)))
-        .invoke_handler(tauri::generate_handler![crate::pending_pairing_request])
+        .invoke_handler(tauri::generate_handler![
+            crate::connection::pending_pairing_request
+        ])
         .build(mock_context(noop_assets()))
         .expect("build mock App");
     let secondary = mock_webview(&app, "secondary");
@@ -355,7 +357,7 @@ async fn live_pairing_links_take_precedence_over_an_in_flight_manual_exchange() 
     tauri_specta::Builder::<MockRuntime>::new()
         .events(tauri_specta::collect_events![
             connection_ipc::ConnectionChanged,
-            crate::PairingRequestAvailable
+            crate::connection::PairingRequestAvailable
         ])
         .mount_events(&app);
     let shell = app.state::<ShellState>();
@@ -379,7 +381,7 @@ async fn live_pairing_links_take_precedence_over_an_in_flight_manual_exchange() 
     // The link arrives after the local exchange is authorized and before its result is committed.
     let link_id = {
         let mut state = shell.commit.lock().await;
-        state.queue_pairing(crate::PairingLink {
+        state.queue_pairing(crate::connection::PairingLink {
             service_url: "https://first.example".into(),
             code: zeroize::Zeroizing::new("first-code".into()),
         });
@@ -409,7 +411,7 @@ async fn live_pairing_links_take_precedence_over_an_in_flight_manual_exchange() 
             .unwrap()
             .unwrap();
         assert_eq!(first.link.service_url, "https://first.example");
-        state.queue_pairing(crate::PairingLink {
+        state.queue_pairing(crate::connection::PairingLink {
             service_url: "https://next.example".into(),
             code: zeroize::Zeroizing::new("next-code".into()),
         });
@@ -443,7 +445,7 @@ async fn live_pairing_links_take_precedence_over_an_in_flight_manual_exchange() 
         pending.info.id, next_id,
         "reconfirm the link against the newly paired origin"
     );
-    crate::publish_connection(app.handle(), &mut state, None, None, &registrar).await;
+    crate::connection::publish_connection(app.handle(), &mut state, None, None, &registrar).await;
     assert!(
         state.pending_pairing.is_none(),
         "disconnect clears the superseded prompt"
@@ -516,8 +518,14 @@ async fn switching_remote_disables_login_startup_while_leaving_the_local_daemon_
         .mount_events(&app);
     let mut state = state.commit.lock().await;
     registrar.1.set(true);
-    let boot =
-        crate::publish_connection(app.handle(), &mut state, Some(remote), None, &registrar).await;
+    let boot = crate::connection::publish_connection(
+        app.handle(),
+        &mut state,
+        Some(remote),
+        None,
+        &registrar,
+    )
+    .await;
     assert_eq!(boot.base_url.as_deref(), Some("https://daemon.example"));
     assert_eq!(
         serde_json::to_value(&boot.problem).unwrap()["code"],
@@ -533,7 +541,7 @@ async fn switching_remote_disables_login_startup_while_leaving_the_local_daemon_
     assert!(retried.problem.is_none());
     assert_eq!(retried.connection_generation, boot.connection_generation);
     assert!(std::net::TcpStream::connect(local_address).is_ok());
-    crate::publish_connection(app.handle(), &mut state, None, None, &registrar).await;
+    crate::connection::publish_connection(app.handle(), &mut state, None, None, &registrar).await;
     assert_eq!(
         *registrar.0.borrow(),
         [

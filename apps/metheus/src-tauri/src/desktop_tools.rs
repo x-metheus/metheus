@@ -28,11 +28,12 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use self::credentials::{CredentialFiles, Detail, MAX_PAYLOAD_BYTES, Payload};
+use self::credentials::{CredentialFiles, Detail, Payload, MAX_PAYLOAD_BYTES};
 use self::executor::Name;
-use crate::agent_daemon::{https_client, supports_protocol, LocalDaemon};
+use crate::agent_daemon::{supports_protocol, LocalDaemon};
 use crate::connection_ipc::ConnectionGeneration;
 use crate::daemon_proxy::{require_main, CurrentProxy};
+use crate::http::{https_client, read_bounded_into, SseDecoder, SseFrame};
 use crate::shell_error::ShellError;
 use crate::{Connection, ShellState};
 
@@ -60,11 +61,9 @@ pub(super) async fn set_desktop_tools_enabled(
     connection_generation: ConnectionGeneration,
 ) -> Result<(), ShellError> {
     require_main(&webview)?;
-    let _commit = shell.commit.lock().await;
-    webview
-        .state::<CurrentProxy>()
-        .get()
-        .require_generation(connection_generation)?;
+    let _guard = shell
+        .lock_generation(&webview.state::<CurrentProxy>(), connection_generation)
+        .await?;
     state.enabled.send_replace(enabled);
     Ok(())
 }
@@ -212,10 +211,7 @@ impl Peer {
             if !status.is_success() {
                 return Err(ConnectError::Unavailable);
             }
-            let mut events = Events {
-                response,
-                buffer: Vec::new(),
-            };
+            let mut events = Events::new(response);
             let (name, data) = events.next().await.ok_or(ConnectError::Unavailable)?;
             if name != "ready" {
                 return Err(ConnectError::Unavailable);
@@ -347,12 +343,15 @@ impl Peer {
                 return None;
             }
             let mut payload = Zeroizing::new(Vec::new());
-            while let Some(chunk) = response.chunk().await.ok()? {
-                if chunk.len() > MAX_PAYLOAD_BYTES - payload.len() {
-                    return None;
-                }
-                payload.extend_from_slice(&chunk);
-            }
+            read_bounded_into(
+                &mut response,
+                &mut payload,
+                MAX_PAYLOAD_BYTES,
+                |_| (),
+                || (),
+            )
+            .await
+            .ok()?;
             Payload::parse(payload, fields)
         })
         .await
@@ -561,29 +560,34 @@ async fn send(
 
 struct Events {
     response: Response,
-    buffer: Vec<u8>,
+    decoder: SseDecoder,
+    chunk: Vec<u8>,
+    cursor: usize,
 }
 
 impl Events {
+    fn new(response: Response) -> Self {
+        Self {
+            response,
+            decoder: SseDecoder::new(MAX_EVENT_BYTES),
+            chunk: Vec::new(),
+            cursor: 0,
+        }
+    }
+
     async fn next(&mut self) -> Option<(String, String)> {
         loop {
-            if let Some(end) = self.buffer.windows(2).position(|bytes| bytes == b"\n\n") {
-                let frame: Vec<_> = self.buffer.drain(..end + 2).collect();
-                let frame = std::str::from_utf8(&frame).ok()?;
-                if frame.starts_with(':') {
-                    return Some(("keepalive".into(), String::new()));
+            while self.cursor < self.chunk.len() {
+                let byte = self.chunk[self.cursor];
+                self.cursor += 1;
+                match self.decoder.push(byte).ok()? {
+                    Some(SseFrame::Keepalive) => return Some(("keepalive".into(), String::new())),
+                    Some(SseFrame::Event { event, data, .. }) => return Some((event, data)),
+                    None => {}
                 }
-                let name = frame
-                    .lines()
-                    .find_map(|line| line.strip_prefix("event: "))?;
-                let data = frame.lines().find_map(|line| line.strip_prefix("data: "))?;
-                return Some((name.into(), data.into()));
             }
-            let chunk = self.response.chunk().await.ok()??;
-            if self.buffer.len() + chunk.len() > MAX_EVENT_BYTES {
-                return None;
-            }
-            self.buffer.extend_from_slice(&chunk);
+            self.chunk = self.response.chunk().await.ok()??.to_vec();
+            self.cursor = 0;
         }
     }
 }

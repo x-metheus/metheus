@@ -15,10 +15,11 @@ use tauri::{Manager, Runtime, State, Webview};
 use tokio::sync::{oneshot, OnceCell};
 use tokio_util::sync::CancellationToken;
 
-use crate::agent_daemon::{daemon_request_error, https_client, probe_remote_protocol, LocalDaemon};
+use crate::agent_daemon::{daemon_request_error, probe_remote_protocol, LocalDaemon};
 use crate::connection_ipc::{
     CancellationHandle, CancellationId, ConnectionGeneration, ConnectionScope,
 };
+use crate::http::{https_client, read_bounded_into};
 use crate::{shell_error::ShellError, Connection};
 
 pub(super) mod attachments;
@@ -300,19 +301,15 @@ async fn read_body(
     limit: usize,
     too_large: impl FnOnce() -> ShellError,
 ) -> Result<Vec<u8>, ShellError> {
-    if response
-        .content_length()
-        .is_some_and(|length| length > limit as u64)
-    {
-        return Err(too_large());
-    }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(daemon_request_error)? {
-        if chunk.len() > limit - bytes.len() {
-            return Err(too_large());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
+    read_bounded_into(
+        &mut response,
+        &mut bytes,
+        limit,
+        daemon_request_error,
+        too_large,
+    )
+    .await?;
     Ok(bytes)
 }
 
