@@ -19,7 +19,6 @@ use std::num::NonZeroUsize;
 
 use axum::extract::State;
 use axum::http::{StatusCode, header};
-use axum::middleware;
 use axum::response::{IntoResponse, Response, Sse};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
@@ -104,7 +103,6 @@ pub(crate) fn router(
         .merge(mcp::browser_routes())
         .merge(webhooks::ingress_routes())
         .merge(pairing.routes())
-        .layer(middleware::from_fn(pairing::cors))
         .with_state(Daemon {
             store,
             conversations,
