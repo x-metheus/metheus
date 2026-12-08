@@ -1,9 +1,14 @@
 //! Private command attachments and output scrubbing on the Target Device.
 
-use std::fs::{self, DirBuilder, File, Metadata, OpenOptions};
-use std::io::{self, Seek, Write};
+use std::fs::{self, File};
+use std::io;
 use std::path::{Path, PathBuf};
 
+use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
+use cap_std::fs::{Dir, DirBuilder, Metadata, OpenOptions};
+use metheus_credential_files::{
+    ensure_dir_identity, open_absolute_dir, open_dir, sweep, Cleanup, FileLease,
+};
 use metheus_credential_redaction::Scrubber;
 use rig_tools::LineFilter;
 use serde::Deserialize;
@@ -13,6 +18,9 @@ pub(super) const FILE_ENV_PREFIX: &str = "METHEUS_CREDENTIAL_FILE_";
 pub(super) const MAX_PAYLOAD_BYTES: usize = 512 * 1024;
 const MAX_ATTACHMENTS: usize = 8;
 const DIRECTORY_PREFIX: &str = "execution-";
+const CLEANUP: Cleanup = Cleanup::TruncateWritten {
+    max_bytes: MAX_PAYLOAD_BYTES as u64,
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,17 +82,22 @@ impl Payload {
 pub(crate) struct CredentialFiles {
     root: PathBuf,
     canonical_root: PathBuf,
-    lock: Option<File>,
+    locked_root: Option<LockedRoot>,
     pub(super) shell: tokio::sync::RwLock<()>,
+}
+
+struct LockedRoot {
+    directory: Dir,
+    _lock: File,
 }
 
 impl CredentialFiles {
     pub(crate) fn start(root: PathBuf) -> Self {
         match initialize(&root) {
-            Ok((canonical_root, lock)) => Self {
+            Ok((canonical_root, locked_root)) => Self {
                 root,
                 canonical_root,
-                lock: Some(lock),
+                locked_root: Some(locked_root),
                 shell: Default::default(),
             },
             Err(error) => {
@@ -92,7 +105,7 @@ impl CredentialFiles {
                 Self {
                     canonical_root: root.canonicalize().unwrap_or_else(|_| root.clone()),
                     root,
-                    lock: None,
+                    locked_root: None,
                     shell: Default::default(),
                 }
             }
@@ -100,7 +113,7 @@ impl CredentialFiles {
     }
 
     pub(super) fn available(&self) -> bool {
-        self.lock.is_some()
+        self.locked_root.is_some()
     }
 
     pub(super) fn canonical_root(&self) -> &Path {
@@ -108,121 +121,115 @@ impl CredentialFiles {
     }
 
     pub(super) fn attach(&self, payload: &Payload) -> io::Result<Attachment> {
-        if !self.available()
-            || !real_directory(&self.root)?
-            || self.root.canonicalize()? != self.canonical_root
-        {
-            return Err(io::Error::other(
-                "private desktop credential directory unavailable",
-            ));
+        let unavailable = || io::Error::other("private desktop credential directory unavailable");
+        let root = self.locked_root.as_ref().ok_or_else(unavailable)?;
+        let canonical = self.root.canonicalize().map_err(|_| unavailable())?;
+        if canonical != self.canonical_root {
+            return Err(unavailable());
         }
-        let mut builder = tempfile::Builder::new();
-        builder.prefix(DIRECTORY_PREFIX);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(fs::Permissions::from_mode(0o700));
-        }
-        let mut attachment = Attachment {
-            files: Vec::with_capacity(payload.0.len()),
-            directory: builder.tempdir_in(&self.root)?,
-        };
-        for (index, Field(value)) in payload.0.iter().enumerate() {
-            let path = attachment.directory.path().join((index + 1).to_string());
-            let file = private_file(&path, true)?;
-            attachment.files.push(SecretFile { path, file });
-            attachment.files[index].file.write_all(value.as_bytes())?;
-        }
-        Ok(attachment)
+        ensure_dir_identity(&root.directory, &canonical).map_err(|_| unavailable())?;
+        let mut lease = FileLease::new(&root.directory, &self.root, DIRECTORY_PREFIX, CLEANUP)?;
+        let paths = payload
+            .0
+            .iter()
+            .enumerate()
+            .map(|(index, Field(value))| lease.write(&(index + 1).to_string(), value))
+            .collect::<io::Result<_>>()?;
+        Ok(Attachment {
+            paths,
+            _lease: lease,
+        })
     }
 }
 
-fn initialize(root: &Path) -> io::Result<(PathBuf, File)> {
+fn initialize(root: &Path) -> io::Result<(PathBuf, LockedRoot)> {
     let parent = root
         .parent()
         .ok_or_else(|| io::Error::other("missing app data directory"))?;
     fs::create_dir_all(parent)?;
-    let mut directory = DirBuilder::new();
+    let parent = open_absolute_dir(&parent.canonicalize()?)?;
+    let name = root.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let builder = DirBuilder::new();
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        directory.mode(0o700);
-    }
-    match directory.create(root) {
+    let builder = {
+        use cap_std::fs::DirBuilderExt;
+        let mut builder = builder;
+        builder.mode(0o700);
+        builder
+    };
+    match parent.create_dir_with(name, &builder) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error),
     }
-    if !real_directory(root)? {
-        return Err(io::Error::other(
-            "private desktop credential root is not a directory",
-        ));
-    }
+    let directory = open_dir(&parent, name)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(root, fs::Permissions::from_mode(0o700))?;
+        use cap_std::fs::PermissionsExt;
+        directory.set_permissions(".", cap_std::fs::Permissions::from_mode(0o700))?;
     }
     // LocalAppData grants access through the Windows user profile ACL.
-    let lock_path = root.join("lock");
-    if fs::symlink_metadata(&lock_path)
-        .is_ok_and(|metadata| !metadata.is_file() || is_alias(&metadata))
+    let lock = lock_root(&directory)?;
+    let canonical = root.canonicalize()?;
+    ensure_dir_identity(&directory, &canonical)?;
+    sweep(&directory, DIRECTORY_PREFIX, CLEANUP)?;
+    Ok((
+        canonical,
+        LockedRoot {
+            directory,
+            _lock: lock,
+        },
+    ))
+}
+
+fn lock_root(root: &Dir) -> io::Result<File> {
+    if root
+        .symlink_metadata("lock")
+        .is_ok_and(|metadata| !regular_file(&metadata))
     {
         return Err(io::Error::other(
             "private desktop credential lock is not a regular file",
         ));
     }
-    let lock = private_file(&lock_path, false)?;
-    lock.try_lock().map_err(io::Error::other)?;
-    for entry in fs::read_dir(root)? {
-        let entry = entry?;
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with(DIRECTORY_PREFIX)
-            && real_directory(&entry.path())?
-        {
-            fs::remove_dir_all(entry.path())?;
-        }
-    }
-    Ok((root.canonicalize()?, lock))
-}
-
-fn private_file(path: &Path, fresh: bool) -> io::Result<File> {
     let mut options = OpenOptions::new();
-    options.write(true).create(true).create_new(fresh);
+    options.write(true).create(true).follow(FollowSymlinks::No);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        use cap_std::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NONBLOCK);
     }
-    options.open(path)
+    let lock = root.open_with("lock", &options)?;
+    let metadata = lock.metadata()?;
+    if !regular_file(&metadata) || metadata.nlink() != 1 {
+        return Err(io::Error::other(
+            "private desktop credential lock must be a singly linked regular file",
+        ));
+    }
+    let lock = lock.into_std();
+    lock.try_lock().map_err(io::Error::other)?;
+    Ok(lock)
 }
 
-fn real_directory(path: &Path) -> io::Result<bool> {
-    let metadata = fs::symlink_metadata(path)?;
-    Ok(metadata.is_dir() && !is_alias(&metadata))
-}
-
-fn is_alias(metadata: &Metadata) -> bool {
+fn regular_file(metadata: &Metadata) -> bool {
     #[cfg(windows)]
     {
-        use std::os::windows::fs::MetadataExt;
+        use cap_fs_ext::OsMetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
     }
-    #[cfg(not(windows))]
-    metadata.is_symlink()
+    metadata.is_file()
 }
 
 pub(super) struct Attachment {
-    files: Vec<SecretFile>,
-    directory: tempfile::TempDir,
+    paths: Vec<PathBuf>,
+    _lease: FileLease,
 }
 
 impl Attachment {
     pub(super) fn paths(&self) -> impl Iterator<Item = &Path> {
-        self.files.iter().map(|file| file.path.as_path())
+        self.paths.iter().map(PathBuf::as_path)
     }
 
     pub(super) fn output_filter(&self, payload: Payload) -> LineFilter {
@@ -234,26 +241,82 @@ impl Attachment {
     }
 }
 
-struct SecretFile {
-    path: PathBuf,
-    file: File,
-}
+#[cfg(test)]
+mod tests {
+    use std::fs;
 
-impl Drop for SecretFile {
-    fn drop(&mut self) {
-        if let Ok(metadata) = self.file.metadata() {
-            let mut remaining = metadata.len().min(MAX_PAYLOAD_BYTES as u64) as usize;
-            if self.file.rewind().is_ok() {
-                let zeros = [0; 4096];
-                while remaining != 0 {
-                    let size = remaining.min(zeros.len());
-                    if self.file.write_all(&zeros[..size]).is_err() {
-                        break;
-                    }
-                    remaining -= size;
-                }
-            }
-            let _ = self.file.set_len(0);
+    use super::CredentialFiles;
+    #[cfg(unix)]
+    use super::Payload;
+
+    #[test]
+    fn startup_sweeps_only_after_acquiring_the_desktop_lock() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("credentials");
+        let first = CredentialFiles::start(root.clone());
+        assert!(first.available());
+        let orphan = root.join("execution-stale");
+        fs::create_dir(&orphan).unwrap();
+        let field = orphan.join("1");
+        fs::write(&field, "crash fixture").unwrap();
+
+        let second = CredentialFiles::start(root.clone());
+        assert!(!second.available());
+        assert_eq!(fs::read_to_string(&field).unwrap(), "crash fixture");
+
+        #[cfg(unix)]
+        {
+            let moved = fixture.path().join("moved");
+            fs::rename(&root, &moved).unwrap();
+            fs::create_dir(&root).unwrap();
+            let payload = Payload::parse(br#"["fixture"]"#.to_vec().into(), 1).unwrap();
+            assert!(first.attach(&payload).is_err());
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+            fs::remove_dir(&root).unwrap();
+            fs::rename(moved, &root).unwrap();
         }
+
+        drop(first);
+        assert!(CredentialFiles::start(root).available());
+        assert!(!orphan.exists());
+    }
+
+    #[test]
+    fn refuses_a_hard_link_as_the_lock_before_sweeping() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("credentials");
+        let stale = root.join("execution-stale");
+        fs::create_dir_all(&stale).unwrap();
+        let field = stale.join("1");
+        fs::write(&field, "crash fixture").unwrap();
+        let target = fixture.path().join("other-file");
+        fs::write(&target, "keep fixture").unwrap();
+        fs::hard_link(&target, root.join("lock")).unwrap();
+
+        assert!(!CredentialFiles::start(root).available());
+        assert_eq!(fs::read_to_string(&field).unwrap(), "crash fixture");
+        assert_eq!(fs::read_to_string(target).unwrap(), "keep fixture");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_a_symlink_as_the_root_or_lock() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("credentials");
+        let outside = fixture.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        symlink(&outside, &root).unwrap();
+        assert!(!CredentialFiles::start(root.clone()).available());
+        assert!(!outside.join("lock").exists());
+
+        fs::remove_file(&root).unwrap();
+        fs::create_dir(&root).unwrap();
+        let target = outside.join("target");
+        fs::write(&target, "keep fixture").unwrap();
+        symlink(&target, root.join("lock")).unwrap();
+        assert!(!CredentialFiles::start(root).available());
+        assert_eq!(fs::read_to_string(target).unwrap(), "keep fixture");
     }
 }

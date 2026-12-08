@@ -505,7 +505,8 @@ mod tests {
         use zeroize::Zeroizing;
 
         let fixture = tempfile::tempdir().unwrap();
-        let root = fixture.path().join("credentials");
+        let fixture_path = fixture.path().canonicalize().unwrap();
+        let root = fixture_path.join("credentials");
         let orphan = root.join("execution-stale");
         fs::create_dir_all(&orphan).unwrap();
         fs::write(orphan.join("1"), "crash fixture").unwrap();
@@ -519,7 +520,7 @@ mod tests {
             fs::metadata(&root).unwrap().permissions().mode() & 0o777,
             0o700
         );
-        let cwd = fixture.path().join("workspace");
+        let cwd = fixture_path.join("workspace");
         fs::create_dir(&cwd).unwrap();
         let seen = Mutex::default();
         let payload = || {

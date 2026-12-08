@@ -533,11 +533,15 @@ async fn startup_cleans_stale_shell_attachments_with_host_tools_disabled() {
     let attachments = cache.join("secrets");
     let (mut child, _) = listening(daemon(profile.path())).await;
     assert!(!attachments.exists());
-    child.kill().unwrap();
 
     let stale_execution = attachments.join("execution-interrupted");
     fs::create_dir_all(&stale_execution).unwrap();
-    fs::write(stale_execution.join("field-0"), b"fixture secret").unwrap();
+    let stale_field = stale_execution.join("field-0");
+    fs::write(&stale_field, b"fixture secret").unwrap();
+    failed(daemon(profile.path()), "daemon_already_running").await;
+    assert_eq!(fs::read(&stale_field).unwrap(), b"fixture secret");
+
+    child.kill().unwrap();
     let (mut restarted, _) = listening(daemon(profile.path())).await;
     assert!(!stale_execution.exists());
     restarted.kill().unwrap();

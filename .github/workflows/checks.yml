@@ -30,7 +30,7 @@ jobs:
       - run: bun --cwd=apps/metheus run typecheck
       - run: bun test
         working-directory: apps/metheus
-      - run: cargo test --locked -p metheus -p metheus-credential-redaction -p metheus-logging
+      - run: cargo test --locked -p metheus -p metheus-credential-files -p metheus-credential-redaction -p metheus-logging
   agent-daemon:
     runs-on: ubuntu-24.04
     steps:

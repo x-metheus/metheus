@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/agent-daemon", "apps/metheus/src-tauri", "crates/credential-redaction", "crates/daemon-instance", "crates/logging", "crates/protocol"]
+members = ["apps/agent-daemon", "apps/metheus/src-tauri", "crates/credential-files", "crates/credential-redaction", "crates/daemon-instance", "crates/logging", "crates/protocol"]
 resolver = "3"
 
 [workspace.package]
@@ -7,6 +7,9 @@ rust-version = "1.97.1"
 
 [workspace.dependencies]
 base64 = "0.23"
+cap-fs-ext = "4"
+cap-std = "4"
+metheus-credential-files = { path = "crates/credential-files" }
 metheus-credential-redaction = { path = "crates/credential-redaction" }
 metheus-daemon-instance = { path = "crates/daemon-instance" }
 metheus-logging = { path = "crates/logging" }
