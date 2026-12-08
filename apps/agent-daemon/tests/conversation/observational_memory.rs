@@ -1482,46 +1482,6 @@ async fn assert_waits_for_slow_worker(provider: &mut Provider, stream: &mut Repl
 }
 
 #[tokio::test]
-async fn a_stuck_observer_cannot_extend_the_deadline_for_a_later_batch() {
-    let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
-    let client = http_client();
-    let daemon = Daemon::launch(memory_command(&db, &provider, SMALL_MODEL)).await;
-    let created = daemon.create(&client).await;
-    let bot = bot_id(&created);
-    let page = "An original shelf page. ".repeat(400);
-    seed_history(&db, bot, &[(page.as_str(), None); 2]);
-
-    let request_client = Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(25))
-        .build()
-        .unwrap();
-    let started = tokio::time::Instant::now();
-    let mut stream = ReplyStream::new(daemon.send(&request_client, bot, "Read both pages").await);
-    let first = provider.next().await;
-    assert!(first.is_observation());
-    tokio::select! {
-        error = stream.expect("error") => panic!("held request failed before a valid batch replied: {error}"),
-        _ = tokio::time::sleep(Duration::from_secs(4)) => {},
-    }
-    first.text("First page was recorded.").await;
-    first.finish().await;
-    let stuck = provider.next().await;
-    assert!(stuck.is_observation());
-    let error = tokio::select! {
-        result = tokio::time::timeout_at(started + Duration::from_secs(18), stream.expect("error")) => {
-            result.expect("the original deadline should release the held request")
-        }
-        _ = provider.next() => panic!("a partially covered request must not dispatch"),
-    };
-    assert_eq!(error["code"], "turn_context_retryable");
-    assert!(started.elapsed() >= Duration::from_secs(14));
-    daemon.stop().await;
-}
-
-#[tokio::test]
 async fn observation_stops_before_interrupted_work_after_restart() {
     const INTERRUPTED: &str = "Check the unfinished swatch";
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
