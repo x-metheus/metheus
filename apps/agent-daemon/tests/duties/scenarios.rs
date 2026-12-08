@@ -1,7 +1,7 @@
 use super::provider_settings::retry_now_response;
 use super::{
-    Daemon, ObserverReplies, Provider, ProviderCall, ReplyStream, bot_id, chat_reply, completion,
-    http_client,
+    Daemon, ObserverReplies, Provider, ProviderCall, ProviderState, ReplyStream, bot_id,
+    captured_completion, chat_reply, http_client, provider_capture,
 };
 use axum::extract::State;
 use axum::http::{HeaderMap, Uri};
@@ -239,13 +239,14 @@ fn is_numbering_continuation(body: &Value) -> bool {
 }
 
 async fn duties_completion(
-    state: State<(mpsc::Sender<ProviderCall>, ObserverReplies)>,
+    state: State<ProviderState>,
     uri: Uri,
     headers: HeaderMap,
     body: Json<Value>,
 ) -> Response {
     let fail = is_numbering_continuation(&body);
-    let response = completion(state, uri, headers, body).await;
+    // Record the request before substituting the failure so capture runs keep the trace.
+    let response = captured_completion(state, uri, headers, body).await;
     if fail { retry_now_response() } else { response }
 }
 
@@ -253,7 +254,11 @@ async fn start_provider_with_incomplete_duties_reply() -> Provider {
     let (turns, calls) = mpsc::channel(8);
     let app = Router::new()
         .route("/v1/chat/completions", post(duties_completion))
-        .with_state((turns, ObserverReplies::Automatic));
+        .with_state(ProviderState {
+            calls: turns,
+            observers: ObserverReplies::Automatic,
+            capture: provider_capture::ProviderCapture::open(),
+        });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
