@@ -31,17 +31,17 @@ async function withDesktop(run: (browser: Window) => Promise<void>, language = "
   const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)]));
   Object.assign(globalThis, globals);
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false, gcTime: Infinity } } });
-  client.setQueryData(["agent-settings", baseUrl], {
+  client.setQueryData(["agent-settings", baseUrl, "0"], {
     writable: true, active: { provider: "openai", model: "model" }, storedCredentials: { openai: true },
   });
-  client.setQueryData(["provider-configurations", baseUrl], { configurations: [configuration], currentId: null });
+  client.setQueryData(["provider-configurations", baseUrl, "0"], { configurations: [configuration], currentId: null });
   const element = browser.document.createElement("div");
   browser.document.body.append(element);
   const root = createRoot(element as unknown as HTMLElement);
   try {
     await act(async () => root.render(
       <QueryClientProvider client={client}>
-        <DisplayLanguageProvider preferredLanguages={[language]}>{content ?? <ProviderSettings baseUrl={baseUrl} />}</DisplayLanguageProvider>
+        <DisplayLanguageProvider preferredLanguages={[language]}>{content ?? <ProviderSettings baseUrl={baseUrl} connectionGeneration="0" />}</DisplayLanguageProvider>
       </QueryClientProvider>,
     ));
     await run(browser);
@@ -188,7 +188,7 @@ const recoveryCodes = {
     "provider_discovery_failed", "turn_context_retryable",
     "shell_command_failed", "shell_pairing_code_unavailable", "shell_local_daemon_unverified",
     "shell_local_daemon_config_invalid", "shell_local_daemon_port_required", "shell_local_daemon_missing",
-    "shell_local_daemon_start_failed", "shell_local_autostart_failed", "shell_daemon_unreachable",
+    "shell_local_daemon_start_failed", "shell_local_autostart_failed", "shell_local_login_autostart_failed", "shell_daemon_unreachable",
     "shell_daemon_response_invalid", "shell_daemon_certificate_untrusted", "shell_browser_open_failed",
     "shell_attachment_download_failed", "shell_download_save_failed", "shell_image_download_failed",
     "shell_update_check_failed", "shell_update_install_failed", "shell_mcp_callback_failed",

@@ -5,6 +5,7 @@ import {
   DaemonError,
   followConversation,
   MessageSendUnconfirmed,
+  probePairedDaemonProtocol,
   type AgentBot,
   type AgentMessage,
   type AgentWork,
@@ -24,11 +25,11 @@ import {
 } from "./agentDaemon.ts";
 import { isInteractiveCard } from "./botCardGraph.ts";
 import { upsertCredentialRequest, type CredentialRequest } from "./credentialRequests.ts";
-import { probeDaemonProtocol, ProtocolMismatch } from "./daemonProtocol.ts";
+import { ProtocolMismatch } from "./daemonProtocol.ts";
+import type { ConnectionScope } from "./generated/bindings.ts";
 import type { ProblemBody } from "./generated/problems.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
 import { decodeProblem, problemFromError } from "./problems.ts";
-import { getShell } from "./shell.ts";
 import type { CachedConversationTimeline } from "./timelineCache.ts";
 
 export type ConversationConnection = "connecting" | "connected" | "offline";
@@ -476,17 +477,17 @@ export function appendDraftAttachments(
   return { next: [...current, ...incoming] };
 }
 
-function createDaemonConversationTransport(): ConversationTransport {
+function createDaemonConversationTransport(scope?: ConnectionScope): ConversationTransport {
   return {
-    verifyConnection: signal => probeDaemonProtocol(getShell().service.baseUrl(), { signal }),
-    conversation: (botId, signal) => agentDaemon.conversation(botId, signal),
-    timelinePage: agentDaemon.timelinePage,
-    follow: followConversation,
-    send: (botId, text, selected) => agentDaemon.send(botId, text, selected),
-    retry: (botId, messageId) => agentDaemon.retry(botId, messageId),
-    retryTool: (botId, call) => agentDaemon.retryTool(botId, call),
-    respondApproval: agentDaemon.respondApproval,
-    respondToCard: agentDaemon.respondToCard,
+    verifyConnection: signal => probePairedDaemonProtocol(signal, scope),
+    conversation: (botId, signal) => agentDaemon.conversation(botId, signal, scope),
+    timelinePage: (botId, before, limit, signal) => agentDaemon.timelinePage(botId, before, limit, signal, scope),
+    follow: (botId, cursor, signal, connected, received) => followConversation(botId, cursor, signal, connected, received, scope),
+    send: (botId, text, selected) => agentDaemon.send(botId, text, selected, scope),
+    retry: (botId, messageId) => agentDaemon.retry(botId, messageId, scope),
+    retryTool: (botId, call) => agentDaemon.retryTool(botId, call, scope),
+    respondApproval: (botId, approval, decision) => agentDaemon.respondApproval(botId, approval, decision, scope),
+    respondToCard: (botId, response) => agentDaemon.respondToCard(botId, response, scope),
   };
 }
 
@@ -498,6 +499,7 @@ export function useConversationSession(
     onScheduledTasksChanged,
     onBotChanged,
     transport,
+    scope,
     cache,
     target,
     reconnectDelayMs = 1000,
@@ -506,6 +508,7 @@ export function useConversationSession(
     onScheduledTasksChanged?: (botId: string) => void;
     onBotChanged?: ((bot: AgentBot) => void) | undefined;
     transport?: ConversationTransport;
+    scope?: ConnectionScope | undefined;
     cache?: CachedConversationTimeline | undefined;
     target?: { messageId: string } | undefined;
     reconnectDelayMs?: number;
@@ -514,7 +517,7 @@ export function useConversationSession(
   const [connection, setConnection] = useState<ConversationConnection>("connecting");
   const [reloadCount, setReloadCount] = useState(0);
   const [connectionProblem, setConnectionProblem] = useState<DisplayProblem>();
-  const [defaultTransport] = useState(() => transport ?? createDaemonConversationTransport());
+  const [defaultTransport] = useState(() => transport ?? createDaemonConversationTransport(scope));
   const activeTransport = transport ?? defaultTransport;
 
   const subscribe = useCallback((listener: () => void) => {
@@ -567,6 +570,10 @@ export function useConversationSession(
         } catch (error) {
           if (signal.aborted) return;
           if (error instanceof ProtocolMismatch || (error instanceof DaemonError && error.status === 401)) return;
+          if (error instanceof DaemonError && error.code === "desktop_connection_changed") {
+            setConnection("offline");
+            return;
+          }
           if (error instanceof DaemonError && error.code === "bot_not_found") {
             onMissing(botId, error.problem);
             return;

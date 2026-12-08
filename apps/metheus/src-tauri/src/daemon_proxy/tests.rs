@@ -1,0 +1,1312 @@
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+
+use metheus_daemon_instance::{DaemonHome, PROTOCOL_VERSION, SERVICE};
+use serde_json::{json, Value};
+use tauri::ipc::{CallbackFn, InvokeBody};
+use tauri::test::MockRuntime;
+use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets, INVOKE_KEY};
+use tauri::webview::InvokeRequest;
+use tauri::WebviewWindowBuilder;
+use tauri::{App, WebviewWindow};
+
+use super::*;
+use crate::{decode_connection, LocalDaemon};
+
+const ATTACHMENT_PATH: &str =
+    "/bots/ab193370-7814-45b9-9f33-6af3cf97818b/attachments/e30e61e5-aaea-4840-a622-ebe5167d4df5";
+const ATTACHMENT_GET: &str = "GET /bots/ab193370-7814-45b9-9f33-6af3cf97818b/attachments/e30e61e5-aaea-4840-a622-ebe5167d4df5 HTTP/1.1";
+
+#[test]
+fn attachment_preview_preserves_the_daemon_media_type_and_bytes() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let server = fixture.serve_request(ATTACHMENT_GET, |request| {
+        request.wire.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 3\r\n\r\n\xc3\xa9\n",
+        ).expect("serve attachment preview");
+    });
+    let response = invoke_window(
+        &window,
+        "preview_daemon_attachment",
+        json!({
+            "scope": {"expectedOrigin": fixture.origin, "connectionGeneration": "0"},
+            "path": ATTACHMENT_PATH,
+        }),
+    )
+    .expect("load attachment preview through IPC");
+    assert_eq!(
+        response,
+        json!({
+            "connectionGeneration": "0", "status": 200,
+            "outcome": {"kind": "success", "value": {"contentType": "text/plain; charset=utf-8", "bytes": [195, 169, 10]}},
+        })
+    );
+    server.join().expect("serve preview response");
+}
+
+#[test]
+fn attachment_preview_keeps_the_terminal_missing_and_expired_statuses() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    for (status_line, status, code) in [
+        ("404 Not Found", 404, "attachment_not_found"),
+        ("410 Gone", 410, "attachment_unavailable"),
+    ] {
+        let server = fixture.serve_request(ATTACHMENT_GET, move |request| {
+            write_response(&mut request.wire, status_line, "");
+        });
+        let response = invoke_window(
+            &window,
+            "preview_daemon_attachment",
+            json!({
+                "scope": {"expectedOrigin": fixture.origin, "connectionGeneration": "0"},
+                "path": ATTACHMENT_PATH,
+            }),
+        )
+        .expect("return the terminal attachment outcome");
+        server.join().expect("serve terminal response");
+        assert_eq!(response["status"], status);
+        assert_eq!(response["outcome"]["problem"]["code"], code);
+    }
+}
+
+#[test]
+fn attachment_download_saves_complete_chunks_without_overwriting_an_existing_file() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let directory = tempfile::tempdir().expect("create fixture Downloads");
+    std::fs::write(directory.path().join("report.txt"), b"old").expect("create collision");
+    let server = fixture.serve_request(ATTACHMENT_GET, |request| {
+        request.wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nnew\r\n5\r\n data\r\n0\r\n\r\n")
+            .expect("serve chunked attachment");
+    });
+    let response = download_into(
+        &window,
+        &fixture.origin,
+        "report.txt",
+        None,
+        directory.path().into(),
+    )
+    .expect("save complete attachment");
+    server.join().expect("serve download");
+    let path = directory.path().join("1-report.txt");
+    assert_eq!(
+        response["outcome"],
+        json!({"kind": "success", "value": path.display().to_string()})
+    );
+    assert_eq!(
+        std::fs::read(&path).expect("read saved attachment"),
+        b"new data"
+    );
+    assert_eq!(
+        std::fs::read(directory.path().join("report.txt")).expect("read original"),
+        b"old"
+    );
+}
+
+#[test]
+fn a_retired_or_cancelled_attachment_download_discards_an_in_flight_body() {
+    for (retire, expected) in [
+        (true, "shell_connection_changed"),
+        (false, "shell_daemon_request_cancelled"),
+    ] {
+        let fixture = LocalFixture::new();
+        let (_app, window) = fixture.app();
+        let directory = tempfile::tempdir().expect("create fixture Downloads");
+        let handle = json!({"expectedOrigin": fixture.origin, "connectionGeneration": "0", "cancellationId": uuid::Uuid::new_v4()});
+        invoke_window(
+            &window,
+            "register_daemon_request",
+            json!({"handle": handle}),
+        )
+        .expect("register attachment cancellation");
+        let cancellation_id = serde_json::from_value(handle["cancellationId"].clone())
+            .expect("valid cancellation ID");
+        let (started, receiving) = mpsc::channel();
+        let server = fixture.serve_request(ATTACHMENT_GET, move |request| {
+            request
+                .wire
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\npart\r\n")
+                .expect("start an incomplete attachment response");
+            started.send(()).expect("signal transfer in progress");
+            assert_eq!(request.wire.read(&mut [0]).expect("transfer closed"), 0);
+        });
+        let running = window.clone();
+        let origin = fixture.origin.clone();
+        let destination = directory.path().join("Downloads");
+        let path = destination.clone();
+        let download = thread::spawn(move || {
+            download_into(&running, &origin, "report.txt", Some(cancellation_id), path)
+        });
+        receiving
+            .recv_timeout(Duration::from_secs(2))
+            .expect("transfer in progress");
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !std::fs::read_dir(&destination)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| std::fs::read(entry.path()).is_ok_and(|bytes| bytes == b"part"))
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "first chunk must reach disk before EOF"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        if retire {
+            window.state::<CurrentProxy>().get().retire();
+        } else {
+            invoke_window(&window, "cancel_daemon_request", json!({"handle": handle}))
+                .expect("cancel download");
+        }
+        let error = download
+            .join()
+            .expect("download task finished")
+            .expect_err("incomplete download rejected");
+        assert_eq!(
+            serde_json::to_value(error).expect("coded error")["code"],
+            expected
+        );
+        assert!(destination.read_dir().unwrap().next().is_none());
+        server
+            .join()
+            .expect("daemon observed the cancelled transfer");
+    }
+}
+
+#[test]
+fn both_attachment_commands_reject_over_limit_bodies() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let directory = tempfile::tempdir().expect("create fixture Downloads");
+    let destination = directory.path().join("Downloads");
+    for command in ["preview_daemon_attachment", "download_daemon_attachment"] {
+        let server = fixture.serve_request(ATTACHMENT_GET, move |request| {
+            if command == "preview_daemon_attachment" {
+                request.wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 65537\r\n\r\n")
+                    .expect("send oversized Content-Length");
+            } else {
+                request.wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n")
+                    .expect("start chunked transfer");
+                for &byte in b"ab" {
+                    let chunk = vec![byte; 32768];
+                    request.wire.write_all(b"8000\r\n").expect("send chunk size");
+                    request.wire.write_all(&chunk).expect("send chunk body");
+                    request.wire.write_all(b"\r\n").expect("end chunk");
+                }
+                request.wire.write_all(b"1\r\nc\r\n0\r\n\r\n").expect("send first byte past limit");
+            }
+        });
+        let error = if command == "preview_daemon_attachment" {
+            invoke_window(&window, command, json!({
+                "scope": {"expectedOrigin": fixture.origin, "connectionGeneration": "0"}, "path": ATTACHMENT_PATH,
+            })).expect_err("oversized preview rejected")
+        } else {
+            let error = download_into(
+                &window,
+                &fixture.origin,
+                "report.txt",
+                None,
+                destination.clone(),
+            )
+            .expect_err("oversized chunked download rejected");
+            serde_json::to_value(error).expect("coded error")
+        };
+        server.join().expect("serve over-limit response");
+        assert_eq!(error["code"], "shell_attachment_too_large");
+        assert_eq!(error["params"], json!({"max_kib": 64}));
+        if command == "download_daemon_attachment" {
+            assert!(destination.read_dir().unwrap().next().is_none());
+        }
+    }
+}
+
+#[test]
+fn an_attachment_download_rejects_a_drive_qualified_filename() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let directory = tempfile::tempdir().expect("create fixture Downloads");
+    let server = fixture.serve_request(ATTACHMENT_GET, |request| {
+        write_response(&mut request.wire, "200 OK", "content");
+    });
+    let destination = directory.path().join("Downloads");
+    let error = download_into(
+        &window,
+        &fixture.origin,
+        "C:escape.txt",
+        None,
+        destination.clone(),
+    )
+    .expect_err("unsafe attachment filename rejected");
+    server.join().expect("serve download");
+    assert_eq!(
+        serde_json::to_value(error).expect("coded error")["code"],
+        "shell_filename_invalid"
+    );
+    assert!(!destination.exists());
+}
+
+#[test]
+fn attachment_commands_require_the_main_webview_and_an_allowed_attachment_scope() {
+    let origin = "https://daemon.example";
+    let connection = decode_connection(&json!({"baseUrl": origin, "token": "fixture"}).to_string())
+        .expect("valid fixture connection");
+    for command in ["preview_daemon_attachment", "download_daemon_attachment"] {
+        for (label, expected_origin, generation, path, code) in [
+            (
+                "secondary",
+                origin,
+                "0",
+                ATTACHMENT_PATH,
+                "shell_command_failed",
+            ),
+            (
+                "main",
+                "https://other.example",
+                "0",
+                ATTACHMENT_PATH,
+                "shell_connection_changed",
+            ),
+            (
+                "main",
+                origin,
+                "1",
+                ATTACHMENT_PATH,
+                "shell_connection_changed",
+            ),
+            (
+                "main",
+                origin,
+                "0",
+                "/internal/shutdown",
+                "shell_daemon_request_denied",
+            ),
+            (
+                "main",
+                origin,
+                "0",
+                "/bots/%2e%2e/attachments/e30e61e5-aaea-4840-a622-ebe5167d4df5",
+                "shell_daemon_request_denied",
+            ),
+        ] {
+            let error = invoke(label, Proxy::new(Some(connection.clone()), ConnectionGeneration::INITIAL), command, json!({
+                "scope": {"expectedOrigin": expected_origin, "connectionGeneration": generation},
+                "path": path, "request": {"path": path, "filename": "report.txt"},
+            })).expect_err("reject attachment request before contacting the daemon");
+            assert_eq!(error["code"], code, "{command}: {error}");
+        }
+    }
+}
+
+#[test]
+fn attachment_download_rechecks_the_connection_after_the_complete_body() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let downloads = tempfile::tempdir().expect("create parent directory");
+    let destination = downloads.path().join("Downloads");
+    let server = fixture.serve_request(ATTACHMENT_GET, |request| {
+        write_response(&mut request.wire, "200 OK", "complete body");
+    });
+    let scope = serde_json::from_value(
+        json!({"expectedOrigin": fixture.origin, "connectionGeneration": "0"}),
+    )
+    .expect("valid scope");
+    let request =
+        serde_json::from_value(json!({"path": ATTACHMENT_PATH, "filename": "report.txt"}))
+            .expect("valid request");
+    let running = window.clone();
+    let path = destination.clone();
+    let error = tauri::async_runtime::block_on(attachments::download_to(
+        window.as_ref(),
+        scope,
+        request,
+        None,
+        move || {
+            running.state::<CurrentProxy>().get().retire();
+            Ok(path)
+        },
+    ))
+    .expect_err("a complete attachment can still become stale before saving");
+    assert_eq!(
+        serde_json::to_value(error).expect("coded error")["code"],
+        "shell_connection_changed"
+    );
+    assert!(!destination.exists());
+    server.join().expect("serve complete attachment");
+}
+
+#[test]
+fn downloads_stage_outside_the_requests_lock_and_cancel_before_publication() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let directory = tempfile::tempdir().expect("create Downloads");
+    let path = directory.path().to_owned();
+    let server = fixture.serve_request(ATTACHMENT_GET, |request| {
+        write_response(&mut request.wire, "200 OK", "complete body");
+    });
+    let handle: CancellationHandle = serde_json::from_value(json!({
+        "expectedOrigin": fixture.origin, "connectionGeneration": "0", "cancellationId": uuid::Uuid::new_v4(),
+    })).expect("valid cancellation handle");
+    let scope = handle.scope.clone();
+    let cancellation_id = handle.cancellation_id;
+    let proxy = window.state::<CurrentProxy>().get();
+    proxy
+        .register(handle.clone())
+        .expect("register the download");
+    let (locating, location_requested) = mpsc::channel();
+    let (proceed, ready) = mpsc::channel();
+    let download = thread::spawn(move || {
+        let request =
+            serde_json::from_value(json!({"path": ATTACHMENT_PATH, "filename": "report.txt"}))
+                .expect("valid download request");
+        tauri::async_runtime::block_on(attachments::download_to(
+            window.as_ref(),
+            scope,
+            request,
+            Some(cancellation_id),
+            move || {
+                locating
+                    .send(())
+                    .expect("signal the download body was received");
+                ready
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("allow staging once the lock is held");
+                Ok(path)
+            },
+        ))
+    });
+    location_requested
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the download reaches filesystem staging");
+    {
+        let requests = proxy.requests();
+        proceed.send(()).expect("allow filesystem staging");
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let staged = std::fs::read_dir(directory.path())
+                .unwrap()
+                .flatten()
+                .any(|entry| {
+                    std::fs::read(entry.path()).is_ok_and(|bytes| bytes == b"complete body")
+                });
+            if staged {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "staging must finish while the requests lock is held"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            !directory.path().join("report.txt").exists(),
+            "the final filename remains unpublished"
+        );
+        requests
+            .get(&handle)
+            .expect("download is still active")
+            .token
+            .cancel();
+    }
+    let error = download
+        .join()
+        .expect("download task finished")
+        .expect_err("a staged download can still be cancelled");
+    assert_eq!(
+        serde_json::to_value(error).unwrap()["code"],
+        "shell_daemon_request_cancelled"
+    );
+    assert!(
+        std::fs::read_dir(directory.path())
+            .unwrap()
+            .next()
+            .is_none(),
+        "cancellation removes the temporary file"
+    );
+    server.join().expect("serve complete attachment");
+}
+
+#[test]
+fn json_request_debug_omits_request_body_and_header_values() {
+    let request: JsonRequest = serde_json::from_value(json!({
+        "method": "POST", "path": "/settings", "headers": {"Authorization": "private-token"}, "body": "private-key",
+    })).expect("decode request before validation");
+    let debug = format!("{request:?}");
+    assert!(debug.contains("<redacted 11 bytes>"));
+    assert!(!debug.contains("private-key"));
+    assert!(!debug.contains("private-token"));
+}
+
+fn download_into(
+    window: &WebviewWindow<MockRuntime>,
+    origin: &str,
+    filename: &str,
+    cancellation_id: Option<CancellationId>,
+    directory: std::path::PathBuf,
+) -> Result<Value, ShellError> {
+    let scope =
+        serde_json::from_value(json!({"expectedOrigin": origin, "connectionGeneration": "0"}))
+            .expect("valid download scope");
+    let request = serde_json::from_value(json!({"path": ATTACHMENT_PATH, "filename": filename}))
+        .expect("valid download request");
+    let response = tauri::async_runtime::block_on(attachments::download_to(
+        window.as_ref(),
+        scope,
+        request,
+        cancellation_id,
+        move || Ok(directory),
+    ))?;
+    Ok(serde_json::to_value(response).expect("serialize download response"))
+}
+
+#[test]
+fn json_requests_require_the_active_origin_and_generation() {
+    let origin = "https://daemon.example";
+    let connection = decode_connection(&json!({"baseUrl": origin, "token": "fixture"}).to_string())
+        .expect("valid fixture connection");
+    for (label, expected_origin, generation, expected_code) in [
+        ("secondary", origin, "0", "shell_command_failed"),
+        (
+            "main",
+            "https://other.example",
+            "0",
+            "shell_connection_changed",
+        ),
+        ("main", origin, "1", "shell_connection_changed"),
+    ] {
+        let error = invoke(
+            label,
+            Proxy::new(Some(connection.clone()), ConnectionGeneration::INITIAL),
+            "daemon_json_request",
+            json!({"scope": {"expectedOrigin": expected_origin, "connectionGeneration": generation}, "request": {"method": "GET", "path": "/bots"}}),
+        )
+        .expect_err("reject out-of-scope request");
+        assert_eq!(error["code"], expected_code);
+    }
+}
+
+#[test]
+fn same_origin_replacement_uses_the_new_token_and_rejects_the_old_generation() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let active = window.state::<CurrentProxy>();
+    let previous = active.get();
+    let mut replacement = previous.connection.clone().expect("paired fixture");
+    replacement.token = "replacement-token".into();
+    active.replace(Proxy::new(Some(replacement), previous.generation.next()));
+
+    let error = json_request(
+        &window,
+        &fixture.origin,
+        json!({"method": "GET", "path": "/bots"}),
+    )
+    .expect_err("old generation must be rejected even at the same origin");
+    assert_eq!(error["code"], "shell_connection_changed");
+    let server =
+        fixture.serve_request_with_token("GET /bots HTTP/1.1", "replacement-token", |request| {
+            write_response(&mut request.wire, "200 OK", "[]");
+        });
+    let response = invoke_window(
+        &window,
+        "daemon_json_request",
+        json!({
+            "scope": {"expectedOrigin": fixture.origin, "connectionGeneration": "1"},
+            "request": {"method": "GET", "path": "/bots"},
+        }),
+    )
+    .expect("new generation can use the replacement credential");
+    assert_eq!(response["connectionGeneration"], "1");
+    server.join().expect("serve the replacement request");
+}
+
+#[test]
+fn health_probes_require_the_main_webview_and_an_allowed_origin_generation() {
+    let origin = "https://daemon.example";
+    let connection = decode_connection(&json!({"baseUrl": origin, "token": "fixture"}).to_string())
+        .expect("valid fixture connection");
+    for (label, expected_origin, generation, expected_code) in [
+        ("secondary", origin, "0", "shell_command_failed"),
+        (
+            "main",
+            "https://other.example",
+            "0",
+            "shell_connection_changed",
+        ),
+        ("main", origin, "1", "shell_connection_changed"),
+    ] {
+        let error = invoke(
+            label,
+            Proxy::new(Some(connection.clone()), ConnectionGeneration::INITIAL),
+            "probe_daemon_protocol",
+            json!({"scope": {"expectedOrigin": expected_origin, "connectionGeneration": generation}}),
+        )
+        .expect_err("reject out-of-scope probe before opening a connection");
+        assert_eq!(error["code"], expected_code);
+    }
+}
+
+#[test]
+fn json_requests_reject_routes_methods_and_headers_outside_the_allowlist() {
+    let origin = "https://daemon.example";
+    let connection = decode_connection(&json!({"baseUrl": origin, "token": "fixture"}).to_string())
+        .expect("valid fixture connection");
+    for request in [
+        json!({"method": "POST", "path": "/internal/shutdown"}),
+        json!({"method": "POST", "path": "/api/pairing/exchange"}),
+        json!({"method": "GET", "path": "/bots/abc/events"}),
+        json!({"method": "GET", "path": "/bots/abc/attachments/def"}),
+        json!({"method": "GET", "path": "/bots/%2e%2e"}),
+        json!({"method": "GET", "path": "/bots/%2Finternal"}),
+        json!({"method": "GET", "path": "//other.example/bots"}),
+        json!({"method": "GET", "path": "/bots?unexpected=1"}),
+        json!({"method": "PUT", "path": "/bots"}),
+        json!({"method": "GET", "path": "/bots", "headers": {"Authorization": "Bearer other"}}),
+        json!({"method": "GET", "path": "/bots", "headers": {"X-Metheus-Protocol-Version": "1"}}),
+    ] {
+        let error = invoke(
+            "main",
+            Proxy::new(Some(connection.clone()), ConnectionGeneration::INITIAL),
+            "daemon_json_request",
+            json!({"scope": {"expectedOrigin": origin, "connectionGeneration": "0"}, "request": request}),
+        )
+        .expect_err("reject request before sending it");
+        assert_eq!(error["code"], "shell_daemon_request_denied", "{request}");
+    }
+}
+
+#[test]
+fn json_proxy_attaches_native_credentials_after_verifying_loopback_identity() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let server = fixture.reply("GET /bots HTTP/1.1", "200 OK", "[]");
+    let response = json_request(
+        &window,
+        &fixture.origin,
+        json!({"method": "GET", "path": "/bots", "headers": {"accept": "application/json"}}),
+    )
+    .expect("get Bot list through IPC");
+    assert_eq!(
+        response,
+        json!({"connectionGeneration": "0", "status": 200, "outcome": {"kind": "json", "body": []}})
+    );
+    server.join().expect("daemon served request");
+}
+
+#[test]
+fn the_vault_route_accepts_the_encoded_handle_returned_by_the_daemon() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let path = "/settings/credential-vault/vault%3A36a5fcd7-34b8-41f5-9487-82aff9ad6469";
+    let server = fixture.reply(
+        "DELETE /settings/credential-vault/vault%3A36a5fcd7-34b8-41f5-9487-82aff9ad6469 HTTP/1.1",
+        "204 No Content",
+        "",
+    );
+    let response = json_request(
+        &window,
+        &fixture.origin,
+        json!({"method": "DELETE", "path": path}),
+    )
+    .expect("valid Vault Credential handle");
+    server.join().expect("daemon received encoded handle");
+    assert_eq!(response["status"], 204);
+}
+
+#[test]
+fn a_different_loopback_instance_never_receives_the_device_bearer() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let listener = fixture
+        .listener
+        .try_clone()
+        .expect("share fixture listener");
+    let server = thread::spawn(move || {
+        let mut health = accept_request(&listener);
+        assert_eq!(health.request, "GET /health HTTP/1.1");
+        assert!(!health.headers.contains_key("authorization"));
+        let different = json!({"service": SERVICE, "instanceId": uuid::Uuid::new_v4(), "protocolVersion": PROTOCOL_VERSION});
+        write_response(&mut health.wire, "200 OK", &different.to_string());
+    });
+    let error = json_request(
+        &window,
+        &fixture.origin,
+        json!({"method": "GET", "path": "/bots"}),
+    )
+    .expect_err("reject a different daemon instance");
+    server.join().expect("finish unauthenticated health probe");
+    assert_eq!(error["code"], "shell_local_daemon_unverified");
+    fixture
+        .listener
+        .set_nonblocking(true)
+        .expect("check fixture without blocking");
+    assert!(
+        matches!(fixture.listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
+}
+
+#[test]
+fn message_submission_drops_the_unfinished_sse_body_after_success_headers() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let server = fixture.serve("POST /bots/abc/messages HTTP/1.1", |wire| {
+        wire.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 1000\r\n\r\n",
+        )
+        .expect("write SSE response headers");
+        assert_eq!(
+            wire.read(&mut [0])
+                .expect("client must close without reading the response body"),
+            0
+        );
+    });
+    let response = json_request(
+        &window,
+        &fixture.origin,
+        json!({"method": "POST", "path": "/bots/abc/messages"}),
+    )
+    .expect("message submission returns on headers");
+    server.join().expect("daemon observed the dropped SSE body");
+    assert_eq!(response["outcome"], json!({"kind": "empty"}));
+}
+
+#[test]
+fn json_proxy_distinguishes_revocation_from_a_protocol_conflict() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    for (status_line, status, body, kind) in [
+        ("401 Unauthorized", 401, "not JSON", "problem"),
+        (
+            "200 OK",
+            200,
+            r#"{"code":"protocol_version_mismatch","protocolVersion":5}"#,
+            "json",
+        ),
+        (
+            "400 Bad Request",
+            400,
+            r#"{"code":"protocol_version_mismatch","protocolVersion":5}"#,
+            "problem",
+        ),
+        (
+            "409 Conflict",
+            409,
+            r#"{"code":"provider_switch_confirmation_required","message":"Confirm switch"}"#,
+            "problem",
+        ),
+        (
+            "409 Conflict",
+            409,
+            r#"{"code":"protocol_version_mismatch","protocolVersion":5}"#,
+            "protocol_mismatch",
+        ),
+    ] {
+        let server = fixture.reply("GET /bots HTTP/1.1", status_line, body);
+        let response = json_request(
+            &window,
+            &fixture.origin,
+            json!({"method": "GET", "path": "/bots"}),
+        )
+        .expect("structured HTTP outcome");
+        server.join().expect("daemon served the request");
+        assert_eq!(response["status"], status);
+        assert_eq!(response["outcome"]["kind"], kind);
+        if status == 401 {
+            assert_eq!(
+                response["outcome"]["problem"]["code"],
+                "device_pairing_required"
+            );
+        }
+    }
+}
+
+#[test]
+fn json_proxy_rejects_redirects_without_following_them() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let destination =
+        TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind redirect destination");
+    destination
+        .set_nonblocking(true)
+        .expect("check for redirected traffic without blocking");
+    let address = destination
+        .local_addr()
+        .expect("redirect destination address");
+    let server = fixture.serve("GET /bots HTTP/1.1", move |wire| {
+        write!(
+            wire,
+            "HTTP/1.1 302 Found\r\nLocation: http://{address}/bots\r\nContent-Length: 0\r\n\r\n"
+        )
+        .expect("write redirect");
+    });
+    let error = json_request(
+        &window,
+        &fixture.origin,
+        json!({"method": "GET", "path": "/bots"}),
+    )
+    .expect_err("redirect is forbidden");
+    server.join().expect("daemon served the redirect");
+    assert_eq!(error["code"], "shell_daemon_response_invalid");
+    assert!(
+        matches!(destination.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
+}
+
+#[test]
+fn cancelling_a_registered_request_drops_the_in_flight_body() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let handle = json!({"expectedOrigin": fixture.origin, "connectionGeneration": "0", "cancellationId": uuid::Uuid::new_v4()});
+    invoke_window(
+        &window,
+        "register_daemon_request",
+        json!({"handle": handle}),
+    )
+    .expect("register cancellation");
+    let (headers_sent, receiving_headers) = std::sync::mpsc::channel();
+    let server = fixture.serve("GET /bots HTTP/1.1", move |wire| {
+        wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n[")
+            .expect("start response body");
+        headers_sent
+            .send(())
+            .expect("signal response is in progress");
+        assert_eq!(
+            wire.read(&mut [0])
+                .expect("cancelled request must close its connection"),
+            0
+        );
+    });
+    let running = window.clone();
+    let request_scope = json!({"expectedOrigin": fixture.origin, "connectionGeneration": "0"});
+    let cancellation_id = handle["cancellationId"].clone();
+    let task = thread::spawn(move || {
+        invoke_window(
+            &running,
+            "daemon_json_request",
+            json!({
+                "scope": request_scope, "cancellationId": cancellation_id, "request": {"method": "GET", "path": "/bots"}
+            }),
+        )
+    });
+    receiving_headers
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("request is in flight");
+    invoke_window(&window, "cancel_daemon_request", json!({"handle": handle}))
+        .expect("cancel request");
+    let error = task
+        .join()
+        .expect("IPC worker stopped")
+        .expect_err("request should be cancelled");
+    server.join().expect("daemon observed cancellation");
+    assert_eq!(error["code"], "shell_daemon_request_cancelled");
+}
+
+#[test]
+fn health_probe_reports_untrusted_tls_separately_from_an_unreachable_host() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+    use std::sync::Arc;
+
+    // Self-signed localhost identity generated for this fixture only.
+    let cert = concat!(
+        "MIIBbTCCAROgAwIBAgIUVS61r4ZE6nPaWG3yLtJyleMm9HcwCgYIKoZIzj0EAwIwFDESMBAGA1UE",
+        "AwwJbG9jYWxob3N0MB4XDTI2MTIwNzA5MDUxNloXDTM2MTIwNDA5MDUxNlowFDESMBAGA1UEAwwJ",
+        "bG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUHgNOAzCv40oAZPdOj3EILyWpstq",
+        "/mudb40OQhHxLZ1O/CjldDHB8RVk5HnS0mGVGQjg/bcyLim6TzIlWt3GuKNDMEEwHQYDVR0OBBYE",
+        "FCKFGecf5mwETEhA5WlNfgHoMNy9MA8GA1UdEwEB/wQFMAMBAf8wDwYDVR0RBAgwBocEfwAAATAK",
+        "BggqhkjOPQQDAgNIADBFAiBYwf9RHlKT+eF1i2AAVb7PwuSvmWJ6cOsDyV7cc69rAwIhAKbyzXqx",
+        "/Rs+2E5NGaQvunYD1F+YKt0PnEcHgUGdcbIM",
+    );
+    let key = concat!(
+        "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgFR2HEQHi2dHKlZNYUa31WGeLWKMI",
+        "nH1IkhlTbuPd7XahRANCAARQeA04DMK/jSgBk906PcQgvJamy2r+a51vjQ5CEfEtnU78KOV0McHx",
+        "FWTkedLSYZUZCOD9tzIuKbpPMiVa3ca4",
+    );
+    let cert = CertificateDer::from(STANDARD.decode(cert).expect("test certificate"));
+    let key = PrivatePkcs8KeyDer::from(STANDARD.decode(key).expect("test private key"));
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("TLS versions")
+    .with_no_client_auth()
+    .with_single_cert(vec![cert], key.into())
+    .expect("install fixture certificate");
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind TLS fixture");
+    let address = listener.local_addr().expect("TLS fixture address");
+    let server = thread::spawn(move || {
+        let (mut wire, _) = listener.accept().expect("accept TLS connection");
+        wire.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .expect("set TLS socket timeout");
+        let mut tls = rustls::ServerConnection::new(Arc::new(config)).expect("create TLS fixture");
+        assert!(
+            tls.complete_io(&mut wire).is_err(),
+            "client accepted a self-signed certificate"
+        );
+    });
+    let (_app, window) = mock_window(
+        "main",
+        Proxy::new(None, ConnectionGeneration::INITIAL),
+        None,
+    );
+    let request = json!({"scope": {"expectedOrigin": format!("https://{address}"), "connectionGeneration": "0"}});
+    let error = invoke_window(&window, "probe_daemon_protocol", request.clone())
+        .expect_err("self-signed TLS must fail");
+    assert_eq!(
+        error["code"], "shell_daemon_certificate_untrusted",
+        "{error}"
+    );
+    server
+        .join()
+        .expect("server observed the refused TLS session");
+    let error = invoke_window(&window, "probe_daemon_protocol", request)
+        .expect_err("the fixture listener has closed");
+    assert_eq!(error["code"], "shell_daemon_unreachable");
+}
+
+#[test]
+fn conversation_stream_resumes_and_waits_for_the_webview_before_delivering_each_frame() {
+    let fixture = LocalFixture::new();
+    let (_app, window, frames) = fixture.streaming_app();
+    let server = fixture.serve_request("GET /bots/abc/events HTTP/1.1", move |request| {
+        assert_eq!(request.headers["accept"], "text/event-stream");
+        assert_eq!(request.headers["last-event-id"], "41");
+        let before = ": keepalive\r\n\r\nid: 42\r\nevent: item\r\ndata: {\r\ndata: \"text\": \"caf";
+        let after = "\"}\r\n\r\nevent: fragment\r\ndata: {}\r\n\r\n";
+        write!(request.wire, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{before}", before.len() + 1).expect("write SSE headers and first chunk");
+        request.wire.write_all(b"\xc3\r\n").expect("split UTF-8 character");
+        write!(request.wire, "{:x}\r\n", after.len() + 1).expect("start second chunk");
+        request.wire.write_all(b"\xa9").expect("finish UTF-8 character");
+        write!(request.wire, "{after}\r\n0\r\n\r\n").expect("write remaining frames");
+    });
+    let (handle, stream) = subscribe(&window, &fixture.origin, "/bots/abc/events", Some("41"));
+    for (sequence, frame) in [
+        json!({"kind": "connected"}),
+        json!({"kind": "event", "id": "42", "event": "item", "data": "{\n\"text\": \"café\"}"}),
+        json!({"kind": "event", "id": null, "event": "fragment", "data": "{}"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let received = frames
+            .recv_timeout(Duration::from_secs(2))
+            .expect("receive scoped frame");
+        assert_eq!(
+            received,
+            json!({"connectionGeneration": "0", "sequence": sequence, "payload": frame})
+        );
+        invoke_window(
+            &window,
+            "acknowledge_daemon_stream",
+            json!({"handle": handle, "sequence": sequence + 1}),
+        )
+        .expect("ignore an acknowledgment for a different frame");
+        assert_eq!(
+            frames.recv_timeout(Duration::from_millis(30)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        invoke_window(
+            &window,
+            "acknowledge_daemon_stream",
+            json!({"handle": handle, "sequence": sequence}),
+        )
+        .expect("acknowledge delivery");
+    }
+    let response = stream
+        .join()
+        .expect("finish IPC stream")
+        .expect("clean end of stream");
+    assert_eq!(
+        response,
+        json!({"connectionGeneration": "0", "status": 200, "outcome": {"kind": "empty"}})
+    );
+    server.join().expect("finish HTTP fixture");
+}
+
+#[test]
+fn the_stream_allowlist_excludes_other_endpoints_and_url_delimiters() {
+    let fixture = LocalFixture::new();
+    let (_app, window, frames) = fixture.streaming_app();
+    for (path, cursor, field) in [
+        ("/internal/shutdown", None, "path"),
+        ("/bots", None, "path"),
+        ("/bots/%2e%2e/events", None, "path"),
+        ("/bots/abc/events?next=1", None, "path"),
+        ("/conversations/events#suffix", None, "path"),
+        ("/conversations/events", Some("1\n"), "lastEventId"),
+    ] {
+        let (_, stream) = subscribe(&window, &fixture.origin, path, cursor);
+        let error = stream
+            .join()
+            .expect("finish IPC stream")
+            .expect_err("reject invalid stream request");
+        assert_eq!(error["code"], "shell_daemon_request_denied");
+        assert_eq!(error["field"], field);
+    }
+    fixture
+        .listener
+        .set_nonblocking(true)
+        .expect("check for network requests without blocking");
+    assert!(
+        matches!(fixture.listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
+    assert!(frames.try_recv().is_err());
+}
+
+#[test]
+fn cancelling_or_retiring_a_stream_closes_http_while_the_webview_is_behind() {
+    for retire in [false, true] {
+        let fixture = LocalFixture::new();
+        let (_app, window, frames) = fixture.streaming_app();
+        let server = fixture.serve_request("GET /conversations/events HTTP/1.1", |request| {
+            assert!(!request.headers.contains_key("last-event-id"));
+            request.wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 1000\r\n\r\nevent: caught_up\ndata: null\n\n").expect("open SSE stream");
+            assert_eq!(request.wire.read(&mut [0]).expect("close HTTP with a frame pending"), 0);
+        });
+        let (handle, stream) = subscribe(&window, &fixture.origin, "/conversations/events", None);
+        let frame = frames
+            .recv_timeout(Duration::from_secs(2))
+            .expect("receive connection frame");
+        assert_eq!(frame["payload"]["kind"], "connected");
+        let expected = if retire {
+            window.state::<CurrentProxy>().get().retire();
+            "shell_connection_changed"
+        } else {
+            invoke_window(&window, "cancel_daemon_request", json!({"handle": handle}))
+                .expect("cancel stream");
+            "shell_daemon_request_cancelled"
+        };
+        let error = stream
+            .join()
+            .expect("finish IPC stream")
+            .expect_err("stream stopped");
+        assert_eq!(error["code"], expected);
+        assert!(frames.try_recv().is_err());
+        server.join().expect("daemon observed cancellation");
+    }
+}
+
+#[test]
+fn a_retired_stream_does_not_return_a_revocation_or_protocol_mismatch() {
+    for (status, kind, body) in [
+        ("401 Unauthorized", "problem", ""),
+        (
+            "409 Conflict",
+            "protocol_mismatch",
+            r#"{"code":"protocol_version_mismatch","protocolVersion":5}"#,
+        ),
+    ] {
+        let fixture = LocalFixture::new();
+        let (_app, window, frames) = fixture.streaming_app();
+        let server = fixture.serve_request("GET /conversations/events HTTP/1.1", move |request| {
+            write_response(&mut request.wire, status, body);
+        });
+        let (_, current) = subscribe(&window, &fixture.origin, "/conversations/events", None);
+        let current = current
+            .join()
+            .expect("finish IPC stream")
+            .expect("structured HTTP outcome");
+        assert_eq!(current["connectionGeneration"], "0");
+        assert_eq!(current["outcome"]["kind"], kind);
+        server.join().expect("serve current response");
+
+        let (started, in_flight) = mpsc::channel();
+        let (retired, release) = mpsc::channel();
+        let server = fixture.serve_request("GET /conversations/events HTTP/1.1", move |request| {
+            started.send(()).expect("request in flight");
+            release
+                .recv_timeout(Duration::from_secs(2))
+                .expect("retire before serving response");
+            // The native request may already have closed the socket.
+            let _ = write!(
+                request.wire,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        });
+        let (_, stale) = subscribe(&window, &fixture.origin, "/conversations/events", None);
+        in_flight
+            .recv_timeout(Duration::from_secs(2))
+            .expect("request reached daemon");
+        window.state::<CurrentProxy>().get().retire();
+        retired.send(()).expect("release terminal response");
+        let error = stale
+            .join()
+            .expect("finish IPC stream")
+            .expect_err("reject retired response");
+        assert_eq!(error["code"], "shell_connection_changed");
+        assert!(frames.try_recv().is_err());
+        server.join().expect("serve stale response");
+    }
+}
+
+fn subscribe(
+    window: &WebviewWindow<MockRuntime>,
+    origin: &str,
+    path: &str,
+    cursor: Option<&str>,
+) -> (Value, thread::JoinHandle<Result<Value, Value>>) {
+    let handle = json!({"expectedOrigin": origin, "connectionGeneration": "0", "cancellationId": uuid::Uuid::new_v4()});
+    invoke_window(window, "register_daemon_request", json!({"handle": handle}))
+        .expect("register stream");
+    let args = json!({"handle": handle, "request": {"path": path, "lastEventId": cursor}, "frames": "__CHANNEL__:42"});
+    let window = window.clone();
+    let stream = thread::spawn(move || invoke_window(&window, "stream_daemon_events", args));
+    (handle, stream)
+}
+
+struct LocalFixture {
+    home: tempfile::TempDir,
+    listener: TcpListener,
+    origin: String,
+    id: uuid::Uuid,
+}
+
+impl LocalFixture {
+    fn new() -> Self {
+        let listener =
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("listen for Agent Daemon requests");
+        let address = listener.local_addr().expect("loopback address");
+        let home = tempfile::tempdir().expect("create Daemon Home");
+        let id = uuid::Uuid::new_v4();
+        std::fs::write(
+            home.path().join("config.toml"),
+            format!("listen_port = {}\n", address.port()),
+        )
+        .expect("set listen port");
+        std::fs::write(home.path().join("instance-id"), id.to_string())
+            .expect("write daemon identity");
+        Self {
+            home,
+            listener,
+            origin: format!("http://{address}"),
+            id,
+        }
+    }
+
+    fn app(&self) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
+        self.app_with(mock_builder())
+    }
+
+    fn streaming_app(
+        &self,
+    ) -> (
+        App<MockRuntime>,
+        WebviewWindow<MockRuntime>,
+        Receiver<Value>,
+    ) {
+        let (send, receive) = mpsc::channel();
+        let builder = mock_builder().channel_interceptor(move |_, _, _, body| {
+            send.send(body.clone().deserialize().expect("decode channel frame"))
+                .expect("record channel frame");
+            true
+        });
+        let (app, window) = self.app_with(builder);
+        (app, window, receive)
+    }
+
+    fn app_with(
+        &self,
+        builder: tauri::Builder<MockRuntime>,
+    ) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
+        let connection = decode_connection(
+            &json!({"baseUrl": self.origin, "token": "fixture", "localInstanceId": self.id})
+                .to_string(),
+        )
+        .expect("valid local connection");
+        let daemon = LocalDaemon::new(
+            self.home.path().into(),
+            None,
+            DaemonHome::at(self.home.path()),
+            None,
+        );
+        mock_window_with(
+            builder,
+            "main",
+            Proxy::new(Some(connection), ConnectionGeneration::INITIAL),
+            Some(daemon),
+        )
+    }
+
+    fn reply(
+        &self,
+        expected_request: &'static str,
+        status: &'static str,
+        body: &'static str,
+    ) -> thread::JoinHandle<()> {
+        self.serve(expected_request, move |wire| {
+            write_response(wire, status, body)
+        })
+    }
+
+    fn serve(
+        &self,
+        expected_request: &'static str,
+        respond: impl FnOnce(&mut TcpStream) + Send + 'static,
+    ) -> thread::JoinHandle<()> {
+        self.serve_request(expected_request, move |request| {
+            assert_eq!(request.headers["accept"], "application/json");
+            respond(&mut request.wire);
+        })
+    }
+
+    fn serve_request(
+        &self,
+        expected_request: &'static str,
+        respond: impl FnOnce(&mut WireRequest) + Send + 'static,
+    ) -> thread::JoinHandle<()> {
+        self.serve_request_with_token(expected_request, "fixture", respond)
+    }
+
+    fn serve_request_with_token(
+        &self,
+        expected_request: &'static str,
+        token: &'static str,
+        respond: impl FnOnce(&mut WireRequest) + Send + 'static,
+    ) -> thread::JoinHandle<()> {
+        let listener = self.listener.try_clone().expect("share fixture listener");
+        let id = self.id;
+        thread::spawn(move || {
+            let mut health = accept_request(&listener);
+            assert_eq!(health.request, "GET /health HTTP/1.1");
+            assert!(!health.headers.contains_key("authorization"));
+            write_response(
+                &mut health.wire,
+                "200 OK",
+                &json!({"service": SERVICE, "instanceId": id, "protocolVersion": PROTOCOL_VERSION})
+                    .to_string(),
+            );
+            let mut request = accept_request(&listener);
+            assert_eq!(request.request, expected_request);
+            assert_eq!(
+                request.headers.get("authorization").map(String::as_str),
+                Some(format!("Bearer {token}").as_str())
+            );
+            assert_eq!(
+                request.headers.get("x-metheus-protocol-version"),
+                Some(&PROTOCOL_VERSION.to_string())
+            );
+            respond(&mut request);
+        })
+    }
+}
+
+struct WireRequest {
+    request: String,
+    headers: std::collections::BTreeMap<String, String>,
+    wire: TcpStream,
+}
+
+fn accept_request(listener: &TcpListener) -> WireRequest {
+    let (wire, _) = listener.accept().expect("accept fixture request");
+    wire.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .expect("set socket timeout");
+    let mut reader = BufReader::new(wire);
+    let mut request = String::new();
+    reader.read_line(&mut request).expect("read request line");
+    let mut headers = std::collections::BTreeMap::new();
+    for line in reader.by_ref().lines() {
+        let line = line.expect("read request header");
+        if line.is_empty() {
+            break;
+        }
+        let (name, value) = line.split_once(':').expect("HTTP header");
+        headers.insert(name.to_ascii_lowercase(), value.trim().into());
+    }
+    WireRequest {
+        request: request.trim_end().into(),
+        headers,
+        wire: reader.into_inner(),
+    }
+}
+
+fn write_response(wire: &mut TcpStream, status: &str, body: &str) {
+    write!(wire, "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).expect("write daemon response");
+}
+
+fn json_request(
+    window: &WebviewWindow<MockRuntime>,
+    origin: &str,
+    request: Value,
+) -> Result<Value, Value> {
+    invoke_window(
+        window,
+        "daemon_json_request",
+        json!({"scope": {"expectedOrigin": origin, "connectionGeneration": "0"}, "request": request}),
+    )
+}
+
+fn invoke(label: &str, proxy: Proxy, command: &str, body: Value) -> Result<Value, Value> {
+    let (_app, window) = mock_window(label, proxy, None);
+    invoke_window(&window, command, body)
+}
+
+fn mock_window(
+    label: &str,
+    proxy: Proxy,
+    daemon: Option<LocalDaemon>,
+) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
+    mock_window_with(mock_builder(), label, proxy, daemon)
+}
+
+fn mock_window_with(
+    builder: tauri::Builder<MockRuntime>,
+    label: &str,
+    proxy: Proxy,
+    daemon: Option<LocalDaemon>,
+) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
+    let builder =
+        builder
+            .manage(CurrentProxy::new(proxy))
+            .invoke_handler(tauri::generate_handler![
+                daemon_json_request,
+                attachments::preview_daemon_attachment,
+                attachments::download_daemon_attachment,
+                sse::stream_daemon_events,
+                sse::acknowledge_daemon_stream,
+                probe_daemon_protocol,
+                register_daemon_request,
+                cancel_daemon_request,
+            ]);
+    let builder = if let Some(daemon) = daemon {
+        builder.manage(daemon)
+    } else {
+        builder
+    };
+    let app = builder
+        .build(mock_context(noop_assets()))
+        .expect("build mock App");
+    let window = WebviewWindowBuilder::new(&app, label, Default::default())
+        .build()
+        .expect("create mock WebView");
+    (app, window)
+}
+
+fn invoke_window(
+    window: &WebviewWindow<MockRuntime>,
+    command: &str,
+    body: Value,
+) -> Result<Value, Value> {
+    get_ipc_response(
+        window,
+        InvokeRequest {
+            cmd: command.into(),
+            callback: CallbackFn(0),
+            error: CallbackFn(1),
+            url: if cfg!(windows) {
+                "http://tauri.localhost"
+            } else {
+                "tauri://localhost"
+            }
+            .parse()
+            .expect("valid app origin"),
+            body: InvokeBody::Json(body),
+            headers: Default::default(),
+            invoke_key: INVOKE_KEY.into(),
+        },
+    )
+    .map(|response| response.deserialize().expect("JSON response"))
+}

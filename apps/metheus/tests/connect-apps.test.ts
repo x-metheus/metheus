@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { agentDaemon, type McpApp } from "../src/lib/agentDaemon.ts";
 import { authorizeMcpApp, changeMcpConnection, filterMcpApps, mcpAppUpdate, type McpAppDraft } from "../src/lib/mcpApps.ts";
 import { renderProblem } from "../src/lib/problems.ts";
-import type { Shell } from "../src/lib/shell.ts";
+import { installNativeFixture } from "./helpers/native-daemon.ts";
 
 const draft: McpAppDraft = {
   name: "Docs", description: "Team documents", endpoint: "https://docs.example/mcp", account: "Editorial",
@@ -52,23 +52,89 @@ test("the editor sends only a bearer token entered for the current endpoint and 
 
 test("an expired authorization explains how to start again", async () => {
   const daemon = "https://daemon.example";
-  const previous = globalThis.__METHEUS_SHELL__;
-  globalThis.__METHEUS_SHELL__ = {
+  const restoreNative = installNativeFixture({
     protocol: { version: 6, header: "x-metheus-protocol-version" },
-    service: { baseUrl: () => daemon, deviceToken: () => "fixture-pairing" },
-    browser: { open: async () => {} },
-  } as unknown as Shell;
+    baseUrl: daemon,
+    handlers: { open_browser: () => null },
+  });
   const fetcher = spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(Response.json({ id: "attempt", authorizationUrl: "https://provider.example/authorize" }))
     .mockResolvedValueOnce(Response.json({ status: "failed", problem: { code: "mcp_authorization_expired", message: "Operator diagnostic" } }))
     .mockResolvedValueOnce(new Response(null, { status: 204 }));
   try {
-    const problem = await authorizeMcpApp(daemon, official, undefined, new AbortController().signal);
+    const problem = await authorizeMcpApp({ expectedOrigin: daemon, connectionGeneration: "0" }, official, undefined, new AbortController().signal);
     expect(problem?.code).toBe("mcp_authorization_expired");
     expect(renderProblem("en", problem!).text).toBe("Authorization expired. Start again and finish in the browser before it expires.");
   } finally {
     fetcher.mockRestore();
-    globalThis.__METHEUS_SHELL__ = previous;
+    restoreNative();
+  }
+});
+
+test("OAuth cleanup after a same-origin re-pair is rejected with its original generation", async () => {
+  const scope = { expectedOrigin: "https://daemon.example", connectionGeneration: "0" };
+  const bootstrap = { connectionGeneration: "0" };
+  const controller = new AbortController();
+  const cancelled = Promise.withResolvers<unknown>();
+  const contacted: string[] = [];
+  const restore = installNativeFixture({
+    baseUrl: scope.expectedOrigin, bootstrap,
+    handlers: {
+      open_browser: () => {
+        bootstrap.connectionGeneration = "1";
+        controller.abort();
+      },
+      daemon_json_request: ({ scope: sent, request }) => {
+        const { method } = request as { method: string };
+        if (method === "DELETE") cancelled.resolve(sent);
+        if ((sent as typeof scope).connectionGeneration !== bootstrap.connectionGeneration) {
+          throw { code: "shell_connection_changed", message: "Connection changed" };
+        }
+        contacted.push(method);
+        return { connectionGeneration: "0", status: 200, outcome: { kind: "json", body: {
+          id: "attempt", authorizationUrl: "https://provider.example/authorize",
+        } } };
+      },
+    },
+  });
+  try {
+    await expect(authorizeMcpApp(scope, official, undefined, controller.signal)).rejects.toThrow();
+    expect(await cancelled.promise).toEqual(scope);
+    expect(contacted).toEqual(["POST"]);
+  } finally { restore(); }
+});
+
+test("remote loopback authorization relays the callback through generated IPC", async () => {
+  const daemon = "https://daemon.example";
+  const redirectUri = "http://127.0.0.1:45678/mcp/oauth/callback";
+  const authorizationUrl = "https://provider.example/authorize";
+  const query = "code=fixture-code&state=fixture-state";
+  const nativeCalls: unknown[] = [];
+  const restoreNative = installNativeFixture({
+    baseUrl: daemon,
+    handlers: {
+      prepare_mcp_oauth_callback: () => { nativeCalls.push("prepare"); return { id: "listener", redirectUri }; },
+      open_browser: ({ value }) => { nativeCalls.push(value); return null; },
+      receive_mcp_oauth_callback: ({ id }) => { nativeCalls.push(["receive", id]); return query; },
+      cancel_mcp_oauth_callback: ({ id }) => { nativeCalls.push(["cancel", id]); return null; },
+    },
+  });
+  const fetcher = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ id: "attempt", authorizationUrl }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json({ status: "connected" }));
+  try {
+    const loopback = { ...official, official: { ...official.official!, authorizationMode: "loopback" as const } };
+    await expect(authorizeMcpApp({ expectedOrigin: daemon, connectionGeneration: "0" }, loopback, undefined, new AbortController().signal)).resolves.toBeUndefined();
+    expect(nativeCalls).toEqual(["prepare", authorizationUrl, ["receive", "listener"], ["cancel", "listener"]]);
+    expect(fetcher.mock.calls.map(([url, options]) => [new URL(String(url)).pathname, options?.body])).toEqual([
+      ["/settings/mcp/asana%2Ffixture/authorization", JSON.stringify({ redirectUri })],
+      ["/settings/mcp/authorization/attempt/callback", JSON.stringify({ query })],
+      ["/settings/mcp/authorization/attempt", undefined],
+    ]);
+  } finally {
+    fetcher.mockRestore();
+    restoreNative();
   }
 });
 
@@ -76,11 +142,10 @@ test("MCP Settings CRUD uses the selected daemon and its device pairing", async 
   const daemon = "https://daemon.example";
   const signal = new AbortController().signal;
   let selectedDaemon = daemon;
-  const originalShell = globalThis.__METHEUS_SHELL__;
-  globalThis.__METHEUS_SHELL__ = {
+  const restoreNative = installNativeFixture({
     protocol: { version: 1, header: "x-metheus-protocol-version" },
-    service: { baseUrl: () => selectedDaemon, deviceToken: () => "fixture-pairing" },
-  } as Shell;
+    baseUrl: () => selectedDaemon,
+  });
   const fetcher = spyOn(globalThis, "fetch");
   const unavailable: McpApp = { ...app, status: "unavailable" };
   const permission = "blocked";
@@ -119,13 +184,13 @@ test("MCP Settings CRUD uses the selected daemon and its device pairing", async 
       [officialPath, "PATCH"], [connectionPath, "DELETE"],
     ]);
     expect(calls.every(call => call.authorization === "Bearer fixture-pairing" && call.protocol === "1")).toBe(true);
-    expect(calls[0]?.signal).toBe(signal);
-    expect(calls[2]?.signal).toBe(signal);
+    expect(calls[0]?.signal).toBeInstanceOf(AbortSignal);
+    expect(calls[2]?.signal).toBeInstanceOf(AbortSignal);
     expect(JSON.parse(String(calls[1]?.body))).not.toHaveProperty("credential");
     expect(JSON.parse(String(calls[3]?.body))).toHaveProperty("credential", "explicit-token");
     expect(JSON.parse(String(calls[5]?.body))).toEqual({ permission });
   } finally {
     fetcher.mockRestore();
-    globalThis.__METHEUS_SHELL__ = originalShell;
+    restoreNative();
   }
 });

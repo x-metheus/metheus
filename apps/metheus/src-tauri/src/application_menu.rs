@@ -1,13 +1,21 @@
 use crate::shell_error::ShellError;
-use metheus_protocol::ShellProblem::ShellApplicationMenuFailed;
 
 use serde::Deserialize;
+use specta::Type;
+#[cfg(target_os = "macos")]
 use tauri::menu::{AboutMetadata, Menu, SubmenuBuilder, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID};
 use tauri::AppHandle;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Type)]
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        dead_code,
+        reason = "The shared IPC contract includes macOS menu labels on all desktops"
+    )
+)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Labels {
+pub(super) struct ApplicationMenuLabels {
     application: String,
     about: String,
     services: String,
@@ -31,21 +39,28 @@ pub(super) struct Labels {
     help: String,
 }
 
+/// Set the translated native macOS menu labels.
 #[tauri::command]
+#[specta::specta]
 pub(super) fn set_application_menu_labels(
     app: AppHandle,
-    labels: Labels,
+    labels: ApplicationMenuLabels,
 ) -> Result<(), ShellError> {
+    #[cfg(target_os = "macos")]
     labels.install(&app).map_err(|error| {
         ShellError::new(
-            ShellApplicationMenuFailed,
+            metheus_protocol::ShellProblem::ShellApplicationMenuFailed,
             "Could not set application menu labels",
         )
         .detail(error)
-    })
+    })?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, labels);
+    Ok(())
 }
 
-impl Labels {
+#[cfg(target_os = "macos")]
+impl ApplicationMenuLabels {
     fn install(self, app: &AppHandle) -> tauri::Result<()> {
         let application = SubmenuBuilder::new(app, &self.application);
         let about = AboutMetadata {

@@ -89,12 +89,13 @@ export class TimelineCache {
       readBefore: (before, limit) => this.use(async () => {
         if (!isCurrent()) return;
         return this.store.withBot(key, "readonly", async tx => {
+          if (!isCurrent()) return;
           const end = BigInt(before) - 1n;
           // A range that ends earlier than this boundary is separated by a gap.
           const range = (await tx.ranges()).find(range => range.start <= end && end <= range.end);
           if (!range) return;
           const records = await tx.newestItems({ start: range.start, end }, limit + 1);
-          if (!records.length && range.start > 0n) return;
+          if (!isCurrent() || (!records.length && range.start > 0n)) return;
           return {
             items: records.slice(0, limit).reverse().map(({ item }) => item),
             hasEarlier: range.start > 0n || records.length > limit,
@@ -130,10 +131,11 @@ export class TimelineCache {
     });
   }
 
-  async removeMissingBots(daemon: string, current: ReadonlySet<string>): Promise<void> {
+  async removeMissingBots(daemon: string, current: ReadonlySet<string>, isCurrent = () => true): Promise<void> {
     const key = this.daemonKey(daemon);
     await this.purge(async () => {
       const bots = await this.store.bots(key);
+      if (!isCurrent()) return;
       await Promise.all(bots.filter(bot => !current.has(bot)).map(bot => this.store.remove(key, bot)));
     });
   }
@@ -157,6 +159,7 @@ export class TimelineCache {
     if (!isCurrent()) return;
     await this.use(() => this.store.withBot(key, "readwrite", async tx => {
       let ranges = await tx.ranges();
+      if (!isCurrent()) return;
       const newest = ranges.at(-1);
       if (latest !== undefined && newest && latest < newest.end) {
         tx.deleteItems({ start: 0n, end: newest.end });

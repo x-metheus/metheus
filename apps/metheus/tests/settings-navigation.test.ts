@@ -10,7 +10,7 @@ test.each([
   ["#/settings/connect-apps", "connect-apps"],
   ["#/settings/credential-vault", "credential-vault"],
   ["#/settings/unknown", "general"],
-])("opens %s in the %s section", (hash, id) => {
+] as const)("opens %s in the %s section", (hash, id) => {
   expect(resolveSettingsSection(hash)?.id).toBe(id);
 });
 

@@ -3,21 +3,37 @@ use std::{borrow::Cow, fmt};
 use metheus_credential_redaction::Scrubber;
 use metheus_protocol::{ProblemBody, ShellProblem};
 use serde::Serialize;
+use specta::Type;
+
+/// The stable code for the frozen protocol-mismatch response.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ProtocolMismatchCode {
+    ProtocolVersionMismatch,
+}
 
 /// A command failure or the frozen protocol-mismatch response.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Type)]
 #[serde(untagged)]
 pub(super) enum ShellError {
     Problem(ProblemBody),
     #[serde(rename_all = "camelCase")]
     ProtocolMismatch {
-        code: &'static str,
+        code: ProtocolMismatchCode,
         protocol_version: u32,
         base_url: String,
     },
 }
 
 impl ShellError {
+    pub(super) fn protocol_mismatch(protocol_version: u32, base_url: String) -> Self {
+        Self::ProtocolMismatch {
+            code: ProtocolMismatchCode::ProtocolVersionMismatch,
+            protocol_version,
+            base_url,
+        }
+    }
+
     pub(super) fn new(code: ShellProblem, message: &'static str) -> Self {
         Self::Problem(ProblemBody::shell(code, Cow::Borrowed(message)))
     }

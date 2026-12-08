@@ -1,0 +1,60 @@
+import { test } from "bun:test";
+
+async function exerciseOnboarding(scenario: string, storage?: [string, string][]) {
+  // A fresh WebView (and in-memory UI store) for each run.
+  const worker = new Worker(new URL("./helpers/provider-onboarding.ts", import.meta.url));
+  try {
+    return await new Promise<[string, string][] | undefined>((resolve, reject) => {
+      worker.onmessage = ({ data }) => data.error ? reject(new Error(data.error)) : resolve(data.storage);
+      worker.onerror = event => reject(event.error ?? new Error(event.message));
+      worker.postMessage({ scenario, storage });
+    });
+  } finally {
+    worker.terminate();
+  }
+}
+
+test("pairing and saving an inline provider unlocks Bot creation in the same window", async () => {
+  await exerciseOnboarding("save");
+});
+
+test("a failed initial settings fetch shows Retry and then loads the provider form", async () => {
+  await exerciseOnboarding("retry");
+});
+
+test("Disconnect returns to pairing while initial settings are loading", async () => {
+  await exerciseOnboarding("loading-disconnect");
+});
+
+test("Disconnect returns to pairing after initial settings fail", async () => {
+  await exerciseOnboarding("error-disconnect");
+});
+
+test.each(["local", "remote"])("inline provider switching and custom model discovery work for a %s daemon", async location => {
+  await exerciseOnboarding(`${location}-custom`);
+});
+
+test("a read-only remote daemon offers Re-check and Continue into the guarded workspace", async () => {
+  await exerciseOnboarding("read-only");
+});
+
+test("Skip opens a queued Device Notification in the guarded workspace and expires on re-pairing or relaunch", async () => {
+  const storage = await exerciseOnboarding("skip");
+  await exerciseOnboarding("relaunch", storage);
+});
+
+test("an environment-configured provider bypasses the setup form", async () => {
+  await exerciseOnboarding("auto-skip");
+});
+
+test.each(["request", "event", "poll"])("a provider removal detected by %s guards the focused Conversation and preserves its draft", async source => {
+  await exerciseOnboarding(`provider-removal-${source}`);
+});
+
+test("a settings refetch failure preserves the confirmed no-provider guards", async () => {
+  await exerciseOnboarding("provider-refetch-error");
+});
+
+test("retry clears the remote-switch login startup warning without leaving the workspace", async () => {
+  await exerciseOnboarding("login-autostart-retry");
+});

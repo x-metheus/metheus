@@ -86,9 +86,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.97.1
-      - name: Exercise native shell interface
+      - name: Exercise generated native bindings
         working-directory: apps/metheus
-        run: bun test native-shell.test.ts
+        run: |
+          bun install --frozen-lockfile
+          bun test native-bindings.test.ts
       - name: Build and verify native package
         env:
           SIGNED: ${{ github.event_name != 'pull_request' && inputs.signed }}

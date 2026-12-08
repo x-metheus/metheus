@@ -10,7 +10,8 @@ import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { remoteImageUrl } from "../lib/remoteImageUrl.ts";
 import { shellNotice, type ShellNotice } from "../lib/problems.ts";
-import { getShell } from "../lib/shell.ts";
+import { resultOf } from "../lib/daemonIpc.ts";
+import { commands } from "../lib/generated/bindings.ts";
 import { AgentMessageAttachments, type MessageAttachmentContext } from "./AgentMessageAttachments.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import type { RemoteImage } from "./AgentAttachmentPreview.tsx";
@@ -38,7 +39,7 @@ function ExternalLink({ href, children }: { href?: string | undefined; children?
     <a href={href} onAuxClick={event => event.preventDefault()} onClick={event => {
       event.preventDefault();
       setProblem(undefined);
-      void getShell().browser.open(href).catch(error => setProblem(shellNotice(error, { code: "shell_browser_open_failed" })));
+      void resultOf(commands.openBrowser(href)).catch(error => setProblem(shellNotice(error, { code: "shell_browser_open_failed" })));
     }}>{children}</a>
     {problem && <ProblemDisplay problem={problem} variant="inline" className="ml-2 text-destructive" />}
   </>;

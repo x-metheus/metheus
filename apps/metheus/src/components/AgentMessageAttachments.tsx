@@ -6,6 +6,7 @@ import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, Att
 import { Dialog, DialogTrigger } from "@/components/ui/dialog";
 import { isAttachmentImage, type AgentAttachment } from "../lib/agentAttachments.ts";
 import type { AgentMessage } from "../lib/agentDaemon.ts";
+import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { AgentAttachmentPreview, useAttachmentPreview, type AttachmentSource, type PreviewSource, type RemoteImage } from "./AgentAttachmentPreview.tsx";
@@ -15,6 +16,7 @@ const imageTileLimit = 3;
 
 export type MessageAttachmentContext = {
   botId: string;
+  scope?: ConnectionScope | undefined;
   message: AgentMessage;
   connected: boolean;
   reuseDisabled: boolean;
@@ -38,7 +40,7 @@ export function AgentMessageAttachments(props: AgentMessageAttachmentsProps) {
   if (props.message) {
     for (const attachment of props.message.attachments ?? []) {
       const group = isAttachmentImage(attachment.mediaType) ? images : files;
-      group.push({ botId: props.botId, attachment, connected: props.connected });
+      group.push({ botId: props.botId, scope: props.scope, attachment, connected: props.connected });
     }
   }
   const group = selection?.kind === "image" ? images : files;
@@ -118,10 +120,10 @@ export function AgentMessageAttachments(props: AgentMessageAttachmentsProps) {
   </Dialog>;
 }
 
-function ImageThumbnail({ botId, attachment, connected }: AttachmentSource) {
+function ImageThumbnail({ botId, scope, attachment, connected }: AttachmentSource) {
   const container = useRef<HTMLDivElement>(null);
   const visible = useInView(container, { once: true });
-  const preview = useAttachmentPreview(botId, attachment, visible && attachment.available, connected);
+  const preview = useAttachmentPreview(botId, attachment, visible && attachment.available, connected, scope);
   return <AttachmentMedia ref={container} variant="image" className="absolute inset-0 size-full rounded-none">
     {preview?.kind === "image" ? <img src={preview.value} alt="" className="absolute inset-0 size-full object-cover" /> : <ImageIcon aria-hidden="true" />}
   </AttachmentMedia>;

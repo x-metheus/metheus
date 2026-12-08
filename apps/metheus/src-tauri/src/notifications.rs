@@ -1,17 +1,29 @@
+use crate::connection_ipc::ConnectionScope;
+use crate::daemon_proxy::{require_main, CurrentProxy};
 use crate::shell_error::ShellError;
 use metheus_protocol::ShellProblem::ShellNotificationFailed;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use specta::Type;
+use tauri::{AppHandle, EventTarget, Manager};
 use tauri_plugin_notification::NotificationExt;
+use tauri_specta::Event;
 use uuid::Uuid;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Target {
+pub(super) struct NotificationTarget {
     bot: Uuid,
     request_id: Option<Uuid>,
     tool_id: Option<Uuid>,
+}
+
+/// The Conversation target of an activated Device Notification.
+#[derive(Clone, Deserialize, Serialize, Type, Event)]
+pub(super) struct DeviceNotificationOpened {
+    scope: ConnectionScope,
+    #[serde(flatten)]
+    target: NotificationTarget,
 }
 
 pub(super) fn install(app: &AppHandle) -> tauri_plugin_notification::Result<()> {
@@ -20,32 +32,54 @@ pub(super) fn install(app: &AppHandle) -> tauri_plugin_notification::Result<()> 
         if action.action_id() != "tap" {
             return;
         }
-        let Some(target) = action.notification().and_then(|notice| notice.extra().get("conversation")) else {
+        let Some(target) = action
+            .notification()
+            .and_then(|notice| notice.extra().get("conversation"))
+        else {
             return;
         };
-        let Ok(target) = serde_json::from_value::<Target>(target.clone()) else {
+        let Ok(target) = serde_json::from_value::<DeviceNotificationOpened>(target.clone()) else {
             return;
         };
+        if handle
+            .state::<CurrentProxy>()
+            .get()
+            .paired_connection(&target.scope)
+            .is_err()
+        {
+            return;
+        }
         if let Some(window) = handle.get_webview_window("main") {
             let _ = window.show();
             let _ = window.unminimize();
             let _ = window.set_focus();
-            let target = serde_json::to_string(&target).expect("notification targets serialize");
-            let _ = window.eval(format!("window.dispatchEvent(new CustomEvent('metheus-notification-open', {{detail:{target}}}));"));
+            let _ = target.emit_to(&handle, EventTarget::webview("main"));
         }
     })
 }
 
 #[tauri::command]
+#[specta::specta]
 pub(super) fn show_device_notification(
-    app: AppHandle,
+    webview: tauri::Webview,
+    scope: ConnectionScope,
     title: String,
     body: String,
-    target: Option<Target>,
+    target: Option<NotificationTarget>,
 ) -> Result<(), ShellError> {
-    let notification = app.notification().builder().title(title).body(body);
+    require_main(&webview)?;
+    webview
+        .state::<CurrentProxy>()
+        .get()
+        .paired_connection(&scope)?;
+    let notification = webview
+        .app_handle()
+        .notification()
+        .builder()
+        .title(title)
+        .body(body);
     let notification = if let Some(target) = target {
-        notification.extra("conversation", target)
+        notification.extra("conversation", DeviceNotificationOpened { scope, target })
     } else {
         notification
     };

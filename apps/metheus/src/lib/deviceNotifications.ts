@@ -1,7 +1,7 @@
 import type { DeviceNotification } from "./agentDaemon.ts";
 import { translate } from "./i18n/catalogs.ts";
 import type { Locale } from "./i18n/locale.ts";
-import type { NotificationText } from "./shell.ts";
+import type { NotificationTarget } from "./generated/bindings.ts";
 
 const bodyKeys = {
   background_result: "native.notification.backgroundResult",
@@ -11,7 +11,7 @@ const bodyKeys = {
   credential_request_required: "native.notification.credentialRequestRequired",
 } as const;
 
-export function composeDeviceNotification(notification: DeviceNotification, locale: Locale): NotificationText {
+export function composeDeviceNotification(notification: DeviceNotification, locale: Locale): { title: string; body: string; target: NotificationTarget | null } {
   const { bot, botName, kind } = notification;
   const requestId = "requestId" in notification ? notification.requestId : null;
   const toolId = "toolId" in notification ? notification.toolId ?? null : null;

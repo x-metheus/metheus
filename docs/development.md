@@ -45,11 +45,13 @@ Run these commands from the repository root. With mise activated in your shell, 
 | `mise run test-daemon-unit` | Run Agent Daemon unit tests only |
 | `mise run test-daemon-fast` | Run Agent Daemon tests without compiling the local Recall ML stack |
 | `mise run check-rust` | Check workspace Clippy lints across default, all-feature, and no-default-feature targets |
+| `mise run gen-types` | Regenerate checked-in `problems.ts` and Tauri `bindings.ts` snapshots |
 | `bun --cwd=apps/metheus install --frozen-lockfile` | Install the desktop's locked dependencies |
 | `mise run daemon` | Build and start the standalone Agent Daemon |
-| `mise run dev` | Open the native Tauri development window |
+| `mise run dev` | Open the native Tauri development window (pre-merge verification) |
 | `bun --cwd=apps/metheus run typecheck` | Check desktop TypeScript types |
 | `bun --cwd=apps/metheus run test` | Run the desktop's Bun tests |
+| `bun --cwd=tools/release run typecheck` | Check standalone release-tool TypeScript types |
 
 
 ### Standalone daemon
@@ -62,7 +64,7 @@ Run `mise run daemon` from the repository root to start the daemon in the foregr
 
 Install the [Tauri system prerequisites](https://v2.tauri.app/start/prerequisites/). Run `mise run dev` from the repository root or `bun run tauri dev` from `apps/metheus`. Tauri builds the Agent Daemon, starts Vite at `http://127.0.0.1:7322`, and compiles the debug App in the Cargo workspace. The App attaches to an already running local Agent Daemon. Restart that daemon after rebuilding it to load the new binary with the same Daemon Home. For native interactions, exercise the behavior in the App window. Set `METHEUS_AGENT_DAEMON_BIN` to use a specific daemon executable. [Standalone daemon setup](../apps/agent-daemon/README.md#headless-startup)
 
-Implement and verify one increment at a time. For a behavior fix, start with a failing regression test. For desktop UI changes, verify the affected behavior in the Tauri development window. For documentation, check links, paths, commands, and the diff. Preserve existing checks and report the verification commands, their results, and any unresolved blockers.
+Implement and verify one increment at a time. During issue development, rely on fast deterministic checks (unit tests, scripted/mocked integration tests, typechecks, and Clippy) rather than live native-window or live external API runs. Defer native `mise run dev` window checks and live external API verification to pre-merge PR verification on the integrated branch. For documentation, check links, paths, commands, and the diff. Preserve existing checks and report results and unresolved blockers.
 
 ### Desktop releases
 

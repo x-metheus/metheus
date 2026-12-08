@@ -3,11 +3,18 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, writeFi
 import path from "node:path";
 import { z } from "zod";
 
+type UpdaterCommand = "bootstrap" | "checkUpdate" | "installUpdate";
+
 // Exercise the shipped shell in real WebKit, including the native signature verifier.
 const run = process.env.METHEUS_SMOKE_DIR;
 const app = process.env.METHEUS_SMOKE_APP;
 assert.ok(run && app, "Run through tools/release/linux-app/updater-smoke.sh");
 const root = path.resolve(import.meta.dirname, "../../..");
+const build = await Bun.build({
+  entrypoints: [path.join(root, "apps/metheus/src/lib/generated/bindings.ts")],
+  target: "browser", format: "cjs",
+});
+const bindings = await build.outputs[0]!.text();
 const evidence = path.join(root, ".lane/linux-app/evidence");
 mkdirSync(evidence, { recursive: true });
 const checks: string[] = [];
@@ -33,8 +40,19 @@ async function wd(method: string, route: string, body?: unknown): Promise<unknow
   assert.ok(response.ok, JSON.stringify(result));
   return result.value;
 }
-async function shell(method: string): Promise<unknown> {
-  return wd("POST", `/session/${session}/execute/async`, { script: `const done=arguments[arguments.length-1]; window.__METHEUS_SHELL__.updates[arguments[0]]().then(value=>done({ok:true,value:value===undefined?null:value}),error=>done({ok:false,error:String(error)}))`, args: [method] });
+async function invoke(method: UpdaterCommand): Promise<unknown> {
+  return wd("POST", `/session/${session}/execute/async`, {
+    script: `
+      const done = arguments[arguments.length - 1];
+      const commands = (() => {
+        const module = { exports: {} };
+        ${bindings}
+        return module.exports.commands;
+      })();
+      commands[arguments[0]]().then(done, error => done({ status: "error", error: String(error) }));
+    `,
+    args: [method],
+  });
 }
 async function until<T>(label: string, action: () => Promise<T | undefined>, timeout = 30_000): Promise<T> {
   const deadline = Date.now() + timeout;
@@ -57,17 +75,21 @@ async function open(): Promise<void> {
   const opened = z.object({ sessionId: z.string() }).parse(await wd("POST", "/session", { capabilities: { alwaysMatch: { "tauri:options": { application: app } } } }));
   session = opened.sessionId;
   await wd("POST", `/session/${session}/timeouts`, { script: 120_000 });
-  const pairing = await wd("POST", `/session/${session}/execute/sync`, {
-    script: "const service = window.__METHEUS_SHELL__.service; return { origin: service.baseUrl(), paired: Boolean(service.deviceToken()) };",
-    args: [],
-  });
-  assert.deepEqual(pairing, { origin: daemonOrigin, paired: true });
+  const pairing = await invoke("bootstrap");
+  z.object({ status: z.literal("ok"), data: z.object({
+    baseUrl: z.literal(daemonOrigin), paired: z.literal(true),
+  }) }).parse(pairing);
+  assert.ok(!JSON.stringify(pairing).includes(deviceToken), "bootstrap keeps the device token in Rust");
 }
 const installed = path.join(run, "installed.AppImage");
 const hash = async (file: string) => new Bun.CryptoHasher("sha256").update(await Bun.file(file).arrayBuffer()).digest("hex");
 const daemonOrigin = "https://127.0.0.1:7431";
 const credentialAttributes = ["service", "com.metheus.desktop", "username", "agent-daemon-connection"];
-const credential = JSON.stringify({ baseUrl: daemonOrigin, token: "updater-private-test-device-token" });
+const deviceToken = "updater-private-test-device-token";
+const credential = JSON.stringify({ baseUrl: daemonOrigin, token: deviceToken });
+const installError = z.object({ status: z.literal("error"), error: z.object({
+  code: z.literal("shell_update_install_failed"), output: z.string(),
+}) });
 const store = Bun.spawn(["secret-tool", "store", "--label=Updater smoke", ...credentialAttributes], { stdin: "pipe", stdout: "ignore", stderr: "inherit" });
 store.stdin.write(credential);
 store.stdin.end();
@@ -76,42 +98,46 @@ const readCredential = () => Bun.spawnSync(["secret-tool", "lookup", ...credenti
 try {
   await until("native driver ready", async () => (await fetch("http://127.0.0.1:4444/status")).ok ? true : undefined);
   await open();
-  assert.deepEqual(await shell("check"), { ok: true, value: { available: true, version: "0.1.1" } });
+  assert.deepEqual(await invoke("checkUpdate"), { status: "ok", data: "0.1.1" });
   checks.push("packaged app detects newer independently versioned app release");
   version = "0.1.0";
-  assert.deepEqual(await shell("check"), { ok: true, value: { available: false } });
+  assert.deepEqual(await invoke("checkUpdate"), { status: "ok", data: null });
   version = "0.0.9";
-  assert.deepEqual(await shell("check"), { ok: true, value: { available: false } });
+  assert.deepEqual(await invoke("checkUpdate"), { status: "ok", data: null });
   checks.push("same and older versions are unavailable");
   version = "0.1.1";
   tampered = true;
-  await shell("check");
+  await invoke("checkUpdate");
   const original = await hash(installed);
-  const refused = z.object({ ok: z.literal(false), error: z.string() }).parse(await shell("download"));
-  assert.match(refused.error, /signature|verify|verification/i);
+  const refused = installError.parse(await invoke("installUpdate"));
+  assert.match(refused.error.output, /signature|verify|verification/i);
   assert.equal(await hash(installed), original);
   assert.equal(readCredential(), credential);
-  assert.deepEqual(await shell("check"), { ok: true, value: { available: true, version: "0.1.1" } });
+  assert.deepEqual(await invoke("checkUpdate"), { status: "ok", data: "0.1.1" });
   checks.push("tampered update refused; installed app and pairing unchanged; shell remains usable");
   tampered = false;
   version = "0.1.2";
-  const relabeled = z.object({ ok: z.literal(false), error: z.string() }).parse(await shell("download"));
-  assert.match(relabeled.error, /version/i);
+  const relabeled = installError.parse(await invoke("installUpdate"));
+  assert.match(relabeled.error.output, /version/i);
   assert.equal(await hash(installed), original);
   checks.push("authentic artifact relabeled as a different version is refused");
   version = "0.1.1";
-  assert.deepEqual(await shell("download"), { ok: true, value: null });
-  assert.equal(await hash(installed), await hash(candidate));
-  checks.push("authentic newer artifact downloads, verifies, and replaces installed AppImage");
   const before = pids();
   assert.equal(before.length, 1);
   const previousExecutable = await hash(`/proc/${before[0]}/exe`);
-  await shell("restart").catch(() => {}); // Native exit can close IPC before its response arrives.
+  // installUpdate requests native restart, which can close WebDriver or IPC before a response arrives.
+  const installedUpdate = await invoke("installUpdate").catch(() => undefined);
+  if (installedUpdate !== undefined && !z.object({ status: z.literal("error"), error: z.string() }).safeParse(installedUpdate).success) {
+    assert.deepEqual(installedUpdate, { status: "ok", data: null });
+  }
   const after = await until("restart into new native process", async () => {
     const current = pids();
     return current.length === 1 && current.every(pid => !before.includes(pid)) ? current : undefined;
   });
-  assert.notEqual(await hash(`/proc/${after[0]}/exe`), previousExecutable, "restart runs the replacement executable");
+  assert.equal(await hash(installed), await hash(candidate));
+  checks.push("authentic newer artifact downloads, verifies, and replaces installed AppImage");
+  const replacementExecutable = await hash(`/proc/${after[0]}/exe`);
+  assert.notEqual(replacementExecutable, previousExecutable, "restart runs the replacement executable");
   assert.equal(readCredential(), credential);
   // WebKitWebDriver owns the original process; relaunch the installed artifact to reattach.
   await wd("DELETE", `/session/${session}`).catch(() => {});
@@ -119,7 +145,7 @@ try {
   for (const pid of after) { try { process.kill(pid, "SIGTERM"); } catch {} }
   await until("restarted app exits before reattachment", async () => pids().length === 0 ? true : undefined);
   await open();
-  assert.deepEqual(await shell("check"), { ok: true, value: { available: false } });
+  assert.deepEqual(await invoke("checkUpdate"), { status: "ok", data: null });
   assert.equal(readCredential(), credential);
   checks.push("restart launches new process; installed version is current and OS keychain pairing survives");
 } finally {

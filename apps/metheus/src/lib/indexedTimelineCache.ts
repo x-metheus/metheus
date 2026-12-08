@@ -1,4 +1,4 @@
-import { getShell } from "./shell.ts";
+import { desktopProtocolVersion } from "./daemonIpc.ts";
 import { TimelineCache, type CachedTimelineItem, type PositionRange, type TimelineCacheKey, type TimelineCacheStore } from "./timelineCache.ts";
 
 const itemsStore = "items";
@@ -91,43 +91,55 @@ function indexedTimelineCacheStore(): TimelineCacheStore {
   }
 
   return {
-    withBot: ({ daemon, bot }: TimelineCacheKey, mode, run) => transaction(mode, async tx => {
-      const key = [daemon, bot];
-      const items = tx.objectStore(itemsStore);
-      const ranges = tx.objectStore(rangesStore);
-      const bounds = ({ start, end }: PositionRange) => IDBKeyRange.bound([...key, positionKey(start)], [...key, positionKey(end)]);
-      return run({
-        ranges: async () => await requestResult<PositionRange[] | undefined>(ranges.get(key)) ?? [],
-        saveRanges: next => { ranges.put(next, key); },
-        newestItems: (range, limit) => readNewest(items, bounds(range), limit),
-        remember: async record => {
-          const position = positionKey(BigInt(record.item.position));
-          // Keep the time this settled item first entered the cache.
-          if (await requestResult(items.getKey([...key, position])) === undefined) {
-            items.add({ daemon, bot, position, ...record });
-          }
-        },
-        deleteItems: range => { items.delete(bounds(range)); },
-        newestExpired: async cutoff => {
-          const expired = IDBKeyRange.bound([...key, -Infinity], [...key, cutoff], false, true);
-          const keys = await requestResult(items.index(cachedAtIndex).getAllKeys(expired)) as [string, string, string][];
-          let latest: string | undefined;
-          for (const [, , position] of keys) {
-            if (latest === undefined || latest < position) latest = position;
-          }
-          if (latest !== undefined) return BigInt(latest);
-        },
+    withBot: ({ daemon, bot }: TimelineCacheKey, mode, run) => {
+      if (typeof indexedDB === "undefined") {
+        return run({
+          ranges: async () => [],
+          saveRanges: () => {},
+          newestItems: async () => [],
+          remember: async () => {},
+          deleteItems: () => {},
+          newestExpired: async () => undefined,
+        });
+      }
+      return transaction(mode, async tx => {
+        const key = [daemon, bot];
+        const items = tx.objectStore(itemsStore);
+        const ranges = tx.objectStore(rangesStore);
+        const bounds = ({ start, end }: PositionRange) => IDBKeyRange.bound([...key, positionKey(start)], [...key, positionKey(end)]);
+        return run({
+          ranges: async () => await requestResult<PositionRange[] | undefined>(ranges.get(key)) ?? [],
+          saveRanges: next => { ranges.put(next, key); },
+          newestItems: (range, limit) => readNewest(items, bounds(range), limit),
+          remember: async record => {
+            const position = positionKey(BigInt(record.item.position));
+            // Keep the time this settled item first entered the cache.
+            if (await requestResult(items.getKey([...key, position])) === undefined) {
+              items.add({ daemon, bot, position, ...record });
+            }
+          },
+          deleteItems: range => { items.delete(bounds(range)); },
+          newestExpired: async cutoff => {
+            const expired = IDBKeyRange.bound([...key, -Infinity], [...key, cutoff], false, true);
+            const keys = await requestResult(items.index(cachedAtIndex).getAllKeys(expired)) as [string, string, string][];
+            let latest: string | undefined;
+            for (const [, , position] of keys) {
+              if (latest === undefined || latest < position) latest = position;
+            }
+            if (latest !== undefined) return BigInt(latest);
+          },
+        });
       });
-    }),
-    daemons: () => transaction("readonly", async tx => {
+    },
+    daemons: () => typeof indexedDB === "undefined" ? Promise.resolve([]) : transaction("readonly", async tx => {
       const keys = await requestResult(tx.objectStore(rangesStore).getAllKeys()) as [string, string][];
       return [...new Set(keys.map(([daemon]) => daemon))];
     }),
-    bots: daemon => transaction("readonly", async tx => {
+    bots: daemon => typeof indexedDB === "undefined" ? Promise.resolve([]) : transaction("readonly", async tx => {
       const keys = await requestResult(tx.objectStore(rangesStore).getAllKeys(prefix([daemon]))) as [string, string][];
       return keys.map(([, bot]) => bot);
     }),
-    remove: (daemon, bot) => transaction("readwrite", async tx => {
+    remove: (daemon, bot) => typeof indexedDB === "undefined" ? Promise.resolve() : transaction("readwrite", async tx => {
       const bounds = prefix(bot === undefined ? [daemon] : [daemon, bot]);
       tx.objectStore(itemsStore).delete(bounds);
       tx.objectStore(rangesStore).delete(bounds);
@@ -135,4 +147,4 @@ function indexedTimelineCacheStore(): TimelineCacheStore {
   };
 }
 
-export const desktopTimelineCache = new TimelineCache(indexedTimelineCacheStore(), () => getShell().protocol.version);
+export const desktopTimelineCache = new TimelineCache(indexedTimelineCacheStore(), desktopProtocolVersion);

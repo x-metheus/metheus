@@ -1,18 +1,22 @@
 import { useState } from "react";
 import { MonitorIcon, MoonIcon, SunIcon } from "@/components/icons";
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { Switch } from "@/components/ui/switch";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { isColorMode, useAppearance } from "../../lib/appearance.tsx";
+import type { LocalLifecycleMode } from "../../lib/generated/bindings.ts";
 import { translate } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
 import { isLanguagePreference, languageNames } from "../../lib/i18n/locale.ts";
 import type { LocalDaemonController } from "../../lib/localDaemon.ts";
 import { shellNotice, type ShellNotice } from "../../lib/problems.ts";
+import { LocalLifecycleOptions } from "../LocalLifecycleOptions.tsx";
 import { ProblemDisplay } from "../ProblemDisplay.tsx";
 
+const localModes = ["background", "app-bound", "manual"] as const satisfies readonly LocalLifecycleMode[];
+
 export function GeneralSettings({ local }: { local: LocalDaemonController }) {
-  const [launchError, setLaunchError] = useState<ShellNotice>();
+  const [modeError, setModeError] = useState<{ problem: ShellNotice; mode: LocalLifecycleMode }>();
   const [saving, setSaving] = useState(false);
   const { mode, setMode } = useAppearance();
   const { locale, preference, setPreference, systemFallsBackToEnglish } = useDisplayLanguage();
@@ -21,20 +25,26 @@ export function GeneralSettings({ local }: { local: LocalDaemonController }) {
     : translate(locale, "general.system");
   const languageOptions = { system: systemLabel, ...languageNames };
 
-  async function changeAutostart(enabled: boolean) {
-    setLaunchError(undefined);
+  async function changeMode(next: LocalLifecycleMode) {
+    setModeError(undefined);
     setSaving(true);
-    try { await local.setAutostart(enabled); }
-    catch (error) { setLaunchError(shellNotice(error, { code: "shell_local_autostart_failed" })); }
+    try { await local.setMode(next); }
+    catch (error) { setModeError({ mode: next, problem: shellNotice(error, { code: "shell_local_autostart_failed" }) }); }
     finally { setSaving(false); }
   }
 
   return <FieldGroup>
-    <Field orientation="responsive" data-disabled={saving}>
-      <FieldLabel htmlFor="autostart" className="flex-1">{translate(locale, "general.autostart")}</FieldLabel>
-      <Switch id="autostart" checked={local.autostart} disabled={saving} onCheckedChange={enabled => void changeAutostart(enabled)} />
-    </Field>
-    {launchError && <ProblemDisplay problem={launchError} actions={{ retry: () => void changeAutostart(!local.autostart) }} busy={saving} />}
+    {local.canSetMode && <Field data-disabled={saving}>
+      <FieldLabel id="autostart" tabIndex={-1}>{translate(locale, "general.autostart")}</FieldLabel>
+      {!modeError && local.modeProblem && <ProblemDisplay problem={local.modeProblem} />}
+      {local.mode === null && !local.modeProblem && <FieldDescription>{translate(locale, "general.localMode.legacy")}</FieldDescription>}
+      <LocalLifecycleOptions labelledBy="autostart" options={localModes} mode={local.mode}
+        disabled={saving} onChange={next => void changeMode(next)} />
+      {local.mode === "app-bound" && local.attached && !local.managed && <Alert role="status">
+        <AlertDescription>{translate(locale, "general.localMode.unmanaged")}</AlertDescription>
+      </Alert>}
+      {modeError && <ProblemDisplay problem={modeError.problem} actions={{ retry: () => void changeMode(modeError.mode) }} busy={saving} />}
+    </Field>}
     <Field orientation="responsive">
       <FieldLabel id="appearance-label" tabIndex={-1} className="flex-1">{translate(locale, "general.appearance")}</FieldLabel>
       <ToggleGroup aria-labelledby="appearance-label" size="sm" variant="outline" spacing={0} value={[mode]} onValueChange={([value]) => {

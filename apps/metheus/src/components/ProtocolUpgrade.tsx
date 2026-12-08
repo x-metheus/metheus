@@ -7,17 +7,17 @@ import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { problemFromError } from "../lib/problems.ts";
-import { getShell } from "../lib/shell.ts";
+import { resultOf } from "../lib/daemonIpc.ts";
+import { commands } from "../lib/generated/bindings.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
-export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, actions, pairingError, shellProblems }: {
+export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, actions, shellProblems }: {
   mismatch: ProtocolMismatch;
   local: boolean;
   checking: boolean;
   localError: DisplayProblem | undefined;
   retry: () => Promise<number | void>;
   actions: ReactNode;
-  pairingError?: DisplayProblem | undefined;
   shellProblems?: ReactNode;
 }) {
   const { locale } = useDisplayLanguage();
@@ -40,17 +40,15 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
         if (version !== undefined) setStatus(version);
         return;
       }
-      const updates = getShell().updates;
       setStatus("connection.upgrade.checking");
-      const update = await updates.check();
-      if (!update.available) {
+      const version = await resultOf(commands.checkUpdate());
+      if (!version) {
         setStatus(undefined);
         setError({ code: "shell_update_unavailable" });
         return;
       }
       setStatus("connection.upgrade.installing");
-      await updates.download();
-      await updates.restart();
+      await resultOf(commands.installUpdate());
     } catch (cause) {
       setStatus(undefined);
       setError(problemFromError(cause));
@@ -78,7 +76,6 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
           {typeof status === "number" ? translate(locale, "connection.upgrade.stillIncompatible", { version: versions.format(status) }) : translate(locale, status)}
         </p>}
         {problem && <ProblemDisplay problem={problem} />}
-        {pairingError && <ProblemDisplay problem={pairingError} />}
         {shellProblems}
       </CardContent>
       <CardFooter className="flex flex-wrap gap-2">

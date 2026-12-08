@@ -1,14 +1,12 @@
+import { Channel } from "@tauri-apps/api/core";
 import { maxMessageBytes, prepareAttachment, type AgentAttachment, type DraftAttachment } from "./agentAttachments.ts";
 import type { CredentialRequest, CredentialResolution } from "./credentialRequests.ts";
-import {
-  isProtocolVersion, nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, protocolMismatchCode,
-  reportProtocolMismatch,
-} from "./daemonProtocol.ts";
+import { connectionChanged, daemonBootstrap, DaemonError, resultOf, withDaemonCancellation, withDaemonRequest, type NativeResult } from "./daemonIpc.ts";
+import { probeDaemonProtocol, protocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
+import { commands, type AttachmentResponse, type CancellationId, type ConnectionScope, type JsonResponse, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
 import type { ProblemBody } from "./generated/problems.ts";
-import { decodeProblem, ProblemError } from "./problems.ts";
-import { deviceRevoked } from "./pairing.ts";
-import { DaemonError, invalidDaemonResponse, readDaemonBody, readDaemonJson, serviceFetch } from "./serviceFetch.ts";
-import { getShell } from "./shell.ts";
+import { decodeProblem, problemFromError, ProblemError } from "./problems.ts";
+import { deviceRevoked, visibleConnectionScope } from "./pairing.ts";
 
 export interface AgentBot { id: string; name: string; duties: string | null; allowAutonomousTaskCreation: boolean }
 export type BotUpdate = Partial<Pick<AgentBot, "name" | "allowAutonomousTaskCreation">>;
@@ -250,7 +248,7 @@ export type VaultCredentialUpdate = Pick<VaultCredential,
   fields: { name: string; label: string; value: string | null }[];
 };
 
-export { DaemonError } from "./serviceFetch.ts";
+export { DaemonError } from "./daemonIpc.ts";
 
 export class MessageSendUnconfirmed extends ProblemError {
   constructor(cause: unknown) {
@@ -265,37 +263,103 @@ export function isRetryableMessageSendError(error: unknown): boolean {
 
 const messageSendRetryDelays = [250, 500];
 
-async function request(path: string, options: RequestInit = {}, daemon?: string): Promise<Response> {
-  const { service, protocol } = getShell();
-  const baseUrl = service.baseUrl();
-  if (daemon !== undefined && baseUrl !== daemon) throw new DaemonError(undefined, { code: "desktop_connection_changed" });
-  const mismatch = protocolMismatch(baseUrl);
-  if (mismatch) throw mismatch;
-  const token = service.deviceToken();
-  const headers = new Headers(options.headers);
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
-    headers.set(protocol.header, String(protocol.version));
+type JsonRequestOptions = Pick<RequestInit, "method"> & { body?: string; signal?: AbortSignal };
+
+async function pairedScope(expectedOrigin?: string): Promise<ConnectionScope> {
+  const visible = visibleConnectionScope();
+  if (visible !== undefined) {
+    if (!visible || (expectedOrigin !== undefined && visible.expectedOrigin !== expectedOrigin)) throw connectionChanged();
+    return visible;
   }
-  if (options.body) headers.set("Content-Type", "application/json");
-  const response = await serviceFetch(`${baseUrl}${path}`, { ...options, headers, redirect: "error", cache: "no-store" });
-  if (response.ok) return response;
-  if (response.status === 401 && (daemon === undefined || (service.baseUrl() === baseUrl && service.deviceToken() === token))) {
-    deviceRevoked();
+  const snapshot = await daemonBootstrap();
+  if (!snapshot.paired || !snapshot.baseUrl || (expectedOrigin !== undefined && snapshot.baseUrl !== expectedOrigin)) {
+    throw connectionChanged();
   }
-  const json = await readDaemonJson<unknown>(response, options.signal);
-  const body = typeof json === "object" && json !== null ? json as Record<string, unknown> : undefined;
-  if (response.status === 409 && body?.code === protocolMismatchCode && isProtocolVersion(body.protocolVersion)
-    && !options.signal?.aborted && service.baseUrl() === baseUrl && service.deviceToken() === token) {
-    throw reportProtocolMismatch(baseUrl, body.protocolVersion);
-  }
-  const problem = decodeProblem(body);
-  if (problem) throw new DaemonError(response.status, problem);
-  throw invalidDaemonResponse(response);
+  return { expectedOrigin: snapshot.baseUrl, connectionGeneration: snapshot.connectionGeneration };
 }
 
-async function json<T>(path: string, options?: RequestInit, daemon?: string): Promise<T> {
-  return readDaemonJson<T>(await request(path, options, daemon), options?.signal);
+async function checkActiveScope(scope: ConnectionScope) {
+  const current = await daemonBootstrap();
+  const visible = visibleConnectionScope();
+  if (!current.paired || current.baseUrl !== scope.expectedOrigin || current.connectionGeneration !== scope.connectionGeneration ||
+    (visible !== undefined && (!visible || visible.expectedOrigin !== scope.expectedOrigin || visible.connectionGeneration !== scope.connectionGeneration))) {
+    throw connectionChanged();
+  }
+  return current;
+}
+
+async function request(path: string, options: JsonRequestOptions = {}, daemon?: string | ConnectionScope) {
+  const { signal } = options;
+  signal?.throwIfAborted();
+  const scope = typeof daemon === "object" ? daemon : await pairedScope(daemon);
+  const mismatch = protocolMismatch(scope.expectedOrigin, scope.connectionGeneration);
+  if (mismatch) throw mismatch;
+  const response = await withDaemonCancellation(scope, signal, cancellationId => commands.daemonJsonRequest(scope, {
+    method: options.method ?? "GET", path, body: options.body ?? null,
+  }, cancellationId)).catch((cause: unknown) => {
+    signal?.throwIfAborted();
+    if (cause instanceof DaemonError) throw cause;
+    throw new DaemonError(undefined, problemFromError(cause), { cause });
+  });
+  return checkedResponse(scope, response, signal);
+}
+
+const providerListeners = new Set<(scope: ConnectionScope) => void>();
+
+export function subscribeProviderUnconfigured(listener: (scope: ConnectionScope) => void) {
+  providerListeners.add(listener);
+  return () => { providerListeners.delete(listener); };
+}
+
+function reportProviderUnconfigured(scope: ConnectionScope) {
+  for (const listener of providerListeners) listener(scope);
+}
+
+function workNeedsProvider(work?: AgentWork) {
+  return work?.reason === "provider_unconfigured" || work?.problem?.code === "provider_unconfigured";
+}
+
+async function checkedResponse<T extends JsonResponse | AttachmentResponse<unknown>>(scope: ConnectionScope, response: T, signal?: AbortSignal): Promise<T> {
+  if (response.connectionGeneration !== scope.connectionGeneration) throw connectionChanged();
+  const { protocol } = await checkActiveScope(scope);
+  signal?.throwIfAborted();
+  const { outcome, status } = response;
+  if (outcome.kind === "problem") {
+    if (outcome.problem.code === "provider_unconfigured") reportProviderUnconfigured(scope);
+    if (status === 401 && outcome.problem.code === "device_pairing_required") deviceRevoked(scope);
+    throw new DaemonError(status, outcome.problem);
+  }
+  if (outcome.kind === "protocol_mismatch") {
+    if (status === 409) throw reportProtocolMismatch(scope.expectedOrigin, outcome.protocolVersion, protocol.version, scope.connectionGeneration);
+    throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
+  }
+  return response;
+}
+
+async function json<T>(path: string, options?: JsonRequestOptions, daemon?: string | ConnectionScope): Promise<T> {
+  const { status, outcome } = await request(path, options, daemon);
+  if (outcome.kind === "json") return outcome.body as T;
+  throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
+}
+
+async function requestAttachment<T>(
+  signal: AbortSignal | undefined,
+  run: (scope: ConnectionScope, cancellationId: CancellationId | null) => Promise<NativeResult<AttachmentResponse<T>>>,
+  expectedScope?: ConnectionScope,
+): Promise<T> {
+  signal?.throwIfAborted();
+  const scope = expectedScope ?? await pairedScope();
+  const mismatch = protocolMismatch(scope.expectedOrigin, scope.connectionGeneration);
+  if (mismatch) throw mismatch;
+  const response = await withDaemonCancellation(scope, signal, cancellationId => run(scope, cancellationId)).catch((cause: unknown) => {
+    signal?.throwIfAborted();
+    const problem = problemFromError(cause);
+    if (problem.code === "shell_connection_changed") throw connectionChanged();
+    throw cause;
+  });
+  const { status, outcome } = await checkedResponse(scope, response, signal);
+  if (outcome.kind === "success") return outcome.value;
+  throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
 }
 
 const botPath = (id: string) => `/bots/${encodeURIComponent(id)}`;
@@ -311,24 +375,24 @@ const vaultPath = "/settings/credential-vault";
 const vaultCredentialPath = (handle: string) => `${vaultPath}/${encodeURIComponent(handle)}`;
 
 export const agentDaemon = {
-  bots: (signal?: AbortSignal) => json<AgentBot[]>("/bots", signal ? { signal } : {}),
-  create: (name: string) => json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name }) }),
-  conversation: (id: string, signal?: AbortSignal) => json<ConversationSnapshot>(botPath(id), signal ? { signal } : {}),
-  timelinePage: (id: string, before: string, limit: number, signal: AbortSignal) =>
-    json<ConversationTimelinePage>(`${botPath(id)}/timeline?${new URLSearchParams({ before, limit: String(limit) })}`, { signal }),
-  updateBot: (id: string, update: BotUpdate) =>
-    json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify(update) }),
-  async remove(id: string) { await request(botPath(id), { method: "DELETE" }); },
-  async send(id: string, text: string, selected: readonly DraftAttachment[]) {
-    const service = getShell().service;
-    const origin = service.baseUrl();
-    const token = service.deviceToken();
+  bots: (signal?: AbortSignal, scope?: ConnectionScope) => json<AgentBot[]>("/bots", signal ? { signal } : {}, scope),
+  create: (name: string, scope?: ConnectionScope) => json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name }) }, scope),
+  async conversation(id: string, signal?: AbortSignal, expectedScope?: ConnectionScope) {
+    const scope = expectedScope ?? await pairedScope();
+    const snapshot = await json<ConversationSnapshot>(botPath(id), signal ? { signal } : {}, scope);
+    if (snapshot.work?.some(workNeedsProvider)) reportProviderUnconfigured(scope);
+    return snapshot;
+  },
+  timelinePage: (id: string, before: string, limit: number, signal: AbortSignal, scope?: ConnectionScope) =>
+    json<ConversationTimelinePage>(`${botPath(id)}/timeline?${new URLSearchParams({ before, limit: String(limit) })}`, { signal }, scope),
+  updateBot: (id: string, update: BotUpdate, scope?: ConnectionScope) =>
+    json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify(update) }, scope),
+  async remove(id: string, scope?: ConnectionScope) { await request(botPath(id), { method: "DELETE" }, scope); },
+  async send(id: string, text: string, selected: readonly DraftAttachment[], expectedScope?: ConnectionScope) {
+    const scope = expectedScope ?? await pairedScope();
     const requestId = crypto.randomUUID();
     const attachments = selected.length ? await Promise.all(selected.map(prepareAttachment)) : undefined;
-    const sameConnection = () => service.baseUrl() === origin && service.deviceToken() === token;
-    if (!sameConnection()) {
-      throw new DaemonError(undefined, { code: "desktop_connection_changed" });
-    }
+    await checkActiveScope(scope);
     const body = JSON.stringify({ text, requestId, attachments });
     if (attachments && new TextEncoder().encode(body).length > maxMessageBytes) {
       throw new ProblemError({ code: "desktop_message_too_large", params: { max_mib: maxMessageBytes / (1024 * 1024) } });
@@ -336,21 +400,19 @@ export const agentDaemon = {
     const path = `${botPath(id)}/messages`;
     for (let attempt = 0; ; attempt++) {
       try {
-        const response = await request(path, { method: "POST", body }, origin);
-        // The per-Bot feed already carries the replies across submissions.
-        void response.body?.cancel().catch(() => undefined);
+        await request(path, { method: "POST", body }, scope);
         return;
       } catch (error) {
         if (!isRetryableMessageSendError(error)) throw error;
         const delay = messageSendRetryDelays[attempt];
         if (delay === undefined) throw new MessageSendUnconfirmed(error);
         await new Promise<void>(resolve => setTimeout(resolve, delay));
-        if (!sameConnection()) throw new MessageSendUnconfirmed(error);
+        await checkActiveScope(scope).catch(() => { throw new MessageSendUnconfirmed(error); });
       }
     }
   },
-  respondToCard: (id: string, response: CardResponseRequest) =>
-    json<AgentMessage>(`${botPath(id)}/card-responses`, { method: "POST", body: JSON.stringify(response) }),
+  respondToCard: (id: string, response: CardResponseRequest, scope?: ConnectionScope) =>
+    json<AgentMessage>(`${botPath(id)}/card-responses`, { method: "POST", body: JSON.stringify(response) }, scope),
   scheduledTasks: (id: string, signal: AbortSignal) =>
     json<ScheduledTask[]>(`${botPath(id)}/scheduled-tasks`, { signal }),
   webhookSetup: (baseUrl: string, botId: string, taskId: string) =>
@@ -363,27 +425,15 @@ export const agentDaemon = {
       method: "PATCH", body: JSON.stringify({ enabled }),
     });
   },
-  attachment: (botId: string, id: string, signal: AbortSignal) => request(attachmentPath(botId, id), { signal }),
-  async saveAttachment(botId: string, id: string, filename: string) {
-    const shell = getShell();
-    const baseUrl = shell.service.baseUrl();
-    const mismatch = protocolMismatch(baseUrl);
-    if (mismatch) throw mismatch;
-    const token = shell.service.deviceToken();
-    try {
-      return await shell.attachments.save(`${baseUrl}${attachmentPath(botId, id)}`, filename);
-    } catch (error) {
-      if (shell.service.baseUrl() === baseUrl && shell.service.deviceToken() === token) {
-        const mismatch = nativeProtocolMismatch(error, baseUrl);
-        if (mismatch) throw mismatch;
-        if (decodeProblem(error)?.code === "device_pairing_required") deviceRevoked();
-      }
-      throw error;
-    }
-  },
-  async retry(id: string, messageId: number) { await request(`${botPath(id)}/work/${messageId}/retry`, { method: "POST" }); },
-  async retryTool(id: string, call: string) {
-    await request(`${botPath(id)}/tools/${encodeURIComponent(call)}/retry`, { method: "POST" });
+  attachment: (botId: string, id: string, signal: AbortSignal, expectedScope?: ConnectionScope) =>
+    requestAttachment(signal, (scope, cancellationId) => commands.previewDaemonAttachment(scope, attachmentPath(botId, id), cancellationId), expectedScope),
+  saveAttachment: (botId: string, id: string, filename: string, signal?: AbortSignal, expectedScope?: ConnectionScope) =>
+    requestAttachment(signal, (scope, cancellationId) => commands.downloadDaemonAttachment(scope, {
+      path: attachmentPath(botId, id), filename,
+    }, cancellationId), expectedScope),
+  async retry(id: string, messageId: number, scope?: ConnectionScope) { await request(`${botPath(id)}/work/${messageId}/retry`, { method: "POST" }, scope); },
+  async retryTool(id: string, call: string, scope?: ConnectionScope) {
+    await request(`${botPath(id)}/tools/${encodeURIComponent(call)}/retry`, { method: "POST" }, scope);
   },
   botPermissions: (signal: AbortSignal) => json<BotPermissionSettings>("/settings/bot-permissions", { signal }),
   saveBotPermissions: (permissions: BotPermissionSettings) => json<BotPermissionSettings>("/settings/bot-permissions", {
@@ -394,11 +444,12 @@ export const agentDaemon = {
     json<VaultCredential>(handle ? vaultCredentialPath(handle) : vaultPath, {
       method: handle ? "PATCH" : "POST", body: JSON.stringify(update),
     }, daemon),
-  async pendingCredentialRequests(daemon: string, signal: AbortSignal): Promise<CredentialRequest[]> {
-    const bots = await json<AgentBot[]>("/bots", { signal }, daemon);
+  async pendingCredentialRequests(daemon: string | ConnectionScope, signal: AbortSignal): Promise<CredentialRequest[]> {
+    const scope = typeof daemon === "object" ? daemon : await pairedScope(daemon);
+    const bots = await json<AgentBot[]>("/bots", { signal }, scope);
     const requests = await Promise.all(bots.map(async ({ id }) => {
       try {
-        return await json<CredentialRequest[]>(`${botPath(id)}/credential-requests?status=pending`, { signal }, daemon);
+        return await json<CredentialRequest[]>(`${botPath(id)}/credential-requests?status=pending`, { signal }, scope);
       } catch (error) {
         if (error instanceof DaemonError && error.status === 404) return [];
         throw error;
@@ -406,7 +457,7 @@ export const agentDaemon = {
     }));
     return requests.flat();
   },
-  pendingCredentialRecoveries: (daemon: string, signal: AbortSignal) =>
+  pendingCredentialRecoveries: (daemon: string | ConnectionScope, signal: AbortSignal) =>
     json<CredentialRecovery[]>("/credential-recoveries", { signal }, daemon),
   validateCredentialBindings: (daemon: string, allowedHosts: string[], signal: AbortSignal) =>
     json<string[]>("/credential-requests/host-bindings", { method: "POST", body: JSON.stringify(allowedHosts), signal }, daemon),
@@ -426,17 +477,17 @@ export const agentDaemon = {
     json<McpApp>(mcpAppPath(id), { method: "PUT", body: JSON.stringify(app) }, daemon),
   saveMcpPermissions: (daemon: string, id: string, permission: McpPermission) =>
     json<McpApp>(mcpAppPath(id), { method: "PATCH", body: JSON.stringify({ permission }) }, daemon),
-  startMcpAuthorization: (daemon: string, app: string, connection: string | undefined, redirectUri: string | undefined, signal: AbortSignal) =>
+  startMcpAuthorization: (scope: ConnectionScope, app: string, connection: string | undefined, redirectUri: string | undefined, signal: AbortSignal) =>
     json<{ id: string; authorizationUrl: string }>(`${mcpAppPath(app)}/authorization`, {
       method: "POST", body: JSON.stringify({ connection, redirectUri }), signal,
-    }, daemon),
-  mcpAuthorization: (daemon: string, id: string, signal: AbortSignal) =>
-    json<McpAuthorization>(mcpAuthorizationPath(id), { signal }, daemon),
-  async submitMcpAuthorizationCallback(daemon: string, id: string, query: string, signal: AbortSignal) {
-    await request(`${mcpAuthorizationPath(id)}/callback`, { method: "POST", body: JSON.stringify({ query }), signal }, daemon);
+    }, scope),
+  mcpAuthorization: (scope: ConnectionScope, id: string, signal: AbortSignal) =>
+    json<McpAuthorization>(mcpAuthorizationPath(id), { signal }, scope),
+  async submitMcpAuthorizationCallback(scope: ConnectionScope, id: string, query: string, signal: AbortSignal) {
+    await request(`${mcpAuthorizationPath(id)}/callback`, { method: "POST", body: JSON.stringify({ query }), signal }, scope);
   },
-  async cancelMcpAuthorization(daemon: string, id: string) {
-    await request(mcpAuthorizationPath(id), { method: "DELETE" }, daemon);
+  async cancelMcpAuthorization(scope: ConnectionScope, id: string) {
+    await request(mcpAuthorizationPath(id), { method: "DELETE" }, scope);
   },
   async removeMcpApp(daemon: string, id: string) {
     await request(mcpAppPath(id), { method: "DELETE" }, daemon);
@@ -444,24 +495,24 @@ export const agentDaemon = {
   async removeMcpConnection(daemon: string, app: string, connection: string) {
     await request(mcpConnectionPath(app, connection), { method: "DELETE" }, daemon);
   },
-  async respondApproval(id: string, approval: string, decision: ApprovalDecision) {
+  async respondApproval(id: string, approval: string, decision: ApprovalDecision, scope?: ConnectionScope) {
     await request(`${botPath(id)}/approvals/${encodeURIComponent(approval)}`, {
       method: "POST", body: JSON.stringify({ decision }),
-    });
+    }, scope);
   },
-  settings: () => json<AgentSettings>("/settings"),
-  saveSettings: (settings: { provider: Provider; model: string; apiKey?: string }, confirmed = false) =>
-    json<AgentSettings>(switchPath("/settings", confirmed), { method: "PUT", body: JSON.stringify(settings) }),
-  providerConfigurations: (signal: AbortSignal) => json<ProviderConfigurations>(providersPath, { signal }),
-  providerModels: (connection: ProviderConnection & { id?: string }, signal: AbortSignal) =>
-    json<{ models: string[] }>(`${providersPath}/models`, { method: "POST", body: JSON.stringify(connection), signal }),
-  saveProviderConfiguration: (configuration: ProviderConfigurationUpdate, edit?: Pick<ProviderConfiguration, "id" | "revision">, confirmed = false) =>
+  settings: (signal?: AbortSignal, scope?: ConnectionScope) => json<AgentSettings>("/settings", signal ? { signal } : {}, scope),
+  saveSettings: (settings: { provider: Provider; model: string; apiKey?: string }, confirmed = false, scope?: ConnectionScope) =>
+    json<AgentSettings>(switchPath("/settings", confirmed), { method: "PUT", body: JSON.stringify(settings) }, scope),
+  providerConfigurations: (signal: AbortSignal, scope?: ConnectionScope) => json<ProviderConfigurations>(providersPath, { signal }, scope),
+  providerModels: (connection: ProviderConnection & { id?: string }, signal: AbortSignal, scope?: ConnectionScope) =>
+    json<{ models: string[] }>(`${providersPath}/models`, { method: "POST", body: JSON.stringify(connection), signal }, scope),
+  saveProviderConfiguration: (configuration: ProviderConfigurationUpdate, edit?: Pick<ProviderConfiguration, "id" | "revision">, confirmed = false, scope?: ConnectionScope) =>
     json<ProviderConfigurations>(switchPath(edit ? providerPath(edit.id) : providersPath, confirmed), {
       method: edit ? "PUT" : "POST",
       body: JSON.stringify(edit ? { ...configuration, revision: edit.revision } : configuration),
-    }),
-  activateProviderConfiguration: (id: string, confirmed = false) =>
-    json<ProviderConfigurations>(switchPath(`${providerPath(id)}/activate`, confirmed), { method: "POST" }),
+    }, scope),
+  activateProviderConfiguration: (id: string, confirmed = false, scope?: ConnectionScope) =>
+    json<ProviderConfigurations>(switchPath(`${providerPath(id)}/activate`, confirmed), { method: "POST" }, scope),
 };
 
 type DurableConversationFrame = { id: string; event: string; data: unknown };
@@ -486,99 +537,105 @@ export async function followConversation(
   signal: AbortSignal,
   connected: () => void,
   received: (frame: ConversationFrame) => void,
+  expectedScope?: ConnectionScope,
 ): Promise<void> {
-  const baseUrl = getShell().service.baseUrl();
-  const response = await request(`${botPath(botId)}/events`, {
-    headers: { "Last-Event-ID": cursor }, signal,
-  }, baseUrl);
-  await readConversationEvents(response, signal, {
-    durable: { cursor, receive: received },
-    connected,
-    liveReply: received,
+  const scope = expectedScope ?? await pairedScope();
+  await followDaemonEvents(scope, { path: `${botPath(botId)}/events`, lastEventId: cursor }, signal, payload => {
+    if (payload.kind === "connected") {
+      connected();
+      return;
+    }
+    const { id, event, data } = payload;
+    if (id) {
+      if (!/^\d+$/.test(id) || BigInt(id) <= BigInt(cursor)) return;
+      const payload = readEventData<unknown>(data);
+      if (event === "item") {
+        const item = payload as ConversationItem;
+        if (item?.kind === "message" && workNeedsProvider(item.work)) reportProviderUnconfigured(scope);
+      } else if (event === "error" && decodeProblem(payload)?.code === "provider_unconfigured") {
+        reportProviderUnconfigured(scope);
+      }
+      received({ id, event, data: payload });
+      cursor = id;
+    } else if (event === "fragment" || event === "fragment_snapshot") {
+      received({ event, data: readEventData<ReplyFragment>(data) });
+    } else if (event === "error") {
+      received({ event, data: readStreamError(data, scope) });
+    }
   });
+}
+
+export async function probePairedDaemonProtocol(signal: AbortSignal, expectedScope?: ConnectionScope): Promise<true> {
+  const scope = expectedScope ?? await pairedScope();
+  return probeDaemonProtocol(scope.expectedOrigin, { signal, pairedScope: scope });
 }
 
 export async function followConversationSync(
-  baseUrl: string,
+  daemon: string | ConnectionScope,
   signal: AbortSignal,
   received: (frame: ConversationSyncFrame) => void,
 ): Promise<void> {
-  await probeDaemonProtocol(baseUrl, { signal });
-  const response = await request("/conversations/events", { signal }, baseUrl);
-  await readConversationEvents(response, signal, {
-    caughtUp: () => received({ event: "caught_up" }),
-    credentialRequest: data => received({ event: "credential_request", data }),
-    notification: data => received({ event: "device_notification", data }),
+  const scope = typeof daemon === "object" ? daemon : await pairedScope(daemon);
+  await probeDaemonProtocol(scope.expectedOrigin, { signal, pairedScope: scope });
+  await followDaemonEvents(scope, { path: "/conversations/events", lastEventId: null }, signal, payload => {
+    if (payload.kind !== "event" || payload.id) return;
+    const { event, data } = payload;
+    if (event === "caught_up") received({ event });
+    else if (event === "device_notification") received({ event, data: readEventData<DeviceNotification>(data) });
+    else if (event === "credential_request") received({ event, data: readEventData<CredentialRequest>(data) });
+    else if (event === "error") readStreamError(data, scope);
   });
 }
 
-async function readConversationEvents(
-  response: Response,
+function readEventData<T>(data: string): T {
+  try { return JSON.parse(data); }
+  catch (cause) { throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" }, { cause }); }
+}
+
+function readStreamError(data: string, scope: ConnectionScope): unknown {
+  const payload = readEventData<unknown>(data);
+  const problem = decodeProblem(payload);
+  if (problem?.code === "provider_unconfigured") reportProviderUnconfigured(scope);
+  if (problem?.code === "storage_failed") throw new DaemonError(500, problem);
+  return payload;
+}
+
+async function followDaemonEvents(
+  scope: ConnectionScope,
+  request: StreamRequest,
   signal: AbortSignal,
-  { durable, connected, liveReply, caughtUp, notification, credentialRequest }: {
-    durable?: { cursor: string; receive: (frame: DurableConversationFrame) => void };
-    connected?: () => void;
-    liveReply?: (frame: ReplyFragmentFrame | TransientTurnErrorFrame) => void;
-    caughtUp?: () => void;
-    notification?: (data: DeviceNotification) => void;
-    credentialRequest?: (data: CredentialRequest) => void;
-  },
+  received: (payload: StreamFrame["payload"]) => void,
 ): Promise<void> {
-  if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
-    throw invalidDaemonResponse(response);
-  }
-  connected?.();
-  const reader = response.body.getReader();
-  const readFrame = (data: string) => {
-    try { return JSON.parse(data); }
-    catch (cause) { throw invalidDaemonResponse(response, cause); }
-  };
-  const decoder = new TextDecoder();
-  let cursor = durable?.cursor ?? "0";
-  let pending = "";
+  const mismatch = protocolMismatch(scope.expectedOrigin, scope.connectionGeneration);
+  if (mismatch) throw mismatch;
+  const stop = new AbortController();
+  const streamSignal = AbortSignal.any([signal, stop.signal]);
+  let channel: Channel<StreamFrame> | undefined;
+  let response: JsonResponse;
   try {
-    while (true) {
-      const chunk = await readDaemonBody(() => reader.read(), signal);
-      if (chunk.done) return;
-      pending += decoder.decode(chunk.value, { stream: true });
-      // Axum terminates each field and frame with LF, including keepalive comments.
-      for (let boundary = pending.indexOf("\n\n"); boundary >= 0; boundary = pending.indexOf("\n\n")) {
-        const frame = pending.slice(0, boundary);
-        pending = pending.slice(boundary + 2);
-        if (frame.startsWith(":")) continue;
-        const fields = frame.split("\n");
-        const id = fields.find(line => line.startsWith("id: "))?.slice(4);
-        const event = fields.find(line => line.startsWith("event: "))?.slice(7);
-        if (event === "caught_up" && !id) {
-          caughtUp?.();
-          continue;
-        }
-        const data = fields.filter(line => line.startsWith("data: ")).map(line => line.slice(6)).join("\n");
-        if (event === "device_notification" && !id) {
-          notification?.(readFrame(data));
-          continue;
-        }
-        if (event === "credential_request" && !id) {
-          credentialRequest?.(readFrame(data));
-          continue;
-        }
-        if (event === "error" && !id) {
-          const payload: unknown = readFrame(data);
-          const problem = decodeProblem(payload);
-          if (problem?.code === "storage_failed") throw new DaemonError(500, problem);
-          liveReply?.({ event, data: payload });
-          continue;
-        }
-        if ((event === "fragment" || event === "fragment_snapshot") && !id) {
-          liveReply?.({ event, data: readFrame(data) });
-          continue;
-        }
-        if (!durable || !id || !event || !/^\d+$/.test(id) || BigInt(id) <= BigInt(cursor)) continue;
-        durable.receive({ id, event, data: readFrame(data) });
-        cursor = id;
+    response = await withDaemonRequest(scope, streamSignal, handle => {
+      const frames = channel = new Channel<StreamFrame>();
+      async function receive(frame: StreamFrame) {
+        if (frame.connectionGeneration !== scope.connectionGeneration) throw connectionChanged();
+        await checkActiveScope(scope);
+        streamSignal.throwIfAborted();
+        received(frame.payload);
+        streamSignal.throwIfAborted();
+        await resultOf(commands.acknowledgeDaemonStream(handle, frame.sequence));
       }
-    }
+      frames.onmessage = frame => {
+        if (!streamSignal.aborted) void receive(frame).catch(cause => stop.abort(cause));
+      };
+      return commands.streamDaemonEvents(handle, request, frames);
+    });
+  } catch (cause) {
+    signal.throwIfAborted();
+    if (cause instanceof DaemonError) throw cause;
+    const problem = problemFromError(cause);
+    if (problem.code === "shell_connection_changed") throw connectionChanged();
+    throw new DaemonError(undefined, problem, { cause });
   } finally {
-    void reader.cancel().catch(() => undefined);
+    if (channel) channel.onmessage = () => {};
   }
+  await checkedResponse(scope, response, signal);
 }

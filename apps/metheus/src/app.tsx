@@ -1,64 +1,149 @@
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
-import { StrictMode, useEffect, useState, useSyncExternalStore } from "react";
+import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { StrictMode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { ProblemDisplay } from "./components/ProblemDisplay.tsx";
 import { AgentDesktop } from "./components/AgentDesktop.tsx";
+import { OnboardingShell } from "./components/OnboardingShell.tsx";
+import { queueNotificationTarget, setOnboardingConnectionTab, setUiConnectionGeneration } from "./lib/appUiStore.ts";
 import { applicationMenuLabels } from "./lib/applicationMenu.ts";
-import { connectionState, pairService, subscribeConnection } from "./lib/pairing.ts";
-import { shellNotice, type ShellNotice } from "./lib/problems.ts";
-import { getShell } from "./lib/shell.ts";
+import { daemonBootstrap, resultOf } from "./lib/daemonIpc.ts";
+import { commands, events, type BootstrapState, type PairingDecision, type PendingPairingInfo } from "./lib/generated/bindings.ts";
+import { desktopTimelineCache } from "./lib/indexedTimelineCache.ts";
+import { subscribeNativeEvent } from "./lib/nativeEvents.ts";
+import { connectionState, initializeConnection, isCurrentConnection, resolvePairingLink, subscribeConnection, subscribePairingRequests, watchConnection } from "./lib/pairing.ts";
+import { translate } from "./lib/i18n/catalogs.ts";
+import { problemFromError, shellNotice, type ShellNotice } from "./lib/problems.ts";
 import { AppearanceProvider } from "./lib/appearance.tsx";
 import { DisplayLanguageProvider, useDisplayLanguage } from "./lib/i18n/displayLanguage.tsx";
 import "./index.css";
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: { retry: 1, staleTime: 5_000 },
-  },
-});
+function ConnectionWorkspace({ cacheReset, ...props }: ComponentProps<typeof AgentDesktop> & { cacheReset?: Promise<void> | undefined }) {
+  // The origin and generation key also scopes settings queries and mutation state.
+  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: 1, staleTime: 5_000 } } }));
+  const [cacheAvailable, setCacheAvailable] = useState(!cacheReset);
+  useEffect(() => {
+    let current = true;
+    void cacheReset?.then(() => { if (current) setCacheAvailable(true); });
+    return () => { current = false; client.clear(); };
+  }, [cacheReset, client]);
+  return <QueryClientProvider client={client}><AgentDesktop {...props} cacheAvailable={cacheAvailable} /></QueryClientProvider>;
+}
 
-function Root() {
+function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   const connection = useSyncExternalStore(subscribeConnection, connectionState);
-  const queryClient = useQueryClient();
   const { locale } = useDisplayLanguage();
   const [menuProblem, setMenuProblem] = useState<ShellNotice>();
+  const [notificationOpenProblem, setNotificationOpenProblem] = useState<ShellNotice>();
   const [pairingRequestProblem, setPairingRequestProblem] = useState<ShellNotice>();
-  useEffect(() => { if (!connection.paired) queryClient.clear(); }, [connection.paired, queryClient]);
-  useEffect(() => getShell().pairing.onRequest(request => {
+  const [link, setLink] = useState<PendingPairingInfo>();
+  const [linksChecked, setLinksChecked] = useState(false);
+  const [openingLink, setOpeningLink] = useState(false);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const activeLink = link?.connectionGeneration === connection.connectionGeneration ? link : undefined;
+  useLayoutEffect(() => setUiConnectionGeneration(connection.connectionGeneration), [connection.connectionGeneration]);
+  useEffect(() => watchConnection(error => setPairingRequestProblem(shellNotice(error))), []);
+  useEffect(() => subscribeNativeEvent(events.deviceNotificationOpened, target => {
+    if (isCurrentConnection(target.scope)) queueNotificationTarget(target.scope, target);
+  }, error => setNotificationOpenProblem(shellNotice(error, { code: "shell_notification_failed" }))), []);
+  useEffect(() => subscribePairingRequests(request => {
     setPairingRequestProblem(undefined);
-    void pairService(request);
-  }, error => setPairingRequestProblem(shellNotice(error))), []);
+    setLink(request);
+  }, error => {
+    setPairingRequestProblem(shellNotice(error));
+    setLinksChecked(true);
+  }, () => setLinksChecked(true)), []);
   useEffect(() => {
-    const menu = getShell().applicationMenu;
-    if (!menu) return;
+    if (!activeLink || activeLink.requiresConfirmation || connection.pending || openingLink) return;
+    if (!connection.paired) setOnboardingConnectionTab("remote");
+    setLink(undefined);
+    setOpeningLink(true);
+    void resolvePairingLink(activeLink, "pair").finally(() => setOpeningLink(false));
+  }, [activeLink, connection.paired, connection.pending, openingLink]);
+
+  async function decide(request: PendingPairingInfo, decision: PairingDecision) {
+    try { await resolvePairingLink(request, decision); }
+    catch (error) {
+      if (request.connectionGeneration === connectionState().connectionGeneration && problemFromError(error).code !== "shell_connection_changed") {
+        setPairingRequestProblem(shellNotice(error));
+      }
+    }
+    finally { setLink(current => current?.id === request.id ? undefined : current); }
+  }
+  useEffect(() => {
+    if (!bootstrap.macos) return;
     let current = true;
-    void menu.setLabels(applicationMenuLabels(locale)).then(
+    void resultOf(commands.setApplicationMenuLabels(applicationMenuLabels(locale))).then(
       () => { if (current) setMenuProblem(undefined); },
       error => { if (current) setMenuProblem(shellNotice(error, { code: "shell_application_menu_failed" })); },
     );
     return () => { current = false; };
-  }, [locale]);
+  }, [bootstrap.macos, locale]);
+  const checkingLinks = !linksChecked;
+  const pairingFromLink = openingLink || activeLink !== undefined;
   return (
     <AppearanceProvider>
       <TooltipProvider>
-        <AgentDesktop daemon={getShell().agentDaemon} paired={connection.paired} baseUrl={connection.serviceUrl}
-          pairingError={connection.problem ?? pairingRequestProblem}
-          pairingPending={connection.pending} menuProblem={menuProblem} />
+        {!connection.paired && (checkingLinks || pairingFromLink)
+          ? <OnboardingShell step={1} title={translate(locale, "connection.title")}>
+            <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Spinner aria-hidden="true" /> {translate(locale, pairingFromLink ? "connection.pairingFromLink" : "connection.checkingLinks")}
+            </p>
+          </OnboardingShell>
+          : <ConnectionWorkspace key={JSON.stringify([connection.paired ? connection.serviceUrl : null, connection.connectionGeneration])}
+            daemon={connection.localDaemon} paired={connection.paired} baseUrl={connection.serviceUrl}
+            connectionGeneration={connection.connectionGeneration} cacheReset={connection.cacheReset}
+            pairingError={connection.problem ?? pairingRequestProblem}
+            pairingPending={connection.pending} menuProblem={menuProblem} notificationOpenProblem={notificationOpenProblem} />}
+        {activeLink?.requiresConfirmation && <AlertDialog open onOpenChange={open => {
+          if (!open && !connection.pending) void decide(activeLink, "cancel");
+        }}>
+          <AlertDialogContent initialFocus={cancel}>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{translate(locale, "connection.switchTitle")}</AlertDialogTitle>
+              <AlertDialogDescription className="break-words">
+                {translate(locale, "connection.switchHint", { origin: activeLink.serviceUrl })}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <Button ref={cancel} variant="outline" disabled={connection.pending}
+                onClick={() => void decide(activeLink, "cancel")}>{translate(locale, "conversation.cancel")}</Button>
+              <Button disabled={connection.pending} onClick={() => void decide(activeLink, "confirm_switch")}>
+                {translate(locale, "connection.switchConfirm")}
+              </Button>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>}
       </TooltipProvider>
     </AppearanceProvider>
   );
 }
 
-export function startApp(startupProblem?: ShellNotice): void {
-  const languages = startupProblem ? navigator.languages : getShell().preferredLanguages;
-  createRoot(document.getElementById("root")!).render(
+export async function startApp(): Promise<void> {
+  const root = createRoot(document.getElementById("root")!);
+  let bootstrap: BootstrapState;
+  try {
+    bootstrap = await daemonBootstrap();
+  } catch (error) {
+    root.render(
+      <DisplayLanguageProvider preferredLanguages={navigator.languages}>
+        <ProblemDisplay problem={shellNotice(error)} className="m-4 w-auto" />
+      </DisplayLanguageProvider>,
+    );
+    return;
+  }
+  const cacheReady = desktopTimelineCache.removeUnpairedDaemons(bootstrap.baseUrl ?? undefined).catch(error => {
+    console.warn("Could not remove cached Conversations for unpaired daemons.", error);
+  });
+  initializeConnection(bootstrap, cacheReady);
+  root.render(
     <StrictMode>
-      <QueryClientProvider client={queryClient}>
-        <DisplayLanguageProvider preferredLanguages={languages}>
-          {startupProblem ? <ProblemDisplay problem={startupProblem} className="m-4 w-auto" /> : <Root />}
-        </DisplayLanguageProvider>
-      </QueryClientProvider>
+      <DisplayLanguageProvider preferredLanguages={bootstrap.preferredLanguages}>
+        <Root bootstrap={bootstrap} />
+      </DisplayLanguageProvider>
     </StrictMode>,
   );
 }

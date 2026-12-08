@@ -2,8 +2,8 @@ import { agentDaemon, type McpApp, type McpAppUpdate } from "./agentDaemon.ts";
 import { catalogs, translate } from "./i18n/catalogs.ts";
 import type { Locale } from "./i18n/locale.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
-import type { ShellProblemBody } from "./problems.ts";
-import { getShell } from "./shell.ts";
+import { resultOf } from "./daemonIpc.ts";
+import { commands, type ConnectionScope, type PreparedCallback } from "./generated/bindings.ts";
 
 type Connection = Pick<McpAppUpdate, "endpoint" | "authentication"> & { account: string };
 export type McpAppDraft = Omit<McpAppUpdate, "account" | "credential"> & Connection & { credential: string };
@@ -21,31 +21,26 @@ export function mcpAppUpdate({ name, description, endpoint, account, authenticat
   };
 }
 
-export async function authorizeMcpApp(daemon: string, app: McpApp, connection: string | undefined, signal: AbortSignal): Promise<DisplayProblem | undefined> {
-  const shell = getShell();
-  const usesRelay = app.official?.authorizationMode === "loopback" && new URL(daemon).protocol === "https:";
-  const relay = usesRelay ? shell.mcpOAuth : undefined;
-  if (usesRelay && !relay) {
-    throw { code: "shell_mcp_callback_failed", message: "The desktop authorization callback is unavailable" } satisfies ShellProblemBody;
-  }
-  let listener: Awaited<ReturnType<NonNullable<typeof relay>["prepare"]>> | undefined;
+export async function authorizeMcpApp(scope: ConnectionScope, app: McpApp, connection: string | undefined, signal: AbortSignal): Promise<DisplayProblem | undefined> {
+  const usesRelay = app.official?.authorizationMode === "loopback" && new URL(scope.expectedOrigin).protocol === "https:";
+  let listener: PreparedCallback | undefined;
   let attempt: string | undefined;
   let complete = false;
-  const cancelListener = () => { if (listener) void relay?.cancel(listener.id).catch(() => undefined); };
+  const cancelListener = () => { if (listener) void resultOf(commands.cancelMcpOauthCallback(listener.id)).catch(() => undefined); };
   signal.addEventListener("abort", cancelListener, { once: true });
   try {
-    listener = await relay?.prepare();
+    if (usesRelay) listener = await resultOf(commands.prepareMcpOauthCallback());
     signal.throwIfAborted();
-    const start = await agentDaemon.startMcpAuthorization(daemon, app.id, connection, listener?.redirectUri, signal);
+    const start = await agentDaemon.startMcpAuthorization(scope, app.id, connection, listener?.redirectUri, signal);
     attempt = start.id;
     signal.throwIfAborted();
-    await shell.browser.open(start.authorizationUrl);
-    if (listener && relay) {
-      const query = await relay.receive(listener.id);
-      await agentDaemon.submitMcpAuthorizationCallback(daemon, attempt, query, signal);
+    await resultOf(commands.openBrowser(start.authorizationUrl));
+    if (listener) {
+      const query = await resultOf(commands.receiveMcpOauthCallback(listener.id));
+      await agentDaemon.submitMcpAuthorizationCallback(scope, attempt, query, signal);
     }
     for (;;) {
-      const result = await agentDaemon.mcpAuthorization(daemon, attempt, signal);
+      const result = await agentDaemon.mcpAuthorization(scope, attempt, signal);
       if (result.status === "connected") {
         complete = true;
         return;
@@ -57,7 +52,7 @@ export async function authorizeMcpApp(daemon: string, app: McpApp, connection: s
   } finally {
     signal.removeEventListener("abort", cancelListener);
     cancelListener();
-    if (attempt && !complete) void agentDaemon.cancelMcpAuthorization(daemon, attempt).catch(() => undefined);
+    if (attempt && !complete) void agentDaemon.cancelMcpAuthorization(scope, attempt).catch(() => undefined);
   }
 }
 

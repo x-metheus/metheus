@@ -22,7 +22,8 @@ import type { Locale } from "../lib/i18n/locale.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { shellNotice, type ShellNotice } from "../lib/problems.ts";
 import { parseHttpsImageUrl } from "../lib/remoteImageUrl.ts";
-import { getShell } from "../lib/shell.ts";
+import { resultOf } from "../lib/daemonIpc.ts";
+import { commands } from "../lib/generated/bindings.ts";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
 import { BotCardField, BotCardForm } from "./BotCardForm.tsx";
 import { BotCardIcon } from "./BotCardIcon.tsx";
@@ -115,7 +116,7 @@ function CardButton({ id, itemIndex, variant }: { id: string; itemIndex: number 
     <Button type="button" size="sm" variant={buttonVariants[variant]} className={buttonLayout} onClick={async () => {
       setLinkError(undefined);
       try {
-        await getShell().browser.open(button.url);
+        await resultOf(commands.openBrowser(button.url));
       } catch (error) {
         setLinkError(shellNotice(error, { code: "shell_browser_open_failed" }));
       }

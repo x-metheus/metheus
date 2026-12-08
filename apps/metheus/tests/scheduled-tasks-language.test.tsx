@@ -8,7 +8,7 @@ import { ScheduledTasks, scheduledTasksKey } from "../src/components/ScheduledTa
 import type { ScheduledTask, ScheduleRecurrence, ToolProgress } from "../src/lib/agentDaemon.ts";
 import { DisplayLanguageProvider, useDisplayLanguage } from "../src/lib/i18n/displayLanguage.tsx";
 import { decodeProblem } from "../src/lib/problems.ts";
-import type { Shell } from "../src/lib/shell.ts";
+import { installNativeFixture } from "./helpers/native-daemon.ts";
 
 const baseUrl = "https://daemon.example";
 const botId = "fixture-bot";
@@ -80,11 +80,10 @@ const task: ScheduledTask = {
 };
 
 test("a missing webhook renders a localized problem with an action to reload Scheduled Tasks", async () => {
-  const originalShell = globalThis.__METHEUS_SHELL__;
-  globalThis.__METHEUS_SHELL__ = {
+  const restoreNative = installNativeFixture({
     protocol: { version: 6, header: "x-metheus-protocol-version" },
-    service: { baseUrl: () => baseUrl, deviceToken: () => "fixture-pairing" },
-  } as Shell;
+    baseUrl: baseUrl,
+  });
   const diagnostic = "Scheduled Task webhook not found";
   const fetcher = spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(Response.json({ code: "webhook_not_found", message: diagnostic }, { status: 404 }))
@@ -105,7 +104,7 @@ test("a missing webhook renders a localized problem with an action to reload Sch
     });
   } finally {
     fetcher.mockRestore();
-    globalThis.__METHEUS_SHELL__ = originalShell;
+    restoreNative();
   }
 });
 

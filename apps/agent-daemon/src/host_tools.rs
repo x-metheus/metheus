@@ -8,7 +8,9 @@ mod windows;
 
 use std::path::PathBuf;
 
-use metheus_daemon_instance::PROVIDER_CREDENTIAL_ENV;
+use metheus_daemon_instance::{
+    MANAGED_SESSION_PATH_ENV, MANAGED_SHUTDOWN_TOKEN_ENV, PROVIDER_CREDENTIAL_ENV,
+};
 use rig_core::tool::Tool;
 use rig_harness::prelude::{App, AppPerCallExt, PerCallShell, Processes, Resource, ToolOptions};
 use rig_harness::rig_tools::{Edit, Read, Shell, Write};
@@ -38,7 +40,11 @@ pub(crate) fn register(app: &mut App, workspace: Option<WorkspaceRoot>) {
         processes
             .launcher()
             .without_env(PROVIDER_CREDENTIAL_ENV)
-            .without_env([crate::DESKTOP_INGRESS_ENV]),
+            .without_env([
+                crate::DESKTOP_INGRESS_ENV,
+                MANAGED_SHUTDOWN_TOKEN_ENV,
+                MANAGED_SESSION_PATH_ENV,
+            ]),
     );
     #[cfg(windows)]
     let shell = windows::WindowsShell(shell);

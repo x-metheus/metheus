@@ -6,7 +6,7 @@ import { agentDaemon } from "../src/lib/agentDaemon.ts";
 import { applyConversationFrame, createConversationFeed } from "../src/lib/conversationSession.ts";
 import { takeCredentialFields, type CredentialRequest } from "../src/lib/credentialRequests.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
-import type { Shell } from "../src/lib/shell.ts";
+import { installNativeFixture } from "./helpers/native-daemon.ts";
 
 const pending: CredentialRequest = {
   id: "request-1", bot: "fixture-bot", status: "pending", kind: "login", persistence: "vault",
@@ -73,11 +73,10 @@ test("a terminal credential event closes the native card and later pending repla
 
 test.each(["vault", "ephemeral"] as const)("%s capture clears fields before sending them only to the paired daemon", async (persistence) => {
   const daemon = "https://daemon.example";
-  const prior = globalThis.__METHEUS_SHELL__;
-  globalThis.__METHEUS_SHELL__ = {
+  const restoreNative = installNativeFixture({
     protocol: { version: 1, header: "x-metheus-protocol-version" },
-    service: { baseUrl: () => daemon, deviceToken: () => "fixture-pairing" },
-  } as Shell;
+    baseUrl: daemon,
+  });
   const inputs = [{ name: "username", value: "analyst" }, { name: "password", value: "fixture-password" }];
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(null, { status: 202 }));
   try {
@@ -97,6 +96,6 @@ test.each(["vault", "ephemeral"] as const)("%s capture clears fields before send
     });
   } finally {
     fetcher.mockRestore();
-    globalThis.__METHEUS_SHELL__ = prior;
+    restoreNative();
   }
 });

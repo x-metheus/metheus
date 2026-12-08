@@ -90,7 +90,8 @@ export async function syncConversations(
         }
       });
     } catch (error) {
-      if (error instanceof ProtocolMismatch || (error instanceof DaemonError && error.status === 401)) return;
+      if (error instanceof ProtocolMismatch || (error instanceof DaemonError &&
+        (error.status === 401 || error.code === "desktop_connection_changed"))) return;
       report(error);
     } finally {
       catchUp.abort();

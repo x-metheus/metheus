@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Window, type HTMLElement as BrowserElement, type HTMLInputElement as BrowserInput, type HTMLTextAreaElement as BrowserTextarea } from "happy-dom";
+import { Window, type HTMLElement as BrowserElement, type HTMLButtonElement as BrowserButton, type HTMLInputElement as BrowserInput, type HTMLTextAreaElement as BrowserTextarea } from "happy-dom";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentConversationView } from "../src/components/AgentConversation.tsx";
@@ -14,21 +14,28 @@ import { ProviderSettings } from "../src/components/settings/ProviderSettings.ts
 import { SettingsDialog, useSettingsDialog } from "../src/components/settings/Settings.tsx";
 import { SidebarProvider } from "../src/components/ui/sidebar.tsx";
 import { TooltipProvider } from "../src/components/ui/tooltip.tsx";
-import type { AgentSettings, BotCardPart, BotPermissionSettings, ProviderConfigurations, VaultCredential } from "../src/lib/agentDaemon.ts";
+import type { AgentSettings, BotCardPart, BotPermissionSettings, ConversationSnapshot, ProviderConfigurations, VaultCredential } from "../src/lib/agentDaemon.ts";
 import { AppearanceProvider } from "../src/lib/appearance.tsx";
+import { setUiConnectionGeneration } from "../src/lib/appUiStore.ts";
 import { createConversationFeed, reconcileConversationSnapshot } from "../src/lib/conversationSession.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
-import type { LocalDaemonController } from "../src/lib/localDaemon.ts";
-import type { LocalAgentDaemon, Shell } from "../src/lib/shell.ts";
+import { useLocalDaemon, type LocalDaemonController } from "../src/lib/localDaemon.ts";
+import type { LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
+import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
+import { initializeConnection } from "../src/lib/pairing.ts";
+import { agentSettingsKey } from "../src/lib/useAgentSettings.ts";
+import { installNativeFixture } from "./helpers/native-daemon.ts";
 
 const unexpectedDaemonCall = async () => { throw new Error("Unexpected Agent Daemon call"); };
 const local: LocalDaemonController = {
-  autostart: false, ready: false, attached: false, checking: false, pairing: false, error: undefined,
-  check: unexpectedDaemonCall, pairLocal: unexpectedDaemonCall, setAutostart: unexpectedDaemonCall,
+  mode: "manual", canSetMode: true, managed: false, attached: false, checking: false, error: undefined,
+  check: unexpectedDaemonCall, pairLocal: unexpectedDaemonCall, setMode: unexpectedDaemonCall,
 };
 
+type StartDesktop = (languages: string[], content?: ReactNode) => Promise<void>;
+
 async function withDesktop(
-  run: (browser: Window, start: (languages: string[], content?: ReactNode) => Promise<void>) => Promise<void>,
+  run: (browser: Window, start: StartDesktop) => Promise<void>,
   view: ReactNode = <GeneralSettings local={local} />,
 ) {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
@@ -36,8 +43,9 @@ async function withDesktop(
   browser.document.body.append(element);
   const globals = {
     window: browser, document: browser.document, localStorage: browser.localStorage,
-    HTMLElement: browser.HTMLElement, Element: browser.Element, Node: browser.Node, FormData: browser.FormData,
+    HTMLElement: browser.HTMLElement, Element: browser.Element, Node: browser.Node, FormData: browser.FormData, File: browser.File,
     MutationObserver: browser.MutationObserver, ResizeObserver: browser.ResizeObserver,
+    getComputedStyle: browser.getComputedStyle.bind(browser),
     requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
     cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
     IS_REACT_ACT_ENVIRONMENT: true,
@@ -77,12 +85,12 @@ test("General applies a chosen language immediately and remembers it on the next
   await withDesktop(async (browser, start) => {
     await start(["fr-FR", "zh-HK"]);
     expect(browser.document.documentElement.lang).toBe("zh-Hant");
-    expect(browser.document.body.textContent).toContain("開啟 Metheus 時啟動本機 Agent Daemon");
+    expect(browser.document.body.textContent).toContain("本機 Agent Daemon 執行模式");
 
     await chooseLanguage(browser, "日本語");
     expect(browser.document.documentElement.lang).toBe("ja");
     expect(browser.document.body.textContent).toContain("表示言語");
-    expect(browser.document.body.textContent).toContain("Metheus の起動時にローカルの Agent Daemon を起動する");
+    expect(browser.document.body.textContent).toContain("ローカルの Agent Daemon の実行モード");
 
     await start(["zh-SG"]);
     expect(browser.document.documentElement.lang).toBe("ja");
@@ -94,10 +102,139 @@ test("General applies a chosen language immediately and remembers it on the next
   });
 });
 
+test("appearance changes from the desktop UI store apply and persist across launches", async () => {
+  const { setAppearanceMode } = await import("../src/lib/appUiStore.ts");
+  await withDesktop(async (browser, start) => {
+    browser.localStorage.setItem("metheus.appearance", "light");
+    await start(["en"]);
+    expect(browser.document.documentElement.style.colorScheme).toBe("light");
+
+    await act(async () => setAppearanceMode("dark"));
+    expect(browser.document.documentElement.classList.contains("dark")).toBe(true);
+    expect(browser.localStorage.getItem("metheus.appearance")).toBe("dark");
+
+    await start(["en"]);
+    expect(browser.document.documentElement.style.colorScheme).toBe("dark");
+  });
+});
+
+test("selected Bot preferences keep separate choices for each Agent Daemon", async () => {
+  const { restoreSelectedBot, selectBot, useAppUi } = await import("../src/lib/appUiStore.ts");
+  const first = "https://first-daemon.example";
+  const second = "https://second-daemon.example";
+  function Selection() {
+    const stored = useAppUi(state => state.selectedBots[first]);
+    const other = useAppUi(state => state.selectedBots[second]);
+    return <output>{stored} / {other}</output>;
+  }
+
+  await withDesktop(async (browser, start) => {
+    browser.localStorage.setItem(`metheus.agent-bot:${first}`, "first-bot");
+    browser.localStorage.setItem(`metheus.agent-bot:${second}`, "second-bot");
+    restoreSelectedBot(first);
+    restoreSelectedBot(second);
+    await start(["en"]);
+    expect(browser.document.querySelector("output")?.textContent).toBe("first-bot / second-bot");
+    await act(async () => selectBot(first, "replacement-bot"));
+    expect(browser.document.querySelector("output")?.textContent).toBe("replacement-bot / second-bot");
+    expect(browser.localStorage.getItem(`metheus.agent-bot:${first}`)).toBe("replacement-bot");
+    expect(browser.localStorage.getItem(`metheus.agent-bot:${second}`)).toBe("second-bot");
+  }, <Selection />);
+});
+
+test("skipping provider setup lasts only for the current connection generation", async () => {
+  const { setUiConnectionGeneration, skipProviderStep, useProviderStepSkipped } = await import("../src/lib/appUiStore.ts");
+  const generation = "41";
+  function ProviderStep() {
+    const skipped = useProviderStepSkipped(generation);
+    return <button id="skip-setup" onClick={() => skipProviderStep(generation)}>{skipped ? "Skipped" : "Skip setup"}</button>;
+  }
+
+  await withDesktop(async (browser, start) => {
+    setUiConnectionGeneration(generation);
+    await start(["en"]);
+    const skip = browser.document.querySelector<BrowserElement>("#skip-setup")!;
+    expect(skip.textContent).toBe("Skip setup");
+    const storedKeys = browser.localStorage.length;
+    await act(async () => skip.click());
+    expect(skip.textContent).toBe("Skipped");
+    expect(browser.localStorage.length).toBe(storedKeys);
+    await start(["en"]);
+    expect(browser.document.querySelector("#skip-setup")?.textContent).toBe("Skipped");
+    await act(async () => setUiConnectionGeneration("42"));
+    expect(browser.document.querySelector("#skip-setup")?.textContent).toBe("Skip setup");
+  }, <ProviderStep />);
+});
+
+test("onboarding starts on Local and shares the selected connection tab", async () => {
+  const { setOnboardingConnectionTab, useAppUi } = await import("../src/lib/appUiStore.ts");
+  function ConnectionTabs() {
+    const tab = useAppUi(state => state.onboardingConnectionTab);
+    return <output>{tab}</output>;
+  }
+  await withDesktop(async (browser, start) => {
+    await start(["en"]);
+    const selected = browser.document.querySelector("output")!;
+    expect(selected.textContent).toBe("local");
+    await act(async () => setOnboardingConnectionTab("remote"));
+    expect(selected.textContent).toBe("remote");
+    await act(async () => setOnboardingConnectionTab("local"));
+  }, <ConnectionTabs />);
+});
+
+test("General switches local lifecycle modes, explains unmanaged attachment and retries a partial save", async () => {
+  const daemon: LocalDaemonInfo = { baseUrl, paired: true, mode: "app-bound", managed: false };
+  const bootstrap = { localDaemon: { ...daemon } };
+  const writes: unknown[] = [];
+  const restore = installNativeFixture({
+    baseUrl, bootstrap,
+    handlers: {
+      ensure_local_daemon: () => ({ attached: true, managed: false }),
+      set_local_daemon_mode: args => {
+        writes.push(args);
+        bootstrap.localDaemon.mode = args.mode as LocalDaemonInfo["mode"];
+        if (writes.length === 1) throw { code: "shell_local_login_autostart_failed", message: "raw failure" };
+        return null;
+      },
+    },
+  });
+  function LocalGeneral() {
+    const local = useLocalDaemon(daemon, true, "0");
+    return <GeneralSettings local={local} />;
+  }
+  try {
+    await withDesktop(async (browser, start) => {
+      await start(["en"]);
+      const getButton = (text: string) => [...browser.document.querySelectorAll("button")]
+        .find(button => button.textContent?.includes(text))!;
+      expect(getButton("Run with app").getAttribute("aria-pressed")).toBe("true");
+      expect(browser.document.body.textContent).toContain("stops local Scheduled Tasks and interrupts active work");
+      expect(browser.document.body.textContent).toContain("will stay running when you exit Metheus");
+      expect(getButton("Background service").textContent).toContain("after you sign in");
+
+      await act(async () => getButton("Background service").click());
+      expect(getButton("Background service").getAttribute("aria-pressed")).toBe("true");
+      expect(browser.document.querySelector('[role="alert"]')?.textContent).toContain("Could not update whether the local Agent Daemon starts when you sign in.");
+      expect(browser.document.body.textContent).not.toContain("raw failure");
+      await act(async () => getButton("Try again").click());
+      await act(async () => getButton("Manual").click());
+      expect(getButton("Manual").getAttribute("aria-pressed")).toBe("true");
+      expect(browser.document.querySelector('[role="alert"]')).toBeNull();
+      expect(writes).toEqual([
+        { mode: "background", connectionGeneration: "0" },
+        { mode: "background", connectionGeneration: "0" },
+        { mode: "manual", connectionGeneration: "0" },
+      ]);
+    }, <LocalGeneral />);
+  } finally {
+    restore();
+  }
+});
+
 test("the open Conversation and composer follow a language change", async () => {
   await withDesktop(async (browser, start) => {
     const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
-    await start(["en"], <AgentConversationView bot={bot} feed={createConversationFeed()} target={undefined}
+    await start(["en"], <AgentConversationView bot={bot} baseUrl="https://daemon.example" feed={createConversationFeed()} target={undefined}
       onMissing={() => {}} onScheduledTasksChanged={() => {}} />);
     const { document } = browser;
     const composer = document.querySelector('form[aria-label="Message composer"]')!;
@@ -114,11 +251,10 @@ test("the open Conversation and composer follow a language change", async () => 
 
 test("a rejected message identifies the composer field in the Display Language", async () => {
   const serviceUrl = "https://composer.example";
-  const originalShell = globalThis.__METHEUS_SHELL__;
-  globalThis.__METHEUS_SHELL__ = {
+  const restoreNative = installNativeFixture({
     protocol: { version: 6, header: "x-metheus-protocol-version" },
-    service: { baseUrl: () => serviceUrl, deviceToken: () => "fixture-pairing" },
-  } as Shell;
+    baseUrl: serviceUrl,
+  });
   const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
   const message = "message text must be nonempty";
   const fetcher = spyOn(globalThis, "fetch")
@@ -130,7 +266,7 @@ test("a rejected message identifies the composer field in the Display Language",
     await withDesktop(async (browser, start) => {
       const feed = createConversationFeed();
       feed.draft = "Check this file.";
-      await start(["ja"], <AgentConversationView bot={bot} feed={feed} target={undefined}
+      await start(["ja"], <AgentConversationView bot={bot} baseUrl="https://daemon.example" feed={feed} target={undefined}
         onMissing={() => {}} onScheduledTasksChanged={() => {}} />);
       const { document } = browser;
       const composer = document.querySelector('form[aria-label="メッセージ作成"]')!;
@@ -143,7 +279,7 @@ test("a rejected message identifies the composer field in the Display Language",
     });
   } finally {
     fetcher.mockRestore();
-    globalThis.__METHEUS_SHELL__ = originalShell;
+    restoreNative();
   }
 });
 
@@ -156,7 +292,7 @@ test("a stored Turn failure follows the Display Language of the open Conversatio
     reconcileConversationSnapshot(feed, { bot, cursor: "1", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [
       { kind: "message", position: "1", settled: true, message, work: { messageId: message.id, status: "failed", problem } },
     ] });
-    await start(["en"], <AgentConversationView bot={bot} feed={feed} target={undefined}
+    await start(["en"], <AgentConversationView bot={bot} baseUrl="https://daemon.example" feed={feed} target={undefined}
       onMissing={() => {}} onScheduledTasksChanged={() => {}} />);
     const timeline = browser.document.querySelector('[role="region"][aria-label="Conversation Timeline"]')!;
     const english = "The provider is receiving too many requests. Wait a moment before sending another message.";
@@ -194,7 +330,7 @@ test("Conversation translates attachment, activity, and card controls while pres
         { kind: "question", id: "question", questions: [{ id: "note", kind: "text", required: false, prompt: "Any notes?" }] },
       ] }, cardStates: [{ cardId: "question", outcome: "pending" }] },
     ] });
-    await start(["en"], <AgentConversationView bot={bot} feed={feed} target={undefined}
+    await start(["en"], <AgentConversationView bot={bot} baseUrl="https://daemon.example" feed={feed} target={undefined}
       onMissing={() => {}} onScheduledTasksChanged={() => {}} />);
     const { document } = browser;
     expect(document.querySelector('button[aria-label="View draft.txt"]')).not.toBeNull();
@@ -217,27 +353,17 @@ test("Conversation translates attachment, activity, and card controls while pres
 
 test("Conversation navigation follows the Display Language", async () => {
   const baseUrl = "https://daemon.example";
-  const daemon: LocalAgentDaemon = {
-    baseUrl, paired: false, autostart: false, ensure: unexpectedDaemonCall,
-    setAutostart: unexpectedDaemonCall, pairingCode: unexpectedDaemonCall, pair: unexpectedDaemonCall,
-  };
+  const daemon: LocalDaemonInfo = { baseUrl, paired: false, mode: "manual", managed: false };
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   client.setQueryData(["daemon-protocol", baseUrl], true);
   client.setQueryData(["agent-bots", baseUrl], []);
-  const originalShell = globalThis.__METHEUS_SHELL__;
-  const shell: Shell = {
-    protocol: { version: 5, header: "x-metheus-protocol-version" }, preferredLanguages: ["en"], agentDaemon: daemon,
-    setDesktopToolsEnabled: async () => {},
-    service: { baseUrl: () => baseUrl, deviceToken: () => "fixture-pairing", status: () => ({ revoked: false }),
-      certificateUntrusted: unexpectedDaemonCall, store: unexpectedDaemonCall, clear: unexpectedDaemonCall },
-    notifications: { onOpen: () => () => {}, show: unexpectedDaemonCall },
-    pairing: { onRequest: () => () => {} }, browser: { open: unexpectedDaemonCall },
-    attachments: { save: unexpectedDaemonCall, saveRemoteImage: unexpectedDaemonCall },
-    updates: { check: unexpectedDaemonCall, download: unexpectedDaemonCall, restart: unexpectedDaemonCall },
-  };
-  globalThis.__METHEUS_SHELL__ = shell;
+  client.setQueryData(agentSettingsKey(baseUrl, "0"), configuredSettings);
+  const restoreNative = installNativeFixture({
+    baseUrl, protocol: { version: 5, header: "x-metheus-protocol-version" },
+  });
   const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Offline"));
   try {
+    initializeConnection(await daemonBootstrap());
     await withDesktop(async (browser, start) => {
       await start(["en"], <QueryClientProvider client={client}><TooltipProvider>
         <AgentDesktop daemon={daemon} paired baseUrl={baseUrl} />
@@ -255,10 +381,14 @@ test("Conversation navigation follows the Display Language", async () => {
       await act(async () => (submit as BrowserElement).click());
       const name = await waitForSettingsElement(browser, '#bot-name[aria-invalid="true"]');
       expectFieldProblem(browser, name as unknown as Element, "請輸入 Bot 名稱。");
+
+      const { setBotAction } = await import("../src/lib/appUiStore.ts");
+      await act(async () => setBotAction(undefined));
+      expect(browser.document.querySelector('[role="dialog"]')).toBeNull();
     });
   } finally {
     fetcher.mockRestore();
-    globalThis.__METHEUS_SHELL__ = originalShell;
+    restoreNative();
     client.clear();
   }
 });
@@ -276,31 +406,315 @@ test("General labels the System option when unsupported OS languages fall back t
 });
 
 const baseUrl = "http://127.0.0.1:7322";
+const unconfiguredSettings = {
+  active: null, storedCredentials: { openai: false, anthropic: false }, writable: true,
+} satisfies AgentSettings;
+const configuredSettings = {
+  ...unconfiguredSettings, active: { provider: "openai", model: "fixture-model", source: "saved" },
+  storedCredentials: { openai: true, anthropic: false },
+} satisfies AgentSettings;
+
+function workspace() {
+  const daemon: LocalDaemonInfo = { baseUrl, paired: false, mode: "manual", managed: false };
+  return <TooltipProvider><AgentDesktop daemon={daemon} paired baseUrl={baseUrl} cacheAvailable={false} /></TooltipProvider>;
+}
+
+function changeInput(browser: Window, input: BrowserInput | BrowserTextarea, value: string) {
+  const prototype = input instanceof browser.HTMLInputElement ? browser.HTMLInputElement.prototype : browser.HTMLTextAreaElement.prototype;
+  Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(input, value);
+  input.dispatchEvent(new browser.Event("input", { bubbles: true }));
+}
+
+async function saveOpenAiProvider(browser: Window) {
+  const add = browser.document.querySelector<BrowserButton>('button[aria-label="Add provider"]')!;
+  await act(async () => add.click());
+  const choice = [...browser.document.querySelectorAll<BrowserElement>('[role="menuitem"]')].find(item => item.textContent === "OpenAI")!;
+  await act(async () => choice.click());
+  const model = await waitForSettingsElement(browser, "#builtin-model") as BrowserInput;
+  const key = browser.document.querySelector<BrowserInput>("#builtin-key")!;
+  await act(async () => {
+    changeInput(browser, model, "fixture-model");
+    changeInput(browser, key, "fixture-key");
+  });
+  await act(async () => model.form!.querySelector<BrowserButton>('button[type="submit"]')!.click());
+  await waitForSettingsElement(browser, 'button[aria-label="Edit OpenAI"]');
+  const close = browser.document.querySelector<BrowserButton>('button[aria-label="Close Settings"]')!;
+  await act(async () => close.click());
+}
+
+const providerSettingsAccess = [["writable", true], ["read-only", false]] as const;
+
+test.each(providerSettingsAccess)("an empty workspace requires a Provider Configuration with %s Settings", async (_, writable) => {
+  await withSettingsResponses({
+    "/health": { service: "metheus-agent-daemon", protocolVersion: 1 },
+    "/bots": [],
+    "/settings": { ...unconfiguredSettings, writable },
+    "/settings/providers": { currentId: null, configurations: [] },
+    "PUT /settings": configuredSettings,
+  }, async (browser, start) => {
+    initializeConnection(await daemonBootstrap());
+    setUiConnectionGeneration("1");
+    setUiConnectionGeneration("0");
+    await start(["en"]);
+    await waitForSettingsElement(browser, writable ? "#builtin-model" : 'main [data-slot="alert"]');
+    const bypassLabel = writable ? "Skip for now" : "Continue";
+    const bypass = [...browser.document.querySelectorAll("button")].find(button => button.textContent === bypassLabel);
+    expect(bypass).toBeDefined();
+    await act(async () => bypass!.click());
+    const sidebarNewBot = await waitForSettingsElement(browser, 'button[aria-label="New Bot"]') as BrowserButton;
+    await waitForSettingsElement(browser, 'main [data-slot="empty-title"]');
+    expect(sidebarNewBot.disabled).toBe(true);
+    expect(browser.document.querySelector('main [data-slot="empty-description"]')?.textContent)
+      .toContain("Set up a Provider Configuration before creating a Bot.");
+    await act(async () => sidebarNewBot.click());
+    expect(browser.document.querySelector('[role="dialog"]')).toBeNull();
+
+    const guidance = browser.document.querySelector('main [data-slot="empty-content"]')!;
+    const configure = guidance.querySelector<BrowserButton>("button");
+    if (!writable) {
+      expect(configure).toBeNull();
+      expect(guidance.textContent).toContain("Ask the Agent Daemon operator to set up a Provider Configuration.");
+      return;
+    }
+    expect(configure?.textContent).toBe("Open Providers settings");
+    await act(async () => { configure!.focus(); configure!.click(); });
+    await waitForSettingsElement(browser, "#settings-providers");
+    const close = browser.document.querySelector<BrowserElement>('button[aria-label="Close Settings"]')!;
+    await act(async () => close.click());
+    expect(browser.document.activeElement === configure).toBe(true);
+
+    await act(async () => configure!.click());
+    await waitForSettingsElement(browser, "#settings-providers");
+    await saveOpenAiProvider(browser);
+    expect(sidebarNewBot.disabled).toBe(false);
+    const emptyNewBot = browser.document.querySelector<BrowserButton>('main [data-slot="empty-content"] button')!;
+    expect(emptyNewBot.textContent?.trim()).toBe("New Bot");
+    expect(browser.document.activeElement === emptyNewBot).toBe(true);
+  }, workspace());
+});
+
+test("pending and failed Agent Settings refreshes preserve the last confirmed provider state", async () => {
+  const refreshedSettings = Promise.withResolvers<AgentSettings>();
+  const responses: Record<string, unknown> = {
+    "/health": { service: "metheus-agent-daemon", protocolVersion: 1 },
+    "/bots": [],
+    "/settings": configuredSettings,
+  };
+  await withSettingsResponses(responses, async (browser, start, client) => {
+    initializeConnection(await daemonBootstrap());
+    await start(["en"]);
+    const newBot = await waitForSettingsElement(browser, 'button[aria-label="New Bot"]') as BrowserButton;
+    responses["/settings"] = refreshedSettings.promise;
+    await act(async () => { void client.invalidateQueries({ queryKey: agentSettingsKey(baseUrl, "0") }); });
+    expect(newBot.disabled).toBe(false);
+
+    await act(async () => refreshedSettings.resolve(unconfiguredSettings));
+    await waitForSettingsElement(browser, 'button[aria-label="New Bot"][disabled]');
+
+    responses["/settings"] = new Response(null, { status: 503 });
+    await act(async () => { await client.invalidateQueries({ queryKey: agentSettingsKey(baseUrl, "0") }); });
+    expect(client.getQueryState(agentSettingsKey(baseUrl, "0"))?.status).toBe("error");
+    expect(newBot.disabled).toBe(true);
+    expect(browser.document.querySelector('main [data-slot="empty-description"]')?.textContent)
+      .toBe("Set up a Provider Configuration before creating a Bot.");
+  }, workspace());
+});
+
+test.each(providerSettingsAccess)("an open New Bot dialog blocks creation after provider removal with %s Settings", async (_, writable) => {
+  let botCreations = 0;
+  const responses: Record<string, unknown> = {
+    "/health": { service: "metheus-agent-daemon", protocolVersion: 1 },
+    "/bots": [],
+    "/settings": configuredSettings,
+    "/settings/providers": { currentId: null, configurations: [] },
+    "PUT /settings": configuredSettings,
+    "POST /bots": () => {
+      botCreations++;
+      return Response.json({ code: "provider_unconfigured" }, { status: 409 });
+    },
+  };
+  await withSettingsResponses(responses, async (browser, start, client) => {
+    initializeConnection(await daemonBootstrap());
+    await start(["en"]);
+    const newBot = await waitForSettingsElement(browser, 'button[aria-label="New Bot"]') as BrowserButton;
+    await act(async () => newBot.click());
+    const name = await waitForSettingsElement(browser, "#bot-name") as BrowserInput;
+    const form = name.form!;
+    const submit = form.querySelector<BrowserButton>('button[type="submit"]')!;
+    await act(async () => changeInput(browser, name, "Proofreader"));
+    expect(submit.disabled).toBe(false);
+
+    responses["/settings"] = { ...unconfiguredSettings, writable };
+    await act(async () => { await client.invalidateQueries({ queryKey: agentSettingsKey(baseUrl, "0") }); });
+    await waitForSettingsElement(browser, 'button[aria-label="New Bot"][disabled]');
+    await act(async () => form.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true })));
+    expect(botCreations).toBe(0);
+    expect(submit.disabled).toBe(true);
+    expect(name.value).toBe("Proofreader");
+    const guidance = form.querySelector('[role="alert"]')!;
+    expect(guidance.textContent).toContain("Set up a Provider Configuration before creating a Bot.");
+
+    const configure = guidance.querySelector<BrowserButton>("button");
+    if (writable) {
+      expect(configure?.textContent).toBe("Open Providers settings");
+      await act(async () => { configure!.focus(); configure!.click(); });
+      await waitForSettingsElement(browser, "#settings-providers");
+      const close = browser.document.querySelector<BrowserButton>('button[aria-label="Close Settings"]')!;
+      await act(async () => close.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+      expect(browser.document.querySelector("#settings-providers")).toBeNull();
+      expect(browser.document.activeElement === configure).toBe(true);
+      expect(name.isConnected).toBe(true);
+
+      await act(async () => configure!.click());
+      await waitForSettingsElement(browser, "#settings-providers");
+      await saveOpenAiProvider(browser);
+      expect(submit.disabled).toBe(false);
+      expect(name.value).toBe("Proofreader");
+      expect(browser.document.activeElement === name).toBe(true);
+    } else {
+      expect(configure).toBeNull();
+      expect(guidance.textContent).toContain("Ask the Agent Daemon operator to set up a Provider Configuration.");
+    }
+    const cancel = [...form.querySelectorAll("button")].find(button => button.textContent === "Cancel")!;
+    await act(async () => cancel.click());
+  }, workspace());
+});
+
+const planner = { id: "planner", name: "Planner", duties: null, allowAutonomousTaskCreation: true };
+const plannerConversation = {
+  bot: planner, cursor: "1", hasEarlier: false, unsettled: [], provisional: [],
+  work: [{ messageId: 1, status: "queued", reason: "provider_unconfigured" }],
+  items: [{ kind: "message", position: "1", settled: false, message: { id: 1, role: "user", text: "Earlier message" } }],
+} satisfies ConversationSnapshot;
+
+function openEventStream() {
+  return new Response(new ReadableStream(), { headers: { "content-type": "text/event-stream" } });
+}
+
+function draftFileTransfer(browser: Window, name: string) {
+  return {
+    types: ["Files"], dropEffect: "copy",
+    files: [new browser.File(["Attachment contents"], name, { type: "text/plain" })],
+  };
+}
+
+function dispatchFileDrag(browser: Window, target: BrowserElement, type: "drop" | "dragover", dataTransfer: ReturnType<typeof draftFileTransfer>) {
+  const event = new browser.Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+  target.dispatchEvent(event);
+  return event;
+}
+
+test.each(providerSettingsAccess)("provider removal preserves the Conversation draft and queued work with %s Settings", async (_, writable) => {
+  const sent: unknown[] = [];
+  const responses: Record<string, unknown> = {
+    "/health": { service: "metheus-agent-daemon", protocolVersion: 1 },
+    "/bots": [planner],
+    "/bots/planner": plannerConversation,
+    "/bots/planner/events": openEventStream,
+    "/conversations/events": openEventStream,
+    "/credential-recoveries": [],
+    "/bots/planner/credential-requests": [],
+    "/settings": configuredSettings,
+    "/settings/providers": { currentId: null, configurations: [] },
+    "PUT /settings": configuredSettings,
+    "POST /bots/planner/messages": (options?: RequestInit) => {
+      sent.push(JSON.parse(String(options?.body)));
+      return new Response(null, { status: 204 });
+    },
+  };
+  await withSettingsResponses(responses, async (browser, start, client) => {
+    initializeConnection(await daemonBootstrap());
+    await start(["en"]);
+    const message = await waitForSettingsElement(browser, 'textarea[aria-label="Message"]:not([disabled])') as BrowserTextarea;
+    const composer = message.form!;
+    const send = composer.querySelector<BrowserButton>('button[aria-label="Send message"]')!;
+    const attach = composer.querySelector<BrowserButton>('button[aria-label="Attach files"]')!;
+    const picker = composer.querySelector<BrowserInput>('input[type="file"]')!;
+    await act(async () => {
+      changeInput(browser, message, "Unsent plan");
+      dispatchFileDrag(browser, composer, "drop", draftFileTransfer(browser, "draft.txt"));
+    });
+    expect(composer.textContent).toContain("draft.txt");
+    expect(send.disabled).toBe(false);
+
+    responses["/settings"] = { ...unconfiguredSettings, writable };
+    await act(async () => { await client.invalidateQueries({ queryKey: agentSettingsKey(baseUrl, "0") }); });
+    await waitForSettingsElement(browser, 'button[aria-label="New Bot"][disabled]');
+    expect(message.disabled).toBe(true);
+    expect(send.disabled).toBe(true);
+    expect(attach.disabled).toBe(true);
+    expect(picker.disabled).toBe(true);
+    const pressEnter = () => message.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    const transfer = draftFileTransfer(browser, "blocked-drop.txt");
+    await act(async () => {
+      send.click();
+      pressEnter();
+      composer.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true }));
+      const dragOver = dispatchFileDrag(browser, composer, "dragover", transfer);
+      expect(dragOver.defaultPrevented).toBe(true);
+      dispatchFileDrag(browser, composer, "drop", transfer);
+      Object.defineProperty(picker, "files", { value: draftFileTransfer(browser, "blocked-picker.txt").files });
+      picker.dispatchEvent(new browser.Event("change", { bubbles: true }));
+    });
+    expect(transfer.dropEffect).toBe("none");
+    expect(sent).toEqual([]);
+    expect(message.value).toBe("Unsent plan");
+    expect(composer.textContent).toContain("draft.txt");
+    expect(composer.textContent).not.toContain("blocked-drop.txt");
+    expect(composer.textContent).not.toContain("blocked-picker.txt");
+    const conversation = browser.document.querySelector('section[aria-label="Conversation with Planner"]')!;
+    expect(conversation.textContent).toContain("Queued until a model is configured");
+    const guidance = composer.previousElementSibling!;
+    expect(guidance.getAttribute("role")).toBe("alert");
+    expect(guidance.textContent).toContain("Set up a Provider Configuration before sending messages.");
+    const configure = guidance.querySelector<BrowserButton>("button");
+    if (!writable) {
+      expect(configure).toBeNull();
+      expect(guidance.textContent).toContain("Ask the Agent Daemon operator to set up a Provider Configuration.");
+      return;
+    }
+    expect(configure?.textContent).toBe("Open Providers settings");
+    await act(async () => configure!.click());
+    await waitForSettingsElement(browser, "#settings-providers");
+    await saveOpenAiProvider(browser);
+    expect(browser.document.activeElement === message).toBe(true);
+    expect(send.disabled).toBe(false);
+    expect(attach.disabled).toBe(false);
+    expect(guidance.isConnected).toBe(false);
+    await act(async () => pressEnter());
+    await waitForSettingsElement(browser, 'textarea[aria-label="Message"]:not([disabled])');
+    expect(sent).toEqual([expect.objectContaining({
+      text: "Unsent plan",
+      attachments: [{ type: "inline", name: "draft.txt", mediaType: "text/plain", content: "Attachment contents" }],
+    })]);
+  }, workspace());
+});
 
 async function withSettingsResponses(
   responses: Record<string, unknown>,
-  run: Parameters<typeof withDesktop>[0],
+  run: (browser: Window, start: StartDesktop, client: QueryClient) => Promise<void>,
   view: ReactNode,
 ) {
-  const previousShell = globalThis.__METHEUS_SHELL__;
-  globalThis.__METHEUS_SHELL__ = {
+  const restoreNative = installNativeFixture({
     protocol: { version: 1, header: "x-metheus-protocol-version" },
-    service: { baseUrl: () => baseUrl, deviceToken: () => "fixture-pairing" },
-  } as Shell;
+    baseUrl,
+  });
   const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (input, options) => {
     const { pathname } = new URL(String(input));
     const route = options?.method ? `${options.method} ${pathname}` : pathname;
     if (!Object.hasOwn(responses, route)) throw new Error(`Unexpected daemon request ${route}`);
-    const response = responses[route];
+    const entry = responses[route];
+    const response = await (typeof entry === "function" ? entry(options) : entry);
     return response instanceof Response ? response : Response.json(response);
   }) as typeof fetch);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
-    await withDesktop(run, <QueryClientProvider client={client}>{view}</QueryClientProvider>);
+    await withDesktop((browser, start) => run(browser, start, client), <QueryClientProvider client={client}>{view}</QueryClientProvider>);
   } finally {
     client.clear();
     fetcher.mockRestore();
-    globalThis.__METHEUS_SHELL__ = previousShell;
+    restoreNative();
   }
 }
 
@@ -314,11 +728,36 @@ async function waitForSettingsElement(browser: Window, selector: string) {
   throw new Error(`Settings did not render ${selector}`);
 }
 
+test("programmatic Settings navigation opens Providers and restores focus when closed", async () => {
+  const { openSettings } = await import("../src/lib/appUiStore.ts");
+  function Settings() {
+    const settings = useSettingsDialog();
+    return <SidebarProvider>
+      <button id="open-provider-settings" onClick={() => openSettings("providers")}>Configure provider</button>
+      <SettingsDialog baseUrl={baseUrl} connectionGeneration="0" local={local} settings={settings} returnFocus={() => null} />
+    </SidebarProvider>;
+  }
+
+  await withSettingsResponses({
+    "/settings": { active: null, storedCredentials: {}, writable: true },
+    "/settings/providers": { currentId: null, configurations: [] },
+  }, async (browser, start) => {
+    await start(["en"]);
+    const trigger = browser.document.querySelector<BrowserElement>("#open-provider-settings")!;
+    await act(async () => { trigger.focus(); trigger.click(); });
+    await waitForSettingsElement(browser, '#settings-providers');
+    const close = browser.document.querySelector<BrowserElement>('button[aria-label="Close Settings"]')!;
+    await act(async () => close.click());
+    expect(browser.document.querySelector('[role="dialog"]')).toBeNull();
+    expect(browser.document.activeElement).toBe(trigger);
+  }, <Settings />);
+});
+
 test("Settings search shows results for a localized section title and an English keyword", async () => {
   function Settings() {
     const settings = useSettingsDialog();
     return <SidebarProvider>
-      <SettingsDialog baseUrl={baseUrl} local={local} settings={settings} returnFocus={() => null} />
+      <SettingsDialog baseUrl={baseUrl} connectionGeneration="0" local={local} settings={settings} returnFocus={() => null} />
     </SidebarProvider>;
   }
 
@@ -358,6 +797,29 @@ test("the Credential Vault formats the last-used date in the Display Language", 
   }, <CredentialVault baseUrl={baseUrl} />);
 });
 
+test("the workspace reflects the shared Scheduled Tasks panel state", async () => {
+  const { setTasksOpen } = await import("../src/lib/appUiStore.ts");
+  const bot = { id: "planner", name: "Planner", duties: null };
+  const daemon: LocalDaemonInfo = { baseUrl, paired: false, mode: "manual", managed: false };
+  await withSettingsResponses({
+    "/health": { service: "metheus-agent-daemon", protocolVersion: 1 },
+    "/bots": [bot],
+    "/bots/planner": { bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [] },
+    "/bots/planner/scheduled-tasks": [],
+    "/settings": configuredSettings,
+  }, async (browser, start) => {
+    initializeConnection(await daemonBootstrap());
+    await start(["en"]);
+    const toggle = await waitForSettingsElement(browser, 'button[aria-label="Scheduled Tasks"]');
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => setTasksOpen(true));
+    await waitForSettingsElement(browser, "#scheduled-tasks");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => (toggle as BrowserElement).click());
+    expect(browser.document.querySelector("#scheduled-tasks")).toBeNull();
+  }, <TooltipProvider><AgentDesktop daemon={daemon} paired baseUrl={baseUrl} /></TooltipProvider>);
+});
+
 test("Settings sections render localized chrome alongside saved rules", async () => {
   await withSettingsResponses({
     "/settings": { active: null, storedCredentials: { openai: false, anthropic: false }, writable: true } satisfies AgentSettings,
@@ -372,7 +834,43 @@ test("Settings sections render localized chrome alongside saved rules", async ()
     expect(browser.document.querySelector("form")?.getAttribute("aria-label")).toBe("Bot 權限");
     expect(browser.document.querySelector('label[for="rules-always-ask"]')?.textContent).toBe("一律詢問");
     expect(browser.document.querySelector("textarea")?.value).toBe("Ask before sending email");
-  }, <><ProviderSettings baseUrl={baseUrl} /><BotPermissions baseUrl={baseUrl} /></>);
+  }, <><ProviderSettings baseUrl={baseUrl} connectionGeneration="0" /><BotPermissions baseUrl={baseUrl} /></>);
+});
+
+test("activating a Provider Configuration updates another Agent Settings subscriber", async () => {
+  const { useAgentSettings } = await import("../src/lib/useAgentSettings.ts");
+  function ActiveProvider() {
+    const { data } = useAgentSettings(baseUrl, "0");
+    return <output data-active-model={data?.active?.model}>{data?.active?.model ?? "No active provider"}</output>;
+  }
+
+  const configuration = {
+    id: "custom", revision: 0, name: "Fixture", baseUrl: "https://models.example/v1",
+    model: "custom-model", authentication: "none", hasApiKey: false,
+  } satisfies ProviderConfigurations["configurations"][number];
+  const initialSettings = {
+    active: { provider: "openai", model: "original-model", source: "saved" },
+    storedCredentials: { openai: true, anthropic: false }, writable: true,
+  } satisfies AgentSettings;
+  const configurations = { configurations: [configuration], currentId: null };
+  const responses: Record<string, unknown> = {
+    "/settings": initialSettings,
+    "/settings/providers": configurations,
+    "POST /settings/providers/custom/activate": { ...configurations, currentId: "custom" },
+  };
+
+  await withSettingsResponses(responses, async (browser, start) => {
+    await start(["en"]);
+    const activate = await waitForSettingsElement(browser, 'button[aria-label="Set as current (Fixture)"]');
+    expect(browser.document.querySelector("output")?.textContent).toBe("original-model");
+
+    responses["/settings"] = {
+      ...initialSettings, active: { provider: "custom", model: "custom-model", name: "Fixture", source: "saved" },
+    } satisfies AgentSettings;
+    await act(async () => (activate as BrowserElement).click());
+    await waitForSettingsElement(browser, 'output[data-active-model="custom-model"]');
+    expect(browser.document.querySelector("output")?.textContent).toBe("custom-model");
+  }, <><ActiveProvider /><ProviderSettings baseUrl={baseUrl} connectionGeneration="0" /></>);
 });
 
 const diagnostic = "English diagnostic from the Agent Daemon";

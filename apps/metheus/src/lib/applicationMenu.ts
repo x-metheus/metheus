@@ -1,7 +1,8 @@
+import type { ApplicationMenuLabels } from "./generated/bindings.ts";
 import { translate } from "./i18n/catalogs.ts";
 import type { Locale } from "./i18n/locale.ts";
 
-export function applicationMenuLabels(locale: Locale) {
+export function applicationMenuLabels(locale: Locale): ApplicationMenuLabels {
   return {
     application: translate(locale, "native.menu.application"),
     about: translate(locale, "native.menu.about"),
@@ -26,5 +27,3 @@ export function applicationMenuLabels(locale: Locale) {
     help: translate(locale, "native.menu.help"),
   };
 }
-
-export type ApplicationMenuLabels = ReturnType<typeof applicationMenuLabels>;

@@ -14,13 +14,13 @@ import { MessageScroller, MessageScrollerButton, MessageScrollerContent, Message
 import { Spinner } from "@/components/ui/spinner";
 import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { attachmentAccept } from "../lib/agentAttachments.ts";
-import type { AgentBot, AgentMessage, AgentWork, ApprovalDecision, BotApproval, ToolProgress } from "../lib/agentDaemon.ts";
+import type { AgentBot, AgentMessage, AgentSettings, AgentWork, ApprovalDecision, BotApproval, ToolProgress } from "../lib/agentDaemon.ts";
 import { mapToolStatusToTrace, useConversationSession, type ConversationFeed } from "../lib/conversationSession.ts";
+import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { problemField } from "../lib/problems.ts";
-import { getShell } from "../lib/shell.ts";
 import type { CachedConversationTimeline } from "../lib/timelineCache.ts";
 import { AgentMessageAttachments, type MessageAttachmentContext } from "./AgentMessageAttachments.tsx";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
@@ -28,6 +28,7 @@ import { BotCard } from "./BotCard.tsx";
 import { BotQuestionCard } from "./BotQuestionCard.tsx";
 import { CredentialRequestCard } from "./CredentialRequestCard.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
+import { ProviderSetupAlert } from "./ProviderSetupAction.tsx";
 
 export { BotQuestionCard } from "./BotQuestionCard.tsx";
 
@@ -55,10 +56,13 @@ const approvalLabel = {
 } as const;
 const earlierScrollThreshold = 96;
 
-export function AgentConversationView({ bot, feed, cache, onMissing, onScheduledTasksChanged, onBotChanged, target, onTargetReached }: {
+export function AgentConversationView({ bot, baseUrl, scope, feed, cache, unconfiguredSettings, onMissing, onScheduledTasksChanged, onBotChanged, target, onTargetReached }: {
   bot: AgentBot;
+  baseUrl: string;
+  scope?: ConnectionScope;
   feed: ConversationFeed;
   cache?: CachedConversationTimeline | undefined;
+  unconfiguredSettings?: AgentSettings | undefined;
   onMissing: (botId: string, problem?: DisplayProblem) => void;
   onScheduledTasksChanged: (botId: string) => void;
   onBotChanged?: (bot: AgentBot) => void;
@@ -66,14 +70,16 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
   onTargetReached?: (target: { messageId: string }) => void;
 }) {
   const { locale } = useDisplayLanguage();
-  const session = useConversationSession(bot.id, feed, { cache, onMissing, onScheduledTasksChanged, onBotChanged, target });
+  const session = useConversationSession(bot.id, feed, { cache, scope, onMissing, onScheduledTasksChanged, onBotChanged, target });
   const picker = useRef<HTMLInputElement>(null);
+  const messageInput = useRef<HTMLTextAreaElement>(null);
   const composerId = useId();
   const composerProblem = typeof session.error === "object" ? session.error : undefined;
   const messageProblem = problemField(composerProblem, "text", composerId);
   const attachmentProblem = problemField(composerProblem, "attachments", composerId);
   const lastScrollTop = useRef(0);
-  const { timeline, provisional, connection, composerDisabled, attachments, loadingEarlier, loadEarlier } = session;
+  const { timeline, provisional, connection, attachments, loadingEarlier, loadEarlier } = session;
+  const composerDisabled = session.composerDisabled || unconfiguredSettings !== undefined;
   const working = [...session.work.values()].some(work => work.status === "running");
   const readyForMessage = !composerDisabled && session.draft.trim().length > 0;
   const { name, duties } = session.bot ?? bot;
@@ -110,7 +116,7 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
         const { request } = part;
         const id = `credential-request-${request.id}`;
         return <MessageScrollerItem key={id} messageId={id} id={id} tabIndex={-1}>
-          <CredentialRequestCard request={request} daemon={getShell().service.baseUrl()} disabled={connection !== "connected"} />
+          <CredentialRequestCard request={request} daemon={baseUrl} disabled={connection !== "connected"} />
         </MessageScrollerItem>;
       }
       case "response-work": {
@@ -124,13 +130,13 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
         const work = session.work.get(message.id);
         return <MessageScrollerItem key={message.id} messageId={String(message.id)}>
           <ConversationMessage message={message} attachmentContext={{
-            botId: bot.id, connected: connection === "connected", reuseDisabled: composerDisabled, onReuse: session.attach,
+            botId: bot.id, scope, connected: connection === "connected", reuseDisabled: composerDisabled, onReuse: session.attach,
           }}>
             {part.cards?.map(({ card, messageId, outcome }) => {
               const feedback = session.cardResponseFeedback;
               const target = feedback?.input.card;
               const controls = {
-                disabled: composerDisabled || Boolean(session.cardSubmission?.submitting),
+                disabled: session.composerDisabled || Boolean(session.cardSubmission?.submitting),
                 attempt: session.cardSubmission?.request,
                 feedback: target?.messageId === messageId && target.cardId === card.id ? feedback : undefined,
                 reload: session.reloadConversation,
@@ -205,8 +211,13 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
         <MessageScrollerButton aria-label={translate(locale, "conversation.scrollToEnd")}><ArrowDownIcon /></MessageScrollerButton>
       </MessageScroller>
     </MessageScrollerProvider>
+    {unconfiguredSettings && <ProviderSetupAlert className="mx-auto w-[calc(100%-2rem)] max-w-[44rem] shrink-0 sm:w-[calc(100%-4rem)]"
+      message={translate(locale, "providerGuard.sendMessage")} writable={unconfiguredSettings.writable} returnFocus={() => messageInput.current} />}
     <form aria-label={translate(locale, "conversation.composer")} className="mx-auto flex w-full max-w-3xl shrink-0 flex-col gap-2 px-4 pt-2 pb-4 sm:px-8"
-      onSubmit={event => { event.preventDefault(); void session.send(); }}
+      onSubmit={event => {
+        event.preventDefault();
+        if (readyForMessage) void session.send();
+      }}
       onDragOver={event => {
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
@@ -215,10 +226,10 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
       onDrop={event => {
         if (!event.dataTransfer.files.length) return;
         event.preventDefault();
-        session.attach(Array.from(event.dataTransfer.files));
+        if (!composerDisabled) session.attach(Array.from(event.dataTransfer.files));
       }}>
       <input ref={picker} type="file" accept={attachmentAccept} multiple hidden disabled={composerDisabled} onChange={event => {
-        session.attach(Array.from(event.currentTarget.files ?? []));
+        if (!composerDisabled) session.attach(Array.from(event.currentTarget.files ?? []));
         event.currentTarget.value = "";
       }} />
       {session.error && <ProblemDisplay problem={session.error} id={messageProblem.id} />}
@@ -236,7 +247,7 @@ export function AgentConversationView({ bot, feed, cache, onMissing, onScheduled
             })}
           </AttachmentGroup>
         </InputGroupAddon>}
-        <InputGroupTextarea aria-label={translate(locale, "conversation.message")} placeholder={translate(locale, "conversation.messageBot", { name })} className="max-h-40 min-h-14 px-3" rows={2}
+        <InputGroupTextarea ref={messageInput} aria-label={translate(locale, "conversation.message")} placeholder={translate(locale, "conversation.messageBot", { name })} className="max-h-40 min-h-14 px-3" rows={2}
           value={session.draft} onChange={event => session.setDraft(event.target.value)} disabled={composerDisabled}
           {...messageProblem.control}
           onKeyDown={event => {

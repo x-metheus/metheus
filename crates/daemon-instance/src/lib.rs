@@ -133,7 +133,23 @@ pub struct Health {
     pub protocol_version: u32,
 }
 
+/// Identity returned by the authenticated local managed-session endpoint.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedSessionIdentity {
+    pub instance_id: Uuid,
+    pub boot_id: Uuid,
+}
+
 pub const SERVICE: &str = "metheus-agent-daemon";
+
+/// Header used to authenticate desktop-managed session requests.
+pub const MANAGED_SHUTDOWN_TOKEN_HEADER: &str = "x-metheus-shutdown-token";
+
+/// Per-launch shutdown credential passed from the desktop to a local Agent Daemon.
+pub const MANAGED_SHUTDOWN_TOKEN_ENV: &str = "METHEUS_MANAGED_SHUTDOWN_TOKEN";
+/// Where the lock-winning Agent Daemon publishes its boot ID and shutdown credential.
+pub const MANAGED_SESSION_PATH_ENV: &str = "METHEUS_MANAGED_SESSION_PATH";
 
 /// Protocol version shared by this release of the Agent Daemon and desktop.
 pub const PROTOCOL_VERSION: u32 = 6;

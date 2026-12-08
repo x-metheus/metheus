@@ -1,19 +1,29 @@
-use std::io::Write;
-
-use metheus_protocol::ShellProblem::{ShellDownloadSaveFailed, ShellFilenameInvalid};
-
-use crate::shell_error::ShellError;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-pub fn write_attachment(
+use metheus_protocol::ShellProblem::{ShellDownloadSaveFailed, ShellFilenameInvalid};
+use tempfile::NamedTempFile;
+
+use crate::shell_error::ShellError;
+
+pub(super) fn write_attachment(
     directory: &Path,
     filename: &str,
     bytes: &[u8],
 ) -> Result<PathBuf, ShellError> {
+    let mut file = prepare_attachment(directory, filename)?;
+    file.write_all(bytes).map_err(save_failed)?;
+    persist_attachment(file, directory, filename)
+}
+
+pub(super) fn prepare_attachment(
+    directory: &Path,
+    filename: &str,
+) -> Result<NamedTempFile, ShellError> {
     if filename.is_empty()
         || filename == "."
         || filename == ".."
-        || filename.contains(['/', '\\'])
+        || filename.contains(['<', '>', ':', '"', '/', '\\', '|', '?', '*'])
         || filename.chars().any(char::is_control)
     {
         return Err(
@@ -23,32 +33,30 @@ pub fn write_attachment(
     std::fs::create_dir_all(directory).map_err(|error| {
         ShellError::new(ShellDownloadSaveFailed, "Could not create Downloads").detail(error)
     })?;
+    NamedTempFile::new_in(directory).map_err(save_failed)
+}
+
+pub(super) fn persist_attachment(
+    mut file: NamedTempFile,
+    directory: &Path,
+    filename: &str,
+) -> Result<PathBuf, ShellError> {
     let mut target = directory.join(filename);
-    for suffix in 1.. {
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&target) {
-            Ok(mut file) => {
-                if let Err(error) = file.write_all(bytes) {
-                    let _ = std::fs::remove_file(&target);
-                    return Err(ShellError::new(
-                        ShellDownloadSaveFailed,
-                        "Could not save the download",
-                    )
-                    .detail(error));
-                }
-                return Ok(target);
+    for suffix in 1_u64.. {
+        match file.persist_noclobber(&target) {
+            Ok(_) => return Ok(target),
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                file = error.file;
+                target = directory.join(format!("{suffix}-{filename}"));
             }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                target = directory.join(format!("{suffix}-{filename}"))
-            }
-            Err(error) => {
-                return Err(
-                    ShellError::new(ShellDownloadSaveFailed, "Could not save the download")
-                        .detail(error),
-                )
-            }
+            Err(error) => return Err(save_failed(error.error)),
         }
     }
-    unreachable!()
+    unreachable!("there are fewer download files than available collision suffixes")
+}
+
+pub(super) fn save_failed(error: io::Error) -> ShellError {
+    ShellError::new(ShellDownloadSaveFailed, "Could not save the download").detail(error)
 }
 
 #[cfg(test)]

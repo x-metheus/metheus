@@ -19,7 +19,8 @@
 
 ## Tests
 
-- Add a test when a requirement or regression needs coverage. Prefer extending an existing test with one representative input per behavior. Use unit tests for isolated behavior and integration tests for behavior that spans components.
+- Add a test when a requirement or regression needs coverage. Prefer extending an existing test with one representative input per behavior. Use unit tests for isolated behavior and scripted/mocked integration tests for behavior that spans components.
+- During issue implementation, run fast deterministic checks only (unit/mocked integration tests, typechecks, Clippy). Do not run live native-window / real-device verification or live external API tests per issue; run those once on the integrated branch before PR merge.
 
 ## Agent skills
 
@@ -40,7 +41,8 @@ Use the shared root glossary and relevant architecture decisions when exploring 
 - Inspect the working tree and preserve edits already in progress. Locate the relevant source and tests using the [project code map](docs/README.md#code-map).
 - Before implementation, read the relevant GitHub spec or ticket and any linked specification in `docs/specs/`. Consult `docs/CONSTRAINTS.md` when present. Confirm any unresolved requirements that affect the work.
 - For frontend changes in `apps/metheus/`, follow the [frontend instructions](apps/metheus/AGENTS.md).
-- Run focused tests and applicable Bun or Cargo checks for the affected code. For documentation, check links, paths, commands, and the diff. Report results and blockers.
-- To verify desktop interactions or native capabilities, run `mise run dev` from the repository root and exercise the behavior in the App window on the current platform. Report blockers to native verification.
+- For code review, apply [CODING_STANDARDS.md](CODING_STANDARDS.md) alongside [rust-best-practices](.agents/skills/rust-best-practices/SKILL.md).
+- Run focused fast tests and applicable Bun or Cargo checks for the affected code. For documentation, check links, paths, commands, and the diff. Report results and blockers.
+- Before merging a PR that changes desktop interactions, native capabilities, or external integrations, run `mise run dev` and any live external API checks once on the integrated branch. Report blockers honestly.
 - Run App production builds, packaging, and cross-platform package checks only for explicit release tasks. See the [development guide](docs/development.md#stack-and-verification).
 - Commit, push, merge, or deploy when the user’s request or an authorized project workflow calls for it.

@@ -23,3 +23,7 @@ run = "cargo test --locked -p metheus-agent-daemon --no-default-features"
 [tasks.check-rust]
 description = "Run workspace Clippy across default and daemon all-feature targets"
 run = "cargo clippy --workspace --locked --all-targets -- -D warnings && cargo clippy --locked -p metheus-agent-daemon -p metheus-daemon-instance -p metheus-logging --all-targets --all-features -- -D warnings && cargo clippy --locked -p metheus-agent-daemon --all-targets --no-default-features -- -D warnings"
+
+[tasks.gen-types]
+description = "Regenerate checked-in protocol problems.ts and Tauri bindings.ts snapshots"
+run = "UPDATE_PROTOCOL_TYPES=1 cargo test --locked -p metheus-protocol --test typescript && UPDATE_TAURI_BINDINGS=1 cargo test --locked -p metheus tauri_bindings_match_the_checked_in_typescript"
