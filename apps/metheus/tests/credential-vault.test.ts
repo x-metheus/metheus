@@ -60,7 +60,7 @@ test("the vault editor preserves omitted secrets, rotates only entered values, a
     expect(url).toBe(`${daemon}/settings/credential-vault/vault%3Alogin`);
     expect(request?.method).toBe("PATCH");
     expect(new Headers(request?.headers).get("authorization")).toBe("Bearer fixture-pairing");
-    expect(new Headers(request?.headers).get("x-metheus-protocol-version")).toBe("1");
+    expect(new Headers(request?.headers).get("x-metheus-protocol-version")).toBe("7");
     expect(JSON.parse(String(request?.body))).toEqual({
       name: "Work account", description: "Team documents", allowedHosts: ["docs.example", "*.internal.corp"],
       requireApprovalOnUse: true, allowInQuery: true, revision: 1,

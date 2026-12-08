@@ -269,16 +269,6 @@ impl Desktops {
             .map(|peer| (peer.id, peer.platform))
     }
 
-    pub(crate) fn retry_target(&self, bot: Uuid, device: Uuid, name: String) -> Option<Target> {
-        self.presence(device).map(|(session, _)| Target {
-            bot,
-            device,
-            name,
-            session: Some(session),
-            approval: DesktopApproval::default(),
-        })
-    }
-
     pub(crate) fn disconnect(&self, device: Uuid, session: Uuid) -> bool {
         let mut sessions = self.sessions.lock().expect("desktop registry poisoned");
         sessions.get(&device).is_some_and(|peer| peer.id == session)

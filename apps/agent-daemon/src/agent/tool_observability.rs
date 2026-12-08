@@ -24,12 +24,10 @@ struct Execution {
 #[derive(Default, Resource)]
 pub(super) struct ToolExecutions(HashMap<EffectId, Execution>);
 
-const RECOVERY_GUIDANCE: &str = "If a tool or Subagent fails, use the result to decide whether to \
-    continue, ask a question, or explain the failure in Chat. For a missing saved credential, ask \
-    the user to review the Credential Vault in Desktop Settings. For an expired one-time \
-    credential, make a fresh Credential Request if needed. If an operation's outcome is unknown, \
-    verify external state or consult the user in Chat. Repeating that operation requires a \
-    fresh decision in an Approval or on the Target Device.";
+const RECOVERY_GUIDANCE: &str = "After tool or Subagent failure, continue, ask, or explain in Chat. \
+    For missing saved credentials, direct the user to the Credential Vault in Desktop Settings. \
+    Renew expired one-time credentials with a Credential Request. For unknown outcomes, \
+    verify external state or consult the user in Chat. Repeating requires fresh approval.";
 
 pub(super) fn add(app: &mut App) {
     app.init_resource::<ToolExecutions>()

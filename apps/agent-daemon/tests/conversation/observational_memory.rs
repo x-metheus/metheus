@@ -1424,7 +1424,7 @@ async fn a_slow_observation_resumes_the_request_without_blocking_another_bot() {
     chat_reply(chat, &mut stream, "Label confirmed").await;
 
     // The live input fits with the observation and recent tail after activation.
-    let pending_text = "More background for the catalog. ".repeat(3_125);
+    let pending_text = "More background for the catalog. ".repeat(3_100);
     let mut pending = ReplyStream::new(daemon.send(&client, first, &pending_text).await);
     let mut other = ReplyStream::new(daemon.send(&client, second, "Independent request").await);
     let chat = tokio::select! {

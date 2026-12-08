@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use metheus_protocol::{Problem, ProblemBody, ProblemKind};
 use ring::hmac;
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;

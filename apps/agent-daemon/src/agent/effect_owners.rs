@@ -1,5 +1,6 @@
 //! Attribute completed effects to the Turn or Run that admitted the work.
 
+use bevy_ecs::system::SystemParam;
 use rig_basics::subagents::SpawnedAgent;
 use rig_harness::prelude::*;
 

@@ -131,7 +131,7 @@ pub(super) fn legacy_account_revision(db: &Connection, binding: Binding) -> Resu
 }
 
 pub(crate) enum Dispatch {
-    Started(ActiveExecution, Option<Reservation>),
+    Started(ActiveExecution, Option<Box<Reservation>>),
     Refused(DispatchError),
 }
 
@@ -562,7 +562,7 @@ impl Store {
             }
             let executing = ActiveExecution::admit(&db.active_executions);
             tx.commit()?;
-            Ok(Dispatch::Started(executing, effect.map(|effect| effect.committed(store, call, runtime))))
+            Ok(Dispatch::Started(executing, effect.map(|effect| Box::new(effect.committed(store, call, runtime)))))
         })
         .await
     }

@@ -13,7 +13,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 
 const DEADLINE: Duration = Duration::from_secs(10);
 const METHEUS_APP_ID: i32 = 0x4D54_4853;
-const CURRENT_SCHEMA_VERSION: i32 = 4;
+const CURRENT_SCHEMA_VERSION: i32 = 5;
 const MANAGED_TOKEN_ENV: &str = "METHEUS_MANAGED_SHUTDOWN_TOKEN";
 const MANAGED_PATH_ENV: &str = "METHEUS_MANAGED_SESSION_PATH";
 
@@ -117,15 +117,12 @@ async fn listening(mut command: Command) -> (ChildGuard, String) {
     (child, endpoint.to_owned())
 }
 
-async fn startup_failure(mut command: Command) -> std::process::Output {
-    let output = timeout(
-        DEADLINE,
-        tokio::task::spawn_blocking(move || command.output()),
-    )
-    .await
-    .expect("daemon should exit before listening")
-    .unwrap()
-    .unwrap();
+async fn startup_failure(command: Command) -> std::process::Output {
+    let mut command = tokio::process::Command::from(command);
+    let output = timeout(DEADLINE, command.kill_on_drop(true).output())
+        .await
+        .expect("daemon should exit before listening")
+        .unwrap();
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     output

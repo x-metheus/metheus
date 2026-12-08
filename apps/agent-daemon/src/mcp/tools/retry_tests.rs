@@ -36,10 +36,11 @@ async fn mcp_retries_only_a_verified_read_with_unchanged_authorization() {
             .unwrap()
             .id;
         let mut peer = Fixture::start().await;
-        let config = Configuration {
+        let endpoint = peer.endpoint.clone();
+        let config = || Configuration {
             name: "Fixture MCP".into(),
             description: String::new(),
-            endpoint: peer.endpoint.clone(),
+            endpoint: endpoint.clone(),
             account: None,
             identity: None,
             official_app: None,
@@ -47,7 +48,7 @@ async fn mcp_retries_only_a_verified_read_with_unchanged_authorization() {
             permission: Permission::AlwaysAllow,
         };
         let (entry, _) = store
-            .save_mcp(None, config.clone(), Some(Secret::from("fixture-token")))
+            .save_mcp(None, config(), Some(Secret::from("fixture-token")))
             .await
             .unwrap()
             .unwrap();
@@ -108,7 +109,7 @@ async fn mcp_retries_only_a_verified_read_with_unchanged_authorization() {
                             Some(connection),
                             Configuration {
                                 endpoint: "http://127.0.0.1:1/different-target".into(),
-                                ..config
+                                ..config()
                             },
                             None,
                         )
@@ -123,7 +124,7 @@ async fn mcp_retries_only_a_verified_read_with_unchanged_authorization() {
                             Some(connection),
                             Configuration {
                                 permission: Permission::Blocked,
-                                ..config
+                                ..config()
                             },
                             None,
                         )
@@ -136,7 +137,7 @@ async fn mcp_retries_only_a_verified_read_with_unchanged_authorization() {
                     store
                         .save_mcp(
                             Some(connection),
-                            config,
+                            config(),
                             Some(Secret::from("rotated-token")),
                         )
                         .await

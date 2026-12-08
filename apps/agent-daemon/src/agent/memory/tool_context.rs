@@ -127,8 +127,7 @@ fn oldest_group(messages: &[Arc<Message>], start: usize) -> Option<Range<usize>>
         if calls.is_empty() {
             continue;
         }
-        let mut end = index + 1;
-        for message in &messages[end..] {
+        for (result_index, message) in messages.iter().enumerate().skip(index + 1) {
             let Message::User { content } = &**message else {
                 break;
             };
@@ -140,7 +139,6 @@ fn oldest_group(messages: &[Arc<Message>], start: usize) -> Option<Range<usize>>
             {
                 break;
             }
-            end += 1;
             if calls.is_empty() {
                 // Responses also permits reasoning in a preceding assistant
                 // message. Within the calling message it leaves with the call.
@@ -161,7 +159,7 @@ fn oldest_group(messages: &[Arc<Message>], start: usize) -> Option<Range<usize>>
                         first -= 1;
                     }
                 }
-                return Some(first..end);
+                return Some(first..result_index + 1);
             }
         }
     }

@@ -1,4 +1,5 @@
-use rig_core::catalog::Catalog;
+use rig_core::catalog::ModelSpec;
+use rig_core::providers::registry::ProviderId;
 use rig_core::completion::{CompletionRequest, SystemPrompt, ToolDefinition};
 use rig_core::effect::{EffectKind, FamilyDescriptor, HandlerDescriptor, family, model_key};
 use rig_core::message::{
@@ -7,8 +8,9 @@ use rig_core::message::{
 };
 use rig_core::operation::Completion;
 use rig_core::providers::{anthropic::wire::AnthropicConfig, openai::OpenAIConfig};
+use rig_core::providers::openai::responses_api::wire::Responses;
 use rig_core::serve::{Dispatch, ErasedHandler, Reply, Serve};
-use rig_core::wire::{Body, Mode, Wire};
+use rig_core::wire::{Body, Encoded, Mode, Operation, Wire};
 use rig_ecs::effects::Handler;
 use rig_harness::prelude::{
     Adapted, Admitted, CallOf, Connection, ForAgent, ModelRequest, Outcome, Turn, TurnCall, World,
@@ -57,7 +59,8 @@ fn unfit_continuation_is_refused_before_start_as_non_retryable_context() {
             ..Default::default()
         })
         .id();
-    let spec = Catalog::default().resolve("openai/gpt-4").unwrap().shared();
+    let mut spec = ModelSpec::new(ProviderId::catalog("openai").unwrap(), "gpt-4");
+    spec.context_window = Some(4096);
     let call = world
         .spawn((
             TurnCall,
@@ -65,7 +68,7 @@ fn unfit_continuation_is_refused_before_start_as_non_retryable_context() {
             CallOf(turn),
             ForAgent(agent),
             Adapted(Connection {
-                spec,
+                spec: spec.into(),
                 handler: Handler(ErasedHandler::new(MustNotDispatch)),
             }),
             ModelRequest {
@@ -110,7 +113,7 @@ fn reply(origin: Origin, content: Vec<AssistantContent>) -> Message {
     Message::Assistant(AssistantMessage::new(content).with_origin(origin))
 }
 
-fn encoded(wire: &impl Wire<Op = Completion>, history: &Conversation) -> Value {
+fn encoded(wire: &impl Wire<Op = Completion, Payload = Encoded>, history: &Conversation) -> Value {
     let mut request =
         CompletionRequest::from(Vec::new())
             .max_tokens(256)
@@ -120,6 +123,7 @@ fn encoded(wire: &impl Wire<Op = Completion>, history: &Conversation) -> Value {
                 json!({"type": "object"}),
             ));
     request.chat_history = history.messages().to_vec();
+    let request = Completion::prepare(request, &wire.describe()).unwrap();
     let request = wire.encode(request, Mode::Streaming).unwrap().request;
     let Body::Bytes(bytes) = request.into_body() else {
         panic!("expected a JSON request body")
@@ -225,7 +229,7 @@ fn responses_keeps_reasoning_and_native_item_identity_when_results_shrink() {
     );
     let content = std::iter::once(reasoning)
         .chain(calls.iter().cloned().enumerate().map(|(index, call)| {
-            let wire_id = call.id.wire().to_owned();
+            let wire_id = call.id.wire().to_string();
             AssistantContent::ToolCall(call)
                 .with_native(json!({"type":"function_call", "id":format!("fc_{index}"),
             "call_id":wire_id, "name":"lookup", "arguments":"{}", "status":"completed"}))
@@ -237,9 +241,7 @@ fn responses_keeps_reasoning_and_native_item_identity_when_results_shrink() {
         results(&calls, &"x".repeat(12000)),
     ]);
     assert!(compact(&mut projection, 0, 2000));
-    let wire = OpenAIConfig::new("fixture-key")
-        .responses(model)
-        .with_store(false);
+    let wire = Responses::new(OpenAIConfig::new("fixture-key"), model).with_store(false);
     let body = encoded(&wire, &projection);
     let input = body["input"].as_array().unwrap();
     assert_eq!(input[1]["id"], "rs_1");

@@ -141,7 +141,12 @@ test.each([
     })),
   });
   const rendered = document.createElement("div");
-  const globals = { window: document.defaultView, IS_REACT_ACT_ENVIRONMENT: true };
+  const browser = document.defaultView!;
+  const globals = {
+    window: browser, IS_REACT_ACT_ENVIRONMENT: true,
+    requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
+    cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
+  };
   const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)]));
   Object.assign(globalThis, globals);
   document.body.append(rendered);

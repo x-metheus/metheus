@@ -86,11 +86,6 @@ pub(crate) fn channel() -> (
 }
 
 impl ConversationWriter {
-    #[cfg(test)]
-    pub(crate) fn send(&self, command: ConversationCommand) -> bool {
-        self.0.send(command).is_ok()
-    }
-
     pub(crate) fn drain(&self) {
         let _ = self.0.send(ConversationCommand::Drain);
     }
@@ -224,6 +219,11 @@ impl ConversationWriter {
         self.request_blocking("commit_subagent_report", |reply| {
             ConversationCommand::CommitSubagentReport { bot, answer, source, reply }
         })
+    }
+
+    pub(crate) async fn delete_bot(&self, bot: Uuid) -> Result<bool, WriterError> {
+        self.request(|reply| ConversationCommand::DeleteBot { bot, reply })
+            .await
     }
 
     pub(crate) fn delete_bot_data(&self, bot: Uuid) -> Result<bool, WriterError> {

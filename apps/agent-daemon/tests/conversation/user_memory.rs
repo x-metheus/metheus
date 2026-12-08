@@ -505,7 +505,8 @@ async fn a_shared_turn_verifies_memory_against_the_input_delivered_to_its_model_
     let mut first = ReplyStream::new(daemon.send(&client, id, earlier).await);
     let call = provider.next().await;
     call.text("Let me check.").await;
-    assert_eq!(first.expect("fragment").await["text"], "Let me check.");
+    let superseded = first.expect("fragment").await;
+    assert_eq!(superseded["text"], "Let me check.");
     let mut second = ReplyStream::new(daemon.send(&client, id, later).await);
     call.finish().await;
 
@@ -524,6 +525,9 @@ async fn a_shared_turn_verifies_memory_against_the_input_delivered_to_its_model_
     assert_tool_result(&call, "Saved UserMemory.");
     assert!(system_prompt(&call).contains("Indigo"));
     chat_reply(call, &mut second, "Saved Indigo.").await;
+    let discarded = first.expect("fragment_discarded").await;
+    assert_eq!(discarded["turnId"], superseded["turnId"]);
+    assert_eq!(discarded["segment"], superseded["segment"]);
     assert_eq!(first.expect("fragment").await["text"], "Saved Indigo.");
     assert_eq!(first.expect("committed").await["text"], "Saved Indigo.");
 }

@@ -220,16 +220,17 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
             bot,
             source,
             args.clone(),
-            async |request| {
+            |request| {
                 assert_eq!(
                     request.headers()[reqwest::header::AUTHORIZATION],
                     format!("Bearer {TAVILY_KEY}")
                 );
                 attempts += 1;
-                if attempts < 3 {
-                    return Err(transient_fixture());
-                }
-                Ok(TAVILY.to_vec())
+                std::future::ready(if attempts < 3 {
+                    Err(transient_fixture())
+                } else {
+                    Ok(TAVILY.to_vec())
+                })
             },
         ),
     )
@@ -277,12 +278,12 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
             bot,
             source,
             args.clone(),
-            async |request| {
+            |request| {
                 sent.take()
                     .expect("single-use consent permits one attempt")
                     .send(request)
                     .expect("record the external search request");
-                Err(transient_fixture())
+                std::future::ready(Err(transient_fixture()))
             },
         );
         let decide = async {
@@ -363,9 +364,9 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
         bot,
         source,
         args.clone(),
-        async move |request| {
+        move |request| {
             let _ = sent.take().expect("one request").send(request);
-            Ok(TAVILY.to_vec())
+            std::future::ready(Ok(TAVILY.to_vec()))
         },
     );
     let remove_then_approve = async {

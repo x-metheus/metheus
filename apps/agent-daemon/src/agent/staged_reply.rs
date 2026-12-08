@@ -102,14 +102,17 @@ impl StagedReply {
     }
 }
 
+type SettlingModelCall = (With<TurnCall>, ReadyToSettle, Without<SupersededBy>);
+type OpenTurn = (With<TurnOf>, Without<TurnOutcome>);
+
 /// Rig needs an assistant entry to settle a clean completion with an empty choice.
 /// Accept it when the Turn has staged parts or previously committed text.
 pub(super) fn accept_empty_completion(
     mut calls: Query<
         (&ForAgent, &CallOf, &mut Outcome),
-        (With<TurnCall>, ReadyToSettle, Without<SupersededBy>),
+        SettlingModelCall,
     >,
-    turns: Query<(&Turn, Option<&ReplyTurn>), (With<TurnOf>, Without<TurnOutcome>)>,
+    turns: Query<(&Turn, Option<&ReplyTurn>), OpenTurn>,
     staged: Query<&StagedReply>,
 ) {
     for (&ForAgent(agent), &CallOf(turn), mut outcome) in &mut calls {

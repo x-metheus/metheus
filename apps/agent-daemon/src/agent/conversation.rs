@@ -896,8 +896,7 @@ fn on_turn(
 fn on_model_request(
     built: On<Add<ModelRequest>>,
     calls: Query<(&CallOf, &ForAgent, &Effect, &ModelRequest), With<TurnCall>>,
-    mut deliveries: Query<&mut TurnDelivery>,
-    mut turns: Query<(&mut ReplyTurn, Option<&DeliveredReports>)>,
+    mut turns: Query<(&mut ReplyTurn, Option<&DeliveredReports>, Option<&mut TurnDelivery>)>,
     roots: Query<&BotAgent>,
     writer: Res<ConversationWriter>,
     journal: Res<Journal>,
@@ -906,11 +905,15 @@ fn on_model_request(
     let Ok((&CallOf(turn), &ForAgent(agent), effect, request)) = calls.get(built.entity) else {
         return;
     };
-    let (Ok(&BotAgent(bot)), Ok((mut reply, reports))) = (roots.get(agent), turns.get_mut(turn)) else {
+    let (Ok(&BotAgent(bot)), Ok((mut reply, reports, mut delivery))) = (roots.get(agent), turns.get_mut(turn)) else {
         return;
     };
-    let mut delivery = deliveries.get_mut(turn).ok();
     let subscribers = delivery.as_ref().map_or(0, |delivery| delivery.streams.len());
+    if let Some(previous) = reply.model.filter(|step| step.effect != effect.id()) {
+        // Steering can replace a streamed step before it commits an answer or any tools.
+        let streams = delivery.as_ref().map_or(&[][..], |delivery| delivery.admitted_streams(previous));
+        discard_segment(&journal, bot, previous.position, streams);
+    }
     reply.begin_model_step(effect.id(), subscribers);
     let new_reports = reports.map_or(&[][..], |reports| &reports.0[reply.started_reports..]);
     let new_sources = delivery.as_ref().map_or(&[][..], |delivery| &delivery.messages[delivery.started..]);
@@ -991,9 +994,13 @@ fn on_tool_request(
 #[derive(Component)]
 struct ModelTurnFailure(TurnFailure);
 
+type CurrentModelCall = (With<ModelRequest>, Without<SupersededBy>);
+type CurrentTurnCall = (With<TurnCall>, Without<SupersededBy>);
+type NewReplyCall = (Added<InReply>, Without<Admitted>);
+
 fn on_model_call_settled(
     added: On<Add<Settled>>,
-    calls: Query<(&ForAgent, &CallOf, &Outcome, Has<super::StreamedModelCall>), (With<ModelRequest>, Without<SupersededBy>)>,
+    calls: Query<(&ForAgent, &CallOf, &Outcome, Has<super::StreamedModelCall>), CurrentModelCall>,
     roots: Query<(), With<BotAgent>>,
     mut commands: Commands,
 ) {
@@ -1068,7 +1075,7 @@ fn on_settled(
 
 fn stream_deltas(
     mut deltas: MessageReader<StreamDelta>,
-    calls: Query<(&CallOf, &ForAgent, &Effect), (With<TurnCall>, Without<SupersededBy>)>,
+    calls: Query<(&CallOf, &ForAgent, &Effect), CurrentTurnCall>,
     roots: Query<&BotAgent>,
     mut turns: Query<(&mut ReplyTurn, Option<&TurnDelivery>)>,
     journal: Res<Journal>,
@@ -1107,6 +1114,15 @@ fn stream_deltas(
     }
 }
 
+fn discard_segment(journal: &Journal, bot: Uuid, position: ReplySegment, streams: &[ReplySink]) {
+    if journal.store.discard_reply_segment(bot, position) {
+        let frame = crate::conversation_writer::event("fragment_discarded", position);
+        for stream in streams {
+            stream.send(frame.clone());
+        }
+    }
+}
+
 #[derive(Component)]
 struct InterimReplySaveFailed;
 
@@ -1115,7 +1131,7 @@ struct InterimReplySaveFailed;
 fn commit_interim_replies(
     calls: Query<
         (Entity, &CallOf, &ForAgent, &Effect, &InReply),
-        (Added<InReply>, Without<Admitted>),
+        NewReplyCall,
     >,
     mut turns: Query<(&mut ReplyTurn, Option<&TurnDelivery>, Option<&TurnOutcome>)>,
     mut roots: Query<(&BotAgent, &Conversation, &mut LiveSources)>,
@@ -1151,12 +1167,7 @@ fn commit_interim_replies(
         };
         let streams = delivery.map_or(&[][..], |delivery| delivery.admitted_streams(step));
         let Some(text) = interim_text(message) else {
-            if journal.store.discard_reply_segment(bot, step.position) {
-                let frame = crate::conversation_writer::event("fragment_discarded", step.position);
-                for stream in streams {
-                    stream.send(frame.clone());
-                }
-            }
+            discard_segment(&journal, bot, step.position, streams);
             continue;
         };
         match writer.commit_interim_reply(bot, step.position, at.reply, text) {

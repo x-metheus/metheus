@@ -69,6 +69,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     switch (command) {
       case "bootstrap": return current;
       case "pending_pairing_request":
+      case "set_native_display_language": return null;
       case "set_desktop_tools_enabled":
       case "register_daemon_request":
       case "acknowledge_daemon_stream":

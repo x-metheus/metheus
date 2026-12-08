@@ -55,7 +55,7 @@ async fn migration_recovers_only_narrow_state_and_replays_from_zero() {
         params![connection.as_bytes(), json!({
             "name":"Custom MCP", "description":"", "endpoint":"https://example.com/mcp",
             "account":"account name", "authentication":"none", "permission":"always_allow",
-        }).to_string(), json!({"status":"connected", "tools":[], "retryScopeStart":6}).to_string()],
+        }).to_string(), json!({"status":"connected", "tools":[], "retry_scope_start":6}).to_string()],
     ).unwrap();
     let task = Uuid::from_u128(4);
     let run = Uuid::from_u128(5);

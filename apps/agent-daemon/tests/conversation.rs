@@ -1144,6 +1144,9 @@ async fn a_disconnected_stream_keeps_its_turn_and_accepts_an_overlap() {
     call.text("I read your messages.").await;
     let fragment = later.expect("fragment").await;
     assert_eq!(fragment["text"], "I read your messages.");
+    let discarded = resumed.expect_reply("fragment_discarded").await;
+    assert_eq!(discarded["turnId"], first["turnId"]);
+    assert_eq!(discarded["segment"], first["segment"]);
     assert_eq!(resumed.expect_reply("fragment").await, fragment);
     call.finish().await;
     let committed = later.expect("committed").await;
