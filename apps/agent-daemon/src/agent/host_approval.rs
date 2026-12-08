@@ -1,5 +1,7 @@
 //! Enforce Bot approval immediately before a Daemon-host tool starts.
 
+mod read_workspace;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -12,6 +14,7 @@ use serde_json::Value;
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
+use self::read_workspace::{Grant, ReadGrant, ReadWorkspace};
 use super::AbortOnDrop;
 
 use super::conversation::{BotAgent, UserMessageSource};
@@ -22,7 +25,7 @@ use super::tool_progress::owning_bot;
 use crate::approvals::{self, Proposal, ReviewArguments, Source};
 use crate::desktop_tools::Target;
 use crate::host_tools::{
-    CredentialFiles, CredentialShell, NAMES, WorkspaceRoot, credential_attempt,
+    CredentialFiles, CredentialShell, NAMES, READ, WorkspaceRoot, credential_attempt,
 };
 use crate::store::Store;
 
@@ -61,7 +64,7 @@ fn guard(
         Option<Res<WorkspaceRoot>>,
         Option<Res<CredentialFiles>>,
     ),
-    (processes, output): (Res<Processes>, Res<ShellOutput>),
+    (processes, output, per_call): (Res<Processes>, Res<ShellOutput>, PerCallTools),
     (journal, runtime): (Res<Journal>, Res<TokioRuntime>),
     mut commands: Commands,
 ) {
@@ -106,7 +109,19 @@ fn guard(
                 )))));
             continue;
         }
-        let mut handler = handler.clone();
+        let read_grant = (function.name.as_str() == READ).then(ReadGrant::default);
+        let mut handler = read_grant
+            .as_ref()
+            .and_then(|grant| {
+                let place = ReadWorkspace::place(
+                    place,
+                    grant.clone(),
+                    journal.store.clone(),
+                    runtime.0.clone(),
+                );
+                per_call.build(READ, place)
+            })
+            .unwrap_or_else(|| handler.clone());
         handler.0.0 = handler.0.0.layered(HostCall {
             store: journal.store.clone(),
             runtime: runtime.0.clone(),
@@ -114,6 +129,7 @@ fn guard(
             bot,
             source: scopes.approval_source(entity, agent, bot, source),
             place: place.clone(),
+            read_grant,
         });
         commands.entity(entity).insert(handler);
     }
@@ -126,6 +142,7 @@ struct HostCall {
     bot: Uuid,
     source: Option<Source>,
     place: CallPlace,
+    read_grant: Option<ReadGrant>,
 }
 
 pub(crate) fn resolve(place: &CallPlace, path: &str) -> Result<PathBuf, ToolExecutionError> {
@@ -200,19 +217,31 @@ impl Intercept for HostCall {
             Ok(resolve(&checked_place, &checked_path)
                 .is_ok_and(|current| current == checked_target))
         });
-        let task = self
-            .runtime
-            .spawn(async move { approvals::authorize(&store, proposal, check).await });
+        let approval_check = check.clone();
+        let task = self.runtime.spawn(async move {
+            approvals::authorize_attempt(&store, proposal, approval_check).await
+        });
         let _abort = AbortOnDrop(task.abort_handle());
         match task
             .await
             .map_err(anyhow::Error::from)
             .and_then(std::convert::identity)
         {
-            Ok(Some(_)) => {
+            Ok(Some(authorization)) => {
                 // The binding must still name the same scope after the reviewer or user responds.
                 match resolve(&self.place, &path) {
-                    Ok(current) if current == canonical => patch,
+                    Ok(current) if current == canonical => {
+                        if let (Some(grant), approvals::Authorization::Automatic(revision)) =
+                            (&self.read_grant, authorization)
+                        {
+                            let _ = grant.set(Grant {
+                                target: canonical,
+                                revision,
+                                check,
+                            });
+                        }
+                        patch
+                    }
                     _ => {
                         BeforeServe::deny("The Workspace path changed while waiting for approval.")
                     }

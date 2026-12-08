@@ -1,6 +1,58 @@
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use axum::Router;
+use axum::http::StatusCode;
+use serde_json::json;
+use tokio::net::TcpListener;
+use uuid::Uuid;
 
 use super::transport::{destination, validate_addresses};
+use super::{RequestArgs, execute};
+use crate::store::Store;
+
+#[tokio::test]
+async fn only_get_and_head_retry_transient_http_statuses() {
+    let database = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(database.path()).unwrap();
+    for (method, initial, expected_status, expected_calls) in [
+        ("GET", StatusCode::SERVICE_UNAVAILABLE, 200, 3),
+        ("HEAD", StatusCode::TOO_MANY_REQUESTS, 200, 3),
+        ("GET", StatusCode::UNAUTHORIZED, 401, 1),
+        ("POST", StatusCode::SERVICE_UNAVAILABLE, 503, 1),
+        ("DELETE", StatusCode::TOO_MANY_REQUESTS, 429, 1),
+    ] {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let router = Router::new().fallback({
+            let requests = requests.clone();
+            move || {
+                let attempt = requests.fetch_add(1, Ordering::Relaxed);
+                async move { if attempt < 2 { initial } else { StatusCode::OK } }
+            }
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let credential = store.vault().create(serde_json::from_value(json!({
+            "kind":"api_token", "name":"Bound fixture", "allowedHosts":[origin],
+            "fields":[{"name":"token", "value":"test-token"}, {"name":"header_name", "value":"X-Private-Token"}]
+        })).unwrap()).await.unwrap();
+        let metadata = serde_json::to_value(credential).unwrap();
+        let handle = metadata["handle"].as_str().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let args: RequestArgs = serde_json::from_value(json!({
+            "method":method, "url":format!("{origin}/"), "credentials":[handle],
+            "headers":{"X-Private-Token":format!("{{{{secret:{handle}.token}}}}")}
+        }))
+        .unwrap();
+        let result = execute(&store, Uuid::nil(), false, false, None, args)
+            .await
+            .unwrap();
+        assert_eq!(result["status"], expected_status, "{method}");
+        assert_eq!(requests.load(Ordering::Relaxed), expected_calls, "{method}");
+        server.abort();
+    }
+}
 
 #[test]
 fn host_bindings_use_the_canonical_scheme_host_and_port() {

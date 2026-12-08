@@ -23,6 +23,7 @@ use uuid::Uuid;
 use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageSource};
 use crate::agent::execution_permissions::ExecutionScopes;
 use crate::agent::host_approval::RetryBot;
+use crate::agent::read_retry::{ReadRetry, transient_http, transient_status};
 use crate::agent::spawn_tool_answer;
 use crate::agent::tool_progress::owning_bot;
 use crate::approvals::{self, Check, Proposal, ReviewArguments};
@@ -132,7 +133,7 @@ async fn execute(
     bot: Uuid,
     source: Option<approvals::Source>,
     args: Args,
-    send: impl AsyncFnOnce(Request) -> Result<Vec<u8>, ToolExecutionError>,
+    mut send: impl AsyncFnMut(Request) -> Result<Vec<u8>, AttemptFailure>,
 ) -> Result<SearchReply, ToolExecutionError> {
     let config = store.web_search_configuration().await.map_err(|_| {
         ToolExecutionError::new(
@@ -179,18 +180,19 @@ async fn execute(
     });
     let review_failed =
         |_| ToolExecutionError::refused("The daemon could not authorize the Web search.");
-    let revision = approvals::authorize(store, proposal, check.clone())
+    let denied =
+        || ToolExecutionError::refused("The Web search was denied or its approval expired.");
+    let authorization = approvals::authorize_attempt(store, proposal, check.clone())
         .await
-        .map_err(review_failed)?;
-    if revision.is_none()
-        || !store
-            .approval_is_current(revision, check)
-            .await
-            .map_err(review_failed)?
+        .map_err(review_failed)?
+        .ok_or_else(denied)?;
+    let revision = Some(authorization.revision());
+    if !store
+        .approval_is_current(revision, check.clone())
+        .await
+        .map_err(review_failed)?
     {
-        return Err(ToolExecutionError::refused(
-            "The Web search was denied or its approval expired.",
-        ));
+        return Err(denied());
     }
     // Re-read the reviewed provider's effective credential after approval so a removed or rotated key takes effect immediately.
     let current = store.web_search_configuration().await.map_err(|_| {
@@ -203,19 +205,57 @@ async fn execute(
         ToolExecutionError::refused("The chosen Web search provider is not configured.")
     })?;
     let provider = Provider { kind, key, client };
-    provider.search(query, send).await
+    provider
+        .search(query, async |request| {
+            let mut retries = ReadRetry::default();
+            loop {
+                let outbound = request.try_clone().ok_or_else(|| {
+                    ToolExecutionError::other("The daemon could not build the Web search request.")
+                })?;
+                match send(outbound).await {
+                    Ok(body) => return Ok(body),
+                    Err(failure) => {
+                        if !failure.transient
+                            || !matches!(authorization, approvals::Authorization::Automatic(_))
+                            || !retries.wait().await
+                        {
+                            return Err(failure.error);
+                        }
+                    }
+                }
+                let settings = store.web_search_configuration().await.map_err(|_| {
+                    ToolExecutionError::other("The daemon could not read Web search settings.")
+                })?;
+                if settings.key(kind) != Some(key)
+                    || (args.provider.is_none() && settings.default_provider != Some(kind))
+                    || !store
+                        .approval_is_current(revision, check.clone())
+                        .await
+                        .map_err(review_failed)?
+                {
+                    return Err(denied());
+                }
+            }
+        })
+        .await
 }
 
 fn search_client() -> Result<Client> {
     crate::network::public_service_client_builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
         .timeout(Duration::from_secs(15))
         .build()
         .context("build the Web search HTTP client")
 }
 
-async fn send(client: &Client, request: Request) -> Result<Vec<u8>, ToolExecutionError> {
+struct AttemptFailure {
+    error: ToolExecutionError,
+    transient: bool,
+}
+
+async fn send(client: &Client, request: Request) -> Result<Vec<u8>, AttemptFailure> {
     let mut reply = client.execute(request).await.map_err(network_error)?;
     if !reply.status().is_success() {
         let (kind, message) = match reply.status() {
@@ -232,28 +272,32 @@ async fn send(client: &Client, request: Request) -> Result<Vec<u8>, ToolExecutio
                 "The Web search provider rejected the request.",
             ),
         };
-        return Err(ToolExecutionError::new(kind, message));
+        return Err(AttemptFailure {
+            error: ToolExecutionError::new(kind, message),
+            transient: transient_status(reply.status()),
+        });
     }
     crate::network::read_bounded(&mut reply, MAX_BODY_BYTES)
         .await
         .map_err(|error| match error {
             crate::network::ReadBoundedError::Transport(error) => network_error(error),
-            crate::network::ReadBoundedError::TooLarge => ToolExecutionError::new(
-                ToolErrorKind::Other,
-                "The Web search provider returned too much data.",
-            ),
+            crate::network::ReadBoundedError::TooLarge => AttemptFailure {
+                error: ToolExecutionError::other("The Web search provider returned too much data."),
+                transient: false,
+            },
         })
 }
 
-fn network_error(error: reqwest::Error) -> ToolExecutionError {
+fn network_error(error: reqwest::Error) -> AttemptFailure {
     // Reqwest errors can contain the full URL, including the search query.
-    if error.is_timeout() {
+    let message = if error.is_timeout() {
         ToolExecutionError::new(ToolErrorKind::Timeout, "The Web search provider timed out.")
     } else {
-        ToolExecutionError::new(
-            ToolErrorKind::Network,
-            "The Web search provider could not be reached.",
-        )
+        ToolExecutionError::network("The Web search provider could not be reached.")
+    };
+    AttemptFailure {
+        error: message,
+        transient: transient_http(&error),
     }
 }
 

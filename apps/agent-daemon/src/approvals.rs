@@ -217,11 +217,35 @@ fn omit_unauthored_text(
 /// Check the scope against committed state while the Daemon resolves an approval.
 pub(crate) type Check = Arc<dyn Fn(&rusqlite::Connection) -> Result<bool> + Send + Sync>;
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Authorization {
+    Automatic(i64),
+    Once(i64),
+}
+
+impl Authorization {
+    pub(crate) fn revision(self) -> i64 {
+        match self {
+            Self::Automatic(revision) | Self::Once(revision) => revision,
+        }
+    }
+}
+
 pub(crate) async fn authorize(
     store: &Store,
     proposal: Proposal,
     check: Check,
 ) -> Result<Option<i64>> {
+    Ok(authorize_attempt(store, proposal, check)
+        .await?
+        .map(Authorization::revision))
+}
+
+pub(crate) async fn authorize_attempt(
+    store: &Store,
+    proposal: Proposal,
+    check: Check,
+) -> Result<Option<Authorization>> {
     let (revision, settings, bot_name, model, request) = store
         .approval_context(proposal.bot, proposal.source)
         .await?;
@@ -361,13 +385,15 @@ pub(crate) async fn authorize(
         credential_detail: None,
     };
     if manual {
-        ask(store, event, Some(revision), check).await
+        Ok(ask(store, event, Some(revision), check)
+            .await?
+            .then_some(Authorization::Once(revision)))
     } else {
-        store
+        Ok(store
             .record_automatic_approval(event, revision, check)
-            .await
+            .await?
+            .then_some(Authorization::Automatic(revision)))
     }
-    .map(|allowed| allowed.then_some(revision))
 }
 
 pub(crate) async fn ask(
