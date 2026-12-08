@@ -43,6 +43,7 @@
           "allow-ensure-local-daemon",
           "allow-set-local-daemon-mode",
           "allow-set-desktop-tools-enabled",
+          "allow-set-native-display-language",
           "allow-local-daemon-pairing-code",
           "allow-prepare-mcp-oauth-callback",
           "allow-receive-mcp-oauth-callback",

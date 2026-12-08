@@ -448,7 +448,7 @@ async fn retry_work(
         Retry::DesktopConfirmation => Err(ApiError::coded(
             StatusCode::CONFLICT,
             DaemonProblem::TurnRetryDesktopRequired,
-            "Confirm Retry in Conversation activity from a paired desktop. The original target must be connected and approve the operation again.",
+            "Reconnect the original Target Device and request the operation in Chat. The Target Device must approve it.",
         )),
     }
 }

@@ -11,6 +11,8 @@ use zeroize::Zeroizing;
 
 use super::Store;
 
+pub(crate) mod dispatch;
+
 #[cfg(test)]
 mod tests;
 
@@ -42,7 +44,7 @@ pub(crate) struct EffectKey {
 
 impl EffectKey {
     /// A fixed label suitable for a continuation summary.
-    #[allow(dead_code, reason = "used by the effect receipt continuation in #261")]
+    #[allow(dead_code, reason = "used by Turn and Run continuation after #261")]
     pub(crate) fn operation(&self) -> &str {
         &self.operation
     }
@@ -111,7 +113,7 @@ fn fingerprint(key: &hmac::Key, domain: &[u8], value: &[u8]) -> [u8; 32] {
     context.sign().as_ref().try_into().expect("SHA-256 tag length")
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(crate) struct GuardId {
     pub(crate) bot: Uuid,
     pub(crate) call: Uuid,
@@ -154,7 +156,6 @@ pub(crate) fn guards_for(db: &Connection, effect: &EffectKey) -> Result<Vec<Effe
 
 /// Reserve an effect in the dispatch transaction. For a manually approved repeat, pass the exact
 /// set of unknown guard IDs the user confirmed. Returns false if another attempt won the race.
-#[allow(dead_code, reason = "used by the dispatch integration in #261")]
 pub(crate) fn reserve_guard(
     tx: &Transaction<'_>,
     id: GuardId,
@@ -197,7 +198,6 @@ pub(super) fn insert_guard(
 }
 
 /// Mark a dispatched effect whose outcome could not be determined.
-#[allow(dead_code, reason = "used by the dispatch integration in #261")]
 pub(crate) fn mark_guard_unknown(tx: &Transaction<'_>, id: GuardId) -> rusqlite::Result<bool> {
     Ok(tx.execute(
         "UPDATE external_effect_guards SET state = 'outcome_unknown' WHERE bot_id = ?1 AND call_id = ?2",
@@ -480,4 +480,3 @@ impl Store {
         Ok(dismissed)
     }
 }
-EOF

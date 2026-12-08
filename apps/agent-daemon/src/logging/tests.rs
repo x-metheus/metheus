@@ -37,4 +37,3 @@ fn activity_logs_at_trace_use_fixed_labels_and_coded_errors() {
     assert_eq!(log.matches("terminal_status=\"failed\"").count(), 4);
     assert_eq!(log.matches("duration_ms=").count(), 4);
 }
-EOF

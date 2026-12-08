@@ -592,6 +592,7 @@ mod tests {
                         reason: ApprovalReason::Legacy("Ask before writing".to_owned()),
                         resolution: None,
                         credential_detail: None,
+                        outcome_unknown: None,
                     },
                 )?;
                 let question = Reply {

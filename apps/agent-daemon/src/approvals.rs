@@ -94,6 +94,8 @@ pub(crate) struct Event {
     pub(crate) resolution: Option<ProblemBody>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) credential_detail: Option<CredentialDetail>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) outcome_unknown: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -383,6 +385,7 @@ pub(crate) async fn authorize_attempt(
         reason: reason.into(),
         resolution: None,
         credential_detail: None,
+        outcome_unknown: None,
     };
     if manual {
         Ok(ask(store, event, Some(revision), check)
@@ -394,6 +397,32 @@ pub(crate) async fn authorize_attempt(
             .await?
             .then_some(Authorization::Automatic(revision)))
     }
+}
+
+/// Ask the user to authorize a potentially duplicated effect without consulting Bot rules.
+pub(crate) async fn authorize_repeat(
+    store: &Store,
+    proposal: Proposal,
+    check: Check,
+) -> Result<Option<Authorization>> {
+    let (revision, _, bot_name, _, _) = store.approval_context(proposal.bot, None).await?;
+    let event = Event {
+        id: Uuid::new_v4(),
+        bot: proposal.bot,
+        bot_name,
+        target: proposal.target,
+        tool: proposal.tool,
+        operation: proposal.operation,
+        status: Status::Pending,
+        reason: activity_problems::problem(
+            Problem::ApprovalOutcomeUnknown,
+            "Fresh approval is required to repeat this operation.",
+        ).into(),
+        resolution: None,
+        credential_detail: None,
+        outcome_unknown: Some(true),
+    };
+    Ok(ask(store, event, Some(revision), check).await?.then_some(Authorization::Once(revision)))
 }
 
 pub(crate) async fn ask(

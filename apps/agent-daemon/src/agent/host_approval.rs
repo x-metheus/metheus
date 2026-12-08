@@ -5,9 +5,9 @@ mod read_workspace;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rig_core::effect::{EffectId, EffectKind};
-use rig_core::serve::{BeforeServe, ErasedHandler, Intercept, adapters::ToolAdapter};
-use rig_core::tool::ToolExecutionError;
+use rig_core::effect::{Answered, EffectKind, HandlerDescriptor, family};
+use rig_core::serve::{Dispatch, ErasedHandler, Reply, Serve, adapters::ToolAdapter};
+use rig_core::tool::{ExitStatus, PublishedContext, ToolErrorKind, ToolExecutionError, ToolResult, Touches};
 use rig_ecs::effects::Handler;
 use rig_harness::prelude::*;
 use serde_json::Value;
@@ -19,6 +19,7 @@ use super::AbortOnDrop;
 
 use super::conversation::{BotAgent, UserMessageSource};
 use super::credential_scopes::CredentialScopes;
+use super::effect_owners::EffectOwners;
 use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
 use super::tool_progress::owning_bot;
@@ -28,6 +29,8 @@ use crate::host_tools::{
     CredentialFiles, CredentialShell, NAMES, READ, WorkspaceRoot, credential_attempt,
 };
 use crate::store::Store;
+use crate::store::recovery::dispatch::{DispatchError, EffectPermit, Reservation, Settlement};
+use crate::store::recovery::{EffectScope, ReceiptOwner};
 
 #[derive(Resource)]
 pub(super) struct Host(pub(super) Uuid);
@@ -58,7 +61,7 @@ type Calls<'w, 's> = Query<
 fn guard(
     calls: Calls,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    (scopes, credential_scopes): (ExecutionScopes, CredentialScopes),
+    (scopes, credential_scopes, owners): (ExecutionScopes, CredentialScopes, EffectOwners),
     (host, workspace, files): (
         Res<Host>,
         Option<Res<WorkspaceRoot>>,
@@ -89,6 +92,8 @@ fn guard(
             continue;
         }
         let function = &request.call.function;
+        let execution = scopes.for_call(entity, agent);
+        let owner = owners.for_call(entity, agent, execution);
         if credential_attempt(function.name.as_str(), &function.arguments) {
             let tool = CredentialShell {
                 store: journal.store.clone(),
@@ -97,7 +102,9 @@ fn guard(
                 bot,
                 place: place.clone(),
                 scope: credential_scopes.for_call(entity, agent),
-                unattended: scopes.for_call(entity, agent).is_some(),
+                unattended: execution.is_some(),
+                owner,
+                arguments: Value::Object(function.arguments.clone()),
                 files: files.as_deref().cloned(),
                 processes: processes.as_ref().clone(),
                 output: output.as_ref().clone(),
@@ -122,7 +129,8 @@ fn guard(
                 per_call.build(READ, place)
             })
             .unwrap_or_else(|| handler.clone());
-        handler.0.0 = handler.0.0.layered(HostCall {
+        handler.0.0 = ErasedHandler::new(HostCall {
+            inner: handler.0.0,
             store: journal.store.clone(),
             runtime: runtime.0.clone(),
             host: host.0,
@@ -130,12 +138,15 @@ fn guard(
             source: scopes.approval_source(entity, agent, bot, source),
             place: place.clone(),
             read_grant,
+            owner,
         });
         commands.entity(entity).insert(handler);
     }
 }
 
+#[derive(Clone)]
 struct HostCall {
+    inner: ErasedHandler,
     store: Store,
     runtime: Handle,
     host: Uuid,
@@ -143,6 +154,7 @@ struct HostCall {
     source: Option<Source>,
     place: CallPlace,
     read_grant: Option<ReadGrant>,
+    owner: Option<ReceiptOwner>,
 }
 
 pub(crate) fn resolve(place: &CallPlace, path: &str) -> Result<PathBuf, ToolExecutionError> {
@@ -155,53 +167,103 @@ pub(crate) fn resolve(place: &CallPlace, path: &str) -> Result<PathBuf, ToolExec
     Ok(place.workspace.canonical(&resolved))
 }
 
-impl Intercept for HostCall {
-    fn name(&self) -> String {
-        "bot_approval".into()
+impl Serve for HostCall {
+    type Family = family::Tool;
+
+    fn descriptor(&self) -> HandlerDescriptor {
+        let mut descriptor = self.inner.descriptor();
+        descriptor.layers.insert(0, "bot_approval".into());
+        descriptor
     }
 
-    async fn before(&self, _: EffectId, kind: &EffectKind) -> BeforeServe {
+    fn key(&self) -> rig_core::effect::HandlerKey {
+        self.inner.key().clone()
+    }
+
+    fn footprint(&self, kind: &EffectKind) -> Option<Touches> {
+        self.inner.footprint(kind)
+    }
+
+    fn check(&self, kind: &EffectKind) -> Vec<rig_core::completion::UnsupportedOption> {
+        self.inner.check(kind)
+    }
+
+    async fn serve(&self, kind: EffectKind, dispatch: Dispatch) -> Reply {
+        let host = self.clone();
+        let task = self.runtime.spawn(async move { host.execute(kind, dispatch).await });
+        let _abort = AbortOnDrop(task.abort_handle());
+        task.await.unwrap_or_else(|_| DispatchError::Storage.reply())
+    }
+}
+
+impl HostCall {
+    async fn execute(&self, kind: EffectKind, dispatch: Dispatch) -> Reply {
+        match self.authorize(kind).await {
+            Ok((kind, None)) => self.inner.serve(kind, dispatch).await,
+            Ok((kind, Some(reservation))) => {
+                let shell = matches!(&kind, EffectKind::ToolCall { name, .. } if name == "shell");
+                let published = dispatch.scope::<PublishedContext>();
+                let result = self.inner.serve(kind, dispatch).await.into_outcome().await;
+                let exit = published.and_then(|context| context.result_context())
+                    .and_then(|facts| facts.get::<ExitStatus>().ok().flatten());
+                let settlement = match &result {
+                    Ok(Answered::ToolResult { result }) if result.is_success()
+                        && (!shell || matches!(exit, Some(ExitStatus::Exited(_)))) => Settlement::Completed,
+                    Ok(Answered::ToolResult { result }) if result.error().is_some_and(|error| {
+                        matches!(error.kind(), ToolErrorKind::InvalidArgs | ToolErrorKind::PermissionDenied)
+                    }) => Settlement::Rejected,
+                    _ => Settlement::Unknown,
+                };
+                match reservation.settle(settlement).await {
+                    Ok(()) => Reply::Outcome(result),
+                    Err(error) => error.reply(),
+                }
+            }
+            Err(error) => Reply::Outcome(Ok(Answered::ToolResult { result: ToolResult::failed(error) })),
+        }
+    }
+
+    async fn authorize(
+        &self,
+        kind: EffectKind,
+    ) -> Result<(EffectKind, Option<Reservation>), ToolExecutionError> {
         let EffectKind::ToolCall { name, args } = kind else {
-            return BeforeServe::deny("Expected a Daemon-host tool call.");
+            return Err(ToolExecutionError::invalid_args("Expected a Daemon-host tool call."));
         };
-        let Ok(mut arguments) = serde_json::from_str::<Value>(args) else {
-            return BeforeServe::deny("Invalid Daemon-host tool arguments.");
-        };
+        let mut arguments: Value = serde_json::from_str(&args)
+            .map_err(|_| ToolExecutionError::invalid_args("Invalid Daemon-host tool arguments."))?;
         let shell = name == "shell";
-        let patch = if shell
-            && arguments.as_object_mut().is_some_and(|args| {
-                args.get("credentials")
-                    .and_then(Value::as_array)
-                    .is_some_and(Vec::is_empty)
-                    && args.remove("credentials").is_some()
-            }) {
-            BeforeServe::Patch(EffectKind::ToolCall {
-                name: name.clone(),
-                args: arguments.to_string(),
-            })
-        } else {
-            BeforeServe::Proceed
-        };
+        let mutating = self.read_grant.is_none();
+        // Use the model's arguments as recorded by the v3-to-v4 recovery migration.
+        let fingerprint = mutating.then(|| arguments.clone());
+        if shell && arguments.get("credentials").and_then(Value::as_array).is_some_and(Vec::is_empty)
+            && let Some(arguments) = arguments.as_object_mut()
+        {
+            arguments.remove("credentials");
+        }
         let path = if shell {
             arguments["cwd"].as_str().unwrap_or(".")
-        } else if let Some(path) = arguments["path"].as_str() {
-            path
         } else {
-            return BeforeServe::deny("The operation needs a path in the Agent Workspace.");
-        };
-        let path = path.to_owned();
-        let canonical = match resolve(&self.place, &path) {
-            Ok(path) => path,
-            Err(error) => return BeforeServe::deny(error.to_string()),
-        };
+            arguments["path"].as_str().ok_or_else(|| ToolExecutionError::invalid_args(
+                "The operation needs a path in the Agent Workspace.",
+            ))?
+        }.to_owned();
+        let canonical = resolve(&self.place, &path)?;
         let operation = if shell {
-            let Some(command) = arguments["command"].as_str() else {
-                return BeforeServe::deny("The shell operation needs a command.");
-            };
+            let command = arguments["command"].as_str().ok_or_else(|| {
+                ToolExecutionError::invalid_args("The shell operation needs a command.")
+            })?;
             format!("{canonical:?}\n{command}")
         } else {
             format!("{canonical:?}")
         };
+        let mut effect = None;
+        if let Some(fingerprint) = fingerprint {
+            effect = Some(self.store.prepare_effect(
+                self.bot, self.owner, EffectScope::Daemon, name.to_string(), fingerprint,
+            ).await.map_err(DispatchError::tool_error)?);
+        }
+        let args = if shell { arguments.to_string() } else { args };
         let proposal = Proposal {
             bot: self.bot,
             source: self.source,
@@ -210,50 +272,31 @@ impl Intercept for HostCall {
             operation,
             arguments: ReviewArguments::DaemonHost(arguments),
         };
-        let store = self.store.clone();
         let (checked_place, checked_path, checked_target) =
             (self.place.clone(), path.clone(), canonical.clone());
         let check: approvals::Check = Arc::new(move |_| {
-            Ok(resolve(&checked_place, &checked_path)
-                .is_ok_and(|current| current == checked_target))
+            Ok(resolve(&checked_place, &checked_path).is_ok_and(|current| current == checked_target))
         });
-        let approval_check = check.clone();
-        let task = self.runtime.spawn(async move {
-            approvals::authorize_attempt(&store, proposal, approval_check).await
-        });
-        let _abort = AbortOnDrop(task.abort_handle());
-        match task
-            .await
-            .map_err(anyhow::Error::from)
-            .and_then(std::convert::identity)
-        {
-            Ok(Some(authorization)) => {
-                // The binding must still name the same scope after the reviewer or user responds.
-                match resolve(&self.place, &path) {
-                    Ok(current) if current == canonical => {
-                        if let (Some(grant), approvals::Authorization::Automatic(revision)) =
-                            (&self.read_grant, authorization)
-                        {
-                            let _ = grant.set(Grant {
-                                target: canonical,
-                                revision,
-                                check,
-                            });
-                        }
-                        patch
-                    }
-                    _ => {
-                        BeforeServe::deny("The Workspace path changed while waiting for approval.")
-                    }
-                }
-            }
-            Ok(None) => {
-                BeforeServe::deny("The Daemon-host operation was denied or its approval expired.")
-            }
-            Err(error) => {
-                tracing::warn!(%error, "Could not authorize Daemon-host tool call");
-                BeforeServe::deny("The Daemon could not authorize this operation.")
-            }
+        let approval = if effect.as_ref().is_some_and(EffectPermit::outcome_unknown) {
+            approvals::authorize_repeat(&self.store, proposal, check.clone()).await
+        } else {
+            approvals::authorize_attempt(&self.store, proposal, check.clone()).await
+        };
+        let authorization = approval
+            .map_err(|_| ToolExecutionError::other("The Daemon could not authorize this operation."))?
+            .ok_or_else(|| ToolExecutionError::refused("The Daemon-host operation was denied or its approval expired."))?;
+        if resolve(&self.place, &path)? != canonical {
+            return Err(ToolExecutionError::refused("The Workspace path changed while waiting for approval."));
         }
+        let reservation = if let Some(effect) = effect {
+            Some(effect.reserve_approved(&self.store, Some(authorization.revision()), check)
+                .await.map_err(DispatchError::tool_error)?)
+        } else {
+            if let (Some(grant), approvals::Authorization::Automatic(revision)) = (&self.read_grant, authorization) {
+                let _ = grant.set(Grant { target: canonical, revision, check });
+            }
+            None
+        };
+        Ok((EffectKind::ToolCall { name, args }, reservation))
     }
 }

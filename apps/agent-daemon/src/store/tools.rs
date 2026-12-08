@@ -7,10 +7,8 @@ use rig_core::message::ToolFunction;
 use rig_ecs::model::Connection as RigConnection;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use uuid::Uuid;
 
-use super::recovery::{self, EffectScope, GuardState};
 use super::scheduled_tasks::{Published, Run};
 use super::{History, Reply, RestoredConversation, Store};
 use crate::agent::conversation::UserMessageSource;
@@ -183,29 +181,6 @@ pub(super) fn interrupted_desktop_source(
 }
 
 impl Store {
-    pub(crate) fn desktop_retry_required(
-        &self,
-        source: UserMessageSource,
-        device: Uuid,
-        function: &ToolFunction,
-    ) -> Result<bool> {
-        crate::logging::agent_wait("desktop_retry_required", || {
-            let db = self.db.lock().expect("SQLite connection lock poisoned");
-            if interrupted_desktop_source(&db.connection, source, Some(device))? {
-                return Ok(true);
-            }
-            let effect = recovery::effect_key(
-                &db.connection,
-                EffectScope::Desktop { device },
-                function.name.as_str(),
-                Value::Object(function.arguments.clone()),
-            )?;
-            Ok(recovery::guards_for(&db.connection, &effect)?.iter().any(|guard| {
-                guard.id.bot == source.bot && guard.state == GuardState::OutcomeUnknown
-            }))
-        })
-    }
-
     pub(crate) async fn finish_subagent(
         &self,
         bot: Uuid,

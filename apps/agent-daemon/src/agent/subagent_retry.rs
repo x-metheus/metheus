@@ -196,7 +196,7 @@ fn on_spawned(
             PromptSection::new(
                 PromptSection::ORDER_ROLE + 3,
                 "scheduled_credential_retry",
-                "The user confirmed Retry after a credential failure. Use vault_list to find the current saved credential for the original task. Keep the original destination and Run permissions.",
+                "Use vault_list to find the current saved credential for the original task. Ask the user to review the Credential Vault in Desktop Settings if it is still missing. Keep the original destination and Run permissions.",
             ),
             SectionOf(agent),
         ));

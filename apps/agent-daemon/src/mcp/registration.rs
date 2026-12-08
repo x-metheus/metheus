@@ -119,6 +119,7 @@ async fn confirm(
         .into(),
         resolution: None,
         credential_detail: None,
+        outcome_unknown: None,
     };
     // Only a manual decision can authorize these exact, validated values.
     if !approvals::ask(

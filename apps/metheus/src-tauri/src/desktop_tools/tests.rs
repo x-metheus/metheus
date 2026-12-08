@@ -43,6 +43,32 @@ async fn retired_dialog_does_not_hold_the_replacement_approval_gate() {
     replacement.task.await.unwrap();
 }
 
+#[test]
+fn native_repeat_request_and_display_language_decode_the_unknown_outcome_warning() {
+    let id = Uuid::new_v4();
+    let confirmation = Uuid::new_v4();
+    let request: Request = serde_json::from_value(serde_json::json!({
+        "id": id, "name":"write", "arguments":{"path":"Documents/draft.txt","content":"fixture"},
+    })).unwrap();
+    assert!(!request.outcome_unknown);
+    assert_eq!(request.confirmation, None);
+    let request: Request = serde_json::from_value(serde_json::json!({
+        "id": id, "name":"write", "arguments":{"path":"Documents/draft.txt","content":"fixture"},
+        "outcomeUnknown":true, "confirmation":confirmation,
+    })).unwrap();
+    assert!(request.outcome_unknown);
+    assert_eq!(request.confirmation, Some(confirmation));
+    for (locale, warning) in [
+        ("en", "The previous attempt may already have taken effect."),
+        ("zh-Hans", "上一次尝试可能已经生效。"),
+        ("zh-Hant", "上一次嘗試可能已經生效。"),
+        ("ja", "前回の試行ですでに変更が反映されている可能性があります。"),
+    ] {
+        let language: DisplayLanguage = serde_json::from_value(serde_json::json!(locale)).unwrap();
+        assert!(language.outcome_unknown_warning().starts_with(warning), "{locale}");
+    }
+}
+
 fn listen(address: SocketAddr) -> TcpListener {
     let socket = TcpSocket::new_v4().unwrap();
     socket.bind(address).unwrap();
@@ -217,13 +243,13 @@ async fn local_submissions_never_send_a_bearer_to_a_replacement_with_the_wrong_i
         peer.connection.native_credential = Some("inert-native-fixture".into());
 
         assert!(peer
-            .authorize_credentials(&fixture.local, Uuid::new_v4(), 1)
+            .authorize_credentials(&fixture.local, Uuid::new_v4(), 1, None)
             .await
             .is_none());
         let id = Uuid::new_v4();
         let ((approved, submitted), ()) = tokio::join!(
             async {
-                let approved = peer.authorize(&fixture.local, id).await;
+                let approved = peer.authorize(&fixture.local, id, None).await;
                 let submitted = peer.submit(&fixture.local, id, &Execution::Denied).await;
                 peer.disconnect(&fixture.local).await;
                 (approved, submitted)
@@ -289,7 +315,7 @@ async fn authentic_local_channel_reports_approved_work_when_disabled_after_recon
                     let (approved, finished) = completion.take().unwrap();
                     let (peer, fixture) = (peer.clone(), fixture.clone());
                     async move {
-                        assert!(peer.authorize(&fixture.local, request.id).await);
+                        assert!(peer.authorize(&fixture.local, request.id, request.confirmation).await);
                         approved.send(()).unwrap();
                         finished.await.unwrap();
                         peer.submit(
@@ -458,7 +484,7 @@ async fn an_unbound_loopback_origin_cannot_use_plaintext() {
             Method::GET,
             CHANNEL_PATH,
             None,
-            None,
+            ApprovalHeaders::default(),
         ),
     )
     .await

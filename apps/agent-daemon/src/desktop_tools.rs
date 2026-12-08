@@ -25,12 +25,16 @@ use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use self::credentials::{AttachmentRequest, Proposal};
+use crate::agent::AbortOnDrop;
 use crate::agent::conversation::{ModelUserInput, UserMessageSource};
 use crate::agent::credential_scopes::CredentialScopes;
+use crate::agent::effect_owners::EffectOwners;
 use crate::agent::execution_permissions::ExecutionScopes;
 use crate::agent::reply_images::NAME as ATTACH_IMAGES;
-use crate::ephemeral_credentials::CredentialScope;
+use crate::ephemeral_credentials::{CredentialScope, ephemeral_handles_current};
 use crate::host_tools::{NAMES, WorkspaceRoot};
+use crate::store::recovery::dispatch::{DispatchError, EffectPermit, Reservation, Settlement};
+use crate::store::recovery::{EffectScope, ReceiptOwner};
 use crate::store::vault::VaultStore;
 use crate::store::{Device, Store};
 
@@ -48,9 +52,8 @@ const GUIDANCE: &str = "Route each file or shell operation using the request and
     names Mac mini. Give an explicit path or cwd: absolute, ~/..., or a named folder such as \
     Documents, Desktop or Downloads. Search folders with desktop_shell using PowerShell on Windows \
     and POSIX shell on macOS and Linux. Report the device. Keep the destination after denial, \
-    disconnect or failure. After interruption, have the user confirm Retry in Conversation activity \
-    from any paired desktop once the original target reconnects. Only that target approves and runs \
-    the retry. Use the enabled Agent Workspace for unrelated work. In mixed requests use the \
+    disconnect or failure. If an outcome is unknown, verify external state or consult the user in Chat. \
+    Only the original Target Device can approve and run a repeat. Use the enabled Agent Workspace for unrelated work. In mixed requests use the \
     separate Workspace path or command the user gave. In Chinese, separate operations with \
     punctuation and name the Agent Workspace explicitly. Ask in Chat if device, path or scope is unclear or shared.";
 
@@ -105,15 +108,6 @@ enum ApprovalState {
 }
 
 impl DesktopApproval {
-    fn authorize(&self) -> bool {
-        let mut state = self.0.lock().expect("desktop approval poisoned");
-        if *state != ApprovalState::Pending {
-            return false;
-        }
-        *state = ApprovalState::Approved;
-        true
-    }
-
     fn is_pending(&self) -> bool {
         *self.0.lock().expect("desktop approval poisoned") == ApprovalState::Pending
     }
@@ -154,26 +148,40 @@ struct Session {
 impl Drop for Session {
     fn drop(&mut self) {
         for (_, pending) in self.pending.drain() {
-            let failure = if pending.approval.approved() {
+            let failure = if pending.reservation.is_some() {
                 DispatchFailure::OutcomeUnknown
             } else {
                 DispatchFailure::Interrupted
             };
-            let _ = pending.result.send(Err(failure));
+            pending.finish(Err(failure));
         }
     }
 }
 
+struct DesktopResult {
+    execution: Result<Execution, DispatchFailure>,
+    reservation: Option<Reservation>,
+}
+
 struct Pending {
-    result: oneshot::Sender<Result<Execution, DispatchFailure>>,
+    result: oneshot::Sender<DesktopResult>,
     approval: DesktopApproval,
-    consent: Consent,
+    consent: Option<Consent>,
     pending_consent: Option<crate::store::PendingDesktopConsent>,
+    effect: Option<EffectPermit>,
+    reservation: Option<Reservation>,
+    confirmation: Option<Uuid>,
+}
+
+impl Pending {
+    fn finish(self, execution: Result<Execution, DispatchFailure>) -> bool {
+        self.result.send(DesktopResult { execution, reservation: self.reservation }).is_ok()
+    }
 }
 
 enum Consent {
     Ordinary,
-    Credentials(Option<Proposal>),
+    Credentials(Proposal),
 }
 
 pub(crate) enum AuthorizeError {
@@ -197,6 +205,7 @@ enum DispatchFailure {
     Interrupted,
     OutcomeUnknown,
     NativeConsentRequired,
+    Guard(DispatchError),
 }
 
 impl Desktops {
@@ -289,80 +298,96 @@ impl Desktops {
         session: Uuid,
         id: Uuid,
         native_approved: bool,
+        confirmation: Option<Uuid>,
     ) -> Result<Option<Vec<u8>>, AuthorizeError> {
-        let proposal = {
+        let (consent, effect) = {
             let mut sessions = self.sessions.lock().expect("desktop registry poisoned");
             let peer = sessions
                 .get_mut(&device)
                 .filter(|peer| peer.id == session && !peer.events.is_closed())
                 .ok_or(AuthorizeError::Unavailable)?;
-            let pending = peer
-                .pending
-                .get_mut(&id)
+            let pending = peer.pending.get_mut(&id)
                 .filter(|pending| !pending.result.is_closed() && pending.approval.is_pending())
                 .ok_or(AuthorizeError::Unavailable)?;
-            match &mut pending.consent {
-                Consent::Ordinary if pending.approval.authorize() => {
-                    drop(pending.pending_consent.take());
-                    return Ok(None);
-                }
-                Consent::Credentials(proposal) if peer.credential_delivery && native_approved => {
-                    proposal.take().ok_or(AuthorizeError::Unavailable)?
-                }
-                _ => return Err(AuthorizeError::Unavailable),
+            // The challenge travels only on the native desktop tool channel. Older clients
+            // and ordinary authorizations cannot release a potentially duplicate operation.
+            if pending.confirmation != confirmation
+                || (matches!(pending.consent, Some(Consent::Credentials(_)))
+                    && !(peer.credential_delivery && native_approved))
+            {
+                return Err(AuthorizeError::Unavailable);
             }
+            let consent = pending.consent.take().ok_or(AuthorizeError::Unavailable)?;
+            (consent, pending.effect.take())
         };
-
-        let (payload, revisions) = match proposal.deliver(&self.store.vault()).await {
-            Ok(delivery) => delivery,
-            Err(message) => {
-                self.result(
-                    device,
-                    session,
-                    id,
-                    Execution::Refused {
-                        message: message.into(),
-                    },
-                );
-                return Err(AuthorizeError::CredentialsChanged);
-            }
+        let delivery = match consent {
+            Consent::Ordinary => None,
+            Consent::Credentials(proposal) => match proposal.deliver(&self.store.vault()).await {
+                Ok(delivery) => Some(delivery),
+                Err(message) => {
+                    self.result(device, session, id, Execution::Refused { message: message.into() });
+                    return Err(AuthorizeError::CredentialsChanged);
+                }
+            },
         };
+        let (payload, checks) = delivery.map_or((None, None), |delivery| {
+            (Some(delivery.payload), Some(delivery.checks))
+        });
         let desktops = self.clone();
-        let release = self
-            .store
-            .with_connection(move |db| {
-                let mut sessions = desktops.sessions.lock().expect("desktop registry poisoned");
-                let Some(pending) = sessions
-                    .get_mut(&device)
-                    .filter(|peer| peer.id == session && !peer.events.is_closed())
-                    .and_then(|peer| peer.pending.get_mut(&id))
-                else {
-                    return Ok(Err(AuthorizeError::Unavailable));
-                };
-                let mut approval = pending
-                    .approval
-                    .0
-                    .lock()
-                    .expect("desktop approval poisoned");
-                if pending.result.is_closed() || *approval != ApprovalState::Pending {
-                    return Ok(Err(AuthorizeError::Unavailable));
+        let runtime = tokio::runtime::Handle::current();
+        let release = self.store.with_connection(move |db| {
+            let mut sessions = desktops.sessions.lock().expect("desktop registry poisoned");
+            let Some(pending) = sessions.get_mut(&device)
+                .filter(|peer| peer.id == session && !peer.events.is_closed())
+                .and_then(|peer| peer.pending.get_mut(&id))
+                .filter(|pending| !pending.result.is_closed())
+            else {
+                return Ok(Err(DispatchFailure::Interrupted));
+            };
+            let mut approval = pending.approval.0.lock().expect("desktop approval poisoned");
+            if *approval != ApprovalState::Pending {
+                return Ok(Err(DispatchFailure::Interrupted));
+            }
+            let tx = db.transaction()?;
+            let active: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM paired_devices WHERE id = ?1 AND revoked_at IS NULL)",
+                [device.as_bytes()],
+                |row| row.get(0),
+            )?;
+            if !active {
+                return Ok(Err(DispatchFailure::Interrupted));
+            }
+            if let Some(checks) = checks
+                && (!ephemeral_handles_current(checks.scope.as_ref(), checks.handles.iter().map(String::as_str))
+                    || !VaultStore::mark_used_in_dispatch(&tx, &checks.revisions)?)
+            {
+                return Ok(Err(DispatchFailure::Guard(DispatchError::Stale)));
+            }
+            if let Some(effect) = &effect
+                && let Err(error) = effect.reserve_in(&tx, id)?
+            {
+                return Ok(Err(DispatchFailure::Guard(error)));
+            }
+            tx.commit()?;
+            pending.reservation = effect.map(|effect| effect.committed(desktops.store.clone(), id, runtime));
+            *approval = ApprovalState::Approved;
+            drop(approval);
+            drop(pending.pending_consent.take());
+            Ok(Ok(payload))
+        }).await.unwrap_or(Err(DispatchFailure::Guard(DispatchError::Storage)));
+        match release {
+            Ok(payload) => Ok(payload),
+            Err(failure) => {
+                let credential_error = matches!(failure, DispatchFailure::Guard(_));
+                let mut sessions = self.sessions.lock().expect("desktop registry poisoned");
+                if let Some(pending) = sessions.get_mut(&device).filter(|peer| peer.id == session)
+                    .and_then(|peer| peer.pending.remove(&id))
+                {
+                    pending.finish(Err(failure));
                 }
-                if !revisions.is_empty() && !VaultStore::mark_used_in(db, &revisions)? {
-                    return Ok(Err(AuthorizeError::CredentialsChanged));
-                }
-                *approval = ApprovalState::Approved;
-                drop(approval);
-                drop(pending.pending_consent.take());
-                Ok(Ok(Some(payload)))
-            })
-            .await
-            .unwrap_or(Err(AuthorizeError::CredentialsChanged));
-        if matches!(release, Err(AuthorizeError::CredentialsChanged)) {
-            self.result(device, session, id, Execution::Refused {
-                message: "An attached credential could not be released. Review the Credential Vault in Desktop Settings and confirm Retry.".into(),
-            });
+                Err(if credential_error { AuthorizeError::CredentialsChanged } else { AuthorizeError::Unavailable })
+            }
         }
-        release
     }
 
     pub(crate) fn result(&self, device: Uuid, session: Uuid, id: Uuid, outcome: Execution) -> bool {
@@ -383,7 +408,7 @@ impl Desktops {
         connected
             .pending
             .remove(&id)
-            .is_some_and(|pending| pending.result.send(Ok(outcome)).is_ok())
+            .is_some_and(|pending| pending.finish(Ok(outcome)))
     }
 
     async fn execute(
@@ -392,6 +417,7 @@ impl Desktops {
         name: &str,
         arguments: serde_json::Value,
         credentials: Option<Proposal>,
+        effect: Option<EffectPermit>,
     ) -> Result<Execution, DispatchFailure> {
         let session = target.session.ok_or(DispatchFailure::Offline)?;
         let id = Uuid::new_v4();
@@ -408,9 +434,14 @@ impl Desktops {
                 return Err(DispatchFailure::NativeConsentRequired);
             }
             let mut request = json!({ "id": id, "name": name, "arguments": arguments });
+            let confirmation = effect.as_ref().filter(|effect| effect.outcome_unknown()).map(|_| Uuid::new_v4());
+            if let Some(confirmation) = confirmation {
+                request["outcomeUnknown"] = json!(true);
+                request["confirmation"] = json!(confirmation);
+            }
             let consent = if let Some(proposal) = credentials {
                 request["credentialDetail"] = json!(proposal.detail);
-                Consent::Credentials(Some(proposal))
+                Consent::Credentials(proposal)
             } else {
                 Consent::Ordinary
             };
@@ -427,7 +458,10 @@ impl Desktops {
                 Pending {
                     result,
                     approval: target.approval.clone(),
-                    consent,
+                    consent: Some(consent),
+                    effect,
+                    reservation: None,
+                    confirmation,
                     pending_consent: self.store.begin_desktop_consent(target.bot),
                 },
             );
@@ -453,7 +487,16 @@ impl Desktops {
         if let Err(error) = notification {
             tracing::warn!(%error, "Could not record desktop approval notification");
         }
-        receive.await.unwrap_or(Err(DispatchFailure::Interrupted))
+        let DesktopResult { execution, reservation } = receive.await.map_err(|_| DispatchFailure::Interrupted)?;
+        if let Some(reservation) = reservation {
+            let settlement = match execution {
+                Ok(Execution::Completed { .. }) => Settlement::Completed,
+                Ok(Execution::Refused { .. } | Execution::Denied) => Settlement::Rejected,
+                _ => Settlement::Unknown,
+            };
+            reservation.settle(settlement).await.map_err(DispatchFailure::Guard)?;
+        }
+        execution
     }
 }
 
@@ -544,6 +587,7 @@ pub(crate) fn install(app: &mut App, desktops: Desktops) {
                 target: None,
                 tool,
                 scope: None,
+                owner: None,
                 runtime: runtime.clone(),
                 descriptor,
             }),
@@ -1169,7 +1213,7 @@ fn route(
     desktops: Res<Desktops>,
     host: Option<Res<WorkspaceRoot>>,
     conversations: Query<&Conversation>,
-    (scopes, credential_scopes): (ExecutionScopes, CredentialScopes),
+    (scopes, credential_scopes, owners): (ExecutionScopes, CredentialScopes, EffectOwners),
     runtime: Res<TokioRuntime>,
     mut commands: Commands,
 ) {
@@ -1251,22 +1295,6 @@ fn route(
                     ));
                     continue;
                 };
-                match desktops
-                    .store
-                    .desktop_retry_required(*origin, device.id, function)
-                {
-                    Ok(false) => {}
-                    Ok(true) => {
-                        call.insert(Outcome::refused(format!("Confirm Retry in Conversation activity from any paired desktop. {0} must be connected and must approve this call again.", device.name)));
-                        continue;
-                    }
-                    Err(_) => {
-                        call.insert(Outcome::refused(
-                            "The daemon could not verify the desktop operation's retry status.",
-                        ));
-                        continue;
-                    }
-                }
                 Target {
                     bot: origin.bot,
                     session: desktops.presence(device.id).map(|(session, _)| session),
@@ -1284,6 +1312,7 @@ fn route(
                     desktops: desktops.clone(),
                     target: Some(target),
                     tool,
+                    owner: owners.for_call(entity, agent, scopes.for_call(entity, agent)),
                     scope: attaches_credentials
                         .then(|| credential_scopes.for_call(entity, agent))
                         .flatten(),
@@ -1313,6 +1342,7 @@ struct DesktopCall {
     target: Option<Target>,
     tool: &'static str,
     scope: Option<CredentialScope>,
+    owner: Option<ReceiptOwner>,
     runtime: tokio::runtime::Handle,
     descriptor: HandlerDescriptor,
 }
@@ -1325,7 +1355,7 @@ impl Serve for DesktopCall {
     }
 
     async fn serve(&self, kind: EffectKind, _: Dispatch) -> Reply {
-        let EffectKind::ToolCall { args, .. } = kind else {
+        let EffectKind::ToolCall { name: operation, args } = kind else {
             return Reply::Outcome(Err(ErrorReport::new(
                 ErrorKind::Internal,
                 "expected a desktop tool call",
@@ -1348,6 +1378,21 @@ impl Serve for DesktopCall {
             }));
         };
         arguments.remove("device");
+        let effect = if self.tool == Read::NAME {
+            None
+        } else {
+            let store = self.desktops.store.clone();
+            let (bot, device, owner) = (target.bot, target.device, self.owner);
+            let fingerprint = serde_json::Value::Object(arguments.clone());
+            let task = self.runtime.spawn(async move {
+                store.prepare_effect(bot, owner, EffectScope::Desktop { device }, operation.to_string(), fingerprint).await
+            });
+            let _abort = AbortOnDrop(task.abort_handle());
+            match task.await.unwrap_or(Err(DispatchError::Storage)) {
+                Ok(effect) => Some(effect),
+                Err(error) => return error.reply(),
+            }
+        };
         let credentials = if self.tool == Shell::NAME {
             if let Some(input) = arguments
                 .remove(credentials::ARGUMENT)
@@ -1387,10 +1432,14 @@ impl Serve for DesktopCall {
             None
         };
         let name = &target.name;
-        let execution = self
-            .desktops
-            .execute(target, self.tool, arguments.into(), credentials)
-            .await;
+        let desktops = self.desktops.clone();
+        let destination = target.clone();
+        let tool = self.tool;
+        let task = self.runtime.spawn(async move {
+            desktops.execute(&destination, tool, arguments.into(), credentials, effect).await
+        });
+        let _abort = AbortOnDrop(task.abort_handle());
+        let execution = task.await.unwrap_or(Err(DispatchFailure::Interrupted));
         let result = match execution {
             Ok(Execution::Completed { output }) => {
                 let location = format!("Executed on {name}.");
@@ -1409,8 +1458,9 @@ impl Serve for DesktopCall {
             Err(DispatchFailure::Offline) => ToolResult::failed(ToolExecutionError::refused(format!("{name} is offline or unavailable."))),
             Err(DispatchFailure::Busy) => ToolResult::failed(ToolExecutionError::refused(format!("{name} cannot receive more tool requests."))),
             Err(DispatchFailure::NativeConsentRequired) => ToolResult::failed(ToolExecutionError::refused("Credential delivery requires an updated Desktop App paired over trusted HTTPS. For an older pairing, pair the Target Device again over HTTPS and request a new call on the newly paired device.")),
-            Err(DispatchFailure::Interrupted) => ToolResult::failed(ToolExecutionError::cancelled(format!("{name} disconnected before approval. Confirm Retry in Conversation activity once {name} reconnects, then approve the call on {name}."))),
-            Err(DispatchFailure::OutcomeUnknown) => ToolResult::failed(ToolExecutionError::network(format!("{name} disconnected after approval. The result is unknown. Confirm Retry in Conversation activity once {name} reconnects, then approve the call on {name}.")).with_retryable(false)),
+            Err(DispatchFailure::Interrupted) => ToolResult::failed(ToolExecutionError::cancelled(format!("{name} disconnected before returning a result. Ask the user to reconnect the Target Device before requesting the operation again."))),
+            Err(DispatchFailure::OutcomeUnknown) => ToolResult::failed(DispatchError::OutcomeUnknown.tool_error()),
+            Err(DispatchFailure::Guard(error)) => ToolResult::failed(error.tool_error()),
         };
         Reply::Outcome(Ok(Answered::ToolResult { result }))
     }

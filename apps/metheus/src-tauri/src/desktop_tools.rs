@@ -8,12 +8,12 @@ mod tests;
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use reqwest::header::HeaderValue;
 use reqwest::{Client, Method, Response, StatusCode};
-use rig_core::tool::{ToolErrorKind, ToolOutput};
+use rig_core::tool::{ExitStatus, ToolContext, ToolErrorKind, ToolOutput};
 use rig_tools::Seen;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -48,6 +48,7 @@ const CHANNEL_PATH: &str = "/api/desktop-tools";
 pub(super) struct DesktopTools {
     running: Mutex<Option<Running>>,
     enabled: watch::Sender<bool>,
+    language: Mutex<DisplayLanguage>,
 }
 
 #[tauri::command]
@@ -64,6 +65,56 @@ pub(super) async fn set_desktop_tools_enabled(
         .lock_generation(&webview.state::<CurrentProxy>(), connection_generation)
         .await?;
     state.enabled.send_replace(enabled);
+    Ok(())
+}
+
+#[derive(Clone, Copy, Default, Deserialize, specta::Type)]
+pub(super) enum DisplayLanguage {
+    #[default]
+    #[serde(rename = "en")]
+    English,
+    #[serde(rename = "zh-Hans")]
+    SimplifiedChinese,
+    #[serde(rename = "zh-Hant")]
+    TraditionalChinese,
+    #[serde(rename = "ja")]
+    Japanese,
+}
+
+impl DisplayLanguage {
+    fn outcome_unknown_warning(self) -> &'static str {
+        static MESSAGES: LazyLock<OutcomeUnknownMessages> = LazyLock::new(|| {
+            serde_json::from_str(include_str!("../../src/lib/i18n/outcomeUnknown.json"))
+                .expect("the shared unknown-outcome translations are valid")
+        });
+        match self {
+            Self::English => &MESSAGES.en,
+            Self::SimplifiedChinese => &MESSAGES.zh_hans,
+            Self::TraditionalChinese => &MESSAGES.zh_hant,
+            Self::Japanese => &MESSAGES.ja,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct OutcomeUnknownMessages {
+    en: String,
+    #[serde(rename = "zh-Hans")]
+    zh_hans: String,
+    #[serde(rename = "zh-Hant")]
+    zh_hant: String,
+    ja: String,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(super) fn set_native_display_language(
+    webview: tauri::Webview,
+    state: tauri::State<'_, DesktopTools>,
+    language: DisplayLanguage,
+) -> Result<(), ShellError> {
+    require_main(&webview)?;
+    *state.language.lock().expect("desktop language lock poisoned") = language;
     Ok(())
 }
 
@@ -152,6 +203,9 @@ struct Request {
     arguments: Value,
     #[serde(rename = "credentialDetail")]
     credential_detail: Option<Detail>,
+    #[serde(default, rename = "outcomeUnknown")]
+    outcome_unknown: bool,
+    confirmation: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -202,7 +256,10 @@ impl Peer {
             {
                 return Err(ConnectError::Unavailable);
             }
-            let response = send(client, local, connection, Method::GET, &path, None, proof).await?;
+            let response = send(
+                client, local, connection, Method::GET, &path, None,
+                ApprovalHeaders { native_proof: proof, confirmation: None },
+            ).await?;
             let status = response.status();
             if status == StatusCode::UNAUTHORIZED {
                 return Err(ConnectError::Unauthorized);
@@ -313,9 +370,9 @@ impl Peer {
         jobs.shutdown().await;
     }
 
-    async fn authorize(&self, local: &LocalDaemon, id: Uuid) -> bool {
+    async fn authorize(&self, local: &LocalDaemon, id: Uuid, confirmation: Option<Uuid>) -> bool {
         let path = format!("{}/{id}/authorize", self.session_path);
-        self.update(local, Method::POST, &path, None).await == Some(StatusCode::NO_CONTENT)
+        self.update(local, Method::POST, &path, None, confirmation).await == Some(StatusCode::NO_CONTENT)
     }
 
     async fn authorize_credentials(
@@ -323,6 +380,7 @@ impl Peer {
         local: &LocalDaemon,
         id: Uuid,
         fields: usize,
+        confirmation: Option<Uuid>,
     ) -> Option<Payload> {
         let proof = credential_proof(&self.connection)?;
         let path = format!("{}/{id}/authorize", self.session_path);
@@ -334,7 +392,7 @@ impl Peer {
                 Method::POST,
                 &path,
                 None,
-                Some(proof),
+                ApprovalHeaders { native_proof: Some(proof), confirmation },
             )
             .await
             .ok()?;
@@ -354,14 +412,14 @@ impl Peer {
     async fn submit(&self, local: &LocalDaemon, id: Uuid, result: &Execution) -> bool {
         let path = format!("{}/{id}", self.session_path);
         matches!(
-            self.update(local, Method::POST, &path, Some(result)).await,
+            self.update(local, Method::POST, &path, Some(result), None).await,
             Some(StatusCode::NO_CONTENT | StatusCode::NOT_FOUND)
         )
     }
 
     async fn disconnect(&self, local: &LocalDaemon) {
         let _ = self
-            .update(local, Method::DELETE, &self.session_path, None)
+            .update(local, Method::DELETE, &self.session_path, None, None)
             .await;
     }
 
@@ -371,6 +429,7 @@ impl Peer {
         method: Method,
         path: &str,
         result: Option<&Execution>,
+        confirmation: Option<Uuid>,
     ) -> Option<StatusCode> {
         tokio::time::timeout(
             CONNECT_TIMEOUT,
@@ -381,7 +440,7 @@ impl Peer {
                 method,
                 path,
                 result,
-                None,
+                ApprovalHeaders { native_proof: None, confirmation },
             ),
         )
         .await
@@ -401,7 +460,10 @@ impl Peer {
             message: message.into(),
         };
         let files = app.state::<CredentialFiles>();
-        let warning = if let Some(detail) = &request.credential_detail {
+        if request.outcome_unknown != request.confirmation.is_some() {
+            return refused(UNAVAILABLE);
+        }
+        let mut warning = if let Some(detail) = &request.credential_detail {
             if !matches!(request.name, Name::Shell) || credential_proof(&self.connection).is_none()
             {
                 return refused(
@@ -418,6 +480,11 @@ impl Peer {
         } else {
             String::new()
         };
+        if request.outcome_unknown {
+            let language = *app.state::<DesktopTools>().language.lock().expect("desktop language lock poisoned");
+            warning.push_str("\n\n");
+            warning.push_str(language.outcome_unknown_warning());
+        }
         let operation = match request.name.decode(&request.arguments) {
             Ok(operation) => operation,
             Err(error) => return refused(error),
@@ -491,19 +558,24 @@ impl Peer {
         let local = app.state::<LocalDaemon>();
         let payload = if let Some(detail) = request.credential_detail {
             let Some(payload) = self
-                .authorize_credentials(&local, request.id, detail.fields())
+                .authorize_credentials(&local, request.id, detail.fields(), request.confirmation)
                 .await
             else {
                 return refused(UNAVAILABLE);
             };
             Some(payload)
         } else {
-            if !self.authorize(&local, request.id).await {
+            if !self.authorize(&local, request.id, request.confirmation).await {
                 return refused(UNAVAILABLE);
             }
             None
         };
-        match operation.execute(&self.seen, &files, payload).await {
+        let mut context = ToolContext::new();
+        match operation.execute(&self.seen, &files, payload, &mut context).await {
+            Ok(output) if matches!(request.name, Name::Shell)
+                && !matches!(context.result::<ExitStatus>(), Ok(Some(ExitStatus::Exited(_)))) => {
+                Execution::Failed { message: output.as_text().unwrap_or(UNAVAILABLE).to_owned() }
+            }
             Ok(output) => Execution::Completed { output },
             Err(error) if error.kind() == ToolErrorKind::PermissionDenied => {
                 refused(&error.to_string())
@@ -515,6 +587,12 @@ impl Peer {
     }
 }
 
+#[derive(Default)]
+struct ApprovalHeaders<'a> {
+    native_proof: Option<&'a str>,
+    confirmation: Option<Uuid>,
+}
+
 async fn send(
     client: &Client,
     local: &LocalDaemon,
@@ -522,17 +600,22 @@ async fn send(
     method: Method,
     path: &str,
     result: Option<&Execution>,
-    native_proof: Option<&str>,
+    approval: ApprovalHeaders<'_>,
 ) -> Result<Response, ConnectError> {
     let mut request = connection
         .daemon_request(local, method, path, std::future::ready(Ok(client)))
         .await
         .map_err(|_| ConnectError::Unavailable)?;
-    if let Some(native_proof) = native_proof {
+    if let Some(native_proof) = approval.native_proof {
         let mut value =
             HeaderValue::from_str(native_proof).map_err(|_| ConnectError::Unavailable)?;
         value.set_sensitive(true);
         request = request.header("x-metheus-native-credential", value);
+    }
+    if let Some(confirmation) = approval.confirmation {
+        let mut value = HeaderValue::from_str(&confirmation.to_string()).expect("UUID is an ASCII header value");
+        value.set_sensitive(true);
+        request = request.header("x-metheus-native-confirmation", value);
     }
     if let Some(result) = result {
         request = request.json(result);

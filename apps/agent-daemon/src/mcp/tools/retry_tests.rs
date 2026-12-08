@@ -1,6 +1,5 @@
 use axum::http::StatusCode;
 use metheus_daemon_instance::McpReadTool;
-use rig_core::message::ToolName;
 
 use super::*;
 use crate::mcp::Configuration;
@@ -77,7 +76,7 @@ async fn mcp_retries_only_a_verified_read_with_unchanged_authorization() {
             binding: None,
             execution: None,
             args: serde_json::from_value(arguments.clone()).unwrap(),
-            function: ToolFunction::new(ToolName::new(CALL).unwrap(), arguments),
+            owner: None,
         };
         let replies = async {
             peer.handshake(Some("Bearer fixture-token"), "2025-11-25", None)
@@ -159,7 +158,7 @@ async fn mcp_retries_only_a_verified_read_with_unchanged_authorization() {
             | Scenario::CredentialChanged => {
                 assert_eq!(result.unwrap_err().to_string(), CHANGED.to_string());
             }
-            Scenario::Mutating => assert_eq!(result.unwrap_err().to_string(), UNKNOWN.to_string()),
+            Scenario::Mutating => assert_eq!(result.unwrap_err().guard, Some(DispatchError::OutcomeUnknown)),
             Scenario::TokenRejected => assert_eq!(
                 result.unwrap_err().to_string(),
                 http_failure(HttpError::TokenRejected).to_string()

@@ -432,6 +432,7 @@ mod tests {
                         reason: ApprovalReason::Legacy("Requires approval".to_owned()),
                         resolution: None,
                         credential_detail: None,
+                        outcome_unknown: None,
                     },
                     None,
                     Arc::new(|_| Ok(true)),

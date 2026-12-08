@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use metheus_credential_redaction::Scrubber;
 use metheus_protocol::Problem;
-use rig_core::tool::{Tool, ToolContext, ToolExecutionError, args_schema};
+use rig_core::tool::{ExitStatus, Tool, ToolContext, ToolErrorKind, ToolExecutionError, args_schema};
 use rig_harness::prelude::{CallPlace, Processes, ShellOutput, ToolDef, World};
 use rig_harness::rig_tools::{LineFilter, Shell, ShellArgs};
 use schemars::JsonSchema;
@@ -23,8 +23,10 @@ use crate::activity_problems::{self, EPHEMERAL_UNAVAILABLE, MISSING_CREDENTIAL};
 use crate::agent::host_approval::resolve;
 use crate::approvals::{self, CredentialDetail};
 use crate::credential_attachments::{Attachment, references};
-use crate::ephemeral_credentials::{CredentialScope, ResolutionError, resolve_credentials};
+use crate::ephemeral_credentials::{CredentialScope, ResolutionError, ephemeral_handles_current, resolve_credentials};
 use crate::store::Store;
+use crate::store::recovery::dispatch::{DispatchError, Settlement};
+use crate::store::recovery::{EffectScope, ReceiptOwner};
 use crate::store::vault::{References, ResolvedCredential, SavedRevisions, VaultStore};
 
 const FILE_ENV_PREFIX: &str = "METHEUS_CREDENTIAL_FILE_";
@@ -74,6 +76,8 @@ pub(crate) struct CredentialShell {
     pub(crate) place: CallPlace,
     pub(crate) scope: Option<CredentialScope>,
     pub(crate) unattended: bool,
+    pub(crate) owner: Option<ReceiptOwner>,
+    pub(crate) arguments: Value,
     pub(crate) files: Option<CredentialFiles>,
     pub(crate) processes: Processes,
     pub(crate) output: ShellOutput,
@@ -115,7 +119,7 @@ impl Tool for CredentialShell {
             ));
         }
         if self.unattended {
-            let message = "Scheduled Tasks cannot attach credentials to shell commands. Add or adjust credentials in Desktop Settings → Credential Vault. Confirm Retry in Conversation activity to retry the original call with its Run restrictions. Use an interactive Conversation to approve a shell attachment.";
+            let message = "Scheduled Tasks cannot attach credentials to shell commands. Add or adjust credentials in Desktop Settings → Credential Vault. Use an interactive Conversation to approve a shell attachment.";
             return Err(ToolExecutionError::refused(message)
                 .with_code(UNATTENDED)
                 .with_model_feedback(
@@ -137,8 +141,12 @@ impl Tool for CredentialShell {
         let operation = format!("{canonical:?}\n{}", args.command);
         let approved = self.clone();
         let checked_path = path.to_owned();
+        let dispatch_path = checked_path.clone();
         let checked_target = canonical.clone();
         let task = self.runtime.spawn(async move {
+            let effect = approved.store.prepare_effect(
+                approved.bot, approved.owner, EffectScope::Daemon, Shell::NAME.into(), approved.arguments.clone(),
+            ).await.map_err(DispatchError::tool_error)?;
             approved
                 .authorize(
                     references,
@@ -146,12 +154,13 @@ impl Tool for CredentialShell {
                     operation,
                     checked_path,
                     checked_target,
+                    effect.outcome_unknown(),
                 )
                 .await
-                .map(|resolved| (credentials, resolved))
+                .map(|resolved| (credentials, resolved, effect))
         });
         let _abort = AbortOnDrop(task.abort_handle());
-        let (credentials, (resolved, revisions)) =
+        let (credentials, (resolved, revisions), effect) =
             task.await.map_err(|_| approval_unavailable())??;
         if resolve(&self.place, path)? != canonical {
             return Err(ToolExecutionError::refused(
@@ -203,22 +212,29 @@ impl Tool for CredentialShell {
             workspace: place.workspace,
             confine: place.confine,
         };
-        if !revisions.is_empty() {
-            let vault = self.store.vault();
-            let record = self
-                .runtime
-                .spawn(async move { vault.mark_used(revisions).await });
-            let _abort = AbortOnDrop(record.abort_handle());
-            let current = record
-                .await
-                .map_err(|_| approval_unavailable())?
-                .map_err(|_| approval_unavailable())?;
-            if !current {
-                return Err(credential_changed());
-            }
-        }
+        let store = self.store.clone();
+        let scope = self.scope.clone();
+        let handles: Vec<_> = credentials.into_iter().map(|entry| entry.handle).collect();
+        let dispatch_place = self.place.clone();
+        let record = self.runtime.spawn(async move {
+            effect.reserve(&store, move |tx| {
+                Ok(resolve(&dispatch_place, &dispatch_path).is_ok_and(|current| current == canonical)
+                    && ephemeral_handles_current(scope.as_ref(), handles.iter().map(String::as_str))
+                    && VaultStore::mark_used_in_dispatch(tx, &revisions)?)
+            }).await
+        });
+        let _abort = AbortOnDrop(record.abort_handle());
+        let reservation = record.await.map_err(|_| approval_unavailable())?.map_err(DispatchError::tool_error)?;
         let output = shell.call(context, args).await;
         drop(lease);
+        let settlement = match &output {
+            Ok(_) if matches!(context.result::<ExitStatus>(), Ok(Some(ExitStatus::Exited(_)))) => Settlement::Completed,
+            Err(error) if matches!(error.kind(), ToolErrorKind::InvalidArgs | ToolErrorKind::PermissionDenied) => Settlement::Rejected,
+            _ => Settlement::Unknown,
+        };
+        let settle = self.runtime.spawn(reservation.settle(settlement));
+        settle.await.map_err(|_| DispatchError::OutcomeUnknown.tool_error())?
+            .map_err(DispatchError::tool_error)?;
         output.map_err(|_| {
             ToolExecutionError::other("The Agent Daemon could not run the approved shell command.")
         })
@@ -233,6 +249,7 @@ impl CredentialShell {
         operation: String,
         path: String,
         canonical: PathBuf,
+        outcome_unknown: bool,
     ) -> Result<(BTreeMap<String, ResolvedCredential>, Arc<SavedRevisions>), ToolExecutionError>
     {
         let vault = self.store.vault();
@@ -269,6 +286,7 @@ impl CredentialShell {
             status: approvals::Status::Pending,
             reason: activity_problems::problem(Problem::ApprovalPlaintextCredentialAccess, "This command can read the attached plaintext. It can copy the secret or return it to the Bot beyond the file's lifetime.").into(),
             resolution: None,
+            outcome_unknown: outcome_unknown.then_some(true),
             credential_detail: Some(CredentialDetail {
                 credential_labels,
                 field_names,
@@ -325,7 +343,7 @@ fn resolution_error(error: ResolutionError) -> ToolExecutionError {
             "This one-time credential is unavailable in the current work. Make a fresh Credential Request.",
         ).with_code(EPHEMERAL_UNAVAILABLE),
         ResolutionError::SavedMissing => ToolExecutionError::refused(
-            "A saved Vault Credential or field is unavailable. Check Desktop Settings and confirm Retry.",
+            "A saved Vault Credential or field is unavailable. Ask the user to review the Credential Vault in Desktop Settings.",
         ).with_code(MISSING_CREDENTIAL),
         ResolutionError::Vault => approval_unavailable(),
     }
@@ -333,7 +351,7 @@ fn resolution_error(error: ResolutionError) -> ToolExecutionError {
 
 fn credential_changed() -> ToolExecutionError {
     ToolExecutionError::refused(
-        "A Vault Credential changed before execution. Confirm Retry to request fresh approval.",
+        "A Vault Credential changed before execution. Request fresh approval using the current credential.",
     )
 }
 

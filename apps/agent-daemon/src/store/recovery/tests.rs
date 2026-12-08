@@ -128,4 +128,145 @@ async fn failed_one_time_runs_survive_plan_deletion_and_dismissal_is_bot_and_run
     assert_eq!(store.scheduled_run_failures(bot).await.unwrap().len(), 9);
     assert_eq!(store.scheduled_run_failures(other).await.unwrap().len(), 1);
 }
-EOF
+
+#[tokio::test]
+async fn scheduled_receipts_clear_on_success_and_survive_failure() {
+    use super::dispatch::Settlement;
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let bot = store.create_bot("Worker".into()).await.unwrap().id;
+    for success in [true, false] {
+        let deadline = (Utc::now() + Duration::hours(1)).format("%Y-%m-%dT%H:%M:%S").to_string();
+        let args = serde_json::from_value(json!({
+            "action":"create", "name":"One-time update", "instructions":"Update reports",
+            "timeZone":"Etc/UTC", "localTime": deadline,
+        })).unwrap();
+        store.manage_scheduled(bot, args, None).await.unwrap();
+        let plan = store.scheduled_plans(Some(bot)).await.unwrap().pop().unwrap();
+        let run = store.start_scheduled(bot, plan.id, plan.next_occurrence.unwrap(), History::Live)
+            .await.unwrap().run.unwrap();
+        let owner = ReceiptOwner::ScheduledRun(run.id);
+        store.prepare_effect(bot, Some(owner), EffectScope::Daemon, "write".into(), json!({"path":"report"}))
+            .await.unwrap().reserve(&store, |_| Ok(true)).await.unwrap().settle(Settlement::Completed).await.unwrap();
+        let report = if success { Report::Completed("Updated.".into()) } else { Report::InvalidFindings };
+        store.finish_scheduled(run.id, report).await.unwrap();
+        store.with_connection(move |db| {
+            assert_eq!(effect_receipts(db, bot, owner)?.len(), usize::from(!success));
+            Ok(())
+        }).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn dispatch_distinguishes_running_and_unknown_and_records_only_clean_effects() {
+    use super::dispatch::{DispatchError, Settlement};
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let bot = store.create_bot("Worker".into()).await.unwrap().id;
+    let turn = Uuid::new_v4();
+    let owner = ReceiptOwner::Turn(turn);
+    let prepare = || store.prepare_effect(
+        bot, Some(owner), EffectScope::Daemon, "write".into(),
+        json!({"path":"/workspace/report", "content":"sample private payload"}),
+    );
+    let permit = prepare().await.unwrap();
+    let raced = prepare().await.unwrap();
+    let original = permit.reserve(&store, |_| Ok(true)).await.unwrap();
+    assert_eq!(prepare().await.unwrap_err(), DispatchError::AlreadyRunning);
+    assert_eq!(raced.reserve(&store, |_| Ok(true)).await.err(), Some(DispatchError::AlreadyRunning));
+    // Dropping the serving future can happen between the external write and its result.
+    drop(original);
+    assert_eq!(prepare().await.unwrap_err(), DispatchError::OutcomeUnknown);
+    let repeat = prepare().await.unwrap();
+    let raced = prepare().await.unwrap();
+    assert!(repeat.outcome_unknown());
+    assert!(raced.outcome_unknown());
+    let replacement = repeat.reserve(&store, |_| Ok(true)).await.unwrap();
+    assert_eq!(raced.reserve(&store, |_| Ok(true)).await.err(), Some(DispatchError::AlreadyRunning));
+    replacement.settle(Settlement::Completed).await.unwrap();
+    assert!(!prepare().await.unwrap().outcome_unknown());
+    store.with_connection(move |db| {
+        let receipts = effect_receipts(db, bot, owner)?;
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].effect.operation(), "write");
+        assert!(!serde_json::to_string(&receipts[0].effect)?.contains("sample private payload"));
+        assert!(guards_for(db, &receipts[0].effect)?.is_empty());
+        Ok(())
+    }).await.unwrap();
+    store.commit_reply(bot, turn, "Reports updated.".into(), None, Default::default()).await.unwrap();
+    store.with_connection(move |db| {
+        assert!(effect_receipts(db, bot, owner)?.is_empty());
+        Ok(())
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_repeat_requires_an_explicit_decision_and_rechecks_credential_revision_at_dispatch() {
+    use std::sync::Arc;
+
+    use super::dispatch::{DispatchError, Settlement};
+    use crate::approvals::{self, Decision, Event, Mode, Proposal, ReviewArguments, Settings};
+    use crate::store::vault::{SavedRevisions, VaultStore};
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let bot = store.create_bot("Worker".into()).await.unwrap().id;
+    store.save_bot_permissions(Settings::new(Mode::RunAll, vec![], vec!["Allow all writes".into()]))
+        .await.unwrap();
+    let vault = store.vault();
+    let saved = serde_json::to_value(vault.create(serde_json::from_value(json!({
+        "kind":"custom", "name":"Sample", "fields":[{"name":"token","value":"fixture-secret"}],
+    })).unwrap()).await.unwrap()).unwrap();
+    let handle = saved["handle"].as_str().unwrap();
+    let revision = saved["revision"].as_i64().unwrap();
+    let prepare = || store.prepare_effect(bot, None, EffectScope::Daemon, "shell".into(), json!({"command":"update-report"}));
+    prepare().await.unwrap().reserve(&store, |_| Ok(true)).await.unwrap().settle(Settlement::Unknown).await.unwrap();
+    assert_eq!(prepare().await.unwrap_err(), DispatchError::OutcomeUnknown);
+
+    for decision in [Decision::Deny, Decision::Approve] {
+        let repeat = prepare().await.unwrap();
+        assert!(repeat.outcome_unknown());
+        let mut events = store.watch_events();
+        let check: approvals::Check = {
+            let revisions = SavedRevisions::from([(handle.to_owned(), revision)]);
+            Arc::new(move |db| VaultStore::saved_revisions_current(db, &revisions))
+        };
+        let pending = {
+            let store = store.clone();
+            let check = check.clone();
+            tokio::spawn(async move {
+                approvals::authorize_repeat(&store, Proposal {
+                    bot,
+                    source: None,
+                    target: "Agent Daemon".into(),
+                    tool: "shell".into(),
+                    operation: "Update report".into(),
+                    arguments: ReviewArguments::DaemonHost(json!({"command":"update-report"})),
+                }, check).await.unwrap()
+            })
+        };
+        events.changed().await.unwrap();
+        let event = store.with_connection(|db| {
+            let data: String = db.query_row("SELECT event FROM pending_bot_approvals", [], |row| row.get(0))?;
+            Ok(serde_json::from_str::<Event>(&data)?)
+        }).await.unwrap();
+        assert_eq!(event.outcome_unknown, Some(true));
+        assert!(store.resolve_approval(bot, event.id, decision, None).await.unwrap());
+        let authorization = pending.await.unwrap();
+        match decision {
+            Decision::Deny => assert!(authorization.is_none()),
+            Decision::Approve => {
+                let Some(approvals::Authorization::Once(revision)) = authorization else {
+                    panic!("an explicit decision must produce a single-use approval");
+                };
+                vault.update(handle.to_owned(), serde_json::from_value(json!({
+                    "revision": saved["revision"], "fields":[{"name":"token","value":"rotated-fixture"}],
+                })).unwrap()).await.unwrap();
+                assert_eq!(repeat.reserve_approved(&store, Some(revision), check).await.err(), Some(DispatchError::Stale));
+            }
+        }
+    }
+    assert!(prepare().await.unwrap().outcome_unknown());
+}

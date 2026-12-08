@@ -320,6 +320,7 @@ pub(crate) struct Store {
     changes: watch::Sender<u64>,
     live: Arc<events::LiveReplies>,
     shutdown: Shutdown,
+    effect_recovery: Arc<recovery::dispatch::EffectRecovery>,
     pub(crate) activities: crate::logging::Activities,
 }
 
@@ -364,6 +365,7 @@ impl Store {
             changes: watch::Sender::new(0),
             live: Arc::new(live),
             shutdown: Shutdown::new(),
+            effect_recovery: Arc::default(),
             activities: crate::logging::Activities::default(),
         })
     }

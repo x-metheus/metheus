@@ -4,11 +4,10 @@ use anyhow::Result;
 use metheus_protocol::ProblemBody;
 use rig_core::wire::Secret;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use super::recovery::{self, EffectScope};
-use super::{ActiveExecution, Store, ToolDestination, ToolInput, ToolProgress, approvals};
+use super::recovery::dispatch::{DispatchError, EffectPermit, Reservation};
+use super::{ActiveExecution, Store, approvals};
 use crate::logging::{Activity, ActivityKind, DestinationKind, TerminalStatus};
 use crate::approvals::Check;
 use crate::mcp::resources::Authorization;
@@ -125,22 +124,6 @@ pub(crate) fn current_scope(
     }))
 }
 
-fn retry_required(
-    db: &Connection,
-    binding: Binding,
-    retry_scope_start: i64,
-    name: &str,
-    arguments: &Map<String, Value>,
-    excluding: Option<Uuid>,
-) -> Result<bool> {
-    let scope = EffectScope::Mcp {
-        connection: binding.connection,
-        account_revision: retry_scope_start,
-    };
-    let effect = recovery::effect_key(db, scope, name, Value::Object(arguments.clone()))?;
-    Ok(recovery::guards_for(db, &effect)?.iter().any(|guard| Some(guard.id.call) != excluding))
-}
-
 /// Resolve a v3 binding to its same-account scope while preserving earlier account revisions.
 pub(super) fn legacy_account_revision(db: &Connection, binding: Binding) -> Result<i64> {
     Ok(find(db, binding.connection)?
@@ -150,9 +133,8 @@ pub(super) fn legacy_account_revision(db: &Connection, binding: Binding) -> Resu
 }
 
 pub(crate) enum Dispatch {
-    Started(ActiveExecution),
-    Stale,
-    RetryRequired,
+    Started(ActiveExecution, Option<Reservation>),
+    Refused(DispatchError),
 }
 
 /// Changes to a grant are applied only while the authorization target is current.
@@ -569,58 +551,31 @@ impl Store {
         Ok(refreshed)
     }
 
-    pub(crate) async fn mcp_retry_required(
-        &self,
-        binding: Binding,
-        retry_scope_start: i64,
-        name: String,
-        arguments: Map<String, Value>,
-    ) -> Result<bool> {
-        self.run(move |db| {
-            retry_required(
-                &db.connection,
-                binding,
-                retry_scope_start,
-                &name,
-                &arguments,
-                None,
-            )
-        })
-        .await
-    }
-
     pub(crate) async fn start_mcp_call(
         &self,
         bot: Uuid,
-        event: ToolProgress,
-        input: ToolInput,
-        retry_scope_start: i64,
+        call: Uuid,
+        effect: Option<EffectPermit>,
         revision: Option<i64>,
         check: Check,
     ) -> Result<Dispatch> {
+        let store = self.clone();
+        let runtime = tokio::runtime::Handle::current();
         self.run(move |db| {
             let tx = db.connection.transaction()?;
-            if approvals::stale_reason(&tx, revision, &check)?.is_some() {
-                return Ok(Dispatch::Stale);
+            if approvals::stale_reason(&tx, revision, &check)?.is_some()
+                || !super::events::bot_exists(&tx, bot)?
+            {
+                return Ok(Dispatch::Refused(DispatchError::Stale));
             }
-            let ToolDestination::Mcp(binding) = input.destination else {
-                unreachable!("MCP call requires a binding")
-            };
-            let name = input.function.arguments["tool"]
-                .as_str()
-                .expect("decoded MCP tool name");
-            let arguments = input.function.arguments["arguments"]
-                .as_object()
-                .expect("decoded MCP tool arguments");
-            if retry_required(&tx, binding, retry_scope_start, name, arguments, Some(event.id))? {
-                return Ok(Dispatch::RetryRequired);
-            }
-            if event.retry_of.is_some() || !super::events::bot_exists(&tx, bot)? {
-                return Ok(Dispatch::Stale);
+            if let Some(effect) = &effect
+                && let Err(error) = effect.reserve_in(&tx, call)?
+            {
+                return Ok(Dispatch::Refused(error));
             }
             let executing = ActiveExecution::admit(&db.active_executions);
             tx.commit()?;
-            Ok(Dispatch::Started(executing))
+            Ok(Dispatch::Started(executing, effect.map(|effect| effect.committed(store, call, runtime))))
         })
         .await
     }

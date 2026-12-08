@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ApprovalPrompt, ConversationApproval, ToolActivity } from "../src/components/AgentConversation.tsx";
 import type { BotApproval, ConversationItem } from "../src/lib/agentDaemon.ts";
 import { applyConversationFrame, createConversationFeed, loadEarlierTimelinePage, reconcileConversationSnapshot, selectConversationTimeline } from "../src/lib/conversationSession.ts";
+import outcomeUnknown from "../src/lib/i18n/outcomeUnknown.json";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { TimelineCache } from "../src/lib/timelineCache.ts";
 import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
@@ -89,6 +90,24 @@ test("credential approval renders metadata as text and retains it when the decis
   const stale = { ...pending, status: "stale" as const };
   applyConversationFrame(feed, { id: "15", event: "item", data: { ...item, settled: true, approval: stale } });
   expect([...feed.approvals.values()]).toEqual([stale]);
+});
+
+test.each(["en", "zh-Hans", "zh-Hant", "ja"] as const)("warns before approving an unknown outcome in %s", locale => {
+  const approval = {
+    id: "repeat-write", bot: "bot-fixture", botName: "Proofreader", target: "Agent Daemon host",
+    tool: "write", operation: "/workspace/draft.txt", status: "pending" as const,
+    reason: "Confirm this operation.", outcomeUnknown: true,
+  };
+  const render = (outcomeUnknown: boolean) => {
+    const event = { ...approval, outcomeUnknown };
+    return renderToStaticMarkup(createElement(DisplayLanguageProvider, {
+      preferredLanguages: [locale], children: createElement(ApprovalPrompt, {
+        approval: event, disabled: false, respond: async () => true,
+      }),
+    }));
+  };
+  expect(render(true)).toContain(outcomeUnknown[locale]);
+  expect(render(false)).not.toContain(outcomeUnknown[locale]);
 });
 
 test.each([
