@@ -1,6 +1,8 @@
 //! Live calls addressed to a single authenticated desktop connection.
 
 mod credentials;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -326,18 +328,6 @@ impl Desktops {
         let desktops = self.clone();
         let runtime = tokio::runtime::Handle::current();
         let release = self.store.with_connection(move |db| {
-            let mut sessions = desktops.sessions.lock().expect("desktop registry poisoned");
-            let Some(pending) = sessions.get_mut(&device)
-                .filter(|peer| peer.id == session && !peer.events.is_closed())
-                .and_then(|peer| peer.pending.get_mut(&id))
-                .filter(|pending| !pending.result.is_closed())
-            else {
-                return Ok(Err(DispatchFailure::Interrupted));
-            };
-            let mut approval = pending.approval.0.lock().expect("desktop approval poisoned");
-            if *approval != ApprovalState::Pending {
-                return Ok(Err(DispatchFailure::Interrupted));
-            }
             let tx = db.transaction()?;
             let active: bool = tx.query_row(
                 "SELECT EXISTS (SELECT 1 FROM paired_devices WHERE id = ?1 AND revoked_at IS NULL)",
@@ -359,12 +349,27 @@ impl Desktops {
                 return Ok(Err(DispatchFailure::Guard(error)));
             }
             tx.commit()?;
-            pending.reservation = effect.map(|effect| effect.committed(desktops.store.clone(), id, runtime));
+            // Arm recovery before checking the native session again. A cancelled repeat
+            // must keep the uncertainty protected by the guard it just replaced.
+            let reservation = effect.map(|effect| effect.committed(desktops.store.clone(), id, runtime));
+            let mut sessions = desktops.sessions.lock().expect("desktop registry poisoned");
+            let Some(pending) = sessions.get_mut(&device)
+                .filter(|peer| peer.id == session && !peer.events.is_closed())
+                .and_then(|peer| peer.pending.get_mut(&id))
+                .filter(|pending| !pending.result.is_closed())
+            else {
+                return Ok(Err(DispatchFailure::Interrupted));
+            };
+            let mut approval = pending.approval.0.lock().expect("desktop approval poisoned");
+            if *approval != ApprovalState::Pending {
+                return Ok(Err(DispatchFailure::Interrupted));
+            }
+            pending.reservation = reservation;
             *approval = ApprovalState::Approved;
             drop(approval);
             drop(pending.pending_consent.take());
             Ok(Ok(payload))
-        }).await.unwrap_or(Err(DispatchFailure::Guard(DispatchError::Storage)));
+        }).await.unwrap_or_else(|cause| Err(DispatchFailure::Guard(DispatchError::storage(cause))));
         match release {
             Ok(payload) => Ok(payload),
             Err(failure) => {
@@ -1378,7 +1383,7 @@ impl Serve for DesktopCall {
                 store.prepare_effect(bot, owner, EffectScope::Desktop { device }, operation.to_string(), fingerprint).await
             });
             let _abort = AbortOnDrop(task.abort_handle());
-            match task.await.unwrap_or(Err(DispatchError::Storage)) {
+            match task.await.unwrap_or_else(|cause| Err(DispatchError::storage(cause.into()))) {
                 Ok(effect) => Some(effect),
                 Err(error) => return error.reply(),
             }

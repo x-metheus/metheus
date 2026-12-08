@@ -89,7 +89,10 @@ async fn migration_recovers_only_narrow_state_and_replays_from_zero() {
     legacy_tool(&db, bot, Uuid::from_u128(31), true,
         json!({"status":"interrupted","kind":"scheduled_task","name":"Legacy task"}), None,
     );
-    let (high_water, _) = legacy_tool(&db, bot, Uuid::from_u128(32), true,
+    legacy_tool(&db, bot, Uuid::from_u128(32), true,
+        json!({"status":"interrupted","kind":"scheduled_task"}), None,
+    );
+    let (high_water, _) = legacy_tool(&db, bot, Uuid::from_u128(33), true,
         json!({"status":"completed","name":"read"}), None,
     );
     db.execute("DELETE FROM conversation_timeline WHERE position = ?1", [high_water]).unwrap();
@@ -137,17 +140,19 @@ async fn migration_recovers_only_narrow_state_and_replays_from_zero() {
     assert_eq!(event.destination, metheus_protocol::NotificationDestination::Conversation);
 
     let failures = store.scheduled_run_failures(bot).await.unwrap();
-    assert_eq!(failures.len(), 2);
-    assert_eq!(failures[0].task_name, "Legacy task");
-    assert_ne!(failures[0].task, failures[0].run);
-    assert_eq!((failures[1].task, failures[1].run), (task, run));
-    assert_eq!(failures[1].settings_shortcut, Some(SettingsShortcut::Providers));
-    assert!(!failures[1].problem.message.contains(SECRET));
+    assert_eq!(failures.len(), 3);
+    assert_eq!(failures[0].task_name, None);
+    assert_eq!(serde_json::to_value(&failures[0]).unwrap()["taskName"], Value::Null);
+    assert_eq!(failures[1].task_name.as_deref(), Some("Legacy task"));
+    assert_ne!(failures[1].task, failures[1].run);
+    assert_eq!((failures[2].task, failures[2].run), (task, run));
+    assert_eq!(failures[2].settings_shortcut, Some(SettingsShortcut::Providers));
+    assert!(!failures[2].problem.message.contains(SECRET));
     drop(store);
     let store = Store::open(file.path()).unwrap();
     assert_eq!(store.scheduled_run_failures(bot).await.unwrap(), failures);
     assert!(store.dismiss_scheduled_run_failure(bot, failures[0].run).await.unwrap());
-    assert_eq!(store.scheduled_run_failures(bot).await.unwrap(), [failures[1].clone()]);
+    assert_eq!(store.scheduled_run_failures(bot).await.unwrap(), failures[1..]);
 }
 
 #[test]

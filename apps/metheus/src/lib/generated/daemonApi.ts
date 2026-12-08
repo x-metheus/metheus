@@ -39,7 +39,7 @@ export type BotApproval = {
 	reason: Reason,
 	resolution?: ProblemBody,
 	credentialDetail?: CredentialDetail,
-	outcomeUnknown?: boolean,
+	outcomeUnknown?: true,
 };
 
 export type BotAuthored = { prompt: string; optionLabel: string } | QuestionContext[] | ActionContext;

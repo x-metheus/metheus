@@ -218,7 +218,7 @@ pub(crate) struct ActionRun {
     pub(crate) history: Option<RestoredConversation>,
     pub(crate) model: Option<RigConnection>,
     pub(crate) finding: Option<Finding>,
-    pub(crate) completed_effects: usize,
+    pub(crate) completed_effects: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -419,7 +419,7 @@ fn record_terminal_failure(
     let failure = ScheduledRunFailure {
         task: task.id,
         run,
-        task_name: task.name.clone(),
+        task_name: Some(task.name.clone()),
         problem: problem.clone(),
         failed_at: now.timestamp_millis(),
         deleted_one_time_plan: !task.recurring,
@@ -492,13 +492,12 @@ impl Store {
     }
 
     /// Arm confirmation for the completed effects of an Action before its next attempt.
-    pub(crate) fn prepare_scheduled_action_retry(&self, bot: Uuid, run: Uuid) -> Result<usize> {
+    pub(crate) fn prepare_scheduled_action_retry(&self, bot: Uuid, run: Uuid) -> Result<Vec<String>> {
         let db = self.db.lock().expect("SQLite connection lock poisoned");
-        Ok(recovery::require_completed_effect_confirmation(
-            &db.connection,
-            bot,
-            ReceiptOwner::ScheduledRun(run),
-        )?)
+        let owner = ReceiptOwner::ScheduledRun(run);
+        let receipts = recovery::effect_receipts(&db.connection, bot, owner)?;
+        recovery::require_completed_effect_confirmation(&db.connection, bot, owner)?;
+        Ok(recovery::completed_effect_labels(receipts))
     }
 
     /// At startup, admit interrupted Runs first, then Triggers for idle tasks.
@@ -1182,7 +1181,9 @@ fn action_stage(
         history,
         model,
         finding,
-        completed_effects: recovery::effect_receipts(db, bot, ReceiptOwner::ScheduledRun(run))?.len(),
+        completed_effects: recovery::completed_effect_labels(recovery::effect_receipts(
+            db, bot, ReceiptOwner::ScheduledRun(run),
+        )?),
     })))
 }
 
@@ -1782,7 +1783,7 @@ mod tests {
         let [failure]: [crate::store::recovery::ScheduledRunFailure; 1] =
             store.scheduled_run_failures(bot).await.unwrap().try_into().unwrap();
         assert_eq!((failure.task, failure.run), (task, run.id));
-        assert_eq!(failure.task_name, "Releases");
+        assert_eq!(failure.task_name.as_deref(), Some("Releases"));
         assert!(!failure.deleted_one_time_plan);
     }
 

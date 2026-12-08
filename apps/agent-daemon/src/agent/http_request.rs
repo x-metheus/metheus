@@ -357,7 +357,7 @@ async fn execute(
             }
             .into(),
             resolution: None,
-            outcome_unknown: outcome_unknown.then_some(true),
+            outcome_unknown: outcome_unknown.then_some(approvals::OutcomeUnknown),
             credential_detail: Some(CredentialDetail {
                 credential_labels,
                 field_names,
@@ -398,39 +398,56 @@ async fn execute(
             .values()
             .all(|credential| credential.revision.is_some())
         && matches!(method, Method::GET | Method::HEAD);
+    let dispatch_attempt = || {
+        let prepared = Prepared::new(Destination(destination.0.clone()), &args, &resolved);
+        let method = method.clone();
+        let revisions = Arc::clone(&revisions);
+        let (vault, resolved, handles) = (&vault, &resolved, &args.credentials);
+        let effect = effect.take();
+        async move {
+            let mut reservation = None;
+            let result = dispatch_with_deadline(dispatch(
+                vault,
+                method,
+                prepared?,
+                resolved,
+                revisions,
+                EffectDispatch { effect, reservation: &mut reservation, store, scope, handles },
+            )).await;
+            if let Some(reservation) = reservation {
+                let settlement = match &result {
+                    Ok((status, _)) if status.is_success() => Settlement::Completed,
+                    Ok((status, _)) if status.is_client_error() && *status != StatusCode::REQUEST_TIMEOUT => Settlement::Rejected,
+                    _ => Settlement::Unknown,
+                };
+                reservation.settle(settlement).await.map_err(Failure::Effect)?;
+                if matches!(settlement, Settlement::Unknown)
+                    && matches!(result, Err(Failure::Transport | Failure::TransientTransport))
+                {
+                    return Err(Failure::Effect(DispatchError::OutcomeUnknown));
+                }
+            }
+            result
+        }
+    };
+    retry_reads(repeatable, dispatch_attempt).await
+}
+
+async fn dispatch_with_deadline<T>(
+    dispatch: impl Future<Output = Result<T, Failure>>,
+) -> Result<T, Failure> {
+    tokio::time::timeout(CALL_TIMEOUT, dispatch)
+        .await
+        .unwrap_or(Err(Failure::TransientTransport))
+}
+
+async fn retry_reads<T, F: Future<Output = Result<(StatusCode, T), Failure>>>(
+    repeatable: bool,
+    mut attempt: impl FnMut() -> F,
+) -> Result<T, Failure> {
     let mut retries = ReadRetry::default();
     loop {
-        let prepared = Prepared::new(Destination(destination.0.clone()), &args, &resolved)?;
-        let mut reservation = None;
-        let result = tokio::time::timeout(
-            CALL_TIMEOUT,
-            dispatch(
-                &vault,
-                method.clone(),
-                prepared,
-                &resolved,
-                Arc::clone(&revisions),
-                EffectDispatch {
-                    effect: effect.take(), reservation: &mut reservation, store, scope,
-                    handles: &args.credentials,
-                },
-            ),
-        )
-        .await;
-        if let Some(reservation) = reservation {
-            let settlement = match &result {
-                Ok(Ok((status, _))) if status.is_success() => Settlement::Completed,
-                Ok(Ok((status, _))) if status.is_client_error() && *status != StatusCode::REQUEST_TIMEOUT => Settlement::Rejected,
-                _ => Settlement::Unknown,
-            };
-            reservation.settle(settlement).await.map_err(Failure::Effect)?;
-            if matches!(settlement, Settlement::Unknown)
-                && matches!(result, Err(_) | Ok(Err(Failure::Transport | Failure::TransientTransport)))
-            {
-                return Err(Failure::Effect(DispatchError::OutcomeUnknown));
-            }
-        }
-        let result = result.map_err(|_| Failure::Transport)?;
+        let result = attempt().await;
         let transient = match &result {
             Ok((status, _)) => transient_status(*status),
             Err(Failure::TransientTransport) => true,
@@ -440,6 +457,23 @@ async fn execute(
         if !repeatable || !transient || !retries.wait().await {
             return result.map(|(_, response)| response);
         }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn call_deadline_uses_both_retry_slots_only_for_repeatable_reads() {
+    for (repeatable, expected_attempts) in [(false, 1), (true, 3)] {
+        let mut attempts = 0;
+        let start = tokio::time::Instant::now();
+        let result = retry_reads(repeatable, || {
+            attempts += 1;
+            dispatch_with_deadline(std::future::pending::<Result<(StatusCode, ()), Failure>>())
+        }).await;
+        assert!(matches!(result, Err(Failure::TransientTransport)));
+        assert_eq!(attempts, expected_attempts);
+        let backoff = if repeatable { Duration::from_millis(300) } else { Duration::ZERO };
+        assert_eq!(start.elapsed(), CALL_TIMEOUT * expected_attempts + backoff);
     }
 }
 

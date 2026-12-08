@@ -43,8 +43,7 @@ pub(crate) struct EffectKey {
 }
 
 impl EffectKey {
-    /// A fixed label suitable for a continuation summary.
-    #[allow(dead_code, reason = "used by Turn and Run continuation after #261")]
+    #[cfg(test)]
     pub(crate) fn operation(&self) -> &str {
         &self.operation
     }
@@ -242,6 +241,19 @@ pub(crate) struct EffectReceipt {
     pub(crate) completed_at: i64,
 }
 
+/// Summaries for model prompts. Each label comes from a static allowlist.
+pub(crate) fn completed_effect_labels(receipts: Vec<EffectReceipt>) -> Vec<String> {
+    receipts.into_iter().map(|receipt| {
+        let scope = match receipt.effect.scope {
+            EffectScope::Daemon => "Agent Daemon",
+            EffectScope::Desktop { .. } => "paired desktop",
+            EffectScope::Mcp { .. } => "MCP connection",
+            EffectScope::Http { .. } => "HTTP destination",
+        };
+        format!("{} ({scope})", crate::logging::tool_name(&receipt.effect.operation))
+    }).collect()
+}
+
 pub(crate) const MAX_EFFECT_RECEIPTS: usize = 64;
 
 /// Record a successful effect. At capacity, fail without forgetting any prior effects.
@@ -343,6 +355,20 @@ pub(super) fn require_completed_effect_confirmation(
     )
 }
 
+/// Protect completed effects in a new Turn while another input still waits on the old Turn.
+pub(super) fn copy_effect_receipts(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    previous: ReceiptOwner,
+    replacement: ReceiptOwner,
+) -> Result<()> {
+    for receipt in effect_receipts(tx, bot, previous)? {
+        record_effect_receipt(tx, bot, replacement, &receipt)?;
+        require_confirmation(tx, bot, replacement, &receipt.effect)?;
+    }
+    Ok(())
+}
+
 /// Carry receipts and in-flight reservations forward to the replacement attempt.
 pub(crate) fn transfer_effect_receipts(
     tx: &Transaction<'_>,
@@ -351,10 +377,7 @@ pub(crate) fn transfer_effect_receipts(
     replacement: ReceiptOwner,
 ) -> Result<()> {
     if previous != replacement {
-        for receipt in effect_receipts(tx, bot, previous)? {
-            record_effect_receipt(tx, bot, replacement, &receipt)?;
-            require_confirmation(tx, bot, replacement, &receipt.effect)?;
-        }
+        copy_effect_receipts(tx, bot, previous, replacement)?;
         clear_effect_receipts(tx, bot, previous)?;
         if let (ReceiptOwner::Turn(previous), ReceiptOwner::Turn(replacement)) = (previous, replacement) {
             tx.execute(
@@ -427,7 +450,7 @@ impl SettingsShortcut {
 pub(crate) struct ScheduledRunFailure {
     pub(crate) task: Uuid,
     pub(crate) run: Uuid,
-    pub(crate) task_name: String,
+    pub(crate) task_name: Option<String>,
     pub(crate) problem: ProblemBody,
     pub(crate) failed_at: i64,
     pub(crate) deleted_one_time_plan: bool,

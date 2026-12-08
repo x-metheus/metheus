@@ -58,7 +58,7 @@ export type ScheduledTaskSettingsShortcut = "providers" | "credentials" | "mcp";
 export interface ScheduledRunFailure {
   task: string;
   run: string;
-  taskName: string;
+  taskName: string | null;
   problem: ProblemBody;
   failedAt: number;
   deletedOneTimePlan: boolean;

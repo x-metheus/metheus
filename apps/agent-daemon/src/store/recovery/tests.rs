@@ -6,6 +6,22 @@ use crate::store::History;
 use crate::store::scheduled_tasks::Report;
 
 #[tokio::test]
+async fn effect_storage_errors_preserve_the_cause_and_hide_it_from_tool_feedback() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let private = "private storage diagnostic";
+    let error = store.prepare_effect_with(Uuid::new_v4(), None, move |_| {
+        Err(anyhow::anyhow!(private))
+    }).await.unwrap_err();
+    use std::error::Error;
+    assert_eq!(error.source().unwrap().to_string(), private);
+    assert!(!format!("{error:?}").contains(private));
+    let tool_error = error.tool_error();
+    assert!(!format!("{tool_error:?}").contains(private));
+    assert!(!tool_error.to_string().contains(private));
+}
+
+#[tokio::test]
 async fn guard_replacement_compares_confirmed_ids_and_recovers_in_flight_after_restart() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(file.path()).unwrap();
@@ -159,7 +175,7 @@ async fn scheduled_action_retry_and_restart_both_require_confirmation_for_a_comp
     prepare(&store, run.id).await.reserve(&store, |_| Ok(true)).await.unwrap()
         .settle(Settlement::Completed).await.unwrap();
     assert!(!prepare(&store, run.id).await.requires_confirmation());
-    assert_eq!(store.prepare_scheduled_action_retry(bot, run.id).unwrap(), 1);
+    assert_eq!(store.prepare_scheduled_action_retry(bot, run.id).unwrap(), ["write (Agent Daemon)"]);
     assert!(prepare(&store, run.id).await.requires_confirmation());
     drop(store);
 
@@ -169,7 +185,7 @@ async fn scheduled_action_retry_and_restart_both_require_confirmation_for_a_comp
     let rerun = runs.pop().unwrap();
     assert_ne!(run.id, rerun.id);
     let Stage::Action(action) = rerun.stage else { panic!("expected an Action rerun") };
-    assert_eq!(action.completed_effects, 1);
+    assert_eq!(action.completed_effects, ["write (Agent Daemon)"]);
     assert!(prepare(&store, rerun.id).await.requires_confirmation());
     assert!(!prepare(&store, run.id).await.requires_confirmation());
     drop(store);
@@ -234,17 +250,17 @@ async fn dispatch_distinguishes_running_and_unknown_and_records_only_clean_effec
     let permit = prepare().await.unwrap();
     let raced = prepare().await.unwrap();
     let original = permit.reserve(&store, |_| Ok(true)).await.unwrap();
-    assert_eq!(prepare().await.unwrap_err(), DispatchError::AlreadyRunning);
-    assert_eq!(raced.reserve(&store, |_| Ok(true)).await.err(), Some(DispatchError::AlreadyRunning));
+    assert!(matches!(prepare().await.unwrap_err(), DispatchError::AlreadyRunning));
+    assert!(matches!(raced.reserve(&store, |_| Ok(true)).await.err(), Some(DispatchError::AlreadyRunning)));
     // Dropping the serving future can happen between the external write and its result.
     drop(original);
-    assert_eq!(prepare().await.unwrap_err(), DispatchError::OutcomeUnknown);
+    assert!(matches!(prepare().await.unwrap_err(), DispatchError::OutcomeUnknown));
     let repeat = prepare().await.unwrap();
     let raced = prepare().await.unwrap();
     assert!(repeat.requires_confirmation());
     assert!(raced.requires_confirmation());
     let replacement = repeat.reserve(&store, |_| Ok(true)).await.unwrap();
-    assert_eq!(raced.reserve(&store, |_| Ok(true)).await.err(), Some(DispatchError::AlreadyRunning));
+    assert!(matches!(raced.reserve(&store, |_| Ok(true)).await.err(), Some(DispatchError::AlreadyRunning)));
     replacement.settle(Settlement::Completed).await.unwrap();
     assert!(!prepare().await.unwrap().requires_confirmation());
     store.with_connection(move |db| {
@@ -283,7 +299,7 @@ async fn a_repeat_requires_an_explicit_decision_and_rechecks_credential_revision
     let revision = saved["revision"].as_i64().unwrap();
     let prepare = || store.prepare_effect(bot, None, EffectScope::Daemon, "shell".into(), json!({"command":"update-report"}));
     prepare().await.unwrap().reserve(&store, |_| Ok(true)).await.unwrap().settle(Settlement::Unknown).await.unwrap();
-    assert_eq!(prepare().await.unwrap_err(), DispatchError::OutcomeUnknown);
+    assert!(matches!(prepare().await.unwrap_err(), DispatchError::OutcomeUnknown));
 
     for decision in [Decision::Deny, Decision::Approve] {
         let repeat = prepare().await.unwrap();
@@ -312,7 +328,7 @@ async fn a_repeat_requires_an_explicit_decision_and_rechecks_credential_revision
             let data: String = db.query_row("SELECT event FROM pending_bot_approvals", [], |row| row.get(0))?;
             Ok(serde_json::from_str::<Event>(&data)?)
         }).await.unwrap();
-        assert_eq!(event.outcome_unknown, Some(true));
+        assert_eq!(event.outcome_unknown, Some(crate::approvals::OutcomeUnknown));
         assert!(store.resolve_approval(bot, event.id, decision, None).await.unwrap());
         let authorization = pending.await.unwrap();
         match decision {
@@ -324,7 +340,7 @@ async fn a_repeat_requires_an_explicit_decision_and_rechecks_credential_revision
                 vault.update(handle.to_owned(), serde_json::from_value(json!({
                     "revision": saved["revision"], "fields":[{"name":"token","value":"rotated-fixture"}],
                 })).unwrap()).await.unwrap();
-                assert_eq!(repeat.reserve_approved(&store, Some(revision), check).await.err(), Some(DispatchError::Stale));
+                assert!(matches!(repeat.reserve_approved(&store, Some(revision), check).await, Err(DispatchError::Stale)));
             }
         }
     }

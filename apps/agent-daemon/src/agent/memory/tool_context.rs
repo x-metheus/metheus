@@ -4,10 +4,11 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::Arc;
 
-use rig_core::conversation::{Author, Conversation};
+use rig_core::conversation::{Author, Conversation, MessageId};
 use rig_core::message::{Message, ToolResultContent, UserContent};
 
 use super::budget::message_tokens;
+use crate::agent::conversation::interim_text;
 
 // Keep a small excerpt when the request is under pressure. Each result gets a
 // single marker, including a result containing many blocks or an image.
@@ -24,7 +25,12 @@ pub(super) fn has_results(messages: &[Arc<Message>]) -> bool {
 
 /// Fit the current turn into `budget`, after the caller sets aside its fixed context.
 /// Rig's `history` is a request view, so these edits never change the conversation.
-pub(super) fn compact(history: &mut Conversation, start: usize, budget: u64) -> bool {
+pub(super) fn compact(
+    history: &mut Conversation,
+    start: usize,
+    budget: u64,
+    committed: impl Fn(MessageId) -> bool,
+) -> bool {
     let cost = |history: &Conversation| {
         history.messages()[start..]
             .iter()
@@ -44,7 +50,20 @@ pub(super) fn compact(history: &mut Conversation, start: usize, budget: u64) -> 
         let Some(group) = oldest_group(history.messages(), start) else {
             return false;
         };
-        history.splice(group, [], Author::plugin("tool-context"));
+        // The durable copy is excluded while its live entry is in this request.
+        // Keep exactly the text shown to the user when dropping its tool exchange.
+        let interim = group.clone().filter_map(|index| {
+            let mut entry = history.entry(index)?;
+            if !committed(entry.id?) {
+                return None;
+            }
+            let Message::Assistant(reply) = &*entry.message else {
+                return None;
+            };
+            entry.message = Arc::new(Message::assistant(interim_text(reply)?));
+            Some(entry)
+        }).collect::<Vec<_>>();
+        history.splice(group, interim, Author::plugin("tool-context"));
     }
     true
 }

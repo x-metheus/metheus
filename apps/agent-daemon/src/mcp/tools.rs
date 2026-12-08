@@ -221,7 +221,7 @@ impl Registry {
                     reason: reason.into(),
                     resolution: None,
                     credential_detail: None,
-                    outcome_unknown: outcome_unknown.then_some(true),
+                    outcome_unknown: outcome_unknown.then_some(approvals::OutcomeUnknown),
                 };
                 if !approvals::ask(self.store(), event, None, check.clone()).await? {
                     return Err(DENIED);
@@ -493,7 +493,7 @@ impl Failure {
             DispatchError::AlreadyRunning => Self::new("An identical MCP operation is already running.", Problem::ToolMcpRetryRequired),
             DispatchError::OutcomeUnknown => Self::new("The MCP operation may already have taken effect.", Problem::ToolMcpOutcomeUnknown),
             DispatchError::Stale => CHANGED,
-            DispatchError::Storage => INTERNAL,
+            DispatchError::Storage(_) => INTERNAL,
         };
         failure.guard = Some(error);
         failure
@@ -744,7 +744,7 @@ pub(super) fn answer(
         let _guard = guard;
         match work.await.unwrap_or(Err(INTERNAL)) {
             Ok(value) => ToolResult::success(value.to_string().into()),
-            Err(failure) => ToolResult::failed(match failure.guard {
+            Err(failure) => ToolResult::failed(match &failure.guard {
                 Some(error) => error.tool_error().with_source(failure),
                 None => ToolExecutionError::other(failure.diagnostic.message).with_source(failure),
             }),

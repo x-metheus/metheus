@@ -924,7 +924,10 @@ async fn message_retry_continues_after_interim_reply_and_requires_confirmation_f
         let history = call.chat_messages();
         assert_eq!(history.iter().filter(|item| item["content"] == format!("[Input to resume]\n{text}")).count(), 1);
         assert_eq!(history.iter().filter(|item| item["content"] == interim).count(), 1);
-        assert!(call.last_message()["content"].as_str().unwrap().contains("Continue the interrupted work"));
+        let brief = call.last_message()["content"].as_str().unwrap();
+        assert!(brief.contains("Continue the interrupted work"));
+        assert!(brief.contains("Completed external operations: shell (Agent Daemon)"));
+        assert!(!brief.contains(APPEND_FIXTURE));
         let mut events = daemon.events(&client, id, 0).await;
         tool(call, 2, "shell", arguments).await;
         let pending = loop {

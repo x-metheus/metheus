@@ -56,6 +56,7 @@ export const zhHant = {
   "scheduledTasks.failures": "失敗的執行",
   "scheduledTasks.oneTimePlanRemoved": "一次性計畫已移除。",
   "scheduledTasks.dismissFailure": "清除此記錄",
+  "scheduledTasks.unnamedTask": "排程任務",
   "scheduledTasks.dismissFailureFor": "清除「{name}」的失敗記錄",
   "scheduledTasks.openMcpSettings": "開啟 MCP 設定",
   "scheduledTasks.running": "執行中",

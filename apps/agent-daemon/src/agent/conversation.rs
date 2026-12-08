@@ -28,7 +28,7 @@ use crate::store::{
     ActiveExecution, ActivityStart, Admission, History, Reply, ReplyFragment, ReplyParts,
     ReplySegment, RestoredConversation,
     scheduled_tasks::{Plan, Run, Stage, events::Event as TriggerEvent},
-    work::{Continuation, Settlement, TurnFailure},
+    work::{Continuation, Settlement, StreamProgress, TurnFailure},
 };
 
 #[cfg(test)]
@@ -103,7 +103,7 @@ pub(crate) struct TurnRequest {
     pub(crate) model: Connection,
     pub(crate) stream: Option<ReplySink>,
     pub(crate) execution: ActiveExecution,
-    pub(crate) continuation: Option<Continuation>,
+    pub(crate) continuation: Option<Box<Continuation>>,
 }
 
 /// A subscriber may fall behind or disconnect without holding up Rig or SQLite.
@@ -460,7 +460,7 @@ fn deliver(world: &mut World) {
                             model,
                             stream: None,
                             execution,
-                            continuation,
+                            continuation: continuation.map(Box::new),
                         },
                         Ok(None) => {
                             conversations
@@ -531,12 +531,16 @@ fn deliver(world: &mut World) {
             let agent = conversations.root(world, bot, history, model, &mut first);
             let response_input = card_response.is_some();
             let mut incoming = if let Some(continuation) = &continuation {
-                let text = format!(
+                let mut text = String::from(
                     "Continue the interrupted work identified by [Input to resume] in the committed Conversation history. \
-                     Account for replies already shown. {} completed external operation(s) are recorded for this attempt. \
-                     Avoid repeating writes. If a matching operation must be repeated, the user must confirm it again.",
-                    continuation.completed_effects,
+                     Account for replies already shown.",
                 );
+                if !continuation.completed_effects.is_empty() {
+                    text.push_str(" Completed external operations: ");
+                    text.push_str(&continuation.completed_effects.join(", "));
+                    text.push('.');
+                }
+                text.push_str(" Avoid repeating writes. If a matching operation must be repeated, the user must confirm it again.");
                 Incoming::new(text, DeliveryMode::Steer).with_author(Author::plugin("metheus-daemon"))
             } else {
                 let text = card_response.map_or(text, |response| {
@@ -570,7 +574,7 @@ fn deliver(world: &mut World) {
                 delivery.insert(CardResponseInput);
             }
             if let Some(continuation) = continuation {
-                delivery.insert(ContinueWork(continuation));
+                delivery.insert(ContinueWork(*continuation));
             }
             if let Some(desktop) = desktop {
                 delivery.insert(desktop);
@@ -712,7 +716,7 @@ impl Conversations {
                 if let Some(model) = action.model {
                     let root = self.root(world, bot, action.history, model.clone(), first);
                     scheduled_tasks::spawn(
-                        world, root, id, task, action.finding, model, action.completed_effects,
+                        world, root, id, task, action.finding, model, &action.completed_effects,
                     );
                 } else {
                     scheduled_tasks::model_unconfigured(world, id);
@@ -1010,8 +1014,13 @@ fn on_model_call_settled(
     if roots.get(agent).is_err() {
         return;
     }
+    let progress = if streamed {
+        StreamProgress::AfterOutput
+    } else {
+        StreamProgress::BeforeOutput
+    };
     let failure = match &outcome.0 {
-        Err(error) => Some(TurnFailure::from_model_error(error, streamed)),
+        Err(error) => Some(TurnFailure::from_model_error(error, progress)),
         Ok(Answered::Completion(response)) if turn_delivered_no_answer(&response.choice) => {
             Some(TurnFailure::EmptyModelReply)
         }
@@ -1197,7 +1206,7 @@ fn commit_interim_replies(
     }
 }
 
-fn interim_text(message: &AssistantMessage) -> Option<String> {
+pub(super) fn interim_text(message: &AssistantMessage) -> Option<String> {
     let text = message.text();
     let trimmed = text.trim();
     if trimmed.is_empty() {

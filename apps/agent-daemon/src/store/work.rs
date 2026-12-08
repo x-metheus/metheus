@@ -1,6 +1,7 @@
 //! Durable work state for each authored input. Rig execution and credentials are process-local.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, ensure};
 use metheus_protocol::{Problem, ProblemBody, ProblemKind};
@@ -45,8 +46,14 @@ pub(crate) enum TurnFailure {
     InterimReplyUnsaved,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum StreamProgress {
+    BeforeOutput,
+    AfterOutput,
+}
+
 impl TurnFailure {
-    pub(crate) fn from_model_error(error: &ErrorReport, streamed: bool) -> Self {
+    pub(crate) fn from_model_error(error: &ErrorReport, progress: StreamProgress) -> Self {
         let provider_unavailable = matches!(error.kind, ErrorKind::Http | ErrorKind::Timeout)
             || (error.kind == ErrorKind::ProviderResponse && error.retryable)
             // Rig 0.47.1 represents a stream ending early as a retryable Response.
@@ -56,7 +63,7 @@ impl TurnFailure {
             Some(429) => Self::ProviderRateLimit,
             Some(500..=599) => Self::ProviderUnavailable,
             _ if error.refusal => Self::EmptyModelReply,
-            _ if provider_unavailable && streamed => Self::StreamTruncated,
+            _ if provider_unavailable && matches!(progress, StreamProgress::AfterOutput) => Self::StreamTruncated,
             _ if provider_unavailable => Self::ProviderUnavailable,
             _ => Self::BotFailed,
         }
@@ -133,7 +140,7 @@ pub(crate) enum Retry {
 
 pub(crate) struct Continuation {
     pub(crate) messages: Vec<i64>,
-    pub(crate) completed_effects: usize,
+    pub(crate) completed_effects: Vec<String>,
 }
 
 fn read_turn(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Option<Uuid>> {
@@ -306,7 +313,9 @@ impl Store {
             )?;
             let messages = query.query_map([leader], |row| row.get(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            let completed_effects = recovery::effect_receipts(&db.connection, source.bot, ReceiptOwner::Turn(previous))?.len();
+            let completed_effects = recovery::completed_effect_labels(recovery::effect_receipts(
+                &db.connection, source.bot, ReceiptOwner::Turn(previous),
+            )?);
             Some(Continuation { messages, completed_effects })
         } else {
             None
@@ -426,20 +435,42 @@ impl Store {
             for &message_id in &started {
                 status_event(&tx, UserMessageSource { bot, message_id }, "running", true)?;
             }
+            let mut previous_turns = BTreeSet::new();
             for report in reports {
                 // A report resolves its own request and older requests to the same Agent.
                 // Bind waiting work before dispatch, including for a report-only Turn.
-                let mut update = tx.prepare_cached(
-                    "UPDATE conversation_work SET turn_id = ?4
+                let mut select = tx.prepare_cached(
+                    "SELECT message_id, turn_id FROM conversation_work
                      WHERE status = 'waiting' AND message_id IN (
                          SELECT message_id FROM conversation_delegations WHERE bot_id = ?1 AND agent = ?2 AND id <= (
                              SELECT id FROM conversation_delegations WHERE bot_id = ?1 AND request = ?3
                          )
-                     ) RETURNING message_id",
+                     )",
                 )?;
-                let ids = update.query_map(params![bot.as_bytes(), report.agent, report.request, turn.as_bytes()], |row| row.get::<_, i64>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                started.extend(ids);
+                let waiting = select.query_map(params![bot.as_bytes(), report.agent, report.request], |row| {
+                    Ok((row.get::<_, i64>(0)?, read_turn(row, 1)?))
+                })?.collect::<rusqlite::Result<Vec<_>>>()?;
+                for (message_id, previous) in waiting {
+                    started.push(message_id);
+                    if previous == Some(turn) {
+                        continue;
+                    }
+                    tx.execute(
+                        "UPDATE conversation_work SET turn_id = ?2 WHERE message_id = ?1",
+                        params![message_id, turn.as_bytes()],
+                    )?;
+                    previous_turns.extend(previous);
+                }
+            }
+            for previous in previous_turns {
+                let from = ReceiptOwner::Turn(previous);
+                let to = ReceiptOwner::Turn(turn);
+                if has_active_work(&tx, previous)? {
+                    // Coalesced inputs can be waiting for reports from different Subagents.
+                    recovery::copy_effect_receipts(&tx, bot, from, to)?;
+                } else {
+                    recovery::transfer_effect_receipts(&tx, bot, from, to)?;
+                }
             }
             tx.commit()?;
             Ok(started)
@@ -512,6 +543,15 @@ struct FailedTurn {
     problem: ProblemBody,
     #[serde(skip_serializing_if = "Option::is_none")]
     message_id: Option<i64>,
+}
+
+pub(super) fn has_active_work(db: &Connection, turn: Uuid) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM conversation_work
+         WHERE turn_id = ?1 AND status IN ('running', 'waiting'))",
+        [turn.as_bytes()],
+        |row| row.get(0),
+    )
 }
 
 fn has_partial_progress(db: &Connection, bot: Uuid, turn: Uuid) -> Result<bool> {

@@ -95,7 +95,33 @@ pub(crate) struct Event {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) credential_detail: Option<CredentialDetail>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) outcome_unknown: Option<bool>,
+    pub(crate) outcome_unknown: Option<OutcomeUnknown>,
+}
+
+/// Presence is the warning. On the wire it has always been represented by `true`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(try_from = "bool", into = "bool")]
+pub(crate) struct OutcomeUnknown;
+
+impl TryFrom<bool> for OutcomeUnknown {
+    type Error = &'static str;
+
+    fn try_from(value: bool) -> Result<Self, Self::Error> {
+        value.then_some(Self).ok_or("an outcome warning must be true")
+    }
+}
+
+impl From<OutcomeUnknown> for bool {
+    fn from(_: OutcomeUnknown) -> Self {
+        true
+    }
+}
+
+#[cfg(test)]
+impl specta::Type for OutcomeUnknown {
+    fn definition(_: &mut specta::Types) -> specta::datatype::DataType {
+        specta::datatype::DataType::Reference(specta_typescript::define("true"))
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -420,7 +446,7 @@ pub(crate) async fn authorize_repeat(
         ).into(),
         resolution: None,
         credential_detail: None,
-        outcome_unknown: Some(true),
+        outcome_unknown: Some(OutcomeUnknown),
     };
     Ok(ask(store, event, Some(revision), check).await?.then_some(Authorization::Once(revision)))
 }

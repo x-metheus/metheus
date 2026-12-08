@@ -50,14 +50,22 @@ fn native_repeat_request_and_display_language_decode_the_unknown_outcome_warning
     let request: Request = serde_json::from_value(serde_json::json!({
         "id": id, "name":"write", "arguments":{"path":"Documents/draft.txt","content":"fixture"},
     })).unwrap();
-    assert!(!request.outcome_unknown);
-    assert_eq!(request.confirmation, None);
+    assert!(matches!(request.approval, ApprovalRequirement::Ordinary));
     let request: Request = serde_json::from_value(serde_json::json!({
         "id": id, "name":"write", "arguments":{"path":"Documents/draft.txt","content":"fixture"},
         "outcomeUnknown":true, "confirmation":confirmation,
     })).unwrap();
-    assert!(request.outcome_unknown);
-    assert_eq!(request.confirmation, Some(confirmation));
+    assert!(matches!(request.approval, ApprovalRequirement::OutcomeUnknown { .. }));
+    assert_eq!(request.approval.confirmation(), Some(confirmation));
+    for invalid in [
+        serde_json::json!({"outcomeUnknown":true}),
+        serde_json::json!({"confirmation":confirmation}),
+        serde_json::json!({"outcomeUnknown":false, "confirmation":confirmation}),
+    ] {
+        let mut request = serde_json::json!({"id": id, "name":"write", "arguments":{}});
+        request.as_object_mut().unwrap().extend(invalid.as_object().unwrap().clone());
+        assert!(serde_json::from_value::<Request>(request).is_err());
+    }
     for (locale, warning) in [
         ("en", "The previous attempt may already have taken effect."),
         ("zh-Hans", "上一次尝试可能已经生效。"),
@@ -315,7 +323,7 @@ async fn authentic_local_channel_reports_approved_work_when_disabled_after_recon
                     let (approved, finished) = completion.take().unwrap();
                     let (peer, fixture) = (peer.clone(), fixture.clone());
                     async move {
-                        assert!(peer.authorize(&fixture.local, request.id, request.confirmation).await);
+                        assert!(peer.authorize(&fixture.local, request.id, request.approval.confirmation()).await);
                         approved.send(()).unwrap();
                         finished.await.unwrap();
                         peer.submit(

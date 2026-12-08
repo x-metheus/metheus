@@ -96,10 +96,10 @@ test.each(["en", "zh-Hans", "zh-Hant", "ja"] as const)("warns before approving a
   const approval = {
     id: "repeat-write", bot: "bot-fixture", botName: "Proofreader", target: "Agent Daemon host",
     tool: "write", operation: "/workspace/draft.txt", status: "pending" as const,
-    reason: "Confirm this operation.", outcomeUnknown: true,
+    reason: "Confirm this operation.",
   };
-  const render = (outcomeUnknown: boolean) => {
-    const event = { ...approval, outcomeUnknown };
+  const render = (warn: boolean) => {
+    const event = warn ? { ...approval, outcomeUnknown: true as const } : approval;
     return renderToStaticMarkup(createElement(DisplayLanguageProvider, {
       preferredLanguages: [locale], children: createElement(ApprovalPrompt, {
         approval: event, disabled: false, respond: async () => true,
