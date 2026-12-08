@@ -207,7 +207,7 @@ async fn negotiates_version_and_session_and_reads_paginated_json_and_sse() {
         let id = &second.body["id"];
         let result = json!({"tools": [{"name": "edit", "inputSchema": {"type": "object"}}]});
         let reply = format!(
-            "data: {{\"jsonrpc\":\"2.0\",\"id\":{id},\r\ndata: \"result\":{result}}}\r\n\r\n"
+            "data: {{\"jsonrpc\":\"2.0\",\"id\":{id},\r\ndata: \"result\":{result}}}\r\n\r\ndata: invalid JSON\r\n\r\n"
         );
         let chunks = [
             Bytes::from_static(b"\xef\xbb\xbf: keepalive\r"),
@@ -451,6 +451,57 @@ async fn dropped_invalid_and_oversize_call_responses_leave_the_outcome_unknown()
         assert_eq!(result, Err(Error::ResponseLost));
         assert!(fixture.requests.try_recv().is_err());
     }
+}
+
+#[tokio::test]
+async fn sse_tool_replies_replace_invalid_utf8_and_reject_invalid_json() {
+    let mut fixture = Fixture::start().await;
+    let sessions = Sessions::default();
+    let session = fixture.open(&sessions, Uuid::new_v4(), 1, None).await;
+    for (fields, expected) in [
+        (
+            b"\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"a\xffb\"}]}}".as_slice(),
+            Ok(json!({"content": [{"type": "text", "text": "a\u{fffd}b"}]})),
+        ),
+        (
+            b"\xff\"result\":{\"content\":[]}}".as_slice(),
+            Err(Error::ResponseLost),
+        ),
+    ] {
+        let (result, ()) = tokio::join!(invoke_write(&session), async {
+            let call = fixture.next("tools/call").await;
+            let id = &call.body["id"];
+            let mut data = format!("data: {{\"jsonrpc\":\"2.0\",\"id\":{id},").into_bytes();
+            data.extend_from_slice(fields);
+            data.extend_from_slice(b"\n\n");
+            call.reply(([(CONTENT_TYPE, "text/event-stream")], data));
+        });
+        assert_eq!(result, expected);
+        assert!(fixture.requests.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn sse_tool_replies_count_ignored_events_toward_the_body_limit() {
+    let mut fixture = Fixture::start().await;
+    let sessions = Sessions::default();
+    let session = fixture.open(&sessions, Uuid::new_v4(), 1, None).await;
+    let (result, ()) = tokio::join!(invoke_write(&session), async {
+        let call = fixture.next("tools/call").await;
+        let id = &call.body["id"];
+        let keepalive = ": ignored event\n\n";
+        let keepalives = Bytes::from(keepalive.repeat(BODY_LIMIT / (2 * keepalive.len()) + 1));
+        let reply = format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{"content":[]}}}}"#);
+        let chunks = [
+            keepalives.clone(),
+            keepalives,
+            Bytes::from(format!("data: {reply}\n\n")),
+        ];
+        let body = Body::from_stream(stream::iter(chunks.map(Ok::<_, Infallible>)));
+        call.reply(([(CONTENT_TYPE, "text/event-stream")], body));
+    });
+    assert_eq!(result, Err(Error::ResponseLost));
+    assert!(fixture.requests.try_recv().is_err());
 }
 
 #[tokio::test]
