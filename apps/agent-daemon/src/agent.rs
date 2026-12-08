@@ -8,6 +8,7 @@ pub(crate) mod execution_permissions;
 pub(crate) mod host_approval;
 pub(crate) mod http_request;
 pub(crate) mod memory;
+pub(crate) mod read_retry;
 mod recovery;
 mod redirect;
 pub(crate) mod reply_images;

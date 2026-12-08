@@ -211,6 +211,7 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
         query: "solar eclipse".into(),
         provider: None,
     };
+    let mut attempts = 0;
     let reply = tokio::time::timeout(
         Duration::from_secs(5),
         execute(
@@ -224,6 +225,10 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
                     request.headers()[reqwest::header::AUTHORIZATION],
                     format!("Bearer {TAVILY_KEY}")
                 );
+                attempts += 1;
+                if attempts < 3 {
+                    return Err(transient_fixture());
+                }
                 Ok(TAVILY.to_vec())
             },
         ),
@@ -232,6 +237,7 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
     .expect("a verified read with no matching rule should proceed")
     .expect("an allowed search uses the simulated API");
     assert_eq!(reply.results[0].url, "https://example.net/maps");
+    assert_eq!(attempts, 3);
     let automatic = store
         .events_after(bot, 0)
         .await
@@ -264,6 +270,7 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
     let mut after = automatic.id;
     for decision in [approvals::Decision::Deny, approvals::Decision::Approve] {
         let (sent, mut sent_request) = tokio::sync::oneshot::channel();
+        let mut sent = Some(sent);
         let search = execute(
             &store,
             &client,
@@ -271,9 +278,11 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
             source,
             args.clone(),
             async |request| {
-                sent.send(request)
+                sent.take()
+                    .expect("single-use consent permits one attempt")
+                    .send(request)
                     .expect("record the external search request");
-                Ok(TAVILY.to_vec())
+                Err(transient_fixture())
             },
         );
         let decide = async {
@@ -335,14 +344,19 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
                     request.headers()[reqwest::header::AUTHORIZATION],
                     format!("Bearer {ROTATED_TAVILY_KEY}")
                 );
-                let reply = result.expect("approved search uses the simulated API");
-                assert_eq!(reply.results[0].url, "https://example.net/maps");
+                assert_eq!(
+                    result
+                        .expect_err("single-use search stops after failure")
+                        .kind(),
+                    ToolErrorKind::RateLimited
+                );
             }
         }
     }
 
     // Removing the provider's key while approval is pending refuses dispatch after approval.
     let (sent, mut sent_request) = tokio::sync::oneshot::channel();
+    let mut sent = Some(sent);
     let search = execute(
         &store,
         &client,
@@ -350,7 +364,7 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
         source,
         args.clone(),
         async move |request| {
-            let _ = sent.send(request);
+            let _ = sent.take().expect("one request").send(request);
             Ok(TAVILY.to_vec())
         },
     );
@@ -402,6 +416,13 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
         sent_request.try_recv().is_err(),
         "removed provider must never receive a request"
     );
+}
+
+fn transient_fixture() -> AttemptFailure {
+    AttemptFailure {
+        error: ToolExecutionError::new(ToolErrorKind::RateLimited, "Fixture rate limit"),
+        transient: true,
+    }
 }
 
 struct Reviewer;

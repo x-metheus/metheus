@@ -3,7 +3,7 @@
 mod http;
 mod resources;
 #[cfg(test)]
-mod tests;
+pub(in crate::mcp) mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -46,6 +46,8 @@ pub(super) enum Error {
     TokenRejected,
     ScopeDenied,
     ResponseLost,
+    TransientResponseLost,
+    TransientUnavailable,
     RemoteCallFailed,
     Unavailable,
 }
@@ -55,9 +57,9 @@ impl fmt::Display for Error {
         f.write_str(match self {
             Self::Authorization | Self::TokenRejected => "MCP authorization required",
             Self::ScopeDenied => "MCP authorization lacks permission",
-            Self::ResponseLost => "MCP call outcome unknown",
+            Self::ResponseLost | Self::TransientResponseLost => "MCP call outcome unknown",
             Self::RemoteCallFailed => "MCP tool reported a failure",
-            Self::Unavailable => "MCP connection unavailable",
+            Self::Unavailable | Self::TransientUnavailable => "MCP connection unavailable",
         })
     }
 }
@@ -65,6 +67,17 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl Error {
+    pub(super) fn transient(self) -> bool {
+        matches!(
+            self,
+            Self::TransientResponseLost | Self::TransientUnavailable
+        )
+    }
+
+    pub(super) fn outcome_unknown(self) -> bool {
+        matches!(self, Self::ResponseLost | Self::TransientResponseLost)
+    }
+
     fn during_discovery(self) -> Self {
         match self {
             Self::Authorization | Self::TokenRejected | Self::ScopeDenied => self,
@@ -421,7 +434,7 @@ async fn request_with_error<E: From<Error>>(
         peer.send_request_with_option(request, PeerRequestOptions::no_options()),
     )
     .await
-    .map_err(|_| Error::Unavailable)?
+    .map_err(|_| Error::TransientUnavailable)?
     .map_err(|_| Error::Unavailable)?;
     // Give queueing and the response one deadline. The SDK retires the request on timeout.
     handle.options.timeout = Some(deadline.saturating_duration_since(Instant::now()));
@@ -434,6 +447,7 @@ fn request_error(error: ServiceError) -> Error {
             transport_error(&error).unwrap_or(Error::ResponseLost)
         }
         ServiceError::McpError(_) => Error::RemoteCallFailed,
+        ServiceError::Timeout { .. } => Error::TransientResponseLost,
         _ => Error::ResponseLost,
     }
 }

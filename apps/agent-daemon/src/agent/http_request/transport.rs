@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use url::{Host, Url};
 
 use super::Failure;
+use crate::agent::read_retry::{transient_io, transient_status};
 use crate::agent::web_fetch::{BODY_LIMIT, TEXT_LIMIT};
 use crate::network;
 use crate::store::vault::{AddressPolicy, normalize_host_binding};
@@ -141,8 +142,14 @@ impl Destination {
             let addresses =
                 tokio::time::timeout(DNS_TIMEOUT, tokio::net::lookup_host((name, port)))
                     .await
-                    .map_err(|_| Failure::Transport)?
-                    .map_err(|_| Failure::Transport)?;
+                    .map_err(|_| Failure::TransientTransport)?
+                    .map_err(|error| {
+                        if transient_io(&error) {
+                            Failure::TransientTransport
+                        } else {
+                            Failure::Transport
+                        }
+                    })?;
             let checked = validate_addresses(self, addresses.collect())?;
             client = client.resolve_to_addrs(domain, &checked);
         } else if !self.ip().is_some_and(|ip| self.allows_ip(ip)) {
@@ -224,7 +231,16 @@ pub(super) async fn read_response(
             .unwrap_or(UTF_8);
         let (body, body_truncated) = crate::network::read_truncated(&mut response, BODY_LIMIT)
             .await
-            .map_err(|_| Failure::Transport)?;
+            .map_err(|error| {
+                let status = response.status();
+                if status.is_success() {
+                    Failure::transport(&error)
+                } else if transient_status(status) {
+                    Failure::TransientTransport
+                } else {
+                    Failure::Transport
+                }
+            })?;
         truncated |= body_truncated;
         let mut content = scrubber.redact(&encoding.decode(&body).0);
         truncated |= content.len() > TEXT_LIMIT;

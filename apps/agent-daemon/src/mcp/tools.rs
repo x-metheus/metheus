@@ -23,6 +23,7 @@ use crate::agent::execution_permissions::{
     ExecutionScope, ExecutionScopes, PermissionMode, READ_ONLY_REFUSAL,
 };
 use crate::agent::host_approval::RetryBot;
+use crate::agent::read_retry::ReadRetry;
 use crate::agent::tool_progress::owning_bot;
 use crate::approvals::{self, Check, Event, Proposal, ReviewArguments, Source};
 use crate::store::mcp::{Dispatch, current_scope};
@@ -170,7 +171,7 @@ impl Registry {
                 entry,
                 tool,
                 is_read,
-                revision: None,
+                consent: Consent::AlwaysAllow,
                 check,
             });
         }
@@ -188,7 +189,7 @@ impl Registry {
         if operation.len() < summary.len() {
             operation.push('…');
         }
-        let revision = match permission {
+        let consent = match permission {
             Permission::AlwaysAllow | Permission::Blocked => unreachable!(),
             Permission::AutomaticReview => {
                 let description = tool.description.as_deref().map(|description| {
@@ -209,8 +210,8 @@ impl Registry {
                         description,
                     },
                 };
-                Some(
-                    approvals::authorize(self.store(), proposal, check.clone())
+                Consent::Reviewed(
+                    approvals::authorize_attempt(self.store(), proposal, check.clone())
                         .await?
                         .ok_or(DENIED)?,
                 )
@@ -238,14 +239,14 @@ impl Registry {
                 if !approvals::ask(self.store(), event, None, check.clone()).await? {
                     return Err(DENIED);
                 }
-                None
+                Consent::Once
             }
         };
         Ok(Authorized {
             entry,
             tool,
             is_read,
-            revision,
+            consent,
             check,
         })
     }
@@ -273,10 +274,12 @@ impl Registry {
             entry,
             tool,
             is_read,
-            revision,
+            consent,
             check,
         } = approved;
         let binding = entry.binding;
+        let revision = consent.revision();
+        let repeatable = is_read && consent.repeatable() && retry.is_none();
         let prepared = async {
             if !self
                 .store()
@@ -328,7 +331,7 @@ impl Registry {
                     input,
                     current.retry_scope_start(),
                     revision,
-                    check,
+                    check.clone(),
                 )
                 .await?
             {
@@ -338,7 +341,7 @@ impl Registry {
             }
         }
         .await;
-        let (session, credential, mut event) = match prepared {
+        let (mut session, credential, mut event) = match prepared {
             Ok(prepared) => prepared,
             Err(failure) => {
                 self.record_refusal(call.bot, &call.args.tool, call.binding, retry, &failure)
@@ -346,8 +349,58 @@ impl Registry {
                 return Err(failure);
             }
         };
-        // The committed start binds this request even if its connection is replaced in flight.
-        let mut result = session.call(&tool.name, call.args.arguments).await;
+        // Each additional attempt stays inside this one journaled read. A different
+        // connection, tool definition, permission, or credential needs a new call.
+        let mut retries = ReadRetry::default();
+        let attempts = loop {
+            let result = session.call(&tool.name, call.args.arguments.clone()).await;
+            if !repeatable
+                || !result.as_ref().is_err_and(|error| error.kind.transient())
+                || !retries.wait().await
+            {
+                break Ok(result);
+            }
+            let next = async {
+                if !self
+                    .store()
+                    .approval_is_current(revision, check.clone())
+                    .await?
+                {
+                    return Err(CHANGED);
+                }
+                let (current, next, next_credential) =
+                    self.discover(&entry).await?.ok_or(CHANGED)?;
+                if current.binding != binding
+                    || current.revision != entry.revision
+                    || current.configuration.permission != entry.configuration.permission
+                    || credential.as_ref().map(Secret::expose)
+                        != next_credential.as_ref().map(Secret::expose)
+                    || select_tool(&current, &tool.name)? != &tool
+                    || !self.check_execution(call.execution, &current, &tool)?
+                    || !self
+                        .store()
+                        .approval_is_current(revision, check.clone())
+                        .await?
+                {
+                    return Err(CHANGED);
+                }
+                next.ok_or(UNAVAILABLE)
+            }
+            .await;
+            match next {
+                Ok(next) => session = next,
+                Err(failure) => break Err(failure),
+            }
+        };
+        let mut result = match attempts {
+            Ok(result) => result,
+            Err(failure) => {
+                event.status = ToolStatus::Failed;
+                event.problem = Some(failure.problem());
+                self.store().record_tool(call.bot, event, None).await?;
+                return Err(failure);
+            }
+        };
         if let Err(error) = result.as_ref()
             && error.kind != HttpError::RemoteCallFailed
         {
@@ -379,11 +432,16 @@ impl Registry {
             Err(error) => {
                 let output = error.output;
                 let error = error.kind;
-                let uncertain = matches!(error, HttpError::ResponseLost) && !is_read;
+                let uncertain = error.outcome_unknown() && !is_read;
                 let failure = if uncertain {
                     UNKNOWN
                 } else if entry.official_app().is_some()
-                    && matches!(error, HttpError::Authorization | HttpError::Unavailable)
+                    && matches!(
+                        error,
+                        HttpError::Authorization
+                            | HttpError::Unavailable
+                            | HttpError::TransientUnavailable
+                    )
                 {
                     RECONNECT
                 } else {
@@ -498,7 +556,10 @@ fn http_failure(error: HttpError) -> Failure {
             "The MCP server reported that the tool call failed.",
             Problem::ToolMcpFailed,
         ),
-        HttpError::Unavailable | HttpError::ResponseLost => UNAVAILABLE,
+        HttpError::Unavailable
+        | HttpError::ResponseLost
+        | HttpError::TransientUnavailable
+        | HttpError::TransientResponseLost => UNAVAILABLE,
     }
 }
 
@@ -629,8 +690,30 @@ struct Authorized {
     entry: Entry,
     tool: Definition,
     is_read: bool,
-    revision: Option<i64>,
+    consent: Consent,
     check: Check,
+}
+
+enum Consent {
+    AlwaysAllow,
+    Reviewed(approvals::Authorization),
+    Once,
+}
+
+impl Consent {
+    fn revision(&self) -> Option<i64> {
+        match self {
+            Self::Reviewed(authorization) => Some(authorization.revision()),
+            _ => None,
+        }
+    }
+
+    fn repeatable(&self) -> bool {
+        matches!(
+            self,
+            Self::AlwaysAllow | Self::Reviewed(approvals::Authorization::Automatic(_))
+        )
+    }
 }
 
 struct Call {
@@ -777,6 +860,9 @@ pub(super) fn answer(
         }
     }
 }
+
+#[cfg(test)]
+mod retry_tests;
 
 #[cfg(test)]
 mod tests {

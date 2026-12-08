@@ -29,6 +29,7 @@ use tokio::time::timeout;
 use zeroize::Zeroizing;
 
 use super::{Error, LEGACY_VERSIONS};
+use crate::agent::read_retry::{transient_http, transient_status};
 use crate::{activity_problems, network};
 
 pub(super) const SESSION_ID: &str = "mcp-session-id";
@@ -197,13 +198,18 @@ impl StreamableHttpClient for Http {
         let response = match post.timeout(request_timeout).send().await {
             Ok(response) => response,
             Err(error) if error.is_builder() || error.is_connect() => {
-                return Err(HttpError::Client(Error::Unavailable));
+                let kind = if transient_http(&error) {
+                    Error::TransientUnavailable
+                } else {
+                    Error::Unavailable
+                };
+                return Err(HttpError::Client(kind));
             }
             // A legacy endpoint can close the connection when it sees an unknown method.
-            Err(_) => {
+            Err(error) => {
                 return probe
                     .map(legacy_discovery_rejection)
-                    .ok_or(HttpError::Client(Error::ResponseLost));
+                    .ok_or_else(|| HttpError::Client(lost_response(&error)));
             }
         };
         let status = response.status();
@@ -214,9 +220,11 @@ impl StreamableHttpClient for Http {
                 self.expired.store(true, Ordering::Relaxed);
                 return Err(HttpError::Client(Error::Unavailable));
             }
-            StatusCode::TOO_MANY_REQUESTS => return Err(HttpError::Client(Error::ResponseLost)),
             StatusCode::NOT_IMPLEMENTED if let Some(id) = probe => {
                 return Ok(legacy_discovery_rejection(id));
+            }
+            status if transient_status(status) => {
+                return Err(HttpError::Client(Error::TransientResponseLost));
             }
             status if !(status.is_success() || (probe.is_some() && status.is_client_error())) => {
                 return Err(HttpError::Client(Error::ResponseLost));
@@ -362,6 +370,14 @@ fn legacy_discovery_rejection(id: RequestId) -> PostResponse {
     PostResponse::Json(reply, None)
 }
 
+fn lost_response(error: &reqwest::Error) -> Error {
+    if transient_http(error) {
+        Error::TransientResponseLost
+    } else {
+        Error::ResponseLost
+    }
+}
+
 async fn read_reply(
     mut response: Response,
     request: &JsonRpcRequest<ClientRequest>,
@@ -398,7 +414,11 @@ async fn read_reply(
         let message = serde_json::from_slice(bytes).map_err(|_| Error::ResponseLost)?;
         decode_reply(message, request, &id, modern, rejections, secrets)
     };
-    while let Some(chunk) = response.chunk().await.map_err(|_| Error::ResponseLost)? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| lost_response(&error))?
+    {
         remaining = remaining
             .checked_sub(chunk.len())
             .ok_or(Error::ResponseLost)?;

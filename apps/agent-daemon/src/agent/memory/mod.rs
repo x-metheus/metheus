@@ -2,6 +2,7 @@ mod budget;
 mod context;
 mod job;
 mod observer;
+mod tool_context;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -69,7 +70,9 @@ pub(super) fn install(app: &mut App, store: &Store) {
         .add_observer(snapshot_done)
         .add_systems(
             AgentPass,
-            prepare::<Added<Admitted>>.in_set(PrepareSystems::Fit),
+            (prepare::<Added<Admitted>>, fit_subagent_tool_context)
+                .chain()
+                .in_set(PrepareSystems::Fit),
         )
         .add_systems(
             AgentPass,
@@ -282,18 +285,34 @@ impl PrepareMemory<'_, '_> {
         let reserve = output_reserve(&model.spec, request.max_tokens);
         Arc::make_mut(request).max_tokens = Some(reserve);
         let input = input_limit(&model.spec, reserve);
-        let fixed = request_tokens(
-            (Some(&prompt.text()), tools.as_deref()),
-            &[] as &[Arc<Message>],
-            None,
-        ) + history.messages()[past..]
+        let base = prompt_tokens(prompt, tools.as_deref());
+        let historical_reports = reports
             .iter()
-            .map(message_tokens)
-            .sum::<u64>()
-            + reports
+            .map(|entry| message_tokens(&entry.message))
+            .sum::<u64>();
+        let current_turn = &history.messages()[past..];
+        let dispatched_tools = turn.reply.is_some()
+            || tool_context::has_results(current_turn)
+            || current_turn.iter().any(|message| {
+                matches!(&**message, Message::Assistant(reply) if reply.tool_calls().next().is_some())
+            });
+        let live_tokens = |history: &Conversation| {
+            history.messages()[past..]
                 .iter()
-                .map(|entry| message_tokens(&entry.message))
-                .sum::<u64>();
+                .map(message_tokens)
+                .sum::<u64>()
+        };
+        let fixed_before_tools = base + historical_reports;
+        let live_budget = input.saturating_sub(fixed_before_tools);
+        let mut live = live_tokens(history);
+        // Preserve the original request history while an observation or snapshot is pending.
+        let compacted = (dispatched_tools && live > live_budget).then(|| {
+            let mut projection = history.clone();
+            tool_context::compact(&mut projection, past, live_budget);
+            live = live_tokens(&projection);
+            projection
+        });
+        let fixed = fixed_before_tools + live;
         let deadline = read
             .as_ref()
             .map(|read| read.deadline)
@@ -376,6 +395,9 @@ impl PrepareMemory<'_, '_> {
         }
         release_context_wait(commands, entity, waiting.as_deref());
         if let Preparation::Ready(context) = context {
+            if let Some(compacted) = compacted {
+                *history = compacted;
+            }
             for observation in context.observations {
                 prompt.sections.push(observation_section(&observation));
             }
@@ -413,32 +435,106 @@ impl PrepareMemory<'_, '_> {
                 })
                 .chain(reports)
                 .collect();
+            let projected_past = entries.len();
             history.restore(..past, entries, Author::plugin("memory"));
-        } else {
-            tracing::warn!(
-                code = "incomplete_context",
-                fixed_tokens = fixed,
-                input_limit = input,
-                "Model request refused before dispatch"
-            );
-            let dispatched_tools = turn.reply.is_some()
-                || history.messages()[past..]
-                    .iter()
-                    .any(|message| match &**message {
-                        Message::Assistant(reply) => reply.tool_calls().next().is_some(),
-                        Message::User { content } => {
-                            content.iter().any(|part| part.as_tool_result().is_some())
-                        }
-                        Message::System { .. } => false,
-                    });
-            commands.entity(turn_entity).insert(IncompleteContext {
-                retryable: !dispatched_tools,
-            });
-            commands
-                .entity(entity)
-                .try_insert_if_new(Outcome::refused(INCOMPLETE_CONTEXT));
+            if !dispatched_tools
+                || fit_tool_context(history, projected_past, prompt, tools.as_deref(), input)
+            {
+                return;
+            }
+        }
+        refuse_context(commands, entity, turn_entity, !dispatched_tools);
+    }
+}
+
+fn prompt_tokens(prompt: &rig_core::completion::SystemPrompt, tools: Option<&str>) -> u64 {
+    request_tokens((Some(&prompt.text()), tools), &[] as &[Arc<Message>], None)
+}
+
+fn fit_tool_context(
+    history: &mut Conversation,
+    past: usize,
+    prompt: &rig_core::completion::SystemPrompt,
+    tools: Option<&str>,
+    limit: u64,
+) -> bool {
+    let fixed = prompt_tokens(prompt, tools)
+        + history.messages()[..past]
+            .iter()
+            .map(message_tokens)
+            .sum::<u64>();
+    limit
+        .checked_sub(fixed)
+        .is_some_and(|budget| tool_context::compact(history, past, budget))
+}
+
+fn fit_subagent_tool_context(
+    mut calls: Query<
+        (Entity, &ForAgent, &CallOf, &Adapted, &mut ModelRequest),
+        (RootCalls, Added<Admitted>),
+    >,
+    bots: Query<(), With<BotAgent>>,
+    turns: Query<&Turn>,
+    mut commands: Commands,
+) {
+    for (entity, &ForAgent(agent), &CallOf(turn_entity), Adapted(model), mut call) in &mut calls {
+        if bots.contains(agent) {
+            continue;
+        }
+        let (
+            Ok(turn),
+            ModelRequest {
+                request,
+                prompt: Some(prompt),
+                history: Some(history),
+                ..
+            },
+        ) = (turns.get(turn_entity), &mut *call)
+        else {
+            continue;
+        };
+        let past = history.start_of(turn.start);
+        if !tool_context::has_results(&history.messages()[past..]) {
+            continue;
+        }
+        let reserve = output_reserve(&model.spec, request.max_tokens);
+        Arc::make_mut(request).max_tokens = Some(reserve);
+        let tools = (model.spec.tools && !request.tools.is_empty()).then(|| {
+            serde_json::to_string(&request.tools).expect("serialize Rig tool definitions")
+        });
+        if !fit_tool_context(
+            history,
+            past,
+            prompt,
+            tools.as_deref(),
+            input_limit(&model.spec, reserve),
+        ) {
+            refuse_context(&mut commands, entity, turn_entity, false);
         }
     }
+}
+
+fn refuse_context(commands: &mut Commands, call: Entity, turn: Entity, retryable: bool) {
+    tracing::warn!(
+        code = "incomplete_context",
+        retryable,
+        "Model request refused before dispatch"
+    );
+    commands
+        .entity(turn)
+        .insert(IncompleteContext { retryable });
+    let outcome = if retryable {
+        Outcome::refused(INCOMPLETE_CONTEXT)
+    } else {
+        use rig_core::error::{ErrorKind, ErrorReport};
+        Outcome(Err(ErrorReport::new(
+            ErrorKind::Denied,
+            "The Turn exceeded the model context after tool execution.",
+        )
+        .refused()
+        .with_code("turn_context_after_tools")))
+    };
+    commands.entity(call).try_insert_if_new(outcome);
 }
 
 fn read_snapshot(

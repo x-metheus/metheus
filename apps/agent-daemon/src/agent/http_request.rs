@@ -30,6 +30,7 @@ use super::conversation::{BotAgent, ConversationTools, UserMessageSource};
 use super::credential_scopes::CredentialScopes;
 use super::execution_permissions::{ExecutionScopes, PermissionMode, READ_ONLY_REFUSAL};
 use super::host_approval::RetryBot;
+use super::read_retry::{ReadRetry, transient_http, transient_status};
 use super::recovery::Journal;
 use super::spawn_tool_answer;
 use super::tool_progress::owning_bot;
@@ -281,11 +282,11 @@ async fn execute(
             })
             .collect(),
     );
-    if card_response
+    let single_use = card_response
         || resolved
             .values()
-            .any(|credential| credential.require_approval_on_use)
-    {
+            .any(|credential| credential.require_approval_on_use);
+    if single_use {
         if unattended {
             return Err(Failure::Approval);
         }
@@ -363,13 +364,36 @@ async fn execute(
             return Err(Failure::CredentialChanged);
         }
     }
-    let prepared = Prepared::new(destination, &args, &resolved)?;
-    tokio::time::timeout(
-        CALL_TIMEOUT,
-        dispatch(&vault, method, prepared, &resolved, revisions),
-    )
-    .await
-    .map_err(|_| Failure::Transport)?
+    let repeatable = !single_use
+        && resolved
+            .values()
+            .all(|credential| credential.revision.is_some())
+        && matches!(method, Method::GET | Method::HEAD);
+    let mut retries = ReadRetry::default();
+    loop {
+        let prepared = Prepared::new(Destination(destination.0.clone()), &args, &resolved)?;
+        let result = tokio::time::timeout(
+            CALL_TIMEOUT,
+            dispatch(
+                &vault,
+                method.clone(),
+                prepared,
+                &resolved,
+                Arc::clone(&revisions),
+            ),
+        )
+        .await
+        .map_err(|_| Failure::Transport)?;
+        let transient = match &result {
+            Ok((status, _)) => transient_status(*status),
+            Err(Failure::TransientTransport) => true,
+            Err(_) => false,
+        };
+        // Dispatch rechecks the original saved revisions and pins DNS again on each attempt.
+        if !repeatable || !transient || !retries.wait().await {
+            return result.map(|(_, response)| response);
+        }
+    }
 }
 
 async fn dispatch(
@@ -378,7 +402,7 @@ async fn dispatch(
     prepared: Prepared,
     resolved: &BTreeMap<String, ResolvedCredential>,
     revisions: Arc<SavedRevisions>,
-) -> Result<Value, Failure> {
+) -> Result<(StatusCode, Value), Failure> {
     let Prepared {
         mut destination,
         headers,
@@ -420,7 +444,7 @@ async fn dispatch(
         let response = client
             .execute(outbound)
             .await
-            .map_err(|_| Failure::Transport)?;
+            .map_err(|error| Failure::transport(&error))?;
         let status = response.status();
         if !matches!(
             status,
@@ -430,14 +454,15 @@ async fn dispatch(
                 | StatusCode::TEMPORARY_REDIRECT
                 | StatusCode::PERMANENT_REDIRECT
         ) {
-            return transport::read_response(
+            let output = transport::read_response(
                 request.method().clone(),
                 response,
                 summary,
                 &scrubber,
                 |name| sensitive_header(resolved, name),
             )
-            .await;
+            .await?;
+            return Ok((status, output));
         }
         let location = response
             .headers()
@@ -517,6 +542,7 @@ enum Failure {
     Redirect(Value),
     RedirectLimit,
     Transport,
+    TransientTransport,
     Vault,
 }
 
@@ -531,6 +557,14 @@ impl From<ResolutionError> for Failure {
 }
 
 impl Failure {
+    fn transport(error: &reqwest::Error) -> Self {
+        if transient_http(error) {
+            Self::TransientTransport
+        } else {
+            Self::Transport
+        }
+    }
+
     fn result(self, unattended: bool) -> ToolResult {
         let (code, message) = match &self {
             Self::InvalidUrl => (
@@ -598,7 +632,7 @@ impl Failure {
                 "redirect_limit",
                 "The upstream exceeded five HTTP redirects.",
             ),
-            Self::Transport => (
+            Self::Transport | Self::TransientTransport => (
                 "http_transport_failed",
                 "The Agent Daemon could not reach the bound destination or read its response.",
             ),
@@ -614,7 +648,7 @@ impl Failure {
             );
         }
         let error = match self {
-            Self::Transport => ToolExecutionError::network(message),
+            Self::Transport | Self::TransientTransport => ToolExecutionError::network(message),
             Self::Vault => ToolExecutionError::other(message),
             Self::Redirect(target) => {
                 feedback["untrusted_redirect_target"] = target;
