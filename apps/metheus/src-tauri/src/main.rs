@@ -216,26 +216,26 @@ fn run_daemon_only(context: &tauri::Context<tauri::Wry>) -> Result<(), ShellErro
     tauri::async_runtime::block_on(daemon.start_at_login())
 }
 
-#[cfg(target_os = "macos")]
+/// Links delivered before setup manages `ShellState`.
 #[derive(Default)]
-struct EarlyOpenedLinks(std::sync::Mutex<Vec<Url>>);
+struct EarlyLinks(std::sync::Mutex<Vec<String>>);
 
-#[cfg(target_os = "macos")]
-fn receive_opened_links<R: tauri::Runtime>(app: &tauri::AppHandle<R>, urls: Vec<Url>) {
-    // Opened can precede Ready. Setup and this callback run on the event-loop thread,
-    // so setup cannot drain the buffer between the state check and the append.
+/// Delivers links from macOS `Opened` and second instances; call it on the event-loop thread.
+fn receive_event_links<R: tauri::Runtime>(app: &tauri::AppHandle<R>, links: Vec<String>) {
+    // Both sources can precede Ready, which runs setup. Setup also runs on the event-loop
+    // thread, so it cannot drain the buffer between the state check and the append.
     if app.try_state::<ShellState>().is_none() {
-        app.state::<EarlyOpenedLinks>()
+        app.state::<EarlyLinks>()
             .0
             .lock()
-            .expect("early Opened links lock poisoned")
-            .extend(urls);
+            .expect("early links lock poisoned")
+            .extend(links);
         return;
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        for url in urls {
-            receive_link(&app, url.as_str()).await;
+        for link in links {
+            receive_link(&app, &link).await;
         }
     });
 }
@@ -250,15 +250,11 @@ async fn receive_startup_links<R: tauri::Runtime>(
         };
         receive_link(app, link).await;
     }
-    #[cfg(target_os = "macos")]
-    {
-        // Opened URLs arrived after the startup arguments, so deliver them last.
-        let opened = app.state::<EarlyOpenedLinks>();
-        let links =
-            std::mem::take(&mut *opened.0.lock().expect("early Opened links lock poisoned"));
-        for url in links {
-            receive_link(app, url.as_str()).await;
-        }
+    // Early event links arrived after the startup arguments, so deliver them last.
+    let early = app.state::<EarlyLinks>();
+    let links = std::mem::take(&mut *early.0.lock().expect("early links lock poisoned"));
+    for link in links {
+        receive_link(app, &link).await;
     }
 }
 
@@ -306,11 +302,9 @@ fn main() {
     let saved_instance = connection
         .as_ref()
         .and_then(Connection::saved_local_instance);
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default().manage(EarlyLinks::default());
     #[cfg(target_os = "macos")]
-    let builder = builder
-        .enable_macos_default_menu(false)
-        .manage(EarlyOpenedLinks::default());
+    let builder = builder.enable_macos_default_menu(false);
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
         if arguments.len() == 1 {
@@ -321,13 +315,9 @@ fn main() {
             return;
         }
         let handle = app.clone();
-        // The callback can arrive on a background thread before the shell has finished setup.
+        // The callback can arrive on a background thread, even before setup runs.
         let _ = app.run_on_main_thread(move || {
-            tauri::async_runtime::spawn(async move {
-                for link in arguments.iter().skip(1) {
-                    receive_link(&handle, link).await;
-                }
-            });
+            receive_event_links(&handle, arguments.into_iter().skip(1).collect());
         });
     }));
     // The Linux plugin emits `deep-link://new-url` during setup, before the main WebView
@@ -434,7 +424,9 @@ fn main() {
     environment.args_os.truncate(1);
     let exit = application.run_return(|_app, event| match event {
         #[cfg(target_os = "macos")]
-        tauri::RunEvent::Opened { urls } => receive_opened_links(_app, urls),
+        tauri::RunEvent::Opened { urls } => {
+            receive_event_links(_app, urls.into_iter().map(String::from).collect());
+        }
         tauri::RunEvent::ExitRequested { code, .. } => tracing::info!(?code, "exit-requested"),
         tauri::RunEvent::Exit => tracing::info!("exit"),
         _ => {}

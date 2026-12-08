@@ -179,10 +179,9 @@ fn the_main_webview_sees_confirmation_metadata_without_exposing_the_link_code() 
 #[test]
 fn the_last_valid_startup_argument_is_the_pending_pairing_request() {
     let state = BootstrapState::initial(None, fixture_local(), None, None);
-    let builder = mock_builder().manage(ShellState::new(state));
-    #[cfg(target_os = "macos")]
-    let builder = builder.manage(crate::EarlyOpenedLinks::default());
-    let app = builder
+    let app = mock_builder()
+        .manage(ShellState::new(state))
+        .manage(crate::EarlyLinks::default())
         .invoke_handler(tauri::generate_handler![
             crate::connection::pending_pairing_request
         ])
@@ -203,30 +202,28 @@ fn the_last_valid_startup_argument_is_the_pending_pairing_request() {
     assert_eq!(pending["serviceUrl"], "https://second.example");
 }
 
-#[cfg(target_os = "macos")]
 #[test]
-fn a_link_opened_before_setup_is_available_to_the_main_webview() {
+fn a_link_delivered_before_setup_is_available_to_the_main_webview() {
     use tauri::Manager;
 
     let app = mock_builder()
-        .manage(crate::EarlyOpenedLinks::default())
+        .manage(crate::EarlyLinks::default())
         .invoke_handler(tauri::generate_handler![
             crate::connection::pending_pairing_request
         ])
         .build(mock_context(noop_assets()))
         .expect("build mock App");
-    let link = "metheus://pair?service=https%3A%2F%2Fopened.example&code=opened-code"
-        .parse()
-        .expect("valid Opened URL");
-    crate::receive_opened_links(app.handle(), vec![link]);
+    // macOS Opened and second-instance arguments share this path.
+    let link = "metheus://pair?service=https%3A%2F%2Fopened.example&code=opened-code";
+    crate::receive_event_links(app.handle(), vec![link.to_owned()]);
     assert_eq!(
-        app.state::<crate::EarlyOpenedLinks>()
+        app.state::<crate::EarlyLinks>()
             .0
             .lock()
             .expect("early link buffer lock")
             .len(),
         1,
-        "Opened must buffer the URL before setup manages ShellState"
+        "early links must be buffered before setup manages ShellState"
     );
     app.manage(ShellState::new(BootstrapState::initial(
         None,
