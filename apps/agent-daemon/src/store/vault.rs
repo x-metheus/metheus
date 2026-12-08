@@ -21,6 +21,7 @@ use super::Store;
 
 /// Template used by the daemon to classify credential fields.
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum CredentialKind {
     ApiToken,

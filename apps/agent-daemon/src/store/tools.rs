@@ -23,6 +23,7 @@ use crate::agent::execution_permissions::{ExecutionScope, PermissionMode};
 use crate::desktop_tools::{Desktops, Target, is_desktop_tool};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ToolProgress {
     pub(crate) id: Uuid,
@@ -41,12 +42,15 @@ pub(crate) struct ToolProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) retry_of: Option<Uuid>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, specta(type = super::JsonTrue))]
     pub(crate) subagent: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, specta(type = super::JsonTrue))]
     pub(crate) credential_recovery: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ActivityKind {
     Precheck,
@@ -61,6 +65,7 @@ impl ToolProgress {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ToolStatus {
     Running,
@@ -71,6 +76,7 @@ pub(crate) enum ToolStatus {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ToolOffer {
     pub(crate) desktop: bool,

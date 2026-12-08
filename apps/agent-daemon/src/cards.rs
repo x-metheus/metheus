@@ -38,6 +38,7 @@ pub(crate) fn catalog_version() -> u32 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -94,6 +95,7 @@ impl CardPart {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(untagged)]
 pub(crate) enum QuestionForm {
     // Keep the singular shape readable in stored replies and on the single-click path.
@@ -102,6 +104,7 @@ pub(crate) enum QuestionForm {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Question {
     pub(crate) id: String,
@@ -112,6 +115,7 @@ pub(crate) struct Question {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) options: Vec<QuestionOption>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, specta(type = crate::store::JsonTrue))]
     pub(crate) other: bool,
 }
 
@@ -120,6 +124,7 @@ fn required_by_default() -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum QuestionKind {
     Single,
@@ -128,6 +133,7 @@ pub(crate) enum QuestionKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct QuestionOption {
     pub(crate) id: String,
@@ -413,13 +419,16 @@ fn trimmed_answer(value: Option<&str>) -> Result<Option<&str>, &'static str> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CardLink {
+    #[cfg_attr(test, specta(type = specta_typescript::Number))]
     pub(crate) message_id: i64,
     pub(crate) card_id: Uuid,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct SingleSelection {
     question_id: String,
@@ -437,6 +446,7 @@ pub(crate) struct QuestionAnswer {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(untagged)]
 pub(crate) enum Selection {
     Single(SingleSelection),
@@ -445,6 +455,7 @@ pub(crate) enum Selection {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct QuestionSelection {
     question_id: String,
@@ -452,6 +463,7 @@ pub(crate) struct QuestionSelection {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CardResponse {
     pub(crate) card: CardLink,
@@ -486,6 +498,7 @@ impl CardResponse {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(untagged, rename_all_fields = "camelCase")]
 pub(crate) enum BotAuthored {
     Single {
@@ -497,6 +510,7 @@ pub(crate) enum BotAuthored {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct QuestionContext {
     question_id: String,

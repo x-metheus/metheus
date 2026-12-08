@@ -19,6 +19,7 @@ pub(crate) struct ConversationEvent {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReplyFragment {
     pub(crate) turn_id: Uuid,

@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import botCardVectors from "../../agent-daemon/tests/fixtures/bot-cards.json";
 import { AgentConversationView, BotQuestionCard, ConversationMessage } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
-import { agentDaemon, DaemonError, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponse, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type BotCardPart, type ToolProgress } from "../src/lib/agentDaemon.ts";
+import { agentDaemon, DaemonError, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponse, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type BotCardPart, type BotQuestion, type ToolProgress } from "../src/lib/agentDaemon.ts";
 import { AgentMessageAttachments } from "../src/components/AgentMessageAttachments.tsx";
 import { BotCard } from "../src/components/BotCard.tsx";
 import { isInteractiveCard } from "../src/lib/botCardGraph.ts";
@@ -50,7 +50,7 @@ const card = {
     id: "tone", prompt: "Which tone should I use?", kind: "single", required: true,
     options: [{ id: "formal", label: "Formal" }, { id: "casual", label: "Casual" }],
   },
-} as const;
+} satisfies BotQuestion;
 const question: AgentMessage = { id: 10, role: "assistant", text: "", cards: [card] };
 const selection = {
   card: { messageId: question.id, cardId: card.id },
@@ -364,7 +364,7 @@ test("a Bot Question form validates answers, filters options, and collapses when
       { id: "title", prompt: "What title?", kind: "text", required: true },
       { id: "notes", prompt: "Any notes?", kind: "text", required: false },
     ],
-  } as const;
+  } satisfies BotQuestion;
   const formQuestion: AgentMessage = { ...question, cards: [form] };
   const link = { messageId: formQuestion.id, cardId: form.id };
   const formResponse: AgentMessage = {

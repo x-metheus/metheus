@@ -86,6 +86,7 @@ pub(crate) enum Submission {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Metadata {
     pub(crate) id: Uuid,

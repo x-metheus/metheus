@@ -372,7 +372,7 @@ function cardSurface(card: BotCardPart) {
   return { surface, buttons, data: dataModel, fields, graph };
 }
 
-type ActionResponse = Extract<CardResponse, { botAuthored: { actionName: string } }>;
+type ActionResponse = CardResponse & { botAuthored: Extract<CardResponse["botAuthored"], { actionName: string }> };
 
 function isActionResponse(outcome: BotCardProps["outcome"]): outcome is ActionResponse {
   return typeof outcome === "object" && "actionName" in outcome.botAuthored;
@@ -380,21 +380,27 @@ function isActionResponse(outcome: BotCardProps["outcome"]): outcome is ActionRe
 
 function storedFieldValue(
   locale: Locale,
-  value: ActionResponse["enteredValues"][string] | undefined,
-  prefilled: BotCardValue | undefined,
+  value: unknown,
+  prefilled: unknown,
   labels?: Record<string, string>,
 ): string {
-  const names = (options: string[]) => options.map(option => labels && Object.hasOwn(labels, option) ? labels[option] : option).join(", ");
-  if (value && "text" in value) return value.text;
-  if (value && "value" in value) return Array.isArray(value.value) ? names(value.value) : String(value.value);
+  const names = (options: readonly unknown[]) => options.filter(option => typeof option === "string")
+    .map(option => labels && Object.hasOwn(labels, option) ? labels[option] : option).join(", ");
+  const entered = record(value);
+  if (typeof entered?.text === "string") return entered.text;
+  if (entered && "value" in entered) return Array.isArray(entered.value) ? names(entered.value) : String(entered.value);
   const parts = [];
   if (Array.isArray(prefilled)) {
     if (prefilled.length) parts.push(translate(locale, "conversation.card.kept", { values: names(prefilled) }));
   } else if (prefilled !== undefined) {
     parts.push(String(prefilled));
   }
-  if (value?.added.length) parts.push(translate(locale, "conversation.card.added", { values: names(value.added) }));
-  if (value?.removed.length) parts.push(translate(locale, "conversation.card.removed", { values: names(value.removed) }));
+  if (Array.isArray(entered?.added) && entered.added.length) {
+    parts.push(translate(locale, "conversation.card.added", { values: names(entered.added) }));
+  }
+  if (Array.isArray(entered?.removed) && entered.removed.length) {
+    parts.push(translate(locale, "conversation.card.removed", { values: names(entered.removed) }));
+  }
   return parts.join(", ");
 }
 

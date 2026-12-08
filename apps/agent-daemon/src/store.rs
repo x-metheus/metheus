@@ -56,7 +56,19 @@ pub(crate) use observations::{HistoricalMessage, MemoryActivation, MemorySnapsho
 
 use crate::desktop_tools::DesktopSource;
 
+/// Wire type for flags that Serde omits when false.
+#[cfg(test)]
+pub(crate) struct JsonTrue;
+
+#[cfg(test)]
+impl specta::Type for JsonTrue {
+    fn definition(_: &mut specta::Types) -> specta::datatype::DataType {
+        specta_typescript::define("true").into()
+    }
+}
+
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub(crate) struct Bot {
     pub(crate) id: Uuid,
     pub(crate) name: String,
@@ -73,7 +85,9 @@ pub(crate) struct Conversation {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub(crate) struct Message {
+    #[cfg_attr(test, specta(type = specta_typescript::Number))]
     pub(crate) id: i64,
     pub(crate) role: Role,
     pub(crate) text: String,
@@ -192,6 +206,7 @@ impl ReplyParts {
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Role {
     User = 0,

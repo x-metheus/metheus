@@ -63,6 +63,7 @@ impl fmt::Display for CaptureError {
 impl std::error::Error for CaptureError {}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Persistence {
     Vault,
@@ -70,6 +71,7 @@ pub(crate) enum Persistence {
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Request {
     pub(crate) kind: CredentialKind,
@@ -93,6 +95,7 @@ pub(crate) struct Request {
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Field {
     pub(crate) name: String,
@@ -232,7 +235,8 @@ fn https_url(input: &str) -> Result<Url, RequestValidationError> {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "CredentialRequestStatus", rename_all = "snake_case")]
 pub(crate) enum Status {
     Pending,
     Fulfilled,
@@ -242,6 +246,8 @@ pub(crate) enum Status {
 
 /// An SSE and storage record containing request and fulfillment metadata.
 #[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "CredentialRequest")]
 pub(crate) struct Event {
     pub(crate) id: Uuid,
     pub(crate) bot: Uuid,
@@ -253,6 +259,7 @@ pub(crate) struct Event {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(tag = "persistence", rename_all = "snake_case")]
 pub(crate) enum FulfillmentMetadata {
     Vault { name: String },

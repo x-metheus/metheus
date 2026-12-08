@@ -1,5 +1,5 @@
 import { Channel } from "@tauri-apps/api/core";
-import { maxMessageBytes, prepareAttachment, type AgentAttachment, type DraftAttachment } from "./agentAttachments.ts";
+import { maxMessageBytes, prepareAttachment, type DraftAttachment } from "./agentAttachments.ts";
 import type { CredentialRequest, CredentialResolution } from "./credentialRequests.ts";
 import {
   assertActiveScope, connectionChanged, daemonBootstrap, DaemonError, resultOf, waitFor, withDaemonCancellation, withDaemonRequest,
@@ -7,30 +7,23 @@ import {
 } from "./daemonIpc.ts";
 import { probeDaemonProtocol, protocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
 import { commands, type AttachmentResponse, type CancellationId, type ConnectionScope, type JsonResponse, type ProblemBody, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
+import type {
+  ActionSelection, Bot as AgentBot, CardLink, CardPart as ReplyCard, ConversationSnapshot,
+  ConversationTimelinePage, Item as ConversationItem, Message as AgentMessage, ReplyFragment,
+  SingleSelection, Work as AgentWork,
+} from "./generated/daemonApi.ts";
 import { decodeProblem, problemFromError, ProblemError } from "./problems.ts";
 import { deviceRevoked, visibleConnectionScope } from "./pairing.ts";
 
-export interface AgentBot { id: string; name: string; duties: string | null; allowAutonomousTaskCreation: boolean }
+export type {
+  Bot as AgentBot, BotApproval, CardOutcome, CardPart as ReplyCard, CardResponse, CardState,
+  ConversationSnapshot, ConversationTimelinePage, Item as ConversationItem, Message as AgentMessage,
+  Question as BotQuestionPrompt, ToolProgress, Work as AgentWork,
+} from "./generated/daemonApi.ts";
+
 export type BotUpdate = Partial<Pick<AgentBot, "name" | "allowAutonomousTaskCreation">>;
-type QuestionOption = { id: string; label: string };
-type QuestionPrompt = { id: string; prompt: string; required: boolean };
-type ChoiceQuestion = QuestionPrompt & { options: readonly QuestionOption[]; other?: boolean };
-export type BotQuestionPrompt = (ChoiceQuestion & { kind: "single" | "multiple" }) | (QuestionPrompt & { kind: "text" });
-export type BotQuestion = { kind: "question"; id: string } & (
-  | { question: ChoiceQuestion & { kind: "single" } }
-  | { questions: readonly BotQuestionPrompt[] }
-);
-export interface BotCardPart {
-  kind: "bot_card";
-  id: string;
-  summary: string;
-  catalogVersion: number;
-  messages: unknown[];
-}
-export type ReplyCard = BotQuestion | BotCardPart;
-type CardLink = { messageId: number; cardId: string };
-type SingleSelection = { questionId: string; optionId: string };
-type ActionSelection = { componentId: string; itemIndex?: number };
+export type BotQuestion = Extract<ReplyCard, { kind: "question" }>;
+export type BotCardPart = Extract<ReplyCard, { kind: "bot_card" }>;
 export type BotCardValue = string | boolean | number | string[];
 type ActionSubmission = ActionSelection & { values?: Record<string, BotCardValue> };
 export type QuestionAnswer = { questionId: string; optionIds?: string[]; other?: string; text?: string };
@@ -40,58 +33,6 @@ export type CardResponseInput = { card: CardLink } & (
   | { action: ActionSubmission; selection?: never; answers?: never }
 );
 export type CardResponseRequest = CardResponseInput & { requestId: string };
-export type CardResponse = { card: CardLink } & (
-  | {
-    selection: SingleSelection;
-    enteredValues: Record<string, never>;
-    botAuthored: { prompt: string; optionLabel: string };
-  }
-  | {
-    selection: { questionId: string; optionIds: string[] }[];
-    enteredValues: Record<string, { other: string } | { text: string }>;
-    botAuthored: { questionId: string; prompt: string; optionLabels: string[] }[];
-  }
-  | {
-    selection: ActionSelection;
-    enteredValues: Record<string, { text: string } | { value: BotCardValue } | { added: string[]; removed: string[] }>;
-    botAuthored: {
-      actionName: string;
-      label: string;
-      context?: unknown;
-      prefilledValues?: Record<string, BotCardValue>;
-      fields?: Record<string, { label?: string; path?: string; optionLabels?: Record<string, string> }>;
-    };
-  }
-);
-export interface AgentMessage {
-  id: number;
-  role: "user" | "assistant";
-  text: string;
-  attachments?: AgentAttachment[];
-  background?: true;
-  cards?: ReplyCard[];
-  cardResponse?: CardResponse;
-}
-export type CardOutcome = "pending" | "skipped" | CardResponse;
-export interface CardState { cardId: string; outcome: CardOutcome }
-export type ConversationItem = { position: string; settled: boolean } & (
-  | { kind: "message"; message: AgentMessage; work?: AgentWork; cardStates?: CardState[]; questions?: CardState[] }
-  | { kind: "approval"; approval: BotApproval }
-  | { kind: "credential_request"; credentialRequest: CredentialRequest }
-  | { kind: "tool"; tool: ToolProgress }
-);
-export interface ConversationTimelinePage {
-  items: ConversationItem[];
-  hasEarlier: boolean;
-}
-export interface ReplyFragment { turnId: string; text: string }
-export interface ConversationSnapshot extends ConversationTimelinePage {
-  bot: AgentBot;
-  unsettled: ConversationItem[];
-  work: AgentWork[];
-  provisional: ReplyFragment[];
-  cursor: string;
-}
 export type ScheduleRecurrence =
   | { kind: "daily"; time: string }
   | { kind: "weekdays"; days: number[]; time: string }
@@ -113,21 +54,6 @@ export interface ScheduledTask {
   running: boolean;
 }
 export interface WebhookSetup { path: string; token: string }
-export type WorkStatus = "queued" | "running" | "waiting" | "completed" | "failed" | "interrupted";
-export interface AgentWork { messageId: number; status: WorkStatus; reason?: string; problem?: ProblemBody | null }
-export interface ToolProgress {
-  id: string;
-  name: string;
-  status: "running" | "completed" | "failed" | "cancelled" | "interrupted";
-  device?: string;
-  reason?: string;
-  problem?: ProblemBody;
-  kind?: "precheck" | "scheduled_task" | "subagent";
-  retry?: { desktop: boolean; outcomeUnknown: boolean };
-  retryOf?: string;
-  subagent?: true;
-  credentialRecovery?: true;
-}
 export interface BotPermissionSettings {
   mode: "automatic_review" | "run_all";
   alwaysAsk: string[];
@@ -175,25 +101,6 @@ export type McpAppUpdate = Pick<McpApp, "name" | "description" | "endpoint" | "a
   credential?: string;
 };
 export type ApprovalDecision = "approve" | "deny";
-export interface CredentialApprovalDetail {
-  credentialLabels: string[];
-  fieldNames: string[];
-  method?: string;
-  targetHost?: string;
-  plaintextCommandAccess: boolean;
-}
-export interface BotApproval {
-  id: string;
-  bot: string;
-  botName: string;
-  target: string;
-  tool: string;
-  operation: string;
-  status: "pending" | "allowed" | "denied" | "stale";
-  reason: ProblemBody | string;
-  resolution?: ProblemBody;
-  credentialDetail?: CredentialApprovalDetail;
-}
 export type Provider = "openai" | "anthropic";
 export interface AgentSettings {
   active: { provider: Provider | "custom"; name?: string; model: string; source: "saved" | "environment" } | null;

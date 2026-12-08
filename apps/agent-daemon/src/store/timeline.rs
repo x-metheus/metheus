@@ -16,6 +16,7 @@ use crate::cards::{CardPart, CardResponse};
 const PAGE_SIZE: usize = 30;
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ConversationTimelinePage {
     items: Vec<Item>,
@@ -23,6 +24,7 @@ pub(crate) struct ConversationTimelinePage {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ConversationSnapshot {
     bot: Bot,
@@ -64,8 +66,10 @@ impl ConversationSnapshot {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 struct Item {
     #[serde(serialize_with = "serialize_position")]
+    #[cfg_attr(test, specta(type = String))]
     position: i64,
     settled: bool,
     #[serde(flatten)]
@@ -77,6 +81,7 @@ fn serialize_position<S: Serializer>(position: &i64, serializer: S) -> Result<S:
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -102,8 +107,10 @@ enum Content {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 struct Work {
+    #[cfg_attr(test, specta(type = specta_typescript::Number))]
     message_id: i64,
     status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -113,6 +120,7 @@ struct Work {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 struct CardState {
     card_id: Uuid,
@@ -120,10 +128,19 @@ struct CardState {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(untagged)]
 enum CardOutcome {
     Closed(CardResponse),
-    Status(&'static str),
+    Status(CardStatus),
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+enum CardStatus {
+    Pending,
+    Skipped,
 }
 
 pub(super) fn insert_message(
@@ -471,8 +488,8 @@ fn read_message(db: &Connection, id: i64, settled: bool, configured: bool) -> Re
         {
             Some(response) => CardOutcome::Closed(response),
             None if !card.is_interactive() => continue,
-            None if settled => CardOutcome::Status("skipped"),
-            None => CardOutcome::Status("pending"),
+            None if settled => CardOutcome::Status(CardStatus::Skipped),
+            None => CardOutcome::Status(CardStatus::Pending),
         };
         card_states.push(CardState { card_id, outcome });
     }
@@ -482,6 +499,9 @@ fn read_message(db: &Connection, id: i64, settled: bool, configured: bool) -> Re
         card_states,
     })
 }
+
+#[cfg(test)]
+mod bindings_tests;
 
 #[cfg(test)]
 mod tests {
