@@ -16,7 +16,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, LocalResult, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use events::{Event, EventData, EventTrigger, Registration};
-use metheus_protocol::{Problem, ProblemBody};
+use metheus_protocol::{NotificationDestination, Problem, ProblemBody};
 use recurrence::Recurrence;
 use rig_ecs::model::Connection as RigConnection;
 use run_inputs::{Attempt, TriggerInput};
@@ -218,6 +218,13 @@ pub(crate) struct ActionRun {
     pub(crate) history: Option<RestoredConversation>,
     pub(crate) model: Option<RigConnection>,
     pub(crate) finding: Option<Finding>,
+    pub(crate) completed_effects: usize,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ScheduledTasksList {
+    plans: Vec<Plan>,
+    failures: Vec<ScheduledRunFailure>,
 }
 
 const COLUMNS: &str = "id, bot_id, name, instructions, time_zone, deadline, running, recurrence, anchor, enabled, active_run,
@@ -394,18 +401,32 @@ pub(super) fn changed(db: &Connection, bot: Uuid) -> Result<()> {
 fn record_interrupted_run(
     tx: &Transaction<'_>, bot: Uuid, run: Uuid, task: Task, now: DateTime<Utc>,
 ) -> Result<()> {
-    recovery::record_scheduled_failure(tx, bot, &ScheduledRunFailure {
+    let problem = crate::activity_problems::problem(
+        Problem::ScheduledRunInterrupted,
+        "The Agent Daemon restarted before the Run could finish, and the Run could not rerun.",
+    );
+    record_terminal_failure(tx, bot, run, &task, now, &problem)
+}
+
+fn record_terminal_failure(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    run: Uuid,
+    task: &Task,
+    now: DateTime<Utc>,
+    problem: &ProblemBody,
+) -> Result<()> {
+    let failure = ScheduledRunFailure {
         task: task.id,
         run,
-        task_name: task.name,
-        problem: crate::activity_problems::problem(
-            Problem::ScheduledRunInterrupted,
-            "The Agent Daemon restarted before the Run could finish, and the Run could not rerun.",
-        ),
+        task_name: task.name.clone(),
+        problem: problem.clone(),
         failed_at: now.timestamp_millis(),
         deleted_one_time_plan: !task.recurring,
-        settings_shortcut: None,
-    })
+        settings_shortcut: SettingsShortcut::for_problem(&problem.problem),
+    };
+    recovery::record_scheduled_failure(tx, bot, &failure)?;
+    notifications::append_actionable_failure(tx, bot, NotificationDestination::ScheduledTasks)
 }
 
 fn restart(
@@ -458,6 +479,26 @@ fn restart(
 impl Store {
     pub(crate) async fn scheduled_plans(&self, bot: Option<Uuid>) -> Result<Vec<Plan>> {
         self.run(move |db| list(&db.connection, bot)).await
+    }
+
+    pub(crate) async fn scheduled_tasks_list(&self, bot: Uuid) -> Result<ScheduledTasksList> {
+        self.run(move |db| {
+            Ok(ScheduledTasksList {
+                plans: list(&db.connection, Some(bot))?,
+                failures: recovery::scheduled_run_failures(&db.connection, bot)?,
+            })
+        })
+        .await
+    }
+
+    /// Arm confirmation for the completed effects of an Action before its next attempt.
+    pub(crate) fn prepare_scheduled_action_retry(&self, bot: Uuid, run: Uuid) -> Result<usize> {
+        let db = self.db.lock().expect("SQLite connection lock poisoned");
+        Ok(recovery::require_completed_effect_confirmation(
+            &db.connection,
+            bot,
+            ReceiptOwner::ScheduledRun(run),
+        )?)
     }
 
     /// At startup, admit interrupted Runs first, then Triggers for idle tasks.
@@ -998,19 +1039,16 @@ impl Store {
                 let mut scope = task.execution(run);
                 scope.precheck_failure = precheck_failure;
                 let (published, failure) = publish(&tx, bot, &task, task_id, scope, report)?;
+                let now = Utc::now();
                 if let Some(problem) = &failure {
-                    recovery::record_scheduled_failure(&tx, bot, &ScheduledRunFailure {
-                        task: task.id,
-                        run,
-                        task_name: task.name,
-                        problem: problem.clone(),
-                        failed_at: Utc::now().timestamp_millis(),
-                        deleted_one_time_plan: !task.recurring,
-                        settings_shortcut: SettingsShortcut::for_problem(&problem.problem),
-                    })?;
-                    notifications::append(&tx, bot, notifications::Kind::ActionableFailure)?;
+                    record_terminal_failure(&tx, bot, run, &task, now, problem)?;
                 } else {
                     recovery::clear_effect_receipts(&tx, bot, ReceiptOwner::ScheduledRun(run))?;
+                    if task.recurring {
+                        recovery::clear_scheduled_failures(
+                            &tx, bot, task.id, now.timestamp_millis(),
+                        )?;
+                    }
                 }
                 prechecks::clear(&tx, run)?;
                 let release = plan
@@ -1108,7 +1146,7 @@ fn admit_run(
     let stage = if let Some(definition) = plan.precheck.clone() {
         prechecks::admit(tx, id, bot, &task, definition)?
     } else {
-        action_stage(tx, bot, history, model, None)?
+        action_stage(tx, bot, id, history, model, None)?
     };
     Ok(Some(Run {
         id,
@@ -1131,6 +1169,7 @@ fn activate_run(db: &Connection, task: Uuid, id: Uuid, attempt: &Attempt) -> Res
 fn action_stage(
     db: &Connection,
     bot: Uuid,
+    run: Uuid,
     history: History,
     model: Option<RigConnection>,
     finding: Option<Finding>,
@@ -1143,6 +1182,7 @@ fn action_stage(
         history,
         model,
         finding,
+        completed_effects: recovery::effect_receipts(db, bot, ReceiptOwner::ScheduledRun(run))?.len(),
     })))
 }
 
@@ -1163,12 +1203,18 @@ fn rerun(
     task.instructions = attempt.brief(task.instructions, precheck.is_some());
     let id = Uuid::new_v4();
     let bot = plan.bot;
+    recovery::transfer_effect_receipts(
+        tx,
+        bot,
+        ReceiptOwner::ScheduledRun(interrupted),
+        ReceiptOwner::ScheduledRun(id),
+    )?;
     prechecks::clear(tx, interrupted)?;
     activate_run(tx, task.id, id, &attempt)?;
     let stage = if let Some(input) = precheck {
         prechecks::resume(tx, id, bot, input, &task, model)?
     } else {
-        action_stage(tx, bot, History::Restore, model, None)?
+        action_stage(tx, bot, id, History::Restore, model, None)?
     };
     Ok(Some(Run {
         id,

@@ -735,7 +735,9 @@ impl Conversations {
             Stage::Action(action) => {
                 if let Some(model) = action.model {
                     let root = self.root(world, bot, action.history, model.clone(), first);
-                    scheduled_tasks::spawn(world, root, id, task, action.finding, model);
+                    scheduled_tasks::spawn(
+                        world, root, id, task, action.finding, model, action.completed_effects,
+                    );
                 } else {
                     scheduled_tasks::model_unconfigured(world, id);
                 }

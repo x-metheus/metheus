@@ -11,6 +11,7 @@ use super::run_inputs::{Attempt, TriggerInput};
 use super::{Release, Run, Stage, Task, action_stage, changed, find, record_interrupted_run, release_plan};
 use crate::precheck::{Definition, Finding, Observation};
 use crate::shutdown::Shutdown;
+use crate::store::recovery::{self, ReceiptOwner};
 use crate::store::{Database, History, Store};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -83,6 +84,9 @@ pub(super) fn recover_detached(
             }
             .brief(task.instructions, true);
             let id = Uuid::new_v4();
+            recovery::transfer_effect_receipts(
+                tx, bot, ReceiptOwner::ScheduledRun(run), ReceiptOwner::ScheduledRun(id),
+            )?;
             let stage = resume(tx, id, bot, input, &task, model.clone())?;
             reruns.push(Run {
                 id,
@@ -191,7 +195,7 @@ pub(super) fn resume(
     } else {
         return Ok(Stage::Precheck(input.check.definition));
     };
-    action_stage(db, bot, History::Restore, model, Some(finding))
+    action_stage(db, bot, run, History::Restore, model, Some(finding))
 }
 
 impl RunInput {
@@ -340,7 +344,7 @@ fn complete(
             "UPDATE scheduled_precheck_runs SET stage = 'action', input = ?2 WHERE id = ?1",
             params![run.as_bytes(), serde_json::to_string(&input)?],
         )?;
-        let stage = action_stage(&tx, bot, history, db.settings.connection(), Some(finding))?;
+        let stage = action_stage(&tx, bot, run, history, db.settings.connection(), Some(finding))?;
         tx.commit()?;
         return Ok(Some(Completion {
             action: Some(Run {
@@ -354,6 +358,9 @@ fn complete(
     }
     let plan = find(&tx, bot, input.check.task.id)?
         .filter(|plan| plan.active_run == Some(*run.as_bytes()));
+    if plan.as_ref().is_some_and(super::Plan::is_ongoing) {
+        recovery::clear_scheduled_failures(&tx, bot, input.check.task.id, chrono::Utc::now().timestamp_millis())?;
+    }
     clear(&tx, run)?;
     let release = plan
         .map(|plan| release_plan(&tx, plan, db.settings.connection(), shutdown))

@@ -301,12 +301,12 @@ test("a stored Turn failure follows the Display Language of the open Conversatio
     await start(["en"], <AgentConversationView bot={bot} baseUrl="https://daemon.example" feed={feed} target={undefined}
       onMissing={() => {}} onScheduledTasksChanged={() => {}} />);
     const timeline = browser.document.querySelector('[role="region"][aria-label="Conversation Timeline"]')!;
-    const english = "The provider is receiving too many requests. Wait a moment before sending another message.";
+    const english = "The model provider is receiving too many requests. Wait a moment before trying again.";
     expect(timeline.querySelector('[role="alert"]')?.textContent).toBe(english);
 
     await chooseLanguage(browser, "日本語");
     expect(timeline.querySelector('[role="alert"]')?.textContent)
-      .toBe("プロバイダーへのリクエストが多すぎます。しばらく待ってからメッセージを送信してください。");
+      .toBe("モデルプロバイダーへのリクエストが多すぎます。しばらく待ってから再試行してください。");
   });
 });
 
@@ -813,7 +813,7 @@ test("the workspace reflects the shared Scheduled Tasks panel state", async () =
     "/health": { service: "metheus-agent-daemon", protocolVersion: 1 },
     "/bots": [bot],
     "/bots/planner": { bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [] },
-    "/bots/planner/scheduled-tasks": [],
+    "/bots/planner/scheduled-tasks": { plans: [], failures: [] },
     "/settings": configuredSettings,
   }, async (browser, start) => {
     initializeConnection(await daemonBootstrap());
@@ -825,6 +825,43 @@ test("the workspace reflects the shared Scheduled Tasks panel state", async () =
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     await act(async () => (toggle as BrowserElement).click());
     expect(browser.document.querySelector("#scheduled-tasks")).toBeNull();
+  }, <TooltipProvider><AgentDesktop daemon={daemon} paired baseUrl={baseUrl} /></TooltipProvider>);
+});
+
+test("actionable notification destinations select the correct Bot and drawer", async () => {
+  const { queueNotificationTarget, setTasksOpen } = await import("../src/lib/appUiStore.ts");
+  const chat = { id: "chat", name: "Chat Bot", duties: null };
+  const reports = { id: "reports", name: "Reports Bot", duties: null };
+  const snapshot = (bot: typeof chat) => ({ bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [] });
+  const daemon: LocalDaemonInfo = { baseUrl, paired: false, mode: "manual", managed: false };
+  await withSettingsResponses({
+    "/health": { service: "metheus-agent-daemon", protocolVersion: 1 },
+    "/bots": [chat, reports],
+    "/bots/chat": snapshot(chat),
+    "/bots/reports": snapshot(reports),
+    "/bots/reports/scheduled-tasks": { plans: [], failures: [{
+      task: "old-plan", run: "failed-run", taskName: "Build reports", problem: { code: "scheduled_action_failed", message: "Operator diagnostic" },
+      deletedOneTimePlan: true, failedAt: 0, settingsShortcut: null,
+    }] },
+    "/settings": configuredSettings,
+  }, async (browser, start) => {
+    const activation = { bot: reports.id, destination: "scheduled_tasks", requestId: null, toolId: null } as const;
+    initializeConnection(await daemonBootstrap());
+    await start(["en"]);
+    await waitForSettingsElement(browser, 'h1[title="Chat Bot"]');
+    await act(async () => queueNotificationTarget({ ...scope, connectionGeneration: "999" }, activation));
+    expect(browser.document.querySelector("#scheduled-tasks")).toBeNull();
+    try {
+      await act(async () => queueNotificationTarget(scope, activation));
+      const failure = await waitForSettingsElement(browser, "#scheduled-tasks h4");
+      expect(failure.textContent).toBe("Build reports");
+      expect(browser.document.querySelector("h1")?.textContent).toBe("Reports Bot");
+      await act(async () => queueNotificationTarget(scope, { ...activation, bot: chat.id, destination: "conversation" }));
+      await waitForSettingsElement(browser, 'h1[title="Chat Bot"]');
+      expect(browser.document.querySelector("#scheduled-tasks")).toBeNull();
+    } finally {
+      await act(async () => setTasksOpen(false));
+    }
   }, <TooltipProvider><AgentDesktop daemon={daemon} paired baseUrl={baseUrl} /></TooltipProvider>);
 });
 

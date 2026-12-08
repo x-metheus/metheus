@@ -329,6 +329,20 @@ fn require_confirmation(
     Ok(())
 }
 
+/// Protect all completed effects when an Action retries under the same Run ID.
+pub(super) fn require_completed_effect_confirmation(
+    db: &Connection,
+    bot: Uuid,
+    owner: ReceiptOwner,
+) -> rusqlite::Result<usize> {
+    let (kind, id) = owner.parts();
+    db.execute(
+        "UPDATE completed_effect_receipts SET requires_confirmation = 1
+         WHERE bot_id = ?1 AND owner_kind = ?2 AND owner_id = ?3",
+        params![bot.as_bytes(), kind, id.as_bytes()],
+    )
+}
+
 /// Carry receipts and in-flight reservations forward to the replacement attempt.
 pub(crate) fn transfer_effect_receipts(
     tx: &Transaction<'_>,
@@ -378,9 +392,12 @@ pub(crate) enum SettingsShortcut {
 impl SettingsShortcut {
     pub(crate) fn for_problem(problem: &ProblemKind) -> Option<Self> {
         match problem {
-            ProblemKind::Daemon(Problem::ScheduledActionProviderSetupRequired) => {
-                Some(Self::Providers)
-            }
+            ProblemKind::Daemon(
+                Problem::ScheduledActionProviderSetupRequired
+                | Problem::TurnProviderRateLimited
+                | Problem::TurnProviderUnavailable
+                | Problem::TurnStreamTruncated,
+            ) => Some(Self::Providers),
             ProblemKind::Daemon(
                 Problem::ToolVaultCredentialMissing
                 | Problem::ToolVaultApprovalRequired
@@ -443,7 +460,6 @@ pub(crate) fn record_scheduled_failure(
 }
 
 /// Remove old failures for a plan through the timestamp of a successful Run.
-#[allow(dead_code, reason = "used by the Scheduled Run settlement integration in #263")]
 pub(crate) fn clear_scheduled_failures(
     tx: &Transaction<'_>,
     bot: Uuid,
@@ -456,50 +472,51 @@ pub(crate) fn clear_scheduled_failures(
     )
 }
 
+/// List a Bot's retained failures, newest first, including failures of removed plans.
+pub(super) fn scheduled_run_failures(db: &Connection, bot: Uuid) -> Result<Vec<ScheduledRunFailure>> {
+    let mut select = db.prepare_cached(
+        "SELECT task_id, run_id, task_name, problem, failed_at, deleted_one_time_plan, settings_shortcut
+         FROM scheduled_run_failures WHERE bot_id = ?1 ORDER BY failed_at DESC, rowid DESC",
+    )?;
+    let rows = select.query_map([bot.as_bytes()], |row| {
+        Ok((
+            Uuid::from_bytes(row.get(0)?),
+            Uuid::from_bytes(row.get(1)?),
+            row.get(2)?,
+            row.get::<_, String>(3)?,
+            row.get(4)?,
+            row.get(5)?,
+            row.get::<_, Option<String>>(6)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (task, run, task_name, problem, failed_at, deleted_one_time_plan, shortcut) = row?;
+        let settings_shortcut = match shortcut.as_deref() {
+            Some("providers") => Some(SettingsShortcut::Providers),
+            Some("credentials") => Some(SettingsShortcut::Credentials),
+            Some("mcp") => Some(SettingsShortcut::Mcp),
+            None => None,
+            Some(_) => anyhow::bail!("invalid Scheduled Task Settings shortcut"),
+        };
+        Ok(ScheduledRunFailure {
+            task,
+            run,
+            task_name,
+            failed_at,
+            deleted_one_time_plan,
+            settings_shortcut,
+            problem: serde_json::from_str(&problem).context("read coded Run failure")?,
+        })
+    }).collect()
+}
+
 impl Store {
-    /// List a Bot's retained failures, newest first, including failures of removed plans.
-    #[allow(dead_code, reason = "used by the Scheduled Tasks drawer endpoint in #263")]
+    #[cfg(test)]
     pub(crate) async fn scheduled_run_failures(&self, bot: Uuid) -> Result<Vec<ScheduledRunFailure>> {
-        self.run(move |db| {
-            let mut select = db.connection.prepare_cached(
-                "SELECT task_id, run_id, task_name, problem, failed_at, deleted_one_time_plan, settings_shortcut
-                 FROM scheduled_run_failures WHERE bot_id = ?1 ORDER BY failed_at DESC, rowid DESC",
-            )?;
-            let rows = select.query_map([bot.as_bytes()], |row| {
-                Ok((
-                    Uuid::from_bytes(row.get(0)?),
-                    Uuid::from_bytes(row.get(1)?),
-                    row.get(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get::<_, Option<String>>(6)?,
-                ))
-            })?;
-            rows.map(|row| {
-                let (task, run, task_name, problem, failed_at, deleted_one_time_plan, shortcut) = row?;
-                let settings_shortcut = match shortcut.as_deref() {
-                    Some("providers") => Some(SettingsShortcut::Providers),
-                    Some("credentials") => Some(SettingsShortcut::Credentials),
-                    Some("mcp") => Some(SettingsShortcut::Mcp),
-                    None => None,
-                    Some(_) => anyhow::bail!("invalid Scheduled Task Settings shortcut"),
-                };
-                Ok(ScheduledRunFailure {
-                    task,
-                    run,
-                    task_name,
-                    failed_at,
-                    deleted_one_time_plan,
-                    settings_shortcut,
-                    problem: serde_json::from_str(&problem).context("read coded Run failure")?,
-                })
-            }).collect()
-        }).await
+        self.run(move |db| scheduled_run_failures(&db.connection, bot)).await
     }
 
     /// Dismiss just this Run's failure and publish the Scheduled Tasks invalidation in the same commit.
-    #[allow(dead_code, reason = "used by the Scheduled Tasks drawer endpoint in #263")]
     pub(crate) async fn dismiss_scheduled_run_failure(&self, bot: Uuid, run: Uuid) -> Result<bool> {
         let dismissed = self.run(move |db| {
             let tx = db.connection.transaction()?;

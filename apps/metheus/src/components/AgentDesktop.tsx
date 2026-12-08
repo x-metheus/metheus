@@ -348,10 +348,17 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   const notificationTarget = useNotificationTarget(scope);
   useEffect(() => {
     if (!notificationTarget || !isCurrentConnection(scope) || !consumeNotificationTarget(notificationTarget)) return;
-    const { bot, requestId, toolId } = notificationTarget.target;
-    select(bot, requestId ? `credential-request-${requestId}` : `tool-${toolId}`);
+    const { bot, destination, requestId, toolId } = notificationTarget.target;
+    if (destination === "scheduled_tasks") {
+      select(bot);
+      setTasksOpen(true);
+      refreshTasks(bot);
+    } else {
+      select(bot, requestId ? `credential-request-${requestId}` : toolId ? `tool-${toolId}` : undefined);
+      setTasksOpen(false);
+    }
     void queryClient.invalidateQueries({ queryKey: ["agent-bots", baseUrl] });
-  }, [baseUrl, notificationTarget, queryClient, scope, select]);
+  }, [baseUrl, notificationTarget, queryClient, refreshTasks, scope, select]);
 
   const forget = useCallback((id: string, problem?: DisplayProblem) => {
     setMissingBot(problem);
@@ -376,7 +383,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
         <SidebarTrigger ref={sidebarButton} label={translate(locale, "conversation.nav.toggleSidebar")} />
         {bot ? <>
           <h1 className="min-w-0 flex-1 truncate text-base font-semibold" title={bot.name}>{bot.name}</h1>
-          <Button ref={tasksButton} variant="ghost" size="icon" aria-label="Scheduled Tasks" title="Scheduled Tasks"
+          <Button ref={tasksButton} variant="ghost" size="icon" aria-label={translate(locale, "scheduledTasks.title")} title={translate(locale, "scheduledTasks.title")}
             aria-expanded={tasksOpen} aria-controls={tasksOpen ? "scheduled-tasks" : undefined}
             onClick={() => setTasksOpen(!tasksOpen)}><ClockIcon /></Button>
           <DropdownMenu>

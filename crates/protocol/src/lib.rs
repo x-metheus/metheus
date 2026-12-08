@@ -5,6 +5,15 @@ use std::borrow::Cow;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+/// The desktop surface opened when an actionable Device Notification is activated.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationDestination {
+    #[default]
+    Conversation,
+    ScheduledTasks,
+}
+
 /// Stable problem codes returned by the Agent Daemon and their display parameters.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "code", content = "params", rename_all = "snake_case")]

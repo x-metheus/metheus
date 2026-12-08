@@ -1,6 +1,7 @@
 //! Live Device Notifications share the Conversation event commit order.
 
 use anyhow::Result;
+use metheus_protocol::NotificationDestination;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -23,6 +24,7 @@ pub(crate) enum Kind {
 #[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 enum StoredNotification {
+    ActionableFailure { destination: NotificationDestination },
     CredentialRequest { request_id: Uuid },
     BackgroundResult { summary: String },
     Kind(Kind),
@@ -33,6 +35,7 @@ pub(crate) struct Notification {
     pub(crate) bot: Uuid,
     pub(crate) bot_name: String,
     pub(crate) kind: Kind,
+    pub(crate) destination: Option<NotificationDestination>,
     pub(crate) request_id: Option<Uuid>,
     pub(crate) tool_id: Option<Uuid>,
     pub(crate) summary: Option<String>,
@@ -62,6 +65,16 @@ impl LiveEvent {
 
 pub(super) fn append(db: &Connection, bot: Uuid, kind: Kind) -> Result<()> {
     events::append(db, bot, EVENT, serde_json::to_string(&kind)?)?;
+    Ok(())
+}
+
+pub(super) fn append_actionable_failure(
+    db: &Connection,
+    bot: Uuid,
+    destination: NotificationDestination,
+) -> Result<()> {
+    let data = serde_json::to_string(&StoredNotification::ActionableFailure { destination })?;
+    events::append(db, bot, EVENT, data)?;
     Ok(())
 }
 
@@ -107,14 +120,22 @@ fn read_page(db: &Connection, after: i64) -> Result<Vec<LiveEvent>> {
         let sequence = row.get(0)?;
         let name = row.get_ref(2)?.as_str()?;
         let entry = if name == EVENT {
-            let (kind, request_id, summary) =
+            let (kind, destination, request_id, summary) =
                 match serde_json::from_str(row.get_ref(3)?.as_str()?)? {
-                    StoredNotification::Kind(kind) => (kind, None, None),
+                    StoredNotification::Kind(kind) => (
+                        kind,
+                        (kind == Kind::ActionableFailure).then_some(NotificationDestination::Conversation),
+                        None,
+                        None,
+                    ),
+                    StoredNotification::ActionableFailure { destination } => {
+                        (Kind::ActionableFailure, Some(destination), None, None)
+                    }
                     StoredNotification::CredentialRequest { request_id } => {
-                        (Kind::CredentialRequestRequired, Some(request_id), None)
+                        (Kind::CredentialRequestRequired, None, Some(request_id), None)
                     }
                     StoredNotification::BackgroundResult { summary } => {
-                        (Kind::BackgroundResult, None, Some(summary))
+                        (Kind::BackgroundResult, None, None, Some(summary))
                     }
                 };
             LiveEvent::Notification(Notification {
@@ -122,6 +143,7 @@ fn read_page(db: &Connection, after: i64) -> Result<Vec<LiveEvent>> {
                 bot: Uuid::from_bytes(row.get(1)?),
                 bot_name: row.get(4)?,
                 kind,
+                destination,
                 request_id,
                 tool_id: None,
                 summary,
@@ -256,6 +278,7 @@ mod tests {
                 events::append(&tx, bot, "scheduled_tasks", "null".into())?;
                 settle_reply(&tx, bot, &"New finding".into(), ReplyOrigin::ScheduledTask)?;
                 append(&tx, bot, Kind::ActionableFailure)?;
+                append_actionable_failure(&tx, bot, NotificationDestination::ScheduledTasks)?;
                 tx.commit()?;
                 Ok(())
             })
@@ -267,15 +290,19 @@ mod tests {
             entries
                 .iter()
                 .map(|entry| match entry {
-                    LiveEvent::Notification(entry) => entry.kind,
+                    LiveEvent::Notification(entry) => (entry.kind, entry.destination),
                     LiveEvent::CredentialRequest(_) => panic!("expected a Device Notification"),
                 })
                 .collect::<Vec<_>>(),
-            [Kind::BackgroundResult, Kind::ActionableFailure],
+            [
+                (Kind::BackgroundResult, None),
+                (Kind::ActionableFailure, Some(NotificationDestination::Conversation)),
+                (Kind::ActionableFailure, Some(NotificationDestination::ScheduledTasks)),
+            ],
         );
         assert!(
             store
-                .live_events_after(entries[1].sequence())
+                .live_events_after(entries[2].sequence())
                 .await
                 .unwrap()
                 .is_empty()
