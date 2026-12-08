@@ -20,10 +20,11 @@ use crate::conversation_writer::{ConversationWriter, SettledTurn, WriterError};
 use crate::desktop_tools::{DESKTOP_SHELL, DesktopSource};
 use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
-use crate::logging::agent_wait;
+use crate::logging::{ActivityKind, DestinationKind, TerminalStatus, agent_wait};
 use crate::shutdown::Shutdown;
 use crate::store::{
-    ActivityStart, Admission, History, Reply, ReplyFragment, RestoredConversation, SubagentRetry,
+    ActiveExecution, ActivityStart, Admission, History, Reply, ReplyFragment, RestoredConversation,
+    SubagentRetry,
     ToolRetry,
     scheduled_tasks::{Plan, Run, Stage, events::Event as TriggerEvent},
     work::{Settlement, TurnFailure},
@@ -105,6 +106,7 @@ pub(crate) struct TurnRequest {
     pub(crate) desktop: Option<DesktopSource>,
     pub(crate) model: Connection,
     pub(crate) stream: Option<ReplySink>,
+    pub(crate) execution: ActiveExecution,
 }
 
 /// A subscriber may fall behind or disconnect without holding up Rig or SQLite.
@@ -183,6 +185,7 @@ struct DeliveredUser {
 #[derive(Component, Default)]
 pub(crate) struct TurnDelivery {
     streams: Vec<ReplySink>,
+    executions: Vec<ActiveExecution>,
     messages: Vec<DeliveredUser>,
     started: usize,
     source: Option<(
@@ -385,6 +388,7 @@ fn deliver(world: &mut World) {
                             attachments,
                             desktop,
                             model,
+                            execution,
                         })) => TurnRequest {
                             bot: source.bot,
                             history: history.map(|history| *history),
@@ -395,6 +399,7 @@ fn deliver(world: &mut World) {
                             desktop,
                             model,
                             stream: None,
+                            execution,
                         },
                         Ok(None) => {
                             conversations
@@ -494,6 +499,7 @@ fn deliver(world: &mut World) {
                 desktop,
                 model,
                 stream,
+                execution,
             } = request;
             let agent = conversations.root(world, bot, history, model, &mut first);
             let response_input = card_response.is_some();
@@ -521,6 +527,7 @@ fn deliver(world: &mut World) {
                 incoming,
                 ForAgent(agent),
                 UserMessageSource { bot, message_id },
+                execution,
             ));
             if response_input {
                 delivery.insert(CardResponseInput);
@@ -652,6 +659,13 @@ impl Conversations {
             task,
             stage,
         } = run;
+        let destination = match &stage {
+            Stage::Precheck(_) => DestinationKind::Daemon,
+            Stage::Action(_) => DestinationKind::Model,
+        };
+        world.resource::<Journal>().store.activities.start(
+            bot, id, ActivityKind::ScheduledTask, &task.name, destination,
+        );
         match stage {
             Stage::Precheck(definition) => scheduled_tasks::check(world, id, bot, task, definition),
             Stage::Action(action) => {
@@ -659,7 +673,7 @@ impl Conversations {
                     let root = self.root(world, bot, action.history, model.clone(), first);
                     scheduled_tasks::spawn(world, root, id, task, action.finding, model);
                 } else {
-                    scheduled_tasks::model_unconfigured(world, id, task, action.finding);
+                    scheduled_tasks::model_unconfigured(world, id);
                 }
             }
         }
@@ -673,8 +687,16 @@ impl Conversations {
                 .complete_precheck(id, observation, history)
             {
                 Ok(Some(run)) => self.start_scheduled(world, run, first),
-                Ok(None) => {}
+                Ok(None) => {
+                    world.resource::<Journal>().store.activities.finish(
+                        bot, id, ActivityKind::ScheduledTask, TerminalStatus::Completed, None,
+                    );
+                }
                 Err(_) => {
+                    let problem = metheus_protocol::ProblemKind::Daemon(metheus_protocol::Problem::StorageFailed);
+                    world.resource::<Journal>().store.activities.finish(
+                        bot, id, ActivityKind::ScheduledTask, TerminalStatus::Failed, Some(&problem),
+                    );
                     world.write_message(rig_harness::AppExit::error());
                     return;
                 }
@@ -755,6 +777,7 @@ fn on_delivery(
     let entity = delivered.entity;
     commands.queue(move |world: &mut World| {
         let stream = world.entity_mut(entity).take::<ReplySink>();
+        let execution = world.entity_mut(entity).take::<ActiveExecution>();
         let desktop = world.get::<DesktopSource>(entity).copied();
         let authored = world.get::<CardResponseInput>(entity).is_none();
         if let Some(mut observation) = world.get_mut::<LiveSources>(agent) {
@@ -792,6 +815,7 @@ fn on_delivery(
             desktop,
         });
         delivery.streams.extend(stream);
+        delivery.executions.extend(execution);
         turn.insert_if_new(DutyTurn::default());
     });
 }
@@ -800,16 +824,21 @@ fn on_turn(
     added: On<Add<TurnOf>>,
     turns: Query<&TurnOf>,
     roots: Query<(), With<BotAgent>>,
+    journal: Res<Journal>,
     mut commands: Commands,
 ) {
     if let Ok(&TurnOf(agent)) = turns.get(added.entity)
         && roots.contains(agent)
     {
-        commands.entity(added.entity).insert(ReplyTurn {
-            id: Uuid::new_v4(),
-            streamed: false,
-            checked_report_activity: false,
-        });
+        // Report-only Turns can be admitted without any conversation_work row.
+        commands.entity(added.entity).insert((
+            ReplyTurn {
+                id: Uuid::new_v4(),
+                streamed: false,
+                checked_report_activity: false,
+            },
+            journal.store.admit_execution(),
+        ));
     }
 }
 
@@ -1120,9 +1149,10 @@ fn finish_turns(world: &mut World) {
             });
             let duties = settled.take::<DutyTurn>().and_then(|turn| turn.replacement);
             let turn = settled.take::<ReplyTurn>();
-            let mut streams = settled
+            let (mut streams, mut executions) = settled
                 .take::<TurnDelivery>()
-                .map_or_else(Vec::new, |delivery| delivery.streams);
+                .map_or_else(Default::default, |delivery| (delivery.streams, delivery.executions));
+            executions.extend(settled.take::<ActiveExecution>());
             if let Some(stream) = settled.take::<ReplySink>() {
                 streams.push(stream);
             }
@@ -1147,6 +1177,7 @@ fn finish_turns(world: &mut World) {
                         reports,
                     },
                     streams,
+                    executions,
                 });
             } else if let Some(turn) = turn.filter(|turn| turn.streamed) {
                 world

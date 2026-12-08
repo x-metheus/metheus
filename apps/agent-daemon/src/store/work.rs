@@ -235,6 +235,7 @@ impl Store {
             attachments: attachments::for_message(&db.connection, source.message_id)?,
             desktop,
             model,
+            execution: super::ActiveExecution::admit(&db.active_executions),
         }))
     }
 
@@ -253,9 +254,7 @@ impl Store {
                     Some("interrupted") => {}
                     Some(_) => return Ok(Retry::NotInterrupted),
                 }
-                if super::tools::has_interrupted_desktop_tool(&tx, source.bot, |input, _| {
-                    input.source == Some(source.message_id)
-                })?
+                if super::tools::interrupted_desktop_source(&tx, source, None)?
                 {
                     return Ok(Retry::DesktopConfirmation);
                 }

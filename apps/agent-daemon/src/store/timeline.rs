@@ -260,17 +260,6 @@ pub(super) fn save_credential_request(
     )
 }
 
-pub(super) fn save_tool(db: &Connection, bot: Uuid, tool: &super::ToolProgress) -> Result<i64> {
-    save_activity(
-        db,
-        bot,
-        "tool",
-        tool.id,
-        tool,
-        !matches!(tool.status, super::ToolStatus::Running),
-    )
-}
-
 fn save_activity(
     db: &Connection,
     bot: Uuid,

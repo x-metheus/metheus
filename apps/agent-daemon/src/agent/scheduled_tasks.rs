@@ -23,13 +23,13 @@ use super::work_control::authored_evidence;
 use crate::conversation_writer::{ConversationWriter, WriterError};
 use crate::file_changes::{self, InitialSnapshot};
 use crate::host_tools::WorkspaceRoot;
-use crate::logging::agent_wait;
+use crate::logging::{Activity, ActivityKind, DestinationKind, TerminalStatus, agent_wait};
 use crate::mcp::Registry;
 use crate::precheck::{Definition, Finding, Observation};
 use crate::store::{
     SubagentFailure,
     scheduled_tasks::{
-        Action, Arguments, INVALID_FINDINGS, Report as ScheduledReport, Task, events::EventTrigger,
+        Action, Arguments, Report as ScheduledReport, Task, events::EventTrigger,
     },
 };
 
@@ -376,6 +376,9 @@ pub(super) fn discard_bot(world: &mut World, bot: Uuid) {
 }
 
 pub(super) fn stop(world: &mut World, run: Uuid) {
+    if let Some(journal) = world.get_resource::<Journal>() {
+        journal.store.activities.cancel_run(run);
+    }
     let mut checks = world.query::<(Entity, &Checking)>();
     if let Some((entity, _)) = checks.iter(world).find(|(_, check)| check.run.id == run) {
         world.despawn(entity);
@@ -407,8 +410,13 @@ pub(super) fn check(world: &mut World, id: Uuid, bot: Uuid, task: Task, definiti
         .get_resource::<WorkspaceRoot>()
         .map(|root| root.0.clone());
     let scope = task.execution(id);
+    let activity = Activity::start(bot, id, ActivityKind::Precheck, &task.name, DestinationKind::Daemon);
     let worker = world.resource::<TokioRuntime>().0.spawn(async move {
         let observation = definition.observe(&store, bot, scope, workspace).await;
+        match &observation {
+            Ok(_) => activity.finish(TerminalStatus::Completed, None),
+            Err(problem) => activity.finish(TerminalStatus::Failed, Some(&problem.problem)),
+        }
         if send.send(observation).is_ok() {
             wake.wake();
         }
@@ -558,19 +566,8 @@ fn agent_id(id: Uuid) -> AgentId {
     AgentId(format!("{id}{AGENT_SUFFIX}"))
 }
 
-pub(super) fn model_unconfigured(
-    world: &mut World,
-    run: Uuid,
-    task: Task,
-    finding: Option<Finding>,
-) {
-    let scope = action_scope(&task, run, finding.as_ref());
-    let failure = SubagentFailure::new(
-        SpawnSubagent::task(task.name, brief(task.instructions, finding)),
-        "No model provider is configured on the Agent Daemon.".to_owned(),
-        false,
-        Some(scope),
-    )
+pub(super) fn model_unconfigured(world: &mut World, run: Uuid) {
+    let failure = SubagentFailure::new("No model provider is configured on the Agent Daemon.".to_owned())
     .with_problem(Problem::ScheduledActionProviderSetupRequired);
     if world
         .resource::<ConversationWriter>()
@@ -583,20 +580,14 @@ pub(super) fn model_unconfigured(
 
 fn on_spawn_settled(
     settled: On<Add<Settled>>,
-    spawns: Query<
-        (&ScheduledSpawn, &SpawnSubagent, &ExecutionScope, &Outcome),
-        Without<SpawnedAgent>,
-    >,
+    spawns: Query<&ScheduledSpawn, Without<SpawnedAgent>>,
     writer: Res<ConversationWriter>,
     mut commands: Commands,
 ) {
-    let Ok((scheduled, spawn, scope, outcome)) = spawns.get(settled.entity) else {
+    let Ok(scheduled) = spawns.get(settled.entity) else {
         return;
     };
-    if let Err(error) = &outcome.0 {
-        tracing::debug!(run = %scheduled.0.id, kind = ?error.kind, "Scheduled Action spawn refused");
-    }
-    let failure = super::subagent_retry::action_spawn_failure(spawn, Some(*scope));
+    let failure = super::subagent_retry::action_spawn_failure();
     if writer
         .finish_scheduled(scheduled.0.id, ScheduledReport::Failed(Box::new(failure)))
         .is_err()
@@ -654,17 +645,11 @@ fn on_report(
     });
     let report = if let Some(failure) = failure {
         ScheduledReport::Failed(Box::new(failure))
-    } else if let Some((_, _, work, _, scope, ..)) = execution
+    } else if let Some((_, _, _, _, scope, ..)) = execution
         && scope.reports_new_findings()
         && !matches!(incoming.author.kind, AuthorKind::Plugin(_))
     {
-        ScheduledReport::findings(reply).unwrap_or_else(|| match work {
-            Some(work) => ScheduledReport::Failed(Box::new(
-                work.failed(INVALID_FINDINGS.to_owned())
-                    .with_problem(Problem::ScheduledActionInvalidFindings),
-            )),
-            None => ScheduledReport::InvalidFindings(*scope),
-        })
+        ScheduledReport::findings(reply).unwrap_or(ScheduledReport::InvalidFindings)
     } else {
         ScheduledReport::Completed(reply)
     };

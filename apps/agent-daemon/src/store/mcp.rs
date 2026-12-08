@@ -7,7 +7,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use super::{Store, ToolDestination, ToolInput, ToolProgress, approvals, tools};
+use super::recovery::{self, EffectScope};
+use super::{ActiveExecution, Store, ToolDestination, ToolInput, ToolProgress, approvals};
+use crate::logging::{Activity, ActivityKind, DestinationKind, TerminalStatus};
 use crate::approvals::Check;
 use crate::mcp::resources::Authorization;
 use crate::mcp::{
@@ -131,37 +133,24 @@ fn retry_required(
     arguments: &Map<String, Value>,
     excluding: Option<Uuid>,
 ) -> Result<bool> {
-    let mut query = db.prepare_cached(
-        "SELECT input FROM tool_retry_inputs JOIN conversation_timeline t USING (position)
-         WHERE json_extract(input, '$.destination.Mcp.connection') = ?1
-           AND json_extract(input, '$.destination.Mcp.connection_revision') BETWEEN ?4 AND ?2
-           AND (?3 IS NULL OR t.item_id != ?3)",
-    )?;
-    let mut rows = query.query(params![
-        binding.connection.to_string(),
-        binding.connection_revision,
-        excluding.map(|call| call.to_string()),
-        retry_scope_start,
-    ])?;
-    while let Some(row) = rows.next()? {
-        let input: String = row.get(0)?;
-        if let tools::RetryInput::Tool(input) = serde_json::from_str(&input)?
-            && input.function.arguments.get("tool").and_then(Value::as_str) == Some(name)
-            && input
-                .function
-                .arguments
-                .get("arguments")
-                .and_then(Value::as_object)
-                == Some(arguments)
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let scope = EffectScope::Mcp {
+        connection: binding.connection,
+        account_revision: retry_scope_start,
+    };
+    let effect = recovery::effect_key(db, scope, name, Value::Object(arguments.clone()))?;
+    Ok(recovery::guards_for(db, &effect)?.iter().any(|guard| Some(guard.id.call) != excluding))
+}
+
+/// Resolve a v3 binding to its same-account scope while preserving earlier account revisions.
+pub(super) fn legacy_account_revision(db: &Connection, binding: Binding) -> Result<i64> {
+    Ok(find(db, binding.connection)?
+        .filter(|entry| (entry.retry_scope_start()..=entry.binding.connection_revision)
+            .contains(&binding.connection_revision))
+        .map_or(binding.connection_revision, |entry| entry.retry_scope_start()))
 }
 
 pub(crate) enum Dispatch {
-    Started,
+    Started(ActiveExecution),
     Stale,
     RetryRequired,
 }
@@ -188,27 +177,8 @@ impl Store {
         name: String,
         problem: ProblemBody,
     ) -> Result<()> {
-        self.run(move |db| {
-            let event = ToolProgress {
-                id: Uuid::new_v4(),
-                name,
-                status: super::ToolStatus::Failed,
-                device: None,
-                reason: None,
-                problem: Some(problem),
-                kind: None,
-                retry: None,
-                retry_of: None,
-                subagent: false,
-                credential_recovery: false,
-            };
-            let tx = db.connection.transaction()?;
-            tools::append_progress(&tx, bot, &event)?;
-            tx.commit()?;
-            Ok(())
-        })
-        .await?;
-        self.events_changed();
+        Activity::start(bot, Uuid::new_v4(), ActivityKind::Tool, &name, DestinationKind::Mcp)
+            .finish(TerminalStatus::Failed, Some(&problem.problem));
         Ok(())
     }
 
@@ -628,46 +598,30 @@ impl Store {
         revision: Option<i64>,
         check: Check,
     ) -> Result<Dispatch> {
-        let outcome = self
-            .run(move |db| {
-                let tx = db.connection.transaction()?;
-                if approvals::stale_reason(&tx, revision, &check)?.is_some() {
-                    return Ok(Dispatch::Stale);
-                }
-                let ToolDestination::Mcp(binding) = input.destination else {
-                    unreachable!("MCP call requires a binding")
-                };
-                let name = input.function.arguments["tool"]
-                    .as_str()
-                    .expect("decoded MCP tool name");
-                let arguments = input.function.arguments["arguments"]
-                    .as_object()
-                    .expect("decoded MCP tool arguments");
-                if retry_required(
-                    &tx,
-                    binding,
-                    retry_scope_start,
-                    name,
-                    arguments,
-                    Some(event.id),
-                )? {
-                    return Ok(Dispatch::RetryRequired);
-                }
-                if event.retry_of.is_none() {
-                    let input = input
-                        .may_change_external_state
-                        .then_some(tools::RetryInput::Tool(input));
-                    tools::append_running(&tx, bot, &event, input.as_ref())?;
-                } else if tools::running_attempt(&tx, bot, event.id)?.is_none() {
-                    return Ok(Dispatch::Stale);
-                }
-                tx.commit()?;
-                Ok(Dispatch::Started)
-            })
-            .await?;
-        if matches!(outcome, Dispatch::Started) {
-            self.events_changed();
-        }
-        Ok(outcome)
+        self.run(move |db| {
+            let tx = db.connection.transaction()?;
+            if approvals::stale_reason(&tx, revision, &check)?.is_some() {
+                return Ok(Dispatch::Stale);
+            }
+            let ToolDestination::Mcp(binding) = input.destination else {
+                unreachable!("MCP call requires a binding")
+            };
+            let name = input.function.arguments["tool"]
+                .as_str()
+                .expect("decoded MCP tool name");
+            let arguments = input.function.arguments["arguments"]
+                .as_object()
+                .expect("decoded MCP tool arguments");
+            if retry_required(&tx, binding, retry_scope_start, name, arguments, Some(event.id))? {
+                return Ok(Dispatch::RetryRequired);
+            }
+            if event.retry_of.is_some() || !super::events::bot_exists(&tx, bot)? {
+                return Ok(Dispatch::Stale);
+            }
+            let executing = ActiveExecution::admit(&db.active_executions);
+            tx.commit()?;
+            Ok(Dispatch::Started(executing))
+        })
+        .await
     }
 }

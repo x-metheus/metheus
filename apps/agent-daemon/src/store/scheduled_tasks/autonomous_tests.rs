@@ -3,7 +3,7 @@ use serde_json::json;
 use super::*;
 use crate::approvals::Source;
 use crate::duties;
-use crate::store::{BotUpdate, Role, ToolConfirmation, insert_message, work::Settlement};
+use crate::store::{BotUpdate, Role, insert_message, work::Settlement};
 
 async fn setup() -> (tempfile::NamedTempFile, Store, Uuid) {
     let file = tempfile::NamedTempFile::new().unwrap();
@@ -253,7 +253,7 @@ async fn disabled_plans_count_toward_the_cap_until_deleted() {
 }
 
 #[tokio::test]
-async fn editing_disabling_and_retrying_preserve_permissions_and_findings() {
+async fn editing_and_disabling_preserve_permissions_findings_and_failures() {
     let (_file, store, bot) = setup().await;
     let duty = "Monitor project releases and report each new version.";
     let revision = save_duties(&store, bot, &format!("{duty} Thanks!"), duty)
@@ -298,7 +298,7 @@ async fn editing_disabling_and_retrying_preserve_permissions_and_findings() {
         json!({"findings": [{"key": "project:v1", "text": "Version 1 is out."}]}).to_string();
     assert!(
         store
-            .finish_scheduled(run.id, Report::Completed(finding.clone().into()))
+            .finish_scheduled(run.id, Report::Completed(finding.into()))
             .await
             .unwrap()
             .unwrap()
@@ -307,7 +307,6 @@ async fn editing_disabling_and_retrying_preserve_permissions_and_findings() {
     );
 
     let run = start(&store, bot, task).await;
-    let scope = run.task.execution(run.id);
     let report = store
         .finish_scheduled(run.id, Report::Completed("An unstructured reply.".into()))
         .await
@@ -316,34 +315,11 @@ async fn editing_disabling_and_retrying_preserve_permissions_and_findings() {
     assert!(report.published.is_none());
     assert!(store.delete_scheduled(bot, task).await.unwrap().is_some());
     let snapshot = store.conversation_snapshot(bot).await.unwrap().unwrap();
-    let offer = snapshot.tools().next().expect("failed Action activity").id;
-    let ToolConfirmation::Subagent(retry) = store
-        .confirm_tool_retry(
-            bot,
-            offer,
-            None,
-            crate::desktop_tools::Desktops::new(store.clone()),
-            History::Live,
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("retry survives deletion");
-    };
-    assert_eq!(retry.input.execution, Some(scope));
-    assert!(
-        store
-            .finish_subagent(
-                bot,
-                Some(retry.event),
-                crate::store::SubagentReport::Completed(finding.into()),
-                Some(scope),
-                None
-            )
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert!(snapshot.tools().next().is_none());
+    let failures = store.scheduled_run_failures(bot).await.unwrap();
+    assert_eq!(failures.len(), 1);
+    assert_eq!((failures[0].task, failures[0].run), (task, run.id));
+    assert_eq!(failures[0].problem.problem, metheus_protocol::ProblemKind::Daemon(metheus_protocol::Problem::ScheduledActionInvalidFindings));
 }
 
 async fn start(store: &Store, bot: Uuid, task: Uuid) -> Run {

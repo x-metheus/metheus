@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use super::{Store, ToolProgress, ToolStatus};
+use super::Store;
 use crate::approvals::Reason as ApprovalReason;
 use crate::{approvals, credential_requests};
 
@@ -16,7 +16,6 @@ async fn startup_recovery_rolls_back_on_publication_failure_and_retries() {
     let bot = store.create_bot("Release Bot".to_owned()).await.unwrap();
     let approval = Uuid::new_v4();
     let credential = Uuid::new_v4();
-    let tool = Uuid::new_v4();
     let (approval_response, _approval_waiter) = oneshot::channel();
     assert!(
         store
@@ -67,28 +66,6 @@ async fn startup_recovery_rolls_back_on_publication_failure_and_retries() {
             .unwrap(),
         credential_requests::Admission::Started
     ));
-    assert!(
-        store
-            .record_tool(
-                bot.id,
-                ToolProgress {
-                    id: tool,
-                    name: "read_file".to_owned(),
-                    status: ToolStatus::Running,
-                    device: None,
-                    reason: None,
-                    problem: None,
-                    kind: None,
-                    retry: None,
-                    retry_of: None,
-                    subagent: false,
-                    credential_recovery: false,
-                },
-                None,
-            )
-            .await
-            .unwrap()
-    );
     let cursor = store
         .events_after(bot.id, 0)
         .await
@@ -101,7 +78,7 @@ async fn startup_recovery_rolls_back_on_publication_failure_and_retries() {
     let db = Connection::open(file.path()).unwrap();
     db.execute_batch(
         "CREATE TRIGGER fail_publication BEFORE INSERT ON conversation_events
-         WHEN NEW.name = 'item' AND json_extract(NEW.data, '$.tool.status') = 'interrupted'
+         WHEN NEW.name = 'item' AND json_extract(NEW.data, '$.credentialRequest.status') = 'stale'
          BEGIN SELECT RAISE(ABORT, 'publication failed'); END;",
     )
     .unwrap();
@@ -136,7 +113,6 @@ async fn startup_recovery_rolls_back_on_publication_failure_and_retries() {
             approvals::EVENT,
             "item",
             credential_requests::EVENT,
-            "item",
             "item"
         ]
     );
@@ -150,7 +126,7 @@ async fn startup_recovery_rolls_back_on_publication_failure_and_retries() {
     }
     let snapshot =
         serde_json::to_value(store.conversation_snapshot(bot.id).await.unwrap().unwrap()).unwrap();
-    let items = [&payloads[1], &payloads[3], &payloads[4]];
+    let items = [&payloads[1], &payloads[3]];
     assert_eq!(snapshot["items"], json!(items));
     for item in items {
         assert_eq!(item["settled"], true);
@@ -162,10 +138,5 @@ async fn startup_recovery_rolls_back_on_publication_failure_and_retries() {
         "approval_interrupted_by_restart"
     );
     assert_eq!(payloads[3]["credentialRequest"], payloads[2]);
-    assert_eq!(payloads[4]["tool"]["id"], json!(tool));
-    assert_eq!(payloads[4]["tool"]["status"], "interrupted");
-    assert_eq!(
-        payloads[4]["tool"]["problem"]["code"],
-        "tool_interrupted_by_restart"
-    );
+
 }

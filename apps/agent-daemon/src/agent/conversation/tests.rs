@@ -17,10 +17,15 @@ async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
     let database = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(database.path()).unwrap();
     let bot = store.create_bot("Silent Bot".into()).await.unwrap().id;
+    let provider = |model: &str| {
+        serde_json::from_value(json!({"provider":"openai", "model":model, "apiKey":"test-provider-key"})).unwrap()
+    };
+    assert!(matches!(store.update_settings(provider("gpt-4o"), Default::default()).await.unwrap(), crate::settings::Update::Saved(_)));
     let (turns, pending) = mpsc::unbounded_channel();
     let (writer, commands) = conversation_writer::channel();
     let mut app = App::new();
     app.insert_resource(writer);
+    crate::agent::recovery::register(&mut app, &store);
     add(&mut app, pending);
 
     let world = app.world_mut();
@@ -31,10 +36,14 @@ async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
             LiveSources::default(),
         ))
         .id();
-    let mut turn = world.spawn(TurnOf(root));
-    let mut reply = turn.get_mut::<ReplyTurn>().unwrap();
-    let turn_id = reply.id;
-    reply.streamed = true;
+    let turn = world.spawn(TurnOf(root)).id();
+    let turn_id = {
+        let mut reply = world.get_mut::<ReplyTurn>(turn).unwrap();
+        reply.streamed = true;
+        reply.id
+    };
+    // A detached Turn has no Conversation work rows, even before it streams a fragment.
+    assert!(matches!(store.update_settings(provider("gpt-4.1-mini"), Default::default()).await.unwrap(), crate::settings::Update::ConfirmationRequired));
     store.publish_fragment(
         bot,
         ReplyFragment {
@@ -42,8 +51,9 @@ async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
             text: "Partial reply".into(),
         },
     );
-    turn.insert(Settled);
+    world.entity_mut(turn).insert(Settled);
     finish_turns(world);
+    assert!(matches!(store.update_settings(provider("gpt-4.1-mini"), Default::default()).await.unwrap(), crate::settings::Update::Saved(_)));
     drop(app);
 
     let runtime = Handle::current();
