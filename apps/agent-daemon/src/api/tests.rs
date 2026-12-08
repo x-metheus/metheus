@@ -1,22 +1,20 @@
 use std::time::Duration;
-use std::{fs, future::Future};
 
 use metheus_daemon_instance::{
     DaemonHome, LockedDaemonHome, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER,
 };
-use reqwest::{Client, Response};
+use reqwest::Client;
 use rig_core::message::{ToolFunction, ToolName};
-use rig_harness::prelude::{App, Entity, Running, ToolRequest, With};
+use rig_harness::prelude::Wake;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 
 use super::*;
 use crate::agent::AgentCommand;
 use crate::conversation_writer::{self, ConversationCommand, ConversationStartup};
 use crate::store::{ToolDestination, ToolInput, ToolProgress, ToolStatus};
 use crate::{random_secret, token_digest};
-use rig_harness::prelude::Wake;
 
 const DEADLINE: Duration = Duration::from_secs(5);
 
@@ -31,7 +29,7 @@ struct Fixture {
     commands: Option<mpsc::UnboundedReceiver<ConversationCommand>>,
     bot: Uuid,
     _home: LockedDaemonHome,
-    directory: tempfile::TempDir,
+    _directory: tempfile::TempDir,
 }
 
 impl Fixture {
@@ -83,7 +81,7 @@ impl Fixture {
             commands: Some(commands),
             bot: bot["id"].as_str().unwrap().parse().unwrap(),
             _home: home,
-            directory,
+            _directory: directory,
         }
     }
 
@@ -227,7 +225,7 @@ async fn a_closed_agent_runtime_returns_a_distinct_problem() {
 }
 
 #[tokio::test]
-async fn revoked_device_cannot_consume_a_queued_workspace_retry() {
+async fn a_revoked_device_cannot_use_the_retired_tool_retry_route() {
     let mut fixture = Fixture::start().await;
     let call = fixture
         .offer(
@@ -268,186 +266,10 @@ async fn revoked_device_cannot_consume_a_queued_workspace_retry() {
     assert!(fixture.outgoing.send(queued));
     let (turns, mut dispatched) = mpsc::unbounded_channel();
     let server = fixture.run(turns);
-    assert_eq!(
-        retry.send().await.unwrap().status(),
-        StatusCode::ACCEPTED,
-        "the revoked request must leave the offer available"
-    );
-    assert!(matches!(
-        dispatched.try_recv().unwrap(),
-        AgentCommand::RetryTool(_)
-    ));
+    let response = retry.send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["code"], "tool_retry_unavailable");
     assert!(dispatched.try_recv().is_err());
-    server.abort();
-}
-
-struct Events {
-    response: Response,
-    buffered: String,
-}
-
-impl Events {
-    fn new(response: Response) -> Self {
-        Self {
-            response: response.error_for_status().unwrap(),
-            buffered: String::new(),
-        }
-    }
-
-    async fn next(&mut self, wanted: &str) -> Value {
-        loop {
-            if let Some((record, rest)) = self.buffered.split_once("\n\n") {
-                let mut name = None;
-                let mut data = None;
-                for line in record.lines() {
-                    name = name.or_else(|| line.strip_prefix("event: "));
-                    data = data.or_else(|| line.strip_prefix("data: "));
-                }
-                let event =
-                    (name == Some(wanted)).then(|| serde_json::from_str(data.unwrap()).unwrap());
-                self.buffered = rest.to_owned();
-                if let Some(event) = event {
-                    return event;
-                }
-            } else {
-                let chunk = self
-                    .response
-                    .chunk()
-                    .await
-                    .unwrap()
-                    .expect("SSE stream is open");
-                self.buffered.push_str(std::str::from_utf8(&chunk).unwrap());
-            }
-        }
-    }
-}
-
-async fn drive<T>(app: &mut App, result: impl Future<Output = T>) -> T {
-    let result = timeout(DEADLINE, result);
-    tokio::pin!(result);
-    loop {
-        app.update();
-        tokio::select! {
-            result = &mut result => return result.expect("daemon publishes tool activity"),
-            () = sleep(Duration::from_millis(5)) => {}
-        }
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cancelling_a_desktop_write_after_approval_keeps_the_unknown_outcome_offer() {
-    let mut fixture = Fixture::start().await;
-    let caller = fixture.pair("Windows").await;
-    let caller = caller["token"].as_str().unwrap();
-    let target = fixture.pair("Mac mini").await;
-    let device = target["device"]["id"].as_str().unwrap().parse().unwrap();
-    let token = target["token"].as_str().unwrap();
-    let desktop_url = format!("{}/api/desktop-tools", fixture.url);
-    let mut desktop = Events::new(
-        fixture
-            .client
-            .get(&desktop_url)
-            .bearer_auth(token)
-            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
-            .send()
-            .await
-            .unwrap(),
-    );
-    let ready = desktop.next("ready").await;
-    let session = ready["session"].as_str().unwrap();
-    let mut activity = Events::new(
-        fixture
-            .client
-            .get(format!("{}/bots/{}/events", fixture.url, fixture.bot))
-            .bearer_auth(caller)
-            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
-            .send()
-            .await
-            .unwrap(),
-    );
-    let (turns, pending) = mpsc::unbounded_channel();
-    let mut app = crate::agent::headless_app(
-        pending,
-        fixture.outgoing.clone(),
-        tokio::runtime::Handle::current(),
-        fixture.directory.path(),
-        &fixture.store,
-    );
-    crate::desktop_tools::install(&mut app, fixture.desktops.clone());
-    app.finish();
-    app.cleanup();
-    let server = fixture.run(turns);
-
-    for (approved, path) in [(false, "pre-approval.txt"), (true, "approved.txt")] {
-        let arguments = json!({"device":"Mac mini", "path":path, "content":"desktop fixture"});
-        let call = fixture
-            .offer(
-                "desktop_write",
-                ToolDestination::Desktop(device),
-                arguments,
-                Some("Mac mini"),
-            )
-            .await;
-        assert_eq!(
-            fixture.retry(call, caller).send().await.unwrap().status(),
-            StatusCode::ACCEPTED
-        );
-        let request = drive(&mut app, desktop.next("request")).await;
-        let running = loop {
-            let mut item = activity.next("item").await;
-            let tool = &mut item["tool"];
-            if tool["retryOf"] == call.to_string() && tool["status"] == "running" {
-                break tool.take();
-            }
-        };
-        let request_id = request["id"].as_str().unwrap();
-        let authorize = || {
-            fixture
-                .client
-                .post(format!("{desktop_url}/{session}/{request_id}/authorize"))
-                .bearer_auth(token)
-                .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
-                .send()
-        };
-        let applied = fixture.directory.path().join(path);
-        if approved {
-            assert_eq!(authorize().await.unwrap().status(), StatusCode::NO_CONTENT);
-            fs::write(&applied, request["arguments"]["content"].as_str().unwrap()).unwrap();
-        }
-
-        // Removing an unsettled call is Rig's cancellation seam. The daemon observes its record.
-        let world = app.world_mut();
-        let effect = world
-            .query_filtered::<Entity, (With<ToolRequest>, With<Running>)>()
-            .single(world)
-            .unwrap();
-        world.despawn(effect);
-        let item = drive(&mut app, activity.next("item")).await;
-        let outcome = &item["tool"];
-        assert_eq!(outcome["id"], running["id"]);
-        assert_eq!(outcome["device"], "Mac mini");
-        if approved {
-            assert_eq!(fs::read_to_string(applied).unwrap(), "desktop fixture");
-            assert_eq!(outcome["status"], "interrupted");
-            assert_eq!(
-                outcome["retry"],
-                json!({"desktop": true, "outcomeUnknown": true})
-            );
-            assert_eq!(outcome["problem"]["code"], "tool_desktop_outcome_unknown");
-            let call = outcome["id"].as_str().unwrap().parse().unwrap();
-            assert_eq!(
-                fixture.retry(call, caller).send().await.unwrap().status(),
-                StatusCode::ACCEPTED
-            );
-            let retried = drive(&mut app, desktop.next("request")).await;
-            assert_eq!(retried["arguments"], request["arguments"]);
-            assert_ne!(retried["id"], request["id"]);
-        } else {
-            assert!(!applied.exists());
-            assert_eq!(outcome["status"], "cancelled");
-            assert!(outcome.get("retry").is_none());
-            assert_eq!(authorize().await.unwrap().status(), StatusCode::NOT_FOUND);
-        }
-    }
     server.abort();
 }

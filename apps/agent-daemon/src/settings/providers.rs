@@ -495,6 +495,7 @@ impl Settings {
         db: &mut Connection,
         mutation: Mutation,
         confirmation: super::SwitchConfirmation,
+        active_executions: usize,
     ) -> Result<Status, Error> {
         let transaction = db.transaction()?;
         let previous_id = current_id(&transaction)?;
@@ -571,7 +572,9 @@ impl Settings {
                     .active
                     .as_ref()
                     .is_none_or(|active| active.selection.model != next.selection.model);
-            if changes_selection && confirmation.required(&transaction, self.active.is_some())? {
+            if changes_selection
+                && confirmation.required(&transaction, self.active.is_some(), active_executions)?
+            {
                 return Err(Error::ConfirmationRequired);
             }
         }
@@ -708,7 +711,7 @@ fn responses_connection(
 
 #[cfg(test)]
 mod tests {
-    use super::{Authentication, ModelTokenLimits, Mutation, SaveInput};
+    use super::{Authentication, Error, ModelTokenLimits, Mutation, SaveInput};
     use crate::settings::Settings;
     use crate::store::schema;
     use axum::{Json, Router, extract::Path, http::HeaderMap, routing::get};
@@ -780,7 +783,7 @@ mod tests {
         };
         let edit = super::prepare_save(&db, Some(saved_id), saved_edit).unwrap();
         settings
-            .mutate_provider(&mut db, edit.validate().await.unwrap(), Default::default())
+            .mutate_provider(&mut db, edit.validate().await.unwrap(), Default::default(), 0)
             .unwrap();
         let saved_limits = ModelTokenLimits {
             context_window: Some(114_688),
@@ -803,6 +806,7 @@ mod tests {
                 &mut db,
                 create.validate().await.unwrap(),
                 Default::default(),
+                0,
             )
             .unwrap();
         let fresh_id = saved
@@ -812,8 +816,12 @@ mod tests {
             .unwrap()
             .id;
         assert_limits(&settings, SAVED_MODEL, saved_limits);
+        assert!(matches!(
+            settings.mutate_provider(&mut db, Mutation::Activate(fresh_id), Default::default(), 1),
+            Err(Error::ConfirmationRequired)
+        ));
         settings
-            .mutate_provider(&mut db, Mutation::Activate(fresh_id), Default::default())
+            .mutate_provider(&mut db, Mutation::Activate(fresh_id), Default::default(), 0)
             .unwrap();
         let fresh_limits = ModelTokenLimits {
             context_window: Some(196_608),
@@ -828,7 +836,7 @@ mod tests {
         let mut restored = Settings::load(&db).unwrap();
         assert_limits(&restored, FRESH_MODEL, fresh_limits);
         restored
-            .mutate_provider(&mut db, Mutation::Activate(saved_id), Default::default())
+            .mutate_provider(&mut db, Mutation::Activate(saved_id), Default::default(), 0)
             .unwrap();
         assert_limits(&restored, SAVED_MODEL, saved_limits);
 
@@ -842,7 +850,7 @@ mod tests {
         };
         let edit = super::prepare_save(&db, Some(saved_id), vllm_edit).unwrap();
         restored
-            .mutate_provider(&mut db, edit.validate().await.unwrap(), Default::default())
+            .mutate_provider(&mut db, edit.validate().await.unwrap(), Default::default(), 0)
             .unwrap();
         assert_limits(
             &restored,

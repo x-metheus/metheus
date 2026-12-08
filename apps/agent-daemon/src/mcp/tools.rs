@@ -25,6 +25,7 @@ use crate::agent::execution_permissions::{
 use crate::agent::host_approval::RetryBot;
 use crate::agent::tool_progress::owning_bot;
 use crate::approvals::{self, Check, Event, Proposal, ReviewArguments, Source};
+use crate::logging::{Activity, ActivityKind, DestinationKind, TerminalStatus};
 use crate::store::mcp::{Dispatch, current_scope};
 use crate::store::{ToolDestination, ToolInput, ToolProgress, ToolRetry, ToolStatus};
 
@@ -103,7 +104,7 @@ impl Registry {
     async fn execute(&self, call: Call, retry: Option<ToolProgress>) -> Result<Value, Failure> {
         match self.authorize(&call).await {
             Ok(authorized) => {
-                // Once dispatch is queued, finish journaling even if the originating turn goes away.
+                // Once dispatch is queued, let it settle even if the originating Turn ends.
                 let registry = self.clone();
                 tokio::spawn(async move { registry.dispatch(call, retry, authorized).await })
                     .await
@@ -332,13 +333,13 @@ impl Registry {
                 )
                 .await?
             {
-                Dispatch::Started => Ok((session, credential, event)),
+                Dispatch::Started(executing) => Ok((session, credential, event, executing)),
                 Dispatch::Stale => Err(CHANGED),
                 Dispatch::RetryRequired => Err(RETRY_REQUIRED),
             }
         }
         .await;
-        let (session, credential, mut event) = match prepared {
+        let (session, credential, mut event, _executing) = match prepared {
             Ok(prepared) => prepared,
             Err(failure) => {
                 self.record_refusal(call.bot, &call.args.tool, call.binding, retry, &failure)
@@ -346,7 +347,8 @@ impl Registry {
                 return Err(failure);
             }
         };
-        // The committed start binds this request even if its connection is replaced in flight.
+        // Admission binds this request even if its connection is replaced in flight.
+        let activity = Activity::start(call.bot, event.id, ActivityKind::Tool, CALL, DestinationKind::Mcp);
         let mut result = session.call(&tool.name, call.args.arguments).await;
         if let Err(error) = result.as_ref()
             && error.kind != HttpError::RemoteCallFailed
@@ -406,7 +408,12 @@ impl Registry {
                 Err(failure)
             }
         };
-        self.store().record_tool(call.bot, event, None).await?;
+        let status = match event.status {
+            ToolStatus::Completed => TerminalStatus::Completed,
+            ToolStatus::Interrupted => TerminalStatus::Interrupted,
+            _ => TerminalStatus::Failed,
+        };
+        activity.finish(status, event.problem.as_ref().map(|problem| &problem.problem));
         result
     }
 

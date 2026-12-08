@@ -8,6 +8,7 @@ pub(crate) mod mcp;
 mod notifications;
 mod observations;
 mod recall_index;
+pub(crate) mod recovery;
 pub(crate) mod scheduled_tasks;
 pub(crate) mod schema;
 mod timeline;
@@ -30,6 +31,7 @@ pub(crate) use tools::{
 };
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
@@ -255,12 +257,31 @@ pub(crate) enum Admission {
         attachments: Vec<Stored>,
         desktop: Option<DesktopSource>,
         model: RigConnection,
+        execution: ActiveExecution,
     },
+}
+
+/// Holds an admission through terminal settlement, including runtimes without a work row.
+#[derive(bevy_ecs::component::Component, Debug)]
+pub(crate) struct ActiveExecution(Arc<AtomicUsize>);
+
+impl ActiveExecution {
+    fn admit(active: &Arc<AtomicUsize>) -> Self {
+        active.fetch_add(1, Ordering::Relaxed);
+        Self(active.clone())
+    }
+}
+
+impl Drop for ActiveExecution {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
 }
 
 struct Database {
     connection: Connection,
     settings: Settings,
+    active_executions: Arc<AtomicUsize>,
     pending_approvals: HashMap<Uuid, approvals::Pending>,
     pending_credential_requests: HashMap<Uuid, credential_requests::Pending>,
 }
@@ -297,16 +318,17 @@ pub(crate) struct Store {
     changes: watch::Sender<u64>,
     live: Arc<events::LiveReplies>,
     shutdown: Shutdown,
+    pub(crate) activities: crate::logging::Activities,
 }
 
 impl Store {
-    fn recover_pending_requests_and_tools(connection: &mut Connection) -> Result<()> {
+    fn recover_pending_requests_and_effects(connection: &mut Connection) -> Result<()> {
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .context("begin startup recovery")?;
         approvals::expire_on_restart(&tx).context("recover Bot approval requests")?;
         credential_requests::expire_on_restart(&tx).context("recover Credential Requests")?;
-        tools::recover_interrupted(&tx).context("recover Conversation tool progress")?;
+        recovery::recover_guards(&tx).context("recover external effect guards")?;
         tx.commit().context("commit startup recovery")
     }
 
@@ -320,7 +342,7 @@ impl Store {
     /// # Errors
     /// Returns an error if recovery or loading the Store's runtime state fails.
     pub(crate) fn recover_on_startup(mut connection: Connection) -> Result<Self> {
-        Self::recover_pending_requests_and_tools(&mut connection)?;
+        Self::recover_pending_requests_and_effects(&mut connection)?;
         let settings = Settings::load(&connection)?;
         work::restart(&mut connection, settings.connection().is_some())
             .context("recover Conversation work")?;
@@ -332,6 +354,7 @@ impl Store {
             db: Arc::new(Mutex::new(Database {
                 connection,
                 settings,
+                active_executions: Arc::default(),
                 pending_approvals: HashMap::new(),
                 pending_credential_requests: HashMap::new(),
             })),
@@ -339,7 +362,14 @@ impl Store {
             changes: watch::Sender::new(0),
             live: Arc::new(live),
             shutdown: Shutdown::new(),
+            activities: crate::logging::Activities::default(),
         })
+    }
+
+    /// Serialize detached runtime admission with selection changes under the same store lock.
+    pub(crate) fn admit_execution(&self) -> ActiveExecution {
+        let db = self.db.lock().expect("SQLite connection lock poisoned");
+        ActiveExecution::admit(&db.active_executions)
     }
 
     pub(crate) fn shutdown(&self) -> &Shutdown {
@@ -377,8 +407,11 @@ impl Store {
         update: SettingsUpdate,
         confirmation: crate::settings::SwitchConfirmation,
     ) -> Result<Update> {
-        self.run(move |db| db.settings.update(&mut db.connection, update, confirmation))
-            .await
+        self.run(move |db| {
+            let active_executions = db.active_executions.load(Ordering::Acquire);
+            db.settings.update(&mut db.connection, update, confirmation, active_executions)
+        })
+        .await
     }
 
     pub(crate) async fn provider_status(&self) -> Result<ProviderStatus, ProviderError> {
@@ -410,9 +443,13 @@ impl Store {
         confirmation: crate::settings::SwitchConfirmation,
     ) -> Result<ProviderStatus, ProviderError> {
         self.run(move |db| {
-            Ok(db
-                .settings
-                .mutate_provider(&mut db.connection, mutation, confirmation))
+            let active_executions = db.active_executions.load(Ordering::Acquire);
+            Ok(db.settings.mutate_provider(
+                &mut db.connection,
+                mutation,
+                confirmation,
+                active_executions,
+            ))
         })
         .await?
     }
@@ -507,6 +544,7 @@ impl Store {
             })
             .await?;
         if deleted {
+            self.activities.discard_bot(bot);
             self.changes
                 .send_modify(|deletions| *deletions = deletions.wrapping_add(1));
         }
@@ -650,6 +688,7 @@ impl Store {
                         params![message_id, sender.as_bytes()],
                     )?;
                 }
+                let execution = ActiveExecution::admit(&db.active_executions);
                 transaction.commit()?;
                 Ok(Admission::Accepted {
                     history,
@@ -659,6 +698,7 @@ impl Store {
                     attachments,
                     desktop,
                     model,
+                    execution,
                 })
             })
             .await?;
@@ -698,6 +738,7 @@ impl Store {
                     )?;
                 }
                 work::settle(&transaction, bot, work, Ok(()))?;
+                recovery::clear_effect_receipts(&transaction, bot, recovery::ReceiptOwner::Turn(turn_id))?;
                 transaction.commit()?;
                 Ok((event, id))
             })
@@ -847,7 +888,6 @@ enum ReplyOrigin {
     Chat(Uuid),
     DelegatedReport(Uuid),
     ScheduledTask,
-    SubagentRetry,
 }
 
 fn settle_reply(
@@ -902,9 +942,7 @@ fn settle_reply(
     timeline::publish_item(tx, bot, position, true)?;
     match origin {
         ReplyOrigin::Chat(_) => {}
-        ReplyOrigin::ScheduledTask
-        | ReplyOrigin::SubagentRetry
-        | ReplyOrigin::DelegatedReport(_) => {
+        ReplyOrigin::ScheduledTask | ReplyOrigin::DelegatedReport(_) => {
             notifications::append_background_result(tx, bot, reply.parts.background_summary())?;
         }
     }

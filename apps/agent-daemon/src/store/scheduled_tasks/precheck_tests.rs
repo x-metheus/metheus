@@ -1,15 +1,12 @@
 use chrono::{Duration, Utc};
 use metheus_daemon_instance::{DaemonHome, LockedDaemonHome};
 use metheus_protocol::Problem;
-use rusqlite::Connection;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::super::{History, Store, ToolConfirmation};
+use super::super::{History, Store};
 use super::{ActionRun, Plan, Report, Run, Stage};
 use crate::activity_problems;
-use crate::agent::execution_permissions::PermissionMode;
-use crate::desktop_tools::Desktops;
 use crate::precheck::Finding;
 use crate::random_secret;
 
@@ -82,25 +79,15 @@ impl Fixture {
             .expect("the time Trigger should admit a Run")
     }
 
-    async fn start_precheck_retry(&self, plan: &Plan) -> Run {
-        let failed = self.start(plan).await;
-        self.store
-            .complete_precheck(
-                failed.id,
-                Err(activity_problems::problem(
-                    Problem::PrecheckReadFailed,
-                    "The check failed.",
-                )),
-                History::Live,
-            )
-            .await
-            .unwrap()
-            .unwrap();
-        self.settle_precheck_report(failed.id).await;
-        let ToolConfirmation::Precheck(retry) = self.confirm(failed.id).await else {
-            panic!("expected confirmed Precheck retry");
-        };
-        retry
+    async fn start_legacy_detached_precheck(&self, plan: &Plan) -> Run {
+        let run = self.start(plan).await;
+        // A v3 one-time retry could have a Precheck Run with its plan already deleted.
+        let task = plan.id;
+        self.store.with_connection(move |db| {
+            db.execute("DELETE FROM scheduled_tasks WHERE id = ?1", [task.as_bytes()])?;
+            Ok(())
+        }).await.unwrap();
+        run
     }
 
     async fn settle_precheck_report(&self, run: Uuid) {
@@ -128,18 +115,6 @@ impl Fixture {
         self.store = Store::open(&self.home.database()).unwrap();
     }
 
-    async fn confirm(&self, offer: Uuid) -> ToolConfirmation {
-        self.store
-            .confirm_tool_retry(
-                self.bot,
-                offer,
-                None,
-                Desktops::new(self.store.clone()),
-                History::Restore,
-            )
-            .await
-            .unwrap()
-    }
 }
 
 fn once() -> Value {
@@ -557,151 +532,59 @@ async fn cancellation_revokes_action_eligibility_before_rig_dispatch() {
 }
 
 #[tokio::test]
-async fn confirmed_retry_runs_the_original_precheck_after_one_time_removal_and_restart() {
-    assert_finding(retry_removed_task(file_check(), &[("version.txt", "B")]).await);
-}
-
-#[tokio::test]
-async fn a_rerun_consumes_the_interrupted_precheck_retry_offer() {
+async fn a_second_restart_retains_the_interrupted_run_without_timeline_activity() {
     let mut fixture = Fixture::new().await;
     let plan = fixture.plan(recurring(), file_check()).await;
-    let retry = fixture.start_precheck_retry(&plan).await;
+    let first = fixture.start(&plan).await;
 
     fixture.restart();
-    let [rerun]: [Run; 1] = fixture
-        .store
-        .recover_scheduled()
-        .await
-        .unwrap()
-        .try_into()
-        .unwrap_or_else(|_| panic!("expected one automatic rerun"));
-    assert_ne!(rerun.id, retry.id);
-    fixture
-        .store
-        .complete_precheck(rerun.id, Ok(INITIAL.to_owned()), History::Live)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(matches!(
-        fixture.confirm(retry.id).await,
-        ToolConfirmation::Unavailable
-    ));
-    let snapshot = fixture
-        .store
-        .conversation_snapshot(fixture.bot)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(snapshot.tools().any(|tool| {
-        tool.id == rerun.id
-            && tool.retry_of == Some(retry.id)
-            && matches!(tool.status, crate::store::ToolStatus::Completed)
-    }));
-}
-
-#[tokio::test]
-async fn an_interrupted_precheck_rerun_offers_no_retry() {
-    let mut fixture = Fixture::new().await;
-    let plan = fixture.plan(recurring(), file_check()).await;
-    fixture.start_precheck_retry(&plan).await;
-
-    fixture.restart();
-    let rerun = fixture
-        .store
-        .recover_scheduled()
-        .await
-        .unwrap()
-        .pop()
-        .unwrap();
-    let messages = fixture.messages().await;
+    let [rerun]: [Run; 1] = fixture.store.recover_scheduled().await.unwrap()
+        .try_into().unwrap_or_else(|_| panic!("expected one automatic rerun"));
+    assert_ne!(rerun.id, first.id);
+    assert!(matches!(rerun.stage, Stage::Precheck(_)));
     fixture.restart();
     assert!(fixture.store.recover_scheduled().await.unwrap().is_empty());
-    assert!(matches!(
-        fixture.confirm(rerun.id).await,
-        ToolConfirmation::Unavailable
-    ));
-    let snapshot = fixture
-        .store
-        .conversation_snapshot(fixture.bot)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(snapshot.tools().any(|tool| {
-        tool.id == rerun.id
-            && matches!(tool.status, crate::store::ToolStatus::Interrupted)
-            && tool.retry.is_none()
-    }));
-    assert_eq!(fixture.messages().await, messages);
+    let failures = fixture.store.scheduled_run_failures(fixture.bot).await.unwrap();
+    assert_eq!(failures.len(), 1);
+    assert_eq!((failures[0].task, failures[0].run), (plan.id, rerun.id));
+    assert_eq!(failures[0].problem.problem, metheus_protocol::ProblemKind::Daemon(Problem::ScheduledRunInterrupted));
+    let snapshot = fixture.store.conversation_snapshot(fixture.bot).await.unwrap().unwrap();
+    assert!(snapshot.tools().next().is_none());
+    assert!(fixture.messages().await.is_empty());
 }
 
 #[tokio::test]
-async fn a_detached_precheck_retry_settles_as_interrupted_on_restart() {
+async fn a_legacy_detached_precheck_is_retained_as_interrupted_on_restart() {
     let mut fixture = Fixture::new().await;
     let plan = fixture.plan(once(), file_check()).await;
-    let retry = fixture.start_precheck_retry(&plan).await;
+    let run = fixture.start_legacy_detached_precheck(&plan).await;
     assert!(fixture.plans().await.is_empty());
 
-    // Represent an unfinished retry saved by an older Agent Daemon before restarting.
-    Connection::open(fixture.home.database()).unwrap().execute(
-        "UPDATE conversation_timeline SET data = json_set(json_remove(data, '$.kind'), '$.name', 'Precheck for Release check') WHERE item_id = ?1",
-        [retry.id.to_string()],
-    ).unwrap();
-    let messages = fixture.messages().await;
     fixture.restart();
     assert!(fixture.store.recover_scheduled().await.unwrap().is_empty());
-    assert!(!fixture.store.precheck_is_active(retry.id).unwrap());
-    let snapshot = fixture
-        .store
-        .conversation_snapshot(fixture.bot)
-        .await
-        .unwrap()
-        .unwrap();
-    let snapshot = serde_json::to_value(snapshot).unwrap();
-    let retry_id = retry.id.to_string();
-    let attempt = snapshot["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["tool"]["id"] == retry_id)
-        .expect("the interrupted retry stays in Conversation activity");
-    assert_eq!(attempt["tool"]["kind"], "precheck");
-    assert_eq!(attempt["tool"]["name"], "Release check");
-    assert_eq!(
-        attempt["tool"]["problem"]["code"],
-        "precheck_interrupted_by_restart"
-    );
-    assert_eq!(fixture.messages().await, messages);
+    assert!(!fixture.store.precheck_is_active(run.id).unwrap());
+    let failures = fixture.store.scheduled_run_failures(fixture.bot).await.unwrap();
+    assert_eq!(failures.len(), 1);
+    assert_eq!((failures[0].task, failures[0].run), (plan.id, run.id));
+    assert!(failures[0].deleted_one_time_plan);
+    assert!(fixture.messages().await.is_empty());
 }
 
 #[tokio::test]
-async fn a_detached_retry_failure_recovers_before_action_dispatch() {
+async fn a_detached_precheck_failure_recovers_before_action_dispatch() {
     let mut fixture = Fixture::new().await;
     let plan = fixture.plan(once(), file_check()).await;
-    let retry = fixture.start_precheck_retry(&plan).await;
+    let run = fixture.start_legacy_detached_precheck(&plan).await;
     let mut failure = activity_problems::problem(
         Problem::PrecheckInputTooLarge { limit_kib: 1024 },
         "The Precheck file exceeds the 1 MiB limit.",
     );
     failure.output = Some("Input detail: [REDACTED]".to_owned());
-    fixture
-        .store
-        .complete_precheck(retry.id, Err(failure.clone()), History::Live)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(fixture.plans().await.is_empty());
-    assert!(matches!(
-        fixture.confirm(retry.id).await,
-        ToolConfirmation::Unavailable
-    ));
+    fixture.store.complete_precheck(run.id, Err(failure.clone()), History::Live)
+        .await.unwrap().unwrap();
     fixture.restart();
-    let [rerun]: [Run; 1] = fixture
-        .store
-        .recover_scheduled()
-        .await
-        .unwrap()
-        .try_into()
-        .unwrap_or_else(|_| panic!("expected one automatic rerun"));
+    let [rerun]: [Run; 1] = fixture.store.recover_scheduled().await.unwrap()
+        .try_into().unwrap_or_else(|_| panic!("expected one automatic rerun"));
     let Stage::Action(action) = rerun.stage else {
         panic!("expected to recover the saved failure without another Precheck");
     };
@@ -709,132 +592,9 @@ async fn a_detached_retry_failure_recovers_before_action_dispatch() {
         panic!("expected a failure finding");
     };
     assert_eq!(problem, failure);
-    assert!(matches!(
-        fixture.confirm(retry.id).await,
-        ToolConfirmation::Unavailable
-    ));
     fixture.settle_precheck_report(rerun.id).await;
-    assert!(matches!(
-        fixture.confirm(retry.id).await,
-        ToolConfirmation::Precheck(_)
-    ));
-}
-
-#[tokio::test]
-async fn confirmed_retry_restores_the_script_and_its_baseline() {
-    let stage = retry_removed_task(
-        version_script(),
-        &[
-            ("release.json", r#"{"version":"1.1"}"#),
-            ("channel.txt", "stable"),
-        ],
-    )
-    .await;
-    let Stage::Action(action) = stage else {
-        panic!("expected Action from the retried script");
-    };
-    let finding = serde_json::to_value(action.finding).unwrap();
-    assert_eq!(finding["previous"]["version"], "1.0");
-    assert_eq!(finding["current"]["version"], "1.1");
-}
-
-async fn retry_removed_task(definition: Value, inputs: &[(&str, &str)]) -> Stage {
-    let mut fixture = Fixture::new().await;
-    let mut timing = once();
-    timing["permissionMode"] = json!("read_only");
-    let plan = fixture.plan(timing, definition.clone()).await;
-    let failed = fixture.start(&plan).await;
-    let original_scope = failed.task.execution(failed.id);
-    assert_eq!(original_scope.mode, PermissionMode::ReadOnly);
-    let Stage::Precheck(first_check) = failed.stage else {
-        panic!("expected the initial Precheck");
-    };
-    let workspace = tempfile::tempdir().unwrap();
-    let path = workspace.path().canonicalize().unwrap();
-    let observation = first_check
-        .observe(
-            &fixture.store,
-            fixture.bot,
-            original_scope,
-            Some(path.clone()),
-        )
-        .await;
-    assert!(observation.is_err());
-    let completed = fixture
-        .store
-        .complete_precheck(failed.id, observation, History::Restore)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(completed.action.is_some());
-    assert!(fixture.messages().await.is_empty());
-    fixture.settle_precheck_report(failed.id).await;
-    assert!(fixture.plans().await.is_empty());
-    let snapshot = fixture
-        .store
-        .conversation_snapshot(fixture.bot)
-        .await
-        .unwrap()
-        .unwrap();
-    let tool = snapshot.tools().next().expect("failed Precheck activity");
-    let retry = tool.retry.as_ref().expect("Precheck retry offer");
-    assert!(!retry.outcome_unknown);
-    let offer = tool.id;
-
-    fixture.restart();
-    let ToolConfirmation::Precheck(retry) = fixture.confirm(offer).await else {
-        panic!("expected confirmed Precheck retry")
-    };
-    assert_ne!(retry.id, failed.id);
-    let retry_scope = retry.task.execution(retry.id);
-    assert_eq!(retry_scope.task, plan.id);
-    assert_eq!(retry_scope.mode, original_scope.mode);
-    let Stage::Precheck(check) = retry.stage else {
-        panic!("retry skipped Precheck")
-    };
-    assert_eq!(serde_json::to_value(&check).unwrap(), definition);
-    assert!(matches!(
-        fixture.confirm(offer).await,
-        ToolConfirmation::Unavailable
-    ));
-    for (name, content) in inputs {
-        std::fs::write(path.join(name), content).unwrap();
-    }
-    let observation = check
-        .observe(&fixture.store, fixture.bot, retry_scope, Some(path))
-        .await;
-    let action = fixture
-        .store
-        .complete_precheck(retry.id, observation, History::Restore)
-        .await
-        .unwrap()
-        .unwrap()
-        .action
-        .unwrap();
-    assert_eq!(action.id, retry.id);
-    assert_eq!(action.task.execution(action.id), retry_scope);
-    assert!(
-        fixture
-            .store
-            .finish_scheduled(
-                retry.id,
-                Report::Completed("The release changed. I suggest updating version.txt.".into())
-            )
-            .await
-            .unwrap()
-            .is_some()
-    );
-    let messages = fixture.messages().await;
-    assert_eq!(messages.len(), 2);
-    assert!(messages[1].contains("I suggest updating version.txt."));
-    for (name, content) in inputs {
-        assert_eq!(
-            std::fs::read_to_string(workspace.path().join(name)).unwrap(),
-            *content
-        );
-    }
-    assert!(fixture.plans().await.is_empty());
-    action.stage
+    assert!(fixture.store.scheduled_run_failures(fixture.bot).await.unwrap().is_empty());
+    assert_eq!(fixture.messages().await, ["The release check failed."]);
 }
 
 #[tokio::test]

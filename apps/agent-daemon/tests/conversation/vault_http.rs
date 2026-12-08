@@ -245,6 +245,7 @@ async fn dispatches_bound_http_and_scrubs_model_events_history_and_logs() {
     let mut command = settings_command(&db, &provider);
     let proxy_url = proxy.url("");
     command
+        .arg("--file-logs")
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
         .env("METHEUS_AGENT_MODEL", MODEL_ID)
         .env("METHEUS_AGENT_OBSERVATION_MESSAGE_TOKENS", "180")
@@ -424,6 +425,7 @@ async fn dispatches_bound_http_and_scrubs_model_events_history_and_logs() {
             .unwrap()
             .unwrap();
         assert_secret_free(data.to_string().as_bytes());
+        assert_ne!(data["kind"], "tool");
         if name == "committed" {
             break;
         }
@@ -484,20 +486,21 @@ async fn dispatches_bound_http_and_scrubs_model_events_history_and_logs() {
     .expect("the observation was stored");
     assert_secret_free(observations.as_bytes());
     daemon.stop().await;
-    let persisted: String = sqlite
-        .query_row(
-            "SELECT input FROM tool_retry_inputs
-         WHERE json_extract(input, '$.function.arguments.url') LIKE '%/broken'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_secret_free(persisted.as_bytes());
-    let persisted: Value = serde_json::from_str(&persisted).unwrap();
-    assert_eq!(
-        persisted["function"]["arguments"],
-        auth(format!("{origin}/broken"), "GET", handle)
-    );
+    let log = std::fs::read(daemon_home(&db).join("logs/agent-daemon.log")).unwrap();
+    assert_secret_free(&log);
+    let log = String::from_utf8(log).unwrap();
+    let mut http_activity = log.lines().filter(|line| line.contains("activity_name=\"http_request\""));
+    assert!(http_activity.clone().any(|line| line.contains("Activity started")));
+    assert!(http_activity.any(|line| {
+        line.contains("Activity completed") && line.contains("terminal_status=\"completed\"")
+    }));
+    assert!(!log.contains("/broken"), "activity logs must omit destination URLs");
+    let tools: i64 = sqlite.query_row(
+        "SELECT count(*) FROM conversation_timeline WHERE kind = 'tool'",
+        [],
+        |row| row.get(0),
+    ).unwrap();
+    assert_eq!(tools, 0);
     let source: String = sqlite
         .query_row(
             "SELECT group_concat(text, char(10)) FROM conversation_messages",

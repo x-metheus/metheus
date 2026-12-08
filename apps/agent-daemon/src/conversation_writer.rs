@@ -31,7 +31,7 @@ use crate::store::scheduled_tasks::{
 };
 use crate::store::work::{Report, Retry, Settlement, TurnFailure};
 use crate::store::{
-    Admission, CardRejection, History, Message, MessageInput, Reply, Store, SubagentReport,
+    ActiveExecution, Admission, CardRejection, History, Message, MessageInput, Reply, Store, SubagentReport,
     ToolConfirmation, ToolInput, ToolProgress, TurnEvent,
 };
 
@@ -79,6 +79,7 @@ pub(crate) struct SettledTurn {
     pub(crate) duties: Option<duties::Update>,
     pub(crate) work: Settlement,
     pub(crate) streams: Vec<ReplySink>,
+    pub(crate) executions: Vec<ActiveExecution>,
 }
 
 /// Shared handle for submitting ordered writes to the Conversation coordinator.
@@ -916,6 +917,7 @@ pub(crate) async fn run(
                         attachments,
                         desktop,
                         model,
+                        execution,
                     }) => {
                         recall.history_changed();
                         let receipt = card_response.as_ref().map(|response| {
@@ -932,6 +934,7 @@ pub(crate) async fn run(
                                 desktop,
                                 model,
                                 stream,
+                                execution,
                             }))
                             .map_err(|_| WriterError::RuntimeUnavailable)
                             .map(|()| {
@@ -1042,6 +1045,7 @@ pub(crate) async fn run(
                 duties,
                 work,
                 streams,
+                executions,
             }) => {
                 let terminal = match answer {
                     Ok(answer) => {
@@ -1092,6 +1096,7 @@ pub(crate) async fn run(
                         }
                     }
                 };
+                drop(executions);
                 for stream in streams {
                     stream.send(terminal.clone());
                 }

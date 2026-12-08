@@ -125,7 +125,7 @@ impl LiveReplies {
     }
 }
 
-fn bot_exists(db: &Connection, bot: Uuid) -> rusqlite::Result<bool> {
+pub(super) fn bot_exists(db: &Connection, bot: Uuid) -> rusqlite::Result<bool> {
     db.query_row(
         "SELECT EXISTS (SELECT 1 FROM bots WHERE id = ?1)",
         [bot.as_bytes()],

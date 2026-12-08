@@ -10,6 +10,7 @@ mod backup;
 pub(crate) use backup::BackupOperation;
 #[cfg(test)]
 mod tests;
+mod v4;
 
 // "MTHS" in the SQLite file header. This marker is shared by all released schemas.
 const METHEUS_APP_ID: i32 = 0x4D54_4853;
@@ -43,6 +44,10 @@ const MIGRATIONS: &[Migration] = &[
         // Precheck Run input can now hold a failure finding. Older daemons would rerun
         // the Precheck instead of resuming the Action. Existing input needs no rewrite.
         apply: |_| Ok(()),
+        disable_foreign_keys: false,
+    },
+    Migration {
+        apply: v4::migrate,
         disable_foreign_keys: false,
     },
 ];
