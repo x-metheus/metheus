@@ -103,6 +103,7 @@ impl Store {
         &self,
         bot: Uuid,
         superseded: &HashSet<i64>,
+        retry_inputs: &[i64],
         mut activation: impl FnMut(&MemorySnapshot) -> Option<MemoryActivation>,
     ) -> Result<MemorySnapshot> {
         #[cfg(test)]
@@ -149,13 +150,13 @@ impl Store {
                  LEFT JOIN memory_reports report ON report.message_id = m.id
                  LEFT JOIN card_responses card ON card.message_id = m.id
                  LEFT JOIN message_cards parts ON parts.message_id = m.id
-                 WHERE m.bot_id = ?1 AND NOT EXISTS (
+                 WHERE m.bot_id = ?1 AND (m.id IN (SELECT value FROM json_each(?2)) OR NOT EXISTS (
                      SELECT 1 FROM memory_observations o WHERE o.bot_id = m.bot_id
                        AND o.active = 1 AND m.id > o.after_id AND m.id <= o.through_id
-                 )
+                 ))
                  ORDER BY m.id",
             )?;
-            let rows = query.query_map([key], |row| {
+            let rows = query.query_map(params![key, serde_json::to_string(retry_inputs)?], |row| {
                 Ok(HistoricalMessage {
                     id: row.get(0)?,
                     role: row.get(1)?,
@@ -372,7 +373,7 @@ mod tests {
             .unwrap();
 
         let snapshot = store
-            .memory_snapshot(bot, &HashSet::new(), |_| None)
+            .memory_snapshot(bot, &HashSet::new(), &[], |_| None)
             .unwrap();
         let prefix = snapshot.observations[..2].to_vec();
         assert!(
@@ -388,7 +389,7 @@ mod tests {
         );
 
         let corrected = store
-            .memory_snapshot(bot, &HashSet::from([first]), |snapshot| {
+            .memory_snapshot(bot, &HashSet::from([first]), &[], |snapshot| {
                 snapshot
                     .reflection
                     .as_ref()

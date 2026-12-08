@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use axum::response::sse::Event;
 use rig_basics::subagents::{MESSAGE, SpawnedAgent, TASK, WAIT};
 use rig_core::completion::Message;
-use rig_core::effect::EffectId;
-use rig_core::message::StopReason;
+use rig_core::effect::{Answered, EffectId};
+use rig_core::message::{StopReason, turn_delivered_no_answer};
 use rig_harness::prelude::*;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
@@ -28,7 +28,7 @@ use crate::store::{
     ActiveExecution, ActivityStart, Admission, History, Reply, ReplyFragment, ReplyParts,
     ReplySegment, RestoredConversation, SubagentRetry, ToolRetry,
     scheduled_tasks::{Plan, Run, Stage, events::Event as TriggerEvent},
-    work::{Settlement, TurnFailure},
+    work::{Continuation, Settlement, TurnFailure},
 };
 
 #[cfg(test)]
@@ -107,6 +107,7 @@ pub(crate) struct TurnRequest {
     pub(crate) model: Connection,
     pub(crate) stream: Option<ReplySink>,
     pub(crate) execution: ActiveExecution,
+    pub(crate) continuation: Option<Continuation>,
 }
 
 /// A subscriber may fall behind or disconnect without holding up Rig or SQLite.
@@ -179,11 +180,16 @@ pub(crate) struct ConversationTools {
 #[derive(Component)]
 struct CardResponseInput;
 
+/// Instructions for resuming work are internal to its Turn.
+#[derive(Component)]
+pub(super) struct ContinueWork(pub(super) Continuation);
+
 struct DeliveredUser {
     id: MessageId,
     source: UserMessageSource,
     original: Entry,
     authored: bool,
+    continuation: bool,
     had_attachments: bool,
     desktop: Option<DesktopSource>,
 }
@@ -216,7 +222,7 @@ impl TurnDelivery {
 pub(super) struct ReplyTurn {
     pub(super) id: Uuid,
     streamed: bool,
-    checked_report_activity: bool,
+    started_reports: usize,
     model: Option<ModelStep>,
     last_interim: Option<MessageId>,
 }
@@ -424,7 +430,7 @@ fn deliver(world: &mut World) {
                             .load_queued(source, history)
                     });
                     match queued {
-                        Ok(Some(Admission::Accepted {
+                        Ok(Some((Admission::Accepted {
                             history,
                             message_id,
                             text,
@@ -433,7 +439,7 @@ fn deliver(world: &mut World) {
                             desktop,
                             model,
                             execution,
-                        })) => TurnRequest {
+                        }, continuation))) => TurnRequest {
                             bot: source.bot,
                             history: history.map(|history| *history),
                             message_id,
@@ -444,6 +450,7 @@ fn deliver(world: &mut World) {
                             model,
                             stream: None,
                             execution,
+                            continuation,
                         },
                         Ok(None) => {
                             conversations
@@ -543,13 +550,24 @@ fn deliver(world: &mut World) {
                 model,
                 stream,
                 execution,
+                continuation,
             } = request;
             let agent = conversations.root(world, bot, history, model, &mut first);
             let response_input = card_response.is_some();
-            let text = card_response.map_or(text, |response| {
-                serde_json::to_string(&response).expect("serialize Card Response")
-            });
-            let mut incoming = Incoming::new(text, DeliveryMode::Steer).literal();
+            let mut incoming = if let Some(continuation) = &continuation {
+                let text = format!(
+                    "Continue the interrupted work identified by [Input to resume] in the committed Conversation history. \
+                     Account for replies already shown. {} completed external operation(s) are recorded for this attempt. \
+                     Avoid repeating writes. If a matching operation must be repeated, the user must confirm it again.",
+                    continuation.completed_effects,
+                );
+                Incoming::new(text, DeliveryMode::Steer).with_author(Author::plugin("metheus-daemon"))
+            } else {
+                let text = card_response.map_or(text, |response| {
+                    serde_json::to_string(&response).expect("serialize Card Response")
+                });
+                Incoming::new(text, DeliveryMode::Steer).literal()
+            };
             let connection = world
                 .get::<Connection>(agent)
                 .expect("a Bot has its admitted connection");
@@ -574,6 +592,9 @@ fn deliver(world: &mut World) {
             ));
             if response_input {
                 delivery.insert(CardResponseInput);
+            }
+            if let Some(continuation) = continuation {
+                delivery.insert(ContinueWork(continuation));
             }
             if let Some(desktop) = desktop {
                 delivery.insert(desktop);
@@ -822,8 +843,11 @@ fn on_delivery(
         let stream = world.entity_mut(entity).take::<ReplySink>();
         let execution = world.entity_mut(entity).take::<ActiveExecution>();
         let desktop = world.get::<DesktopSource>(entity).copied();
-        let authored = world.get::<CardResponseInput>(entity).is_none();
-        if let Some(mut observation) = world.get_mut::<LiveSources>(agent) {
+        let continuation = world.entity_mut(entity).take::<ContinueWork>();
+        let authored = continuation.is_none() && world.get::<CardResponseInput>(entity).is_none();
+        if continuation.is_none()
+            && let Some(mut observation) = world.get_mut::<LiveSources>(agent)
+        {
             observation.committed(entry, source.message_id);
         }
         let conversation = world
@@ -854,11 +878,15 @@ fn on_delivery(
             source,
             original,
             authored,
+            continuation: continuation.is_some(),
             had_attachments,
             desktop,
         });
         delivery.streams.extend(stream);
         delivery.executions.extend(execution);
+        if let Some(continuation) = continuation {
+            turn.insert(continuation);
+        }
         turn.insert_if_new(DutyTurn::default());
     });
 }
@@ -878,7 +906,7 @@ fn on_turn(
             ReplyTurn {
                 id: Uuid::new_v4(),
                 streamed: false,
-                checked_report_activity: false,
+                started_reports: 0,
                 model: None,
                 last_interim: None,
             },
@@ -900,18 +928,28 @@ fn on_model_request(
     let Ok((&CallOf(turn), &ForAgent(agent), effect, request)) = calls.get(built.entity) else {
         return;
     };
-    let mut activity = roots.get(agent).ok().zip(turns.get_mut(turn).ok());
-    let delivery = deliveries.get_mut(turn);
-    if let Some((_, (reply, _))) = &mut activity {
-        let subscribers = delivery.as_ref().map_or(0, |delivery| delivery.streams.len());
-        reply.begin_model_step(effect.id(), subscribers);
-    }
-    let Ok(mut delivery) = delivery else {
-        if let Some((bot, (reply, Some(reports)))) = activity {
-            begin_report_activity(bot.0, reply, reports, &journal);
-        }
+    let (Ok(&BotAgent(bot)), Ok((mut reply, reports))) = (roots.get(agent), turns.get_mut(turn)) else {
         return;
     };
+    let mut delivery = deliveries.get_mut(turn).ok();
+    let subscribers = delivery.as_ref().map_or(0, |delivery| delivery.streams.len());
+    reply.begin_model_step(effect.id(), subscribers);
+    let new_reports = reports.map_or(&[][..], |reports| &reports.0[reply.started_reports..]);
+    let new_sources = delivery.as_ref().map_or(&[][..], |delivery| &delivery.messages[delivery.started..]);
+    if !new_sources.is_empty() || !new_reports.is_empty() {
+        let sources = new_sources.iter().map(|user| user.source).collect();
+        let Ok(started) = writer.started(bot, reply.id, sources, new_reports.to_vec()) else {
+            commands.entity(built.entity).try_insert_if_new(Outcome::refused("work could not be stored"));
+            return;
+        };
+        let activity = if new_sources.is_empty() { ActivityStart::DelegatedReport } else { ActivityStart::Message };
+        journal.store.begin_activity(bot, reply.id, started, activity);
+        reply.started_reports += new_reports.len();
+        if let Some(delivery) = &mut delivery {
+            delivery.started = delivery.messages.len();
+        }
+    }
+    let Some(mut delivery) = delivery else { return; };
     let source = request.history.as_ref().and_then(|history| {
         delivery
             .messages
@@ -927,23 +965,6 @@ fn on_model_request(
             })
     });
     let mut call = commands.entity(built.entity);
-    if delivery.started < delivery.messages.len() {
-        let sources: Vec<_> = delivery.messages[delivery.started..]
-            .iter()
-            .map(|user| user.source)
-            .collect();
-        let message_ids = sources.iter().map(|source| source.message_id).collect();
-        if !writer.started(sources) {
-            call.try_insert_if_new(Outcome::refused("work could not be stored"));
-            return;
-        }
-        if let Some((bot, (reply, _))) = &activity {
-            journal
-                .store
-                .begin_activity(bot.0, reply.id, message_ids, ActivityStart::Message);
-        }
-        delivery.started = delivery.messages.len();
-    }
     delivery.source = source;
     if let Some((_, source, input, desktop)) = delivery.source {
         call.insert((source, input));
@@ -953,36 +974,10 @@ fn on_model_request(
     }
 }
 
-fn begin_report_activity(
-    bot: Uuid,
-    mut reply: Mut<ReplyTurn>,
-    reports: &DeliveredReports,
-    journal: &Journal,
-) {
-    if reply.checked_report_activity {
-        return;
-    }
-    reply.checked_report_activity = true;
-    let sources = reports
-        .0
-        .iter()
-        .filter_map(|report| {
-            agent_wait("activity_report_source", || journal.store.report_source(bot, report))
-                .ok()
-                .flatten()
-                .map(|source| source.message_id)
-        })
-        .collect();
-    journal
-        .store
-        .begin_activity(bot, reply.id, sources, ActivityStart::DelegatedReport);
-}
-
 fn on_tool_request(
     added: On<Add<ToolRequest>>,
     calls: Query<(&CallOf, &Effect, &ForAgent, &ToolRequest, &InReply)>,
-    turns: Query<&TurnDelivery>,
-    reports: Query<&DeliveredReports>,
+    turns: Query<(&ReplyTurn, Option<&TurnDelivery>, Option<&DeliveredReports>)>,
     roots: Query<&BotAgent>,
     mut journal: ResMut<Journal>,
     mut commands: Commands,
@@ -990,9 +985,8 @@ fn on_tool_request(
     let Ok((&CallOf(turn), effect, &ForAgent(agent), tool, place)) = calls.get(added.entity) else {
         return;
     };
-    let input = turns
-        .get(turn)
-        .ok()
+    let Ok((reply, delivery, reports)) = turns.get(turn) else { return; };
+    let input = delivery
         .and_then(|delivery| delivery.source)
         .filter(|(id, ..)| effect.parent == Some(*id));
     let mut call = commands.entity(added.entity);
@@ -1005,8 +999,9 @@ fn on_tool_request(
     if let Ok(bot) = roots.get(agent)
         && let Some(origin) = journal.prepare_delegation(
             input.map(|(_, source, _, _)| source),
-            reports.get(turn).ok(),
+            reports,
             bot.0,
+            reply.id,
             tool,
             place,
         )
@@ -1016,26 +1011,32 @@ fn on_tool_request(
 }
 
 #[derive(Component)]
-struct ProviderTurnFailure(TurnFailure);
+struct ModelTurnFailure(TurnFailure);
 
 fn on_model_call_settled(
     added: On<Add<Settled>>,
-    calls: Query<(&ForAgent, &CallOf, &Outcome), With<ModelRequest>>,
+    calls: Query<(&ForAgent, &CallOf, &Outcome, Has<super::StreamedModelCall>), (With<ModelRequest>, Without<SupersededBy>)>,
     roots: Query<(), With<BotAgent>>,
     mut commands: Commands,
 ) {
-    let Ok((&ForAgent(agent), &CallOf(turn), outcome)) = calls.get(added.entity) else {
+    let Ok((&ForAgent(agent), &CallOf(turn), outcome, streamed)) = calls.get(added.entity) else {
         return;
     };
     if roots.get(agent).is_err() {
         return;
     }
-    let status = outcome.0.as_ref().err().and_then(|error| error.http_status);
+    let failure = match &outcome.0 {
+        Err(error) => Some(TurnFailure::from_model_error(error, streamed)),
+        Ok(Answered::Completion(response)) if turn_delivered_no_answer(&response.choice) => {
+            Some(TurnFailure::EmptyModelReply)
+        }
+        Ok(_) => None,
+    };
     let mut turn = commands.entity(turn);
-    if let Some(failure) = TurnFailure::from_provider_status(status) {
-        turn.try_insert(ProviderTurnFailure(failure));
+    if let Some(failure) = failure {
+        turn.try_insert(ModelTurnFailure(failure));
     } else {
-        turn.try_remove::<ProviderTurnFailure>();
+        turn.try_remove::<ModelTurnFailure>();
     }
 }
 
@@ -1066,7 +1067,7 @@ fn on_settled(
         // Keep durable input identity across settlement. Context refusals must
         // never feed the failed live entry into a later, independent Turn.
         for user in delivery.messages.drain(..) {
-            if context_refused {
+            if context_refused || user.continuation {
                 sources.retire([user.id]);
                 continue;
             }
@@ -1307,9 +1308,14 @@ fn finish_turns(world: &mut World) {
                         TurnFailure::ContextAfterTools
                     };
                 }
-                settled
-                    .get::<ProviderTurnFailure>()
-                    .map_or(TurnFailure::IncompleteReply, |failure| failure.0)
+                if let Some(failure) = settled.get::<ModelTurnFailure>() {
+                    return failure.0;
+                }
+                if matches!(settled.get::<TurnOutcome>(), Some(TurnOutcome::Answered(_))) {
+                    TurnFailure::EmptyModelReply
+                } else {
+                    TurnFailure::BotFailed
+                }
             });
             let duties = settled.take::<DutyTurn>().and_then(|turn| turn.replacement);
             let turn = settled.take::<ReplyTurn>();

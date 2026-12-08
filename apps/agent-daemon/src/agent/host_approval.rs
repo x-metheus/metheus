@@ -277,7 +277,7 @@ impl HostCall {
         let check: approvals::Check = Arc::new(move |_| {
             Ok(resolve(&checked_place, &checked_path).is_ok_and(|current| current == checked_target))
         });
-        let approval = if effect.as_ref().is_some_and(EffectPermit::outcome_unknown) {
+        let approval = if effect.as_ref().is_some_and(EffectPermit::requires_confirmation) {
             approvals::authorize_repeat(&self.store, proposal, check.clone()).await
         } else {
             approvals::authorize_attempt(&self.store, proposal, check.clone()).await

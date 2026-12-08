@@ -30,6 +30,7 @@ import type { CredentialRequest } from "../src/lib/credentialRequests.ts";
 import { clearProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { enProblemControls, enProblems } from "../src/lib/i18n/problems/en.ts";
+import { problemCatalogs, problemControls } from "../src/lib/problems.ts";
 import { connectionState, disconnectService, initializeConnection, pairService } from "../src/lib/pairing.ts";
 import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
 import type { LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
@@ -158,9 +159,9 @@ test("Activity Status hides during each kind of user input and restores the wait
 });
 
 test.each([
-  ["interrupted", { code: "turn_context_retryable", message: "Operator diagnostic" }, enProblemControls.retry],
-  ["failed", { code: "turn_provider_rate_limited", message: "Operator diagnostic" }, undefined],
-] as const)("a Turn with %s work renders the same explanation live, after reopening, and on an older page", async (status, problem, action) => {
+  ["interrupted", { code: "turn_daemon_interrupted", message: "Operator diagnostic" }],
+  ["failed", { code: "turn_provider_rate_limited", message: "Operator diagnostic" }],
+] as const)("a Turn with %s work renders the same retry notice live, after reopening, and on an older page", async (status, problem) => {
   const feed = createConversationFeed();
   const explanation = enProblems[problem.code];
   const browser = new Window();
@@ -172,15 +173,17 @@ test.each([
     browser.document.body.innerHTML = conversationMarkup(feed);
     const notice = [...browser.document.querySelectorAll('[role="alert"]')].find(alert => alert.textContent?.includes(explanation));
     expect(notice).toBeDefined();
-    expect(notice?.querySelector("button")?.textContent).toBe(action);
+    expect(notice?.querySelector("button")?.textContent).toBe(enProblemControls.retry);
     expect(browser.document.body.textContent).not.toContain(problem.message);
   };
 
-  applyConversationFrame(feed, { id: "19", event: "error", data: { ...problem, turnId: "first" } });
-  expect(conversationMarkup(feed)).toContain(explanation);
-  expect(conversationMarkup(feed)).not.toContain(problem.message);
+  applyConversationFrame(feed, { id: "19", event: "error", data: { ...problem, turnId: "first", messageId: user.id } });
+  assertNotice();
   applyConversationFrame(feed, itemFrame("20", failed));
   assertNotice();
+  expect(browser.document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+  applyConversationFrame(feed, messageFrame("21", "1", user, { messageId: user.id, status: "queued" }));
+  expect(conversationMarkup(feed)).not.toContain(explanation);
 
   reconcileConversationSnapshot(feed, { ...messageSnapshot([]), items: [failed] });
   assertNotice();
@@ -221,14 +224,38 @@ test("a live Turn write failure remains visible after reconnecting", async () =>
   }
 });
 
-test("legacy failed work keeps its message and status text", () => {
+test.each(["en", "zh-Hans", "zh-Hant", "ja"] as const)("authentication and unconfigured work offer localized settings in %s", locale => {
   const feed = createConversationFeed();
-  applyConversationFrame(feed, messageFrame("20", "1", user, { messageId: user.id, status: "failed" }));
-  expect(conversationMarkup(feed)).toContain(user.text);
-  expect(conversationMarkup(feed)).toContain("Work failed");
+  const problem = { code: "turn_provider_authentication_failed", message: "Operator diagnostic" } as const;
+  const browser = new Window();
+  function assertNotice(code: "turn_provider_authentication_failed" | "provider_unconfigured", retry: boolean) {
+    browser.document.body.innerHTML = conversationMarkup(feed, locale);
+    const alert = browser.document.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain(problemCatalogs[locale][code]);
+    expect(alert?.querySelector('a[href="#/settings/providers"]')?.textContent).toBe(problemControls[locale].openProviders);
+    expect(alert?.querySelector("button")?.textContent).toBe(retry ? problemControls[locale].retry : undefined);
+  }
+  applyConversationFrame(feed, { id: "19", event: "error", data: { ...problem, turnId: "first", messageId: user.id } });
+  assertNotice(problem.code, true);
+  applyConversationFrame(feed, messageFrame("20", "1", user, { messageId: user.id, status: "failed", problem }));
+  assertNotice(problem.code, true);
+  applyConversationFrame(feed, messageFrame("21", "1", user, { messageId: user.id, status: "queued", reason: "provider_unconfigured" }));
+  assertNotice("provider_unconfigured", false);
+});
 
-  applyConversationFrame(feed, { id: "21", event: "error", data: { code: "turn_failed", message: "Saved legacy explanation", turnId: "old" } });
-  expect(conversationMarkup(feed)).toContain("Saved legacy explanation");
+test.each([
+  ["queued", undefined], ["waiting", undefined], ["failed", undefined],
+  ["failed", "turn_context_after_tools"], ["interrupted", "turn_context_retryable"],
+  ["failed", "turn_empty_model_reply"], ["failed", "tool_subagent_failed"], ["failed", "request_invalid"],
+] as const)("hides a notice for %s work with %s", (status, code) => {
+  const feed = createConversationFeed();
+  const problem = code && { code, message: "Operator diagnostic" };
+  applyConversationFrame(feed, messageFrame("20", "1", user, { messageId: user.id, status, ...(problem && { problem }) }));
+  applyConversationFrame(feed, { id: "21", event: "error", data: { code: code ?? "turn_failed", message: "Operator diagnostic", turnId: "old" } });
+  const markup = conversationMarkup(feed);
+  expect(markup).toContain(user.text);
+  expect(markup).not.toContain('role="alert"');
+  expect(markup).not.toContain("Operator diagnostic");
 });
 
 test("a committed Bot Question can be answered or skipped by the next user input", () => {
@@ -254,7 +281,8 @@ test("a committed Bot Question can be answered or skipped by the next user input
   expect(answered).toContain(">Formal<");
   expect(answered).not.toContain("Casual");
   expect(answered).not.toContain(answer.text);
-  expect(answered).toContain("Retry interrupted work");
+  expect(answered).toContain(enProblemControls.retry);
+  expect(answered).toContain(enProblems.turn_daemon_interrupted);
 });
 
 test.each(["before", "after"])("a per-Bot Card Response item reconciles a submission %s its acknowledgment fails", async order => {
@@ -762,12 +790,12 @@ test.each(["committed", "error", "settled"])("%s clears only its Turn and drops 
       await receive(messageFrame("23", "2", reply));
       expect(session().timeline).toContainEqual({ kind: "message", message: reply });
     } else {
-      const problem = event === "error" ? { code: "turn_reply_incomplete", message: "Reply failed" } : undefined;
+      const problem = event === "error" ? { code: "turn_stream_truncated", message: "Reply failed" } : undefined;
       const data = { turnId, ...problem };
       await receive({ id: "22", event, data });
       expect([...session().provisional.values()]).toEqual(["Second partial reply"]);
-      if (problem) expect(session().error).toMatchObject(problem);
-      else expect(session().error).toBeUndefined();
+      if (problem) expect(session().turnError?.problem).toMatchObject(problem);
+      else expect(session().turnError).toBeUndefined();
     }
     await receive({ event: "fragment_snapshot", data: { turnId, segment: 0, text: "Late snapshot" } });
     await receive({ event: "fragment", data: { turnId, segment: 1, text: "Late text" } });

@@ -1060,11 +1060,11 @@ async fn fail_responses_stream(call: ProviderCall) {
     .await;
 }
 
-async fn expect_model_call_failure(upstream: &mut Upstream, reply: &mut ReplyStream) {
+async fn expect_model_call_failure(upstream: &mut Upstream, reply: &mut ReplyStream, code: &str) {
     tokio::select! {
         biased;
         _ = upstream.provider.next() => panic!("model call unexpectedly retried"),
-        failure = reply.expect("error") => assert_eq!(failure["code"], "turn_reply_incomplete"),
+        failure = reply.expect("error") => assert_eq!(failure["code"], code),
     }
     assert!(reply.next().await.is_none());
 }
@@ -1086,7 +1086,7 @@ async fn model_call_retries_at_most_twice_before_streaming() {
             _ = reply.next() => panic!("model call ended before using its retry budget"),
         }
     }
-    expect_model_call_failure(&mut upstream, &mut reply).await;
+    expect_model_call_failure(&mut upstream, &mut reply, "turn_provider_unavailable").await;
     daemon.stop().await;
 }
 
@@ -1108,7 +1108,7 @@ async fn model_call_does_not_retry_after_streaming() {
     .await;
     assert_eq!(reply.expect("fragment").await["text"], "Partial reply.");
     fail_responses_stream(call).await;
-    expect_model_call_failure(&mut upstream, &mut reply).await;
+    expect_model_call_failure(&mut upstream, &mut reply, "turn_stream_truncated").await;
 
     let bot = daemon.create(&client).await;
     let mut reply = ReplyStream::new(
@@ -1132,7 +1132,7 @@ async fn model_call_does_not_retry_after_streaming() {
     )
     .await;
     fail_responses_stream(call).await;
-    expect_model_call_failure(&mut upstream, &mut reply).await;
+    expect_model_call_failure(&mut upstream, &mut reply, "turn_stream_truncated").await;
     daemon.stop().await;
 }
 

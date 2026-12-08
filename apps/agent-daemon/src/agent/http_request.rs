@@ -296,7 +296,7 @@ async fn execute(
     } else {
         None
     };
-    let outcome_unknown = effect.as_ref().is_some_and(EffectPermit::outcome_unknown);
+    let outcome_unknown = effect.as_ref().is_some_and(EffectPermit::requires_confirmation);
     let vault = store.vault();
     let mut resolved = resolve_credentials(&vault, scope, references.clone()).await?;
     check_bindings(&destination, &resolved)?;

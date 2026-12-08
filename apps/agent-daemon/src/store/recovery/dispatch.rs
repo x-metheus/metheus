@@ -8,7 +8,7 @@ use chrono::Utc;
 use rig_core::effect::Answered;
 use rig_core::serve::Reply;
 use rig_core::tool::{ToolExecutionError, ToolResult};
-use rusqlite::{Connection, Transaction};
+use rusqlite::{Connection, Transaction, params};
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use uuid::Uuid;
@@ -130,11 +130,31 @@ impl Store {
                     return Ok(Err(DispatchError::OutcomeUnknown));
                 }
             }
-            Ok(Ok(EffectPermit { bot, owner, effect, unknown }))
+            let completed = match owner {
+                Some(owner) => super::completed_effect_needs_confirmation(db, bot, owner, &effect)?,
+                None => false,
+            };
+            let tracked_turn = match owner {
+                Some(ReceiptOwner::Turn(turn)) => match work_active(db, turn)? {
+                    Some(true) => Some(turn),
+                    Some(false) => return Ok(Err(DispatchError::Stale)),
+                    None => None,
+                },
+                _ => None,
+            };
+            Ok(Ok(EffectPermit { bot, owner, effect, unknown, completed, tracked_turn }))
         })
         .await
         .map_err(|_| DispatchError::Storage)?
     }
+}
+
+fn work_active(db: &Connection, turn: Uuid) -> rusqlite::Result<Option<bool>> {
+    db.query_row(
+        "SELECT max(status IN ('running', 'waiting')) FROM conversation_work WHERE turn_id = ?1",
+        [turn.as_bytes()],
+        |row| row.get(0),
+    )
 }
 
 /// An effect inspected before approval. Only the dispatch transaction can consume its snapshot.
@@ -144,11 +164,13 @@ pub(crate) struct EffectPermit {
     owner: Option<ReceiptOwner>,
     effect: EffectKey,
     unknown: Vec<GuardId>,
+    completed: bool,
+    tracked_turn: Option<Uuid>,
 }
 
 impl EffectPermit {
-    pub(crate) fn outcome_unknown(&self) -> bool {
-        !self.unknown.is_empty()
+    pub(crate) fn requires_confirmation(&self) -> bool {
+        !self.unknown.is_empty() || self.completed
     }
 
     /// Check and reserve inside the caller's transaction, after authorization succeeds.
@@ -157,8 +179,25 @@ impl EffectPermit {
         tx: &Transaction<'_>,
         call: Uuid,
     ) -> anyhow::Result<Result<(), DispatchError>> {
+        if let Some(turn) = self.tracked_turn
+            && work_active(tx, turn)? != Some(true)
+        {
+            return Ok(Err(DispatchError::Stale));
+        }
+        if let Some(owner) = self.owner
+            && !self.completed
+            && super::completed_effect_needs_confirmation(tx, self.bot, owner, &self.effect)?
+        {
+            return Ok(Err(DispatchError::OutcomeUnknown));
+        }
         let id = GuardId { bot: self.bot, call };
         if super::reserve_guard(tx, id, &self.effect, &self.unknown)? {
+            if let Some(ReceiptOwner::Turn(turn)) = self.owner {
+                tx.execute(
+                    "UPDATE external_effect_guards SET receipt_turn_id = ?3 WHERE bot_id = ?1 AND call_id = ?2",
+                    params![id.bot.as_bytes(), id.call.as_bytes(), turn.as_bytes()],
+                )?;
+            }
             return Ok(Ok(()));
         }
         let guards = super::guards_for(tx, &self.effect)?;
@@ -173,7 +212,7 @@ impl EffectPermit {
 
     /// Arm cancellation recovery immediately after the dispatch transaction commits.
     pub(crate) fn committed(self, store: Store, call: Uuid, runtime: Handle) -> Reservation {
-        if self.outcome_unknown() {
+        if !self.unknown.is_empty() {
             store.effect_recovery.reported.lock().expect("effect recovery lock poisoned")
                 .retain(|(_, id)| !self.unknown.contains(id));
         }
@@ -252,11 +291,22 @@ impl Reservation {
                 }
                 Settlement::Completed | Settlement::Rejected => {
                     if let (Settlement::Completed, Some(owner)) = (settlement, owner) {
+                        let current = match owner {
+                            ReceiptOwner::Turn(_) => tx.query_row(
+                                "SELECT receipt_turn_id FROM external_effect_guards WHERE bot_id = ?1 AND call_id = ?2",
+                                params![id.bot.as_bytes(), id.call.as_bytes()],
+                                |row| row.get::<_, Option<[u8; 16]>>(0),
+                            )?.map_or(owner, |turn| ReceiptOwner::Turn(Uuid::from_bytes(turn))),
+                            ReceiptOwner::ScheduledRun(_) => owner,
+                        };
                         let receipt = EffectReceipt {
                             effect,
                             completed_at: Utc::now().timestamp_millis(),
                         };
-                        super::record_effect_receipt(&tx, id.bot, owner, &receipt)?;
+                        super::record_effect_receipt(&tx, id.bot, current, &receipt)?;
+                        if current != owner {
+                            super::require_confirmation(&tx, id.bot, current, &receipt.effect)?;
+                        }
                     }
                     super::clear_guard(&tx, id)?;
                 }

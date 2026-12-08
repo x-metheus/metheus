@@ -179,13 +179,14 @@ type UnparameterizedProblem = Exclude<DisplayProblem, { params: unknown }>;
 
 const recoveryCodes = {
   "Open Provider settings": [
-    "provider_unconfigured", "turn_reply_incomplete", "turn_provider_authentication_failed",
+    "provider_unconfigured", "turn_provider_authentication_failed",
   ],
   "Open Credential Vault settings": [
     "credential_request_selection_hosts_invalid", "tool_vault_credential_missing",
   ],
   "Try again": [
-    "provider_discovery_failed", "turn_context_retryable",
+    "provider_discovery_failed", "turn_provider_rate_limited", "turn_provider_unavailable",
+    "turn_stream_truncated", "turn_daemon_interrupted",
     "shell_command_failed", "shell_pairing_code_unavailable", "shell_local_daemon_unverified",
     "shell_local_daemon_config_invalid", "shell_local_daemon_port_required", "shell_local_daemon_missing",
     "shell_local_daemon_start_failed", "shell_local_autostart_failed", "shell_local_login_autostart_failed", "shell_daemon_unreachable",

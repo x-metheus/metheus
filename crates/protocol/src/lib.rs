@@ -51,24 +51,35 @@ pub enum Problem {
     WebSearchDefaultProviderUnconfigured,
 
     // Turn failures (#177)
-    /// The Turn exceeded the model context before any tool ran and can be retried.
+    /// The Turn exceeded the model context before any tool ran.
     TurnContextRetryable,
     /// The Turn exceeded the model context after tool execution and should not be rerun.
     TurnContextAfterTools,
-    /// A Turn ended without a complete reply.
+    /// Legacy problem retained for persisted Conversation events.
     TurnReplyIncomplete,
     /// The provider rejected the Turn's credentials.
     TurnProviderAuthenticationFailed,
     /// The provider is limiting the rate of model requests.
     TurnProviderRateLimited,
+    /// The provider's connection or service failed.
+    TurnProviderUnavailable,
+    /// The provider stopped streaming before the reply finished.
+    TurnStreamTruncated,
+    /// The Agent Daemon restarted before the Turn finished.
+    TurnDaemonInterrupted,
+    /// The model returned no usable reply or refused the request.
+    TurnEmptyModelReply,
+    /// The Bot's Turn failed without an infrastructure fault.
+    TurnBotFailed,
     /// The Agent Daemon could not save the Turn's result.
     TurnResultUnsaved,
     /// The work to retry could not be found.
     TurnRetryNotFound,
-    /// The work is no longer interrupted.
+    /// Legacy problems retained for persisted Conversation events.
     TurnRetryNotInterrupted,
-    /// Retrying requires approval through Conversation activity on a paired desktop.
     TurnRetryDesktopRequired,
+    /// The work's current state does not admit message retry.
+    TurnRetryUnavailable,
     // credentials and identity (#175)
     /// The supplied host binding is invalid.
     VaultHostInvalid,
@@ -519,6 +530,21 @@ pub enum ShellProblem {
     ShellMcpCallbackLimit,
     ShellNotificationFailed,
     ShellApplicationMenuFailed,
+}
+
+impl Problem {
+    /// Whether a Turn failure is eligible for user-initiated message retry.
+    #[must_use]
+    pub const fn is_retryable_infrastructure(&self) -> bool {
+        matches!(
+            self,
+            Self::TurnProviderAuthenticationFailed
+                | Self::TurnProviderRateLimited
+                | Self::TurnProviderUnavailable
+                | Self::TurnStreamTruncated
+                | Self::TurnDaemonInterrupted
+        )
+    }
 }
 
 /// The source of a coded problem. Both variants flatten into the same wire fields.

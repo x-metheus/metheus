@@ -6,6 +6,7 @@ import {
   followConversation,
   MessageSendUnconfirmed,
   probePairedDaemonProtocol,
+  workNeedsProvider,
   type ActivityStatus,
   type AgentBot,
   type AgentMessage,
@@ -31,7 +32,7 @@ import { ProtocolMismatch } from "./daemonProtocol.ts";
 import type { ConnectionScope } from "./generated/bindings.ts";
 import type { ProblemBody } from "./generated/bindings.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
-import { decodeProblem, problemFromError } from "./problems.ts";
+import { decodeProblem, isRetryableInfrastructure, problemFromError } from "./problems.ts";
 import type { CachedConversationTimeline } from "./timelineCache.ts";
 
 export type ConversationConnection = "connecting" | "connected" | "offline";
@@ -91,7 +92,7 @@ export interface ConversationFeed {
   activityStatus: ActivityStatus | null;
   nativeDesktopConsentPending: boolean;
   settledTurns: Set<string>;
-  error: string | ProblemBody;
+  error: { problem: ProblemBody; messageId?: number } | undefined;
   draft: string;
   attachments: DraftAttachment[];
   failure: "" | DisplayProblem;
@@ -139,7 +140,7 @@ export function createConversationFeed(): ConversationFeed {
     activityStatus: null,
     nativeDesktopConsentPending: false,
     settledTurns: new Set(),
-    error: "",
+    error: undefined,
     draft: "",
     attachments: [],
     failure: "",
@@ -209,10 +210,11 @@ export function applyConversationFrame(
 ): boolean {
   if (frame.id === undefined) {
     if (frame.event === "error") {
-      const problem = decodeProblemRecord(frame.data);
+      const problem = decodeProblem(frame.data);
       if (problem?.code !== "turn_result_unsaved") return false;
+      // A storage failure can have no durable item to restore or retry.
       settleProvisionalReply(feed, frame.data);
-      feed.error = problem;
+      feed.error = { problem };
       return true;
     }
     if (frame.event === "activity_status") {
@@ -231,7 +233,7 @@ export function applyConversationFrame(
     const key = replyKey(frame.data);
     const previous = frame.event === "fragment" ? feed.provisional.get(key)?.text ?? "" : "";
     feed.provisional.set(key, { ...frame.data, text: previous + frame.data.text });
-    feed.error = "";
+    if (feed.error?.messageId === undefined) feed.error = undefined;
     return true;
   }
   if (BigInt(frame.id) <= BigInt(feed.cursor)) return false;
@@ -240,11 +242,14 @@ export function applyConversationFrame(
     case "item": {
       const item = frame.data as ConversationItem;
       recordItem?.(item);
+      const clearedError = feed.error?.messageId !== undefined && item.kind === "message" && item.message.id === feed.error.messageId
+        && (!item.work || !getWorkNoticeProblem(item.work) || workNeedsProvider(item.work));
+      if (clearedError) feed.error = undefined;
       const outsidePage = feed.before !== undefined && BigInt(item.position) < BigInt(feed.before);
       if (outsidePage) feed.timelineRequest?.items.set(item.position, item);
       // Updates for an unsettled item outside the page keep it in the pending area.
       // A settled item outside the page will be shown in its place when paged in.
-      if (outsidePage && item.settled && !feed.placements.has(timelineItemId(item))) return false;
+      if (outsidePage && item.settled && !feed.placements.has(timelineItemId(item))) return clearedError;
       placeTimelineItem(feed, item, outsidePage ? { outsidePage: true } : {});
       return true;
     }
@@ -254,20 +259,20 @@ export function applyConversationFrame(
     case "committed": {
       const cleared = settleProvisionalReply(feed, frame.data);
       if ((frame.data as { background?: true }).background) return cleared;
-      feed.error = "";
+      if (feed.error?.messageId === undefined) feed.error = undefined;
       return true;
     }
     case "settled":
       return settleProvisionalReply(feed, frame.data);
     case "error": {
-      settleProvisionalReply(feed, frame.data);
+      const cleared = settleProvisionalReply(feed, frame.data);
       const body = frame.data && typeof frame.data === "object" ? frame.data as Record<string, unknown> : undefined;
-      // Events persisted by earlier daemons can still be replayed.
-      if ((body?.code === "turn_failed" || body?.code === "incomplete_context") && typeof body.message === "string") {
-        feed.error = body.message;
-      } else {
-        feed.error = decodeProblem(body) ?? "";
-      }
+      const problem = decodeProblem(body);
+      if (!problem || !isRetryableInfrastructure(problem)) return cleared;
+      const id = body?.messageId;
+      feed.error = typeof id === "number" && Number.isSafeInteger(id) && id > 0
+        ? { problem, messageId: id }
+        : { problem };
       return true;
     }
     default:
@@ -275,8 +280,11 @@ export function applyConversationFrame(
   }
 }
 
-function decodeProblemRecord(data: unknown): ProblemBody | undefined {
-  return decodeProblem(data && typeof data === "object" ? data as Record<string, unknown> : undefined);
+export function getWorkNoticeProblem(work: AgentWork): DisplayProblem | undefined {
+  if (work.status === "queued" && work.reason === "provider_unconfigured") return { code: "provider_unconfigured" };
+  if (work.status !== "interrupted" && work.status !== "failed") return;
+  if (work.problem) return isRetryableInfrastructure(work.problem) ? work.problem : undefined;
+  if (work.status === "interrupted") return { code: "turn_daemon_interrupted" };
 }
 
 function timelineItemId(item: ConversationItem): number | string {
@@ -344,8 +352,7 @@ export function reconcileConversationSnapshot(
   feed.activityStatus = snapshot.activityStatus;
   feed.nativeDesktopConsentPending = snapshot.nativeDesktopConsentPending;
   feed.settledTurns.clear();
-  // A result that could not be saved has no timeline item to restore on reconnect.
-  if (typeof feed.error === "string" || feed.error.code !== "turn_result_unsaved") feed.error = "";
+  if (feed.error?.problem.code !== "turn_result_unsaved") feed.error = undefined;
 
   feed.bot = snapshot.bot;
   feed.cursor = snapshot.cursor;
@@ -408,7 +415,7 @@ export function selectConversationTimeline(feed: ConversationFeed, area: "page" 
     const work = feed.work.get(message.id);
     const pendingWork = work !== undefined && work.status !== "completed" && work.status !== "failed";
     if (message.cardResponse) {
-      if (work && work.status !== "running" && work.status !== "completed") add(message.id, { kind: "response-work", work }, pendingWork);
+      if (work && getWorkNoticeProblem(work)) add(message.id, { kind: "response-work", work }, pendingWork);
       continue;
     }
     while (nextUser[userIndex] && nextUser[userIndex]!.id <= message.id) userIndex++;
@@ -709,6 +716,7 @@ export function useConversationSession(
   }, [activeTransport, botId, connection, feed, notify]);
 
   const retry = useCallback(async (messageId: number) => {
+    if (connection !== "connected") return;
     feed.failure = "";
     notify();
     try {
@@ -717,7 +725,7 @@ export function useConversationSession(
       if (!(error instanceof ProtocolMismatch)) feed.failure = problemFromError(error);
       notify();
     }
-  }, [activeTransport, botId, feed, notify]);
+  }, [activeTransport, botId, connection, feed, notify]);
 
   const retryTool = useCallback(async (tool: ToolProgress) => {
     if (connection !== "connected" || !tool.retry || !activeTransport.retryTool) return;
@@ -774,7 +782,8 @@ export function useConversationSession(
     composerDisabled,
     draft: feed.draft,
     attachments: feed.attachments,
-    error: feed.failure || feed.error || feed.timelineError,
+    error: feed.failure || feed.timelineError,
+    turnError: feed.error,
     setDraft,
     attach,
     removeAttachment,

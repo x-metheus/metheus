@@ -20,7 +20,7 @@ use uuid::Uuid;
 use crate::store::{MemorySnapshot, Store};
 
 use super::AbortOnDrop;
-use super::conversation::BotAgent;
+use super::conversation::{BotAgent, ContinueWork};
 use super::redirect::SupersededEntries;
 use super::subagent_retry::CommittedReport;
 use budget::{input_limit, message_tokens, output_reserve};
@@ -135,7 +135,7 @@ struct SnapshotRead {
 #[derive(SystemParam)]
 struct PrepareMemory<'w, 's> {
     calls: Query<'w, 's, MemoryRequest, RootCalls>,
-    turns: Query<'w, 's, &'static Turn>,
+    turns: Query<'w, 's, (&'static Turn, Option<&'static ContinueWork>)>,
     bots: Query<'w, 's, (&'static BotAgent, &'static mut LiveSources)>,
     pending_reports:
         Query<'w, 's, (&'static ForAgent, &'static CommittedReport), Without<DeliveredAs>>,
@@ -193,7 +193,7 @@ impl PrepareMemory<'_, '_> {
         else {
             return;
         };
-        let (Ok(turn), Ok((&BotAgent(bot), mut sources))) =
+        let (Ok((turn, continuation)), Ok((&BotAgent(bot), mut sources))) =
             (turns.get(turn_entity), bots.get_mut(agent))
         else {
             return;
@@ -323,6 +323,7 @@ impl PrepareMemory<'_, '_> {
                 reserved,
                 superseded,
             },
+            retry_inputs: continuation.map_or_else(Vec::new, |work| work.0.messages.clone()),
             budget: input.saturating_sub(fixed),
             input_limit: input,
             deadline,

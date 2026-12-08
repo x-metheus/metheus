@@ -50,6 +50,13 @@ const MIGRATIONS: &[Migration] = &[
         apply: v4::migrate,
         disable_foreign_keys: false,
     },
+    Migration {
+        apply: |tx| {
+            tx.execute_batch(include_str!("schema/v5_turn_retries.sql"))?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
 ];
 
 #[derive(Debug)]
