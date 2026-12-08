@@ -290,6 +290,7 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
 
 #[tokio::test]
 async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_changes() {
+    const OLD_TEXT: &str = "private existing text";
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let (daemon, work) = start_automatic(directory.path(), &provider, super::MODEL).await;
@@ -362,7 +363,7 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
                 index,
                 "edit",
                 json!({"path": "results.txt", "edits": [{
-                    "old_text": "private existing text", "new_text": "verified",
+                    "old_text": OLD_TEXT, "new_text": "verified",
                     "replace_all": true
                 }]}),
             )
@@ -372,7 +373,8 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
             assert_eq!(edit["old_text_omitted"], true);
             assert_eq!(edit["new_text"], "verified");
             assert_eq!(edit["replace_all"], true);
-            assert!(!input.to_string().contains("private"));
+            assert!(edit.get("old_text").is_none());
+            assert!(!input.to_string().contains(OLD_TEXT));
         } else {
             tool(next, index, "read", json!({"path": "results.txt"})).await;
             review(&mut provider, response).await;
@@ -1233,7 +1235,10 @@ async fn attach_images_commits_image_only_replies_and_replays_attachment_metadat
     let committed = reply.expect("committed").await;
     assert_eq!(committed["text"], "");
     let images = committed["attachments"].as_array().unwrap();
-    let names: Vec<_> = images.iter().map(|image| image["name"].as_str().unwrap()).collect();
+    let names: Vec<_> = images
+        .iter()
+        .map(|image| image["name"].as_str().unwrap())
+        .collect();
     assert_eq!(names, ["first.png", "second.png"]);
     let before_commit = reply.cursor.unwrap() - 1;
     let mut replay = daemon.events(&client, id, before_commit).await;
@@ -1273,7 +1278,11 @@ async fn attach_images_rejects_unsafe_and_invalid_batches_and_enforces_the_reply
     )
     .await;
     let bot = disabled.create(&client).await;
-    let mut stream = ReplyStream::new(disabled.send(&client, bot_id(&bot), "Attach a chart.").await);
+    let mut stream = ReplyStream::new(
+        disabled
+            .send(&client, bot_id(&bot), "Attach a chart.")
+            .await,
+    );
     let call = provider.next().await;
     assert!(tool_definition(&call, "read").is_none());
     assert!(tool_definition(&call, "attach_images").is_none());
@@ -1303,7 +1312,10 @@ async fn attach_images_rejects_unsafe_and_invalid_batches_and_enforces_the_reply
     let mut invalid = vec![
         (json!(["../outside.png"]), "relative file path"),
         (json!([outside]), "relative file path"),
-        (json!(["https://images.example/chart.png"]), "relative file path"),
+        (
+            json!(["https://images.example/chart.png"]),
+            "relative file path",
+        ),
         (json!(["first.png", "invalid.png"]), "must be a valid PNG"),
         (json!(["large.png"]), "at most 1 MiB"),
         (json!(["wide.png"]), "2048 pixels per side"),
@@ -1325,10 +1337,18 @@ async fn attach_images_rejects_unsafe_and_invalid_batches_and_enforces_the_reply
     for (index, (paths, error)) in invalid.into_iter().enumerate() {
         tool(call, index + 1, "attach_images", json!({"paths": paths})).await;
         call = provider.next().await;
-        assert!(latest_result(&call).contains(error), "{}", latest_result(&call));
+        assert!(
+            latest_result(&call).contains(error),
+            "{}",
+            latest_result(&call)
+        );
     }
     call.tools(&[
-        ("batch", "attach_images", json!({"paths": vec!["first.png"; 19]})),
+        (
+            "batch",
+            "attach_images",
+            json!({"paths": vec!["first.png"; 19]}),
+        ),
         ("last", "attach_images", json!({"paths": ["last.png"]})),
     ])
     .await;
@@ -1343,7 +1363,10 @@ async fn attach_images_rejects_unsafe_and_invalid_batches_and_enforces_the_reply
     let committed = stream.expect("committed").await;
     assert_eq!(committed["text"], markdown);
     let attachments = committed["attachments"].as_array().unwrap();
-    let names: Vec<_> = attachments.iter().map(|image| image["name"].as_str().unwrap()).collect();
+    let names: Vec<_> = attachments
+        .iter()
+        .map(|image| image["name"].as_str().unwrap())
+        .collect();
     assert_eq!(names, [vec!["first.png"; 19], vec!["last.png"]].concat());
     daemon.stop().await;
 }
