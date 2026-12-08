@@ -443,16 +443,21 @@ async fn an_unbound_loopback_origin_cannot_use_plaintext() {
     let channel = Peer::connect(&client, &fixture.local, &fixture.connection, &approval).await;
     assert!(channel.is_err());
 
-    let response = send(
-        &client,
-        &fixture.local,
-        &fixture.connection,
-        Method::GET,
-        CHANNEL_PATH,
-        None,
-        None,
+    // A plaintext regression would connect and then wait for response headers forever.
+    let response = tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        send(
+            &client,
+            &fixture.local,
+            &fixture.connection,
+            Method::GET,
+            CHANNEL_PATH,
+            None,
+            None,
+        ),
     )
-    .await;
+    .await
+    .expect("plaintext send must be refused without waiting for a response");
     assert!(matches!(response, Err(ConnectError::Unavailable)));
     assert!(
         matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
