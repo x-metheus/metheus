@@ -23,7 +23,24 @@ pub(crate) struct ConversationEvent {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReplyFragment {
     pub(crate) turn_id: Uuid,
+    pub(crate) segment: u32,
     pub(crate) text: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReplySegment {
+    pub(crate) turn_id: Uuid,
+    pub(crate) segment: u32,
+}
+
+impl ReplyFragment {
+    fn position(&self) -> ReplySegment {
+        ReplySegment {
+            turn_id: self.turn_id,
+            segment: self.segment,
+        }
+    }
 }
 
 /// The custom phrase currently displayed for an interactive turn.
@@ -53,6 +70,7 @@ pub(crate) struct ReplySubscription {
 #[derive(Debug, Default)]
 pub(crate) struct LiveSnapshot {
     pub(crate) provisional: Vec<ReplyFragment>,
+    pub(crate) closed_segments: Vec<ReplySegment>,
     pub(crate) activity_status: Option<ActivityStatus>,
     pub(crate) native_desktop_consent_pending: bool,
 }
@@ -60,6 +78,7 @@ pub(crate) struct LiveSnapshot {
 #[derive(Debug, Clone)]
 pub(crate) enum LiveReply {
     Fragment(ReplyFragment),
+    SegmentDiscarded(ReplySegment),
     ActivityStatus(ActivityStatusUpdate),
     NativeDesktopConsent(bool),
     Unsaved(TurnEvent<ProblemBody>),
@@ -95,6 +114,7 @@ pub(super) struct LiveReplies {
 #[derive(Default)]
 struct BotReplies {
     provisional: Vec<ReplyFragment>,
+    closed_segments: HashMap<Uuid, u32>,
     activity: Option<ActivityTurn>,
     pending_desktop_consents: usize,
     replies: Option<broadcast::Sender<LiveReply>>,
@@ -111,6 +131,11 @@ impl BotReplies {
     fn snapshot(&self) -> LiveSnapshot {
         LiveSnapshot {
             provisional: self.provisional.clone(),
+            closed_segments: self
+                .closed_segments
+                .iter()
+                .map(|(&turn_id, &segment)| ReplySegment { turn_id, segment })
+                .collect(),
             activity_status: self.activity.as_ref().and_then(|turn| {
                 Some(ActivityStatus {
                     turn_id: turn.id,
@@ -119,6 +144,14 @@ impl BotReplies {
             }),
             native_desktop_consent_pending: self.pending_desktop_consents != 0,
         }
+    }
+
+    fn close_segment(&mut self, position: ReplySegment) {
+        let closed = self.closed_segments.entry(position.turn_id).or_insert(position.segment);
+        *closed = (*closed).max(position.segment);
+        let through = *closed;
+        self.provisional
+            .retain(|reply| reply.turn_id != position.turn_id || reply.segment > through);
     }
 
     fn send(&self, frame: LiveReply) {
@@ -196,6 +229,7 @@ impl LiveReplies {
             .get_mut(&bot)
         {
             replies.provisional.retain(|reply| reply.turn_id != turn_id);
+            replies.closed_segments.remove(&turn_id);
             if let Some(turn) = &mut replies.activity
                 && turn.id == turn_id
             {
@@ -215,6 +249,17 @@ impl LiveReplies {
             {
                 let _ = sender.send(LiveReply::Unsaved(TurnEvent::unsaved(turn_id)));
             }
+        }
+    }
+
+    pub(super) fn commit_segment(&self, bot: Uuid, position: ReplySegment) {
+        if let Some(replies) = self
+            .bots
+            .lock()
+            .expect("live replies lock poisoned")
+            .get_mut(&bot)
+        {
+            replies.close_segment(position);
         }
     }
 
@@ -389,16 +434,40 @@ impl Store {
         let Some(replies) = live.get_mut(&bot) else {
             return;
         };
+        let position = fragment.position();
+        if replies
+            .closed_segments
+            .get(&position.turn_id)
+            .is_some_and(|closed| position.segment <= *closed)
+        {
+            return;
+        }
         if let Some(reply) = replies
             .provisional
             .iter_mut()
-            .find(|reply| reply.turn_id == fragment.turn_id)
+            .find(|reply| reply.turn_id == position.turn_id && reply.segment == position.segment)
         {
             reply.text.push_str(&fragment.text);
         } else {
             replies.provisional.push(fragment.clone());
         }
         replies.send(LiveReply::Fragment(fragment));
+    }
+
+    /// Clear suppressed model text without settling its Turn.
+    pub(crate) fn discard_reply_segment(&self, bot: Uuid, position: ReplySegment) -> bool {
+        let mut live = self.live.bots.lock().expect("live replies lock poisoned");
+        let Some(replies) = live.get_mut(&bot) else {
+            return false;
+        };
+        if !replies.provisional.iter().any(|reply| {
+            reply.turn_id == position.turn_id && reply.segment <= position.segment
+        }) {
+            return false;
+        }
+        replies.close_segment(position);
+        replies.send(LiveReply::SegmentDiscarded(position));
+        true
     }
 
     /// Clear provisional text for a Turn that settled without a reply or work to report.
@@ -581,6 +650,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_interim_receipt_survives_failure_and_reopen_without_republishing_the_message() {
+        let database = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(database.path()).unwrap();
+        let bot = store.create_bot("Streamer".into()).await.unwrap().id;
+        let position = ReplySegment { turn_id: Uuid::new_v4(), segment: 0 };
+        let entry = "m4".parse().unwrap();
+        store.begin_activity(bot, position.turn_id, vec![1], ActivityStart::Message);
+        assert!(store.publish_activity_status(bot, position.turn_id, "Working".into()));
+        let fragment = |segment, text: &str| ReplyFragment {
+            turn_id: position.turn_id,
+            segment,
+            text: text.into(),
+        };
+        store.publish_fragment(bot, fragment(0, "Progress"));
+        store.publish_fragment(bot, fragment(1, "Later"));
+        let (event, id) = store.commit_interim_reply(bot, position, entry, "Progress".into()).await.unwrap();
+        store.publish_fragment(bot, fragment(0, "Late fragment"));
+        let live = store.live.snapshot(bot);
+        assert_eq!(live.activity_status.unwrap().text, "Working");
+        assert_eq!(live.provisional.len(), 1);
+        assert_eq!(live.provisional[0].text, "Later");
+
+        store.fail_work(bot, position.turn_id, Settlement::default(), super::super::work::TurnFailure::IncompleteReply).await.unwrap();
+        drop(store);
+        let store = Store::open(database.path()).unwrap();
+        let (repeat, repeated_id) = store.commit_interim_reply(bot, position, entry, "Duplicate".into()).await.unwrap();
+        assert_eq!((repeat.id, repeated_id), (event.id, id));
+        let snapshot = serde_json::to_value(store.conversation_snapshot(bot).await.unwrap()).unwrap();
+        let items = snapshot["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["message"]["text"], "Progress");
+        assert_eq!(items[0]["settled"], true);
+        assert_eq!(snapshot["provisional"], json!([]));
+    }
+
+    #[tokio::test]
     async fn late_fragments_do_not_recreate_reply_state_for_a_deleted_bot() {
         let database = tempfile::NamedTempFile::new().unwrap();
         let store = Store::open(database.path()).unwrap();
@@ -590,6 +695,7 @@ mod tests {
         let store = Store::open(database.path()).unwrap();
         let fragment = ReplyFragment {
             turn_id: Uuid::new_v4(),
+            segment: 0,
             text: "Partial reply".into(),
         };
         store.publish_fragment(bot, fragment.clone());

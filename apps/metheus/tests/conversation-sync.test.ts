@@ -114,7 +114,7 @@ test("Activity Status hides during each kind of user input and restores the wait
   const activityStatus = { turnId: "root-turn", text: "Checking the report totals" };
   reconcileConversationSnapshot(feed, {
     ...messageSnapshot([user]), activityStatus, nativeDesktopConsentPending: true,
-    provisional: [{ turnId: activityStatus.turnId, text: "A provisional reply" }],
+    provisional: [{ turnId: activityStatus.turnId, segment: 0, text: "A provisional reply" }],
     work: [{ messageId: user.id, status: "waiting" }],
   });
   const phrase = activityStatus.text;
@@ -197,7 +197,7 @@ test("a live Turn write failure remains visible after reconnecting", async () =>
   const feed = createConversationFeed();
   const snapshot = messageSnapshot([user]);
   reconcileConversationSnapshot(feed, {
-    ...snapshot, provisional: [{ turnId: "unsaved", text: "Partial reply" }],
+    ...snapshot, provisional: [{ turnId: "unsaved", segment: 0, text: "Partial reply" }],
   });
   const restoreNative = installNativeFixture({
     protocol, baseUrl: "https://daemon.example",
@@ -694,19 +694,19 @@ test("a fragment snapshot replaces stale provisional text before live fragments 
   const feed = createConversationFeed();
   reconcileConversationSnapshot(feed, {
     ...messageSnapshot([user]),
-    provisional: [{ turnId, text: "The quick" }],
+    provisional: [{ turnId, segment: 3, text: "The quick" }],
   });
   const restoreNative = installNativeFixture({
     protocol, baseUrl: "https://daemon.example",
   });
-  const sse = (event: string, text: string) => `event: ${event}\ndata: ${JSON.stringify({ turnId, text })}\n\n`;
+  const sse = (event: string, text: string) => `event: ${event}\ndata: ${JSON.stringify({ turnId, segment: 3, text })}\n\n`;
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(
     sse("fragment_snapshot", "The quick fox") + sse("fragment", " jumps"),
     { headers: { "content-type": "text/event-stream" } },
   ));
   try {
     await followConversation(bot.id, feed.cursor, AbortSignal.timeout(1000), () => {}, frame => applyConversationFrame(feed, frame));
-    expect(feed.provisional.get(turnId)).toBe("The quick fox jumps");
+    expect([...feed.provisional.values()]).toEqual([{ turnId, segment: 3, text: "The quick fox jumps" }]);
   } finally {
     fetcher.mockRestore();
     restoreNative();
@@ -748,12 +748,12 @@ test.each(["committed", "error", "settled"])("%s clears only its Turn and drops 
   await withConversationSession(async open => {
     const { session, receive } = await open({
       ...messageSnapshot([user]),
-      provisional: [{ turnId, text: "First partial reply" }],
+      provisional: [{ turnId, segment: 0, text: "First partial reply" }],
     });
     expect([...session().provisional.values()]).toEqual(["First partial reply"]);
 
-    await receive({ event: "fragment", data: { turnId, text: " continues" } });
-    await receive({ event: "fragment", data: { turnId: otherId, text: "Second partial reply" } });
+    await receive({ event: "fragment", data: { turnId, segment: 0, text: " continues" } });
+    await receive({ event: "fragment", data: { turnId: otherId, segment: 0, text: "Second partial reply" } });
     expect([...session().provisional.values()]).toEqual(["First partial reply continues", "Second partial reply"]);
 
     if (event === "committed") {
@@ -769,10 +769,38 @@ test.each(["committed", "error", "settled"])("%s clears only its Turn and drops 
       if (problem) expect(session().error).toMatchObject(problem);
       else expect(session().error).toBeUndefined();
     }
-    await receive({ event: "fragment_snapshot", data: { turnId, text: "Late snapshot" } });
-    await receive({ event: "fragment", data: { turnId, text: "Late text" } });
+    await receive({ event: "fragment_snapshot", data: { turnId, segment: 0, text: "Late snapshot" } });
+    await receive({ event: "fragment", data: { turnId, segment: 1, text: "Late text" } });
     expect([...session().provisional.values()]).toEqual(["Second partial reply"]);
   });
+});
+
+test("an interim commit closes its segment while a later segment and another Turn keep streaming", () => {
+  const feed = createConversationFeed();
+  const turnId = "active";
+  const provisionalText = () => [...feed.provisional.values()].map(reply => reply.text);
+  reconcileConversationSnapshot(feed, {
+    ...messageSnapshot([user]),
+    provisional: [{ turnId, segment: 0, text: "Checking the draft" }],
+  });
+  applyConversationFrame(feed, { event: "fragment", data: { turnId, segment: 2, text: "Found" } });
+  applyConversationFrame(feed, { event: "fragment", data: { turnId: "other", segment: 0, text: "Other reply" } });
+  applyConversationFrame(feed, { id: "22", event: "committed", data: { turnId, segment: 0, interim: true } });
+  expect(feed.settledTurns.has(turnId)).toBe(false);
+  expect(provisionalText()).toEqual(["Found", "Other reply"]);
+  applyConversationFrame(feed, messageFrame("23", "2", { ...reply, text: "Checking the draft" }));
+  expect(selectOrderedMessages(feed).map(message => message.text)).toEqual([user.text, "Checking the draft"]);
+
+  const discarded = { turnId, segment: 1 };
+  applyConversationFrame(feed, { event: "fragment_discarded", data: discarded });
+  expect(applyConversationFrame(feed, { event: "fragment_snapshot", data: { ...discarded, text: "Stale status" } })).toBe(false);
+  expect(applyConversationFrame(feed, { event: "fragment", data: { turnId, segment: 0, text: "Late text" } })).toBe(false);
+  applyConversationFrame(feed, { event: "fragment", data: { turnId, segment: 2, text: " a typo" } });
+  expect(provisionalText()).toEqual(["Found a typo", "Other reply"]);
+
+  applyConversationFrame(feed, { id: "24", event: "settled", data: { turnId } });
+  expect(feed.settledTurns.has(turnId)).toBe(true);
+  expect(provisionalText()).toEqual(["Other reply"]);
 });
 
 const day = 24 * 60 * 60 * 1000;

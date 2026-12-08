@@ -64,10 +64,9 @@ pub(super) async fn read(
         },
     );
     let snapshot = subscription.snapshot;
-    let initial = snapshot
-        .provisional
-        .into_iter()
-        .map(|fragment| event("fragment_snapshot", fragment))
+    let initial = snapshot.closed_segments.into_iter()
+        .map(|position| event("fragment_discarded", position))
+        .chain(snapshot.provisional.into_iter().map(|fragment| event("fragment_snapshot", fragment)))
         .chain([
             event("activity_status", snapshot.activity_status),
             event(
@@ -88,6 +87,9 @@ pub(super) async fn read(
                     event = durable.next() => event,
                     reply = replies.recv() => match reply {
                         Ok(LiveReply::Fragment(fragment)) => Some(Ok(fragment.sse())),
+                        Ok(LiveReply::SegmentDiscarded(position)) => {
+                            Some(Ok(event("fragment_discarded", position)))
+                        }
                         Ok(LiveReply::ActivityStatus(status)) => {
                             Some(Ok(event("activity_status", status)))
                         }

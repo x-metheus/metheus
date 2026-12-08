@@ -8,8 +8,9 @@ import {
 import { probeDaemonProtocol, protocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
 import { commands, type AttachmentResponse, type CancellationId, type ConnectionScope, type JsonResponse, type ProblemBody, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
 import type {
-  ActionSelection, ActivityStatus, Bot as AgentBot, CardLink, CardPart as ReplyCard, ConversationSnapshot,
-  ConversationTimelinePage, CredentialKind, Item as ConversationItem, Message as AgentMessage, ReplyFragment,
+  ActionSelection, ActivityStatus, Bot as AgentBot, CardLink, CardPart as ReplyCard,
+  ConversationSnapshot as GeneratedConversationSnapshot, ConversationTimelinePage, CredentialKind,
+  Item as ConversationItem, Message as AgentMessage, ReplyFragment as GeneratedReplyFragment,
   SingleSelection, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 import { decodeProblem, problemFromError, ProblemError } from "./problems.ts";
@@ -17,9 +18,13 @@ import { deviceRevoked, visibleConnectionScope } from "./pairing.ts";
 
 export type {
   ActivityStatus, Bot as AgentBot, BotApproval, CardOutcome, CardPart as ReplyCard, CardResponse, CardState,
-  ConversationSnapshot, ConversationTimelinePage, Item as ConversationItem, Message as AgentMessage,
+  ConversationTimelinePage, Item as ConversationItem, Message as AgentMessage,
   Question as BotQuestionPrompt, ToolProgress, Work as AgentWork,
 } from "./generated/daemonApi.ts";
+
+// The daemon contract generator will incorporate segment during integration verification.
+type ReplyFragment = GeneratedReplyFragment & { segment: number };
+export type ConversationSnapshot = Omit<GeneratedConversationSnapshot, "provisional"> & { provisional: ReplyFragment[] };
 
 export type BotUpdate = Partial<Pick<AgentBot, "name" | "allowAutonomousTaskCreation">>;
 export type BotQuestion = Extract<ReplyCard, { kind: "question" }>;
@@ -410,10 +415,12 @@ export const agentDaemon = {
 
 type DurableConversationFrame = { id: string; event: string; data: unknown };
 type ReplyFragmentFrame = { id?: never; event: "fragment" | "fragment_snapshot"; data: ReplyFragment };
+type DiscardedFragmentFrame = { id?: never; event: "fragment_discarded"; data: Omit<ReplyFragment, "text"> };
 type ActivityStatusFrame = { id?: never; event: "activity_status"; data: (Omit<ActivityStatus, "text"> & { text: string | null }) | null };
 type NativeDesktopConsentFrame = { id?: never; event: "native_desktop_consent"; data: boolean };
 type TransientTurnErrorFrame = { id?: never; event: "error"; data: unknown };
-export type ConversationFrame = DurableConversationFrame | ReplyFragmentFrame | ActivityStatusFrame | NativeDesktopConsentFrame | TransientTurnErrorFrame;
+export type ConversationFrame = DurableConversationFrame | ReplyFragmentFrame | DiscardedFragmentFrame
+  | ActivityStatusFrame | NativeDesktopConsentFrame | TransientTurnErrorFrame;
 export interface CredentialRecovery { bot: string; botName: string; toolId: string }
 export type DeviceNotification = { sequence: string; botName: string } & (
   | { kind: "credential_request_required"; bot: string; requestId: string }
@@ -454,6 +461,8 @@ export async function followConversation(
       cursor = id;
     } else if (event === "fragment" || event === "fragment_snapshot") {
       received({ event, data: readEventData<ReplyFragment>(data) });
+    } else if (event === "fragment_discarded") {
+      received({ event, data: readEventData<DiscardedFragmentFrame["data"]>(data) });
     } else if (event === "activity_status") {
       received({ event, data: readEventData<ActivityStatusFrame["data"]>(data) });
     } else if (event === "native_desktop_consent") {

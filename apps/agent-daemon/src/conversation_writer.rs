@@ -31,8 +31,9 @@ use crate::store::scheduled_tasks::{
 };
 use crate::store::work::{Report, Retry, Settlement, TurnFailure};
 use crate::store::{
-    ActiveExecution, Admission, CardRejection, History, Message, MessageInput, Reply, Store, SubagentReport,
-    ToolConfirmation, ToolInput, ToolProgress, TurnEvent,
+    ActiveExecution, Admission, CardRejection, ConversationEvent, History, Message, MessageInput,
+    Reply, ReplySegment, Store, SubagentReport, ToolConfirmation, ToolInput, ToolProgress,
+    TurnEvent,
 };
 
 /// Domain failure returned by [`ConversationWriter`] across its seam.
@@ -74,7 +75,7 @@ pub(crate) enum ToolRetryOutcome {
 pub(crate) struct SettledTurn {
     pub(crate) bot: Uuid,
     pub(crate) turn_id: Uuid,
-    pub(crate) answer: Result<Reply, TurnFailure>,
+    pub(crate) answer: Result<Option<Reply>, TurnFailure>,
     pub(crate) reply: Option<MessageId>,
     pub(crate) duties: Option<duties::Update>,
     pub(crate) work: Settlement,
@@ -380,6 +381,18 @@ impl ConversationWriter {
         });
     }
 
+    pub(crate) fn commit_interim_reply(
+        &self,
+        bot: Uuid,
+        position: ReplySegment,
+        entry: MessageId,
+        text: String,
+    ) -> Result<(ConversationEvent, i64), WriterError> {
+        self.request_blocking("commit_interim_reply", |reply| {
+            ConversationCommand::CommitInterimReply { bot, position, entry, text, reply }
+        })
+    }
+
     pub(crate) fn settle_provisional(&self, bot: Uuid, turn_id: Uuid) {
         let _ = self
             .0
@@ -546,6 +559,13 @@ pub(crate) enum ConversationCommand {
         name: &'static str,
         data: serde_json::Value,
         streams: Vec<ReplySink>,
+    },
+    CommitInterimReply {
+        bot: Uuid,
+        position: ReplySegment,
+        entry: MessageId,
+        text: String,
+        reply: sync::SyncSender<Result<(ConversationEvent, i64), WriterError>>,
     },
     SettleProvisional {
         bot: Uuid,
@@ -1031,6 +1051,16 @@ pub(crate) async fn run(
                     stream.send(event.clone());
                 }
             }
+            ConversationCommand::CommitInterimReply { bot, position, entry, text, reply } => {
+                let result = store
+                    .commit_interim_reply(bot, position, entry, text)
+                    .await
+                    .map_err(log_storage_error);
+                if result.is_ok() {
+                    recall.history_changed();
+                }
+                let _ = reply.send(result);
+            }
             ConversationCommand::SettleProvisional { bot, turn_id } => {
                 let _ = store
                     .settle_provisional(bot, turn_id)
@@ -1053,15 +1083,25 @@ pub(crate) async fn run(
                             .as_ref()
                             .map(|update| duties::system_prompt(Some(&update.duties)));
                         let authored_turn = !work.started.is_empty();
-                        match store.commit_reply(bot, turn_id, answer, duties, work).await {
+                        let saved = match answer {
+                            Some(answer) => store
+                                .commit_reply(bot, turn_id, answer, duties, work)
+                                .await
+                                .map(|(record, id)| (record, Some(id))),
+                            None => store
+                                .settle_reply_without_message(bot, turn_id, duties, work)
+                                .await
+                                .map(|record| (record, None)),
+                        };
+                        match saved {
                             Ok((record, message_id)) => {
-                                let _ = turns.send(AgentCommand::ReplyCommitted {
-                                    bot,
-                                    entry: reply,
-                                    message_id,
-                                    prompt,
-                                });
-                                recall.history_changed();
+                                let source = reply.zip(message_id);
+                                if source.is_some() || prompt.is_some() {
+                                    let _ = turns.send(AgentCommand::ReplyCommitted { bot, source, prompt });
+                                }
+                                if message_id.is_some() {
+                                    recall.history_changed();
+                                }
                                 if authored_turn && !shutdown.requested() {
                                     match store.claim_autonomous_planning(bot).await {
                                         Ok(Some(planning)) => {
@@ -1098,7 +1138,7 @@ pub(crate) async fn run(
                 };
                 drop(executions);
                 for stream in streams {
-                    stream.send(terminal.clone());
+                    stream.finish(terminal.clone());
                 }
                 wake.wake();
             }

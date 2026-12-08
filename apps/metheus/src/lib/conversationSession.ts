@@ -70,6 +70,8 @@ type ConversationTimelinePart =
 type ItemPlacement = { position: bigint; outsidePage?: true; pageBefore?: string };
 type FetchTimelinePage = (before: string, limit: number, signal: AbortSignal) => Promise<ConversationTimelinePage>;
 type TimelineRequest = { controller: AbortController; items: Map<string, ConversationItem> };
+type ProvisionalReply = ConversationSnapshot["provisional"][number];
+const replyKey = ({ turnId, segment }: ProvisionalReply) => `${turnId}:${segment}`;
 
 export interface ConversationFeed {
   cursor: string;
@@ -84,7 +86,8 @@ export interface ConversationFeed {
   tools: Map<string, ToolProgress>;
   approvals: Map<string, BotApproval>;
   credentialRequests: Map<string, CredentialRequest>;
-  provisional: Map<string, string>;
+  provisional: Map<string, ProvisionalReply>;
+  closedSegments: Map<string, number>;
   activityStatus: ActivityStatus | null;
   nativeDesktopConsentPending: boolean;
   settledTurns: Set<string>;
@@ -132,6 +135,7 @@ export function createConversationFeed(): ConversationFeed {
     approvals: new Map(),
     credentialRequests: new Map(),
     provisional: new Map(),
+    closedSegments: new Map(),
     activityStatus: null,
     nativeDesktopConsentPending: false,
     settledTurns: new Set(),
@@ -172,10 +176,32 @@ export function receiveCredentialRequest(feeds: Map<string, ConversationFeed>, r
   return feed.credentialRequests.get(request.id)?.status === "pending";
 }
 
+function removeProvisionalText(feed: ConversationFeed, turnId: string, through: number): boolean {
+  let changed = false;
+  for (const [key, reply] of feed.provisional) {
+    if (reply.turnId === turnId && reply.segment <= through) {
+      changed = feed.provisional.delete(key) || changed;
+    }
+  }
+  return changed;
+}
+
+function closeReplySegment(feed: ConversationFeed, turnId: string, segment: number): boolean {
+  if (feed.settledTurns.has(turnId)) return false;
+  const closed = Math.max(feed.closedSegments.get(turnId) ?? -1, segment);
+  feed.closedSegments.set(turnId, closed);
+  return removeProvisionalText(feed, turnId, closed);
+}
+
 function settleProvisionalReply(feed: ConversationFeed, data: unknown): boolean {
   if (!data || typeof data !== "object" || !("turnId" in data) || typeof data.turnId !== "string") return false;
-  feed.settledTurns.add(data.turnId);
-  return feed.provisional.delete(data.turnId);
+  const { turnId } = data;
+  if ("interim" in data && data.interim === true) {
+    return "segment" in data && typeof data.segment === "number" && closeReplySegment(feed, turnId, data.segment);
+  }
+  feed.settledTurns.add(turnId);
+  feed.closedSegments.delete(turnId);
+  return removeProvisionalText(feed, turnId, Infinity);
 }
 
 export function applyConversationFrame(
@@ -199,10 +225,12 @@ export function applyConversationFrame(
       feed.nativeDesktopConsentPending = frame.data;
       return true;
     }
-    const { turnId, text } = frame.data;
-    if (feed.settledTurns.has(turnId)) return false;
-    const previous = frame.event === "fragment" ? feed.provisional.get(turnId) ?? "" : "";
-    feed.provisional.set(turnId, previous + text);
+    const { turnId, segment } = frame.data;
+    if (frame.event === "fragment_discarded") return closeReplySegment(feed, turnId, segment);
+    if (feed.settledTurns.has(turnId) || segment <= (feed.closedSegments.get(turnId) ?? -1)) return false;
+    const key = replyKey(frame.data);
+    const previous = frame.event === "fragment" ? feed.provisional.get(key)?.text ?? "" : "";
+    feed.provisional.set(key, { ...frame.data, text: previous + frame.data.text });
     feed.error = "";
     return true;
   }
@@ -311,7 +339,8 @@ export function reconcileConversationSnapshot(
   feed.work.clear();
   feed.tools.clear();
   feed.approvals.clear();
-  feed.provisional = new Map(snapshot.provisional.map(({ turnId, text }) => [turnId, text]));
+  feed.provisional = new Map(snapshot.provisional.map(reply => [replyKey(reply), reply]));
+  feed.closedSegments.clear();
   feed.activityStatus = snapshot.activityStatus;
   feed.nativeDesktopConsentPending = snapshot.nativeDesktopConsentPending;
   feed.settledTurns.clear();
@@ -729,7 +758,7 @@ export function useConversationSession(
     loadingEarlier: Boolean(timelineRequest),
     loadEarlier,
     work: feed.work,
-    provisional: feed.provisional,
+    provisional: new Map([...feed.provisional].map(([key, reply]) => [key, reply.text])),
     activityStatus: feed.activityStatus,
     pending,
     waitingForUser: feed.nativeDesktopConsentPending ||

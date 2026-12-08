@@ -6,9 +6,6 @@ use std::sync::Arc;
 
 use bevy_ecs::system::SystemParam;
 use bevy_tasks::AsyncComputeTaskPool;
-use rig_core::completion::AssistantContent;
-use rig_core::effect::Answered;
-use rig_core::message::StopReason;
 use rig_harness::prelude::*;
 use rig_harness::rig_tools::workspace::{Local, Workspace};
 use schemars::JsonSchema;
@@ -51,11 +48,7 @@ pub(crate) fn install(app: &mut App) {
         attach,
     )
     .add_observer(stage_images)
-    .add_systems(AgentPass, restrict_image_tool.in_set(PrepareSystems::Edit))
-    .add_systems(
-        AgentPass,
-        accept_empty_completion.in_set(ReviewSystems::Edit),
-    );
+    .add_systems(AgentPass, restrict_image_tool.in_set(PrepareSystems::Edit));
 }
 
 #[derive(SystemParam)]
@@ -210,31 +203,6 @@ fn stage_images(
         Err(error) => Outcome::refused(error),
     };
     commands.entity(ready.entity).try_insert_if_new(outcome);
-}
-
-fn accept_empty_completion(
-    mut calls: Query<(&ForAgent, &CallOf, &mut Outcome), (With<TurnCall>, ReadyToSettle)>,
-    turns: Query<&Turn, Without<TurnOutcome>>,
-    staged: Query<&StagedReply>,
-) {
-    for (&ForAgent(agent), &CallOf(turn), mut outcome) in &mut calls {
-        if let (Ok(turn), Ok(staged)) = (turns.get(turn), staged.get(agent))
-            && staged
-                .for_turn(turn.index)
-                .is_some_and(|parts| !parts.attachments.is_empty())
-            && let Ok(Answered::Completion(response)) = &mut outcome.0
-            && !response
-                .choice
-                .iter()
-                .any(|content| content.as_text().is_some())
-            && matches!(response.stop(), StopReason::Stop)
-        {
-            // Give Rig a final assistant message for a successfully completed image-only turn.
-            Arc::make_mut(response)
-                .choice
-                .push(AssistantContent::text(""));
-        }
-    }
 }
 
 async fn load_images(

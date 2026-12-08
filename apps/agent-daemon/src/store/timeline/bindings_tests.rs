@@ -134,6 +134,7 @@ fn daemon_api_snapshot_json_matches_the_generated_shape() -> anyhow::Result<()> 
         work: vec![work],
         provisional: vec![ReplyFragment {
             turn_id: Uuid::from_u128(6),
+            segment: 2,
             text: "Draft reply".into(),
         }],
         activity_status: Some(ActivityStatus {

@@ -31,6 +31,7 @@ pub(crate) enum TurnFailure {
     ProviderAuthentication,
     ProviderRateLimit,
     IncompleteReply,
+    InterimReplyUnsaved,
 }
 
 impl TurnFailure {
@@ -63,6 +64,10 @@ impl TurnFailure {
             Self::IncompleteReply => (
                 Problem::TurnReplyIncomplete,
                 "Rig did not complete a reply; check the model and provider configuration",
+            ),
+            Self::InterimReplyUnsaved => (
+                Problem::TurnResultUnsaved,
+                "The Agent Daemon could not store the Interim Reply",
             ),
         }
     }
