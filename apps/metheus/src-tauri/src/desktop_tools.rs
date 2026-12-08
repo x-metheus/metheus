@@ -11,7 +11,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::header::HeaderValue;
 use reqwest::{Client, Method, Response, StatusCode};
 use rig_core::tool::{ToolErrorKind, ToolOutput};
@@ -525,21 +524,10 @@ async fn send(
     result: Option<&Execution>,
     native_proof: Option<&str>,
 ) -> Result<Response, ConnectError> {
-    let local_client;
-    let client = if let Some(id) = connection.local_instance_id {
-        local_client = local
-            .verified_client(id, &connection.base_url)
-            .await
-            .map_err(|_| ConnectError::Unavailable)?;
-        &local_client
-    } else {
-        client
-    };
-
-    let mut request = client
-        .request(method, format!("{}{path}", connection.base_url))
-        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION.to_string())
-        .bearer_auth(&connection.token);
+    let mut request = connection
+        .daemon_request(local, method, path, std::future::ready(Ok(client)))
+        .await
+        .map_err(|_| ConnectError::Unavailable)?;
     if let Some(native_proof) = native_proof {
         let mut value =
             HeaderValue::from_str(native_proof).map_err(|_| ConnectError::Unavailable)?;
