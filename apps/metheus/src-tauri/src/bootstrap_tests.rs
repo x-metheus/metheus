@@ -213,9 +213,13 @@ fn a_link_delivered_before_setup_is_available_to_the_main_webview() {
         ])
         .build(mock_context(noop_assets()))
         .expect("build mock App");
-    // macOS Opened and second-instance arguments share this path.
+    // A second instance forwards its arguments; macOS Opened shares the same buffer.
     let link = "metheus://pair?service=https%3A%2F%2Fopened.example&code=opened-code";
-    crate::receive_event_links(app.handle(), vec![link.to_owned()]);
+    crate::receive_second_instance(
+        app.handle(),
+        vec!["metheus".to_owned(), link.to_owned()],
+        String::new(),
+    );
     assert_eq!(
         app.state::<crate::EarlyLinks>()
             .0

@@ -240,6 +240,27 @@ fn receive_event_links<R: tauri::Runtime>(app: &tauri::AppHandle<R>, links: Vec<
     });
 }
 
+/// Focuses the main window for a bare second launch, or forwards its links.
+#[cfg(desktop)]
+fn receive_second_instance<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    arguments: Vec<String>,
+    _cwd: String,
+) {
+    if arguments.len() == 1 {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+        return;
+    }
+    let handle = app.clone();
+    // The callback can arrive on a background thread, even before setup runs.
+    let _ = app.run_on_main_thread(move || {
+        receive_event_links(&handle, arguments.into_iter().skip(1).collect());
+    });
+}
+
 async fn receive_startup_links<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     arguments: impl IntoIterator<Item = std::ffi::OsString>,
@@ -306,20 +327,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     let builder = builder.enable_macos_default_menu(false);
     #[cfg(desktop)]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
-        if arguments.len() == 1 {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
-            return;
-        }
-        let handle = app.clone();
-        // The callback can arrive on a background thread, even before setup runs.
-        let _ = app.run_on_main_thread(move || {
-            receive_event_links(&handle, arguments.into_iter().skip(1).collect());
-        });
-    }));
+    let builder = builder.plugin(tauri_plugin_single_instance::init(receive_second_instance));
     // The Linux plugin emits `deep-link://new-url` during setup, before the main WebView
     // exists. There is no Rust listener, and Tauri delivers only to existing receivers.
     #[cfg(target_os = "linux")]
