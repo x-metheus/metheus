@@ -443,11 +443,18 @@ fn read_install_record(directory: &Path) -> Value {
 }
 
 impl DaemonForInstall for MockInstallDaemon<'_> {
-    async fn managed_mode(&self) -> Result<Option<EffectiveLifecycleMode>, ShellError> {
-        Ok(self.mode.map(EffectiveLifecycleMode::Configured))
+    type Target = LocalLifecycleMode;
+
+    async fn prepare(
+        &self,
+    ) -> Result<Option<(EffectiveLifecycleMode, LocalLifecycleMode)>, ShellError> {
+        Ok(self
+            .mode
+            .map(|mode| (EffectiveLifecycleMode::Configured(mode), mode)))
     }
 
-    async fn stop(&self) -> Result<ManagedStopOutcome, ShellError> {
+    async fn stop(&self, target: LocalLifecycleMode) -> Result<ManagedStopOutcome, ShellError> {
+        assert_eq!(self.mode, Some(target));
         assert_eq!(
             read_install_record(self.directory),
             json!({
@@ -478,6 +485,7 @@ impl DaemonForInstall for MockInstallDaemon<'_> {
 async fn check_install_lifecycle(mode: LocalLifecycleMode) {
     let profile = tempfile::tempdir().unwrap();
     let directory = profile.path();
+    let progress = InstallProgress::default();
     let daemon = MockInstallDaemon {
         directory,
         mode: Some(mode),
@@ -490,16 +498,17 @@ async fn check_install_lifecycle(mode: LocalLifecycleMode) {
         true
     };
 
-    assert!(install_with_daemon(
+    let action = install_with_daemon(
         directory,
         update_record(),
+        &progress,
         &daemon,
         async |_| false,
-        async || { panic!("dismissed confirmation must not install") }
+        async || panic!("dismissed confirmation must not install"),
     )
     .await
-    .unwrap()
-    .is_none());
+    .unwrap();
+    assert_eq!(action, InstallAction::Cancelled);
     assert!(!directory.join("update-install.json").exists());
 
     let stop_failure = MockInstallDaemon {
@@ -512,6 +521,7 @@ async fn check_install_lifecycle(mode: LocalLifecycleMode) {
     let error = install_with_daemon(
         directory,
         update_record(),
+        &progress,
         &stop_failure,
         confirm,
         async || panic!("failed daemon stop must not install"),
@@ -529,11 +539,18 @@ async fn check_install_lifecycle(mode: LocalLifecycleMode) {
         outcome: Ok(ManagedStopOutcome::Stopped),
         ..stop_failure
     };
-    let error = install_with_daemon(directory, update_record(), &daemon, confirm, async || {
-        assert_eq!(read_install_record(directory)["daemonStopped"], true);
-        assert!(!daemon.restarted.get());
-        Err(install_failed("fixture install failure"))
-    })
+    let error = install_with_daemon(
+        directory,
+        update_record(),
+        &progress,
+        &daemon,
+        confirm,
+        async || {
+            assert_eq!(read_install_record(directory)["daemonStopped"], true);
+            assert!(!daemon.restarted.get());
+            Err(install_failed("fixture install failure"))
+        },
+    )
     .await
     .unwrap_err();
     assert_eq!(
@@ -548,29 +565,29 @@ async fn check_install_lifecycle(mode: LocalLifecycleMode) {
             .is_some()
     );
 
-    for outcome in [ManagedStopOutcome::Stale, ManagedStopOutcome::NotManaged] {
-        let daemon = MockInstallDaemon {
-            directory,
-            mode: None,
-            outcome: Ok(outcome),
-            restarted: std::cell::Cell::new(false),
-        };
-        let restart = install_with_daemon(
-            directory,
-            update_record(),
-            &daemon,
-            async |_| panic!("no confirmation without a running Managed Agent Daemon"),
-            async || {
-                assert_eq!(read_install_record(directory)["daemonStopped"], false);
-                Ok(())
-            },
-        )
-        .await
-        .unwrap();
-        assert!(restart.is_some());
-        assert!(!daemon.restarted.get());
-        InstallRecord::clear(directory).unwrap();
-    }
+    let daemon = MockInstallDaemon {
+        directory,
+        mode: None,
+        outcome: Ok(ManagedStopOutcome::NotManaged),
+        restarted: std::cell::Cell::new(false),
+    };
+    let action = install_with_daemon(
+        directory,
+        update_record(),
+        &progress,
+        &daemon,
+        async |_| panic!("no confirmation without a running Managed Agent Daemon"),
+        async || {
+            assert_eq!(read_install_record(directory)["daemonStopped"], false);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(action, InstallAction::Restart);
+    assert!(!daemon.restarted.get());
+    assert!(install_record::try_lock(directory).unwrap().is_none());
+    assert!(progress.request_exit(Some(RESTART_EXIT_CODE)));
 }
 
 #[tokio::test]
@@ -602,9 +619,11 @@ async fn an_installer_that_never_returns_leaves_the_windows_handoff_record() {
     };
     let installer_entered = std::cell::Cell::new(false);
     {
+        let progress = InstallProgress::default();
         let mut handoff = pin!(install_with_daemon(
             directory,
             update_record(),
+            &progress,
             &daemon,
             async |_| true,
             async || {
@@ -615,6 +634,8 @@ async fn an_installer_that_never_returns_leaves_the_windows_handoff_record() {
         poll_fn(|cx| {
             assert!(handoff.as_mut().poll(cx).is_pending());
             assert!(installer_entered.get());
+            assert!(progress.blocks_close());
+            assert!(!progress.request_exit(None));
             Poll::Ready(())
         })
         .await;

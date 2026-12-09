@@ -389,8 +389,17 @@ fn run_desktop(context: tauri::Context<tauri::Wry>, close_log_file: fn()) {
             }
             Ok(())
         })
-        .on_window_event(|_, event| match event {
-            tauri::WindowEvent::CloseRequested { .. } => tracing::info!("window-close-requested"),
+        .on_window_event(|_window, event| match event {
+            tauri::WindowEvent::CloseRequested { api: _api, .. } => {
+                tracing::info!("window-close-requested");
+                #[cfg(desktop)]
+                if _window
+                    .try_state::<updates::AppUpdates>()
+                    .is_some_and(|updates| updates.blocks_close())
+                {
+                    _api.prevent_close();
+                }
+            }
             tauri::WindowEvent::Destroyed => tracing::info!("window-destroyed"),
             _ => {}
         })
@@ -414,7 +423,18 @@ fn run_desktop(context: tauri::Context<tauri::Wry>, close_log_file: fn()) {
         tauri::RunEvent::Opened { urls } => {
             receive_event_links(_app, urls.into_iter().map(String::from).collect());
         }
-        tauri::RunEvent::ExitRequested { code, .. } => tracing::info!(?code, "exit-requested"),
+        tauri::RunEvent::ExitRequested {
+            code, api: _api, ..
+        } => {
+            tracing::info!(?code, "exit-requested");
+            #[cfg(desktop)]
+            if _app
+                .try_state::<updates::AppUpdates>()
+                .is_some_and(|updates| !updates.request_exit(code))
+            {
+                _api.prevent_exit();
+            }
+        }
         tauri::RunEvent::Exit => tracing::info!("exit"),
         _ => {}
     });

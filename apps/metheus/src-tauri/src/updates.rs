@@ -5,7 +5,7 @@ use std::{
     future::Future,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -28,7 +28,7 @@ use tokio::{
 use crate::{
     agent_daemon::{
         EffectiveLifecycleMode, LocalDaemon, LocalLifecycleMode, ManagedStopOutcome,
-        ManagedStopScope,
+        ManagedUpdateStop,
     },
     daemon_proxy::require_main,
     install_record::{self, InstallRecord},
@@ -145,11 +145,86 @@ enum CheckOutcome {
     Cancelled,
 }
 
+#[derive(Default)]
+enum InstallPhase {
+    #[default]
+    Idle,
+    Installing,
+    Restarting {
+        _launch_lock: File,
+    },
+    Exiting,
+}
+
+#[derive(Default)]
+struct InstallProgress(Mutex<InstallPhase>);
+
+impl InstallProgress {
+    fn begin(&self) -> Option<Installing<'_>> {
+        let mut phase = self.0.lock().expect("install progress lock poisoned");
+        if !matches!(*phase, InstallPhase::Idle) {
+            return None;
+        }
+        *phase = InstallPhase::Installing;
+        Some(Installing { progress: self })
+    }
+
+    fn blocks_close(&self) -> bool {
+        let phase = self.0.lock().expect("install progress lock poisoned");
+        matches!(
+            *phase,
+            InstallPhase::Installing | InstallPhase::Restarting { .. }
+        )
+    }
+
+    fn request_exit(&self, code: Option<i32>) -> bool {
+        let mut phase = self.0.lock().expect("install progress lock poisoned");
+        match *phase {
+            InstallPhase::Installing => false,
+            // Keep the launch lock through the ordinary shutdown-on-exit handler.
+            InstallPhase::Restarting { .. } => code == Some(RESTART_EXIT_CODE),
+            InstallPhase::Idle | InstallPhase::Exiting => {
+                *phase = InstallPhase::Exiting;
+                true
+            }
+        }
+    }
+}
+
+struct Installing<'a> {
+    progress: &'a InstallProgress,
+}
+
+impl Installing<'_> {
+    fn restart(self, launch_lock: File) {
+        *self
+            .progress
+            .0
+            .lock()
+            .expect("install progress lock poisoned") = InstallPhase::Restarting {
+            _launch_lock: launch_lock,
+        };
+    }
+}
+
+impl Drop for Installing<'_> {
+    fn drop(&mut self) {
+        let mut phase = self
+            .progress
+            .0
+            .lock()
+            .expect("install progress lock poisoned");
+        if matches!(*phase, InstallPhase::Installing) {
+            *phase = InstallPhase::Idle;
+        }
+    }
+}
+
 pub(super) struct AppUpdates {
     directory: Result<PathBuf, ShellError>,
     automatic_checks: watch::Sender<bool>,
     operation: tokio::sync::Mutex<()>,
-    restart_lock: OnceLock<File>,
+    install: InstallProgress,
     state: Mutex<UpdateState>,
 }
 
@@ -160,12 +235,20 @@ impl AppUpdates {
             // Wait for the main WebView to restore its desktop-local preference.
             automatic_checks: watch::Sender::new(false),
             operation: tokio::sync::Mutex::new(()),
-            restart_lock: OnceLock::new(),
+            install: InstallProgress::default(),
             state: Mutex::new(UpdateState {
                 activity: UpdateActivity::Idle { checked: false },
                 ready: None,
             }),
         }
+    }
+
+    pub(super) fn blocks_close(&self) -> bool {
+        self.install.blocks_close()
+    }
+
+    pub(super) fn request_exit(&self, code: Option<i32>) -> bool {
+        self.install.request_exit(code)
     }
 
     pub(super) fn state(&self) -> UpdateState {
@@ -657,20 +740,16 @@ pub(super) async fn install_update<R: Runtime>(
                     daemon_stopped: false,
                 };
                 let daemon = app.state::<LocalDaemon>();
-                if let Some(lock) = install_with_daemon(
+                let action = install_with_daemon(
                     &directory,
                     record,
+                    &updates.install,
                     &*daemon,
                     |mode| confirmation.confirm(&app, mode),
                     || install_verified(verified),
                 )
-                .await?
-                {
-                    // Keep launches blocked until the app exits, including during exit teardown.
-                    updates
-                        .restart_lock
-                        .set(lock)
-                        .expect("update restart already requested");
+                .await?;
+                if action == InstallAction::Restart {
                     app.exit(RESTART_EXIT_CODE);
                 }
                 Ok(())
@@ -680,18 +759,25 @@ pub(super) async fn install_update<R: Runtime>(
 }
 
 trait DaemonForInstall {
-    async fn managed_mode(&self) -> Result<Option<EffectiveLifecycleMode>, ShellError>;
-    async fn stop(&self) -> Result<ManagedStopOutcome, ShellError>;
+    type Target;
+
+    async fn prepare(&self) -> Result<Option<(EffectiveLifecycleMode, Self::Target)>, ShellError>;
+    async fn stop(&self, target: Self::Target) -> Result<ManagedStopOutcome, ShellError>;
     fn restart(&self) -> Result<(), ShellError>;
 }
 
 impl DaemonForInstall for LocalDaemon {
-    async fn managed_mode(&self) -> Result<Option<EffectiveLifecycleMode>, ShellError> {
-        self.managed_update_mode().await
+    type Target = ManagedUpdateStop;
+
+    async fn prepare(&self) -> Result<Option<(EffectiveLifecycleMode, Self::Target)>, ShellError> {
+        Ok(self
+            .prepare_update_stop()
+            .await?
+            .map(|target| (target.mode, target)))
     }
 
-    async fn stop(&self) -> Result<ManagedStopOutcome, ShellError> {
-        self.stop_managed_daemon(ManagedStopScope::Update).await
+    async fn stop(&self, target: Self::Target) -> Result<ManagedStopOutcome, ShellError> {
+        self.stop_confirmed_update_daemon(target).await
     }
 
     fn restart(&self) -> Result<(), ShellError> {
@@ -699,26 +785,42 @@ impl DaemonForInstall for LocalDaemon {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum InstallAction {
+    Cancelled,
+    Restart,
+}
+
 async fn install_with_daemon(
     directory: &Path,
     mut record: InstallRecord<'_>,
+    progress: &InstallProgress,
     daemon: &impl DaemonForInstall,
     confirm: impl AsyncFnOnce(EffectiveLifecycleMode) -> bool,
     install: impl AsyncFnOnce() -> Result<(), ShellError>,
-) -> Result<Option<File>, ShellError> {
+) -> Result<InstallAction, ShellError> {
     let lock = install_record::try_lock(directory)
         .map_err(install_failed)?
         .ok_or_else(|| install_failed("Another daemon launch or update is in progress"))?;
-    if let Some(mode) = daemon.managed_mode().await? {
+    let target = if let Some((mode, target)) = daemon.prepare().await? {
         if !confirm(mode).await {
-            return Ok(None);
+            return Ok(InstallAction::Cancelled);
         }
-    }
+        Some(target)
+    } else {
+        None
+    };
+    // Once the desktop starts exiting, its app-bound shutdown owns the daemon.
+    let Some(installing) = progress.begin() else {
+        return Ok(InstallAction::Cancelled);
+    };
     record.write(directory).map_err(install_failed)?;
     let result = async {
-        record.daemon_stopped = daemon.stop().await? == ManagedStopOutcome::Stopped;
-        if record.daemon_stopped {
-            record.write(directory).map_err(install_failed)?;
+        if let Some(target) = target {
+            record.daemon_stopped = daemon.stop(target).await? == ManagedStopOutcome::Stopped;
+            if record.daemon_stopped {
+                record.write(directory).map_err(install_failed)?;
+            }
         }
         install().await
     }
@@ -737,7 +839,8 @@ async fn install_with_daemon(
         }
         return Err(error);
     }
-    Ok(Some(lock))
+    installing.restart(lock);
+    Ok(InstallAction::Restart)
 }
 
 async fn install_verified(
