@@ -2,13 +2,17 @@
 
 use std::{
     fs::{self, File},
+    future::Future,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{atomic::Ordering, Arc, Mutex},
     time::Duration,
 };
 
-use metheus_protocol::ShellProblem::{ShellUpdateCheckFailed, ShellUpdateDownloadFailed};
+use metheus_protocol::ShellProblem::{
+    ShellUpdateCheckFailed, ShellUpdateDownloadFailed, ShellUpdateInstallFailed,
+    ShellUpdateUnavailable,
+};
 use semver::Version;
 use serde::Serialize;
 use specta::Type;
@@ -16,7 +20,7 @@ use tauri::{AppHandle, EventTarget, Manager, Runtime, State, Webview};
 use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 use tauri_specta::Event;
 
-use crate::{daemon_proxy::require_main, shell_error::ShellError};
+use crate::{daemon_proxy::require_main, shell_error::ShellError, UpdateExit, RESTART_EXIT_CODE};
 
 const MANIFEST: &str = "manifest.json";
 const PACKAGE: &str = "package";
@@ -223,9 +227,42 @@ impl AppUpdates {
     pub(super) async fn restore(
         &self,
         updater: Updater,
-        mut notify: impl FnMut(UpdateState),
+        notify: impl FnMut(UpdateState),
     ) -> Result<Option<VerifiedUpdate>, ShellError> {
         let _operation = self.operation.lock().await;
+        self.restore_and_publish(updater, notify).await
+    }
+
+    /// Pin the requested release offline and serialize its installation with cache replacement.
+    pub(super) async fn install_cached<F>(
+        &self,
+        updater: Updater,
+        version: &str,
+        notify: impl FnMut(UpdateState),
+        install: impl FnOnce(VerifiedUpdate) -> F,
+    ) -> Result<(), ShellError>
+    where
+        F: Future<Output = Result<(), ShellError>>,
+    {
+        let _operation = self.operation.lock().await;
+        let verified = self
+            .restore_and_publish(updater, notify)
+            .await?
+            .filter(|verified| verified.update.version == version)
+            .ok_or_else(|| {
+                ShellError::new(
+                    ShellUpdateUnavailable,
+                    "The requested app update is not in the verified cache",
+                )
+            })?;
+        install(verified).await
+    }
+
+    async fn restore_and_publish(
+        &self,
+        updater: Updater,
+        mut notify: impl FnMut(UpdateState),
+    ) -> Result<Option<VerifiedUpdate>, ShellError> {
         let result = self.read_cache(Arc::new(updater)).await;
         let ready = result
             .as_ref()
@@ -350,6 +387,14 @@ fn download_failed(error: impl std::fmt::Display) -> ShellError {
     .detail(error)
 }
 
+fn install_failed(error: tauri_plugin_updater::Error) -> ShellError {
+    ShellError::new(
+        ShellUpdateInstallFailed,
+        "Could not verify and install the app update",
+    )
+    .detail(error)
+}
+
 fn updater<R: Runtime>(app: &AppHandle<R>) -> tauri_plugin_updater::Result<Updater> {
     let timeout = Duration::from_secs(30);
     app.updater_builder()
@@ -406,6 +451,47 @@ pub(super) async fn check_for_app_update<R: Runtime>(
     updates
         .check(updater(&app), |state| publish(&app, state))
         .await
+}
+
+/// Install the requested release from the verified cache and restart Metheus.
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn install_update<R: Runtime>(
+    webview: Webview<R>,
+    app: AppHandle<R>,
+    updates: State<'_, AppUpdates>,
+    version: String,
+) -> Result<(), ShellError> {
+    require_main(&webview)?;
+    updates
+        .install_cached(
+            updater(&app).map_err(install_failed)?,
+            &version,
+            |state| publish(&app, state),
+            |verified| install_verified(app.clone(), verified),
+        )
+        .await
+}
+
+async fn install_verified<R: Runtime>(
+    app: AppHandle<R>,
+    VerifiedUpdate { update, bytes }: VerifiedUpdate,
+) -> Result<(), ShellError> {
+    tokio::task::spawn_blocking(move || {
+        let exit = app.state::<UpdateExit>();
+        if exit.0.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        // On Windows the updater may exit the process from inside install.
+        if let Err(error) = update.install(bytes) {
+            exit.0.store(false, Ordering::Release);
+            return Err(install_failed(error));
+        }
+        app.exit(RESTART_EXIT_CODE);
+        Ok(())
+    })
+    .await
+    .expect("app installer panicked")
 }
 
 #[cfg(test)]

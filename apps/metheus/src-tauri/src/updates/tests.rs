@@ -167,6 +167,74 @@ async fn a_manual_check_downloads_and_restores_the_signed_release_offline() {
 }
 
 #[tokio::test]
+async fn installs_the_requested_verified_package_without_contacting_the_feed() {
+    let profile = tempfile::tempdir().unwrap();
+    let directory = profile.path().join("updates");
+    let feed = Feed::bind().await;
+    feed.cache_v2(&AppUpdates::new(Ok(directory.clone()))).await;
+
+    let restarted = AppUpdates::new(Ok(directory));
+    restarted
+        .install_cached(
+            feed.updater(true),
+            "2.0.0",
+            |_| {},
+            async |verified| {
+                assert_eq!(verified.update.version, "2.0.0");
+                assert_eq!(
+                    verified.update.raw_json,
+                    feed.manifest("2.0.0", SIGNATURE_V2)
+                );
+                assert_eq!(verified.bytes, PACKAGE_V2);
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn rejects_a_different_or_corrupted_cached_release_before_install() {
+    let profile = tempfile::tempdir().unwrap();
+    let directory = profile.path().join("updates");
+    let cache = AppUpdates::new(Ok(directory.clone()));
+    let feed = Feed::bind().await;
+    feed.cache_v2(&cache).await;
+
+    let error = cache
+        .install_cached(
+            feed.updater(true),
+            "1.9.0",
+            |_| {},
+            async |_| panic!("must not substitute the cached version"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        serde_json::to_value(error).unwrap()["code"],
+        "shell_update_unavailable"
+    );
+    assert_eq!(cache.state().ready.unwrap().version, "2.0.0");
+
+    std::fs::write(directory.join("2.0.0/package"), b"corrupt").unwrap();
+    let mut last_state = None;
+    let error = cache
+        .install_cached(
+            feed.updater(true),
+            "2.0.0",
+            |state| last_state = Some(state),
+            async |_| panic!("must not install a corrupted package"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        serde_json::to_value(error).unwrap()["code"],
+        "shell_update_unavailable"
+    );
+    assert!(last_state.unwrap().ready.is_none());
+}
+
+#[tokio::test]
 async fn concurrent_checks_wait_and_reuse_the_verified_package() {
     let profile = tempfile::tempdir().unwrap();
     let cache = AppUpdates::new(Ok(profile.path().join("updates")));

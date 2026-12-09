@@ -25,6 +25,9 @@ export const ja = {
   "about.updateChecking": "更新を確認しています…",
   "about.updateDownloading": "Metheus {version} をダウンロードしています…",
   "about.updateReady": "Metheus {version} をインストールできます",
+  "update.installAndRestart": "インストールして再起動",
+  "update.releaseNotes": "リリースノート",
+  "update.later": "後で",
   "about.updateUpToDate": "Metheus は最新です。",
 
   "native.notification.title": "{botName} · Metheus",

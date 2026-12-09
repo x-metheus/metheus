@@ -24,6 +24,9 @@ export const en = {
   "about.updateDownloading": "Downloading Metheus {version}…",
   "about.updateReady": "Metheus {version} is ready",
   "about.updateUpToDate": "Metheus is up to date.",
+  "update.installAndRestart": "Install and restart",
+  "update.releaseNotes": "Release notes",
+  "update.later": "Later",
 
   "native.notification.title": "{botName} · Metheus",
   "native.notification.backgroundResult": "A background result is ready in the Conversation.",

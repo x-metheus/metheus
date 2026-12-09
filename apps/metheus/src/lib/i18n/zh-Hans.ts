@@ -25,6 +25,9 @@ export const zhHans = {
   "about.updateChecking": "正在检查更新…",
   "about.updateDownloading": "正在下载 Metheus {version}…",
   "about.updateReady": "Metheus {version} 已准备就绪",
+  "update.installAndRestart": "安装并重启",
+  "update.releaseNotes": "发行说明",
+  "update.later": "稍后",
   "about.updateUpToDate": "Metheus 已是最新版本。",
 
   "native.notification.title": "{botName} · Metheus",

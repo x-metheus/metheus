@@ -36,3 +36,15 @@ test("the macOS About menu event opens About without a workspace", async () => {
 test("About shows checking, downloading, and ready while a manual check runs", async () => {
   await exerciseAbout("update");
 });
+
+test("the update banner opens release notes, installs the ready version, and saves Later", async () => {
+  await exerciseAbout("banner");
+});
+
+test("the saved Later preference hides that version at startup and About still offers install", async () => {
+  await exerciseAbout("banner-restored");
+});
+
+test("an install error remains visible when the invalid cache removes the banner", async () => {
+  await exerciseAbout("banner-invalidated");
+});

@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Spinner } from "@/components/ui/spinner";
 import { setAboutOpen, useAppUi } from "../lib/appUiStore.ts";
-import { checkForAppUpdate, watchAppUpdates } from "../lib/appUpdates.ts";
+import { checkForAppUpdate, installAppUpdate, watchAppUpdates } from "../lib/appUpdates.ts";
 import type { UpdateState } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
@@ -35,22 +36,22 @@ function AboutUpdateControls() {
   const { locale } = useDisplayLanguage();
   const [state, setState] = useState<UpdateState>();
   const [requestProblem, setRequestProblem] = useState<DisplayProblem>();
-  const [requestPending, setRequestPending] = useState(false);
+  const [requestPending, setRequestPending] = useState<"check" | "install">();
 
   useEffect(() => watchAppUpdates(snapshot => {
     setState(snapshot);
     setRequestProblem(undefined);
   }, error => setRequestProblem(problemFromError(error))), []);
 
-  async function check() {
+  async function runUpdate(action: "check" | "install", request: () => Promise<void>) {
     setRequestProblem(undefined);
-    setRequestPending(true);
+    setRequestPending(action);
     try {
-      await checkForAppUpdate();
+      await request();
     } catch (error) {
       setRequestProblem(problemFromError(error));
     } finally {
-      setRequestPending(false);
+      setRequestPending(undefined);
     }
   }
 
@@ -61,7 +62,7 @@ function AboutUpdateControls() {
   if (activity?.kind === "checking") status = translate(locale, "about.updateChecking");
   if (activity?.kind === "downloading") status = translate(locale, "about.updateDownloading", { version: activity.version });
   if (activity?.kind === "idle" && activity.checked && !ready) status = translate(locale, "about.updateUpToDate");
-  const busy = requestPending || activity?.kind === "checking" || activity?.kind === "downloading";
+  const busy = requestPending !== undefined || activity?.kind === "checking" || activity?.kind === "downloading";
 
   return <div className="grid gap-2">
     <div role="status" className="grid gap-1 text-sm text-muted-foreground empty:hidden">
@@ -69,8 +70,13 @@ function AboutUpdateControls() {
       {ready && <p>{translate(locale, "about.updateReady", { version: ready.version })}</p>}
     </div>
     {problem && <Alert variant="destructive"><AlertDescription>{renderProblem(locale, problem).text}</AlertDescription></Alert>}
-    <Button type="button" variant="outline" className="justify-self-start" disabled={busy || (!state && !problem)} onClick={check}>
-      {translate(locale, "about.checkForUpdates")}
-    </Button>
+    <div className="flex flex-wrap gap-2">
+      {ready && <Button type="button" disabled={requestPending !== undefined} onClick={() => void runUpdate("install", () => installAppUpdate(ready.version))}>
+        {requestPending === "install" && <Spinner data-icon="inline-start" />} {translate(locale, "update.installAndRestart")}
+      </Button>}
+      <Button type="button" variant="outline" disabled={busy || (!state && !problem)} onClick={() => void runUpdate("check", checkForAppUpdate)}>
+        {translate(locale, "about.checkForUpdates")}
+      </Button>
+    </div>
   </div>;
 }

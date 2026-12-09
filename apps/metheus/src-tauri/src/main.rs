@@ -36,8 +36,6 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 #[cfg(target_os = "linux")]
 use tauri_plugin_deep_link::DeepLinkExt as _;
 use tauri_plugin_opener::OpenerExt;
-#[cfg(desktop)]
-use tauri_plugin_updater::UpdaterExt;
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -88,51 +86,6 @@ fn open_browser<R: tauri::Runtime>(
             ShellError::new(ShellBrowserOpenFailed, "Could not open the system browser")
                 .redacted_detail(error, &scrubber)
         })
-}
-
-#[cfg(desktop)]
-async fn available_update(
-    app: &tauri::AppHandle,
-) -> Result<Option<tauri_plugin_updater::Update>, ShellError> {
-    let failed = |error| {
-        ShellError::new(ShellUpdateCheckFailed, "Could not check for app updates").detail(error)
-    };
-    app.updater().map_err(failed)?.check().await.map_err(failed)
-}
-
-#[cfg(desktop)]
-#[tauri::command]
-#[specta::specta]
-async fn check_update(app: tauri::AppHandle) -> Result<Option<String>, ShellError> {
-    Ok(available_update(&app).await?.map(|update| update.version))
-}
-
-#[cfg(desktop)]
-#[tauri::command]
-#[specta::specta]
-async fn install_update(app: tauri::AppHandle) -> Result<(), ShellError> {
-    let update = available_update(&app).await?.ok_or_else(|| {
-        ShellError::new(ShellUpdateUnavailable, "No newer app release is available")
-    })?;
-    let failed = |error| {
-        ShellError::new(
-            ShellUpdateInstallFailed,
-            "Could not verify and install the app update",
-        )
-        .detail(error)
-    };
-    let bytes = update.download(|_, _| {}, || {}).await.map_err(failed)?;
-    let exit = app.state::<UpdateExit>();
-    if exit.0.swap(true, Ordering::AcqRel) {
-        return Ok(());
-    }
-    // On Windows the updater may exit the process from inside install.
-    if let Err(error) = update.install(bytes) {
-        exit.0.store(false, Ordering::Release);
-        return Err(failed(error));
-    }
-    app.exit(RESTART_EXIT_CODE);
-    Ok(())
 }
 
 fn allows_app_navigation(url: &Url, dev: bool) -> bool {
