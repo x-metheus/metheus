@@ -461,15 +461,13 @@ async fn a_claim_survives_disconnect_and_revocation_and_blocks_other_installs_th
     for revoke in [false, true] {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path();
-        fs::write(path.join("renamed-daemon"), b"old executable").unwrap();
+        // A binary-only install can name its executable like a model backup.
+        let executable = path.join("recall-model.old");
+        fs::write(&executable, b"old executable").unwrap();
         fs::write(path.join("pause-preflight"), []).unwrap();
         let feed = Feed::bind().await;
-        let (fixture, mut checker) = ready_to_install(
-            &feed,
-            feed.install_startup(&path.join("renamed-daemon"), "1.0.0"),
-            "2.0.0",
-        )
-        .await;
+        let (fixture, mut checker) =
+            ready_to_install(&feed, feed.install_startup(&executable, "1.0.0"), "2.0.0").await;
         let model_cache = fixture.home.cache_dir().unwrap().join("recall-model");
         fs::create_dir(&model_cache).unwrap();
         fs::write(model_cache.join("version"), b"cached model").unwrap();
@@ -559,6 +557,7 @@ async fn a_claim_survives_disconnect_and_revocation_and_blocks_other_installs_th
         })
         .await
         .unwrap();
+        fixture.store.drain().await;
 
         assert_response(
             install().send().await.unwrap(),
@@ -575,6 +574,18 @@ async fn a_claim_survives_disconnect_and_revocation_and_blocks_other_installs_th
             UNAUTHORIZED,
         )
         .await;
+        if revoke {
+            assert_response(
+                install_request(&fixture, INSTALL_REQUEST)
+                    .bearer_auth(requester["token"].as_str().unwrap())
+                    .send()
+                    .await
+                    .unwrap(),
+                StatusCode::UNAUTHORIZED,
+                UNAUTHORIZED,
+            )
+            .await;
+        }
         assert_response(
             request(&fixture).bearer_auth(token).send().await.unwrap(),
             StatusCode::OK,
@@ -592,11 +603,11 @@ async fn a_claim_survives_disconnect_and_revocation_and_blocks_other_installs_th
             StatusCode::OK
         );
         assert_eq!(
-            fs::read(path.join("renamed-daemon.old")).unwrap(),
+            fs::read(path.join("recall-model.old.old")).unwrap(),
             b"old executable"
         );
+        assert!(executable.exists());
         assert!(!path.join("recall-model").exists());
-        assert!(!path.join("recall-model.old").exists());
         assert_eq!(
             fs::read(model_cache.join("version")).unwrap(),
             b"cached model"

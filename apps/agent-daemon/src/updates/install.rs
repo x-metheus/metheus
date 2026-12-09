@@ -170,6 +170,10 @@ fn swap(executable: &Path, model: Option<&Path>, staging: &Path) -> Result<()> {
     let model_swap = match model.zip(model_old.as_deref()) {
         Some((model, backup)) if is_directory(model)? => {
             ensure!(
+                backup != executable,
+                "daemon executable occupies the Recall model backup path"
+            );
+            ensure!(
                 staged_model.is_dir(),
                 "daemon archive is missing its bundled Recall model"
             );
@@ -179,7 +183,7 @@ fn swap(executable: &Path, model: Option<&Path>, staging: &Path) -> Result<()> {
     };
 
     remove_backup(&executable_old, fs::remove_file(&executable_old))?;
-    if let Some(backup) = model_old.as_deref() {
+    if let Some(backup) = model_old.as_deref().filter(|backup| *backup != executable) {
         let removed = if is_directory(backup)? {
             fs::remove_dir_all(backup)
         } else {

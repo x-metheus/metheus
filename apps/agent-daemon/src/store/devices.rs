@@ -75,17 +75,18 @@ impl Store {
     }
 
     pub(crate) async fn authenticate_device(&self, digest: Digest) -> Result<Option<Uuid>> {
-        self.run(move |db| {
-            Ok(db
-                .connection
-                .query_row(
-                    "SELECT id FROM paired_devices WHERE digest = ?1 AND revoked_at IS NULL",
-                    [digest.as_ref()],
-                    device_id,
-                )
-                .optional()?)
+        self.run(move |db| authenticated_device(&db.connection, digest))
+            .await
+    }
+
+    /// Lets frozen update routes authenticate until the HTTP listener closes during a drain.
+    pub(crate) async fn authenticate_update_device(&self, digest: Digest) -> Result<Option<Uuid>> {
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || {
+            let db = db.lock().expect("SQLite connection lock poisoned");
+            authenticated_device(&db.connection, digest)
         })
-        .await
+        .await?
     }
 
     pub(crate) async fn authenticate_native_credential(
@@ -130,6 +131,16 @@ impl Store {
         })
         .await
     }
+}
+
+fn authenticated_device(db: &Connection, digest: Digest) -> Result<Option<Uuid>> {
+    Ok(db
+        .query_row(
+            "SELECT id FROM paired_devices WHERE digest = ?1 AND revoked_at IS NULL",
+            [digest.as_ref()],
+            device_id,
+        )
+        .optional()?)
 }
 
 fn paired_devices(db: &Connection) -> Result<Vec<Device>> {
