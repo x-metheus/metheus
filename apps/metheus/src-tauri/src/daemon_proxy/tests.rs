@@ -794,28 +794,37 @@ fn the_vault_route_accepts_the_encoded_handle_returned_by_the_daemon() {
 }
 
 #[test]
-fn a_different_loopback_instance_never_receives_the_device_bearer() {
+fn an_unverified_or_outdated_loopback_instance_never_receives_the_device_bearer() {
     let fixture = LocalFixture::new();
     let (_app, window) = fixture.app();
-    let listener = fixture
-        .listener
-        .try_clone()
-        .expect("share fixture listener");
-    let server = thread::spawn(move || {
-        let mut health = accept_request(&listener);
-        assert_eq!(health.request, "GET /health HTTP/1.1");
-        assert!(!health.headers.contains_key("authorization"));
-        let different = json!({"service": SERVICE, "instanceId": uuid::Uuid::new_v4(), "protocolVersion": PROTOCOL_VERSION});
-        write_response(&mut health.wire, "200 OK", &different.to_string());
-    });
-    let error = json_request(
-        &window,
-        &fixture.origin,
-        json!({"method": "GET", "path": "/bots"}),
-    )
-    .expect_err("reject a different daemon instance");
-    server.join().expect("finish unauthenticated health probe");
-    assert_eq!(error["code"], "shell_local_daemon_unverified");
+    for (id, version, expected) in [
+        (
+            uuid::Uuid::new_v4(),
+            PROTOCOL_VERSION,
+            "shell_local_daemon_unverified",
+        ),
+        (fixture.id, 7, "protocol_version_mismatch"),
+    ] {
+        let listener = fixture
+            .listener
+            .try_clone()
+            .expect("share fixture listener");
+        let server = thread::spawn(move || {
+            let mut health = accept_request(&listener);
+            assert_eq!(health.request, "GET /health HTTP/1.1");
+            assert!(!health.headers.contains_key("authorization"));
+            let body = json!({"service": SERVICE, "instanceId": id, "protocolVersion": version});
+            write_response(&mut health.wire, "200 OK", &body.to_string());
+        });
+        let error = json_request(
+            &window,
+            &fixture.origin,
+            json!({"method": "GET", "path": "/bots"}),
+        )
+        .expect_err("reject the loopback instance before sending a paired request");
+        server.join().expect("finish unauthenticated health probe");
+        assert_eq!(error["code"], expected);
+    }
     fixture
         .listener
         .set_nonblocking(true)

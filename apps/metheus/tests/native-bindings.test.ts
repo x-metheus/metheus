@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
 import { setOnboardingConnectionTab } from "../src/lib/appUiStore.ts";
 import { agentDaemon, type DeviceNotification } from "../src/lib/agentDaemon.ts";
-import { clearProtocolMismatch, ProtocolMismatch, protocolMismatch, reportProtocolMismatch } from "../src/lib/daemonProtocol.ts";
+import { clearProtocolMismatch, ProtocolMismatch, protocolMismatch, reportRequestProtocolMismatch } from "../src/lib/daemonProtocol.ts";
 import { composeDeviceNotification } from "../src/lib/deviceNotifications.ts";
 import { daemonBootstrap, resultOf } from "../src/lib/daemonIpc.ts";
 import { commands, events, type BootstrapState, type CancellationHandle, type ConnectionScope, type LocalDaemonInfo, type PendingPairingInfo } from "../src/lib/generated/bindings.ts";
@@ -16,6 +16,7 @@ import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { connectionState, initializeConnection, pairService, subscribePairingRequests } from "../src/lib/pairing.ts";
 import { agentSettingsOptions } from "../src/lib/providerSettings.ts";
 import { emitNativeEvent, installNativeFixture } from "./helpers/native-daemon.ts";
+import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
 
 const localDaemon: LocalDaemonInfo = { baseUrl: "http://127.0.0.1:8765", mode: "manual", managed: false, paired: false };
 let restoreNative: (() => void) | undefined;
@@ -30,7 +31,7 @@ function recordNative(options: Parameters<typeof installNativeFixture>[0] = {}, 
   const replies = {
     pair_remote_connection: null,
     set_local_daemon_mode: null,
-    ensure_local_daemon: { attached: true, managed: false, protocolVersion: 7 },
+    ensure_local_daemon: { attached: true, managed: false, protocolVersion: 8 },
     local_daemon_pairing_code: null,
     set_desktop_tools_enabled: null,
     show_device_notification: null,
@@ -551,10 +552,10 @@ test("background result notifications pass the Bot summary through verbatim", as
   }]);
 });
 
-test.each(["HTTP request", "native attachment download"])("a protocol-6 mismatch from the %s opens the upgrade screen", async path => {
+test.each(["HTTP request", "native attachment download"])("a paired 409 from the %s opens the App upgrade screen", async path => {
   const baseUrl = "https://protocol-six.example";
   const respondWithMismatch = (_url: string | URL | Request, options?: RequestInit) => {
-    expect(new Headers(options?.headers).get("x-metheus-protocol-version")).toBe("7");
+    expect(new Headers(options?.headers).get("x-metheus-protocol-version")).toBe("8");
     return Response.json({
       code: "protocol_version_mismatch",
       message: "the desktop and Agent Daemon protocol versions must match",
@@ -589,11 +590,11 @@ test.each(["HTTP request", "native attachment download"])("a protocol-6 mismatch
         await expect(request).rejects.toBeInstanceOf(ProtocolMismatch);
       });
       expect(download).toHaveBeenCalledTimes(path === "HTTP request" ? 0 : 1);
-      expect(browser.document.body.textContent).toContain("On the computer running the Agent Daemon");
+      expect(browser.document.querySelector("#upgrade-title")?.textContent).toBe("Update Metheus");
       const versions = Object.fromEntries([...browser.document.querySelectorAll("dt")].map(label => [
         label.textContent, label.nextElementSibling?.textContent,
       ]));
-      expect(versions).toEqual({ Metheus: "Protocol 7", "Agent Daemon": "Protocol 6" });
+      expect(versions).toEqual({ Metheus: "Protocol 8", "Agent Daemon": "Protocol 6" });
     });
   } finally {
     const mismatch = protocolMismatch(baseUrl);
@@ -609,16 +610,16 @@ test.each([
 ])("the protocol upgrade screen uses the shared installer ($action)", async ({ alreadyReady, action, expected }) => {
   const baseUrl = "https://newer-daemon.example";
   const updateCalls: unknown[] = [];
-  const release = { version: "0.2.0", protocolVersion: 8 };
+  const release = { version: "0.2.0", protocolVersion: 9 };
   let ready = alreadyReady ? release : null;
   recordNative({ handlers: {
     app_update_state: () => ({ activity: { kind: "idle" }, ready, recovery: null }),
-    probe_daemon_protocol: () => { throw { code: "protocol_version_mismatch", baseUrl, protocolVersion: 8 }; },
+    probe_daemon_protocol: () => ({ connectionGeneration: "0", protocolVersion: 9, instanceId: fixtureDaemonInstanceId }),
     check_for_app_update: () => { updateCalls.push("check"); ready = release; return null; },
     install_update: args => { updateCalls.push((args as { version: string }).version); return null; },
   } });
   const bootstrap = await bootstrapConnection();
-  const mismatch = reportProtocolMismatch(baseUrl, bootstrap.protocol.version + 1, bootstrap.protocol.version);
+  const mismatch = reportRequestProtocolMismatch(baseUrl, 9, bootstrap.protocol.version);
   try {
     await withNativeDesktop(bootstrap, { paired: false, baseUrl }, async browser => {
       const button = [...browser.document.querySelectorAll("button")].find(button => button.textContent?.trim() === action);

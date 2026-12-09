@@ -160,7 +160,13 @@ pub const MANAGED_SHUTDOWN_TOKEN_ENV: &str = "METHEUS_MANAGED_SHUTDOWN_TOKEN";
 pub const MANAGED_SESSION_PATH_ENV: &str = "METHEUS_MANAGED_SESSION_PATH";
 
 /// Protocol version shared by this release of the Agent Daemon and desktop.
-pub const PROTOCOL_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 8;
+
+/// Oldest desktop protocol version accepted by the Agent Daemon.
+pub const MIN_CLIENT_PROTOCOL_VERSION: u32 = 8;
+
+/// Oldest Agent Daemon protocol version accepted by the desktop.
+pub const MIN_DAEMON_PROTOCOL_VERSION: u32 = 8;
 
 /// Header sent with paired-device requests to the Agent Daemon.
 pub const PROTOCOL_VERSION_HEADER: &str = "x-metheus-protocol-version";

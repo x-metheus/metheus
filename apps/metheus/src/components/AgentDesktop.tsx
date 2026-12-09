@@ -116,7 +116,7 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
   }, [connectionGeneration, connectionReady]);
 
   useEffect(() => {
-    if (!mismatch || !localMismatch || mismatch.daemonVersion >= mismatch.appVersion) {
+    if (!localMismatch || mismatch?.reason !== "daemon-too-old") {
       retryDelay.current = 2000;
       return;
     }

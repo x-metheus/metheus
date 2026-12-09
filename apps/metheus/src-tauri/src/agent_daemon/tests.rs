@@ -880,17 +880,17 @@ async fn remote_pairing_rejects_an_incompatible_daemon_before_exchanging_the_cod
             exchange_remote_code(&client, base_url.clone(), "fixture-code"),
             async {
                 let mut stream = accept_health_request(&listener).await;
-                let body = serde_json::json!({"service": SERVICE, "instanceId": Uuid::new_v4()});
+                let body = serde_json::json!({"service": SERVICE, "instanceId": Uuid::new_v4(), "protocolVersion": 7});
                 write_health(&mut stream, &body.to_string()).await;
             },
         );
         let Err(error) = paired else {
-            panic!("remote pairing accepted a daemon without a protocol version");
+            panic!("remote pairing accepted a daemon below the minimum protocol version");
         };
         assert_eq!(
             serde_json::to_value(error).unwrap(),
             serde_json::json!({
-                "code": "protocol_version_mismatch", "baseUrl": base_url, "protocolVersion": 0,
+                "code": "protocol_version_mismatch", "baseUrl": base_url, "protocolVersion": 7,
             }),
         );
         assert!(matches!(
@@ -910,13 +910,21 @@ async fn remote_health_reports_the_daemon_home_identity_and_protocol() {
     let base_url = local_origin(listener.local_addr().unwrap());
     let client = local_client().unwrap();
     let instance_id = Uuid::new_v4();
-    let (health, ()) = tokio::join!(
-        probe_remote_protocol(&client, &base_url, REQUEST_TIMEOUT),
-        report_health(&listener, SERVICE, instance_id),
-    );
-    let health = health.expect("read compatible daemon health");
-    assert_eq!(health.instance_id, instance_id);
-    assert_eq!(health.protocol_version, PROTOCOL_VERSION);
+    for protocol_version in [8, PROTOCOL_VERSION, 9] {
+        let (health, ()) = tokio::join!(
+            probe_remote_protocol(&client, &base_url, REQUEST_TIMEOUT),
+            async {
+                let mut stream = accept_health_request(&listener).await;
+                let body = serde_json::json!({
+                    "service": SERVICE, "instanceId": instance_id, "protocolVersion": protocol_version,
+                });
+                write_health(&mut stream, &body.to_string()).await;
+            },
+        );
+        let health = health.expect("read compatible daemon health");
+        assert_eq!(health.instance_id, instance_id);
+        assert_eq!(health.protocol_version, protocol_version);
+    }
 }
 
 #[tokio::test]

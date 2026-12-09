@@ -5,7 +5,7 @@ import {
   assertActiveScope, connectionChanged, daemonBootstrap, DaemonError, resultOf, waitFor, withDaemonCancellation, withDaemonRequest,
   type NativeResult,
 } from "./daemonIpc.ts";
-import { probeDaemonProtocol, protocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
+import { nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, reportRequestProtocolMismatch } from "./daemonProtocol.ts";
 import { commands, type AttachmentResponse, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type NotificationDestination, type ProblemBody, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
 import type {
   ActionSelection, ActivityStatus, Bot as AgentBot, CardLink, CardPart as ReplyCard,
@@ -205,8 +205,9 @@ async function request(path: string, options: JsonRequestOptions = {}, expectedS
   if (mismatch) throw mismatch;
   const response = await withDaemonCancellation(scope, signal, cancellationId => commands.daemonJsonRequest(scope, {
     method: options.method ?? "GET", path, body: options.body ?? null,
-  }, cancellationId)).catch((cause: unknown) => {
+  }, cancellationId)).catch(async (cause: unknown) => {
     signal?.throwIfAborted();
+    await throwNativeHealthMismatch(cause, scope, signal);
     if (cause instanceof DaemonError) throw cause;
     throw new DaemonError(undefined, problemFromError(cause), { cause });
   });
@@ -228,6 +229,14 @@ export function workNeedsProvider(work?: AgentWork) {
   return work?.reason === "provider_unconfigured" || work?.problem?.code === "provider_unconfigured";
 }
 
+async function throwNativeHealthMismatch(cause: unknown, scope: ConnectionScope, signal?: AbortSignal): Promise<void> {
+  if (typeof cause !== "object" || !cause || !("code" in cause) || cause.code !== "protocol_version_mismatch") return;
+  const appVersion = await assertActiveScope(scope);
+  signal?.throwIfAborted();
+  const mismatch = nativeProtocolMismatch(cause, scope.expectedOrigin, true, appVersion, scope.connectionGeneration);
+  if (mismatch) throw mismatch;
+}
+
 async function checkedResponse<T extends JsonResponse | AttachmentResponse<unknown>>(scope: ConnectionScope, response: T, signal?: AbortSignal): Promise<T> {
   if (response.connectionGeneration !== scope.connectionGeneration) throw connectionChanged();
   const protocolVersion = await assertActiveScope(scope);
@@ -244,7 +253,7 @@ async function checkedResponse<T extends JsonResponse | AttachmentResponse<unkno
     });
   }
   if (outcome.kind === "protocol_mismatch") {
-    if (status === 409) throw reportProtocolMismatch(scope.expectedOrigin, outcome.protocolVersion, protocolVersion, scope.connectionGeneration);
+    if (status === 409) throw reportRequestProtocolMismatch(scope.expectedOrigin, outcome.protocolVersion, protocolVersion, scope.connectionGeneration);
     throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
   }
   return response;
@@ -265,7 +274,10 @@ async function requestAttachment<T>(
   const scope = expectedScope ?? await pairedScope();
   const mismatch = protocolMismatch(scope.expectedOrigin, scope.connectionGeneration);
   if (mismatch) throw mismatch;
-  const response = await withDaemonCancellation(scope, signal, cancellationId => run(scope, cancellationId));
+  const response = await withDaemonCancellation(scope, signal, cancellationId => run(scope, cancellationId)).catch(async (cause: unknown) => {
+    await throwNativeHealthMismatch(cause, scope, signal);
+    throw cause;
+  });
   const { status, outcome } = await checkedResponse(scope, response, signal);
   if (outcome.kind === "success") return outcome.value;
   throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
@@ -556,6 +568,7 @@ async function followDaemonEvents(
     });
   } catch (cause) {
     signal.throwIfAborted();
+    await throwNativeHealthMismatch(cause, scope, streamSignal);
     if (cause instanceof DaemonError) throw cause;
     throw new DaemonError(undefined, problemFromError(cause), { cause });
   } finally {

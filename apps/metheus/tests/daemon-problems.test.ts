@@ -6,7 +6,7 @@ import { installNativeFixture } from "./helpers/native-daemon.ts";
 
 test("a response stream that drops after headers reports a transport failure", async () => {
   const restoreNative = installNativeFixture({
-    protocol: { version: 7 },
+    protocol: { version: 8, minDaemonVersion: 8 },
     baseUrl: "https://daemon.example",
   });
   let sent = false;
@@ -28,7 +28,7 @@ test.each([
   { name: "untrusted certificate", certificateUntrusted: true, code: "shell_daemon_certificate_untrusted" },
 ])("$name has its own problem when Fetch cannot reach the daemon", async ({ certificateUntrusted, code }) => {
   const restoreNative = installNativeFixture({
-    protocol: { version: 7 },
+    protocol: { version: 8, minDaemonVersion: 8 },
     baseUrl: "https://daemon.example", certificateUntrusted,
   });
   const fetcher = spyOn(globalThis, "fetch").mockRejectedValueOnce(new TypeError("Failed to fetch"));
@@ -48,7 +48,7 @@ test.each([
   { name: "wire problem with missing display parameters", response: () => Response.json({ code: "provider_model_list_too_large", message: "Missing limit" }, { status: 502 }) },
 ])("$name is reported as an unreadable daemon response", async ({ response }) => {
   const restoreNative = installNativeFixture({
-    protocol: { version: 7 },
+    protocol: { version: 8, minDaemonVersion: 8 },
     baseUrl: "https://daemon.example",
   });
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValueOnce(response());
@@ -91,7 +91,7 @@ test("a future daemon problem has generic text in every Display Language", async
 
 test("the daemon's Bot-not-found response is exposed as a typed problem", async () => {
   const restoreNative = installNativeFixture({
-    protocol: { version: 7 },
+    protocol: { version: 8, minDaemonVersion: 8 },
     baseUrl: "https://daemon.example",
   });
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(botNotFound, { status: 404 }));

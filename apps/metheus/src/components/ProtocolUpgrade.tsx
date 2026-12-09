@@ -31,7 +31,7 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
   const [status, setStatus] = useState<"connection.upgrade.checking" | "connection.upgrade.installing" | number>();
   const [error, setError] = useState<DisplayProblem>();
   const problem = error ?? localError;
-  const olderApp = mismatch.daemonVersion > mismatch.appVersion;
+  const olderApp = mismatch.reason === "app-too-old";
   const [ready, setReady] = useState<ReadyUpdate | null>(null);
   useEffect(() => {
     if (!olderApp) return;
