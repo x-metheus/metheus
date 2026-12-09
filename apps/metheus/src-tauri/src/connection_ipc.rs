@@ -89,6 +89,7 @@ struct DaemonProtocol {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct BootstrapState {
+    app_version: String,
     paired: bool,
     /// Canonical active origin, with a null value when unpaired.
     pub(super) base_url: Option<String>,
@@ -103,6 +104,7 @@ pub(super) struct BootstrapState {
 
 impl BootstrapState {
     pub(super) fn initial(
+        app_version: String,
         connection: Option<&Connection>,
         local_daemon: LocalDaemonInfo,
         problem: Option<ShellError>,
@@ -110,6 +112,7 @@ impl BootstrapState {
     ) -> Self {
         let problem = problem.or_else(|| revoked_origin.as_ref().map(|_| revoked_problem()));
         Self {
+            app_version,
             paired: connection.is_some(),
             base_url: connection.map(|saved| saved.base_url.clone()),
             connection_generation: ConnectionGeneration::INITIAL,
@@ -199,6 +202,7 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
             ConnectionChanged,
             connection::PairingRequestAvailable,
             notifications::DeviceNotificationOpened,
+            application_menu::AboutRequested,
         ])
         .typ::<CancellationHandle>()
         .error_handling(tauri_specta::ErrorHandlingMode::Result)

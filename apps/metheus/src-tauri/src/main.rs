@@ -325,7 +325,9 @@ fn main() {
         .and_then(Connection::saved_local_instance);
     let builder = tauri::Builder::default().manage(EarlyLinks::default());
     #[cfg(target_os = "macos")]
-    let builder = builder.enable_macos_default_menu(false);
+    let builder = builder
+        .enable_macos_default_menu(false)
+        .on_menu_event(application_menu::route_menu_event);
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(receive_second_instance));
     // The Linux plugin emits `deep-link://new-url` during setup, before the main WebView
@@ -384,6 +386,7 @@ fn main() {
                 None
             };
             app.manage(ShellState::new(BootstrapState::initial(
+                app.package_info().version.to_string(),
                 connection.as_ref(),
                 local,
                 error,

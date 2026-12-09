@@ -20,6 +20,7 @@ self.onmessage = async ({ data: error }) => {
   mockWindows("main");
   mockIPC(command => {
     if (command === "bootstrap") return {
+      appVersion: "0.1.0",
       paired: false, baseUrl: null, connectionGeneration: "0", revokedOrigin: null,
       localDaemon: { baseUrl: "http://127.0.0.1:8765", mode: "manual", managed: false, paired: false },
       preferredLanguages: ["ja"], macos: false,

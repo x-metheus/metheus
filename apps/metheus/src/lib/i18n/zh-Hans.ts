@@ -18,6 +18,10 @@ export const zhHans = {
   "general.language": "界面语言",
   "general.systemFallback": "跟随系统 ({language})",
 
+  "about.title": "关于",
+  "about.open": "打开关于页面",
+  "about.appVersion": "应用版本 {version}",
+
   "native.notification.title": "{botName} · Metheus",
   "native.notification.backgroundResult": "后台操作已有结果，可在对话中查看。",
   "native.notification.actionableFailure": "操作失败。请打开对话查看详情。",
@@ -373,6 +377,7 @@ export const zhHans = {
   "settings.keywords.language": "界面语言 语言 区域设置",
   "settings.keywords.provider": "模型 OpenAI Anthropic 自定义 API 密钥",
   "settings.keywords.mcpStore": "官方 自定义 MCP 连接 账号 应用",
+  "settings.keywords.about": "关于 应用 版本 Metheus",
   "settings.keywords.vault": "轮换 登录 API 令牌 密码 密钥 主机绑定",
   "settings.keywords.botMode": "自动审核 全部运行 审批",
   "settings.keywords.botRules": "Bot 审批规则",

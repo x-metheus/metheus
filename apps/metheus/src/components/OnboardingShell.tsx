@@ -3,6 +3,7 @@ import { BotIcon } from "@/components/icons";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
+import { AboutLink } from "./About.tsx";
 
 export function OnboardingShell({ step, title, children }: {
   step: 1 | 2;
@@ -25,6 +26,7 @@ export function OnboardingShell({ step, title, children }: {
         </CardHeader>
         <CardContent className="flex flex-col gap-4">{children}</CardContent>
       </Card>
+      <div className="self-center"><AboutLink /></div>
     </div>
   </main>;
 }

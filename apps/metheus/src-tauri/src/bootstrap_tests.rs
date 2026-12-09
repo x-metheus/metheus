@@ -24,12 +24,14 @@ fn bootstrap_returns_only_public_connection_metadata() {
         paired: false,
         managed: false,
     };
-    let state = connection_ipc::BootstrapState::initial(Some(&saved), local, None, None);
+    let state =
+        connection_ipc::BootstrapState::initial("1.2.3".into(), Some(&saved), local, None, None);
 
     let payload = invoke_bootstrap(state, "main").expect("bootstrap from the main WebView");
     assert_eq!(
         payload,
         json!({
+            "appVersion": "1.2.3",
             "paired": true,
             "baseUrl": "https://daemon.example",
             "connectionGeneration": "0",
@@ -46,6 +48,7 @@ fn bootstrap_returns_only_public_connection_metadata() {
 #[test]
 fn bootstrap_rejects_other_webviews_with_a_coded_error() {
     let state = connection_ipc::BootstrapState::initial(
+        "1.2.3".into(),
         None,
         connection_ipc::LocalDaemonInfo {
             base_url: "http://127.0.0.1:8765".into(),
@@ -67,8 +70,13 @@ fn bootstrap_returns_the_replacement_generation_after_same_origin_pairing() {
         .expect("valid first connection");
     let replacement = decode_connection(r#"{"baseUrl":"https://daemon.example","token":"second"}"#)
         .expect("valid replacement connection");
-    let mut state =
-        connection_ipc::BootstrapState::initial(Some(&saved), fixture_local(), None, None);
+    let mut state = connection_ipc::BootstrapState::initial(
+        "1.2.3".into(),
+        Some(&saved),
+        fixture_local(),
+        None,
+        None,
+    );
     state.replace_connection(Some(&replacement), fixture_local(), None);
     let payload = invoke_bootstrap(state, "main").expect("replacement snapshot");
     assert_eq!(payload["connectionGeneration"], "1");
@@ -82,6 +90,7 @@ fn bootstrap_keeps_the_coded_startup_problem() {
         .err()
         .expect("invalid keychain entry");
     let state = connection_ipc::BootstrapState::initial(
+        "1.2.3".into(),
         None,
         connection_ipc::LocalDaemonInfo {
             base_url: "http://127.0.0.1:8765".into(),
@@ -100,6 +109,7 @@ fn bootstrap_keeps_the_coded_startup_problem() {
 #[test]
 fn the_connection_changed_event_uses_the_bootstrap_wire_shape() {
     let state = connection_ipc::BootstrapState::initial(
+        "1.2.3".into(),
         None,
         connection_ipc::LocalDaemonInfo {
             base_url: "http://127.0.0.1:8765".into(),
@@ -144,7 +154,13 @@ fn the_main_webview_sees_confirmation_metadata_without_exposing_the_link_code() 
     let saved =
         decode_connection(r#"{"baseUrl":"https://active.example","token":"fixture-bearer"}"#)
             .expect("valid active connection");
-    let state = connection_ipc::BootstrapState::initial(Some(&saved), fixture_local(), None, None);
+    let state = connection_ipc::BootstrapState::initial(
+        "1.2.3".into(),
+        Some(&saved),
+        fixture_local(),
+        None,
+        None,
+    );
     let app = mock_builder()
         .manage(ShellState::new(state))
         .invoke_handler(tauri::generate_handler![
@@ -178,7 +194,7 @@ fn the_main_webview_sees_confirmation_metadata_without_exposing_the_link_code() 
 
 #[test]
 fn the_last_valid_startup_argument_is_the_pending_pairing_request() {
-    let state = BootstrapState::initial(None, fixture_local(), None, None);
+    let state = BootstrapState::initial("1.2.3".into(), None, fixture_local(), None, None);
     let app = mock_builder()
         .manage(ShellState::new(state))
         .manage(crate::EarlyLinks::default())
@@ -230,6 +246,7 @@ fn a_link_delivered_before_setup_is_available_to_the_main_webview() {
         "early links must be buffered before setup manages ShellState"
     );
     app.manage(ShellState::new(BootstrapState::initial(
+        "1.2.3".into(),
         None,
         fixture_local(),
         None,
@@ -259,7 +276,13 @@ async fn a_different_origin_pairing_link_requires_confirmation_and_is_single_use
     let saved =
         decode_connection(r#"{"baseUrl":"https://active.example","token":"existing-bearer"}"#)
             .expect("valid active connection");
-    let state = connection_ipc::BootstrapState::initial(Some(&saved), fixture_local(), None, None);
+    let state = connection_ipc::BootstrapState::initial(
+        "1.2.3".into(),
+        Some(&saved),
+        fixture_local(),
+        None,
+        None,
+    );
     let link = "metheus://pair?service=HTTPS%3A%2F%2FCANDIDATE.EXAMPLE%3A443%2F&code=fixture-code";
     let shell = ShellState::new(state);
     let mut state = shell.commit.lock().await;
@@ -311,8 +334,13 @@ async fn concurrent_pairing_commits_publish_only_the_persisted_generation() {
     let replacement =
         decode_connection(r#"{"baseUrl":"https://daemon.example","token":"replacement"}"#)
             .expect("valid replacement pairing");
-    let initial =
-        connection_ipc::BootstrapState::initial(Some(&saved), fixture_local(), None, None);
+    let initial = connection_ipc::BootstrapState::initial(
+        "1.2.3".into(),
+        Some(&saved),
+        fixture_local(),
+        None,
+        None,
+    );
     let directory = tempfile::tempdir().expect("temporary desktop profile");
     let mut context = mock_context(noop_assets());
     context.config_mut().app.app_directories_override = Some(
@@ -416,7 +444,7 @@ async fn live_pairing_links_take_precedence_over_an_in_flight_manual_exchange() 
     use tauri_specta::Event;
 
     let generation = ConnectionGeneration::INITIAL;
-    let initial = BootstrapState::initial(None, fixture_local(), None, None);
+    let initial = BootstrapState::initial("1.2.3".into(), None, fixture_local(), None, None);
     let directory = tempfile::tempdir().expect("temporary desktop profile");
     let mut context = mock_context(noop_assets());
     context.config_mut().app.app_directories_override = Some(
@@ -595,6 +623,7 @@ async fn switching_remote_disables_login_startup_while_leaving_the_local_daemon_
         tauri::utils::config::AppDirectoriesOverride::Root(directory.path().into()),
     );
     let state = ShellState::new(connection_ipc::BootstrapState::initial(
+        "1.2.3".into(),
         Some(&local),
         fixture_local(),
         None,

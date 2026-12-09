@@ -23,6 +23,7 @@ self.onmessage = async ({ data: mode }) => {
   const notificationBot = { id: "notified", name: "Notification Bot", duties: null, allowAutonomousTaskCreation: false };
   const botNames = { "0": "Previous Bot", "1": "Replacement Bot" } as Record<string, string>;
   let current: BootstrapState = {
+    appVersion: "0.1.0",
     paired: true, baseUrl, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: "http://127.0.0.1:8765", mode: "manual", managed: false, paired: false },
     preferredLanguages: [mode === "switch" ? "ja" : "en"], macos: false,
