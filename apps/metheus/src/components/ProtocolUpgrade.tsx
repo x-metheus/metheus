@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
-import { appReleasesUrl, checkForAppUpdate, installAppUpdate, isUpdateProtocolMismatch, readAppUpdateState, watchAppUpdates } from "../lib/appUpdates.ts";
+import { appReleasesUrl, checkForAppUpdate, installAppUpdate, isAppUpdateIncompatible, readAppUpdateState, watchAppUpdates } from "../lib/appUpdates.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
 import { refreshDaemonHealthProtocol, type ProtocolMismatch } from "../lib/daemonProtocol.ts";
 import { commands, type ReadyUpdate } from "../lib/generated/bindings.ts";
@@ -51,7 +51,7 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
     return () => controller.abort();
   }, [olderApp, mismatch]);
   const checkingHealth = olderApp && health?.mismatch !== mismatch;
-  const warning = olderApp && health?.mismatch === mismatch && isUpdateProtocolMismatch(ready, health.protocol)
+  const warning = olderApp && health?.mismatch === mismatch && isAppUpdateIncompatible(ready, health.protocol)
     ? translate(locale, "connection.upgrade.incompatibleUpdate") : undefined;
   const versions = new Intl.NumberFormat(locale, { useGrouping: false });
 
@@ -94,8 +94,8 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
       });
       signal.throwIfAborted();
       setHealth({ mismatch, protocol });
-      const incompatibleUpdate = isUpdateProtocolMismatch(update, protocol);
-      if (incompatibleUpdate && (!warning || ready?.version !== update.version || ready.protocolVersion !== update.protocolVersion)) {
+      const incompatibleUpdate = isAppUpdateIncompatible(update, protocol);
+      if (incompatibleUpdate && (!warning || ready?.version !== update.version || ready.minDaemonProtocol !== update.minDaemonProtocol)) {
         setReady(update);
         setStatus(undefined);
         return;

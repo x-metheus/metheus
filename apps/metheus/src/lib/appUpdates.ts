@@ -6,8 +6,9 @@ import { subscribeNativeEvent } from "./nativeEvents.ts";
 
 export const appReleasesUrl = "https://github.com/x-metheus/metheus/releases";
 
-export function isUpdateProtocolMismatch(update: ReadyUpdate | null | undefined, daemonProtocol: number | undefined): boolean {
-  return daemonProtocol !== undefined && update?.protocolVersion != null && update.protocolVersion !== daemonProtocol;
+export function isAppUpdateIncompatible(update: ReadyUpdate | null | undefined, daemonProtocol: number | undefined): boolean {
+  const minimum = update?.minDaemonProtocol;
+  return minimum != null && daemonProtocol !== undefined && daemonProtocol < minimum;
 }
 
 export function readAppUpdateState(): Promise<UpdateState> {

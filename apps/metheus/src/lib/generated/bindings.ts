@@ -806,6 +806,8 @@ export type ReadyUpdate = {
 	version: string,
 	/**  Unsigned release metadata for compatibility messages. */
 	protocolVersion: number | null,
+	/**  Unsigned minimum Agent Daemon protocol accepted by this release. */
+	minDaemonProtocol: number | null,
 };
 
 /**  A command failure or the frozen protocol-mismatch response. */

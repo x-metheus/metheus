@@ -57,7 +57,7 @@ test("the update banner opens release notes, installs the ready version, and sav
   await exerciseAbout("banner");
 });
 
-test("a remote protocol change prioritizes upgrade instructions and warns again before installing", async () => {
+test("a higher daemon minimum prioritizes upgrade instructions and warns again before installing", async () => {
   await exerciseAbout("banner-remote-mismatch");
 });
 
@@ -65,10 +65,10 @@ test("About shows remote upgrade instructions and requires confirmation before i
   await exerciseAbout("about-remote-mismatch");
 });
 
-test.each(["banner-remote-matching", "banner-remote-missing", "banner-local"])("the banner keeps its usual actions (%s)", exerciseAbout);
+test.each(["banner-remote-compatible", "banner-remote-missing", "banner-local"])("the banner keeps its usual actions (%s)", exerciseAbout);
 
-test.each(["protocol-update-mismatch", "protocol-update-matching", "protocol-update-missing", "protocol-update-check"])(
-  "the protocol block compares the cached update against the daemon health protocol (%s)", exerciseAbout,
+test.each(["protocol-update-mismatch", "protocol-update-compatible", "protocol-update-missing", "protocol-update-check"])(
+  "the protocol block compares the cached daemon minimum against the daemon health protocol (%s)", exerciseAbout,
 );
 
 test.each(["mid-session-update-matching", "mid-session-update-mismatch"])(

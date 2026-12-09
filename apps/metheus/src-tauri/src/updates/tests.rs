@@ -358,7 +358,8 @@ async fn a_manual_check_downloads_and_restores_the_signed_release_offline() {
     let directory = profile.path().join("updates");
     let cache = AppUpdates::new(Ok(directory.clone()));
     let feed = Feed::bind().await;
-    let manifest = feed.manifest("2.0.0", SIGNATURE_V2);
+    let mut manifest = feed.manifest("2.0.0", SIGNATURE_V2);
+    manifest["minDaemonProtocol"] = json!(6);
     let mut states = Vec::new();
     let (result, ()) = tokio::join!(
         cache.check(Ok(feed.updater(false)), |state| states.push(state)),
@@ -373,7 +374,11 @@ async fn a_manual_check_downloads_and_restores_the_signed_release_offline() {
     assert!(states.iter().any(|state| matches!(
         &state.activity, UpdateActivity::Downloading { version } if version == "2.0.0"
     )));
-    assert_eq!(cache.state().ready.unwrap().version, "2.0.0");
+    let expected_ready = json!({"version": "2.0.0", "protocolVersion": 7, "minDaemonProtocol": 6});
+    assert_eq!(
+        serde_json::to_value(cache.state().ready).unwrap(),
+        expected_ready
+    );
     let persisted: Value =
         serde_json::from_slice(&std::fs::read(directory.join("2.0.0/manifest.json")).unwrap())
             .unwrap();
@@ -387,7 +392,10 @@ async fn a_manual_check_downloads_and_restores_the_signed_release_offline() {
         .unwrap();
     assert_eq!(verified.update.version, "2.0.0");
     assert_eq!(verified.bytes, PACKAGE_V2);
-    assert_eq!(restarted.state().ready.unwrap().protocol_version, Some(7));
+    assert_eq!(
+        serde_json::to_value(restarted.state().ready).unwrap(),
+        expected_ready
+    );
 }
 
 #[tokio::test]
@@ -402,7 +410,12 @@ async fn installs_the_requested_verified_package_without_contacting_the_feed() {
         .install_cached(
             feed.updater(true),
             "2.0.0",
-            |_| {},
+            |state| {
+                assert_eq!(
+                    serde_json::to_value(state.ready).unwrap(),
+                    json!({"version": "2.0.0", "protocolVersion": 7, "minDaemonProtocol": null})
+                );
+            },
             async |verified| {
                 assert_eq!(verified.update.version, "2.0.0");
                 assert_eq!(
