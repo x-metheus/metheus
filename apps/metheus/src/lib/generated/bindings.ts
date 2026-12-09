@@ -63,12 +63,16 @@ export const commands = {
 
 /** Events */
 export const events = {
+	aboutRequested: makeEvent<AboutRequested, AboutRequested>("about-requested"),
 	connectionChanged: makeEvent<ConnectionChanged, ConnectionChanged>("connection-changed"),
 	deviceNotificationOpened: makeEvent<DeviceNotificationOpened, DeviceNotificationOpened>("device-notification-opened"),
 	pairingRequestAvailable: makeEvent<PairingRequestAvailable, PairingRequestAvailable>("pairing-request-available"),
 };
 
 /* Types */
+/**  Opens the desktop About dialog from the application menu. */
+export type AboutRequested = null;
+
 export type ApplicationMenuLabels = {
 	application: string,
 	about: string,
@@ -116,6 +120,7 @@ export type AttachmentResponse<T> = {
 
 /**  Connection metadata shared with the main WebView. */
 export type BootstrapState = {
+	appVersion: string,
 	paired: boolean,
 	/**  Canonical active origin, with a null value when unpaired. */
 	baseUrl: string | null,

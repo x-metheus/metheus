@@ -18,6 +18,10 @@ export const ja = {
   "general.language": "表示言語",
   "general.systemFallback": "システム ({language})",
 
+  "about.title": "このアプリについて",
+  "about.open": "アプリ情報を表示",
+  "about.appVersion": "アプリのバージョン {version}",
+
   "native.notification.title": "{botName} · Metheus",
   "native.notification.backgroundResult": "バックグラウンド作業の結果を会話で確認できます。",
   "native.notification.actionableFailure": "操作に失敗しました。会話で詳細を確認してください。",
@@ -373,6 +377,7 @@ export const ja = {
   "settings.keywords.language": "表示言語 言語 ロケール",
   "settings.keywords.provider": "モデル OpenAI Anthropic カスタム API キー",
   "settings.keywords.mcpStore": "公式 カスタム MCP 接続 アカウント アプリ",
+  "settings.keywords.about": "アプリ バージョン Metheus",
   "settings.keywords.vault": "ローテーション ログイン API トークン パスワード シークレット ホストの紐付け",
   "settings.keywords.botMode": "自動審査 すべて実行 承認",
   "settings.keywords.botRules": "Bot 承認ルール",

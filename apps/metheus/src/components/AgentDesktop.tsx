@@ -34,6 +34,7 @@ import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.t
 import { disconnectService, isCurrentConnection, retryDisableLocalLoginStartup } from "../lib/pairing.ts";
 import { problemField, problemFromError, shellNotice, type ShellNotice } from "../lib/problems.ts";
 import { agentSettingsKey, useAgentSettings } from "../lib/providerSettings.ts";
+import { AboutLink } from "./About.tsx";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
@@ -153,16 +154,19 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
 
   if (phase === "checking") {
     return <main className="grid min-h-dvh place-items-center p-4">
-      {(daemon.paired ? !checking : compatibility.isError && !compatibility.isFetching)
-        ? <div className="flex flex-col items-center gap-3">
-          {daemon.paired ? <ProblemDisplay problem={local.error ?? { code: "shell_daemon_unreachable" }}
-            actions={{ retry: () => void check(false, true) }} /> :
-            <ProblemDisplay problem={problemFromError(compatibility.error)} actions={{ retry: () => void compatibility.refetch() }} />}
-          {pairingProblem}
-          {shellProblems}
-          <DisconnectService scope={scope} />
-        </div>
-        : <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> {translate(locale, "connection.checking")}</p>}
+      <div className="flex flex-col items-center gap-3">
+        {(daemon.paired ? !checking : compatibility.isError && !compatibility.isFetching)
+          ? <>
+            {daemon.paired ? <ProblemDisplay problem={local.error ?? { code: "shell_daemon_unreachable" }}
+              actions={{ retry: () => void check(false, true) }} /> :
+              <ProblemDisplay problem={problemFromError(compatibility.error)} actions={{ retry: () => void compatibility.refetch() }} />}
+            {pairingProblem}
+            {shellProblems}
+            <DisconnectService scope={scope} />
+          </>
+          : <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> {translate(locale, "connection.checking")}</p>}
+        <AboutLink />
+      </div>
     </main>;
   }
 

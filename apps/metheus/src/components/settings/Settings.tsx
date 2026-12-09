@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ComponentType } from "react";
-import { ArrowLeftIcon, SearchIcon } from "lucide-react";
+import { ArrowLeftIcon, InfoIcon, SearchIcon } from "lucide-react";
 import { cn } from "cn";
 import { CpuIcon, KeyRoundIcon, LinkIcon, SettingsIcon, XIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
@@ -7,7 +7,7 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Sidebar, SidebarContent, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
-import { closeSettings, openSettings, selectSettingsSection, useAppUi, type SettingsSectionId } from "../../lib/appUiStore.ts";
+import { closeSettings, openSettings, selectSettingsSection, setAboutOpen, useAppUi, type SettingsSectionId } from "../../lib/appUiStore.ts";
 import type { ConnectionScope } from "../../lib/generated/bindings.ts";
 import { translate, type PlainMessageKey } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
@@ -24,8 +24,8 @@ type SettingsItem = { id: string; titleKey: PlainMessageKey; keywordsKey: PlainM
 type SettingsSection = {
   id: SettingsSectionId;
   titleKey: PlainMessageKey;
-  Icon: typeof SettingsIcon;
-  View: ComponentType<SettingsProps>;
+  Icon: ComponentType;
+  View: ComponentType<SettingsProps & { close: () => void }>;
   items: readonly SettingsItem[];
 };
 type SettingsMatch = { section: SettingsSection; item: SettingsItem; sectionTitle: string; itemTitle: string };
@@ -61,7 +61,19 @@ const sections: readonly SettingsSection[] = [
       { id: "rules-allow", titleKey: "settings.bot.allowWithoutAsking", keywordsKey: "settings.keywords.botRules" },
     ],
   },
+  {
+    id: "about", titleKey: "about.title", Icon: InfoIcon, View: AboutSettings,
+    items: [{ id: "settings-about", titleKey: "about.open", keywordsKey: "settings.keywords.about" }],
+  },
 ];
+
+function AboutSettings({ close }: { close: () => void }) {
+  const { locale } = useDisplayLanguage();
+  return <Button id="settings-about" type="button" variant="outline" aria-haspopup="dialog" onClick={() => {
+    close();
+    setAboutOpen(true);
+  }}>{translate(locale, "about.open")}</Button>;
+}
 
 const settingsHash = "#/settings";
 
@@ -275,7 +287,7 @@ export function SettingsDialog({ scope, local, settings, returnFocus }: Settings
         <div ref={content} key={section.id} role="region" aria-label={translate(locale, section.titleKey)} tabIndex={-1}
           className="min-h-0 min-w-0 overflow-y-auto overscroll-contain outline-none">
           <div className="mx-auto max-w-3xl px-4 pt-2 pb-6 sm:px-6 min-[900px]:px-8">
-            <View scope={scope} local={local} />
+            <View scope={scope} local={local} close={close} />
           </div>
         </div>
       </div>

@@ -1,10 +1,35 @@
 use crate::shell_error::ShellError;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 #[cfg(target_os = "macos")]
-use tauri::menu::{AboutMetadata, Menu, SubmenuBuilder, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID};
+use tauri::menu::{Menu, SubmenuBuilder, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID};
 use tauri::AppHandle;
+#[cfg(any(target_os = "macos", test))]
+use tauri::{menu::MenuEvent, EventTarget, Manager, Runtime};
+use tauri_specta::Event;
+
+#[cfg(any(target_os = "macos", test))]
+const OPEN_ABOUT_MENU_ID: &str = "open-about";
+
+/// Opens the desktop About dialog from the application menu.
+#[derive(Debug, Clone, Serialize, Type, Event)]
+pub(super) struct AboutRequested;
+
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn route_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
+    if event.id().as_ref() != OPEN_ABOUT_MENU_ID {
+        return;
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        if let Err(error) = AboutRequested.emit_to(app, EventTarget::webview("main")) {
+            tracing::warn!(%error, "Could not request About in the main WebView");
+        }
+    }
+}
 
 #[derive(Debug, Deserialize, Type)]
 #[cfg_attr(
@@ -62,16 +87,8 @@ pub(super) fn set_application_menu_labels(
 #[cfg(target_os = "macos")]
 impl ApplicationMenuLabels {
     fn install(self, app: &AppHandle) -> tauri::Result<()> {
-        let application = SubmenuBuilder::new(app, &self.application);
-        let about = AboutMetadata {
-            name: Some(self.application),
-            version: Some(app.package_info().version.to_string()),
-            copyright: app.config().bundle.copyright.clone(),
-            authors: app.config().bundle.publisher.clone().map(|name| vec![name]),
-            ..Default::default()
-        };
-        let application = application
-            .about_with_text(self.about, Some(about))
+        let application = SubmenuBuilder::new(app, self.application)
+            .text(OPEN_ABOUT_MENU_ID, self.about)
             .separator()
             .services_with_text(self.services)
             .separator()
@@ -107,5 +124,51 @@ impl ApplicationMenuLabels {
             &[&application, &file, &edit, &view, &window, &help],
         )?)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{route_menu_event, AboutRequested};
+    use std::sync::mpsc;
+    use tauri::menu::{MenuEvent, MenuId};
+    use tauri::test::{mock_app, MockRuntime};
+    use tauri::{Listener, WebviewUrl, WebviewWindowBuilder};
+
+    #[test]
+    fn about_menu_command_requests_about_in_the_main_webview() {
+        let app = mock_app();
+        tauri_specta::Builder::<MockRuntime>::new()
+            .events(tauri_specta::collect_events![AboutRequested])
+            .mount_events(&app);
+        let window = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default())
+            .build()
+            .expect("create mock main WebView");
+        let (sent, received) = mpsc::channel();
+        window.as_ref().listen("about-requested", move |event| {
+            sent.send(event.payload().to_owned())
+                .expect("About listener is still active");
+        });
+
+        route_menu_event(
+            app.handle(),
+            MenuEvent {
+                id: MenuId::new("other"),
+            },
+        );
+        assert!(
+            received.try_recv().is_err(),
+            "unrelated menu item opened About"
+        );
+        route_menu_event(
+            app.handle(),
+            MenuEvent {
+                id: MenuId::new("open-about"),
+            },
+        );
+        assert_eq!(
+            received.try_recv().expect("About requested in main"),
+            "null"
+        );
     }
 }

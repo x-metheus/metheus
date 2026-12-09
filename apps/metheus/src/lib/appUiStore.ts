@@ -2,7 +2,7 @@ import { createStore, useSelector } from "@tanstack/react-store";
 import type { AgentBot } from "./agentDaemon.ts";
 import type { ConnectionGeneration, ConnectionScope, NotificationTarget } from "./generated/bindings.ts";
 
-export type SettingsSectionId = "general" | "providers" | "connect-apps" | "credential-vault" | "bot";
+export type SettingsSectionId = "general" | "providers" | "connect-apps" | "credential-vault" | "bot" | "about";
 type ReturnFocus = () => HTMLElement | null;
 
 type SettingsState = {
@@ -19,7 +19,9 @@ type QueuedNotification = { scope: ConnectionScope; target: NotificationTarget }
 
 type AppUiState = {
   settings: SettingsState;
+  aboutOpen: boolean;
   appearanceMode: ColorMode;
+  automaticUpdateChecks: boolean;
   selectedBots: Readonly<Record<string, string | undefined>>;
   connectionGeneration?: ConnectionGeneration;
   providerStepSkipped: boolean;
@@ -30,10 +32,12 @@ type AppUiState = {
 };
 
 const appearanceKey = "metheus.appearance";
+const automaticUpdateChecksKey = "metheus.automaticUpdateChecks";
 const selectedBotKey = (baseUrl: string) => `metheus.agent-bot:${baseUrl}`;
 const closedSettings: SettingsState = { open: false, section: "general" };
 const appUiStore = createStore<AppUiState>({
-  settings: closedSettings, appearanceMode: "system", selectedBots: {}, providerStepSkipped: false,
+  settings: closedSettings, aboutOpen: false, appearanceMode: "system", automaticUpdateChecks: true,
+  selectedBots: {}, providerStepSkipped: false,
   onboardingConnectionTab: "local", notificationTargets: [], tasksOpen: false, botAction: undefined,
 });
 
@@ -61,6 +65,10 @@ export function useProviderStepSkipped(connectionGeneration: ConnectionGeneratio
 
 export function setOnboardingConnectionTab(onboardingConnectionTab: OnboardingConnectionTab) {
   appUiStore.setState(state => ({ ...state, onboardingConnectionTab }));
+}
+
+export function setAboutOpen(aboutOpen: boolean) {
+  appUiStore.setState(state => state.aboutOpen === aboutOpen ? state : { ...state, aboutOpen });
 }
 
 export function setTasksOpen(tasksOpen: boolean) {
@@ -100,6 +108,20 @@ export function restoreAppearancePreference() {
 export function setAppearanceMode(appearanceMode: ColorMode) {
   writePreference(appearanceKey, appearanceMode);
   appUiStore.setState(state => ({ ...state, appearanceMode }));
+}
+
+export function getAutomaticUpdateChecks(): boolean {
+  return appUiStore.get().automaticUpdateChecks;
+}
+
+export function restoreAutomaticUpdateChecksPreference() {
+  const enabled = readPreference(automaticUpdateChecksKey) !== "false";
+  appUiStore.setState(state => state.automaticUpdateChecks === enabled ? state : { ...state, automaticUpdateChecks: enabled });
+}
+
+export function setAutomaticUpdateChecks(enabled: boolean) {
+  writePreference(automaticUpdateChecksKey, String(enabled));
+  appUiStore.setState(state => ({ ...state, automaticUpdateChecks: enabled }));
 }
 
 export function restoreSelectedBot(baseUrl: string) {

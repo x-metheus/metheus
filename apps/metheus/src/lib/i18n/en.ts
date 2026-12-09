@@ -16,6 +16,10 @@ export const en = {
   "general.language": "Language",
   "general.systemFallback": "System ({language})",
 
+  "about.title": "About",
+  "about.open": "Open About",
+  "about.appVersion": "App version {version}",
+
   "native.notification.title": "{botName} · Metheus",
   "native.notification.backgroundResult": "A background result is ready in the Conversation.",
   "native.notification.actionableFailure": "An operation failed. Open the Conversation for details.",
@@ -371,6 +375,7 @@ export const en = {
   "settings.keywords.language": "display language locale",
   "settings.keywords.provider": "model OpenAI Anthropic custom API key",
   "settings.keywords.mcpStore": "official custom connections accounts connect apps",
+  "settings.keywords.about": "about app version Metheus",
   "settings.keywords.vault": "rotate login API token password secrets host binding",
   "settings.keywords.botMode": "automatic review run all approvals",
   "settings.keywords.botRules": "approval rules",

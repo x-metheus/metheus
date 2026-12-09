@@ -18,6 +18,10 @@ export const zhHant = {
   "general.language": "介面語言",
   "general.systemFallback": "跟隨系統 ({language})",
 
+  "about.title": "關於",
+  "about.open": "開啟關於頁面",
+  "about.appVersion": "應用程式版本 {version}",
+
   "native.notification.title": "{botName} · Metheus",
   "native.notification.backgroundResult": "背景作業已產生結果，可在對話中查看。",
   "native.notification.actionableFailure": "操作失敗。請開啟對話查看詳細資訊。",
@@ -373,6 +377,7 @@ export const zhHant = {
   "settings.keywords.language": "介面語言 語言 地區設定",
   "settings.keywords.provider": "模型 OpenAI Anthropic 自訂 API 金鑰",
   "settings.keywords.mcpStore": "官方 自訂 MCP 連線 帳號 應用程式",
+  "settings.keywords.about": "關於 應用程式 版本 Metheus",
   "settings.keywords.vault": "輪替 登入 API 權杖 密碼 機密 主機繫結",
   "settings.keywords.botMode": "自動審查 全部執行 核准",
   "settings.keywords.botRules": "Bot 核准規則",

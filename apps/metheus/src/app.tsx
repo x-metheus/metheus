@@ -5,10 +5,11 @@ import { Spinner } from "@/components/ui/spinner";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
+import { AboutDialog } from "./components/About.tsx";
 import { ProblemDisplay } from "./components/ProblemDisplay.tsx";
 import { AgentDesktop } from "./components/AgentDesktop.tsx";
 import { OnboardingShell } from "./components/OnboardingShell.tsx";
-import { queueNotificationTarget, setOnboardingConnectionTab, setUiConnectionGeneration } from "./lib/appUiStore.ts";
+import { queueNotificationTarget, restoreAutomaticUpdateChecksPreference, setAboutOpen, setOnboardingConnectionTab, setUiConnectionGeneration } from "./lib/appUiStore.ts";
 import { applicationMenuLabels } from "./lib/applicationMenu.ts";
 import { daemonBootstrap, resultOf } from "./lib/daemonIpc.ts";
 import { commands, events, type BootstrapState, type PairingDecision, type PendingPairingInfo } from "./lib/generated/bindings.ts";
@@ -45,11 +46,17 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   const cancel = useRef<HTMLButtonElement>(null);
   const activeLink = link?.connectionGeneration === connection.connectionGeneration ? link : undefined;
   useSyncAppearance();
+  useLayoutEffect(restoreAutomaticUpdateChecksPreference, []);
   useLayoutEffect(() => setUiConnectionGeneration(connection.connectionGeneration), [connection.connectionGeneration]);
   useEffect(() => watchConnection(error => setPairingRequestProblem(shellNotice(error))), []);
   useEffect(() => subscribeNativeEvent(events.deviceNotificationOpened, target => {
     if (isCurrentConnection(target.scope)) queueNotificationTarget(target.scope, target);
   }, error => setNotificationOpenProblem(shellNotice(error, { code: "shell_notification_failed" }))), []);
+  useEffect(() => {
+    if (!bootstrap.macos) return;
+    return subscribeNativeEvent(events.aboutRequested, () => setAboutOpen(true),
+      error => setMenuProblem(shellNotice(error, { code: "shell_application_menu_failed" })));
+  }, [bootstrap.macos]);
   useEffect(() => subscribePairingRequests(request => {
     setPairingRequestProblem(undefined);
     setLink(request);
@@ -117,6 +124,7 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>}
+        <AboutDialog appVersion={bootstrap.appVersion} />
     </TooltipProvider>
   );
 }

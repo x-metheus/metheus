@@ -9,6 +9,7 @@ import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { problemFromError } from "../lib/problems.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
 import { commands } from "../lib/generated/bindings.ts";
+import { AboutLink } from "./About.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, actions, shellProblems }: {
@@ -84,6 +85,7 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
           {translate(locale, olderApp ? "connection.upgrade.checkUpdates" : "connection.upgrade.checkAgain")}
         </Button>
         {actions}
+        <AboutLink />
       </CardFooter>
     </Card>
   </main>;
