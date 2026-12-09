@@ -117,6 +117,36 @@ async fn listening(mut command: Command) -> (ChildGuard, String) {
     (child, endpoint.to_owned())
 }
 
+#[tokio::test]
+async fn version_exits_without_creating_or_locking_a_daemon_home() {
+    let profile = tempfile::tempdir().unwrap();
+    let version = option_env!("METHEUS_DAEMON_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+    let command = || {
+        let mut command = tokio::process::Command::from(daemon(profile.path()));
+        command.arg("--version").kill_on_drop(true);
+        command
+    };
+    let pristine = timeout(DEADLINE, command().output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(pristine.status.success(), "{:?}", pristine.stderr);
+    assert_eq!(pristine.stdout, format!("{version}\n").as_bytes());
+    assert!(!profile.path().join(".metheus").exists());
+
+    let home = configured_home(profile.path());
+    let _lock = metheus_daemon_instance::DaemonHome::at(&home)
+        .unwrap()
+        .lock()
+        .unwrap();
+    let locked = timeout(DEADLINE, command().output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(locked.status.success(), "{:?}", locked.stderr);
+    assert_eq!(locked.stdout, pristine.stdout);
+}
+
 async fn startup_failure(command: Command) -> std::process::Output {
     let mut command = tokio::process::Command::from(command);
     let output = timeout(DEADLINE, command.kill_on_drop(true).output())

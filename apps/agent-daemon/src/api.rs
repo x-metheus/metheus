@@ -10,6 +10,7 @@ mod request;
 mod scheduled_tasks;
 #[cfg(test)]
 mod tests;
+mod update;
 mod vault;
 mod web_search;
 mod webhooks;
@@ -45,6 +46,7 @@ use crate::store::{
     Bot, BotUpdate, CardRejection, CardSubmission, ConversationSnapshot, ConversationTimelinePage,
     Message, MessageInput, Store,
 };
+use crate::updates::Updates;
 
 use pairing::{Access, PairedDevice, Pairing};
 use request::{RequestJson, RequestPath, RequestQuery};
@@ -65,6 +67,11 @@ pub(crate) struct DiagnosticsSource {
     pub(crate) diagnostics: metheus_logging::Diagnostics,
 }
 
+pub(crate) struct StatusSources {
+    pub(crate) diagnostics: DiagnosticsSource,
+    pub(crate) updates: Updates,
+}
+
 pub(crate) fn router(
     store: Store,
     conversations: ConversationWriter,
@@ -72,7 +79,7 @@ pub(crate) fn router(
     instance_id: Uuid,
     recall: Recall,
     desktops: Desktops,
-    diagnostics: DiagnosticsSource,
+    status: StatusSources,
 ) -> Router {
     let pairing = Pairing::new(store.clone(), settings_token, instance_id);
     let conversations_router = Router::new()
@@ -106,7 +113,8 @@ pub(crate) fn router(
         .merge(pairing.protect(settings_router, Access::Settings))
         .merge(pairing.protect(credential_requests::routes(), Access::Device))
         .merge(pairing.protect(desktop::routes(), Access::Device))
-        .merge(pairing.protect(diagnostics::routes(diagnostics), Access::Device))
+        .merge(pairing.protect(diagnostics::routes(status.diagnostics), Access::Device))
+        .merge(pairing.protect(update::routes(status.updates), Access::Update))
         .merge(mcp::browser_routes())
         .merge(webhooks::ingress_routes())
         .merge(pairing.routes())

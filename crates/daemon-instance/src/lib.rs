@@ -29,6 +29,8 @@ pub struct Config {
     pub listen_port: u16,
     pub workspace: PathBuf,
     pub host_tools_enabled: bool,
+    /// Whether a standalone Agent Daemon can prepare and install its own updates.
+    pub self_update: bool,
     /// Whether Bots can dispatch authenticated HTTP requests using bound Vault Credentials.
     pub http_request_enabled: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -44,6 +46,7 @@ impl Default for Config {
             listen_port: 8765,
             workspace: WORKSPACE.into(),
             host_tools_enabled: false,
+            self_update: true,
             http_request_enabled: true,
             mcp_read_tools: Vec::new(),
             mcp_oauth: McpOAuthConfig::default(),
@@ -225,6 +228,16 @@ mod tests {
         )
         .expect_err("Web search settings belong in SQLite");
         assert!(error.to_string().contains("unknown field `web_search`"));
+    }
+
+    #[test]
+    fn self_update_defaults_to_enabled_and_can_be_disabled() {
+        let existing: Config = toml::from_str("listen_port = 0").expect("existing config");
+        assert!(existing.self_update);
+        let opted_out: Config = toml::from_str("self_update = false").expect("update opt-out");
+        assert!(!opted_out.self_update);
+        let initialized = toml::to_string(&Config::default()).expect("default config");
+        assert!(initialized.contains("self_update = true"));
     }
 
     #[test]

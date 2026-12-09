@@ -46,6 +46,7 @@ pub(super) enum Access {
     Conversation,
     Settings,
     Device,
+    Update,
     Operator,
 }
 
@@ -86,7 +87,7 @@ async fn authorize(
     next: Next,
 ) -> Response {
     if let Some(provided) = request::bearer_token(request.headers()).map(hash) {
-        if !matches!(access, Access::Device)
+        if !matches!(access, Access::Device | Access::Update)
             && bool::from(pairing.operator.as_ref().ct_eq(provided.as_ref()))
         {
             return uncached(next.run(request).await);
@@ -100,7 +101,9 @@ async fn authorize(
                         .next()
                         .and_then(|value| value.to_str().ok())
                         .and_then(|value| value.parse::<u32>().ok());
-                    if version != Some(PROTOCOL_VERSION) || versions.next().is_some() {
+                    if !matches!(access, Access::Update)
+                        && (version != Some(PROTOCOL_VERSION) || versions.next().is_some())
+                    {
                         return uncached(
                             (
                                 StatusCode::CONFLICT,
@@ -156,7 +159,7 @@ async fn authorize(
 
 fn denied(access: Access) -> Response {
     let (code, message) = match access {
-        Access::Conversation | Access::Settings | Access::Device => (
+        Access::Conversation | Access::Settings | Access::Device | Access::Update => (
             DaemonProblem::DevicePairingRequired,
             "a valid paired device bearer token is required",
         ),
