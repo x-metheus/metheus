@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
-import { checkForAppUpdate, installAppUpdate, readAppUpdateState, watchAppUpdates } from "../lib/appUpdates.ts";
-import type { ProtocolMismatch } from "../lib/daemonProtocol.ts";
+import { appReleasesUrl, checkForAppUpdate, installAppUpdate, isUpdateProtocolMismatch, readAppUpdateState, watchAppUpdates } from "../lib/appUpdates.ts";
+import { resultOf } from "../lib/daemonIpc.ts";
+import { daemonHealthProtocol, subscribeDaemonHealthProtocol, type ProtocolMismatch } from "../lib/daemonProtocol.ts";
+import { commands, type ReadyUpdate } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
@@ -29,12 +31,23 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
   const [error, setError] = useState<DisplayProblem>();
   const problem = error ?? localError;
   const olderApp = mismatch.daemonVersion > mismatch.appVersion;
-  const [readyVersion, setReadyVersion] = useState<string>();
+  const [ready, setReady] = useState<ReadyUpdate | null>(null);
   useEffect(() => {
     if (!olderApp) return;
-    return watchAppUpdates(state => setReadyVersion(state.ready?.version), () => {});
+    return watchAppUpdates(state => setReady(state.ready), () => {});
   }, [olderApp]);
+  const scope = { expectedOrigin: mismatch.baseUrl, connectionGeneration: mismatch.connectionGeneration };
+  const getDaemonProtocol = () => daemonHealthProtocol(scope);
+  const daemonProtocol = useSyncExternalStore(subscribeDaemonHealthProtocol, getDaemonProtocol, getDaemonProtocol);
+  const warning = olderApp && isUpdateProtocolMismatch(ready, daemonProtocol)
+    ? translate(locale, "connection.upgrade.incompatibleUpdate") : undefined;
   const versions = new Intl.NumberFormat(locale, { useGrouping: false });
+
+  async function openReleases() {
+    setError(undefined);
+    try { await resultOf(commands.openBrowser(appReleasesUrl)); }
+    catch (cause) { setError(problemFromError(cause)); }
+  }
 
   async function recover() {
     setBusy(true);
@@ -46,19 +59,25 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
         if (version !== undefined) setStatus(version);
         return;
       }
-      let version = readyVersion ?? (await readAppUpdateState()).ready?.version;
-      if (!version) {
+      let update = ready ?? (await readAppUpdateState()).ready;
+      if (!update) {
         setStatus("connection.upgrade.checking");
         await checkForAppUpdate();
-        version = (await readAppUpdateState()).ready?.version;
+        update = (await readAppUpdateState()).ready;
       }
-      if (!version) {
+      if (!update) {
         setStatus(undefined);
         setError({ code: "shell_update_unavailable" });
         return;
       }
+      const incompatibleUpdate = isUpdateProtocolMismatch(update, daemonHealthProtocol(scope));
+      if (incompatibleUpdate && (!warning || ready?.version !== update.version)) {
+        setReady(update);
+        setStatus(undefined);
+        return;
+      }
       setStatus("connection.upgrade.installing");
-      await installAppUpdate(version, locale);
+      await installAppUpdate(update.version, locale, incompatibleUpdate ? warning : undefined);
       setStatus(undefined);
     } catch (cause) {
       setStatus(undefined);
@@ -74,8 +93,8 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
         <CardTitle><h1 ref={heading} id="upgrade-title" tabIndex={-1}>
           {translate(locale, olderApp ? "connection.upgrade.appTitle" : "connection.upgrade.daemonTitle")}
         </h1></CardTitle>
-        <CardDescription>{translate(locale, olderApp ? "connection.upgrade.appHint"
-          : local ? "connection.upgrade.localHint" : "connection.upgrade.remoteHint")}</CardDescription>
+        <CardDescription role={warning ? "status" : undefined}>{warning ?? translate(locale, olderApp
+          ? "connection.upgrade.appHint" : local ? "connection.upgrade.localHint" : "connection.upgrade.remoteHint")}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         <p className="break-all text-muted-foreground">{new URL(mismatch.baseUrl).host}</p>
@@ -83,6 +102,9 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
           <dt>Metheus</dt><dd>{translate(locale, "connection.upgrade.protocol", { version: versions.format(mismatch.appVersion) })}</dd>
           <dt>Agent Daemon</dt><dd>{translate(locale, "connection.upgrade.protocol", { version: versions.format(mismatch.daemonVersion) })}</dd>
         </dl>
+        {warning && <Button type="button" variant="link" className="w-fit px-0" disabled={busy} onClick={() => void openReleases()}>
+          {translate(locale, "connection.upgrade.viewReleases")}
+        </Button>}
         {status !== undefined && <p role="status" className="text-muted-foreground">
           {typeof status === "number" ? translate(locale, "connection.upgrade.stillIncompatible", { version: versions.format(status) }) : translate(locale, status)}
         </p>}
@@ -93,7 +115,7 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
       <CardFooter className="flex flex-wrap gap-2">
         <Button disabled={busy || checking} onClick={() => void recover()}>
           {(busy || checking) && <Spinner data-icon="inline-start" />}
-          {translate(locale, !olderApp ? "connection.upgrade.checkAgain" : readyVersion ? "update.installAndRestart" : "connection.upgrade.checkUpdates")}
+          {translate(locale, !olderApp ? "connection.upgrade.checkAgain" : ready ? "update.installAndRestart" : "connection.upgrade.checkUpdates")}
         </Button>
         {actions}
         <AboutLink />

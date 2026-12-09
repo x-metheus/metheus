@@ -38,6 +38,8 @@ export const en = {
   "update.confirmRestart": "Metheus and the local Agent Daemon will restart. Work in progress will be interrupted.",
   "update.confirmRestartManual": "In manual mode, you must start the Agent Daemon again after the update.",
   "update.releaseNotes": "Release notes",
+  "update.upgradeInstructions": "Upgrade instructions",
+  "update.remoteProtocolWarning": "Upgrade the remote Agent Daemon to {version} first so the updated Metheus can connect.",
   "update.later": "Later",
 
   "native.notification.title": "{botName} · Metheus",
@@ -134,6 +136,8 @@ export const en = {
   "connection.upgrade.appTitle": "Update Metheus",
   "connection.upgrade.daemonTitle": "Update the Agent Daemon",
   "connection.upgrade.appHint": "Install the latest Metheus update to connect to this Agent Daemon.",
+  "connection.upgrade.incompatibleUpdate": "The latest Metheus release is incompatible with this Agent Daemon.",
+  "connection.upgrade.viewReleases": "View releases",
   "connection.upgrade.localHint": "Stop the running Agent Daemon so Metheus can start the bundled version.",
   "connection.upgrade.remoteHint": "On the computer running the Agent Daemon, install a compatible version of the Agent Daemon and restart it.",
   "connection.upgrade.protocol": "Protocol {version}",

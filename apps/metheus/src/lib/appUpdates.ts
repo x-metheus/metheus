@@ -1,8 +1,14 @@
 import { resultOf } from "./daemonIpc.ts";
-import { commands, events, type UpdateState } from "./generated/bindings.ts";
+import { commands, events, type ReadyUpdate, type UpdateState } from "./generated/bindings.ts";
 import { translate } from "./i18n/catalogs.ts";
 import type { Locale } from "./i18n/locale.ts";
 import { subscribeNativeEvent } from "./nativeEvents.ts";
+
+export const appReleasesUrl = "https://github.com/x-metheus/metheus/releases";
+
+export function isUpdateProtocolMismatch(update: ReadyUpdate | null | undefined, daemonProtocol: number | undefined): boolean {
+  return daemonProtocol !== undefined && update?.protocolVersion != null && update.protocolVersion !== daemonProtocol;
+}
 
 export function readAppUpdateState(): Promise<UpdateState> {
   return resultOf(commands.appUpdateState());
@@ -12,10 +18,11 @@ export async function checkForAppUpdate(): Promise<void> {
   await resultOf(commands.checkForAppUpdate());
 }
 
-export async function installAppUpdate(version: string, locale: Locale): Promise<void> {
+export async function installAppUpdate(version: string, locale: Locale, protocolWarning?: string): Promise<void> {
+  const restartMessage = translate(locale, "update.confirmRestart");
   await resultOf(commands.installUpdate(version, {
     title: translate(locale, "update.installAndRestart"),
-    message: translate(locale, "update.confirmRestart"),
+    message: protocolWarning ? `${protocolWarning}\n\n${restartMessage}` : restartMessage,
     manualMessage: translate(locale, "update.confirmRestartManual"),
     cancel: translate(locale, "settings.common.cancel"),
   }));
